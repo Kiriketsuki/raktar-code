@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EditQueuedMessageInput,
-    EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply, LocalAgentSettingsReply,
-    LocalAgentSettingsUpdate, RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput,
-    SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput,
-    StopThreadReply, VisitThreadInput, VisitThreadReply,
+    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, DeleteThreadInput,
+    DeleteThreadReply, EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput,
+    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
+    RemoveQueuedMessageInput, RemoveQueuedMessageReply, RenameThreadInput, RenameThreadReply,
+    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
+    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -21,10 +22,11 @@ use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
     FileDiffReadRequest, ShellCalls, fail_pending_file_diff_reads, fail_pending_file_reads,
     fail_pending_history_reads, poll_calls, start_answer_call, start_check_request,
-    start_create_thread_call, start_edit_queued_message_call, start_emergency_call,
-    start_file_call, start_file_diff_call, start_history_page_call,
+    start_create_thread_call, start_delete_call, start_edit_queued_message_call,
+    start_emergency_call, start_file_call, start_file_diff_call, start_history_page_call,
     start_local_agent_settings_update, start_mode_call, start_project_call,
-    start_remove_queued_message_call, start_send_call, start_stop_call, start_visit_call,
+    start_remove_queued_message_call, start_rename_call, start_send_call, start_stop_call,
+    start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 pub use crate::shell_types::{
@@ -45,6 +47,7 @@ pub enum ShellEvent {
     Effects(Vec<SupervisionEffect>),
     Snapshot(ShellSnapshot),
     Catalog(CatalogData),
+    ThreadsDeleted(Vec<String>),
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
     ProjectCreate {
@@ -83,6 +86,14 @@ pub enum ShellEvent {
     StopThread {
         command_id: String,
         result: Result<StopThreadReply, ClientError>,
+    },
+    RenameThread {
+        command_id: String,
+        result: Result<RenameThreadReply, ClientError>,
+    },
+    DeleteThread {
+        command_id: String,
+        result: Result<DeleteThreadReply, ClientError>,
     },
     EmergencyStop {
         command_id: String,
@@ -159,6 +170,14 @@ enum ShellCommand {
     StopThread {
         command_id: String,
         input: StopThreadInput,
+    },
+    RenameThread {
+        command_id: String,
+        input: RenameThreadInput,
+    },
+    DeleteThread {
+        command_id: String,
+        input: DeleteThreadInput,
     },
     EmergencyStop {
         command_id: String,
@@ -348,6 +367,22 @@ impl ShellHandle {
         self.send_command(ShellCommand::StopThread { command_id, input })
     }
 
+    pub fn start_rename_thread(
+        &self,
+        command_id: String,
+        input: RenameThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::RenameThread { command_id, input })
+    }
+
+    pub fn start_delete_thread(
+        &self,
+        command_id: String,
+        input: DeleteThreadInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::DeleteThread { command_id, input })
+    }
+
     pub fn start_emergency_stop(
         &self,
         command_id: String,
@@ -508,6 +543,22 @@ fn handle_shell_command(
             emit(events, ShellEvent::RetryStarted);
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),
+        ShellCommand::LookupThread {
+            thread_id,
+            first_message_id,
+        } => shell.lookup_thread(thread_id, first_message_id),
+        command => handle_call_command(shell, command, calls, events),
+    }
+    true
+}
+
+fn handle_call_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::CreateProject { command_id, input } => {
             start_project_call(shell, command_id, input, &mut calls.project, events);
         }
@@ -523,10 +574,29 @@ fn handle_shell_command(
         ShellCommand::CreateThread { command_id, input } => {
             start_create_thread_call(shell, command_id, input, &mut calls.create, events);
         }
-        ShellCommand::LookupThread {
-            thread_id,
-            first_message_id,
-        } => shell.lookup_thread(thread_id, first_message_id),
+        ShellCommand::StopThread { command_id, input } => {
+            start_stop_call(shell, command_id, input, &mut calls.stop, events);
+        }
+        ShellCommand::RenameThread { command_id, input } => {
+            start_rename_call(shell, command_id, input, &mut calls.rename, events);
+        }
+        ShellCommand::DeleteThread { command_id, input } => {
+            start_delete_call(shell, command_id, input, &mut calls.delete, events);
+        }
+        ShellCommand::EmergencyStop { command_id, input } => {
+            start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
+        }
+        command => handle_misc_command(shell, command, calls, events),
+    }
+}
+
+fn handle_misc_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::UpdateLocalAgentSettings { command_id, input } => {
             start_local_agent_settings_update(
                 &mut calls.settings,
@@ -538,64 +608,6 @@ fn handle_shell_command(
         }
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
-        }
-        ShellCommand::StopThread { command_id, input } => {
-            start_stop_call(shell, command_id, input, &mut calls.stop, events);
-        }
-        ShellCommand::EmergencyStop { command_id, input } => {
-            start_emergency_call(shell, command_id, input, &mut calls.emergency, events);
-        }
-        ShellCommand::ReadFile {
-            read_id,
-            folder,
-            file_path,
-        } => {
-            start_file_call(
-                shell,
-                read_id,
-                folder,
-                file_path,
-                &mut calls.file,
-                &mut calls.pending_file_reads,
-                events,
-            );
-        }
-        ShellCommand::ReadFileDiff {
-            read_id,
-            folder,
-            file_path,
-            previous_path,
-            ignore_white_space,
-        } => {
-            let request = FileDiffReadRequest {
-                read_id,
-                folder,
-                file_path,
-                previous_path,
-                ignore_white_space,
-            };
-            start_file_diff_call(
-                shell,
-                request,
-                &mut calls.diff,
-                &mut calls.pending_file_diff_reads,
-                events,
-            );
-        }
-        ShellCommand::ReadHistoryPage {
-            request_id,
-            thread_id,
-            token,
-        } => {
-            start_history_page_call(
-                shell,
-                request_id,
-                thread_id,
-                token,
-                &mut calls.history,
-                &mut calls.pending_history_reads,
-                events,
-            );
         }
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
@@ -623,8 +635,78 @@ fn handle_shell_command(
                 input,
             );
         }
+        command => handle_file_command(shell, command, calls, events),
     }
-    true
+}
+
+fn handle_file_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
+        ShellCommand::ReadFile {
+            read_id,
+            folder,
+            file_path,
+        } => start_file_call(
+            shell,
+            read_id,
+            folder,
+            file_path,
+            &mut calls.file,
+            &mut calls.pending_file_reads,
+            events,
+        ),
+        ShellCommand::ReadFileDiff {
+            read_id,
+            folder,
+            file_path,
+            previous_path,
+            ignore_white_space,
+        } => {
+            let request = FileDiffReadRequest {
+                read_id,
+                folder,
+                file_path,
+                previous_path,
+                ignore_white_space,
+            };
+            start_file_diff_call(
+                shell,
+                request,
+                &mut calls.diff,
+                &mut calls.pending_file_diff_reads,
+                events,
+            );
+        }
+        command => handle_history_command(shell, command, calls, events),
+    }
+}
+
+fn handle_history_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    if let ShellCommand::ReadHistoryPage {
+        request_id,
+        thread_id,
+        token,
+    } = command
+    {
+        start_history_page_call(
+            shell,
+            request_id,
+            thread_id,
+            token,
+            &mut calls.history,
+            &mut calls.pending_history_reads,
+            events,
+        );
+    }
 }
 
 fn emit_step_outcome(
@@ -655,6 +737,7 @@ fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEv
     for notice in shell.take_stream_notices() {
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
+            StreamNotice::ThreadsDeleted(ids) => emit(events, ShellEvent::ThreadsDeleted(ids)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
             StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
             StreamNotice::ThreadLookup { thread_id, answer } => {

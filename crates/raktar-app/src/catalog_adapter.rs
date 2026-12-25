@@ -1,7 +1,10 @@
 //! Adapter from catalog wire rows to the plain route rows.
 
 use jiff::Timestamp;
-use raktar_wire::{CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT};
+use raktar_client::CatalogStreamEvent;
+use raktar_wire::{
+    CATALOG_CHANGE_THREAD_REMOVED, CATALOG_ROW_ID_FIELD, PAYLOAD_FIELD_WORKSPACE_ROOT,
+};
 use serde_json::Value;
 
 use crate::catalog_data::{
@@ -25,6 +28,27 @@ const STARTED_AT_FIELD: &str = "started_at";
 const COMPLETED_AT_FIELD: &str = "completed_at";
 const REQUEST_ID_FIELD: &str = "request_id";
 const KIND_FIELD: &str = "kind";
+
+pub(crate) fn removed_thread_ids(event: &CatalogStreamEvent) -> Vec<String> {
+    let CatalogStreamEvent::Update(update) = event else {
+        return Vec::new();
+    };
+    update
+        .change
+        .iter()
+        .filter(|change| change.change_type == CATALOG_CHANGE_THREAD_REMOVED)
+        .filter_map(|change| {
+            change.id.clone().or_else(|| {
+                change
+                    .record
+                    .as_ref()
+                    .and_then(|record| record.get(ID_FIELD))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+        .collect()
+}
 
 pub(crate) fn project_row(value: &Value) -> Option<ProjectRow> {
     let project_id = value.get(ID_FIELD)?.as_str()?.to_string();
@@ -272,5 +296,32 @@ mod tests {
         assert_eq!(wrong.presented_run.expect("run").started_at, None);
         assert_eq!(wrong.pending_request.expect("request").created_at, None);
         assert_eq!(wrong.last_visited_at, ServerVisitTime::Value(None));
+    }
+
+    #[test]
+    fn j3_removed_thread_ids_tracks_only_thread_removed_not_archived() {
+        use raktar_wire::{
+            CATALOG_CHANGE_THREAD_CHANGED, CatalogChange, CatalogLocation, CatalogUpdate,
+        };
+        let removed = CatalogStreamEvent::Update(CatalogUpdate {
+            cursor: 10,
+            change: Some(CatalogChange {
+                change_type: CATALOG_CHANGE_THREAD_REMOVED.to_string(),
+                location: Some(CatalogLocation::Active),
+                record: None,
+                id: Some("t-gone".to_string()),
+            }),
+        });
+        assert_eq!(removed_thread_ids(&removed), vec!["t-gone".to_string()]);
+        let archived = CatalogStreamEvent::Update(CatalogUpdate {
+            cursor: 11,
+            change: Some(CatalogChange {
+                change_type: CATALOG_CHANGE_THREAD_CHANGED.to_string(),
+                location: Some(CatalogLocation::Archived),
+                record: Some(json!({"id": "t-arch", "project_id": "p1", "title": "Arch"})),
+                id: Some("t-arch".to_string()),
+            }),
+        });
+        assert!(removed_thread_ids(&archived).is_empty());
     }
 }

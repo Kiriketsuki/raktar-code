@@ -1,8 +1,10 @@
 //! Top bar strip of the main window. Spec 08 B9 to B11.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
+    AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
 use crate::control_look::{
@@ -26,6 +28,12 @@ pub const TOP_BAR_THREAD_TITLE_ID: &str = "top-bar-thread-title";
 const TOP_BAR_DRAG_ID: &str = "top-bar-drag";
 const TOP_BAR_SINGLE_CLICK_COUNT: usize = 1;
 
+/// Minimum free drag strip width so a narrow window can still be moved or maximized.
+pub const TOP_BAR_FREE_DRAG_MIN_WIDTH: f32 = 64.0;
+pub const TOP_BAR_FREE_DRAG_ID: &str = "top-bar-free-drag";
+pub const TOP_BAR_PROJECT_DRAG_ID: &str = "top-bar-project-drag";
+const TOP_BAR_TITLE_SLOT_ID: &str = "top-bar-title-slot";
+
 #[derive(Clone, Copy)]
 enum WindowControlAction {
     Minimize,
@@ -41,6 +49,12 @@ pub struct TopBarFocus<'a> {
     pub origin: FocusOrigin,
 }
 
+/// Content and custom title slot for the middle section of the top bar.
+pub struct TopBarMiddle<'a> {
+    pub content: &'a TopBarContent,
+    pub title_slot: Option<AnyElement>,
+}
+
 /// Pointer handlers and overlay state for the free space of the top bar.
 pub struct TopBarActions<D, C> {
     pub overlay_open: bool,
@@ -48,13 +62,13 @@ pub struct TopBarActions<D, C> {
     pub double_click: C,
 }
 
-/// Render the top bar for the current platform.
+/// Render the top bar for the current platform with the title outside the drag area.
 pub fn render_top_bar(
     theme: &Theme,
     show_window_buttons: bool,
     focus: &TopBarFocus<'_>,
     leading: impl IntoElement,
-    drag_content: impl IntoElement,
+    middle: TopBarMiddle<'_>,
     drag_press: impl Fn(&mut Window) + 'static,
     double_click: impl Fn(TopBarDoubleClickAction, &mut Window) + 'static,
 ) -> Div {
@@ -69,7 +83,7 @@ pub fn render_top_bar(
         show_window_buttons,
         focus,
         leading,
-        drag_content,
+        middle,
         actions,
     )
 }
@@ -81,28 +95,15 @@ pub fn render_top_bar_for_platform<D, C>(
     show_window_buttons: bool,
     focus: &TopBarFocus<'_>,
     leading: impl IntoElement,
-    drag_content: impl IntoElement,
+    middle: TopBarMiddle<'_>,
     actions: TopBarActions<D, C>,
 ) -> Div
 where
     D: Fn(&mut Window) + 'static,
     C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
 {
-    let mut drag = div()
-        .id(TOP_BAR_DRAG_ID)
-        .debug_selector(|| TOP_BAR_DRAG_ID.to_string())
-        .flex()
-        .items_center()
-        .flex_1()
-        .h_full();
-    if !actions.overlay_open {
-        drag = drag.window_control_area(WindowControlArea::Drag);
-    }
-    let drag = drag
-        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            handle_top_bar_mouse_down(platform, event.click_count, window, cx, &actions);
-        })
-        .child(drag_content);
+    let actions = Rc::new(actions);
+    let middle = render_top_bar_middle(platform, theme, middle, actions);
     let bar = div()
         .flex()
         .flex_row()
@@ -114,12 +115,125 @@ where
         .border_b_1()
         .border_color(rgb(theme.palette.border))
         .child(leading)
-        .child(drag);
+        .child(middle);
     if show_window_buttons {
         window_buttons(bar, theme, focus)
     } else {
         bar
     }
+}
+
+fn render_top_bar_middle<D, C>(
+    platform: TopBarPlatform,
+    theme: &Theme,
+    middle: TopBarMiddle<'_>,
+    actions: Rc<TopBarActions<D, C>>,
+) -> impl IntoElement
+where
+    D: Fn(&mut Window) + 'static,
+    C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
+{
+    let overlay_open = actions.overlay_open;
+    let title_element = middle.title_slot.or_else(|| {
+        middle
+            .content
+            .thread_title
+            .as_deref()
+            .map(|text| default_title_slot(text, theme.palette.foreground, overlay_open))
+    });
+    let mut strip = div()
+        .id(TOP_BAR_DRAG_ID)
+        .debug_selector(|| TOP_BAR_DRAG_ID.to_string())
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full();
+    if let Some(project_title) = middle.content.project_title.as_deref() {
+        strip = strip.child(render_project_drag_prefix(
+            platform,
+            theme,
+            project_title,
+            title_element.is_some(),
+            Rc::clone(&actions),
+        ));
+    }
+    if let Some(title) = title_element {
+        strip = strip.child(
+            div()
+                .id(TOP_BAR_TITLE_SLOT_ID)
+                .debug_selector(|| TOP_BAR_TITLE_SLOT_ID.to_string())
+                .flex()
+                .items_center()
+                .min_w(px(0.0))
+                .h_full()
+                .overflow_hidden()
+                .child(title),
+        );
+    }
+    strip.child(render_free_drag_area(platform, actions))
+}
+
+fn render_project_drag_prefix<D, C>(
+    platform: TopBarPlatform,
+    theme: &Theme,
+    project_title: &str,
+    has_title: bool,
+    actions: Rc<TopBarActions<D, C>>,
+) -> impl IntoElement
+where
+    D: Fn(&mut Window) + 'static,
+    C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
+{
+    let mut prefix = div()
+        .id(TOP_BAR_PROJECT_DRAG_ID)
+        .debug_selector(|| TOP_BAR_PROJECT_DRAG_ID.to_string())
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(px(TOP_BAR_GAP))
+        .pr(px(if has_title { TOP_BAR_GAP } else { 0.0 }))
+        .h_full();
+    if !actions.overlay_open {
+        prefix = prefix.window_control_area(WindowControlArea::Drag);
+    }
+    prefix = prefix
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            handle_top_bar_mouse_down(platform, event.click_count, window, cx, &actions);
+        })
+        .child(letter_tile_view(&letter_tile(project_title)))
+        .child(project_name_text(project_title, theme.palette.foreground));
+    if has_title {
+        prefix = prefix.child(top_bar_text(
+            texts::TOP_BAR_SEPARATOR,
+            theme.palette.muted_foreground,
+        ));
+    }
+    prefix
+}
+
+fn render_free_drag_area<D, C>(
+    platform: TopBarPlatform,
+    actions: Rc<TopBarActions<D, C>>,
+) -> impl IntoElement
+where
+    D: Fn(&mut Window) + 'static,
+    C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
+{
+    let mut free = div()
+        .id(TOP_BAR_FREE_DRAG_ID)
+        .debug_selector(|| TOP_BAR_FREE_DRAG_ID.to_string())
+        .flex_1()
+        .min_w(px(TOP_BAR_FREE_DRAG_MIN_WIDTH))
+        .h_full();
+    if !actions.overlay_open {
+        free = free.window_control_area(WindowControlArea::Drag);
+    }
+    free.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        handle_top_bar_mouse_down(platform, event.click_count, window, cx, &actions);
+    })
 }
 
 /// Build the drag and double click handlers used by the main window top bar.
@@ -185,32 +299,44 @@ pub fn render_top_bar_content(theme: &Theme, content: &TopBarContent, overlay_op
         .items_center()
         .gap(px(TOP_BAR_GAP))
         .h_full();
-    match (
-        content.project_title.as_deref(),
-        content.thread_title.as_deref(),
-    ) {
-        (Some(project_title), Some(thread_title)) => row
+    let title_element = content
+        .thread_title
+        .as_deref()
+        .map(|text| default_title_slot(text, theme.palette.foreground, overlay_open));
+    match (content.project_title.as_deref(), title_element) {
+        (Some(project_title), Some(title_element)) => row
             .child(letter_tile_view(&letter_tile(project_title)))
             .child(project_name_text(project_title, theme.palette.foreground))
             .child(top_bar_text(
                 texts::TOP_BAR_SEPARATOR,
                 theme.palette.muted_foreground,
             ))
-            .child(thread_title_control(
-                thread_title,
-                theme.palette.foreground,
-                overlay_open,
-            )),
+            .child(title_element),
         (Some(project_title), None) => row
             .child(letter_tile_view(&letter_tile(project_title)))
             .child(project_name_text(project_title, theme.palette.foreground)),
-        (None, Some(thread_title)) => row.child(thread_title_control(
-            thread_title,
-            theme.palette.foreground,
-            overlay_open,
-        )),
+        (None, Some(title_element)) => row.child(title_element),
         (None, None) => row,
     }
+}
+
+fn default_title_slot(text: &str, color: u32, overlay_open: bool) -> AnyElement {
+    let label = text.to_string();
+    let mut title = div()
+        .id(TOP_BAR_THREAD_TITLE_ID)
+        .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
+        .flex()
+        .items_center()
+        .h_full()
+        .text_size(px(TOP_BAR_TEXT_SIZE))
+        .text_color(rgb(color))
+        .child(label);
+    if !overlay_open {
+        title = title
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    title.into_any_element()
 }
 
 // The tile adds no screen reader node. The project title stands beside it. Spec 07 B40.
@@ -240,25 +366,6 @@ fn project_name_text(text: &str, color: u32) -> impl IntoElement {
         .text_size(px(TOP_BAR_TEXT_SIZE))
         .text_color(rgb(color))
         .child(label)
-}
-
-fn thread_title_control(text: &str, color: u32, overlay_open: bool) -> impl IntoElement {
-    let label = text.to_string();
-    let mut title = div()
-        .id(TOP_BAR_THREAD_TITLE_ID)
-        .debug_selector(|| TOP_BAR_THREAD_TITLE_ID.to_string())
-        .flex()
-        .items_center()
-        .h_full()
-        .text_size(px(TOP_BAR_TEXT_SIZE))
-        .text_color(rgb(color))
-        .child(label);
-    if !overlay_open {
-        title = title
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    }
-    title
 }
 
 fn top_bar_text(text: &str, color: u32) -> Div {

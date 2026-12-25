@@ -15,13 +15,15 @@
 mod actions;
 mod command_records;
 mod commit;
+#[cfg(test)]
+mod commit_failure_tests;
 mod edits;
 mod error;
 mod events;
 mod migrations;
 mod open;
 mod read_models;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod types;
 
@@ -43,6 +45,8 @@ pub struct Store {
     connection: Connection,
     schema_version: i64,
     state_home: std::path::PathBuf,
+    #[cfg(any(test, feature = "test-support"))]
+    next_commit_sqlite_code: Option<i32>,
 }
 
 #[cfg(test)]

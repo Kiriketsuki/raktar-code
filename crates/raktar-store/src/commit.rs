@@ -39,6 +39,8 @@ impl Store {
         advance_projection_position(&transaction, request.target_kind, &stored_events)?;
         crate::edits::apply_stored_edits(&transaction, edits)?;
         let command_record = command_records::build_command_record(&request, outcome_sequence);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_support::take_commit_sqlite_fault(&mut self.next_commit_sqlite_code)?;
         transaction.commit().map_err(StoreError::from_rusqlite)?;
         let events = events_for_reply(request.target_kind, stored_events);
         Ok(CommitResult {

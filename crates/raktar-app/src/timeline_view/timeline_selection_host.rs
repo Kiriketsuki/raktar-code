@@ -212,11 +212,7 @@ impl TimelineView {
     }
 
     pub(crate) fn on_selection_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key.eq_ignore_ascii_case("c")
-            && event.keystroke.modifiers.secondary(cx)
-            && !event.keystroke.modifiers.alt
-            && self.copy_active_selection(cx)
-        {
+        if crate::notice_copy::is_primary_copy_key(event, cx) && self.copy_active_selection(cx) {
             cx.stop_propagation();
         }
     }

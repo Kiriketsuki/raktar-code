@@ -10,6 +10,7 @@ use gpui::{
     StyledText, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
 use crate::message_text_prepared::{
     PreparedLeaf, PreparedLinkTarget, PreparedPart, PreparedRun, RunStyle,
@@ -122,13 +123,14 @@ fn render_text_piece(
     let layout = styled.layout().clone();
     let block_id = piece.block_id;
     let part_index = piece.part_index;
-    let base = div()
+    let mut base = div()
         .id(format!("message-text-part-{block_id}-{part_index}"))
         .debug_selector(move || format!("message-text-part-{block_id}-{part_index}"))
-        .role(Role::Label)
-        .aria_value(label)
         .max_w_full()
         .child(styled);
+    if !label.is_empty() {
+        base = as_accessible_label(base, label);
+    }
     let interactive = attach_piece_selection(
         base,
         layout,

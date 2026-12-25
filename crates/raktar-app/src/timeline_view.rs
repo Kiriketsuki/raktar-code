@@ -617,6 +617,14 @@ impl TimelineView {
         }
         restored
     }
+    fn on_prepaint_settled(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.settle_pending_follow(cx);
+        self.settle_anchor_gap(cx);
+        self.bar_target.capture_drag_start_anchor();
+        if width > 0.0 {
+            self.observe_area_width(width, cx);
+        }
+    }
 }
 
 impl Render for TimelineView {
@@ -657,13 +665,7 @@ impl Render for TimelineView {
                     .iter()
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
-                let _ = area_weak.update(cx, |view, cx| {
-                    view.settle_pending_follow(cx);
-                    view.settle_anchor_gap(cx);
-                    if width > 0.0 {
-                        view.observe_area_width(width, cx);
-                    }
-                });
+                let _ = area_weak.update(cx, |view, cx| view.on_prepaint_settled(width, cx));
             })
     }
 }

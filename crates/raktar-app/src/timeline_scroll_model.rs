@@ -424,7 +424,7 @@ impl TimelineDragModel {
 
     /// Allows one older history load per entry into the upper load band.
     pub fn should_auto_load_at(&mut self, distance_from_top: f32, band: f32) -> bool {
-        if !distance_from_top.is_finite() || !band.is_finite() || band <= 0.0 {
+        if distance_from_top.is_nan() || !band.is_finite() || band <= 0.0 {
             return false;
         }
         if distance_from_top > band {
@@ -553,6 +553,8 @@ mod tests {
         assert!(drag.should_auto_load_at(10.0, 96.0));
         assert!(!drag.should_auto_load_at(40.0, 96.0));
         assert!(!drag.should_auto_load_at(120.0, 96.0));
+        assert!(drag.should_auto_load_at(0.0, 96.0));
+        assert!(!drag.should_auto_load_at(f32::INFINITY, 96.0));
         assert!(drag.should_auto_load_at(0.0, 96.0));
     }
 

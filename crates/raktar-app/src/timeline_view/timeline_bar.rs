@@ -10,8 +10,8 @@ use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
 use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_history::HISTORY_AUTO_LOAD_BAND;
 use crate::timeline_scroll_model::{
-    ROW_END_PIXEL_EPSILON, RowScrollGeometry, RowScrollSnapshot, TimelineDragModel,
-    TimelineDragTarget, drag_target_scroll_kind, row_scroll_geometry,
+    ROW_END_PIXEL_EPSILON, RowScrollGeometry, RowScrollSnapshot, TIMELINE_DRAG_END_EPSILON,
+    TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind, row_scroll_geometry,
 };
 
 /// Element id and debug selector for the timeline scroll bar.
@@ -102,6 +102,7 @@ pub(super) struct TimelineScrollTarget {
     list: ListState,
     weak: WeakEntity<TimelineView>,
     drag: RefCell<Option<TimelineDragModel>>,
+    start_anchor: RefCell<Option<ListOffset>>,
 }
 
 impl TimelineScrollTarget {
@@ -110,17 +111,45 @@ impl TimelineScrollTarget {
             list,
             weak,
             drag: RefCell::new(None),
+            start_anchor: RefCell::new(None),
         }
     }
 
     pub(super) fn note_prepended(&self, added_entries: usize) {
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
             drag.note_prepended(added_entries);
+            if added_entries > 0 && drag.current_offset() <= TIMELINE_DRAG_END_EPSILON {
+                *self.start_anchor.borrow_mut() = Some(self.list.logical_scroll_top());
+            }
         }
+    }
+
+    pub(super) fn capture_drag_start_anchor(&self) {
+        if let Some(drag) = *self.drag.borrow()
+            && drag.prepended_entries() > 0
+            && drag.current_offset() <= TIMELINE_DRAG_END_EPSILON
+        {
+            *self.start_anchor.borrow_mut() = Some(self.list.logical_scroll_top());
+        }
+    }
+
+    pub(super) fn drag_start_offset(&self, prepended_entries: usize, count: usize) -> ListOffset {
+        let fallback = ListOffset {
+            item_ix: prepended_entries.min(count.saturating_sub(1)),
+            offset_in_item: px(MIN_OFFSET),
+        };
+        if prepended_entries == 0 {
+            return fallback;
+        }
+        self.start_anchor
+            .borrow()
+            .filter(|anchor| anchor.item_ix < count)
+            .unwrap_or(fallback)
     }
 
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
+        *self.start_anchor.borrow_mut() = None;
     }
 
     pub(super) fn should_auto_load_at(&self, distance_from_top: f32) -> bool {
@@ -147,6 +176,7 @@ impl ScrollTarget for TimelineScrollTarget {
         let drag = TimelineDragModel::begin_thumb_grab(geometry, pointer_y)?;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
+        *self.start_anchor.borrow_mut() = None;
         Some(thumb)
     }
 
@@ -161,6 +191,7 @@ impl ScrollTarget for TimelineScrollTarget {
         let moved_down = drag.current_offset() >= geometry.offset;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
+        *self.start_anchor.borrow_mut() = None;
         let _ = self.weak.update(cx, |view, cx| {
             view.cancel_go_to_start(GoToStartCancelReason::Track);
             view.apply_bar_drag_target(target, moved_down, cx)
@@ -191,7 +222,7 @@ impl ScrollTarget for TimelineScrollTarget {
     }
 
     fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
-        *self.drag.borrow_mut() = None;
+        self.cancel();
     }
 
     fn is_dragging(&self) -> bool {
@@ -231,11 +262,8 @@ impl TimelineView {
         match target {
             TimelineDragTarget::StartOfDrag { prepended_entries } => {
                 if count > 0 {
-                    let item_ix = prepended_entries.min(count.saturating_sub(1));
-                    self.list.scroll_to(ListOffset {
-                        item_ix,
-                        offset_in_item: px(MIN_OFFSET),
-                    });
+                    let offset = self.bar_target.drag_start_offset(prepended_entries, count);
+                    self.list.scroll_to(offset);
                 }
             }
             TimelineDragTarget::End => {

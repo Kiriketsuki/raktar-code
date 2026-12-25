@@ -374,6 +374,7 @@ impl MainWindow {
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
             self.finish_timeline_selection(cx);
+            self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             return;

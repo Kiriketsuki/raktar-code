@@ -61,6 +61,7 @@ const EXIT_CODE_LOAD_ARG: &str = "13";
 
 const STDERR_FILE_FORMS: &str = "known-forms-stderr.txt";
 const STDERR_FILE_BOUNDARY: &str = "boundary-stderr.txt";
+const STDERR_FILE_ABSENT: &str = "absent-stderr.txt";
 const KNOWN_FORM_SECRETS: [&str; 12] = [
     "INVITE466CODE",
     "bearer-val-466",
@@ -259,13 +260,14 @@ fn a34_06_b119_excerpt_absent_from_error_item_activity_provider_record_and_reply
     );
     server.create_project(&workspace);
     server.create_thread();
+    let stderr_file = write_temp_file(&home, STDERR_FILE_ABSENT, UNIQUE_EXCERPT_MARKER);
     let provider_frame = configure_agent_with_env(
         &server,
         &mut env_client,
         "cmd-a34-06-fail",
         &[
-            "--fail-stderr",
-            UNIQUE_EXCERPT_MARKER,
+            "--fail-stderr-file",
+            &stderr_file,
             "--fail-exit-code",
             EXIT_CODE_ABSENT_ARG,
         ],

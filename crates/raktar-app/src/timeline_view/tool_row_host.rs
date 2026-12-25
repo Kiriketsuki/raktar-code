@@ -126,12 +126,13 @@ impl TimelineView {
                 }
                 cx.notify();
             });
+            let event_subscription = self.subscribe_message_text(&entity, cx);
             self.tool_views.reasoning.insert(
                 id,
                 ReasoningView {
                     text,
                     entity,
-                    _subscription: subscription,
+                    _subscriptions: [subscription, event_subscription],
                 },
             );
         }

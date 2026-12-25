@@ -31,7 +31,7 @@ use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
 pub(crate) struct ReasoningView {
     pub(crate) text: Arc<str>,
     pub(crate) entity: Entity<MessageTextView>,
-    pub(crate) _subscription: Subscription,
+    pub(crate) _subscriptions: [Subscription; 2],
 }
 
 pub(crate) struct ToolViewState {

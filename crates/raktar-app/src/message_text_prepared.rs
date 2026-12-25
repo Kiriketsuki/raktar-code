@@ -1,11 +1,11 @@
-//! Prepared text, colours and runs built once off the frame path.
+//! Prepared text, colours, runs and interactive link parts built once off the frame path.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::code_tokenizer::{CodeState, TokenKind, language_from_info, tokenize_line};
-use crate::message_text_parser::{Block, CodeBlock, ParsedText, Span, SpanStyle};
+use crate::message_text_parser::{Block, CodeBlock, ParsedText, Span, SpanStyle, SpanTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunStyle {
@@ -23,14 +23,57 @@ pub struct PreparedRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedLinkTarget {
+    Web {
+        url: Arc<str>,
+    },
+    Inert {
+        address: Arc<str>,
+    },
+    Path {
+        path: Arc<str>,
+        line: Option<u32>,
+        hint: Arc<str>,
+    },
+}
+
+impl PreparedLinkTarget {
+    pub fn hint(&self) -> &Arc<str> {
+        match self {
+            Self::Web { url } => url,
+            Self::Inert { address } => address,
+            Self::Path { hint, .. } => hint,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedPart {
+    Text {
+        text: Arc<str>,
+        runs: Vec<PreparedRun>,
+    },
+    Link {
+        link_id: usize,
+        text: Arc<str>,
+        style: RunStyle,
+        target: PreparedLinkTarget,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedLeaf {
     pub text: Arc<str>,
     pub runs: Vec<PreparedRun>,
+    pub parts: Vec<PreparedPart>,
+    pub has_links: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PreparedText {
     leaves: BTreeMap<usize, PreparedLeaf>,
+    link_ids: Vec<usize>,
+    link_hints: BTreeMap<usize, Arc<str>>,
 }
 
 impl PreparedText {
@@ -41,40 +84,88 @@ impl PreparedText {
     pub fn text(&self, block_id: usize) -> Option<&str> {
         self.leaf(block_id).map(|leaf| leaf.text.as_ref())
     }
+
+    pub fn link_ids(&self) -> &[usize] {
+        &self.link_ids
+    }
+
+    pub fn link_hint(&self, link_id: usize) -> Option<&str> {
+        self.link_hints.get(&link_id).map(Arc::as_ref)
+    }
+}
+
+struct PrepareState {
+    next_block: usize,
+    next_link: usize,
+    leaves: BTreeMap<usize, PreparedLeaf>,
+    link_ids: Vec<usize>,
+    link_hints: BTreeMap<usize, Arc<str>>,
+}
+
+impl PrepareState {
+    fn new() -> Self {
+        Self {
+            next_block: 0,
+            next_link: 0,
+            leaves: BTreeMap::new(),
+            link_ids: Vec::new(),
+            link_hints: BTreeMap::new(),
+        }
+    }
+
+    fn take_block_id(&mut self) -> usize {
+        let id = self.next_block;
+        self.next_block = self.next_block.saturating_add(1);
+        id
+    }
+
+    fn take_link_id(&mut self, hint: Arc<str>) -> usize {
+        let id = self.next_link;
+        self.next_link = self.next_link.saturating_add(1);
+        self.link_ids.push(id);
+        self.link_hints.insert(id, hint);
+        id
+    }
 }
 
 pub fn prepare_text(parsed: &ParsedText) -> PreparedText {
-    let mut leaves = BTreeMap::new();
-    let mut next = 0usize;
-    prepare_blocks(&parsed.blocks, &mut next, &mut leaves);
-    PreparedText { leaves }
+    let mut state = PrepareState::new();
+    prepare_blocks(&parsed.blocks, &mut state);
+    PreparedText {
+        leaves: state.leaves,
+        link_ids: state.link_ids,
+        link_hints: state.link_hints,
+    }
 }
 
-fn prepare_blocks(blocks: &[Block], next: &mut usize, leaves: &mut BTreeMap<usize, PreparedLeaf>) {
+fn prepare_blocks(blocks: &[Block], state: &mut PrepareState) {
     for block in blocks {
-        let id = take_id(next);
+        let id = state.take_block_id();
         match block {
             Block::Paragraph(spans) | Block::Heading { spans, .. } => {
-                leaves.insert(id, inline_leaf(spans));
+                let leaf = inline_leaf(spans, state);
+                state.leaves.insert(id, leaf);
             }
             Block::CodeBlock(code) => {
-                leaves.insert(id, code_leaf(code));
+                state.leaves.insert(id, code_leaf(code));
             }
-            Block::Quote(inner) => prepare_blocks(inner, next, leaves),
+            Block::Quote(inner) => prepare_blocks(inner, state),
             Block::List(list) => {
                 for item in &list.items {
-                    prepare_blocks(&item.blocks, next, leaves);
+                    prepare_blocks(&item.blocks, state);
                 }
             }
             Block::Table(table) => {
                 for cell in &table.headers {
-                    let cell_id = take_id(next);
-                    leaves.insert(cell_id, inline_leaf(cell));
+                    let cell_id = state.take_block_id();
+                    let leaf = inline_leaf(cell, state);
+                    state.leaves.insert(cell_id, leaf);
                 }
                 for row in &table.rows {
                     for cell in row {
-                        let cell_id = take_id(next);
-                        leaves.insert(cell_id, inline_leaf(cell));
+                        let cell_id = state.take_block_id();
+                        let leaf = inline_leaf(cell, state);
+                        state.leaves.insert(cell_id, leaf);
                     }
                 }
             }
@@ -83,15 +174,10 @@ fn prepare_blocks(blocks: &[Block], next: &mut usize, leaves: &mut BTreeMap<usiz
     }
 }
 
-fn take_id(next: &mut usize) -> usize {
-    let id = *next;
-    *next = (*next).saturating_add(1);
-    id
-}
-
-fn inline_leaf(spans: &[Span]) -> PreparedLeaf {
+fn inline_leaf(spans: &[Span], state: &mut PrepareState) -> PreparedLeaf {
     let mut text = String::new();
     let mut runs = Vec::new();
+    let has_links = spans.iter().any(|span| span.target.is_some());
     for span in spans {
         let start = text.len();
         text.push_str(&span.text);
@@ -104,9 +190,93 @@ fn inline_leaf(spans: &[Span]) -> PreparedLeaf {
         }
     }
     fill_gaps(text.len(), &mut runs);
+    let parts = if has_links {
+        build_inline_parts(spans, state)
+    } else {
+        Vec::new()
+    };
     PreparedLeaf {
         text: Arc::from(text),
         runs,
+        parts,
+        has_links,
+    }
+}
+
+fn build_inline_parts(spans: &[Span], state: &mut PrepareState) -> Vec<PreparedPart> {
+    let mut parts = Vec::new();
+    let mut plain_text = String::new();
+    let mut plain_runs = Vec::new();
+    let mut index = 0usize;
+    while let Some(span) = spans.get(index) {
+        if let Some(target) = &span.target {
+            flush_plain_part(&mut plain_text, &mut plain_runs, &mut parts);
+            let group = span.link_group;
+            let mut label = span.text.clone();
+            let style = span_style(span.style);
+            let mut next = index.saturating_add(1);
+            while let Some(other) = spans.get(next) {
+                if group.is_some() && other.link_group == group {
+                    label.push_str(&other.text);
+                    next = next.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+            let prepared_target = to_prepared_target(target);
+            let link_id = state.take_link_id(prepared_target.hint().clone());
+            parts.push(PreparedPart::Link {
+                link_id,
+                text: Arc::from(label),
+                style,
+                target: prepared_target,
+            });
+            index = next;
+            continue;
+        }
+        let start = plain_text.len();
+        plain_text.push_str(&span.text);
+        let end = plain_text.len();
+        if start < end {
+            plain_runs.push(PreparedRun {
+                range: start..end,
+                style: span_style(span.style),
+            });
+        }
+        index = index.saturating_add(1);
+    }
+    flush_plain_part(&mut plain_text, &mut plain_runs, &mut parts);
+    parts
+}
+
+fn flush_plain_part(text: &mut String, runs: &mut Vec<PreparedRun>, parts: &mut Vec<PreparedPart>) {
+    if text.is_empty() {
+        return;
+    }
+    let taken_text = std::mem::take(text);
+    let mut taken_runs = std::mem::take(runs);
+    fill_gaps(taken_text.len(), &mut taken_runs);
+    parts.push(PreparedPart::Text {
+        text: Arc::from(taken_text),
+        runs: taken_runs,
+    });
+}
+
+fn to_prepared_target(target: &SpanTarget) -> PreparedLinkTarget {
+    match target {
+        SpanTarget::WebLink { url } => PreparedLinkTarget::Web {
+            url: Arc::from(url.as_str()),
+        },
+        SpanTarget::InertLink { address } => PreparedLinkTarget::Inert {
+            address: Arc::from(address.as_str()),
+        },
+        SpanTarget::PathReference {
+            path, line, hint, ..
+        } => PreparedLinkTarget::Path {
+            path: Arc::from(path.as_str()),
+            line: *line,
+            hint: Arc::from(hint.as_str()),
+        },
     }
 }
 
@@ -156,6 +326,8 @@ fn code_leaf(code: &CodeBlock) -> PreparedLeaf {
     PreparedLeaf {
         text: Arc::from(text),
         runs,
+        parts: Vec::new(),
+        has_links: false,
     }
 }
 

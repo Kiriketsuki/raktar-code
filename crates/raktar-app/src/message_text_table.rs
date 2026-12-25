@@ -3,13 +3,12 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Font, Role, SharedString, TextRun, Window, div, px, rgb};
 
+use crate::message_text_inline::render_inline_leaf;
 use crate::message_text_parser::Table;
 use crate::message_text_prepared::{PreparedLeaf, PreparedText};
 use crate::message_text_table_widths::column_widths;
 use crate::message_text_texts as texts;
-use crate::message_text_view::{
-    MessageTextView, RenderState, render_selectable_inline, run_highlight,
-};
+use crate::message_text_view::{MessageTextView, RenderState, run_highlight};
 use crate::theme::{self, Palette};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,7 +213,7 @@ fn render_table_row(
     let mut rendered = Vec::with_capacity(widths.len());
     for (cell_index, width) in widths.iter().enumerate() {
         let content = match ids.get(cell_index) {
-            Some(id) => render_selectable_inline(*id, state, cx),
+            Some(id) => render_inline_leaf(*id, state, cx),
             None => div().into_any_element(),
         };
         let role = if header {

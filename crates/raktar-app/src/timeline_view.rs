@@ -29,8 +29,8 @@ use crate::timeline_rows::{EarlyMessage, TimelineRow, TimelineRow::Assistant};
 pub(crate) use crate::timeline_view_parts::FocusMap;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_blocks,
-    build_entries_and_ranges, clock_style, distance_from_end, ensure_focus_in, place_from_top,
-    prune_focus, restore_parsed_place, restore_place, row_entries, row_id, text_message,
+    build_entries_and_ranges, clock_style, distance_from_end, place_from_top, prune_focus,
+    restore_parsed_place, restore_place, row_entries, row_id, text_message,
 };
 
 struct TextSource {
@@ -38,7 +38,7 @@ struct TextSource {
     text: Arc<str>,
     block_count: usize,
     blocks: Vec<Entity<MessageTextBlockView>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 pub struct TimelineView {
@@ -451,6 +451,7 @@ impl TimelineView {
         let subscription = cx.observe(&source, move |view: &mut TimelineView, _source, cx| {
             view.on_text_source_changed(&key, cx);
         });
+        let event_subscription = self.subscribe_message_text(&source, cx);
         self.text_sources.insert(
             id.to_string(),
             TextSource {
@@ -458,7 +459,7 @@ impl TimelineView {
                 text: text.clone(),
                 block_count: 0,
                 blocks: Vec::new(),
-                _subscription: subscription,
+                _subscriptions: [subscription, event_subscription],
             },
         );
         self.text_blocks
@@ -712,6 +713,7 @@ impl Render for TimelineView {
         let inner = self.add_note(inner, &theme);
         let inner =
             self.add_scroll_control(inner, &theme, focus_origin, show_scroll, &focus, &weak);
+        let inner = self.add_link_hint(inner, &theme, window, cx);
         let area_weak = weak.clone();
         div()
             .relative()
@@ -750,25 +752,6 @@ impl TimelineView {
         column.width
     }
 
-    fn ensure_controls(
-        &self,
-        focus: &FocusMap,
-        cx: &mut Context<Self>,
-        notice: bool,
-        scroll: bool,
-    ) {
-        if scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", cx);
-        } else {
-            focus.borrow_mut().remove("scroll-end");
-        }
-        if notice {
-            let _ = ensure_focus_in(focus, "notice-close", cx);
-        } else {
-            focus.borrow_mut().remove("notice-close");
-        }
-    }
-
     fn list_element(&self, context: RenderContext) -> gpui::List {
         let (rows, entries) = (self.rows.clone(), self.entries.clone());
         list(self.list.clone(), move |index, window, cx| {
@@ -781,6 +764,8 @@ impl TimelineView {
         .w_full()
     }
 }
+
+pub use timeline_chrome::OpenPathReference;
 
 #[cfg(test)]
 #[path = "timeline_view_tests.rs"]

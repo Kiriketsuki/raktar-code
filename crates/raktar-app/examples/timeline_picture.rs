@@ -1,5 +1,6 @@
 //! Opens the real main window on one thread from a local JSON file.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,15 +22,17 @@ use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EmergencyStopInput,
-    FailureReason, StopThreadInput, ThreadPhase,
+    FailureReason, FileContentResult, StopThreadInput, ThreadPhase,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const WINDOW_POLL_ATTEMPTS: usize = 200;
 const WINDOW_POLL_DELAY: Duration = Duration::from_millis(25);
+const PREVIEW_POLL_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Deserialize)]
 struct ProjectFile {
@@ -78,6 +81,8 @@ struct PictureFile {
     open_folds: Vec<String>,
     #[serde(default)]
     draft: Option<DraftFile>,
+    #[serde(default)]
+    preview_files: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -102,6 +107,7 @@ struct PictureData {
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
+    preview_files: BTreeMap<String, String>,
 }
 
 struct Options {
@@ -178,6 +184,7 @@ impl PictureData {
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
+            preview_files: file.preview_files,
         }
     }
 }
@@ -296,6 +303,9 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
                     .is_ok()
             });
             if injected {
+                if !data.preview_files.is_empty() {
+                    serve_preview_files(cx, data.preview_files).await;
+                }
                 return;
             }
             cx.background_executor().timer(WINDOW_POLL_DELAY).await;
@@ -304,6 +314,59 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+async fn serve_preview_files(cx: &mut gpui::AsyncApp, files: BTreeMap<String, String>) {
+    let mut applied = HashSet::<u64>::new();
+    loop {
+        let alive = cx.update(|cx| {
+            let Some(handle) = cx
+                .windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MainWindow>())
+            else {
+                return false;
+            };
+            handle
+                .update(cx, |view, _window, cx| {
+                    let state = view.current_work_panel_state();
+                    let pending: Vec<(u64, String, String)> = state
+                        .tabs()
+                        .iter()
+                        .filter_map(|tab| match tab {
+                            WorkPanelTab::Preview {
+                                file_path, preview, ..
+                            } if !applied.contains(&preview.read_number) => {
+                                files.get(file_path).map(|contents| {
+                                    (preview.read_number, file_path.clone(), contents.clone())
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    for (read_number, file_path, contents) in pending {
+                        applied.insert(read_number);
+                        let size = contents.len() as u64;
+                        view.apply_work_panel_preview_result(
+                            read_number,
+                            Ok(FileContentResult {
+                                file_path,
+                                contents,
+                                size_in_bytes: size,
+                                is_truncated: false,
+                                is_read_only: None,
+                            }),
+                            cx,
+                        );
+                    }
+                })
+                .is_ok()
+        });
+        if !alive {
+            break;
+        }
+        cx.background_executor().timer(PREVIEW_POLL_DELAY).await;
+    }
 }
 
 fn picture_placement() -> Placement {

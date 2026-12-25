@@ -326,6 +326,14 @@ impl MainWindow {
             },
         );
         self._subscriptions.push(timeline_answer);
+        let timeline_path = cx.subscribe_in(
+            &timeline,
+            window,
+            |view, _timeline, event: &crate::timeline_view::OpenPathReference, window, cx| {
+                view.open_work_panel_preview(&event.path, event.line, window, cx);
+            },
+        );
+        self._subscriptions.push(timeline_path);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);

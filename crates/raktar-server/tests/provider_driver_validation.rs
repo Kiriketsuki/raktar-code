@@ -7,11 +7,13 @@ use common::{
     TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, spawn_ready_with_token, unique_secret,
 };
 use raktar_core::{
-    ACP_DRIVER_NAME, DISPLAY_NAME_KEY, ENVIRONMENT_SETTING_KIND, LOCAL_AGENT_SETTINGS_KIND,
-    LOCAL_PROVIDER_ID, PROVIDER_DRIVER_MAX_CHARS,
+    ACP_DRIVER_NAME, DISPLAY_NAME_KEY, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, PROVIDER_DRIVER_MAX_CHARS,
 };
-use raktar_messages::{VALUE_VERSION, Value as MessageValue, write as write_message};
-use raktar_store::Store;
+use raktar_messages::{
+    Event, VALUE_VERSION, Value as MessageValue, to_text, write as write_message,
+};
+use raktar_store::{CommandStatus, CommitRequest, NewEvent, ReadModelChange, Store, TargetKind};
 use raktar_wire::{PROVIDER_RECORD_READ, SERVER_SETTINGS_SAVE, SETTINGS_FILE_REJECTED};
 use serde_json::{Value, json};
 
@@ -138,12 +140,64 @@ fn encode_record(fields: Vec<(&str, MessageValue)>) -> String {
     write_message(&MessageValue::Record(pairs), VALUE_VERSION).expect("encode record")
 }
 
+fn display_name_event(name: &str) -> Event {
+    let payload = MessageValue::Record(vec![(
+        DISPLAY_NAME_KEY.to_string(),
+        MessageValue::Text(name.to_string()),
+    )]);
+    Event {
+        event_sequence: 0,
+        event_id: "evt-seed-display-name".to_string(),
+        command_id: Some("cmd-seed-display-name".to_string()),
+        stream: "environment:settings".to_string(),
+        stream_position: 1,
+        event_type: DISPLAY_NAME_SET_EVENT.to_string(),
+        occurred_at: "2026-12-25T00:00:00Z".to_string(),
+        run_id: None,
+        turn_step_id: None,
+        payload,
+    }
+}
+
 fn seed_good_display_name(home: &TempHome) {
+    let event = display_name_event(SAVED_NAME);
     let record = encode_record(vec![(
         DISPLAY_NAME_KEY,
         MessageValue::Text(SAVED_NAME.to_string()),
     )]);
-    seed_row(home, ENVIRONMENT_SETTING_KIND, DISPLAY_NAME_KEY, &record);
+    let request = CommitRequest {
+        command_id: "cmd-seed-display-name".to_string(),
+        target_kind: TargetKind::Project,
+        target: "environment".to_string(),
+        target_stream: "environment:settings".to_string(),
+        command_name: "seed".to_string(),
+        accepted_at: 1,
+        status: CommandStatus::Accepted,
+        error: None,
+        reply_text: None,
+        events: vec![NewEvent {
+            event_id: event.event_id.clone(),
+            stream: event.stream.clone(),
+            stream_position: 1,
+            event_type: event.event_type.clone(),
+            occurred_at: 1,
+            run_id: None,
+            turn_step_id: None,
+            payload: to_text(&event).expect("encode display name event"),
+            schema_version: i64::try_from(VALUE_VERSION).expect("value version"),
+        }],
+        read_model_changes: vec![ReadModelChange::Put {
+            kind: ENVIRONMENT_SETTING_KIND.to_string(),
+            key: DISPLAY_NAME_KEY.to_string(),
+            record_text: record,
+            thread_id: None,
+            place: None,
+        }],
+        queued_actions: Vec::new(),
+    };
+    let mut store =
+        Store::open(raktar_server::state_home::database_path(&home.path)).expect("open seed store");
+    store.commit(request).expect("commit display name seed");
 }
 
 fn assert_file_rejected_and_kept(home: &TempHome, provider_id: &str, expected_row: &str) {

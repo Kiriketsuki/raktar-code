@@ -42,7 +42,7 @@ impl WorkerActor {
                 kind: policy::request_kind_text(record.kind).to_string(),
                 detail: record.prompt.clone(),
                 paths_unknown: record.paths_unknown,
-                reason: None,
+                reason: record.reason.clone(),
             })
             .await;
         #[cfg(feature = "test-support")]
@@ -101,6 +101,7 @@ impl WorkerActor {
             kind: policy::request_kind_for(request.tool_kind),
             tool_kind: policy::map_tool_kind(request.tool_kind),
             prompt: request.prompt,
+            reason: clean_reason(request.reason),
             changed_paths: policy::map_changed_paths(&request.changed_paths),
             against_paths: policy::map_changed_paths(&request.against_paths),
             readable_paths: request.readable_paths,
@@ -196,5 +197,15 @@ impl WorkerActor {
             })
             .await;
         }
+    }
+}
+
+fn clean_reason(raw: Option<String>) -> Option<String> {
+    let text = raw?;
+    let cleaned = policy::clean_agent_text(&text);
+    if cleaned.trim().is_empty() {
+        None
+    } else {
+        Some(cleaned)
     }
 }

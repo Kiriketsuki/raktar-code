@@ -456,6 +456,7 @@ fn answer_rejects_unknown_unavailable_and_bad_ids() {
         state: "pending".to_string(),
         approval_decision: None,
         answer_state: "unavailable".to_string(),
+        reason: None,
         created_at: TIME_2.to_string(),
         resolved_at: None,
     };

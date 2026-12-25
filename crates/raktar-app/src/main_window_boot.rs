@@ -63,7 +63,7 @@ pub(crate) fn labeled_body_text(
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
     let element = body_text(theme, text.clone()).id(id);
-    if text.is_empty() {
+    if text.trim().is_empty() {
         element
     } else {
         as_accessible_label(element, text)
@@ -77,7 +77,7 @@ pub(crate) fn labeled_heading_text(
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
     let element = heading_text(theme, text.clone()).id(id);
-    if text.is_empty() {
+    if text.trim().is_empty() {
         element
     } else {
         as_accessible_label(element, text)

@@ -10,7 +10,9 @@ use std::time::Duration;
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::composer_host::CreateThreadCall;
-use raktar_app::error_notice::{ERROR_DISPLAY_MAX_CHARS, prepare_display_text};
+use raktar_app::error_notice::{
+    ERROR_DISPLAY_MAX_CHARS, ERROR_DISPLAY_TRUNCATED_LINE, prepare_display_text,
+};
 use raktar_app::home_view::HOME_RETRY_CONTROL_ID;
 use raktar_app::main_window::{install_quit_observer, open_main_window};
 use raktar_app::notices::{Notice, NoticeKind};
@@ -38,7 +40,7 @@ const SPACE_KEY: &str = "space";
 const ALERT_ROLE: &str = "Alert";
 const STATUS_ROLE: &str = "Status";
 const LABEL_ROLE: &str = "Label";
-const LONG_CAUSE_REPEAT: usize = 600;
+const LONG_CAUSE_REPEAT: usize = 3_000;
 const PROJECT_TITLE: &str = "Harbor Notes";
 const ERROR_NOTICE_ID: &str = "err-alert";
 const WARNING_NOTICE_ID: &str = "warn-alert";
@@ -571,12 +573,13 @@ fn b18_e6_b70_thread_failure_cleans_control_chars_and_caps_long_server_cause(
     let (_dir, window, mut visual) = open_window(cx, "thread-failure-long-cause", |_| {});
     connect(&mut visual, window);
     let raw = format!(
-        "cause\u{0000}bad\u{001B}[31m\n{}",
+        "cause\u{0000}bad\u{001B}[31m\r\n{}",
         "y".repeat(LONG_CAUSE_REPEAT)
     );
     let expected = prepare_display_text(&raw);
-    assert_eq!(expected.chars().count(), ERROR_DISPLAY_MAX_CHARS);
-    assert!(!expected.chars().any(char::is_control));
+    assert!(expected.chars().count() <= ERROR_DISPLAY_MAX_CHARS);
+    assert_eq!(expected.lines().last(), Some(ERROR_DISPLAY_TRUNCATED_LINE));
+    assert!(!expected.chars().any(|ch| ch.is_control() && ch != '\n'));
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(thread_route(THREAD_ID), window, cx);
         view.apply_catalog_data(live_catalog_without_projects(THREAD_ID), cx);

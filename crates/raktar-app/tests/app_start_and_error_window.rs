@@ -19,7 +19,9 @@ use gpui::{
 };
 use raktar_app::app_log::log_folder;
 use raktar_app::draft_view::DRAFT_VIEW_ID;
-use raktar_app::error_notice::{ERROR_DISPLAY_MAX_CHARS, ErrorOrigin, prepare_display_text};
+use raktar_app::error_notice::{
+    ERROR_DISPLAY_MAX_CHARS, ERROR_DISPLAY_TRUNCATED_LINE, ErrorOrigin, prepare_display_text,
+};
 use raktar_app::error_window::{ErrorDialog, open_error_window, open_error_window_with_quit};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
 use raktar_app::launcher::MigrationReport;
@@ -45,7 +47,10 @@ const STARTUP_FAILED_MESSAGE: &str = "startup failed";
 const STARTUP_FAILURE_MESSAGE: &str = "another live server owns the state home";
 const LABEL_ROLE: &str = "Label";
 const ALERT_ROLE: &str = "Alert";
-const LONG_ERROR_REPEAT: usize = 600;
+const MEDIUM_ERROR_FIRST_LINE_CHARS: usize = 300;
+const MEDIUM_ERROR_SECOND_LINE_CHARS: usize = 299;
+const MEDIUM_ERROR_TOTAL_CHARS: usize = 600;
+const LONG_ERROR_WORD_REPEATS: usize = 600;
 const MIGRATION_STEP_NUMBER: u32 = 2;
 const MIGRATION_STEP_COUNT: u32 = 5;
 const MIGRATION_ELAPSED_SECS: u64 = 4;
@@ -563,37 +568,74 @@ fn b5_e3_b70_a2_error_window_exposes_heading_and_message_to_screen_reader(cx: &m
 }
 
 #[gpui::test]
-fn b5_e3_b70_error_window_cleans_control_chars_and_caps_long_server_message(
-    cx: &mut TestAppContext,
-) {
-    let raw = format!(
-        "server\u{0000}error\u{001B}[31m\n{}",
-        "x".repeat(LONG_ERROR_REPEAT)
-    );
-    let expected = prepare_display_text(&raw);
-    assert_eq!(expected.chars().count(), ERROR_DISPLAY_MAX_CHARS);
-    assert!(!expected.chars().any(char::is_control));
+fn b5_e3_b70_error_window_keeps_600_char_two_line_reason_in_full(cx: &mut TestAppContext) {
+    let first = "a".repeat(MEDIUM_ERROR_FIRST_LINE_CHARS);
+    let second = "b".repeat(MEDIUM_ERROR_SECOND_LINE_CHARS);
+    let raw = format!("{first}\r\n{second}");
+    let expected = format!("{first}\n{second}");
+    assert_eq!(expected.chars().count(), MEDIUM_ERROR_TOTAL_CHARS);
+    assert_eq!(prepare_display_text(&raw), expected);
     cx.update(|app| {
         open_error_window(app, ErrorOrigin::Running, raw);
     });
     cx.run_until_parked();
-    let windows = cx.windows();
-    assert_eq!(windows.len(), 1);
-    let mut visual = VisualTestContext::from_window(windows[0], cx);
+    let mut visual = VisualTestContext::from_window(cx.windows()[0], cx);
+    support::activate(&mut visual);
+    let labels = label_values(&support::a11y_tree(&mut visual));
+    assert_labels_contain(
+        &labels,
+        &[texts::error_heading(ErrorOrigin::Running), &expected],
+        "600-char two-line error window",
+    );
+}
+
+#[gpui::test]
+fn b5_e3_b70_error_window_caps_3000_char_reason_and_keeps_quit_in_view(cx: &mut TestAppContext) {
+    let raw = format!(
+        "server\u{0000}error\u{001B}[31m\r\n{}",
+        "word ".repeat(LONG_ERROR_WORD_REPEATS)
+    );
+    let expected = prepare_display_text(&raw);
+    assert!(expected.chars().count() <= ERROR_DISPLAY_MAX_CHARS);
+    assert_eq!(expected.lines().last(), Some(ERROR_DISPLAY_TRUNCATED_LINE));
+    assert!(!expected.chars().any(|ch| ch.is_control() && ch != '\n'));
+    let quit_calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&quit_calls);
+    cx.update(|app| {
+        open_error_window_with_quit(
+            app,
+            ErrorOrigin::Running,
+            raw,
+            Arc::new(move |_app| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(cx.windows()[0], cx);
     support::activate(&mut visual);
     let tree = support::a11y_tree(&mut visual);
     let labels = label_values(&tree);
-    assert!(
-        labels
-            .iter()
-            .any(|item| item == texts::error_heading(ErrorOrigin::Running)),
-        "running error heading missing from accessibility labels: {labels:?}"
-    );
-    assert!(
-        labels.iter().any(|item| item == &expected),
-        "cleaned long error message missing from accessibility labels: {labels:?}"
+    assert_labels_contain(
+        &labels,
+        &[texts::error_heading(ErrorOrigin::Running), &expected],
+        "3000-char error window",
     );
     assert!(!tree.contains('\u{0000}') && !tree.contains('\u{001B}'));
+    let viewport = visual.update(|window, _| window.viewport_size());
+    let quit = visual
+        .debug_bounds(ERROR_DIALOG_QUIT_ID)
+        .expect("quit button bounds");
+    assert!(
+        quit.origin.x >= px(0.0)
+            && quit.origin.y >= px(0.0)
+            && quit.right() <= viewport.width
+            && quit.bottom() <= viewport.height,
+        "quit bounds {quit:?} outside viewport {viewport:?}"
+    );
+    visual.simulate_click(quit.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(quit_calls.load(Ordering::SeqCst), 1);
 }
 
 fn failed_connection_snapshot(identity: &str) -> ShellEvent {
@@ -622,11 +664,11 @@ fn assert_labels_contain(labels: &[String], expected: &[&str], context: &str) {
     }
 }
 
-#[gpui::test]
-fn b3_b4_b70_boot_and_connection_views_expose_text_labels_to_screen_reader(
+fn open_boot_window(
     cx: &mut TestAppContext,
-) {
-    let dir = TempDir::new("boot-connection-labels");
+    name: &str,
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
+    let dir = TempDir::new(name);
     let shell = support::spawn_unstarted_worker(dir.path());
     support::install_shell_runtime(
         cx,
@@ -639,17 +681,22 @@ fn b3_b4_b70_boot_and_connection_views_expose_text_labels_to_screen_reader(
     cx.update(open_main_window);
     cx.run_until_parked();
     let window = cx.windows()[0];
-    let mut visual = VisualTestContext::from_window(window, cx);
+    let visual = VisualTestContext::from_window(window, cx);
+    (dir, window, visual)
+}
+
+#[gpui::test]
+fn b3_b4_b70_boot_and_connection_views_expose_text_labels_to_screen_reader(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_boot_window(cx, "boot-connection-labels");
+    let step = MigrationReport::Step {
+        step_number: MIGRATION_STEP_NUMBER,
+        step_count: MIGRATION_STEP_COUNT,
+        long_step: false,
+    };
     with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(
-            ShellEvent::Migration(MigrationReport::Step {
-                step_number: MIGRATION_STEP_NUMBER,
-                step_count: MIGRATION_STEP_COUNT,
-                long_step: false,
-            }),
-            Duration::ZERO,
-            cx,
-        );
+        view.apply_shell_event(ShellEvent::Migration(step), Duration::ZERO, cx);
         view.poll_at(Duration::from_secs(MIGRATION_ELAPSED_SECS), cx);
     });
     let boot_labels = label_values(&support::a11y_tree(&mut visual));

@@ -26,6 +26,7 @@ use crate::theme::{
 const ERROR_DIALOG_HEADING_ID: &str = "error-dialog-heading";
 const ERROR_DIALOG_MESSAGE_ID: &str = "error-dialog-message";
 const ERROR_DIALOG_LOG_FOLDER_ID: &str = "error-dialog-log-folder";
+const ERROR_MESSAGE_SHRINK: f32 = 1.0;
 
 /// Callback invoked when the error dialog quits the app.
 pub type QuitAction = Arc<dyn Fn(&mut App) + Send + Sync + 'static>;
@@ -96,6 +97,7 @@ impl ErrorDialog {
             div()
                 .id("error-dialog-quit")
                 .debug_selector(|| "error-dialog-quit".to_string())
+                .flex_none()
                 .role(Role::Button)
                 .aria_label(texts::QUIT_ARIA_LABEL)
                 .px(px(CONTROL_PADDING_X))
@@ -110,6 +112,18 @@ impl ErrorDialog {
             Some(&self.quit_focus),
             ControlLook::button(theme.palette, focus_origin, true),
         )
+    }
+    fn message_box(&self, theme: &crate::theme::Theme) -> impl IntoElement {
+        labeled_body_text(
+            theme,
+            ERROR_DIALOG_MESSAGE_ID,
+            prepare_display_text(&self.message),
+        )
+        .flex_shrink(ERROR_MESSAGE_SHRINK)
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .max_w_full()
+        .overflow_y_scroll()
     }
 }
 
@@ -136,21 +150,21 @@ impl Render for ErrorDialog {
             .on_any_mouse_down(|_event, window, _cx| {
                 window.prevent_default();
             })
-            .child(labeled_heading_text(
-                &theme,
-                ERROR_DIALOG_HEADING_ID,
-                texts::error_heading(self.origin),
-            ))
-            .child(labeled_body_text(
-                &theme,
-                ERROR_DIALOG_MESSAGE_ID,
-                prepare_display_text(&self.message),
-            ))
-            .child(labeled_body_text(
-                &theme,
-                ERROR_DIALOG_LOG_FOLDER_ID,
-                log_folder_line(),
-            ))
+            .child(
+                labeled_heading_text(
+                    &theme,
+                    ERROR_DIALOG_HEADING_ID,
+                    texts::error_heading(self.origin),
+                )
+                .flex_none()
+                .max_w_full(),
+            )
+            .child(self.message_box(&theme))
+            .child(
+                labeled_body_text(&theme, ERROR_DIALOG_LOG_FOLDER_ID, log_folder_line())
+                    .flex_none()
+                    .max_w_full(),
+            )
             .child(quit);
         with_window_focus_watcher(
             div()

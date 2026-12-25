@@ -2,17 +2,23 @@
 
 use gpui::{
     App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
+use crate::error_notice::prepare_display_text;
+use crate::main_window_boot::labeled_body_text;
 use crate::texts;
 use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
 
 pub const HOME_ADD_CONTROL_ID: &str = "home-add-project";
 pub const HOME_RETRY_CONTROL_ID: &str = "home-draft-retry";
 pub const HOME_NOTE_ID: &str = "home-note";
+const HOME_LOADING_TEXT_ID: &str = "home-loading-text";
+const HOME_EMPTY_TEXT_ID: &str = "home-empty-text";
+const HOME_DRAFT_ERROR_TEXT_ID: &str = "home-draft-error-text";
+const HOME_DRAFT_ERROR_MESSAGE_ID: &str = "home-draft-error-message";
 
 pub type ClickAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -39,17 +45,17 @@ pub fn render_home_content(
 }
 
 fn plain_loading(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(body_text(theme, texts::ROUTE_LOADING_TEXT))
+    div().flex().flex_col().items_center().child(body_text(
+        theme,
+        HOME_LOADING_TEXT_ID,
+        texts::ROUTE_LOADING_TEXT,
+    ))
 }
 
 fn render_empty(theme: &Theme, actions: HomeActions<'_>) -> Div {
     let mut view = column()
         .child(heading_text(theme, texts::HOME_EMPTY_HEADING))
-        .child(body_text(theme, texts::HOME_EMPTY_TEXT))
+        .child(body_text(theme, HOME_EMPTY_TEXT_ID, texts::HOME_EMPTY_TEXT))
         .child(control_button(
             theme,
             HOME_ADD_CONTROL_ID,
@@ -61,9 +67,7 @@ fn render_empty(theme: &Theme, actions: HomeActions<'_>) -> Div {
         ));
     if let Some(note) = actions.note {
         view = view.child(
-            body_text(theme, note)
-                .id(HOME_NOTE_ID)
-                .debug_selector(|| HOME_NOTE_ID.to_string()),
+            body_text(theme, HOME_NOTE_ID, note).debug_selector(|| HOME_NOTE_ID.to_string()),
         );
     }
     view
@@ -72,8 +76,16 @@ fn render_empty(theme: &Theme, actions: HomeActions<'_>) -> Div {
 fn render_error(theme: &Theme, message: &str, actions: HomeActions<'_>) -> Div {
     column()
         .child(heading_text(theme, texts::HOME_DRAFT_ERROR_HEADING))
-        .child(body_text(theme, texts::HOME_DRAFT_ERROR_TEXT))
-        .child(body_text(theme, message.to_string()))
+        .child(body_text(
+            theme,
+            HOME_DRAFT_ERROR_TEXT_ID,
+            texts::HOME_DRAFT_ERROR_TEXT,
+        ))
+        .child(body_text(
+            theme,
+            HOME_DRAFT_ERROR_MESSAGE_ID,
+            prepare_display_text(message),
+        ))
         .child(control_button(
             theme,
             HOME_RETRY_CONTROL_ID,
@@ -89,12 +101,12 @@ fn column() -> Div {
     div().flex().flex_col().items_center().gap(px(CONTENT_GAP))
 }
 
-fn body_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
-    let text: gpui::SharedString = text.into();
-    div()
-        .text_size(px(TEXT_SIZE_BODY))
-        .text_color(rgb(theme.palette.foreground))
-        .child(text)
+fn body_text(
+    theme: &Theme,
+    id: &'static str,
+    text: impl Into<gpui::SharedString>,
+) -> Stateful<Div> {
+    labeled_body_text(theme, id, text)
 }
 
 fn heading_text(theme: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {

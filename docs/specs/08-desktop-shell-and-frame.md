@@ -11,6 +11,7 @@ In scope for Slice 1:
 - Main window creation, startup visibility, fatal startup error and window close.
 - Main window default size, minimum size, saved position, size and maximized state.
 - Window title bar, window chrome and window title.
+- The title bar, the edges and the place of the window on Linux.
 - One thread route, its loading, missing and failed results, and the result of an unknown route.
 - The route history, with no control for it in Slice 1.
 - The home route with a project and with no project.
@@ -78,6 +79,7 @@ Use the terms in `00-overview.md`. This spec also uses these local terms.
 - Boot screen. The screen shown in the main window before the app view is ready.
 - Window placement record. The saved position, size and maximized state of the main window.
 - App display name. The name the app uses when no thread is open.
+- Window manager. The part of a Linux system that places the windows and can draw their title bars. On Wayland the compositor does this work.
 
 ## Behaviour
 
@@ -88,11 +90,11 @@ Main window and startup:
 - B3. The main window can show before the local server reports ready. While waiting, it shows the boot screen or the connection state of area 14.
 - B4. The boot screen shows the app icon. During server database migrations it also shows the step count and elapsed time. How the boot screen shows the progress is a build choice.
 - B5. A fatal startup error before the main window shows an error dialog and quits the app.
-- B6. When no saved placement applies, the main window opens at 1100 by 780 logical pixels. It is never larger than the free area of the main display, and it stands in the middle of this area. The free area leaves out the taskbar, the dock and the menu bar. The window cannot shrink below 400 by 360 logical pixels, also when the free area is smaller. This is baseline behaviour.
+- B6. When no saved placement applies, the main window opens at 1100 by 780 logical pixels. It is never larger than the free area of the main display, and it stands in the middle of this area. The free area leaves out the taskbar, the dock and the menu bar. The window cannot shrink below 400 by 360 logical pixels, also when the free area is smaller. This is baseline behaviour. B76 gives the exception on Wayland.
 - B7. The shell saves placement 500 milliseconds after a change and on close. It flushes on quit. Normal bounds save while the window holds the maximized state.
-- B8. The shell restores saved bounds only when the whole rectangle fits one connected display. It allows one pixel at an edge and restores the maximized state.
-- B9. The main window shows no title bar of the operating system. The top bar of the app takes its place.
-- B10. The window buttons sit over the top bar. On macOS they are the native buttons at its left end. On Windows and Linux they are the minimize, maximize and close buttons at its right end. Their symbols there are light with the dark palette and dark with the light palette. How the app draws them is a build choice.
+- B8. The shell restores saved bounds only when the whole rectangle fits one connected display. It allows one pixel at an edge and restores the maximized state. B76 gives the exception on Wayland.
+- B9. The main window shows no title bar of the operating system. The top bar of the app takes its place. B74 gives the exception on Linux.
+- B10. The window buttons sit over the top bar. On macOS they are the native buttons at its left end. On Windows and Linux they are the minimize, maximize and close buttons at its right end. Their symbols there are light with the dark palette and dark with the light palette. How the app draws them is a build choice. B74 says when they do not show on Linux.
 - B11. A drag on the top bar moves the window. A drag that starts on a control of the top bar does not move it.
 - B12. Closing the last window quits the app on Windows and Linux. On macOS the app stays running and activation reopens the main window.
 - B13. The close window shortcut belongs to tabs and panels and does not close the main window.
@@ -183,6 +185,11 @@ Main window and startup:
 - B71. A double click on a free place of the top bar maximizes the window, and a second one restores its size. On macOS the setting of the system for this double click holds. This is baseline behaviour.
 - B72. An error notice that gives a reason has a control that copies this reason. For a short time the control then shows that the copy worked. The notice of `10-thread-creation-and-composer.md` B25 has its own copy action, so it has no such control. The person can also select the text of a notice and copy it. This is baseline behaviour.
 - B73. The control with the keyboard focus can go away, hide or become disabled. When the same control comes back at once, it has the focus again. In a list such as the sidebar, the nearest control in view gets the focus. For a control in the timeline, such as the approve control of an answered card, the composer gets it. In another place, a control in the same area of the window gets it. This is baseline behaviour.
+### Slice 1 clarification: Window frame on Linux
+
+- B74. On Linux the app asks the window manager for a window with no title bar. On X11 some window managers draw their own title bar in spite of this. The app then shows no window buttons and leaves no gap for them, so the window does not show two sets. The top bar, the bar of `07-projects-workspaces.md` B52 and the strip of `15-settings-and-preferences.md` B214 stay, and B11 and B71 hold as before. In each other case the app shows the buttons of B10. On Wayland it always shows them, because many window managers there draw no buttons. This is a rule of Raktar Code, not baseline behaviour. The baseline shows its own window buttons in each case. Some window managers on X11 keep the title bar for themselves and draw none. What the app shows then is a build choice.
+- B75. A person changes the size of the window at its edges and at its corners. This is baseline behaviour. On Linux the app makes these edges itself in each case in which it shows its window buttons. A maximized window has no such edges there, so a press at its edge reaches the control under it. When the window manager draws its own title bar, the frame of the window manager has the edges. The width of the edges is a build choice.
+- B76. On Wayland an app cannot choose or read the place of its window, because the window manager chooses it. So B6, B7 and B8 hold there for the size and the maximized state only. The app ignores a saved place. It uses the saved size when this size fits one connected display. The free area of B6 is the whole display there, when the system names no smaller one. This limit comes from the system, and the baseline has it too.
 
 ## States and transitions
 
@@ -227,7 +234,7 @@ Thread route transitions:
 
 ### Window placement record
 
-- X and Y. Integer logical pixels. Required when saved. Visible as the restored position.
+- X and Y. Integer logical pixels. Required when saved. Visible as the restored position. B76 gives the exception on Wayland.
 - Width and height. Integer logical pixels. Required when saved. Minimum 400 by 360. Visible as the restored size.
 - Maximized. Boolean. Required. Visible as the restored maximized state.
 
@@ -269,7 +276,7 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A2. (B5, E3) Fatal startup error: error dialog and quit.
 - A3. (B6, E1) Start the app with no saved placement on a large display. Check that the window is 1100 by 780 logical pixels large and stands in the middle of the free area. Start the app with no saved placement on a display of 1366 by 768 logical pixels with a taskbar. Check that the window is 1100 logical pixels wide, fills the height of the free area and ends above the taskbar. Check that the settings control of `09-sidebar-and-threads.md` B65 shows. Make the window as small as it goes. Check that it stays at 400 by 360. Save a placement of 1600 by 1000 on a large display. Start the app with the display of 1366 by 768 only. Check the size and the place of B6. Put an invalid value into the window placement record. Start the app again and check the size and the place of B6.
 - A4. (B7, B8, E1) Move, resize, maximize, close, restart, display removal: bounds, maximized state, fallback.
-- A5. (B9, B10, B11) Title bar and top bar per platform: no title bar of the operating system, place and symbols of the window buttons. Check that a drag on the top bar moves the window. Check that a drag from a control of the top bar does not move it.
+- A5. (B9, B10, B11, B74) Title bar and top bar per platform: no title bar of the operating system, place and symbols of the window buttons. Check that a drag on the top bar moves the window. Check that a drag from a control of the top bar does not move it. On Linux with X11, use a window manager that draws its own title bar. Check that the app shows no window buttons and leaves no gap for them. Check the same in the welcome gate and in a narrow settings screen. Check that a drag on the top bar still moves the window. Use a window manager that leaves the title bar to the app. Check that the window buttons show and work. Check the same on Wayland.
 - A6. (B12, B13, E2) Last window close per platform: quit, kept app, reopened window, close shortcut scope.
 - A7. (B14, E4) Thread with project, without project, no thread: title, blank fallback.
 - A8. (B15, B16) Thread route: ids, sidebar, thread content.
@@ -301,8 +308,10 @@ Sidebar visibility is local interface state owned by area 14. This spec owns onl
 - A34. (B63, B64, B65) Move the pointer over a button, a row of the sidebar, a link, a text field and a message. Check the new look of the button and of the row. Check the form of the pointer at each place. Check that a disabled button looks weaker and that a press on it does nothing. Rest the pointer on a control that shows only a sign. Check that a hint names the control. Move the pointer away and check that the hint is gone. Reach the same control with Tab and check the hint again.
 - A35. (B66, B67) Open a thread that is longer than the window. Check that the timeline has a scroll bar. Drag its thumb to the upper end and check that the first rows show. Open a thread with one short message. Check that the timeline has no scroll bar. Type 20 lines into the composer and check that it has one. Open the settings screen in a low window. Check that a long page has a scroll bar. Drag its thumb, and scroll the page with the wheel. Close the screen. Scroll the timeline of a long thread and a long list of the sidebar with the wheel. Let an agent ask for a command that is longer than the box of its card. Reach this box with Tab. Press Page Down and End. Check that the box shows the end of the command.
 - A36. (B68, B69, B70) Type two lines in the composer. Move by word, by line and to both ends, with and without Shift. Select all, copy, cut and paste. Undo and redo each change. Select a word with a double click and a line with a triple click. Type a Chinese sign with an input method and check the mark of the open composition. Let an agent send a text with Chinese signs and an emoji. Check that no empty box shows. Start a screen reader. Go through the window and check the name and the role of each control. Open the settings screen and check the state of a switch. Close the screen. Let a rename of a thread fail. Check that the screen reader reads the new notice with no key press.
-- A37. (B71) On macOS, first set the double click on a title bar to zoom in the system settings. Double-click a free place of the top bar. Check that the window fills the screen. Do it again. Check that the window has its old size and place.
+- A37. (B71, B74) On macOS, first set the double click on a title bar to zoom in the system settings. Double-click a free place of the top bar. Check that the window fills the screen. Do it again. Check that the window has its old size and place. On Linux with X11, do this with both window managers of A5.
 - A38. (B72) Let a rename of a thread fail, so that an error notice with a reason shows. Press its copy control and paste the text into another app. Check that it is the reason of the notice. Select a part of this text with the pointer, copy it and paste it too. Let a send fail while the composer has a new text. Check that its notice has the copy action of `10-thread-creation-and-composer.md` B25 and no second copy control.
+- A39. (B75) Drag each edge and each corner of the window. Check that the size changes there and that the opposite side keeps its place. On Linux, do this on Wayland and with both window managers of A5. Then maximize the window while the app shows its window buttons. Press the close button at its outer corner. Check that the window closes.
+- A40. (B76) On Wayland, use a window manager that lets an app choose the size of its window. Start the app with no saved placement. Check the size of B6. Make the window almost as large as the display, close the app and start it again. Check that the window has this size. Maximize it, close the app and start it again. Check that the window opens in the maximized state.
 
 ## Open questions
 

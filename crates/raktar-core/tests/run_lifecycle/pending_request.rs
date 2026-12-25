@@ -120,6 +120,7 @@ fn decision_state_drops_request_text_after_one_thousand_ended_requests() {
                 detail: detail.clone(),
                 paths_unknown: false,
                 reason: None,
+                tool_item_id: None,
             },
         )
         .expect("pending request");

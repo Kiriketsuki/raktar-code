@@ -299,6 +299,7 @@ async fn apply_pending_request(
         detail: "Run the tests".to_string(),
         paths_unknown: false,
         reason: None,
+        tool_item_id: None,
     };
     let decision = decide_approval_request_pending(&state, &input).expect("pending request");
     let next = apply_all(state, &decision.events);

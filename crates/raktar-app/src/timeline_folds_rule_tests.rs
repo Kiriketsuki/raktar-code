@@ -749,6 +749,28 @@ fn b18_group_name_tells_a_failed_last_call() {
 }
 
 #[test]
+fn b18_b19_linked_decline_stays_below_final_and_names_declined() {
+    for status in ["failed", "completed", "cancelled"] {
+        let req_body = json!({"request_id": "q1", "tool_item_id": "c1",
+            "approval_decision": "decline"});
+        let req = item("q1", "r1", 4, "approval_request", "cancelled", req_body);
+        let cmd_row = item("c1", "r1", 3, "command", status, json!({"title": "c1"}));
+        let items = vec![
+            message("u1", "r1", 1, "user", "completed", "start"),
+            message("a1", "r1", 2, "assistant", "completed", "final"),
+            cmd_row.clone(),
+            req.clone(),
+        ];
+        let out = folded(&[ended("r1", 12)], &items, &BTreeSet::new());
+        assert!(has_id(&out.rows, "c1"), "{status}");
+        let name = group_name(vec![cmd_row, req]);
+        assert!(name.contains("1 command"), "{status}: {name}");
+        assert!(name.ends_with(texts::STATE_DECLINED), "{status}: {name}");
+        assert!(!name.contains(texts::STATE_FAILED), "{status}: {name}");
+    }
+}
+
+#[test]
 fn b18_group_name_tells_a_declined_last_call() {
     let name = group_name(vec![cmd("c1", 2), declined_cmd("c2", 3)]);
     assert!(name.ends_with(texts::STATE_DECLINED), "{name}");

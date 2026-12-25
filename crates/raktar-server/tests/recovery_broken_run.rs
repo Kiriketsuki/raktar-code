@@ -404,6 +404,7 @@ fn seed(store: &mut Store, identity: &str) {
             detail: String::new(),
             paths_unknown: false,
             reason: None,
+            tool_item_id: None,
         },
     )
     .expect("healthy pending request");

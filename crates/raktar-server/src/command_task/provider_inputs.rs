@@ -141,11 +141,16 @@ async fn handle_approval_provider_input(
             thread_id,
             run_id,
             request_id,
+            turn_id,
+            tool_item_id,
             kind,
             detail,
             paths_unknown,
             reason,
         } => {
+            let tool_item_id = tool_item_id
+                .as_deref()
+                .map(|id| namespaced_item_id(&turn_id, id));
             handle_approval_requested(
                 state,
                 context,
@@ -156,6 +161,7 @@ async fn handle_approval_provider_input(
                 detail,
                 paths_unknown,
                 reason,
+                tool_item_id,
             )
             .await
         }
@@ -428,6 +434,7 @@ async fn handle_approval_requested(
     detail: String,
     paths_unknown: bool,
     reason: Option<String>,
+    tool_item_id: Option<String>,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
         return Ok((state, ProviderInputReply::CommitFailed));
@@ -450,6 +457,7 @@ async fn handle_approval_requested(
         detail,
         paths_unknown,
         reason,
+        tool_item_id,
     };
     let result = decide_approval_request_pending(&state, &input);
     commit_provider_decision(

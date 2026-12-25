@@ -359,7 +359,7 @@ It proves spec 08 A2 for a fatal startup error, the error dialog and quit.
 It proves part of A4 for the saved placement file and the restored position and size.
 It proves part of A5 for the light window buttons on the dark palette and for top bar drag.
 It proves part of A6 for the app and server quit on window close.
-It does not check boot screen timing, migration progress, move or resize on Windows, maximize on Windows or display removal.
+It does not check boot screen timing, migration progress, resize on Windows or display removal.
 It does not check the macOS keep or every pixel of a picture.
 The pictures show the wide window, the narrow window, the fatal startup dialog and the open overlay when the key press works.
 It does not run on each pull request.

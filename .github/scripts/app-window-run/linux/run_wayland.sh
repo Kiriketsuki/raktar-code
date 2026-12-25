@@ -199,56 +199,87 @@ wayland_press_start_without_agent() {
 wayland_drag_cursor() {
     local x0="$1" y0="$2" x1="$3" y1="$4" log_file="$5"
     local xm=$(((x0 + x1) / 2)) ym=$(((y0 + y1) / 2))
-    {
-        printf 'wayland_drag (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xm" "$ym" "$x1" "$y1"
-        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x0 $y0" 2>&1 || true
-        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor press button1' 2>&1 || true
-        sleep 0.15
-        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $xm $ym" 2>&1 || true
-        sleep 0.20
-        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x1 $y1" 2>&1 || true
-        sleep 0.15
-        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor release button1' 2>&1 || true
-    } >> "$log_file" 2>&1
+    printf 'wayland_drag (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xm" "$ym" "$x1" "$y1" >> "$log_file"
+    if ! SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x0 $y0" >>"$log_file" 2>&1; then
+        return 1
+    fi
+    if ! SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor press button1' >>"$log_file" 2>&1; then
+        return 1
+    fi
+    sleep 0.15
+    if ! SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $xm $ym" >>"$log_file" 2>&1; then
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor release button1' >>"$log_file" 2>&1 || true
+        return 1
+    fi
+    sleep 0.20
+    if ! SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $x1 $y1" >>"$log_file" 2>&1; then
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor release button1' >>"$log_file" 2>&1 || true
+        return 1
+    fi
+    sleep 0.15
+    if ! SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg 'seat - cursor release button1' >>"$log_file" 2>&1; then
+        return 1
+    fi
+    return 0
 }
 
 wayland_check_top_bar_drag() {
     local app_pid="$1" wx="$2" wy="$3" ww="$4" wh="$5"
-    local drag_x=$((wx + ww / 2)) drag_y=$((wy + 18))
-    local info='' wid=0 nx=0 ny=0 nw=0 nh=0 ctrl_x=0 ctrl_y=0
+    local pts='' free_x=0 free_y=0 ctrl_x=0 ctrl_y=0 dx=0 dy=0
+    local info='' wid=0 nx=0 ny=0 nw=0 nh=0 verdict=''
 
     : > "$LOG_DIR/wayland-drag.log"
-    wayland_drag_cursor "$drag_x" "$drag_y" $((drag_x + 40)) $((drag_y + 25)) "$LOG_DIR/wayland-drag.log"
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/wayland-drag.log")"; then
+        failure_add 'Wayland (sway): could not compute top-bar drag points.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+    if ! wayland_drag_cursor "$free_x" "$free_y" $((free_x + dx)) $((free_y + dy)) "$LOG_DIR/wayland-drag.log"; then
+        summary_add '- Wayland (sway) top-bar drag (08 B11, A5): runner could not send virtual cursor drag via swaymsg. Continuing.'
+        return 0
+    fi
     sleep 0.5
     info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
     if [ -z "$info" ]; then
-        summary_add '- Wayland (sway) top-bar drag: could not read window node after drag. Continuing.'
-        return 0
+        summary_add '- Wayland (sway) top-bar drag: could not read window node after drag.'
+        failure_add 'Wayland (sway): could not read window node after top-bar drag.'
+        return 1
     fi
     read -r wid nx ny nw nh <<< "$info"
-    if [ "$nx" -eq "$wx" ] && [ "$ny" -eq "$wy" ]; then
-        summary_add "- Wayland (sway) top-bar drag (08 B11, A5): runner could not move the floating window with virtual cursor drag (stayed at ($wx,$wy)). Continuing."
+    if ! verdict="$("$CHECK_VIEWS_BIN" drag-verdict moved "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+        summary_add "- Wayland (sway) top-bar drag (08 B11, A5): runner could not move the floating window with virtual cursor drag ($verdict). Continuing."
         return 0
     fi
-    summary_add "- Wayland (sway) top-bar drag (08 B11, A5) moved window from ($wx,$wy) to ($nx,$ny)."
+    summary_add "- Wayland (sway) top-bar drag (08 B11, A5) moved window ($verdict)."
     wx="$nx"
     wy="$ny"
-    ctrl_x=$((wx + 23))
-    ctrl_y=$((wy + 18))
-    wayland_drag_cursor "$ctrl_x" "$ctrl_y" $((ctrl_x + 40)) $((ctrl_y + 25)) "$LOG_DIR/wayland-drag.log"
+    ww="$nw"
+    wh="$nh"
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/wayland-drag.log")"; then
+        failure_add 'Wayland (sway): could not compute control drag points.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+    if ! wayland_drag_cursor "$ctrl_x" "$ctrl_y" $((ctrl_x + dx)) $((ctrl_y + dy)) "$LOG_DIR/wayland-drag.log"; then
+        summary_add '- Wayland (sway) top-bar control drag command failed.'
+        failure_add 'Wayland (sway): swaymsg failed during top-bar control drag.'
+        return 1
+    fi
     sleep 0.5
     info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
-    if [ -n "$info" ]; then
-        read -r wid nx ny nw nh <<< "$info"
-        if [ "$nx" -eq "$wx" ] && [ "$ny" -eq "$wy" ]; then
-            summary_add "- Wayland (sway) top-bar control drag (08 B11, A5) kept window at ($wx,$wy)."
-        else
-            summary_add "- Wayland (sway) top-bar control drag moved window from ($wx,$wy) to ($nx,$ny)."
-            failure_add 'Wayland (sway): top-bar control drag moved the window.'
-            return 1
-        fi
+    if [ -z "$info" ]; then
+        summary_add '- Wayland (sway) top-bar control drag: could not read window node after control drag.'
+        failure_add 'Wayland (sway): could not read window node after top-bar control drag.'
+        return 1
     fi
-    return 0
+    read -r wid nx ny nw nh <<< "$info"
+    if verdict="$("$CHECK_VIEWS_BIN" drag-verdict stayed "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+        summary_add "- Wayland (sway) top-bar control drag (08 B11, A5) kept window ($verdict)."
+        return 0
+    fi
+    summary_add "- Wayland (sway) top-bar control drag moved window ($verdict)."
+    failure_add 'Wayland (sway): top-bar control drag moved the window.'
+    return 1
 }
 
 wayland_resize_floating() {

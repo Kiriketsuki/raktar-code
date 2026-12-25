@@ -32,32 +32,26 @@ x11_wait_for_error_dialog() {
 fatal_startup_verify_logs() {
     local fatal_data="$1"
     local log_files=()
-    local f='' ok=0
+    local f=''
     if [ -d "$fatal_data/raktar-code/logs" ]; then
         for f in "$fatal_data/raktar-code/logs"/server-log-*.log; do
             [ -f "$f" ] && log_files+=("$f")
         done
     fi
+    [ -f "$LOG_DIR/x11-fatal-app-stdout.log" ] && log_files+=("$LOG_DIR/x11-fatal-app-stdout.log")
+    [ -f "$LOG_DIR/x11-fatal-app-stderr.log" ] && log_files+=("$LOG_DIR/x11-fatal-app-stderr.log")
     if [ "${#log_files[@]}" -eq 0 ]; then
         summary_add '- Fatal startup error (A2): no app log file was written.'
         failure_add 'Fatal startup error (A2): app log file missing.'
         return 1
     fi
-    if "$CHECK_VIEWS_BIN" log-has-marker 'event=error_window' "${log_files[@]}" >"$LOG_DIR/x11-fatal-log-event.txt" 2>&1 \
-        && "$CHECK_VIEWS_BIN" log-has-marker 'origin=startup' "${log_files[@]}" >"$LOG_DIR/x11-fatal-log-origin.txt" 2>&1; then
-        summary_add "- Fatal startup error (A2) log verified ($(head -n 1 "$LOG_DIR/x11-fatal-log-event.txt"), $(head -n 1 "$LOG_DIR/x11-fatal-log-origin.txt"))."
-    else
-        summary_add '- Fatal startup error (A2) log markers missing.'
-        failure_add 'Fatal startup error (A2): app log did not record event=error_window origin=startup.'
-        ok=1
+    if "$CHECK_VIEWS_BIN" fatal-startup-logs "${log_files[@]}" >"$LOG_DIR/x11-fatal-logs-check.txt" 2>&1; then
+        summary_add "- Fatal startup error (A2) log verified ($(head -n 1 "$LOG_DIR/x11-fatal-logs-check.txt"))."
+        return 0
     fi
-    if "$CHECK_VIEWS_BIN" log-has-marker 'panic location=' "${log_files[@]}" >/dev/null 2>&1 \
-        || "$CHECK_VIEWS_BIN" log-has-marker 'panicked at' "${log_files[@]}" >/dev/null 2>&1; then
-        summary_add '- Fatal startup error (A2) log contains a panic.'
-        failure_add 'Fatal startup error (A2): app log contains a panic.'
-        ok=1
-    fi
-    return "$ok"
+    summary_add "- Fatal startup error (A2) log check failed ($(head -n 1 "$LOG_DIR/x11-fatal-logs-check.txt" 2>/dev/null || printf 'no stats'))."
+    failure_add 'Fatal startup error (A2): app log check failed.'
+    return 1
 }
 
 fatal_startup_verify_and_quit() {
@@ -67,11 +61,9 @@ fatal_startup_verify_and_quit() {
     summary_add "- Fatal startup error (08 B5, E3, A2) window opened: id=$win_id title='$EXPECTED_TITLE' class='$EXPECTED_CLASS'"
     win_count="$(x11_count_visible_windows "$app_pid")"
     if [ "$win_count" -ne 1 ]; then
-        summary_add "- Fatal startup error (A2) visible window count=$win_count (expected 1)."
+        summary_add "- Fatal startup error (A2) initial visible window count=$win_count (expected 1)."
         failure_add "Fatal startup error (A2): expected 1 visible window, saw $win_count."
         ok=1
-    else
-        summary_add '- Fatal startup error (A2) visible window count is 1 (no main window opened).'
     fi
 
     if ! geom="$(x11_window_geometry "$win_id")"; then
@@ -81,13 +73,6 @@ fatal_startup_verify_and_quit() {
         return 1
     fi
     read -r wx wy ww wh <<< "$geom"
-
-    leftover="$(find_leftover_server_pids "$ACTIVE_APP_SID" "$REAL_SERVER_BIN")"
-    if [ -n "$leftover" ]; then
-        summary_add "- Fatal startup error (A2) unexpected raktar-server pids: $leftover"
-        failure_add "Fatal startup error (A2): raktar-server started despite missing binary override ($leftover)."
-        ok=1
-    fi
 
     if btn="$(x11_wait_for_error_dialog "$wx" "$wy" "$ww" "$wh" "$app_pid")"; then
         read -r qx qy <<< "$btn"
@@ -100,13 +85,39 @@ fatal_startup_verify_and_quit() {
         return 1
     fi
 
+    win_count="$(x11_count_visible_windows "$app_pid")"
+    leftover="$(find_leftover_server_pids "$ACTIVE_APP_SID" "$REAL_SERVER_BIN")"
+    if [ "$win_count" -ne 1 ]; then
+        summary_add "- Fatal startup error (A2) pre-Quit visible window count=$win_count (expected 1)."
+        failure_add "Fatal startup error (A2): expected 1 visible window before Quit, saw $win_count."
+        ok=1
+    else
+        summary_add '- Fatal startup error (A2) visible window count is 1 before Quit (no main window opened).'
+    fi
+    if [ -n "$leftover" ]; then
+        summary_add "- Fatal startup error (A2) unexpected raktar-server pids before Quit: $leftover"
+        failure_add "Fatal startup error (A2): raktar-server started despite missing binary override ($leftover)."
+        ok=1
+    fi
+    if ! kill -0 "$app_pid" 2>/dev/null; then
+        summary_add '- Fatal startup error (A2) app exited before clicking Quit.'
+        failure_add 'Fatal startup error (A2): app exited before clicking Quit.'
+        return 1
+    fi
+
     x11_capture_windows_to "$win_id" "$LOG_DIR/x11-fatal-startup-windows.txt"
     {
         printf 'window_geom=%s %s %s %s\n' "$wx" "$wy" "$ww" "$wh"
         printf 'quit_click=%s %s\n' "$qx" "$qy"
         DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$qx" "$qy" click 1 2>&1 || true
     } > "$LOG_DIR/x11-fatal-quit-click.log" 2>&1
+    if ! DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$qx" "$qy" click 1 >>"$LOG_DIR/x11-fatal-quit-click.log" 2>&1; then
+        summary_add '- Fatal startup error (A2) xdotool click on Quit failed.'
+        failure_add 'Fatal startup error (A2): xdotool click on Quit returned non-zero.'
+        terminate_pid_bounded "$app_pid" 3
+        ACTIVE_APP_PID=''
+        return 1
+    fi
 
     if wait_for_process_exit "$app_pid" "$CLOSE_WAIT_SECONDS"; then
         wait "$app_pid" || app_rc=$?

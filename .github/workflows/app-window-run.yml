@@ -45,7 +45,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-window-run-${{ github.ref }}
+  group: app-window-run-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
@@ -67,10 +67,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server (debug)
         if: ${{ (inputs.profile || 'debug') == 'debug' }}
-        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture
+        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture --example window_picture_check
       - name: Build the app and the server (release)
         if: ${{ inputs.profile == 'release' }}
-        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent
+        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check
       - name: Run the app in a window
         shell: pwsh
         env:

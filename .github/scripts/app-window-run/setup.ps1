@@ -12,6 +12,8 @@ $AppRelativePath = 'target\debug\raktar.exe'
 $ServerRelativePath = 'target\debug\raktar-server.exe'
 $FakeAgentRelativePath = 'target\debug\raktar-fake-agent.exe'
 $FakeAgentReleaseRelativePath = 'target\release\raktar-fake-agent.exe'
+$WindowPictureCheckRelativePath = 'target\debug\examples\window_picture_check.exe'
+$WindowPictureCheckReleaseRelativePath = 'target\release\examples\window_picture_check.exe'
 $SecretPattern = '[0-9a-fA-F]{64}'
 $RestorePlacement = @{ X = 60; Y = 40; Width = 800; Height = 600; Maximized = $false }
 $OffDisplayPlacement = @{ X = 5000; Y = 5000; Width = 800; Height = 600; Maximized = $false }

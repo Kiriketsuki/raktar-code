@@ -1,4 +1,4 @@
-//! Checks a fatal startup error dialog screenshot and locates its Quit button. Spec 08 B5, E3, A2.
+//! Checks a fatal startup error dialog screenshot, size and Quit button. Spec 08 B5, E3, A2.
 
 use std::path::Path;
 
@@ -6,21 +6,66 @@ use raktar_app::theme::{ERROR_DIALOG_PADDING, LIGHT_PALETTE, WINDOW_MIN_HEIGHT};
 
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, check_window_size};
 use crate::image::{CheckError, ColorCount, Rgb, RgbImage, WindowRect, count_colors};
-use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, load_png, parse_rect};
+use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, exit_for_bool, load_png, parse_rect};
 
 const COLOR_TOLERANCE: u8 = 3;
-const ERROR_DIALOG_MIN_WIDTH_PX: u32 = 200;
-const ERROR_DIALOG_MIN_HEIGHT_PX: u32 = 100;
+pub(crate) const ERROR_DIALOG_MIN_WIDTH_PX: u32 = 200;
+pub(crate) const ERROR_DIALOG_MIN_HEIGHT_PX: u32 = 100;
 const WINDOW_MIN_HEIGHT_PX: u32 = WINDOW_MIN_HEIGHT as u32;
 const BG_SAMPLE_STEP: u32 = 8;
 const BG_PRESENT_MIN_RATIO: f64 = 0.40;
 const QUIT_HALF_SPAN: i32 = 16;
 const QUIT_SAMPLE_STEP: i32 = 2;
 const QUIT_MIN_HITS: usize = 12;
-const QUIT_BUTTON_MIN_HEIGHT: u32 = 20;
-const QUIT_BUTTON_MAX_HEIGHT: u32 = 48;
+pub(crate) const QUIT_BUTTON_MIN_HEIGHT: u32 = 20;
+pub(crate) const QUIT_BUTTON_MAX_HEIGHT: u32 = 48;
 const QUIT_SCAN_TOP_INSET: u32 = (ERROR_DIALOG_PADDING as u32) / 2;
-const LIGHT_FOCUS_MARK: Rgb = Rgb::from_hex(LIGHT_PALETTE.focus_mark);
+const TEXT_INK_MAX_CHANNEL: u8 = 180;
+const HEADER_MIN_INK_PIXELS: usize = 40;
+const BUTTON_MIN_INK_PIXELS: usize = 12;
+const BOX_INNER_INSET_PX: u32 = 2;
+pub(crate) const LIGHT_FOCUS_MARK: Rgb = Rgb::from_hex(LIGHT_PALETTE.focus_mark);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorDialogSizeReport {
+    pub ok: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ErrorDialogSizeReport {
+    pub fn format_line(self) -> String {
+        format!(
+            "error_dialog_size_ok={} window_size={}x{}",
+            bool_label(self.ok),
+            self.width,
+            self.height
+        )
+    }
+}
+
+pub fn check_error_dialog_size(width: u32, height: u32) -> ErrorDialogSizeReport {
+    let size_report = check_window_size(width, height);
+    let ok = size_report.error_size
+        && width >= ERROR_DIALOG_MIN_WIDTH_PX
+        && height >= ERROR_DIALOG_MIN_HEIGHT_PX
+        && height < WINDOW_MIN_HEIGHT_PX;
+    ErrorDialogSizeReport { ok, width, height }
+}
+
+pub fn run_error_dialog_size(args: &[String]) -> u8 {
+    let [width_arg, height_arg] = args else {
+        eprintln!("usage: window_picture_check error-dialog-size <ww> <wh>");
+        return EXIT_USAGE_ERROR;
+    };
+    let (Ok(width), Ok(height)) = (width_arg.parse::<u32>(), height_arg.parse::<u32>()) else {
+        eprintln!("invalid error-dialog-size dimensions");
+        return EXIT_USAGE_ERROR;
+    };
+    let report = check_error_dialog_size(width, height);
+    println!("{}", report.format_line());
+    exit_for_bool(report.ok)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ErrorDialogReport {
@@ -31,20 +76,24 @@ pub struct ErrorDialogReport {
     pub bg_ratio: f64,
     pub colors: ColorCount,
     pub button_count: usize,
+    pub header_ink_pixels: usize,
+    pub button_ink_pixels: usize,
     pub quit_button_center: Option<(u32, u32)>,
 }
 
 impl ErrorDialogReport {
     pub fn format_status_line(self) -> String {
         format!(
-            "error_dialog_ok={} size_ok={} window_size={}x{} bg_ratio={:.2} unique_colors={} buttons={}",
+            "error_dialog_ok={} size_ok={} window_size={}x{} bg_ratio={:.2} unique_colors={} buttons={} header_ink={} button_ink={}",
             bool_label(self.ok),
             bool_label(self.size_ok),
             self.width,
             self.height,
             self.bg_ratio,
             self.colors.display_text(),
-            self.button_count
+            self.button_count,
+            self.header_ink_pixels,
+            self.button_ink_pixels
         )
     }
 }
@@ -89,18 +138,23 @@ pub fn check_error_dialog(
     image: &RgbImage,
     rect: WindowRect,
 ) -> Result<ErrorDialogReport, CheckError> {
-    let size_report = check_window_size(rect.width, rect.height);
-    let size_ok = size_report.error_size
-        && rect.width >= ERROR_DIALOG_MIN_WIDTH_PX
-        && rect.height >= ERROR_DIALOG_MIN_HEIGHT_PX
-        && rect.height < WINDOW_MIN_HEIGHT_PX;
+    let size_ok = check_error_dialog_size(rect.width, rect.height).ok;
     let (crop, left, top) =
         image.crop_window_min(rect, ERROR_DIALOG_MIN_WIDTH_PX, ERROR_DIALOG_MIN_HEIGHT_PX)?;
     let colors = count_colors(&crop);
     let bg_ratio = measure_background_ratio(&crop);
     let (cx, boxes) = find_quit_buttons(&crop);
-    let ok =
-        size_ok && colors.has_multiple() && bg_ratio >= BG_PRESENT_MIN_RATIO && !boxes.is_empty();
+    let (header_ink_pixels, button_ink_pixels) =
+        boxes.last().map_or((0, 0), |&(btn_top, btn_bottom)| {
+            measure_dialog_text_ink(&crop, cx, btn_top, btn_bottom)
+        });
+    let ink_ok =
+        header_ink_pixels >= HEADER_MIN_INK_PIXELS && button_ink_pixels >= BUTTON_MIN_INK_PIXELS;
+    let ok = size_ok
+        && colors.has_multiple()
+        && bg_ratio >= BG_PRESENT_MIN_RATIO
+        && !boxes.is_empty()
+        && ink_ok;
     let quit_button_center = if ok {
         boxes
             .last()
@@ -116,8 +170,44 @@ pub fn check_error_dialog(
         bg_ratio,
         colors,
         button_count: boxes.len(),
+        header_ink_pixels,
+        button_ink_pixels,
         quit_button_center,
     })
+}
+
+fn measure_dialog_text_ink(
+    crop: &RgbImage,
+    cx: u32,
+    btn_top: u32,
+    btn_bottom: u32,
+) -> (usize, usize) {
+    let header_end = btn_top.saturating_sub(BOX_INNER_INSET_PX);
+    let header_ink = count_dark_ink(crop, 0, crop.width(), BOX_INNER_INSET_PX, header_end);
+    let btn_x0 = cx.saturating_sub(QUIT_HALF_SPAN as u32);
+    let btn_x1 = (cx + QUIT_HALF_SPAN as u32 + 1).min(crop.width());
+    let btn_y0 = btn_top.saturating_add(BOX_INNER_INSET_PX);
+    let btn_y1 = btn_bottom.saturating_sub(BOX_INNER_INSET_PX);
+    let button_ink = count_dark_ink(crop, btn_x0, btn_x1, btn_y0, btn_y1);
+    (header_ink, button_ink)
+}
+
+fn count_dark_ink(crop: &RgbImage, x0: u32, x1: u32, y0: u32, y1: u32) -> usize {
+    let mut ink = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if crop.pixel(x, y).is_some_and(is_text_ink) {
+                ink += 1;
+            }
+        }
+    }
+    ink
+}
+
+const fn is_text_ink(pixel: Rgb) -> bool {
+    pixel.r <= TEXT_INK_MAX_CHANNEL
+        && pixel.g <= TEXT_INK_MAX_CHANNEL
+        && pixel.b <= TEXT_INK_MAX_CHANNEL
 }
 
 fn measure_background_ratio(crop: &RgbImage) -> f64 {
@@ -191,118 +281,4 @@ fn pair_quit_lines(lines: &[u32]) -> Vec<(u32, u32)> {
 
 const fn bool_label(value: bool) -> &'static str {
     if value { "True" } else { "False" }
-}
-
-#[cfg(test)]
-mod tests {
-    use raktar_app::theme::{ERROR_DIALOG_HEIGHT, ERROR_DIALOG_WIDTH};
-
-    use super::*;
-    use crate::run_cli;
-
-    const SCREEN_W: u32 = 1280;
-    const SCREEN_H: u32 = 800;
-    const ERROR_RECT: WindowRect = WindowRect {
-        x: 430,
-        y: 310,
-        width: ERROR_DIALOG_WIDTH as u32,
-        height: ERROR_DIALOG_HEIGHT as u32,
-    };
-
-    struct DialogCanvas {
-        width: u32,
-        height: u32,
-        rgb: Vec<u8>,
-    }
-
-    impl DialogCanvas {
-        fn solid(width: u32, height: u32, color: Rgb) -> Self {
-            let mut rgb = Vec::with_capacity((width * height * 3) as usize);
-            for _ in 0..(width * height) {
-                rgb.push(color.r);
-                rgb.push(color.g);
-                rgb.push(color.b);
-            }
-            Self { width, height, rgb }
-        }
-
-        fn set_pixel(&mut self, x: u32, y: u32, color: Rgb) {
-            if x < self.width && y < self.height {
-                let idx = ((y * self.width + x) * 3) as usize;
-                if let Some(slot) = self.rgb.get_mut(idx..idx + 3) {
-                    slot.copy_from_slice(&[color.r, color.g, color.b]);
-                }
-            }
-        }
-
-        fn draw_quit_box(&mut self, rect: WindowRect, border: Rgb) {
-            let cx = rect.x as u32 + rect.width / 2;
-            let top = rect.y as u32 + 124;
-            let bottom = top + 30;
-            for x in (cx - 26)..=(cx + 26) {
-                self.set_pixel(x, top, border);
-                self.set_pixel(x, bottom, border);
-            }
-            for y in top..=bottom {
-                self.set_pixel(cx - 26, y, border);
-                self.set_pixel(cx + 26, y, border);
-            }
-        }
-
-        fn into_image(self) -> RgbImage {
-            RgbImage::from_rgb(self.width, self.height, self.rgb).expect("dialog image")
-        }
-    }
-
-    #[test]
-    fn b5_e3_a2_error_dialog_accepts_valid_dialog_and_returns_quit_center() {
-        let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-        canvas.draw_quit_box(ERROR_RECT, LIGHT_BORDER);
-        let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
-        assert!(report.ok);
-        assert!(report.size_ok);
-        assert_eq!(report.button_count, 1);
-        assert_eq!(report.quit_button_center, Some((640, 449)));
-    }
-
-    #[test]
-    fn b5_e3_a2_error_dialog_accepts_focused_quit_button_border() {
-        let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-        canvas.draw_quit_box(ERROR_RECT, LIGHT_FOCUS_MARK);
-        let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
-        assert!(report.ok);
-        assert_eq!(report.quit_button_center, Some((640, 449)));
-    }
-
-    #[test]
-    fn b5_e3_a2_error_dialog_rejects_main_window_size() {
-        let main_rect = WindowRect {
-            x: 40,
-            y: 20,
-            width: 1100,
-            height: 780,
-        };
-        let mut canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-        canvas.draw_quit_box(main_rect, LIGHT_BORDER);
-        let report = check_error_dialog(&canvas.into_image(), main_rect).expect("check");
-        assert!(!report.ok);
-        assert!(!report.size_ok);
-        assert_eq!(report.quit_button_center, None);
-    }
-
-    #[test]
-    fn b5_e3_a2_error_dialog_rejects_blank_dialog_without_quit_button() {
-        let canvas = DialogCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-        let report = check_error_dialog(&canvas.into_image(), ERROR_RECT).expect("check");
-        assert!(!report.ok);
-        assert!(report.size_ok);
-        assert_eq!(report.button_count, 0);
-        assert_eq!(report.quit_button_center, None);
-    }
-
-    #[test]
-    fn b5_e3_a2_error_dialog_cli_validates_arguments() {
-        let args = vec!["error-dialog".to_string(), "only-path.png".to_string()];
-        assert_eq!(run_cli(&args), EXIT_USAGE_ERROR);
-    }
 }

@@ -1,8 +1,5 @@
-$TopBarDragDeltaXLogical = 80.0
-$TopBarDragDeltaYLogical = 50.0
 $TopBarDragSteps = 10
 $TopBarDragSettleMilliseconds = 400
-$SidebarToggleCenterXLogical = 23.0
 
 function Send-TopBarDrag {
     param(
@@ -24,30 +21,36 @@ function Send-TopBarDrag {
     }
 }
 
-function Get-SidebarToggleScreenPoint {
-    param([IntPtr]$Handle, $Metrics)
+function Find-SidebarToggleElement {
+    param([IntPtr]$Handle)
     $toggle = Find-WindowElementById -Handle $Handle -AutomationId 'sidebar-toggle'
-    if ($null -eq $toggle) {
-        $found = @(Find-WindowElementsMatching -Handle $Handle -ControlTypeName 'Button' -NameContains 'sidebar')
-        if ($found.Count -gt 0) {
-            $toggle = $found[0]
+    if ($null -ne $toggle -and (Test-ElementHasValidBounds -Element $toggle)) {
+        return $toggle
+    }
+    $found = @(Find-WindowElementsMatching -Handle $Handle -ControlTypeName 'Button' -NameContains 'sidebar')
+    foreach ($candidate in $found) {
+        if (Test-ElementHasValidBounds -Element $candidate) {
+            return $candidate
         }
     }
-    if ($null -ne $toggle) {
-        $bounds = Get-ElementBounds -Element $toggle
-        if ($null -ne $bounds) {
-            return [pscustomobject]@{
-                X = [int][Math]::Round($bounds.Left + $bounds.Width / 2.0)
-                Y = [int][Math]::Round($bounds.Top + $bounds.Height / 2.0)
-                Source = 'uia'
-            }
-        }
+    return $null
+}
+
+function Wait-SidebarToggleElement {
+    param([IntPtr]$Handle, [double]$TimeoutSeconds = 10.0)
+    Initialize-UiAutomationTypes
+    return Wait-WindowCondition -TimeoutSeconds $TimeoutSeconds -Condition {
+        return (Find-SidebarToggleElement -Handle $Handle)
     }
-    $scale = $Metrics.Dpi / 96.0
+}
+
+function Get-ElementCenterPoint {
+    param($Element)
+    $bounds = Get-ElementBounds -Element $Element
+    if ($null -eq $bounds) { return $null }
     return [pscustomobject]@{
-        X = [int][Math]::Round($Metrics.PhysicalClientX + $SidebarToggleCenterXLogical * $scale)
-        Y = [int][Math]::Round($Metrics.PhysicalClientY + ($TopBarHeightLogical / 2.0) * $scale)
-        Source = 'layout'
+        X = [int][Math]::Round($bounds.Left + $bounds.Width / 2.0)
+        Y = [int][Math]::Round($bounds.Top + $bounds.Height / 2.0)
     }
 }
 
@@ -65,47 +68,87 @@ function Invoke-TopBarDragRun {
         return
     }
     Start-Sleep -Seconds $SettleSeconds
-    if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
-        Add-SummaryLine '- Top bar drag (08 B11, A5): skipped because the runner did not leave the welcome gate.'
+    try {
+        if (-not (Leave-WelcomeGate -Handle $run.Handle)) {
+            Add-SummaryLine '- Top bar drag (08 B11, A5): runner did not leave the welcome gate.'
+            Add-Failure 'Top bar drag (08 B11, A5): Leave-WelcomeGate failed.'
+            return
+        }
+        $toggleInitial = Wait-SidebarToggleElement -Handle $run.Handle -TimeoutSeconds 10.0
+        if ($null -eq $toggleInitial) {
+            Add-SummaryLine '- Top bar drag (08 B11, A5): sidebar-toggle control was not found via UI Automation.'
+            Add-Failure 'Top bar drag (08 B11, A5): sidebar-toggle control was not found.'
+            return
+        }
+
+        $before = Get-WindowMetrics -Handle $run.Handle
+        $pointsResult = Invoke-WindowPictureCheck -Arguments @(
+            'drag-points',
+            [string]$before.PhysicalClientX,
+            [string]$before.PhysicalClientY,
+            [string]$before.ClientWidth,
+            [string]$before.ClientHeight,
+            [string]$before.Dpi
+        )
+        if ($pointsResult.ExitCode -ne 0) {
+            Add-Failure "Top bar drag (08 B11, A5): drag-points failed ($($pointsResult.Output))."
+            return
+        }
+        $parts = $pointsResult.Output -split '\s+'
+        $freeX = [int]$parts[0]
+        $freeY = [int]$parts[1]
+        $dx = [int]$parts[4]
+        $dy = [int]$parts[5]
+
+        $sentFree = Send-TopBarDrag -Handle $run.Handle -StartX $freeX -StartY $freeY -EndX ($freeX + $dx) -EndY ($freeY + $dy)
+        if (-not $sentFree) {
+            Add-SummaryLine '- Top bar drag (08 B11, A5): runner could not send synthetic pointer input. Continuing.'
+            return
+        }
+        Start-Sleep -Milliseconds $TopBarDragSettleMilliseconds
+        $afterFree = Get-WindowMetrics -Handle $run.Handle
+        $freeVerdict = Invoke-WindowPictureCheck -Arguments @(
+            'drag-verdict',
+            'moved',
+            [string]$before.Left,
+            [string]$before.Top,
+            [string]$afterFree.Left,
+            [string]$afterFree.Top
+        )
+        Add-SummaryLine "- Top bar drag (08 B11, A5): free top bar drag $($freeVerdict.Output)."
+        if ($freeVerdict.ExitCode -ne 0) {
+            Add-Failure "Top bar drag (08 B11, A5): sent free top bar drag did not move the window ($($freeVerdict.Output))."
+            return
+        }
+
+        $toggleAfter = Wait-SidebarToggleElement -Handle $run.Handle -TimeoutSeconds 5.0
+        $ctrlPt = if ($null -ne $toggleAfter) { Get-ElementCenterPoint -Element $toggleAfter } else { $null }
+        if ($null -eq $ctrlPt) {
+            Add-Failure 'Top bar drag (08 B11, A5): sidebar-toggle control was not found after move.'
+            return
+        }
+        $sentCtrl = Send-TopBarDrag -Handle $run.Handle -StartX $ctrlPt.X -StartY $ctrlPt.Y -EndX ($ctrlPt.X + $dx) -EndY ($ctrlPt.Y + $dy)
+        if (-not $sentCtrl) {
+            Add-Failure 'Top bar drag (08 B11, A5): runner did not send the drag starting on sidebar-toggle.'
+            return
+        }
+        Start-Sleep -Milliseconds $TopBarDragSettleMilliseconds
+        $afterCtrl = Get-WindowMetrics -Handle $run.Handle
+        $ctrlVerdict = Invoke-WindowPictureCheck -Arguments @(
+            'drag-verdict',
+            'stayed',
+            [string]$afterFree.Left,
+            [string]$afterFree.Top,
+            [string]$afterCtrl.Left,
+            [string]$afterCtrl.Top
+        )
+        Add-SummaryLine "- Top bar control drag (08 B11, A5): drag at sidebar-toggle (uia) $($ctrlVerdict.Output)."
+        if ($ctrlVerdict.ExitCode -ne 0) {
+            Add-Failure "Top bar drag (08 B11, A5): drag starting on sidebar-toggle moved the window ($($ctrlVerdict.Output))."
+        }
+    } finally {
         Update-ServerProcesses -Run $run
         Report-ServerBeforeClose -Run $run -Label 'Top bar drag close'
         [void](Invoke-CloseAndReport -Run $run -Label 'Top bar drag close')
-        return
     }
-    [void](Wait-ClickableAppNode -Handle $run.Handle -AutomationId 'sidebar-toggle' -TimeoutSeconds 10.0)
-
-    $before = Get-WindowMetrics -Handle $run.Handle
-    $scale = $before.Dpi / 96.0
-    $freeX = [int][Math]::Round($before.PhysicalClientX + ($before.LogicalWidth / 2.0) * $scale)
-    $freeY = [int][Math]::Round($before.PhysicalClientY + ($TopBarHeightLogical / 2.0) * $scale)
-    $dx = [int][Math]::Round($TopBarDragDeltaXLogical * $scale)
-    $dy = [int][Math]::Round($TopBarDragDeltaYLogical * $scale)
-
-    $sentFree = Send-TopBarDrag -Handle $run.Handle -StartX $freeX -StartY $freeY -EndX ($freeX + $dx) -EndY ($freeY + $dy)
-    Start-Sleep -Milliseconds $TopBarDragSettleMilliseconds
-    $afterFree = Get-WindowMetrics -Handle $run.Handle
-    $freeMoved = ($afterFree.Left -ne $before.Left) -or ($afterFree.Top -ne $before.Top)
-
-    if (-not $sentFree -or -not $freeMoved) {
-        Add-SummaryLine "- Top bar drag (08 B11, A5): runner could not move the window with synthetic top-bar drag (sent=$sentFree, stayed at ($($before.Left), $($before.Top))). Continuing."
-    } else {
-        Add-SummaryLine "- Top bar drag (08 B11, A5): free top bar drag moved window from ($($before.Left), $($before.Top)) to ($($afterFree.Left), $($afterFree.Top))."
-        $ctrlPt = Get-SidebarToggleScreenPoint -Handle $run.Handle -Metrics $afterFree
-        $sentCtrl = Send-TopBarDrag -Handle $run.Handle -StartX $ctrlPt.X -StartY $ctrlPt.Y -EndX ($ctrlPt.X + $dx) -EndY ($ctrlPt.Y + $dy)
-        Start-Sleep -Milliseconds $TopBarDragSettleMilliseconds
-        $afterCtrl = Get-WindowMetrics -Handle $run.Handle
-        $ctrlMoved = ($afterCtrl.Left -ne $afterFree.Left) -or ($afterCtrl.Top -ne $afterFree.Top)
-        if (-not $sentCtrl) {
-            Add-SummaryLine "- Top bar control drag (08 B11, A5): runner did not send the drag at sidebar-toggle ($($ctrlPt.Source)). Continuing."
-        } elseif ($ctrlMoved) {
-            Add-SummaryLine "- Top bar control drag (08 B11, A5): drag at sidebar-toggle ($($ctrlPt.Source)) moved window from ($($afterFree.Left), $($afterFree.Top)) to ($($afterCtrl.Left), $($afterCtrl.Top))."
-            Add-Failure "Top bar drag (08 B11, A5): drag starting on sidebar-toggle moved the window from ($($afterFree.Left), $($afterFree.Top)) to ($($afterCtrl.Left), $($afterCtrl.Top))."
-        } else {
-            Add-SummaryLine "- Top bar control drag (08 B11, A5): drag at sidebar-toggle ($($ctrlPt.Source)) kept window at ($($afterCtrl.Left), $($afterCtrl.Top))."
-        }
-    }
-
-    Update-ServerProcesses -Run $run
-    Report-ServerBeforeClose -Run $run -Label 'Top bar drag close'
-    [void](Invoke-CloseAndReport -Run $run -Label 'Top bar drag close')
 }

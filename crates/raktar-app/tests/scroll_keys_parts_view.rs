@@ -12,7 +12,7 @@ use gpui::{
     TestAppContext, VisualTestContext,
 };
 use jiff::Timestamp;
-use raktar_app::approval_card::{ApprovalAnswerPort, ApprovalAnswerRequest};
+use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadData, ThreadRow};
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
@@ -84,12 +84,12 @@ impl HistoryLoadPort for RecordingPort {
 }
 
 struct RecordingAnswerPort {
-    calls: Arc<Mutex<Vec<ApprovalAnswerRequest>>>,
+    calls: Arc<Mutex<Vec<ApprovalAnswerCall>>>,
 }
 
 impl ApprovalAnswerPort for RecordingAnswerPort {
-    fn start_approval_answer(&mut self, request: ApprovalAnswerRequest) -> Result<(), String> {
-        self.calls.lock().expect("answer calls").push(request);
+    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
+        self.calls.lock().expect("answer calls").push(call);
         Ok(())
     }
 }
@@ -703,28 +703,34 @@ fn b67_b73_timeline_arrow_then_approve_with_enter_returns_focus_to_composer(
     let mut items: Vec<Value> = (1..=APPROVAL_THREAD_MESSAGES)
         .map(|n| message_item(n, MEDIUM_MESSAGE_LINES))
         .collect();
-    let req = json!({
+    let pending = vec![json!({
+        "request_id": "req-1",
+        "kind": "command",
+        "state": "pending",
+        "answer_state": "live",
+        "created_at": "2027-01-15T08:00:00Z"
+    })];
+    items.push(json!({
         "item_id": "request:req-1",
         "thread_id": THREAD_ONE,
         "run_id": "r21",
         "ordinal": 21_u64,
         "type": "approval_request",
-        "status": "pending",
+        "status": "waiting",
         "body": {
             "request_id": "req-1",
             "kind": "command",
             "detail": "cargo test",
-            "reason": null,
+            "reason": "Verify tests",
             "paths_unknown": false,
             "started_at": "2027-01-15T08:00:00Z"
         },
         "updated_at": "2027-01-15T08:00:00Z"
-    });
-    items.push(req.clone());
+    }));
     let projection = json!({
         "thread": {"thread_id": THREAD_ONE, "title": "Thread 00"},
-        "runs": [{"run_id": "r21", "ordinal": 21_u64, "status": "running"}],
-        "pending_requests": [req],
+        "runs": [],
+        "pending_requests": pending,
         "items": items,
         "has_older_items": false,
         "older_page_token": null,

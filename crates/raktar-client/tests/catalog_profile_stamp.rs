@@ -3,8 +3,8 @@
 mod common;
 
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -62,7 +62,7 @@ fn answer_handshake(
     stream: TcpStream,
     version: &str,
     migration: Option<i64>,
-    close_after_handshake: bool,
+    close_signal: Option<mpsc::Receiver<()>>,
 ) {
     let mut ws = accept_websocket(stream);
     let subscribe = read_envelope(&mut ws);
@@ -73,7 +73,8 @@ fn answer_handshake(
     send_envelope(&mut ws, &snapshot);
     let unsubscribe = read_envelope(&mut ws);
     assert_eq!(unsubscribe.kind, EnvelopeKind::Unsubscribe);
-    if close_after_handshake {
+    if let Some(signal) = close_signal {
+        let _ = signal.recv_timeout(common::WAIT);
         let _ = ws.close(None);
         return;
     }
@@ -189,13 +190,16 @@ fn b12_b15_a6_catalog_view_stores_stamp_and_rejects_blank_version_resume() {
 fn b15_01_b13_connection_client_reads_live_profile_stamp_across_reconnect() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_for_server = Arc::clone(&attempts);
+    let (drop_tx, drop_rx) = mpsc::channel();
+    let drop_slot = Arc::new(Mutex::new(Some(drop_rx)));
     let base = spawn_scripted(move |mut stream| {
         if peek_request_line(&stream).starts_with(SOCKET_PATH_PREFIX) {
             let count = attempts_for_server.fetch_add(1, Ordering::SeqCst);
             if count == 0 {
-                answer_handshake(stream, FIRST_VERSION, FIRST_MIGRATION, true);
+                let signal = drop_slot.lock().expect("drop lock").take();
+                answer_handshake(stream, FIRST_VERSION, FIRST_MIGRATION, signal);
             } else {
-                answer_handshake(stream, SECOND_VERSION, SECOND_MIGRATION, false);
+                answer_handshake(stream, SECOND_VERSION, SECOND_MIGRATION, None);
             }
         } else {
             answer_http(&mut stream);
@@ -214,6 +218,7 @@ fn b15_01_b13_connection_client_reads_live_profile_stamp_across_reconnect() {
         })
     );
 
+    drop_tx.send(()).expect("signal first socket close");
     wait_state(&updates, ConnectionState::Reconnecting);
     wait_connected(&updates);
     let (second_generation, second_stamp) = client.profile_stamp_with_generation();

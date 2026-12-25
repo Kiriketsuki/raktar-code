@@ -641,7 +641,17 @@ impl DisplayBackend {
 
     pub fn close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
         match self.cfg.kind {
-            BackendKind::X11 => self.send_key(win, pid, Key::AltF4),
+            BackendKind::X11 => {
+                let status = self
+                    .tool_cmd("xdotool")
+                    .args(["windowclose", &win.id])
+                    .status()
+                    .map_err(|e| format!("xdotool windowclose: {e}"))?;
+                if !status.success() {
+                    return Err(format!("xdotool windowclose failed: {status}"));
+                }
+                Ok(())
+            }
             BackendKind::Wayland => {
                 if self.cfg.sway_sock.is_some() {
                     let _ = self

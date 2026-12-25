@@ -13,6 +13,7 @@ use crate::load_png;
 use crate::picture_checks::{
     check_home_scaled, check_scaled_sharpness, find_welcome_button_scaled,
 };
+use crate::walk_lifecycle::wait_server_ready;
 use crate::window_checks::{SavedPlacementMode, check_saved_placement_json};
 
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(45);
@@ -287,6 +288,8 @@ fn verify_scaled_restart(
                     win.rect.width, win.rect.height
                 ));
             }
+            let state_home = data_home.join("raktar-code");
+            let _ = wait_server_ready(&state_home, VIEW_TIMEOUT);
             wait_scaled_restart_painted(cfg, &win, tag);
             close_and_verify_scale_exit(cfg, &win, &mut child, pid, real_server, tag, out);
         }

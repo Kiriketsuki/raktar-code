@@ -118,25 +118,15 @@ impl HeldKeyState {
         if let Some(pending) = self.pending_releases.remove(&norm) {
             return self.resolve_pending_release_on_down(norm, pending, raw_is_held, now);
         }
-        if self.pressed.contains_key(&norm) {
-            self.pressed.insert(norm, now);
-            return (
-                self,
-                KeyDownDecision {
-                    is_held: true,
-                    flush_expired_release: None,
-                },
-            );
-        }
         let recent_repeat = self
             .recent_releases
             .remove(&norm)
             .is_some_and(|released_at| within_repeat_window(released_at, now));
-        self.pressed.insert(norm, now);
+        let already_down = self.pressed.insert(norm, now).is_some();
         (
             self,
             KeyDownDecision {
-                is_held: raw_is_held || recent_repeat,
+                is_held: raw_is_held || already_down || recent_repeat,
                 flush_expired_release: None,
             },
         )

@@ -452,10 +452,16 @@ fn b166_restart_in_middle_of_declines_finds_text_in_saved_draft(cx: &mut TestApp
     let key = raktar_app::local_state::ThreadTextKey::new(ENVIRONMENT_ID, THREAD_ID);
     let mut saved_text = None;
     for _ in 0..40 {
-        let saved = FileStateStore::new(dir.path()).load_state();
-        saved_text = saved.thread_texts.unsent_text(&key).map(str::to_string);
-        if saved_text.as_deref() == Some("Survive restart during decline") {
-            break;
+        let settled = with_main_view(&mut visual, window, |view, _window, cx| {
+            view.poll_state_writes_due(cx);
+            !view.state_writes_pending(cx)
+        });
+        if settled {
+            let saved = FileStateStore::new(dir.path()).load_state();
+            saved_text = saved.thread_texts.unsent_text(&key).map(str::to_string);
+            if saved_text.as_deref() == Some("Survive restart during decline") {
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }

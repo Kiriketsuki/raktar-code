@@ -2,12 +2,20 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Error as SqliteError, ffi};
 
+use crate::Store;
 use crate::error::StoreError;
 use crate::migrations::MIGRATIONS;
 
 const SCHEMA_MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);";
+const MIN_PAGE_COUNT: i64 = 1;
+const TEST_SQLITE_FAILURE_DETAIL: &str = "injected sqlite commit failure";
+
+/// SQLite error code for a full database or full disk.
+pub const SQLITE_FULL_CODE: i32 = ffi::SQLITE_FULL;
+/// SQLite error code for a disk I/O error.
+pub const SQLITE_IOERR_CODE: i32 = ffi::SQLITE_IOERR;
 
 /// Write a migration history table with the given versions into a database file.
 pub fn write_schema_history(path: &Path, versions: &[i64]) -> Result<(), StoreError> {
@@ -31,4 +39,44 @@ pub fn newer_schema_history() -> Vec<i64> {
     let current = MIGRATIONS.last().map_or(0, |migration| migration.version);
     let newer = current + 1;
     (1..=newer).collect()
+}
+
+impl Store {
+    /// Cap the database at its current page count so page growth triggers `SQLITE_FULL`.
+    pub fn cap_pages_for_test(&mut self) -> Result<i64, StoreError> {
+        let previous = self.pragma_i64("PRAGMA max_page_count")?;
+        let current = self.pragma_i64("PRAGMA page_count")?;
+        self.set_max_page_count_for_test(current)?;
+        Ok(previous)
+    }
+
+    /// Set `PRAGMA max_page_count` on this connection for tests.
+    pub fn set_max_page_count_for_test(&mut self, pages: i64) -> Result<(), StoreError> {
+        let clamped = pages.max(MIN_PAGE_COUNT);
+        let sql = format!("PRAGMA max_page_count = {clamped}");
+        let _applied = self.pragma_i64(&sql)?;
+        Ok(())
+    }
+
+    /// Fail the next commit right before `transaction.commit()` with one SQLite error code.
+    pub fn fail_next_commit_with_sqlite_code(&mut self, code: i32) {
+        self.next_commit_sqlite_code = Some(code);
+    }
+
+    fn pragma_i64(&self, sql: &str) -> Result<i64, StoreError> {
+        self.connection
+            .query_row(sql, [], |row| row.get(0))
+            .map_err(StoreError::from_rusqlite)
+    }
+}
+
+pub(crate) fn take_commit_sqlite_fault(slot: &mut Option<i32>) -> Result<(), StoreError> {
+    let Some(code) = slot.take() else {
+        return Ok(());
+    };
+    let error = SqliteError::SqliteFailure(
+        ffi::Error::new(code),
+        Some(TEST_SQLITE_FAILURE_DETAIL.to_string()),
+    );
+    Err(StoreError::from_rusqlite(error))
 }

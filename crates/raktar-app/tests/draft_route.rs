@@ -698,15 +698,18 @@ fn b27_draft_text_write_waits_300_ms_after_the_last_change() {
     runner.set_draft_text(DRAFT_ID, "second".to_string(), 1_200);
     runner.poll(1_499);
     assert!(!dir.path().join(DRAFTS_FILE).exists());
-    runner.poll(1_500);
-    assert!(wait_for(|| {
-        store
-            .load_state()
-            .drafts
-            .get(DRAFT_ID)
-            .map(|draft| draft.text.as_str())
-            == Some("second")
-    }));
+    assert!(support::state_wait::wait_for_saved_state(
+        &mut runner,
+        1_500,
+        || {
+            store
+                .load_state()
+                .drafts
+                .get(DRAFT_ID)
+                .map(|draft| draft.text.as_str())
+                == Some("second")
+        }
+    ));
     runner.shutdown(2_000);
 }
 

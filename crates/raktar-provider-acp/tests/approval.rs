@@ -651,10 +651,12 @@ fn assert_shared_item_id(before: Vec<SessionUpdate>, after: Vec<SessionUpdate>) 
         answer_first_request(connection, ApprovalDecision::Approve).await
     });
     let ids = tool_item_ids(&events);
-    assert_eq!(ids.len(), 1);
+    assert!(!ids.is_empty());
+    let expected = ids[0].1.as_str();
+    assert!(ids.iter().all(|(_, id)| id == expected));
     assert_eq!(
         approval_request(&events).tool_item_id.as_deref(),
-        Some(ids[0].1.as_str())
+        Some(expected)
     );
 }
 

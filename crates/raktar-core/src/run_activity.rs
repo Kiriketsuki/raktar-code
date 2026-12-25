@@ -167,14 +167,14 @@ fn continues_from(previous: Option<&ActivityItemRecord>, next: &ActivityItemReco
     {
         return None;
     }
-    let completed = next.status == ACTIVITY_ITEM_STATUS_COMPLETED;
-    if !completed && next.status != ACTIVITY_ITEM_STATUS_RUNNING {
+    if next.status != ACTIVITY_ITEM_STATUS_RUNNING && next.status != ACTIVITY_ITEM_STATUS_COMPLETED
+    {
         return None;
     }
     let old_text = body_text(&old.body)?;
     let new_text = body_text(&next.body)?;
     let offset = text_step(old_text, new_text)?;
-    if !completed && new_text.len() == old_text.len() {
+    if new_text.len() == old_text.len() {
         return None;
     }
     if body_without_text(&old.body)? != body_without_text(&next.body)? {

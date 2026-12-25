@@ -106,7 +106,7 @@ fn a30_b162_b163_environment_snapshot_redacts_secret_and_shows_plain_value() {
 async fn a55_b195_failed_save_commit_keeps_earlier_secret_for_next_agent_start() {
     let home = TempHome::new("task476-a55-commit");
     let clock = ready_check_support::AdvanceClock::new();
-    let rig = start_ready_rig_with_busy_timeout(home, clock);
+    let mut rig = start_ready_rig_with_busy_timeout(home, clock);
     let report = rig.home.path.join("agent-report.txt");
     let first_secret = "a55-first-secret-value";
     let new_secret = "a55-new-secret-value";
@@ -137,7 +137,7 @@ async fn a55_b195_failed_save_commit_keeps_earlier_secret_for_next_agent_start()
 async fn a54_b192_b193_b194_unmark_rename_and_empty_hide_old_secret_from_agent() {
     let clock = ready_check_support::AdvanceClock::new();
     let home = TempHome::new("task476-a54-agent");
-    let rig = start_ready_rig_with_busy_timeout(home, clock);
+    let mut rig = start_ready_rig_with_busy_timeout(home, clock);
     let report = rig.home.path.join("agent-report.txt");
 
     let unmark = env_var("MARK_VAR", "", false, true);

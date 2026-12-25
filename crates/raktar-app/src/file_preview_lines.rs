@@ -1,5 +1,7 @@
 //! Cached line starts and column widths of one File preview text.
 
+use std::ops::Range;
+
 use unicode_width::UnicodeWidthChar;
 
 use crate::theme::CODE_TAB_WIDTH;
@@ -48,9 +50,14 @@ impl FilePreviewLines {
     }
 
     pub(crate) fn line<'a>(&self, contents: &'a str, index: usize) -> Option<&'a str> {
+        let range = self.line_byte_range(index)?;
+        contents.get(range)
+    }
+
+    pub(crate) fn line_byte_range(&self, index: usize) -> Option<Range<usize>> {
         let start = *self.starts.get(index)?;
         let end = *self.ends.get(index)?;
-        contents.get(start..end)
+        Some(start..end)
     }
 
     pub(crate) fn lines<'a>(&self, contents: &'a str) -> Vec<&'a str> {

@@ -8,8 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
-use raktar_app::catalog_data::{CatalogData, ThreadRow};
+use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::composer_host::CreateThreadCall;
+use raktar_app::error_notice::{
+    ERROR_DISPLAY_MAX_CHARS, ERROR_DISPLAY_TRUNCATED_LINE, prepare_display_text,
+};
+use raktar_app::home_view::HOME_RETRY_CONTROL_ID;
 use raktar_app::main_window::{install_quit_observer, open_main_window};
 use raktar_app::notices::{Notice, NoticeKind};
 use raktar_app::route_view::{Route, ThreadData, ThreadFailure};
@@ -35,6 +39,9 @@ const ENTER_KEY: &str = "enter";
 const SPACE_KEY: &str = "space";
 const ALERT_ROLE: &str = "Alert";
 const STATUS_ROLE: &str = "Status";
+const LABEL_ROLE: &str = "Label";
+const LONG_CAUSE_REPEAT: usize = 3_000;
+const PROJECT_TITLE: &str = "Harbor Notes";
 const ERROR_NOTICE_ID: &str = "err-alert";
 const WARNING_NOTICE_ID: &str = "warn-alert";
 const INFO_NOTICE_ID: &str = "info-status";
@@ -508,4 +515,159 @@ fn b70_a36_error_notice_in_notice_host_carries_alert_role(cx: &mut TestAppContex
         Some(STATUS_ROLE)
     );
     assert!(subtree_contains_text(&nodes, error_node, ERROR_NOTICE_TEXT));
+}
+
+fn collect_label_values(tree: &str) -> Vec<String> {
+    let nodes = parse_a11y_nodes(tree);
+    let mut values = Vec::new();
+    for node in nodes.values() {
+        if node.pointer("/aria/role").and_then(Value::as_str) != Some(LABEL_ROLE) {
+            continue;
+        }
+        let label = node.pointer("/aria/label").and_then(Value::as_str);
+        let value = node.pointer("/aria/value").and_then(Value::as_str);
+        assert_eq!(
+            label, value,
+            "Label node aria label and value differ: {node}"
+        );
+        let text = value.expect("Label node missing aria value");
+        assert!(!text.is_empty(), "Label node has empty aria value: {node}");
+        values.push(text.to_string());
+    }
+    values
+}
+
+#[gpui::test]
+fn b19_e7_b70_a10_page_not_found_exposes_heading_and_text_to_screen_reader(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_window(cx, "not-found-text", |_| {});
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        view.poll_at(Duration::ZERO, cx);
+        view.open_route(Route::Unknown, window, cx);
+    });
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    let labels = collect_label_values(&tree);
+    assert!(
+        labels
+            .iter()
+            .any(|item| item == texts::PAGE_NOT_FOUND_HEADING),
+        "page not found heading missing from accessibility labels: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|item| item == texts::PAGE_NOT_FOUND_TEXT),
+        "page not found body text missing from accessibility labels: {labels:?}"
+    );
+    assert!(
+        tree.contains(texts::HOME_ARIA_LABEL),
+        "home control missing from accessibility tree: {tree}"
+    );
+}
+
+#[gpui::test]
+fn b18_e6_b70_thread_failure_cleans_control_chars_and_caps_long_server_cause(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual) = open_window(cx, "thread-failure-long-cause", |_| {});
+    connect(&mut visual, window);
+    let raw = format!(
+        "cause\u{0000}bad\u{001B}[31m\r\n{}",
+        "y".repeat(LONG_CAUSE_REPEAT)
+    );
+    let expected = prepare_display_text(&raw);
+    assert!(expected.chars().count() <= ERROR_DISPLAY_MAX_CHARS);
+    assert_eq!(expected.lines().last(), Some(ERROR_DISPLAY_TRUNCATED_LINE));
+    assert!(!expected.chars().any(|ch| ch.is_control() && ch != '\n'));
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_route(thread_route(THREAD_ID), window, cx);
+        view.apply_catalog_data(live_catalog_without_projects(THREAD_ID), cx);
+        let failure = ThreadFailure { cause: raw };
+        view.apply_thread_data(
+            Some(thread_detail(
+                THREAD_ID,
+                INITIAL_REVISION,
+                ThreadPhase::Synchronizing,
+                false,
+                false,
+                Some(failure),
+            )),
+            cx,
+        );
+    });
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    let labels = collect_label_values(&tree);
+    assert!(
+        labels
+            .iter()
+            .any(|item| item == texts::THREAD_LOAD_FAILED_HEADING),
+        "thread failure heading missing from labels: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|item| item == &expected),
+        "cleaned thread failure cause missing from labels: {labels:?}"
+    );
+    assert!(!tree.contains('\u{0000}') && !tree.contains('\u{001B}'));
+}
+
+fn single_project_catalog() -> CatalogData {
+    CatalogData {
+        phase: CatalogPhase::Live,
+        projects: vec![ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            title: PROJECT_TITLE.to_string(),
+            workspace_root: String::new(),
+            updated_at: None,
+        }]
+        .into(),
+        threads: Vec::new().into(),
+    }
+}
+
+#[gpui::test]
+fn b41_b44_e16_b70_home_loading_empty_and_error_views_expose_text_labels(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_window(cx, "home-view-labels", |_| {});
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_shell_event(
+            support::connected_snapshot_optional(None),
+            Duration::ZERO,
+            cx,
+        );
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(&mut visual);
+    let loading_labels = collect_label_values(&support::a11y_tree(&mut visual));
+    assert!(
+        loading_labels
+            .iter()
+            .any(|item| item == texts::ROUTE_LOADING_TEXT)
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(empty_live_catalog(), cx);
+    });
+    support::draw(&mut visual);
+    let empty_labels = collect_label_values(&support::a11y_tree(&mut visual));
+    assert!(
+        empty_labels
+            .iter()
+            .any(|item| item == texts::HOME_EMPTY_TEXT)
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_catalog_data(single_project_catalog(), cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(HOME_RETRY_CONTROL_ID).is_some());
+    let error_labels = collect_label_values(&support::a11y_tree(&mut visual));
+    assert!(
+        error_labels
+            .iter()
+            .any(|item| item == texts::HOME_DRAFT_ERROR_TEXT)
+    );
+    assert!(
+        error_labels
+            .iter()
+            .any(|item| item != texts::HOME_DRAFT_ERROR_TEXT)
+    );
 }

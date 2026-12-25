@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     CatalogAction, CatalogEvent, CatalogStreamEvent, CatalogView, ClientError, ClientErrorKind,
-    ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent, ThreadView,
-    default_event_classifier,
+    ProfileStamp, SnapshotStamp, ThreadAction, ThreadEvent, ThreadPhase, ThreadStreamEvent,
+    ThreadView, default_event_classifier,
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
@@ -21,10 +21,11 @@ use crate::stream_thread_cache::{
 use crate::thread_data::{HAS_OLDER_ITEMS_FIELD, OLDER_PAGE_TOKEN_FIELD};
 use crate::thread_view_keep::ClosedThreadViews;
 
-// The local server binary keeps its version and migration head for one app run.
-// raktar-client does not expose the environment profile here, so one stamp is enough.
-const CATALOG_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
-const CATALOG_MIGRATION_HEAD: Option<i64> = None;
+#[path = "stream_catalog_map.rs"]
+mod catalog_map;
+
+use catalog_map::{map_catalog_action, map_catalog_stream_event, reconnect_catalog_event};
+
 const PROJECTION_THREAD_FIELD: &str = "thread";
 const DETAILS_REASON_FIELD: &str = "reason";
 const UNKNOWN_THREAD_REASON: &str = "unknown-thread";
@@ -129,6 +130,7 @@ pub struct StreamController {
     logged_unknown_events: BTreeSet<(String, String)>,
     closed_threads: ClosedThreadViews,
     identity: Option<String>,
+    profile: Option<ProfileStamp>,
     deleted_threads: Vec<String>,
 }
 
@@ -152,6 +154,7 @@ impl StreamController {
             logged_unknown_events: BTreeSet::new(),
             closed_threads: ClosedThreadViews::new(),
             identity: None,
+            profile: None,
             deleted_threads: Vec::new(),
         }
     }
@@ -164,6 +167,16 @@ impl StreamController {
             self.deleted_threads.clear();
         }
         self.identity = next;
+    }
+
+    /// Update the live server version and migration head from the environment profile.
+    pub fn set_profile(&mut self, profile: Option<ProfileStamp>) {
+        self.profile = profile;
+    }
+
+    /// Stored arrival time, server version and migration head of the last catalog snapshot.
+    pub fn catalog_stamp(&self) -> Option<&SnapshotStamp> {
+        self.catalog.stamp()
     }
 
     pub fn take_deleted_threads(&mut self) -> Vec<String> {
@@ -213,9 +226,20 @@ impl StreamController {
     }
 
     pub fn catalog_event(&mut self, event: CatalogStreamEvent, now: Instant) -> Vec<StreamAction> {
+        let profile = self.profile.clone();
+        self.catalog_event_with_profile(event, profile.as_ref(), now)
+    }
+
+    /// Apply one catalog stream event using the profile of the delivering connection.
+    pub fn catalog_event_with_profile(
+        &mut self,
+        event: CatalogStreamEvent,
+        profile: Option<&ProfileStamp>,
+        now: Instant,
+    ) -> Vec<StreamAction> {
         let candidate_deleted = removed_thread_ids(&event);
         let before_cursor = self.catalog.cursor();
-        let (event, closes, item) = map_catalog_stream_event(event);
+        let (event, closes, item) = map_catalog_stream_event(event, profile);
         if closes {
             self.catalog_subscription_open = false;
             self.catalog_retry.schedule(now);
@@ -322,15 +346,7 @@ impl StreamController {
         let mut actions = Vec::new();
         if !self.catalog_subscription_open {
             self.catalog_retry.clear();
-            self.apply_catalog(
-                CatalogEvent::Reconnect {
-                    server_version: CATALOG_SERVER_VERSION.to_string(),
-                    migration_head: CATALOG_MIGRATION_HEAD,
-                },
-                now,
-                true,
-                &mut actions,
-            );
+            self.reconnect_catalog(now, &mut actions);
         }
         let needs_thread = self.thread.as_ref().is_some_and(|stream| {
             !stream.subscription_open && stream.view.phase() != ThreadPhase::Deleted
@@ -367,15 +383,12 @@ impl StreamController {
         if !self.catalog_retry.take_due(now) || self.catalog_subscription_open {
             return;
         }
-        self.apply_catalog(
-            CatalogEvent::Reconnect {
-                server_version: CATALOG_SERVER_VERSION.to_string(),
-                migration_head: CATALOG_MIGRATION_HEAD,
-            },
-            now,
-            true,
-            actions,
-        );
+        self.reconnect_catalog(now, actions);
+    }
+
+    fn reconnect_catalog(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        let event = reconnect_catalog_event(self.profile.as_ref());
+        self.apply_catalog(event, now, true, actions);
     }
 
     fn retry_thread(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
@@ -516,45 +529,6 @@ impl StreamController {
             self.catalog_revision = self.catalog_revision.wrapping_add(1);
         }
         map_catalog_action(&mut self.catalog_subscription_open, action, actions);
-    }
-}
-
-fn map_catalog_action(open: &mut bool, action: CatalogAction, actions: &mut Vec<StreamAction>) {
-    match action {
-        CatalogAction::None => {}
-        CatalogAction::Open(cursor) => {
-            *open = true;
-            actions.push(StreamAction::SubscribeCatalog(cursor));
-        }
-        CatalogAction::Reload => {
-            *open = true;
-            actions.push(StreamAction::ReloadCatalog);
-        }
-        CatalogAction::Close => {
-            *open = false;
-            actions.push(StreamAction::CloseCatalog);
-        }
-    }
-}
-
-fn map_catalog_stream_event(event: CatalogStreamEvent) -> (CatalogEvent, bool, bool) {
-    match event {
-        CatalogStreamEvent::Snapshot(snapshot) => (
-            CatalogEvent::Snapshot {
-                snapshot,
-                server_version: CATALOG_SERVER_VERSION.to_string(),
-                migration_head: CATALOG_MIGRATION_HEAD,
-            },
-            false,
-            true,
-        ),
-        CatalogStreamEvent::Update(update) => (CatalogEvent::Update(update), false, true),
-        CatalogStreamEvent::Marker(cursor) => (CatalogEvent::Marker(cursor), false, true),
-        // A stream error keeps the rows and starts the retry wait of E8.
-        CatalogStreamEvent::Error(_) | CatalogStreamEvent::Failed(_) => {
-            (CatalogEvent::StreamClosed, true, false)
-        }
-        CatalogStreamEvent::Closed => (CatalogEvent::StreamClosed, true, false),
     }
 }
 

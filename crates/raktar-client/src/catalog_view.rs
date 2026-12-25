@@ -14,6 +14,9 @@ pub const CATALOG_CLOSE_DELAY: Duration = Duration::from_secs(30);
 /// Largest snapshot age that still resumes from the cursor. Spec 14 B15.
 pub const SNAPSHOT_RESUME_MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
 
+const PROFILE_SERVER_VERSION_FIELD: &str = "server_version";
+const PROFILE_MIGRATION_HEAD_FIELD: &str = "migration_head";
+
 /// State of the catalog view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogPhase {
@@ -33,6 +36,32 @@ pub enum CatalogAction {
     Reload,
     /// Close the subscription after the idle delay.
     Close,
+}
+
+/// Server version and migration head read from an environment profile. Spec 01 B13.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileStamp {
+    pub server_version: String,
+    pub migration_head: Option<i64>,
+}
+
+impl ProfileStamp {
+    /// Read server version and optional migration head from an environment profile.
+    pub fn from_environment_profile(profile: &Value) -> Option<Self> {
+        let server_version = profile
+            .get(PROFILE_SERVER_VERSION_FIELD)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())?
+            .to_string();
+        let migration_head = match profile.get(PROFILE_MIGRATION_HEAD_FIELD) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_i64()?),
+        };
+        Some(Self {
+            server_version,
+            migration_head,
+        })
+    }
 }
 
 /// Version, migration and load time of the last applied catalog snapshot.
@@ -116,6 +145,10 @@ impl CatalogView {
         self.phase
     }
 
+    pub fn stamp(&self) -> Option<&SnapshotStamp> {
+        self.stamp.as_ref()
+    }
+
     /// Apply one event with a caller supplied clock value.
     pub fn apply(mut self, event: CatalogEvent, now: Instant) -> (Self, CatalogAction) {
         let action = match event {
@@ -192,11 +225,15 @@ impl CatalogView {
         self.threads = snapshot.threads;
         self.retired_threads = snapshot.retired_threads;
         self.cursor = Some(snapshot.cursor);
-        self.stamp = Some(SnapshotStamp {
-            server_version,
-            migration_head,
-            loaded_at: now,
-        });
+        self.stamp = if server_version.trim().is_empty() {
+            None
+        } else {
+            Some(SnapshotStamp {
+                server_version,
+                migration_head,
+                loaded_at: now,
+            })
+        };
         self.awaiting_snapshot = false;
         self.phase = CatalogPhase::Synchronizing;
         CatalogAction::None
@@ -244,6 +281,9 @@ impl CatalogView {
     }
 
     fn can_resume(&self, now: Instant, server_version: &str, migration_head: Option<i64>) -> bool {
+        if server_version.trim().is_empty() {
+            return false;
+        }
         let Some(stamp) = &self.stamp else {
             return false;
         };

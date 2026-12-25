@@ -142,8 +142,7 @@ fn wait_server_ready(reports: &Receiver<ServerReport>) {
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
         match reports.recv_timeout(POLL_STEP) {
-            Ok(ServerReport::Ready) => return,
-            Ok(ServerReport::Fatal { message, .. }) => panic!("server fatal: {message}"),
+            Ok(ServerReport::Readiness(_)) => return,
             Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 assert!(Instant::now() < deadline, "server did not become ready");

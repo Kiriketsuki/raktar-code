@@ -687,16 +687,6 @@ impl MainWindow {
                 RouteResult::Ready(RouteContent::Thread { .. })
             )
     }
-
-    fn thread_frame_flush(&self) -> bool {
-        self.app_shown
-            && matches!(
-                self.view.result(),
-                RouteResult::Loading
-                    | RouteResult::Failed(_)
-                    | RouteResult::Ready(RouteContent::Thread { .. })
-            )
-    }
 }
 
 fn new_composer_host(

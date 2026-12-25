@@ -262,6 +262,16 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn thread_frame_flush(&self) -> bool {
+        self.app_shown
+            && matches!(
+                self.view.result(),
+                RouteResult::Loading
+                    | RouteResult::Failed(_)
+                    | RouteResult::Ready(RouteContent::Thread { .. })
+            )
+    }
+
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_route(Route::Home, window, cx);
     }

@@ -57,9 +57,6 @@ const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
 const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
 const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
 const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
-const STREAM_TWO_FIRST_BLOCK: &str = "First block.\n\n";
-const STREAM_TWO_SECOND_BLOCK: &str = "Second block.\n\nTail";
-const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -180,7 +177,8 @@ mod session_calls;
 use session_calls::{
     append_line, handle_close_session, handle_delete_session, handle_file_change_prompt,
     handle_load_session, handle_open_items_prompt, handle_resume_session, handle_set_config,
-    handle_set_mode, record_prompt_markers, wait_for_handshake, wait_for_prompt,
+    handle_set_mode, handle_stream_two_blocks, record_prompt_markers, wait_for_handshake,
+    wait_for_prompt,
 };
 
 async fn handle_initialize(
@@ -344,31 +342,16 @@ fn dispatch_turn_script(
     match options.turn_script {
         TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
         TurnScript::Full => handle_full_prompt(responder, cx, options),
-        TurnScript::EndTurn => handle_simple_prompt(
+        TurnScript::EndTurn | TurnScript::ExitPermission => handle_simple_prompt(
             responder,
             cx,
             &[message_chunk("Done.")],
             StopReason::EndTurn,
         ),
-        TurnScript::Reasoning => handle_simple_prompt(
-            responder,
-            cx,
-            &[
-                thought_chunk("Thinking "),
-                thought_chunk("through the turn."),
-                message_chunk("Done."),
-            ],
-            StopReason::EndTurn,
-        ),
+        TurnScript::Reasoning => handle_reasoning_prompt(responder, cx),
         TurnScript::Plan => handle_plan_prompt(responder, cx),
         TurnScript::ToolFailure => handle_tool_failure_prompt(responder, cx),
         TurnScript::ExitDuringTurn => handle_exit_prompt(responder, cx),
-        TurnScript::ExitPermission => handle_simple_prompt(
-            responder,
-            cx,
-            &[message_chunk("Done.")],
-            StopReason::EndTurn,
-        ),
         TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
         TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
         TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
@@ -385,6 +368,22 @@ fn dispatch_turn_script(
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
     }
+}
+
+fn handle_reasoning_prompt(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    handle_simple_prompt(
+        responder,
+        cx,
+        &[
+            thought_chunk("Thinking "),
+            thought_chunk("through the turn."),
+            message_chunk("Done."),
+        ],
+        StopReason::EndTurn,
+    )
 }
 
 fn next_prompt_count(options: &ScriptOptions) -> usize {
@@ -565,33 +564,6 @@ fn handle_stream_text_prompt(
         ))?;
     }
     responder.respond(PromptResponse::new(StopReason::EndTurn))
-}
-
-fn handle_stream_two_blocks(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    send_updates(&cx, &[message_chunk(STREAM_TWO_FIRST_BLOCK)])?;
-    let second_wait = options.stream_second_wait_for.clone();
-    let end_wait = options.stream_end_wait_for.clone();
-    let task_cx = cx.clone();
-    cx.spawn(async move {
-        if let Some(path) = second_wait {
-            wait_for_marker(&path).await;
-        }
-        send_updates(&task_cx, &[message_chunk(STREAM_TWO_SECOND_BLOCK)])?;
-        if let Some(path) = end_wait {
-            wait_for_marker(&path).await;
-        }
-        responder.respond(PromptResponse::new(StopReason::EndTurn))
-    })
-}
-
-async fn wait_for_marker(path: &str) {
-    while !std::path::Path::new(path).exists() {
-        tokio::time::sleep(MARKER_POLL_INTERVAL).await;
-    }
 }
 
 fn handle_stop_prompt(

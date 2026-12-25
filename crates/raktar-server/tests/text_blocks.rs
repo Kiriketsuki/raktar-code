@@ -4,11 +4,12 @@ mod turn_support;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use provider_worker_support::{
-    WorkerRig, agent_settings, fake_agent_path, next_event, save_agent, start_rig, stop_rig,
+    POLL, WAIT, WorkerRig, agent_settings, fake_agent_path, next_event, save_agent, start_rig,
+    stop_rig,
 };
 use raktar_core::{ACTIVITY_ITEM_CHANGED_EVENT, DeliveryChoice};
 use raktar_messages::{ActivityItemChanged, Event, FromValue, from_text};
@@ -55,7 +56,8 @@ const BEFORE_JUMP_TIME: &str = "2027-01-01T12:00:00Z";
 const AFTER_JUMP_SECONDS: i64 = 1_798_801_200;
 const AFTER_JUMP_MILLIS: i64 = 1_798_801_200_000;
 const AFTER_JUMP_TIME: &str = "2027-01-01T11:00:00Z";
-const JUMP_BACK_WAIT: Duration = Duration::from_millis(450);
+const MONO_START_MS: u64 = 1_000;
+const MONO_AFTER_STEP_MS: u64 = 1_400;
 const STREAM_TWO_FIRST_BLOCK: &str = "First block.\n\n";
 const STREAM_TWO_SECOND_STEP: &str = "First block.\n\nSecond block.\n\n";
 const STREAM_TWO_FULL: &str = "First block.\n\nSecond block.\n\nTail";
@@ -78,6 +80,7 @@ impl Clock for FixedClock {
 
 struct JumpBackClock {
     jumped_back: Arc<AtomicBool>,
+    monotonic_ms: Arc<AtomicU64>,
 }
 
 impl Clock for JumpBackClock {
@@ -95,6 +98,10 @@ impl Clock for JumpBackClock {
                 timestamp: BEFORE_JUMP_TIME.to_string(),
             })
         }
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.monotonic_ms.load(Ordering::SeqCst)
     }
 }
 
@@ -171,27 +178,52 @@ async fn wait_running_text(
     .await;
 }
 
-async fn wait_assistant_updated_at(rig: &WorkerRig, run_id: &str, expected_text: &str) -> String {
-    let projection = turn_support::wait_projection(rig, THREAD_ID, |projection| {
-        projection.items.iter().any(|item| {
-            item.item_id != USER_MESSAGE_ID
-                && item.run_id.as_deref() == Some(run_id)
-                && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
-                && turn_support::body_text(item, TEXT_FIELD) == Some(expected_text)
-        })
-    })
-    .await;
-    projection
-        .items
-        .iter()
-        .find(|item| {
-            item.item_id != USER_MESSAGE_ID
-                && item.run_id.as_deref() == Some(run_id)
-                && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
-        })
-        .expect("assistant item at step two")
-        .updated_at
-        .clone()
+async fn find_activity_event_updated_at(
+    rig: &WorkerRig,
+    run_id: &str,
+    expected_text: &str,
+) -> Option<String> {
+    let stored = rig
+        .system
+        .store_handle()
+        .read_events(EventFilter::default())
+        .await
+        .expect("stored events");
+    for row in stored {
+        if row.event_type != ACTIVITY_ITEM_CHANGED_EVENT {
+            continue;
+        }
+        let event: Event = from_text(&row.payload).expect("decode event");
+        let payload: ActivityItemChanged =
+            ActivityItemChanged::from_value(event.payload).expect("decode activity payload");
+        let item = &payload.item;
+        if item.item_id != USER_MESSAGE_ID
+            && item.run_id.as_deref() == Some(run_id)
+            && item.item_type == raktar_core::ACTIVITY_ITEM_TYPE_MESSAGE
+            && turn_support::body_text(item, TEXT_FIELD) == Some(expected_text)
+        {
+            return Some(item.updated_at.clone());
+        }
+    }
+    None
+}
+
+async fn wait_activity_event_updated_at(
+    rig: &WorkerRig,
+    run_id: &str,
+    expected_text: &str,
+) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(updated_at) = find_activity_event_updated_at(rig, run_id, expected_text).await {
+            return updated_at;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for activity event {expected_text:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 fn fixed_config() -> ProviderWorkerConfig {
@@ -395,8 +427,10 @@ async fn b140_100kb_in_20000_parts_store_writes_and_bytes() {
 // Spec 05 B136 and B140: a clock jump back still releases the next step after 400 ms.
 async fn b136_b140_clock_jump_back_still_releases_next_step_after_400_ms() {
     let jumped_back = Arc::new(AtomicBool::new(false));
+    let monotonic_ms = Arc::new(AtomicU64::new(MONO_START_MS));
     let clock: Arc<dyn Clock> = Arc::new(JumpBackClock {
         jumped_back: jumped_back.clone(),
+        monotonic_ms: monotonic_ms.clone(),
     });
     let rig = start_rig_with_clock("text-blocks-clock-jump", clock).await;
     let second_file = rig.home.path.join("send-second.flag");
@@ -406,13 +440,15 @@ async fn b136_b140_clock_jump_back_still_releases_next_step_after_400_ms() {
     let mut events = rig.workers.subscribe();
     let run_id = start_stream_two_blocks_turn(&rig).await;
     wait_running_text(&mut events, STREAM_TWO_FIRST_BLOCK).await;
-    let first_updated_at = wait_assistant_updated_at(&rig, &run_id, STREAM_TWO_FIRST_BLOCK).await;
+    let first_updated_at =
+        wait_activity_event_updated_at(&rig, &run_id, STREAM_TWO_FIRST_BLOCK).await;
     assert_eq!(first_updated_at, BEFORE_JUMP_TIME);
     jumped_back.store(true, Ordering::SeqCst);
-    tokio::time::sleep(JUMP_BACK_WAIT).await;
+    monotonic_ms.store(MONO_AFTER_STEP_MS, Ordering::SeqCst);
     std::fs::write(&second_file, b"go").expect("write second marker");
     wait_running_text(&mut events, STREAM_TWO_SECOND_STEP).await;
-    let second_updated_at = wait_assistant_updated_at(&rig, &run_id, STREAM_TWO_SECOND_STEP).await;
+    let second_updated_at =
+        wait_activity_event_updated_at(&rig, &run_id, STREAM_TWO_SECOND_STEP).await;
     assert_eq!(second_updated_at, AFTER_JUMP_TIME);
 
     std::fs::write(&end_file, b"go").expect("write end marker");

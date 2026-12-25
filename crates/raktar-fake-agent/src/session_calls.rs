@@ -44,6 +44,8 @@ const OPEN_ITEMS_PENDING_PLAN_STEP_TWO: &str = "Pending plan step two";
 const FILE_CHANGE_TOOL_ID: &str = "file-change-1";
 const FILE_CHANGE_DEFAULT_TITLE: &str = "Update file";
 const FILE_CHANGE_MESSAGE: &str = "Updated the report file.";
+const STREAM_TWO_FIRST_BLOCK: &str = "First block.\n\n";
+const STREAM_TWO_SECOND_BLOCK: &str = "Second block.\n\nTail";
 
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -382,4 +384,25 @@ pub(crate) fn handle_file_change_prompt(
     ];
     send_updates(&cx, &updates)?;
     responder.respond(PromptResponse::new(StopReason::EndTurn))
+}
+
+pub(crate) fn handle_stream_two_blocks(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    send_updates(&cx, &[message_chunk(STREAM_TWO_FIRST_BLOCK)])?;
+    let second_wait = options.stream_second_wait_for.clone();
+    let end_wait = options.stream_end_wait_for.clone();
+    let task_cx = cx.clone();
+    cx.spawn(async move {
+        if let Some(path) = second_wait {
+            wait_for_path(&path).await?;
+        }
+        send_updates(&task_cx, &[message_chunk(STREAM_TWO_SECOND_BLOCK)])?;
+        if let Some(path) = end_wait {
+            wait_for_path(&path).await?;
+        }
+        responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
 }

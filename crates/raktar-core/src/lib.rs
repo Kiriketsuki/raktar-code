@@ -41,6 +41,7 @@ mod server_settings;
 mod settings_file;
 mod startup_report;
 pub mod text;
+mod text_scanner;
 mod thread;
 mod thread_capabilities;
 mod thread_catalog;

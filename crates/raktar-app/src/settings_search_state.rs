@@ -166,6 +166,13 @@ impl SettingsScreen {
         }
     }
 
+    fn has_part_above_settings(&self, cx: &App) -> bool {
+        self.open_parts
+            .read(cx)
+            .has_part_above(SETTINGS_PART_ID, SEARCH_PART_IDS)
+            || self.keyboard_bindings_page.read(cx).is_recording()
+    }
+
     pub(crate) fn sync_search_for_render(
         &mut self,
         narrow: bool,
@@ -181,10 +188,7 @@ impl SettingsScreen {
         self.ensure_search_field(width, window, cx);
         let previous = self.search.last_narrow;
         self.search.last_narrow = Some(narrow);
-        let part_above = self
-            .open_parts
-            .read(cx)
-            .has_part_above(SETTINGS_PART_ID, SEARCH_PART_IDS);
+        let part_above = self.has_part_above_settings(cx);
         let plan = resolve_search_parts(SearchPartsInput {
             previous_narrow: previous,
             narrow,
@@ -316,10 +320,7 @@ impl SettingsScreen {
 
     fn sync_current_search_parts(&self, cx: &mut Context<Self>) {
         let narrow = self.search.last_narrow.unwrap_or(false);
-        let part_above = self
-            .open_parts
-            .read(cx)
-            .has_part_above(SETTINGS_PART_ID, SEARCH_PART_IDS);
+        let part_above = self.has_part_above_settings(cx);
         let plan = resolve_search_parts(SearchPartsInput {
             previous_narrow: Some(narrow),
             narrow,

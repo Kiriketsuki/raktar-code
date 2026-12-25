@@ -414,3 +414,38 @@ fn b5_b222_plain_key_shortcut_blocked_when_search_focused_while_command_sidebar_
     assert_command_sidebar_toggle_with_query(&mut visual, window, "kn");
     assert_plain_n_blocked_on_draft_route(&mut visual, window);
 }
+
+#[gpui::test]
+fn r2_m1_resize_narrow_while_recording_keeps_overlay_closed_and_text_kept(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_app(cx, "kb-resize-record", WIDE_WIDTH, WIDE_HEIGHT);
+    connect_with_bindings(&mut visual, window, default_binding_rules());
+    open_settings(&mut visual);
+
+    type_in_search_box(&mut visual, QUERY_NEW_THREAD);
+    let result_id = search_texts::result_element_id(ROW_NEW_THREAD_ID);
+    click_selector(&mut visual, &result_id);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    assert!(support::bounds_of(&mut visual, KEYBOARD_BINDINGS_PAGE_ID).is_some());
+
+    click_selector(&mut visual, &binding_record_id(0));
+    assert!(is_recording(&mut visual, window));
+
+    resize_and_draw(&mut visual, THRESHOLD_NARROW, WIDE_HEIGHT);
+    assert!(is_recording(&mut visual, window));
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    assert_eq!(search_query(&mut visual, window), QUERY_NEW_THREAD);
+
+    // Escape stops recording first while Settings and the kept search text stay intact.
+    support::press(&mut visual, "escape");
+    support::draw(&mut visual);
+    assert!(!is_recording(&mut visual, window));
+    assert!(support::bounds_of(&mut visual, SCREEN_ID).is_some());
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+    assert_eq!(search_query(&mut visual, window), QUERY_NEW_THREAD);
+
+    // Clicking the narrow trigger later opens the overlay with the kept search text.
+    click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+    assert_eq!(search_query(&mut visual, window), QUERY_NEW_THREAD);
+    assert!(support::bounds_of(&mut visual, &result_id).is_some());
+}

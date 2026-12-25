@@ -314,7 +314,7 @@ const fn parts_case(
     )
 }
 
-const SEARCH_PARTS_TABLE: [(SearchPartsInput, SearchPartsPlan); 12] = [
+const SEARCH_PARTS_TABLE: [(SearchPartsInput, SearchPartsPlan); 13] = [
     parts_case(
         Some(false),
         false,
@@ -324,6 +324,7 @@ const SEARCH_PARTS_TABLE: [(SearchPartsInput, SearchPartsPlan); 12] = [
         (false, false, false),
     ),
     parts_case(Some(false), false, true, false, false, (false, false, true)),
+    parts_case(Some(false), false, true, false, true, (false, false, true)),
     parts_case(Some(true), false, true, true, true, (false, false, true)),
     parts_case(
         Some(false),

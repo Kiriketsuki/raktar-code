@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, Context, DispatchEventResult, KeyDownEvent, KeyUpEvent, Keystroke,
+    AnyWindowHandle, AppContext, Context, DispatchEventResult, KeyDownEvent, KeyUpEvent, Keystroke,
     PlatformInput, TestAppContext, VisualTestContext, Window,
 };
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};

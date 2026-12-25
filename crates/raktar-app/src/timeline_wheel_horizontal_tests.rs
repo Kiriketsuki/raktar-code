@@ -1,25 +1,25 @@
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Entity, ListOffset, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px, size,
+    Context, Entity, ListOffset, Pixels, Point, ScrollEvent, TestAppContext, VisualTestContext,
+    Window, div, point, px, size,
 };
-use raktar_client::ThreadPhase;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::TimelineView;
-use super::tests::{draw, message, open_view, set_thread};
+use super::tests::{draw, message, set_thread};
+use super::wheel_boxes_tests::{
+    RecordingHistoryPort, build_thread as build_box_thread, items_with_middle_target, open_resized,
+    row_top_y, running_run, scroll_to_anchor, send_wheel_px, thought_item, wait_for_selector,
+};
 use crate::message_text_view::MessageTextView;
 use crate::route_view::ThreadData;
-use crate::timeline_history::{HistoryLoadPort, HistoryLoadRequest};
 
 const WINDOW_WIDTH: f32 = 800.0;
 const WINDOW_HEIGHT: f32 = 500.0;
 const PIXEL_TOLERANCE: f32 = 1.0;
-const SETTLE_PASSES: usize = 16;
 const WHEEL_STEP_PX: f32 = 80.0;
 const SMALL_STEP_PX: f32 = 24.0;
 const SLANT_MAJOR_PX: f32 = 50.0;
@@ -30,27 +30,8 @@ const WHEEL_PAST_END_EXTRA_PX: f32 = 500.0;
 const POINTER_INSET_X: f32 = 24.0;
 const INNER_EDGE_INSET_Y: f32 = 4.0;
 const BEFORE_ROW_COUNT: u64 = 20;
-const AFTER_ROW_COUNT: u64 = 20;
 const TARGET_ORDINAL: u64 = BEFORE_ROW_COUNT + 1;
 const THOUGHT_PARAGRAPH_COUNT: usize = 35;
-
-#[derive(Clone, Default)]
-struct RecordingHistoryPort {
-    requests: Arc<Mutex<Vec<HistoryLoadRequest>>>,
-}
-
-impl RecordingHistoryPort {
-    fn count(&self) -> usize {
-        self.requests.lock().expect("requests lock").len()
-    }
-}
-
-impl HistoryLoadPort for RecordingHistoryPort {
-    fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
-        self.requests.lock().expect("requests lock").push(request);
-        Ok(())
-    }
-}
 
 struct ParentScrollHarness {
     child: Entity<MessageTextView>,
@@ -63,8 +44,11 @@ impl Render for ParentScrollHarness {
         div()
             .id("parent-scroll-harness")
             .size_full()
-            .on_scroll(move |_event: &ScrollEvent, _window, _cx| {
-                counter.set(counter.get().saturating_add(1));
+            .on_scroll(move |event: &ScrollEvent, window, _cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.x.as_f32().abs() > 0.0 || delta.y.as_f32().abs() > 0.0 {
+                    counter.set(counter.get().saturating_add(1));
+                }
             })
             .child(self.child.clone())
     }
@@ -100,94 +84,12 @@ fn thought_with_block(block: &str) -> String {
     format!("{block}\n\n{tail}")
 }
 
-fn running_run() -> Value {
-    json!({"run_id": "r1", "ordinal": 1, "status": "running"})
-}
-
 fn assistant_message(id: &str, ordinal: u64, text: &str) -> Value {
     message(id, "assistant", ordinal, "completed", text, "t")
 }
 
-fn thought_item(id: &str, ordinal: u64, text: &str) -> Value {
-    json!({
-        "item_id": id,
-        "thread_id": "t1",
-        "run_id": "r1",
-        "ordinal": ordinal,
-        "type": "reasoning",
-        "status": "completed",
-        "body": {"text": text},
-        "updated_at": "t"
-    })
-}
-
 fn build_thread(runs: Vec<Value>, items: Vec<Value>, has_older: bool) -> ThreadData {
-    let older_token = has_older.then_some("older-page-1");
-    let projection = json!({
-        "thread": {"thread_id": "t1", "title": "Alpha"},
-        "runs": runs,
-        "pending_requests": [],
-        "items": items,
-        "has_older_items": has_older,
-        "older_page_token": older_token,
-    });
-    ThreadData {
-        thread_id: "t1".to_string(),
-        revision: 1,
-        phase: ThreadPhase::Live,
-        has_projection: true,
-        failure: None,
-        absent: false,
-        title: Some("Alpha".to_string()),
-        note: None,
-        projection: Some(Arc::new(projection)),
-        item_overrides: None,
-    }
-}
-
-fn items_with_middle_target(target: Value) -> Vec<Value> {
-    let mut items: Vec<Value> = (1..=BEFORE_ROW_COUNT)
-        .map(|index| message(&format!("u{index}"), "user", index, "completed", "row", "t"))
-        .collect();
-    items.push(target);
-    for offset in 1..=AFTER_ROW_COUNT {
-        let ordinal = TARGET_ORDINAL + offset;
-        items.push(message(
-            &format!("u{ordinal}"),
-            "user",
-            ordinal,
-            "completed",
-            "row",
-            "t",
-        ));
-    }
-    items
-}
-
-fn open_resized(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
-    let (view, visual) = open_view(cx);
-    visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-    draw(visual);
-    (view, visual)
-}
-
-fn wait_for_selector(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
-    for _ in 0..SETTLE_PASSES {
-        draw(visual);
-        if let Some(bounds) = visual.debug_bounds(selector) {
-            return bounds;
-        }
-    }
-    panic!("selector {selector} did not appear after {SETTLE_PASSES} passes");
-}
-
-fn row_top_y(visual: &mut VisualTestContext, selector: &'static str) -> f32 {
-    visual
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("missing timeline row {selector}"))
-        .origin
-        .y
-        .as_f32()
+    build_box_thread(runs, vec![], items, has_older)
 }
 
 fn assert_close(label: &str, actual: f32, expected: f32) {
@@ -211,28 +113,28 @@ fn assert_moved_down(label: &str, before: f32, after: f32) {
     );
 }
 
-fn send_wheel_px(visual: &mut VisualTestContext, position: Point<Pixels>, dx: f32, dy: f32) {
-    visual.simulate_mouse_move(position, None, Modifiers::none());
-    visual.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-        touch_phase: TouchPhase::Started,
-        ..Default::default()
-    });
-    visual.simulate_event(ScrollEvent {
-        position,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
-        touch_phase: TouchPhase::Ended,
-        ..Default::default()
+fn disable_message_code_wrap(
+    view: &Entity<TimelineView>,
+    visual: &mut VisualTestContext,
+    item_id: &str,
+) {
+    let _ = wait_for_selector(visual, "message-text-code-body-0");
+    view.update(visual, |view, cx| {
+        if let Some(source) = view.text_sources.get(item_id) {
+            source.source.update(cx, |text, cx| text.toggle_wrap(0, cx));
+        }
     });
     draw(visual);
 }
 
-fn scroll_to_anchor(view: &Entity<TimelineView>, visual: &mut VisualTestContext, anchor: &str) {
+fn disable_thought_code_wrap(view: &Entity<TimelineView>, visual: &mut VisualTestContext) {
+    let _ = wait_for_selector(visual, "message-text-code-body-0");
     view.update(visual, |view, cx| {
-        view.model.person_scrolled(200.0);
-        assert!(view.test_scroll_to_row(anchor, 0));
-        cx.notify();
+        if let Some(reasoning) = view.tool_views.reasoning.get("th1") {
+            reasoning
+                .entity
+                .update(cx, |text, cx| text.toggle_wrap(0, cx));
+        }
     });
     draw(visual);
 }
@@ -403,7 +305,7 @@ fn assert_non_overflowing_timeline_passes_through(
     let (view, visual) = open_resized(cx);
     let items = items_with_middle_target(assistant_message("a21", TARGET_ORDINAL, markdown));
     set_thread(&view, visual, "t1", build_thread(vec![], items, false));
-    scroll_to_anchor(&view, visual, "u20");
+    scroll_to_anchor(&view, visual, "u18");
     let _ = wait_for_selector(visual, selector);
     let (_, max_x) = if is_table {
         message_table_metrics(&view, visual, "a21")
@@ -411,21 +313,21 @@ fn assert_non_overflowing_timeline_passes_through(
         message_code_metrics(&view, visual, "a21")
     };
     assert_close("no overflow max_x", max_x, 0.0);
-    let before_v = row_top_y(visual, "timeline-row-u20");
+    let before_v = row_top_y(visual, "timeline-row-u22");
     let ptr = pointer_in(visual, selector);
     send_wheel_px(visual, ptr, 0.0, -WHEEL_STEP_PX);
     assert_moved_up(
         "no overflow vertical",
         before_v,
-        row_top_y(visual, "timeline-row-u20"),
+        row_top_y(visual, "timeline-row-u22"),
     );
-    let before_sh = row_top_y(visual, "timeline-row-u20");
+    let before_sh = row_top_y(visual, "timeline-row-u22");
     let ptr = pointer_in(visual, selector);
     send_wheel_px(visual, ptr, -SLANT_NO_OVERFLOW_X, -SLANT_NO_OVERFLOW_Y);
     assert_moved_up(
         "no overflow slanted horizontal",
         before_sh,
-        row_top_y(visual, "timeline-row-u20"),
+        row_top_y(visual, "timeline-row-u22"),
     );
 }
 
@@ -433,11 +335,12 @@ fn assert_parent_receives_pure_sideways(
     cx: &mut TestAppContext,
     markdown: String,
     selector: &'static str,
+    disable_wrap: bool,
     expected_parent_scrolls: usize,
 ) {
     let parent_scrolls = Rc::new(Cell::new(0));
     let counter = parent_scrolls.clone();
-    let (_harness, visual) = cx.add_window_view(move |_window, cx| {
+    let (harness, visual) = cx.add_window_view(move |_window, cx| {
         let child = cx.new(|cx| MessageTextView::new(markdown, false, cx));
         ParentScrollHarness {
             child,
@@ -447,6 +350,13 @@ fn assert_parent_receives_pure_sideways(
     visual.update(|window, _| window.activate_window());
     visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
     draw(visual);
+    let _ = wait_for_selector(visual, selector);
+    if disable_wrap {
+        harness.update(visual, |harness, cx| {
+            harness.child.update(cx, |text, cx| text.toggle_wrap(0, cx));
+        });
+        draw(visual);
+    }
     let ptr = pointer_in(visual, selector);
     send_wheel_px(visual, ptr, -WHEEL_STEP_PX, 0.0);
     assert_eq!(
@@ -480,6 +390,9 @@ fn assert_block_inside_thought(
     scroll_to_anchor(&view, visual, "u20");
     let _ = wait_for_selector(visual, "scroll-bar-tool-detail-th1");
     let _ = wait_for_selector(visual, block_selector);
+    if !is_table {
+        disable_thought_code_wrap(&view, visual);
+    }
     let (_, max_y) = thought_y_metrics(&view, visual);
     let (_, max_x) = thought_block_metrics(&view, visual, is_table);
     assert!(
@@ -550,6 +463,7 @@ fn assert_horizontal_block_at_end_keeps_follow(
     cx: &mut TestAppContext,
     markdown: &str,
     selector: &'static str,
+    disable_wrap: bool,
 ) {
     let (view, visual) = open_resized(cx);
     let mut items: Vec<Value> = (1..=BEFORE_ROW_COUNT)
@@ -558,6 +472,9 @@ fn assert_horizontal_block_at_end_keeps_follow(
     items.push(assistant_message("a21", TARGET_ORDINAL, markdown));
     set_thread(&view, visual, "t1", build_thread(vec![], items, false));
     let _ = wait_for_selector(visual, selector);
+    if disable_wrap {
+        disable_message_code_wrap(&view, visual, "a21");
+    }
     assert!(view.read_with(visual, |view, _| view.model.follow().is_following()));
     assert!(visual.debug_bounds("timeline-scroll-to-end").is_none());
     let row_before = row_top_y(visual, "timeline-row-a21");
@@ -582,7 +499,7 @@ fn b66_overflowing_code_block_routes_vertical_sideways_slanted_and_ends(cx: &mut
     ));
     set_thread(&view, visual, "t1", build_thread(vec![], items, false));
     scroll_to_anchor(&view, visual, "u20");
-    let _ = wait_for_selector(visual, "message-text-code-body-0");
+    disable_message_code_wrap(&view, visual, "a21");
     assert_horizontal_vertical_and_slanted(
         visual,
         "message-text-code-body-0",
@@ -644,12 +561,24 @@ fn b66_non_overflowing_table_lets_wheels_through(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn b66_short_code_block_passes_pure_sideways_to_parent(cx: &mut TestAppContext) {
-    assert_parent_receives_pure_sideways(cx, short_code_markdown(), "message-text-code-body-0", 1);
+    assert_parent_receives_pure_sideways(
+        cx,
+        short_code_markdown(),
+        "message-text-code-body-0",
+        true,
+        1,
+    );
 }
 
 #[gpui::test]
 fn b66_wide_code_block_stops_pure_sideways_before_parent(cx: &mut TestAppContext) {
-    assert_parent_receives_pure_sideways(cx, wide_code_markdown(), "message-text-code-body-0", 0);
+    assert_parent_receives_pure_sideways(
+        cx,
+        wide_code_markdown(),
+        "message-text-code-body-0",
+        true,
+        0,
+    );
 }
 
 #[gpui::test]
@@ -658,6 +587,7 @@ fn b66_short_table_passes_pure_sideways_to_parent(cx: &mut TestAppContext) {
         cx,
         short_table_markdown(),
         "message-text-table-scroll-0",
+        false,
         1,
     );
 }
@@ -668,6 +598,7 @@ fn b66_wide_table_stops_pure_sideways_before_parent(cx: &mut TestAppContext) {
         cx,
         wide_table_markdown(),
         "message-text-table-scroll-0",
+        false,
         0,
     );
 }
@@ -693,6 +624,7 @@ fn b66_sideways_wheel_over_code_block_at_end_keeps_follow(cx: &mut TestAppContex
         cx,
         &wide_code_markdown(),
         "message-text-code-body-0",
+        true,
     );
 }
 
@@ -702,6 +634,7 @@ fn b66_sideways_wheel_over_table_at_end_keeps_follow(cx: &mut TestAppContext) {
         cx,
         &wide_table_markdown(),
         "message-text-table-scroll-0",
+        false,
     );
 }
 
@@ -732,6 +665,7 @@ fn b66_sideways_wheel_over_code_block_near_top_skips_older_history(cx: &mut Test
         cx.notify();
     });
     draw(visual);
+    disable_message_code_wrap(&view, visual, "a1");
     let ptr = pointer_in(visual, "message-text-code-body-0");
     send_wheel_px(visual, ptr, -SLANT_MAJOR_PX, SLANT_MINOR_PX);
     assert_eq!(

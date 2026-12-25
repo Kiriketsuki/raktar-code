@@ -25,12 +25,12 @@ const AFTER_ROW_COUNT: u64 = 20;
 const TARGET_ORDINAL: u64 = BEFORE_ROW_COUNT + 1;
 
 #[derive(Clone, Default)]
-struct RecordingHistoryPort {
+pub(super) struct RecordingHistoryPort {
     requests: Arc<Mutex<Vec<HistoryLoadRequest>>>,
 }
 
 impl RecordingHistoryPort {
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.requests.lock().expect("requests lock").len()
     }
 }
@@ -56,7 +56,7 @@ fn long_paragraphs(prefix: &str) -> String {
         .join("\n\n")
 }
 
-fn running_run() -> Value {
+pub(super) fn running_run() -> Value {
     json!({"run_id": "r1", "ordinal": 1, "status": "running"})
 }
 
@@ -73,7 +73,7 @@ fn tool_command(id: &str, ordinal: u64, output: &str) -> Value {
     })
 }
 
-fn thought_item(id: &str, ordinal: u64, text: &str) -> Value {
+pub(super) fn thought_item(id: &str, ordinal: u64, text: &str) -> Value {
     json!({
         "item_id": id,
         "thread_id": "t1",
@@ -116,7 +116,7 @@ fn pending_approval() -> Value {
     })
 }
 
-fn build_thread(
+pub(super) fn build_thread(
     runs: Vec<Value>,
     pending: Vec<Value>,
     items: Vec<Value>,
@@ -145,7 +145,7 @@ fn build_thread(
     }
 }
 
-fn items_with_middle_target(target: Value) -> Vec<Value> {
+pub(super) fn items_with_middle_target(target: Value) -> Vec<Value> {
     let mut items: Vec<Value> = (1..=BEFORE_ROW_COUNT)
         .map(|index| message(&format!("u{index}"), "user", index, "completed", "row", "t"))
         .collect();
@@ -164,14 +164,19 @@ fn items_with_middle_target(target: Value) -> Vec<Value> {
     items
 }
 
-fn open_resized(cx: &mut TestAppContext) -> (Entity<TimelineView>, &mut VisualTestContext) {
+pub(super) fn open_resized(
+    cx: &mut TestAppContext,
+) -> (Entity<TimelineView>, &mut VisualTestContext) {
     let (view, visual) = open_view(cx);
     visual.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
     draw(visual);
     (view, visual)
 }
 
-fn wait_for_selector(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+pub(super) fn wait_for_selector(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+) -> Bounds<Pixels> {
     for _ in 0..SETTLE_PASSES {
         draw(visual);
         if let Some(bounds) = visual.debug_bounds(selector) {
@@ -181,7 +186,7 @@ fn wait_for_selector(visual: &mut VisualTestContext, selector: &'static str) -> 
     panic!("selector {selector} did not appear after {SETTLE_PASSES} passes");
 }
 
-fn row_top_y(visual: &mut VisualTestContext, selector: &'static str) -> f32 {
+pub(super) fn row_top_y(visual: &mut VisualTestContext, selector: &'static str) -> f32 {
     visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing timeline row {selector}"))
@@ -204,7 +209,12 @@ fn assert_row_moved_up(label: &str, before: f32, after: f32) {
     );
 }
 
-fn send_wheel_px(visual: &mut VisualTestContext, position: Point<Pixels>, dx: f32, dy: f32) {
+pub(super) fn send_wheel_px(
+    visual: &mut VisualTestContext,
+    position: Point<Pixels>,
+    dx: f32,
+    dy: f32,
+) {
     visual.simulate_mouse_move(position, None, Modifiers::none());
     visual.simulate_event(ScrollEvent {
         position,
@@ -239,7 +249,11 @@ fn approval_metrics(view: &Entity<TimelineView>, visual: &VisualTestContext) -> 
     })
 }
 
-fn scroll_to_anchor(view: &Entity<TimelineView>, visual: &mut VisualTestContext, anchor: &str) {
+pub(super) fn scroll_to_anchor(
+    view: &Entity<TimelineView>,
+    visual: &mut VisualTestContext,
+    anchor: &str,
+) {
     view.update(visual, |view, cx| {
         view.model.person_scrolled(200.0);
         assert!(view.test_scroll_to_row(anchor, 0));

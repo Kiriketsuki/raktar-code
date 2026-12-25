@@ -18,7 +18,9 @@ use crate::scroll_keys_model::{
     scroll_key_step,
 };
 use crate::shared_texts;
-use crate::theme::{self, SCROLL_BAR_HIT_WIDTH, SCROLL_BAR_WIDTH};
+use crate::theme::{self, SCROLL_BAR_HIT_WIDTH, SCROLL_BAR_WIDTH, SCROLL_THUMB_MIN_HEIGHT};
+
+const DRAG_PART_HEIGHT_EPSILON: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollMetrics {
@@ -48,6 +50,7 @@ pub trait ScrollTarget {
         cx: &mut App,
     ) -> Option<scroll_bar_model::ScrollThumb>;
     fn drag_thumb(&self) -> Option<scroll_bar_model::ScrollThumb>;
+    fn drag_part_height(&self) -> Option<f32>;
     fn end_drag(&self, window: Option<&mut Window>, cx: Option<&mut App>);
     fn is_dragging(&self) -> bool;
 }
@@ -520,17 +523,29 @@ impl Render for ScrollBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_activation(window, cx);
         let metrics = self.source.metrics();
+        let too_short = metrics.content_height <= metrics.part_height
+            || metrics.part_height < SCROLL_THUMB_MIN_HEIGHT;
         let thumb = match self.source.clone() {
             ScrollSource::Custom(target) if target.is_dragging() => {
-                if metrics.content_height <= metrics.part_height {
+                let resized = target.drag_part_height().is_some_and(|start| {
+                    (start - metrics.part_height).abs() > DRAG_PART_HEIGHT_EPSILON
+                });
+                if too_short || resized {
                     target.end_drag(None, None);
-                    None
+                    scroll_bar_model::thumb(
+                        metrics.part_height,
+                        metrics.content_height,
+                        metrics.offset,
+                    )
                 } else {
                     target.drag_thumb()
                 }
             }
             _ => {
-                if self.drag.is_some() && metrics.content_height <= metrics.part_height {
+                let resized = self.drag.is_some_and(|drag| {
+                    (drag.part_height() - metrics.part_height).abs() > DRAG_PART_HEIGHT_EPSILON
+                });
+                if self.drag.is_some() && (too_short || resized) {
                     self.end_drag_state();
                 }
                 match self.drag {

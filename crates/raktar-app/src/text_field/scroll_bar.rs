@@ -110,6 +110,10 @@ impl ScrollTarget for TextFieldScrollTarget {
             .map(|(drag, offset)| drag.thumb_at(offset))
     }
 
+    fn drag_part_height(&self) -> Option<f32> {
+        self.drag.borrow().map(|(drag, _)| drag.part_height())
+    }
+
     fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
         *self.drag.borrow_mut() = None;
     }

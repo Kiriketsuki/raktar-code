@@ -1,6 +1,9 @@
 //! Pure timeline scroll bar drag and person scroll rules.
 
 use crate::scroll_bar_model::{self, ScrollBarDrag, ScrollThumb};
+use crate::theme::{
+    TIMELINE_MESSAGE_FOLD_HEIGHT, TIMELINE_ROW_HEIGHT_HINT, TIMELINE_TEXT_LINE_HEIGHT,
+};
 
 /// Minimum pointer delta in logical pixels before a drag step runs.
 pub const TIMELINE_DRAG_POINTER_EPSILON: f32 = 0.001;
@@ -16,8 +19,50 @@ pub enum TimelineDragTarget {
     StartOfDrag { prepended_entries: usize },
     /// Lower end that reaches the live end.
     End,
-    /// Pixel offset into list content, shifted by prepended height.
-    PixelOffset(f32),
+    /// Proportional position in [0, 1] across the post-prepend range.
+    Fraction {
+        fraction: f32,
+        prepended_height: f32,
+    },
+}
+
+/// Maps a drag fraction onto the live maximum scroll offset.
+pub fn resolve_drag_pixel_offset(fraction: f32, prepended_height: f32, live_max: f32) -> f32 {
+    let base = if prepended_height.is_finite() {
+        prepended_height.max(0.0)
+    } else {
+        0.0
+    };
+    let live = if live_max.is_finite() {
+        live_max.max(0.0)
+    } else {
+        0.0
+    };
+    let clamped = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let span = (live - base).max(0.0);
+    base + clamped * span
+}
+
+/// Estimates one uniform row height hint from sample row heights.
+pub fn estimated_uniform_height(row_heights: impl Iterator<Item = f32>) -> f32 {
+    let mut total = 0.0_f64;
+    let mut count = 0_usize;
+    for height in row_heights {
+        if height.is_finite() && height > 0.0 {
+            total +=
+                f64::from(height.clamp(TIMELINE_TEXT_LINE_HEIGHT, TIMELINE_MESSAGE_FOLD_HEIGHT));
+            count = count.saturating_add(1);
+        }
+    }
+    if count == 0 {
+        TIMELINE_ROW_HEIGHT_HINT
+    } else {
+        (total / count as f64) as f32
+    }
 }
 
 /// Reason for a scroll update initiated by the person.
@@ -29,6 +74,7 @@ pub enum PersonScrollKind {
     AtTop,
     AtEnd,
     JumpToEnd,
+    GoToStart,
 }
 
 /// Follow update produced from a person scroll action.
@@ -69,7 +115,15 @@ fn target_for_offset(
     } else if start_max > 0.0 && offset >= start_max - TIMELINE_DRAG_END_EPSILON {
         TimelineDragTarget::End
     } else {
-        TimelineDragTarget::PixelOffset(prepended_height + offset)
+        let fraction = if start_max > 0.0 {
+            (offset / start_max).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        TimelineDragTarget::Fraction {
+            fraction,
+            prepended_height,
+        }
     }
 }
 
@@ -83,7 +137,7 @@ pub fn follow_update_for_scroll(
         PersonScrollKind::AtEnd => TimelineFollowUpdate::PersonScrolled {
             distance_from_end: 0.0,
         },
-        PersonScrollKind::MovedUp | PersonScrollKind::AtTop => {
+        PersonScrollKind::MovedUp | PersonScrollKind::AtTop | PersonScrollKind::GoToStart => {
             TimelineFollowUpdate::PersonScrolled {
                 distance_from_end: f32::INFINITY,
             }
@@ -98,7 +152,10 @@ pub fn follow_update_for_scroll(
 
 /// Reports whether a person scroll may load older history.
 pub const fn should_auto_load_older(kind: PersonScrollKind) -> bool {
-    !matches!(kind, PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd)
+    !matches!(
+        kind,
+        PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd | PersonScrollKind::GoToStart
+    )
 }
 
 /// Maps a drag target and move direction to a scroll kind.
@@ -109,7 +166,7 @@ pub const fn drag_target_scroll_kind(
     match target {
         TimelineDragTarget::StartOfDrag { .. } => PersonScrollKind::AtTop,
         TimelineDragTarget::End => PersonScrollKind::AtEnd,
-        TimelineDragTarget::PixelOffset(_) => {
+        TimelineDragTarget::Fraction { .. } => {
             if moved_down {
                 PersonScrollKind::MovedDown
             } else {
@@ -128,6 +185,7 @@ pub struct TimelineDragModel {
     last_pointer_y: f32,
     prepended_entries: usize,
     prepended_height: f32,
+    upper_rearm_needed: bool,
 }
 
 impl TimelineDragModel {
@@ -146,6 +204,7 @@ impl TimelineDragModel {
             last_pointer_y: pointer_y,
             prepended_entries: 0,
             prepended_height: 0.0,
+            upper_rearm_needed: false,
         })
     }
 
@@ -167,6 +226,7 @@ impl TimelineDragModel {
             last_pointer_y: pointer_y,
             prepended_entries: 0,
             prepended_height: 0.0,
+            upper_rearm_needed: false,
         };
         let target = target_for_offset(current_offset, start_max, 0, 0.0);
         Some((state, target))
@@ -197,6 +257,26 @@ impl TimelineDragModel {
 
     pub fn thumb(self) -> ScrollThumb {
         self.drag.thumb_at(self.current_offset)
+    }
+
+    pub const fn part_height(self) -> f32 {
+        self.drag.part_height()
+    }
+
+    /// Allows one older history load per entry into the upper load band.
+    pub fn should_auto_load_at(&mut self, distance_from_top: f32, band: f32) -> bool {
+        if !distance_from_top.is_finite() || !band.is_finite() || band <= 0.0 {
+            return false;
+        }
+        if distance_from_top > band {
+            self.upper_rearm_needed = false;
+            return false;
+        }
+        if self.upper_rearm_needed {
+            return false;
+        }
+        self.upper_rearm_needed = true;
+        true
     }
 
     pub fn note_prepended(&mut self, added_entries: usize, added_height: f32) {
@@ -359,11 +439,23 @@ mod tests {
             PersonScrollKind::AtEnd
         );
         assert_eq!(
-            drag_target_scroll_kind(TimelineDragTarget::PixelOffset(320.0), true),
+            drag_target_scroll_kind(
+                TimelineDragTarget::Fraction {
+                    fraction: 0.4,
+                    prepended_height: 0.0
+                },
+                true
+            ),
             PersonScrollKind::MovedDown
         );
         assert_eq!(
-            drag_target_scroll_kind(TimelineDragTarget::PixelOffset(320.0), false),
+            drag_target_scroll_kind(
+                TimelineDragTarget::Fraction {
+                    fraction: 0.4,
+                    prepended_height: 0.0
+                },
+                false
+            ),
             PersonScrollKind::MovedUp
         );
     }
@@ -439,7 +531,13 @@ mod tests {
             .move_pointer(half_thumb + travel / 2.0)
             .expect("move to middle");
         assert!(mid_down);
-        assert_eq!(mid_target, TimelineDragTarget::PixelOffset(LARGE_MAX / 2.0));
+        assert_eq!(
+            mid_target,
+            TimelineDragTarget::Fraction {
+                fraction: 0.5,
+                prepended_height: 0.0
+            }
+        );
 
         let (end_target, end_down) = drag.move_pointer(half_thumb + travel).expect("move to end");
         assert!(end_down);
@@ -475,7 +573,13 @@ mod tests {
         let (mid_drag, mid_target) =
             TimelineDragModel::begin_track_press(LARGE_PART, LARGE_CONTENT, LARGE_PART / 2.0)
                 .expect("mid press");
-        assert_eq!(mid_target, TimelineDragTarget::PixelOffset(LARGE_MAX / 2.0));
+        assert_eq!(
+            mid_target,
+            TimelineDragTarget::Fraction {
+                fraction: 0.5,
+                prepended_height: 0.0
+            }
+        );
         assert_eq!(mid_drag.current_offset(), LARGE_MAX / 2.0);
 
         let (end_drag, end_target) =
@@ -507,10 +611,14 @@ mod tests {
         const OFFSET_TOLERANCE: f32 = 1e-3;
         assert!((drag.current_offset() - 480.0).abs() <= OFFSET_TOLERANCE);
         match mid_target {
-            TimelineDragTarget::PixelOffset(offset) => {
+            TimelineDragTarget::Fraction {
+                fraction,
+                prepended_height,
+            } => {
+                let offset = resolve_drag_pixel_offset(fraction, prepended_height, 1_300.0);
                 assert!((offset - 980.0).abs() <= OFFSET_TOLERANCE);
             }
-            other => panic!("expected pixel offset target, got {other:?}"),
+            other => panic!("expected fraction target, got {other:?}"),
         }
         assert_eq!(
             drag.thumb(),
@@ -609,5 +717,37 @@ mod tests {
             distance_from_end_estimate(None, 4, 10, 600.0, 1_000.0, f32::INFINITY),
             f32::INFINITY
         );
+    }
+
+    #[test]
+    fn resolve_drag_pixel_offset_scales_with_live_max_and_prepends() {
+        assert!((resolve_drag_pixel_offset(0.95, 0.0, 20_000.0) - 19_000.0).abs() < 1e-2);
+        assert!((resolve_drag_pixel_offset(0.5, 500.0, 1_300.0) - 900.0).abs() < 1e-2);
+        assert_eq!(resolve_drag_pixel_offset(f32::NAN, 0.0, 1_000.0), 0.0);
+        assert_eq!(resolve_drag_pixel_offset(0.5, 800.0, 400.0), 800.0);
+    }
+
+    #[test]
+    fn estimated_uniform_height_averages_clamped_rows_and_falls_back() {
+        assert_eq!(
+            estimated_uniform_height(std::iter::empty()),
+            TIMELINE_ROW_HEIGHT_HINT
+        );
+        let avg = estimated_uniform_height([20.0, 140.0, 140.0].into_iter());
+        assert!((avg - 100.0).abs() < 1e-2);
+        let clamped = estimated_uniform_height([1.0, 9_999.0, f32::NAN].into_iter());
+        let expected = (TIMELINE_TEXT_LINE_HEIGHT + TIMELINE_MESSAGE_FOLD_HEIGHT) / 2.0;
+        assert!((clamped - expected).abs() < 1e-2);
+    }
+
+    #[test]
+    fn upper_rearm_allows_one_load_per_reach() {
+        let mut drag = TimelineDragModel::begin_thumb_grab(SMALL_PART, SMALL_CONTENT, 400.0, 93.0)
+            .expect("grab");
+        assert!(drag.should_auto_load_at(0.0, 96.0));
+        assert!(!drag.should_auto_load_at(40.0, 96.0));
+        assert!(!drag.should_auto_load_at(0.0, 96.0));
+        assert!(!drag.should_auto_load_at(120.0, 96.0));
+        assert!(drag.should_auto_load_at(10.0, 96.0));
     }
 }

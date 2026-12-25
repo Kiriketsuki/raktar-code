@@ -68,6 +68,9 @@ pub struct TimelineView {
     dirty_sources: BTreeSet<String>,
     pending_place: Option<KeptPlace>,
     pub(super) pinned_to_end: bool,
+    pub(super) pending_follow_check: bool,
+    pub(super) row_height_hint: f32,
+    last_list_width: f32,
     container_focus: FocusHandle,
     key_scroll_focus_gen: u64,
     key_scroll_fallback: Option<u64>,
@@ -134,6 +137,9 @@ impl TimelineView {
             dirty_sources: BTreeSet::new(),
             pending_place: None,
             pinned_to_end: false,
+            pending_follow_check: false,
+            row_height_hint: crate::theme::TIMELINE_ROW_HEIGHT_HINT,
+            last_list_width: 0.0,
             container_focus: cx.focus_handle(),
             key_scroll_focus_gen: 0,
             key_scroll_fallback: None,
@@ -171,6 +177,31 @@ impl TimelineView {
         cx.notify();
     }
 
+    fn restore_missing_row_hints(&mut self, cx: &mut Context<Self>) {
+        let list_width = self.list.viewport_bounds().size.width.as_f32();
+        if list_width <= 0.0 || (list_width - self.last_list_width).abs() <= f32::EPSILON {
+            return;
+        }
+        self.last_list_width = list_width;
+        let count = self.list_item_count();
+        if count == 0 || self.is_scrollbar_dragging() || self.list.is_scrolled_to_end().is_some() {
+            return;
+        }
+        let anchor = self.list.logical_scroll_top();
+        let hold_end = self.should_hold_end();
+        let pending_gap = self.has_pending_anchor_gap();
+        self.list
+            .reset_with_uniform_height(count, gpui::px(self.row_height_hint));
+        if hold_end {
+            self.list.scroll_to_end();
+        } else if pending_gap {
+            self.reanchor_pending_gap();
+        } else {
+            self.list.scroll_to(anchor);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_thread_route(&mut self, thread_id: Option<String>, cx: &mut Context<Self>) {
         let current = self.model.thread_id().map(str::to_string);
         if current == thread_id {
@@ -183,6 +214,7 @@ impl TimelineView {
         self.bar_target.cancel();
         self.scroll_hold.reset();
         self.key_scroll_fallback = None;
+        self.pending_follow_check = false;
         self.go_to_start
             .cancel(GoToStartCancelReason::ThreadChanged);
         let saved = self.model.open_thread(thread_id);
@@ -219,6 +251,10 @@ impl TimelineView {
         let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
         let history_changed = *self.model.history_phase() != before_history;
+        if history_changed {
+            self.go_to_start
+                .cancel(GoToStartCancelReason::SnapshotReset);
+        }
         let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
             false
@@ -650,6 +686,8 @@ impl Render for TimelineView {
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
                 let _ = area_weak.update(cx, |view, cx| {
+                    view.restore_missing_row_hints(cx);
+                    view.settle_pending_follow(cx);
                     view.settle_anchor_gap(cx);
                     if width > 0.0 {
                         view.observe_area_width(width, cx);

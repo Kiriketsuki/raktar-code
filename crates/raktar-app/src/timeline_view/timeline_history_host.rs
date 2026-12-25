@@ -4,7 +4,9 @@ use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, 
 
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
-use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::theme::{
+    TIMELINE_GAP, TIMELINE_MESSAGE_PADDING_Y, TIMELINE_ROW_HEIGHT_HINT, TIMELINE_TEXT_LINE_HEIGHT,
+};
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_history::{
     ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
@@ -14,6 +16,8 @@ use crate::timeline_history_texts as history_texts;
 use crate::timeline_history_view::{HistoryHeaderRender, render_history_header};
 use crate::timeline_model::HistoryApplyChange;
 use crate::timeline_row_view::{RenderContext, render_row};
+use crate::timeline_rows::TimelineRow;
+use crate::timeline_scroll_model::estimated_uniform_height;
 use crate::timeline_view_parts::{distance_from_top, ensure_focus_in, entry_position, row_id};
 
 #[derive(Default)]
@@ -261,16 +265,22 @@ impl TimelineView {
         }
     }
 
+    pub(super) fn compute_row_height_hint(&self) -> f32 {
+        let rows = self.rows.borrow();
+        estimated_uniform_height(rows.iter().map(estimate_row_height))
+    }
+
     pub(super) fn reset_list_for_entries(&mut self, entry_count: usize) {
         let next_header = self.model.history_phase().is_visible();
         let old_total = self.list_item_count();
         let new_total = entry_count.saturating_add(usize::from(next_header));
         self.history.header = next_header;
+        self.row_height_hint = self.compute_row_height_hint();
         match (old_total, new_total) {
             (_, 0) => self.list.reset(0),
             (old, total) if old != total => {
                 self.list
-                    .reset_with_uniform_height(total, px(TIMELINE_ROW_HEIGHT_HINT));
+                    .reset_with_uniform_height(total, px(self.row_height_hint));
             }
             (_, _) => {
                 if next_header {
@@ -321,6 +331,7 @@ impl TimelineView {
     }
 
     pub fn press_load_older_history(&mut self, cx: &mut Context<Self>) {
+        self.go_to_start.cancel(GoToStartCancelReason::ManualLoad);
         let Some(request) = self.model.request_older_history() else {
             return;
         };
@@ -329,6 +340,9 @@ impl TimelineView {
 
     pub(super) fn maybe_auto_load_older(&mut self, list: &ListState, cx: &mut Context<Self>) {
         let distance = distance_from_top(list, self.list_item_count());
+        if self.is_scrollbar_dragging() && !self.bar_target.should_auto_load_at(distance) {
+            return;
+        }
         let Some(request) = self.model.request_older_history_near_top(distance) else {
             return;
         };
@@ -374,7 +388,7 @@ impl TimelineView {
 
     fn advance_go_to_start_after_page(
         &mut self,
-        request_token: &str,
+        _request_token: &str,
         outcome: HistoryApplyChange,
         cx: &mut Context<Self>,
     ) {
@@ -387,13 +401,11 @@ impl TimelineView {
             self.scroll_to_start_item();
             return;
         }
-        let repeated_empty_token =
-            outcome == HistoryApplyChange::StateOnly && phase.token() == Some(request_token);
-        match self.go_to_start.on_page_arrived(
-            phase.is_visible(),
-            phase.is_loading(),
-            repeated_empty_token,
-        ) {
+        let rows_added = outcome == HistoryApplyChange::RowsPrepended;
+        match self
+            .go_to_start
+            .on_page_arrived(phase.token(), phase.is_loading(), rows_added)
+        {
             GoToStartAction::RequestNextPage => {
                 self.scroll_to_start_item();
                 self.request_next_history_page_for_home(cx);
@@ -500,5 +512,17 @@ impl TimelineView {
             return;
         }
         cx.notify();
+    }
+}
+
+fn estimate_row_height(row: &TimelineRow) -> f32 {
+    match row {
+        TimelineRow::User(message) | TimelineRow::Assistant(message) => {
+            let lines = message.text.lines().count().max(1) as f32;
+            lines * TIMELINE_TEXT_LINE_HEIGHT + 2.0 * TIMELINE_MESSAGE_PADDING_Y + TIMELINE_GAP
+        }
+        TimelineRow::Tool(_) | TimelineRow::Approval(_) | TimelineRow::Fold(_) => {
+            TIMELINE_ROW_HEIGHT_HINT
+        }
     }
 }

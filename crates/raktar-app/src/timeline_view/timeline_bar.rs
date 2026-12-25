@@ -8,8 +8,9 @@ use super::TimelineView;
 use crate::scroll_bar_model::ScrollThumb;
 use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
 use crate::timeline_go_to_start::GoToStartCancelReason;
+use crate::timeline_history::HISTORY_AUTO_LOAD_BAND;
 use crate::timeline_scroll_model::{
-    TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind,
+    TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind, resolve_drag_pixel_offset,
 };
 
 /// Element id and debug selector for the timeline scroll bar.
@@ -61,6 +62,14 @@ impl TimelineScrollTarget {
     pub(super) fn cancel(&self) {
         *self.drag.borrow_mut() = None;
     }
+
+    pub(super) fn should_auto_load_at(&self, distance_from_top: f32) -> bool {
+        let mut guard = self.drag.borrow_mut();
+        match guard.as_mut() {
+            Some(drag) => drag.should_auto_load_at(distance_from_top, HISTORY_AUTO_LOAD_BAND),
+            None => true,
+        }
+    }
 }
 
 impl ScrollTarget for TimelineScrollTarget {
@@ -72,7 +81,7 @@ impl ScrollTarget for TimelineScrollTarget {
         &self,
         pointer_y: f32,
         _window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> Option<ScrollThumb> {
         let metrics = self.metrics();
         let drag = TimelineDragModel::begin_thumb_grab(
@@ -83,10 +92,6 @@ impl ScrollTarget for TimelineScrollTarget {
         )?;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
-        let _ = self.weak.update(cx, |view, _cx| {
-            view.cancel_go_to_start(GoToStartCancelReason::Thumb);
-            view.clear_held_place();
-        });
         Some(thumb)
     }
 
@@ -128,6 +133,10 @@ impl ScrollTarget for TimelineScrollTarget {
 
     fn drag_thumb(&self) -> Option<ScrollThumb> {
         self.drag.borrow().map(TimelineDragModel::thumb)
+    }
+
+    fn drag_part_height(&self) -> Option<f32> {
+        self.drag.borrow().map(TimelineDragModel::part_height)
     }
 
     fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
@@ -178,14 +187,14 @@ impl TimelineView {
                     self.list.scroll_to_end();
                 }
             }
-            TimelineDragTarget::PixelOffset(offset) => {
-                let y = if offset.is_finite() {
-                    -offset.max(MIN_OFFSET)
-                } else {
-                    MIN_OFFSET
-                };
+            TimelineDragTarget::Fraction {
+                fraction,
+                prepended_height,
+            } => {
+                let live_max = self.list.max_offset_for_scrollbar().y.as_f32();
+                let offset = resolve_drag_pixel_offset(fraction, prepended_height, live_max);
                 self.list
-                    .set_offset_from_scrollbar(Point::new(px(MIN_OFFSET), px(y)));
+                    .set_offset_from_scrollbar(Point::new(px(MIN_OFFSET), px(-offset)));
             }
         }
         let kind = drag_target_scroll_kind(target, moved_down);

@@ -67,15 +67,62 @@ impl TimelineView {
         )
     }
 
+    pub(super) fn distance_from_end_estimated_only(&self) -> f32 {
+        let count = self.list_item_count();
+        let top = self.list.logical_scroll_top();
+        let viewport_height = self.list.viewport_bounds().size.height.as_f32();
+        let max_offset = self.list.max_offset_for_scrollbar().y.as_f32();
+        let scroll_offset = -self.list.scroll_px_offset_for_scrollbar().y.as_f32();
+        distance_from_end_estimate(
+            None,
+            top.item_ix,
+            count,
+            viewport_height,
+            max_offset,
+            scroll_offset,
+        )
+    }
+
+    pub(super) fn settle_pending_follow(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_follow_check {
+            return;
+        }
+        self.pending_follow_check = false;
+        let before = (
+            self.model.follow().is_following(),
+            self.model.follow().shows_scroll_to_end(),
+        );
+        let distance = self.distance_from_end_current();
+        self.model.person_scrolled(distance);
+        let after = (
+            self.model.follow().is_following(),
+            self.model.follow().shows_scroll_to_end(),
+        );
+        if after != before {
+            cx.notify();
+        }
+    }
+
     pub(super) fn record_person_scroll(
         &mut self,
         kind: PersonScrollKind,
         notify_bar: bool,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_go_to_start(cancel_reason_for_scroll(kind));
+        if let Some(reason) = cancel_reason_for_scroll(kind) {
+            self.cancel_go_to_start(reason);
+        }
         self.clear_held_place();
-        let distance = self.distance_from_end_current();
+        let distance = match kind {
+            PersonScrollKind::MovedDown => {
+                self.pending_follow_check = true;
+                self.distance_from_end_estimated_only()
+            }
+            _ => {
+                self.pending_follow_check = false;
+                self.distance_from_end_current()
+            }
+        };
         match follow_update_for_scroll(kind, distance) {
             TimelineFollowUpdate::JumpToEnd => self.model.jump_to_end(),
             TimelineFollowUpdate::PersonScrolled { distance_from_end } => {
@@ -238,13 +285,12 @@ impl TimelineView {
     }
 
     fn start_go_to_start(&mut self, cx: &mut Context<Self>) {
-        self.clear_held_place();
         self.scroll_to_start_item();
-        self.model.person_scrolled(f32::INFINITY);
+        self.record_person_scroll(PersonScrollKind::GoToStart, false, cx);
         let phase = self.model.history_phase();
-        let action =
-            self.go_to_start
-                .start(phase.is_visible(), phase.is_loading(), phase.is_failed());
+        let action = self
+            .go_to_start
+            .start(phase.token(), phase.is_loading(), phase.is_failed());
         match action {
             GoToStartAction::RequestNextPage => self.request_next_history_page_for_home(cx),
             GoToStartAction::ScrollToFirstItem => self.scroll_to_start_item(),
@@ -255,12 +301,13 @@ impl TimelineView {
     }
 }
 
-const fn cancel_reason_for_scroll(kind: PersonScrollKind) -> GoToStartCancelReason {
+const fn cancel_reason_for_scroll(kind: PersonScrollKind) -> Option<GoToStartCancelReason> {
     match kind {
-        PersonScrollKind::Wheel => GoToStartCancelReason::Wheel,
-        PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd => GoToStartCancelReason::End,
+        PersonScrollKind::Wheel => Some(GoToStartCancelReason::Wheel),
+        PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd => Some(GoToStartCancelReason::End),
         PersonScrollKind::MovedUp | PersonScrollKind::MovedDown | PersonScrollKind::AtTop => {
-            GoToStartCancelReason::Key
+            Some(GoToStartCancelReason::Key)
         }
+        PersonScrollKind::GoToStart => None,
     }
 }

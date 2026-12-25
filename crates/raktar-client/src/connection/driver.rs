@@ -6,12 +6,16 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use raktar_wire::{Envelope, EnvelopeKind, SubscribeRequest};
+use raktar_wire::{
+    ENVIRONMENT_STREAM, Envelope, EnvelopeKind, EnvironmentPart, EnvironmentUpdate,
+    SubscribeRequest,
+};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::catalog_view::ProfileStamp;
 use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT, run_command};
 use crate::error::ClientError;
 use crate::failure::FailureReason;
@@ -24,12 +28,13 @@ use crate::streams::{
 use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
 
 use super::attempt::{AttemptResult, AttemptTiming, SharedTokenSource, spawn_attempt};
-use super::{ClientControl, ConnectionConfig, ConnectionLoop};
+use super::{ClientControl, ConnectionConfig, ConnectionLoop, ProfileStampState};
 
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
 const PING_TIME_LIMIT_MESSAGE: &str = "the socket ping reached its time limit";
 const SOCKET_WRITE_TIME_LIMIT_MESSAGE: &str = "the socket write reached its time limit";
+const ENVIRONMENT_PROFILE_FIELD: &str = "environment_profile";
 
 enum LoopEvent {
     Control(Option<ClientControl>),
@@ -46,6 +51,7 @@ impl ConnectionLoop {
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
         signal: watch::Sender<ConnectionSignal>,
+        profile_stamp: watch::Sender<ProfileStampState>,
     ) -> Self {
         let ConnectionConfig {
             base_url,
@@ -73,6 +79,7 @@ impl ConnectionLoop {
             attempt_timing,
             subscriptions: Vec::new(),
             signal,
+            profile_stamp,
             alive: true,
             server_ready: false,
         }
@@ -189,6 +196,7 @@ impl ConnectionLoop {
         let id = entry.id.clone();
         let name = entry.stream_name();
         let request = entry.request();
+        entry.set_profile_stamp(self.current_profile_stamp());
         self.subscriptions.push(entry);
         let result = self.socket_subscribe(&id, name, &request).await;
         if let Err(error) = result {
@@ -220,8 +228,25 @@ impl ConnectionLoop {
 
     fn drop_socket_and_subscriptions(&mut self, error: ClientError) {
         self.socket = None;
+        self.set_profile_stamp(None);
         close_all_subscriptions(&mut self.subscriptions);
         self.drop_socket(error);
+    }
+
+    fn current_profile_stamp(&self) -> Option<ProfileStamp> {
+        self.profile_stamp.borrow().1.clone()
+    }
+
+    fn set_profile_stamp(&self, stamp: Option<ProfileStamp>) {
+        let next_generation = self.profile_stamp.borrow().0.wrapping_add(1);
+        self.profile_stamp.send_replace((next_generation, stamp));
+    }
+
+    fn update_live_profile_stamp(&self, stamp: Option<ProfileStamp>) {
+        self.set_profile_stamp(stamp.clone());
+        for entry in &self.subscriptions {
+            entry.set_profile_stamp(stamp.clone());
+        }
     }
 
     fn on_retry(&mut self) {
@@ -233,6 +258,7 @@ impl ConnectionLoop {
                 handle.abort();
             }
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             if previous == ConnectionState::Failed {
                 self.session = None;
@@ -269,6 +295,7 @@ impl ConnectionLoop {
             }
             self.socket = None;
             self.session = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             self.publish();
             return;
@@ -278,6 +305,7 @@ impl ConnectionLoop {
                 handle.abort();
             }
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             self.start_attempt();
         }
@@ -296,6 +324,7 @@ impl ConnectionLoop {
         self.kept_identity = Arc::new(std::sync::Mutex::new(None));
         self.socket = None;
         self.session = None;
+        self.set_profile_stamp(None);
         close_all_subscriptions(&mut self.subscriptions);
         self.supervisor = self.supervisor.clone().on_address_change();
         if self.server_ready {
@@ -315,6 +344,7 @@ impl ConnectionLoop {
             Ok(Ok(ready)) => {
                 self.session = Some(ready.session);
                 self.socket = Some(ready.socket);
+                self.set_profile_stamp(ready.profile_stamp);
                 self.supervisor = self.supervisor.clone().on_connected(Instant::now());
                 self.send_subscription_frames().await;
             }
@@ -343,6 +373,10 @@ impl ConnectionLoop {
     }
 
     async fn send_subscription_frames(&mut self) {
+        let current_profile = self.current_profile_stamp();
+        for entry in &self.subscriptions {
+            entry.set_profile_stamp(current_profile.clone());
+        }
         let frames: Vec<(String, &'static str, SubscribeRequest)> = self
             .subscriptions
             .iter()
@@ -405,6 +439,9 @@ impl ConnectionLoop {
         match result {
             Ok(SocketMessage::Envelope(envelope)) => {
                 self.supervisor = self.supervisor.clone().on_frame(Instant::now());
+                if let Some(next_stamp) = profile_stamp_from_envelope(&envelope) {
+                    self.update_live_profile_stamp(next_stamp);
+                }
                 route_envelope(&mut self.subscriptions, envelope);
             }
             Ok(SocketMessage::Ping) | Ok(SocketMessage::Pong) => {
@@ -450,6 +487,7 @@ impl ConnectionLoop {
         {
             // The idle close shuts the socket before the next attempt.
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
         }
         self.publish();
@@ -472,6 +510,28 @@ impl ConnectionLoop {
             self.socket = None;
             self.drop_socket_and_subscriptions(error);
         }
+    }
+}
+
+fn profile_stamp_from_envelope(envelope: &Envelope) -> Option<Option<ProfileStamp>> {
+    if envelope.name != ENVIRONMENT_STREAM {
+        return None;
+    }
+    match envelope.kind {
+        EnvelopeKind::Snapshot => {
+            let profile = envelope.payload.get(ENVIRONMENT_PROFILE_FIELD)?;
+            Some(ProfileStamp::from_environment_profile(profile))
+        }
+        EnvelopeKind::Update => {
+            let update =
+                serde_json::from_value::<EnvironmentUpdate>(envelope.payload.clone()).ok()?;
+            if update.part == EnvironmentPart::EnvironmentProfile {
+                Some(ProfileStamp::from_environment_profile(&update.value))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

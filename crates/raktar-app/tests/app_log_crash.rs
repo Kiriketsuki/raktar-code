@@ -8,6 +8,7 @@ const CHILD_FLAG: &str = "--crash-child";
 const PANIC_PREFIX: &str = "main thread crash";
 const RUNS: usize = 20;
 const CHILD_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
+const START_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -24,7 +25,9 @@ fn run_child() {
         return;
     };
     let state_home = PathBuf::from(home);
+    let logs = raktar_app::app_log::log_folder(&state_home);
     raktar_app::app_log_writer::start_app_log(&state_home);
+    wait_for_first_line(&logs, START_WAIT_TIMEOUT);
     raktar_app::app_log_writer::install_panic_hook();
     panic!("{PANIC_PREFIX}");
 }
@@ -78,6 +81,26 @@ fn wait_child(child: &mut Child, timeout: Duration) -> ExitStatus {
         }
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+fn wait_for_first_line(logs: &Path, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if has_first_line(&read_log_files(logs)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "first log line is missing before child panic"
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn has_first_line(content: &str) -> bool {
+    content
+        .split_once('\n')
+        .is_some_and(|(first, _)| !first.is_empty())
 }
 
 fn wait_for_panic_line(logs: &Path, timeout: Duration) -> String {

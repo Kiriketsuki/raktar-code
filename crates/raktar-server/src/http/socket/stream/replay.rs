@@ -9,7 +9,6 @@ use raktar_wire::{
     THREAD_REPLAY_MAX_EVENTS, encode_socket,
 };
 
-use super::catalog;
 use super::thread;
 use super::{REPLAY_COUNT_EXTRA, SubscriptionKind};
 use crate::command_task::CommandHandle;
@@ -35,7 +34,7 @@ pub(super) async fn read_replay(
     stream: Option<String>,
     stream_text: bool,
 ) -> Result<Replay, ReplayError> {
-    if kind == SubscriptionKind::Catalog && stream.is_none() {
+    if kind == SubscriptionKind::Catalog {
         return super::catalog_row::read_catalog_replay(commands, id, cursor, latest).await;
     }
     let events = read_events_for_replay(commands, kind, cursor, latest, stream).await?;
@@ -138,12 +137,11 @@ pub(super) fn stored_envelope(
     stream_text: bool,
 ) -> Result<Envelope, ReplayError> {
     match kind {
-        SubscriptionKind::Catalog => catalog::stored_update_envelope(id, stored, cursor),
         SubscriptionKind::Thread => {
             let event: Event = from_text(&stored.payload).map_err(|_| ReplayError::Parse)?;
-            update_envelope(kind, id, cursor, &event, stream_text)
+            thread::thread_update_envelope(id, cursor, &event, stream_text)
         }
-        SubscriptionKind::Environment => Err(ReplayError::Internal),
+        SubscriptionKind::Catalog | SubscriptionKind::Environment => Err(ReplayError::Internal),
     }
 }
 
@@ -154,20 +152,9 @@ pub(super) fn live_envelope(
     event: &Event,
     stream_text: bool,
 ) -> Result<Envelope, ReplayError> {
-    update_envelope(kind, id, cursor, event, stream_text)
-}
-
-fn update_envelope(
-    kind: SubscriptionKind,
-    id: &str,
-    cursor: u64,
-    event: &Event,
-    stream_text: bool,
-) -> Result<Envelope, ReplayError> {
     match kind {
-        SubscriptionKind::Catalog => catalog::live_update_envelope(id, cursor, event),
         SubscriptionKind::Thread => thread::thread_update_envelope(id, cursor, event, stream_text),
-        SubscriptionKind::Environment => Err(ReplayError::Internal),
+        SubscriptionKind::Catalog | SubscriptionKind::Environment => Err(ReplayError::Internal),
     }
 }
 

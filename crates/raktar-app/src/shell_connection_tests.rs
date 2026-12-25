@@ -25,6 +25,10 @@ fn seed_old_identity(shell: &mut LocalConnectionShell) -> mpsc::Sender<Connectio
     let mut controller = StreamController::new();
     let _ = controller.start(now);
     controller.set_identity(Some("env-a"));
+    controller.set_profile(Some(raktar_client::ProfileStamp {
+        server_version: "1.2.3".to_string(),
+        migration_head: Some(4),
+    }));
     let _ = controller.catalog_event(
         CatalogStreamEvent::Snapshot(CatalogSnapshot {
             cursor: 1,
@@ -82,6 +86,7 @@ fn b161_identity_change_drops_last_thread_last_catalog_and_queued_notices() {
     shell.poll_updates();
 
     assert!(shell.last_thread.is_none());
+    assert!(shell.catalog_stamp().is_none());
     assert!(shell.desired_thread_id.is_none());
     assert_eq!(shell.last_connection, ConnectionState::Connecting);
     let notices = shell.take_stream_notices();
@@ -134,6 +139,7 @@ fn b160_b161_same_identity_keeps_last_thread_and_last_catalog() {
     let kept = shell.last_thread.as_ref().expect("kept thread");
     assert_eq!(kept.environment_id.as_deref(), Some("env-a"));
     assert_eq!(kept.phase, ThreadPhase::Live);
+    assert!(shell.catalog_stamp().is_some());
     assert_eq!(shell.desired_thread_id.as_deref(), Some("t1"));
     let (env, catalog) = shell.last_catalog.as_ref().expect("kept catalog");
     assert_eq!(env.as_deref(), Some("env-a"));

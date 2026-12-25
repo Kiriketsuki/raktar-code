@@ -353,6 +353,10 @@ impl StreamBridge {
             self.seen_updates.push(update.clone());
             self.view = self.view.clone().apply_update(update);
             self.streams.set_identity(self.view.identity.as_deref());
+            if let Some(client) = self.client.as_ref() {
+                self.streams
+                    .set_profile(client.profile_stamp_with_generation().1);
+            }
             self.apply_conn(self.view.state, now);
             events.push(ShellEvent::Snapshot(self.snapshot()));
         }

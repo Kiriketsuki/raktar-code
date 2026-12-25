@@ -76,8 +76,19 @@ fn b11_b17_r1_7_one_catalog_and_one_thread_subscription_with_no_leak() {
     assert!(again.is_empty());
 }
 
+const TEST_SERVER_VERSION: &str = "1.2.3";
+const TEST_MIGRATION_HEAD: Option<i64> = Some(4);
+
+fn live_profile() -> raktar_client::ProfileStamp {
+    raktar_client::ProfileStamp {
+        server_version: TEST_SERVER_VERSION.to_string(),
+        migration_head: TEST_MIGRATION_HEAD,
+    }
+}
+
 fn open_live_thread(controller: &mut StreamController, now: Instant) {
     let _ = controller.start(now);
+    controller.set_profile(Some(live_profile()));
     let _ = controller.route_changed(Some("t1".to_string()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(snapshot()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);
@@ -583,11 +594,12 @@ fn b161_identity_change_drops_thread_cache_catalog_and_retries_while_same_identi
     assert_eq!(data.environment_id.as_deref(), Some("env-a"));
     let rev_before = controller.thread_revision();
 
-    // Same identity and transient None keep all cached views and cursors (14 B160, B161).
+    // Same identity and transient None keep all cached views, catalog stamp and cursors (14 B160, B161).
     controller.set_identity(None);
     controller.set_identity(Some("env-a"));
     assert_eq!(controller.thread_revision(), rev_before);
     assert_eq!(controller.catalog_data().phase, CatalogPhase::Live);
+    assert!(controller.catalog_stamp().is_some());
     assert!(controller.thread_data().is_some());
 
     // A pending retry and a deleted thread state must drop on a new identity.
@@ -596,6 +608,7 @@ fn b161_identity_change_drops_thread_cache_catalog_and_retries_while_same_identi
     controller.set_identity(Some("env-b"));
     assert_eq!(controller.identity(), Some("env-b"));
     assert!(controller.thread_data().is_none());
+    assert!(controller.catalog_stamp().is_none());
     assert_ne!(controller.thread_revision(), rev_before);
     assert_eq!(controller.catalog_data().phase, CatalogPhase::Empty);
     assert!(controller.catalog_data().threads.is_empty());

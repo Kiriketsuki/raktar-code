@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use crate::logging::COMPONENT;
 
 pub const DEFAULT_MACHINE_NAME: &str = "Raktar Code";
 pub const EXTERNAL_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HOST_NAME_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const QUERY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const READER_JOIN_GRACE: Duration = Duration::from_millis(200);
@@ -128,33 +129,9 @@ impl MachineNameLookup for SystemMachineNameLookup {
     }
 }
 
-struct QueryBudget<C> {
-    limit: Duration,
-    elapsed: C,
-}
-
-impl<C: FnMut() -> Duration> QueryBudget<C> {
-    fn new(limit: Duration, elapsed: C) -> Self {
-        Self { limit, elapsed }
-    }
-
-    fn remaining(&mut self) -> Duration {
-        self.limit.saturating_sub((self.elapsed)())
-    }
-}
-
 /// Resolve the fallback machine name under spec 01 B49.
 pub fn resolve_machine_name(lookup: &dyn MachineNameLookup) -> String {
-    let started = Instant::now();
-    resolve_machine_name_with_clock(lookup, || started.elapsed())
-}
-
-pub(crate) fn resolve_machine_name_with_clock(
-    lookup: &dyn MachineNameLookup,
-    elapsed: impl FnMut() -> Duration,
-) -> String {
-    let mut budget = QueryBudget::new(EXTERNAL_QUERY_TIMEOUT, elapsed);
-    if let Some(name) = platform_machine_name(lookup, &mut budget) {
+    if let Some(name) = platform_machine_name(lookup) {
         return name;
     }
     if let Some(folder_name) = start_folder_fallback(lookup.start_folder().as_deref()) {
@@ -201,64 +178,35 @@ pub fn detect_wsl(
     }
 }
 
-fn platform_machine_name<C: FnMut() -> Duration>(
-    lookup: &dyn MachineNameLookup,
-    budget: &mut QueryBudget<C>,
-) -> Option<String> {
+fn platform_machine_name(lookup: &dyn MachineNameLookup) -> Option<String> {
     match lookup.platform() {
-        MachinePlatform::MacOs => resolve_macos_name(lookup, budget),
-        MachinePlatform::Linux => resolve_linux_name(lookup, budget),
-        MachinePlatform::Windows | MachinePlatform::Other => {
-            resolve_system_host_name(lookup, budget)
-        }
+        MachinePlatform::MacOs => resolve_macos_name(lookup),
+        MachinePlatform::Linux => resolve_linux_name(lookup),
+        MachinePlatform::Windows | MachinePlatform::Other => resolve_system_host_name(lookup),
     }
 }
 
-fn resolve_macos_name<C: FnMut() -> Duration>(
-    lookup: &dyn MachineNameLookup,
-    budget: &mut QueryBudget<C>,
-) -> Option<String> {
-    run_external_query(budget, |timeout| lookup.macos_computer_name(timeout))
-        .or_else(|| resolve_system_host_name(lookup, budget))
+fn resolve_macos_name(lookup: &dyn MachineNameLookup) -> Option<String> {
+    query_text(lookup.macos_computer_name(EXTERNAL_QUERY_TIMEOUT))
+        .or_else(|| resolve_system_host_name(lookup))
 }
 
-fn resolve_linux_name<C: FnMut() -> Duration>(
-    lookup: &dyn MachineNameLookup,
-    budget: &mut QueryBudget<C>,
-) -> Option<String> {
-    let base_name = resolve_linux_pretty_name(lookup, budget)
-        .or_else(|| resolve_system_host_name(lookup, budget))?;
+fn resolve_linux_name(lookup: &dyn MachineNameLookup) -> Option<String> {
+    let base_name =
+        resolve_linux_pretty_name(lookup).or_else(|| resolve_system_host_name(lookup))?;
     Some(apply_wsl_mark(base_name, lookup.wsl_info()))
 }
 
-fn resolve_linux_pretty_name<C: FnMut() -> Duration>(
-    lookup: &dyn MachineNameLookup,
-    budget: &mut QueryBudget<C>,
-) -> Option<String> {
+fn resolve_linux_pretty_name(lookup: &dyn MachineNameLookup) -> Option<String> {
     lookup
         .linux_machine_info()
         .as_deref()
         .and_then(parse_machine_info_pretty_hostname)
-        .or_else(|| run_external_query(budget, |timeout| lookup.linux_hostnamectl_pretty(timeout)))
+        .or_else(|| query_text(lookup.linux_hostnamectl_pretty(EXTERNAL_QUERY_TIMEOUT)))
 }
 
-fn resolve_system_host_name<C: FnMut() -> Duration>(
-    lookup: &dyn MachineNameLookup,
-    budget: &mut QueryBudget<C>,
-) -> Option<String> {
-    let remaining = budget.remaining();
-    query_text(lookup.system_host_name(remaining))
-}
-
-fn run_external_query<C: FnMut() -> Duration>(
-    budget: &mut QueryBudget<C>,
-    query: impl FnOnce(Duration) -> QueryOutcome,
-) -> Option<String> {
-    let remaining = budget.remaining();
-    if remaining.is_zero() {
-        return None;
-    }
-    query_text(query(remaining))
+fn resolve_system_host_name(lookup: &dyn MachineNameLookup) -> Option<String> {
+    query_text(lookup.system_host_name(HOST_NAME_QUERY_TIMEOUT))
 }
 
 fn apply_wsl_mark(host_name: String, wsl: WslInfo) -> String {
@@ -522,17 +470,18 @@ pub(crate) fn collect_query_stdout(
     remaining: Duration,
 ) -> QueryOutcome {
     let wait = remaining.min(READER_JOIN_GRACE);
-    let received = if wait.is_zero() {
-        output_rx.try_recv().ok()
+    let bytes = if wait.is_zero() {
+        match output_rx.try_recv() {
+            Ok(bytes) => bytes,
+            Err(TryRecvError::Empty) => return QueryOutcome::TimedOut,
+            Err(TryRecvError::Disconnected) => return QueryOutcome::Failed,
+        }
     } else {
-        output_rx.recv_timeout(wait).ok()
-    };
-    let Some(bytes) = received else {
-        return if remaining.is_zero() {
-            QueryOutcome::TimedOut
-        } else {
-            QueryOutcome::Failed
-        };
+        match output_rx.recv_timeout(wait) {
+            Ok(bytes) => bytes,
+            Err(RecvTimeoutError::Timeout) => return QueryOutcome::TimedOut,
+            Err(RecvTimeoutError::Disconnected) => return QueryOutcome::Failed,
+        }
     };
     let text = String::from_utf8_lossy(&bytes);
     match clean_name(&text) {

@@ -2,22 +2,22 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::{
-    DEFAULT_MACHINE_NAME, EXTERNAL_QUERY_TIMEOUT, MachineNameLookup, MachinePlatform, QueryOutcome,
-    WslInfo, collect_query_stdout, detect_wsl, parse_machine_info_pretty_hostname,
-    resolve_machine_name, resolve_machine_name_with_clock, run_command_with_timeout, stop_child,
+    DEFAULT_MACHINE_NAME, EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT, MachineNameLookup,
+    MachinePlatform, QueryOutcome, WslInfo, collect_query_stdout, detect_wsl,
+    parse_machine_info_pretty_hostname, resolve_machine_name, run_command_with_timeout, stop_child,
     wait_with_budget,
 };
 
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
 const SIX_SECONDS: Duration = Duration::from_secs(6);
-const FOUR_SECONDS: Duration = Duration::from_secs(4);
-const THREE_SECONDS: Duration = Duration::from_secs(3);
+const TEN_SECONDS: Duration = Duration::from_secs(10);
 const TWO_SECONDS: Duration = Duration::from_secs(2);
 const STEP_ONE_SECOND: Duration = Duration::from_secs(1);
+const SHORT_READER_TIMEOUT: Duration = Duration::from_millis(20);
 const SHORT_COMMAND_TIMEOUT: Duration = Duration::from_millis(80);
 const SLOW_COMMAND_BOUND: Duration = Duration::from_secs(5);
 
@@ -36,7 +36,7 @@ struct FakeLookup {
     wsl: WslInfo,
     start_folder: Option<PathBuf>,
     hostnamectl_calls: AtomicUsize,
-    clock: Arc<Mutex<Duration>>,
+    clock: Mutex<Duration>,
     recorded_timeouts: Mutex<Vec<Duration>>,
 }
 
@@ -54,7 +54,7 @@ impl FakeLookup {
             wsl: WslInfo::NotWsl,
             start_folder: None,
             hostnamectl_calls: AtomicUsize::new(0),
-            clock: Arc::new(Mutex::new(Duration::ZERO)),
+            clock: Mutex::new(Duration::ZERO),
             recorded_timeouts: Mutex::new(Vec::new()),
         }
     }
@@ -86,9 +86,6 @@ impl FakeLookup {
         outcome: &QueryOutcome,
     ) -> QueryOutcome {
         self.record_timeout(timeout);
-        if delay.is_zero() {
-            return outcome.clone();
-        }
         if timeout.is_zero() {
             return QueryOutcome::TimedOut;
         }
@@ -131,11 +128,6 @@ impl MachineNameLookup for FakeLookup {
     }
 }
 
-fn resolve_with_fake_clock(lookup: &FakeLookup) -> String {
-    let clock = Arc::clone(&lookup.clock);
-    resolve_machine_name_with_clock(lookup, move || *clock.lock().expect("clock lock"))
-}
-
 #[cfg(windows)]
 fn slow_command() -> (&'static str, &'static [&'static str]) {
     ("ping", &["-n", "30", "127.0.0.1"])
@@ -147,13 +139,25 @@ fn slow_command() -> (&'static str, &'static [&'static str]) {
 }
 
 #[test]
+fn b49_fake_lookup_times_out_on_zero_limit() {
+    let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
+    lookup.system_host = QueryOutcome::Value("instant-host".to_string());
+
+    assert_eq!(
+        lookup.system_host_name(Duration::ZERO),
+        QueryOutcome::TimedOut
+    );
+    assert_eq!(lookup.elapsed(), Duration::ZERO);
+}
+
+#[test]
 fn b49_macos_uses_computer_name() {
     let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
     lookup.macos_computer = QueryOutcome::Value("  Studio Mac  \n".to_string());
     lookup.system_host = QueryOutcome::Value("studio.local".to_string());
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "Studio Mac");
-    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS]);
+    assert_eq!(resolve_machine_name(&lookup), "Studio Mac");
+    assert_eq!(lookup.recorded_timeouts(), vec![EXTERNAL_QUERY_TIMEOUT]);
 }
 
 #[test]
@@ -162,53 +166,43 @@ fn b49_macos_falls_back_to_system_host_name_when_computer_name_missing() {
     lookup.macos_computer = QueryOutcome::Failed;
     lookup.system_host = QueryOutcome::Value("studio-host".to_string());
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "studio-host");
-    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, FIVE_SECONDS]);
-}
-
-#[test]
-fn b49_macos_slow_computer_name_query_hits_five_second_limit_and_falls_back() {
-    let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
-    lookup.macos_computer = QueryOutcome::Value("Late Mac".to_string());
-    lookup.macos_delay = SIX_SECONDS;
-    lookup.system_host = QueryOutcome::Value("mac-fallback".to_string());
-
-    assert_eq!(resolve_with_fake_clock(&lookup), "mac-fallback");
-    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(resolve_machine_name(&lookup), "studio-host");
     assert_eq!(
         lookup.recorded_timeouts(),
-        vec![FIVE_SECONDS, Duration::ZERO]
+        vec![EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT]
     );
 }
 
 #[test]
-fn b49_two_slow_macos_queries_share_one_five_second_budget() {
+fn b49_macos_slow_computer_name_query_hits_five_second_limit_and_uses_host_name() {
     let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
-    lookup.macos_computer = QueryOutcome::Empty;
-    lookup.macos_delay = THREE_SECONDS;
-    lookup.system_host = QueryOutcome::Value("Late Host".to_string());
-    lookup.system_host_delay = FOUR_SECONDS;
-    lookup.start_folder = Some(PathBuf::from("workspaces").join("fallback-mac"));
+    lookup.macos_computer = QueryOutcome::Value("Late Mac".to_string());
+    lookup.macos_delay = SIX_SECONDS;
+    lookup.system_host = QueryOutcome::Value("mac-fallback".to_string());
+    lookup.system_host_delay = STEP_ONE_SECOND;
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "fallback-mac");
-    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
-    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, TWO_SECONDS]);
+    assert_eq!(resolve_machine_name(&lookup), "mac-fallback");
+    assert_eq!(lookup.elapsed(), SIX_SECONDS);
+    assert_eq!(
+        lookup.recorded_timeouts(),
+        vec![EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT]
+    );
 }
 
 #[test]
-fn b49_exhausted_budget_does_not_exceed_five_seconds_on_second_query() {
+fn b49_macos_slow_computer_name_and_slow_host_name_falls_back_to_start_folder() {
     let mut lookup = FakeLookup::new(MachinePlatform::MacOs);
     lookup.macos_computer = QueryOutcome::Value("Late Mac".to_string());
     lookup.macos_delay = SIX_SECONDS;
     lookup.system_host = QueryOutcome::Value("Late Host".to_string());
     lookup.system_host_delay = SIX_SECONDS;
-    lookup.start_folder = Some(PathBuf::from("workspaces").join("budget-cap"));
+    lookup.start_folder = Some(PathBuf::from("workspaces").join("fallback-mac"));
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "budget-cap");
-    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(resolve_machine_name(&lookup), "fallback-mac");
+    assert_eq!(lookup.elapsed(), TEN_SECONDS);
     assert_eq!(
         lookup.recorded_timeouts(),
-        vec![FIVE_SECONDS, Duration::ZERO]
+        vec![EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT]
     );
 }
 
@@ -257,39 +251,43 @@ fn b49_linux_uses_hostnamectl_when_machine_info_has_no_pretty_name() {
     lookup.hostnamectl = QueryOutcome::Value("Field Laptop\n".to_string());
     lookup.system_host = QueryOutcome::Value("field-host".to_string());
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "Field Laptop");
+    assert_eq!(resolve_machine_name(&lookup), "Field Laptop");
     assert_eq!(lookup.hostnamectl_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS]);
+    assert_eq!(lookup.recorded_timeouts(), vec![EXTERNAL_QUERY_TIMEOUT]);
 }
 
 #[test]
-fn b49_linux_slow_hostnamectl_query_hits_five_second_limit_and_falls_back() {
+fn b49_linux_slow_hostnamectl_query_hits_five_second_limit_and_uses_host_name() {
     let mut lookup = FakeLookup::new(MachinePlatform::Linux);
     lookup.hostnamectl = QueryOutcome::Value("Too Late".to_string());
     lookup.hostnamectl_delay = SIX_SECONDS;
     lookup.system_host = QueryOutcome::Value("linux-fallback".to_string());
+    lookup.system_host_delay = STEP_ONE_SECOND;
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "linux-fallback");
+    assert_eq!(resolve_machine_name(&lookup), "linux-fallback");
     assert_eq!(lookup.hostnamectl_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
+    assert_eq!(lookup.elapsed(), SIX_SECONDS);
     assert_eq!(
         lookup.recorded_timeouts(),
-        vec![FIVE_SECONDS, Duration::ZERO]
+        vec![EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT]
     );
 }
 
 #[test]
-fn b49_two_slow_linux_queries_share_one_five_second_budget() {
+fn b49_linux_slow_hostnamectl_and_slow_host_name_falls_back_to_start_folder() {
     let mut lookup = FakeLookup::new(MachinePlatform::Linux);
-    lookup.hostnamectl = QueryOutcome::Failed;
-    lookup.hostnamectl_delay = THREE_SECONDS;
+    lookup.hostnamectl = QueryOutcome::Value("Too Late".to_string());
+    lookup.hostnamectl_delay = SIX_SECONDS;
     lookup.system_host = QueryOutcome::Value("Late Linux Host".to_string());
-    lookup.system_host_delay = FOUR_SECONDS;
+    lookup.system_host_delay = SIX_SECONDS;
     lookup.start_folder = Some(PathBuf::from("workspaces").join("fallback-linux"));
 
-    assert_eq!(resolve_with_fake_clock(&lookup), "fallback-linux");
-    assert_eq!(lookup.elapsed(), FIVE_SECONDS);
-    assert_eq!(lookup.recorded_timeouts(), vec![FIVE_SECONDS, TWO_SECONDS]);
+    assert_eq!(resolve_machine_name(&lookup), "fallback-linux");
+    assert_eq!(lookup.elapsed(), TEN_SECONDS);
+    assert_eq!(
+        lookup.recorded_timeouts(),
+        vec![EXTERNAL_QUERY_TIMEOUT, HOST_NAME_QUERY_TIMEOUT]
+    );
 }
 
 #[test]
@@ -450,11 +448,31 @@ fn b49_wait_with_budget_stops_slow_query_at_five_second_limit_with_fake_clock() 
 }
 
 #[test]
-fn b49_collect_query_stdout_respects_remaining_budget() {
-    let (_sender, receiver) = mpsc::channel::<Vec<u8>>();
+fn b49_collect_query_stdout_returns_timed_out_on_timeout_and_failed_on_disconnect() {
+    let (_zero_sender, zero_receiver) = mpsc::channel::<Vec<u8>>();
     assert_eq!(
-        collect_query_stdout(receiver, Duration::ZERO),
+        collect_query_stdout(zero_receiver, Duration::ZERO),
         QueryOutcome::TimedOut
+    );
+
+    let (_silent_sender, silent_receiver) = mpsc::channel::<Vec<u8>>();
+    assert_eq!(
+        collect_query_stdout(silent_receiver, SHORT_READER_TIMEOUT),
+        QueryOutcome::TimedOut
+    );
+
+    let (closed_zero_sender, closed_zero_receiver) = mpsc::channel::<Vec<u8>>();
+    drop(closed_zero_sender);
+    assert_eq!(
+        collect_query_stdout(closed_zero_receiver, Duration::ZERO),
+        QueryOutcome::Failed
+    );
+
+    let (closed_sender, closed_receiver) = mpsc::channel::<Vec<u8>>();
+    drop(closed_sender);
+    assert_eq!(
+        collect_query_stdout(closed_receiver, SHORT_READER_TIMEOUT),
+        QueryOutcome::Failed
     );
 
     let (ready_sender, ready_receiver) = mpsc::channel::<Vec<u8>>();

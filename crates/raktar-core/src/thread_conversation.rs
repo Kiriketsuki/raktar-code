@@ -4,7 +4,7 @@ use crate::run_types::{
     ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_TYPE_NOTICE,
     NOTICE_MARK_WARNING, RUN_ORDINAL_STRIDE,
 };
-use crate::text::{id_within_limit, trim_white_space};
+use crate::text::{ID_MAX_LENGTH, id_within_limit, trim_white_space, utf16_length};
 use crate::thread::{
     ACTIVITY_ITEM_CHANGED_EVENT, THREAD_CONVERSATION_EVENT, THREAD_CONVERSATION_RECORD_KIND,
     thread_stream,
@@ -84,8 +84,10 @@ fn validate_input(input: &RecordThreadConversation) -> Result<(), CoreError> {
             return Err(CoreError::Thread(ThreadError::InvalidId));
         }
     }
-    if input.native_conversation_id.is_empty() {
-        return Err(CoreError::Thread(ThreadError::MalformedEventPayload));
+    if !id_within_limit(&input.native_conversation_id)
+        || utf16_length(&input.native_conversation_id) > ID_MAX_LENGTH
+    {
+        return Err(CoreError::Thread(ThreadError::InvalidId));
     }
     Ok(())
 }
@@ -236,4 +238,128 @@ pub(crate) fn apply_thread_conversation_event(
         return Err(CoreError::Thread(ThreadError::MalformedEventPayload));
     }
     record_stream_position(state, event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_types::{FIRST_RUN_ORDINAL, THREAD_STATUS_IDLE, THREAD_STATUS_PREPARING};
+    use crate::thread::{PERMISSION_MODE_ASK_FIRST, WORK_STYLE_NORMAL};
+    use raktar_messages::{RunRecord, ThreadRecord};
+
+    const TEST_COMMAND_ID: &str = "cmd-1";
+    const TEST_EVENT_ID: &str = "evt-1";
+    const TEST_OCCURRED_AT: &str = "2026-01-01T00:00:00Z";
+    const TEST_THREAD_ID: &str = "thread-1";
+    const TEST_PROJECT_ID: &str = "project-1";
+    const TEST_RUN_ID: &str = "run-1";
+    const TEST_MESSAGE_ID: &str = "msg-1";
+    const TEST_PROVIDER: &str = "provider-1";
+    const TEST_MODEL: &str = "model-1";
+    const TEST_THREAD_TITLE: &str = "Test thread";
+    const INITIAL_STREAM_POSITION: u64 = 0;
+    const EXPECTED_RECORD_COUNT: usize = 1;
+    const ASCII_FILL: &str = "a";
+    const ASCII_OVER_LIMIT_COUNT: usize = ID_MAX_LENGTH + 1;
+    const SURROGATE_PAIR: &str = "\u{10000}";
+    const SURROGATE_PAIR_OVER_LIMIT_COUNT: usize = ID_MAX_LENGTH / 2 + 1;
+
+    fn state_with_thread_and_run() -> DecisionState {
+        let thread = ThreadRecord {
+            thread_id: TEST_THREAD_ID.to_string(),
+            project_id: TEST_PROJECT_ID.to_string(),
+            title: TEST_THREAD_TITLE.to_string(),
+            status: THREAD_STATUS_IDLE.to_string(),
+            provider: TEST_PROVIDER.to_string(),
+            model: TEST_MODEL.to_string(),
+            permission_mode: PERMISSION_MODE_ASK_FIRST.to_string(),
+            work_style: WORK_STYLE_NORMAL.to_string(),
+            retired: false,
+            retired_at: None,
+            created_at: TEST_OCCURRED_AT.to_string(),
+            updated_at: TEST_OCCURRED_AT.to_string(),
+            last_visited_at: None,
+            deleted_at: None,
+        };
+        let run = RunRecord {
+            run_id: TEST_RUN_ID.to_string(),
+            thread_id: TEST_THREAD_ID.to_string(),
+            ordinal: FIRST_RUN_ORDINAL,
+            user_message_id: TEST_MESSAGE_ID.to_string(),
+            status: THREAD_STATUS_PREPARING.to_string(),
+            current_attempt: None,
+            provider: TEST_PROVIDER.to_string(),
+            model: TEST_MODEL.to_string(),
+            requested_at: TEST_OCCURRED_AT.to_string(),
+            started_at: None,
+            completed_at: None,
+            on_hold: false,
+            steer_when_running: false,
+            stop_requested_at: None,
+            queued_message: None,
+        };
+        let mut state = DecisionState::default().replace_thread(thread, INITIAL_STREAM_POSITION);
+        state.runs.insert(TEST_RUN_ID.to_string(), run);
+        state
+    }
+
+    fn conversation_input(native_conversation_id: String) -> RecordThreadConversation {
+        RecordThreadConversation {
+            command_id: TEST_COMMAND_ID.to_string(),
+            event_id: TEST_EVENT_ID.to_string(),
+            occurred_at: TEST_OCCURRED_AT.to_string(),
+            thread_id: TEST_THREAD_ID.to_string(),
+            run_id: TEST_RUN_ID.to_string(),
+            native_conversation_id,
+            replace_existing: false,
+        }
+    }
+
+    #[test]
+    fn b189_native_conversation_id_accepts_max_utf16_length() -> Result<(), CoreError> {
+        let state = state_with_thread_and_run();
+        let native_id = ASCII_FILL.repeat(ID_MAX_LENGTH);
+        assert_eq!(utf16_length(&native_id), ID_MAX_LENGTH);
+        let input = conversation_input(native_id.clone());
+        let decision = decide_record_thread_conversation(&state, &input)?;
+        assert_eq!(decision.events.len(), EXPECTED_RECORD_COUNT);
+        assert_eq!(decision.read_model_changes.len(), EXPECTED_RECORD_COUNT);
+        let event = decision
+            .events
+            .first()
+            .ok_or(CoreError::Thread(ThreadError::MalformedEventPayload))?;
+        let record = ThreadConversationRecord::from_value(event.payload.clone())
+            .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
+        assert_eq!(record.thread_id, TEST_THREAD_ID);
+        assert_eq!(record.native_conversation_id, native_id);
+        Ok(())
+    }
+
+    #[test]
+    fn b189_native_conversation_id_rejects_ascii_over_max_length() {
+        let state = state_with_thread_and_run();
+        let native_id = ASCII_FILL.repeat(ASCII_OVER_LIMIT_COUNT);
+        let input = conversation_input(native_id);
+        let result = decide_record_thread_conversation(&state, &input);
+        assert_eq!(result, Err(CoreError::Thread(ThreadError::InvalidId)));
+    }
+
+    #[test]
+    fn b189_native_conversation_id_rejects_surrogate_pairs_over_max_length() {
+        let state = state_with_thread_and_run();
+        let native_id = SURROGATE_PAIR.repeat(SURROGATE_PAIR_OVER_LIMIT_COUNT);
+        assert!(native_id.chars().count() < ID_MAX_LENGTH);
+        assert!(utf16_length(&native_id) > ID_MAX_LENGTH);
+        let input = conversation_input(native_id);
+        let result = decide_record_thread_conversation(&state, &input);
+        assert_eq!(result, Err(CoreError::Thread(ThreadError::InvalidId)));
+    }
+
+    #[test]
+    fn b189_native_conversation_id_rejects_empty_value() {
+        let state = state_with_thread_and_run();
+        let input = conversation_input(String::new());
+        let result = decide_record_thread_conversation(&state, &input);
+        assert_eq!(result, Err(CoreError::Thread(ThreadError::InvalidId)));
+    }
 }

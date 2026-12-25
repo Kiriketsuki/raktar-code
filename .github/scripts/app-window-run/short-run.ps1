@@ -36,6 +36,7 @@ function Invoke-ShortRun {
             }
         }
         Close-ShortRunActiveApp -Context $ctx -Label 'Short run cleanup close'
+        Invoke-TimelineLabelCheckRun
     } catch {
         Add-Failure "Short manual run unhandled error: $(Protect-SensitiveText -Text $_.Exception.Message)"
     } finally {

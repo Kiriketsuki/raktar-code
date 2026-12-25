@@ -487,6 +487,7 @@ impl NoticeHost {
                 palette: ctx.palette,
                 focus: &item.text_focus,
                 single_line: false,
+                expose_label: true,
             },
             self.text_actions(notice.id.clone(), notice.text.clone(), cx),
         );
@@ -494,7 +495,6 @@ impl NoticeHost {
             .id(format!("notice-row-{}", notice.id))
             .occlude()
             .role(notice_role(notice.kind))
-            .aria_label(notice.text.clone())
             .debug_selector(move || format!("notice-item-{index}"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {

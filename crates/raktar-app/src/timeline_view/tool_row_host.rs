@@ -72,6 +72,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
@@ -79,20 +80,21 @@ impl TimelineView {
         if let Some(&index) = self.row_positions.get(item_id) {
             self.remeasure_row(index);
         }
-        if self.model.follow().is_following() && self.list_item_count() > 0 {
+        if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
     }
 
     pub(crate) fn toggle_fold_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         let changed = self.model.toggle_fold_key(key);
         if changed {
             self.sync_rows_full(cx);
         }
-        if self.model.follow().is_following() && self.list_item_count() > 0 {
+        if self.should_follow_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
         }
         cx.notify();
@@ -106,6 +108,7 @@ impl TimelineView {
     }
 
     pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         for id in ids {

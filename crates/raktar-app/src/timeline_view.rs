@@ -442,6 +442,7 @@ impl TimelineView {
         previous: CapturedPlace,
         cx: &mut Context<Self>,
     ) {
+        self.scroll.pending_follow_check = false;
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);

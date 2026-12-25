@@ -411,6 +411,7 @@ impl TimelineView {
     }
 
     pub(super) fn sync_history_header_slot(&mut self) {
+        self.scroll.pending_follow_check = false;
         let want = self.model.history_phase().is_visible();
         if want == self.history.header {
             if want {

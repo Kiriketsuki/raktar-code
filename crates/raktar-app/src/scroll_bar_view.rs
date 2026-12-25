@@ -636,6 +636,11 @@ impl ScrollBarView {
             .bottom_0()
             .w(px(SCROLL_BAR_HIT_WIDTH))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_any_mouse_down(|event, _window, cx| {
+                if event.button != MouseButton::Left {
+                    cx.stop_propagation();
+                }
+            })
             .child(capture)
             .child(
                 div()

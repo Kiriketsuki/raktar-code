@@ -138,6 +138,7 @@ impl TimelineView {
     }
 
     pub(crate) fn on_viewport_changed(&mut self, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.clear_pending_anchor_gap();
         if self.should_hold_end() && self.list_item_count() > 0 {
             self.list.scroll_to_end();
@@ -146,6 +147,7 @@ impl TimelineView {
     }
 
     pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.clear_pending_anchor_gap();
         if self.should_hold_end() {
             if self.list_item_count() > 0 {

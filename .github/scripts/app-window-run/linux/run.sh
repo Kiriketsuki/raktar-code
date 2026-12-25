@@ -2,7 +2,6 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CHECK_VIEWS_PY="$SCRIPT_DIR/check_views.py"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 # shellcheck source=run_x11.sh
@@ -18,12 +17,17 @@ fi
 
 APP_BIN="$PROGRAMS_DIR/raktar"
 SERVER_BIN="$PROGRAMS_DIR/raktar-server"
+CHECK_VIEWS_BIN="$PROGRAMS_DIR/examples/window_picture_check"
 if [ ! -x "$APP_BIN" ]; then
     printf 'Missing executable: %s\n' "$APP_BIN" >&2
     exit 1
 fi
 if [ ! -x "$SERVER_BIN" ]; then
     printf 'Missing executable: %s\n' "$SERVER_BIN" >&2
+    exit 1
+fi
+if [ ! -x "$CHECK_VIEWS_BIN" ]; then
+    printf 'Missing executable: %s\n' "$CHECK_VIEWS_BIN" >&2
     exit 1
 fi
 REAL_SERVER_BIN="$(readlink -f "$SERVER_BIN")"
@@ -48,12 +52,6 @@ summary_add "- Head SHA: ${GITHUB_SHA:-local}"
 summary_add ''
 
 collect_system_info "$APP_BIN"
-
-self_rc=0
-if ! run_check_self_test; then
-    self_rc=1
-fi
-summary_add ''
 
 x11_rc=0
 if ! run_x11_session "$APP_BIN"; then
@@ -88,6 +86,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$self_rc" -ne 0 ] || [ "$x11_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

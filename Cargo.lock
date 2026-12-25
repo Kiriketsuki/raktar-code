@@ -4729,6 +4729,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "jiff 0.2.46",
+ "png",
  "pulldown-cmark",
  "raktar-client",
  "raktar-launch",

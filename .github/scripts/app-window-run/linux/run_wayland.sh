@@ -114,7 +114,7 @@ wayland_wait_for_welcome_view() {
             return 2
         fi
         wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-welcome.png" "$LOG_DIR/wayland-grim.log"
-        if btn="$(python3 "$CHECK_VIEWS_PY" welcome "$OUT_DIR/wayland-welcome.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/wayland-welcome-stats.txt")"; then
+        if btn="$("$CHECK_VIEWS_BIN" welcome "$OUT_DIR/wayland-welcome.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/wayland-welcome-stats.txt")"; then
             printf '%s' "$btn"
             return 0
         fi
@@ -132,7 +132,7 @@ wayland_poll_home_view() {
             return 2
         fi
         wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-grim-home.log"
-        if python3 "$CHECK_VIEWS_PY" home "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-home-stats.txt" 2>&1; then
+        if "$CHECK_VIEWS_BIN" home "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-home-stats.txt" 2>&1; then
             return 0
         fi
         sleep 0.5
@@ -188,7 +188,7 @@ wayland_verify_and_close() {
 
     read -r wid wx wy ww wh <<< "$win_info"
     summary_add "- Window opened on Wayland: id=$wid title='$EXPECTED_TITLE' app_id='$EXPECTED_CLASS' rect=${ww}x${wh}"
-    if ! python3 "$CHECK_VIEWS_PY" window-size "$ww" "$wh" >"$LOG_DIR/wayland-size-check.txt" 2>&1; then
+    if ! "$CHECK_VIEWS_BIN" window-size "$ww" "$wh" >"$LOG_DIR/wayland-size-check.txt" 2>&1; then
         summary_add "- Wayland window size rejected ($(head -n 1 "$LOG_DIR/wayland-size-check.txt"))."
         failure_add "Wayland: window size ${ww}x${wh} looks like an error dialog or undersized window."
         return 1

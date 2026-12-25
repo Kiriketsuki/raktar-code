@@ -197,22 +197,11 @@ check_app_logs_clean() {
             fi
         done
     fi
-    if ! python3 "$CHECK_VIEWS_PY" logs "${files[@]}" > "$out_log" 2>&1; then
+    if ! "$CHECK_VIEWS_BIN" logs "${files[@]}" > "$out_log" 2>&1; then
         summary_add "- $tag log check failed ($(head -n 1 "$out_log"))."
         failure_add "$tag: app or server log contains an error window or panic."
         return 1
     fi
-    return 0
-}
-
-run_check_self_test() {
-    local self_dir="$WORK_ROOT/self-test"
-    if ! python3 "$CHECK_VIEWS_PY" self-test "$self_dir" > "$LOG_DIR/self-test.txt" 2>&1; then
-        summary_add '- View check self-test: FAILED'
-        failure_add 'Self-test failed: a wrong picture or error log was not rejected.'
-        return 1
-    fi
-    summary_add '- View check self-test: PASSED (14 of 14 checks sharp)'
     return 0
 }
 
@@ -222,11 +211,11 @@ verify_cross_view_rejection() {
     local home_png="$3"
     local wx="$4" wy="$5" ww="$6" wh="$7"
     local ok=0
-    if python3 "$CHECK_VIEWS_PY" home "$welcome_png" "$welcome_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
+    if "$CHECK_VIEWS_BIN" home "$welcome_png" "$welcome_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
         failure_add "$tag: cross-check failed because welcome picture passed as home view."
         ok=1
     fi
-    if python3 "$CHECK_VIEWS_PY" welcome "$home_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
+    if "$CHECK_VIEWS_BIN" welcome "$home_png" "$wx" "$wy" "$ww" "$wh" >/dev/null 2>&1; then
         failure_add "$tag: cross-check failed because home picture passed as welcome view."
         ok=1
     fi

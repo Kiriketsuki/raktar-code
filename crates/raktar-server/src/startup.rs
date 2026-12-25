@@ -127,11 +127,13 @@ async fn run_ready_server(
             Ok(triple) => triple,
             Err(code) => return code,
         };
+    let machine_name_task = spawn_machine_name_init(start_folder.clone());
     let (mut command_system, migration_head) =
         match open_ready_state(&config, &identity, &mut http_server).await {
             Ok(pair) => pair,
             Err(code) => return code,
         };
+    finish_machine_name_init(machine_name_task, &identity).await;
     let startup = run_startup_steps(
         &config,
         &identity,
@@ -297,6 +299,23 @@ async fn wait_for_first_check(handle: &ReadyCheckHandle) {
             return;
         }
         tokio::time::sleep(READY_CHECK_START_POLL).await;
+    }
+}
+
+fn spawn_machine_name_init(start_folder: PathBuf) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        crate::profile::initialize_machine_name(&start_folder);
+    })
+}
+
+async fn finish_machine_name_init(task: tokio::task::JoinHandle<()>, identity: &str) {
+    if let Err(error) = task.await {
+        let reason = if error.is_cancelled() {
+            "machine name startup lookup was cancelled"
+        } else {
+            "machine name startup lookup panicked"
+        };
+        logging::warn_event(identity, "machine_name_init_failed", reason);
     }
 }
 

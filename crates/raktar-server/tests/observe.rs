@@ -1,20 +1,29 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
+use common::http::{request, send_command, start_session};
+use common::rig::{Rig, TestClock, token_for_seconds};
 use common::{
     QUIET_WAIT, TempHome, WAIT_TIMEOUT, derive_token, free_loopback_port, parse_logs,
     state_home_contains, unique_secret,
 };
+use raktar_core::DISPLAY_NAME_LIMIT;
 use raktar_launch::{
     MIGRATION_FINISH_STATE, MIGRATION_START_STATE, MIGRATION_STEP_STATE, ServerReport,
 };
 use raktar_messages::{VALUE_VERSION, Value, write};
-use raktar_server::profile::build_environment_profile_with_display_name;
+use raktar_server::machine_name::{MachineNameLookup, MachinePlatform, QueryOutcome, WslInfo};
+use raktar_server::profile::{
+    build_environment_profile_with_display_name, install_machine_name_override,
+};
 use raktar_server::state_home;
 use raktar_store::{CommandStatus, CommitRequest, ReadModelChange, Store, TargetKind};
-use raktar_wire::SERVER_SETTINGS_SAVE;
+use raktar_wire::{ENVIRONMENT_CARD_REQUEST, SERVER_SETTINGS_SAVE};
+use serde_json::json;
 
 #[test]
 fn a12_launch_secrets_never_appear_in_output_or_profile() {
@@ -247,4 +256,115 @@ fn set_display_name(store: &mut Store, command_id: &str, display_name: &str) {
         queued_actions: Vec::new(),
     };
     store.commit(request).expect("commit display name");
+}
+
+const CARD_PATH: &str = "/v1/environment/card";
+const ROUTE_BASE_SECONDS: i64 = 1_798_761_600;
+const ROUTE_WSL_HOST: &str = "dev-workstation";
+const ROUTE_WSL_DISTRO: &str = "Ubuntu";
+const ROUTE_EXPECTED_MACHINE_NAME: &str = "dev-workstation (WSL: Ubuntu)";
+const ROUTE_SAVED_DISPLAY_NAME: &str = "Desk Primary";
+
+struct FakeWslLookup;
+
+impl MachineNameLookup for FakeWslLookup {
+    fn platform(&self) -> MachinePlatform {
+        MachinePlatform::Linux
+    }
+
+    fn macos_computer_name(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Empty
+    }
+
+    fn linux_machine_info(&self) -> Option<String> {
+        None
+    }
+
+    fn linux_hostnamectl_pretty(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Empty
+    }
+
+    fn system_host_name(&self, _timeout: Duration) -> QueryOutcome {
+        QueryOutcome::Value(ROUTE_WSL_HOST.to_string())
+    }
+
+    fn wsl_info(&self) -> WslInfo {
+        WslInfo::Wsl {
+            distribution: Some(ROUTE_WSL_DISTRO.to_string()),
+        }
+    }
+
+    fn start_folder(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+fn read_card_display_name(port: u16) -> String {
+    let response = request(port, "GET", CARD_PATH, &[], None);
+    assert_eq!(response.status, 200);
+    let envelope = response.json();
+    assert_eq!(envelope["kind"], "reply");
+    assert_eq!(envelope["name"], ENVIRONMENT_CARD_REQUEST);
+    envelope["payload"]["display_name"]
+        .as_str()
+        .expect("card display name")
+        .to_string()
+}
+
+fn route_session_token(port: u16) -> String {
+    let response = start_session(port, &token_for_seconds(ROUTE_BASE_SECONDS));
+    assert_eq!(response.status, 200);
+    response.json()["payload"]["session_token"]
+        .as_str()
+        .expect("session token")
+        .to_string()
+}
+
+fn save_display_name_route(
+    port: u16,
+    session: &str,
+    command_id: &str,
+    display_name: &str,
+) -> common::http::Response {
+    send_command(
+        port,
+        session,
+        command_id,
+        SERVER_SETTINGS_SAVE,
+        json!({"display_name": display_name}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a29_b14_b15_b49_b41_b42_b43_environment_card_shows_machine_name_then_saved_name() {
+    let clock = TestClock::new(ROUTE_BASE_SECONDS);
+    let rig = Rig::spawn("card-machine-name", Arc::clone(&clock))
+        .await
+        .ready()
+        .await;
+    let _override_guard = install_machine_name_override(&rig.home.path, Arc::new(FakeWslLookup));
+    assert_eq!(
+        read_card_display_name(rig.port),
+        ROUTE_EXPECTED_MACHINE_NAME
+    );
+
+    let session = route_session_token(rig.port);
+    let padded = format!("  {ROUTE_SAVED_DISPLAY_NAME}  ");
+    let saved = save_display_name_route(rig.port, &session, "cmd-save-name", &padded);
+    assert_eq!(saved.status, 200);
+    assert_eq!(read_card_display_name(rig.port), ROUTE_SAVED_DISPLAY_NAME);
+
+    let too_long = "a".repeat(DISPLAY_NAME_LIMIT + 1);
+    let rejected = save_display_name_route(rig.port, &session, "cmd-too-long", &too_long);
+    assert_eq!(rejected.status, 400);
+    assert_eq!(rejected.json()["payload"]["tag"], "invalid-request");
+    assert_eq!(read_card_display_name(rig.port), ROUTE_SAVED_DISPLAY_NAME);
+
+    let cleared = save_display_name_route(rig.port, &session, "cmd-clear-name", "   ");
+    assert_eq!(cleared.status, 200);
+    assert_eq!(
+        read_card_display_name(rig.port),
+        ROUTE_EXPECTED_MACHINE_NAME
+    );
+    rig.shutdown().await;
 }

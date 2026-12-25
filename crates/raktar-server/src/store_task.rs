@@ -13,6 +13,8 @@ use tokio::task::JoinHandle;
 use crate::logging::COMPONENT;
 #[cfg(feature = "test-support")]
 use crate::store_task_counters::{StoreTaskCounters, commit_write_bytes};
+#[cfg(feature = "test-support")]
+use crate::store_task_faults::StoreTaskFaults;
 
 const STORE_REQUEST_CAPACITY: usize = 16;
 
@@ -46,6 +48,8 @@ pub struct StoreHandle {
     state_home: PathBuf,
     #[cfg(feature = "test-support")]
     counters: StoreTaskCounters,
+    #[cfg(feature = "test-support")]
+    faults: StoreTaskFaults,
 }
 
 enum StoreRequest {
@@ -138,6 +142,8 @@ impl StoreHandle {
                 state_home,
                 #[cfg(feature = "test-support")]
                 counters: StoreTaskCounters::default(),
+                #[cfg(feature = "test-support")]
+                faults: StoreTaskFaults::default(),
             },
             join,
         )
@@ -184,7 +190,32 @@ impl StoreHandle {
         self.counters.reset_commit_write_stats();
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn fail_next_commits_for_command(&self, command_name: &str, count: usize) {
+        self.faults
+            .fail_next_commits_for_command(command_name, count);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fail_next_reads_for_kind(&self, kind: &str, count: usize) {
+        self.faults.fail_next_reads_for_kind(kind, count);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn commit_failure_count(&self, command_name: &str) -> usize {
+        self.faults.commit_failure_count(command_name)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn read_failure_count(&self, kind: &str) -> usize {
+        self.faults.read_failure_count(kind)
+    }
+
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        if self.faults.take_commit_fault(&request.command_name) {
+            return Err(StoreTaskError::Unavailable);
+        }
         #[cfg(feature = "test-support")]
         let write_bytes = commit_write_bytes(&request);
         let (reply, reply_rx) = oneshot::channel();
@@ -290,6 +321,10 @@ impl StoreHandle {
         kind: &str,
         key: &str,
     ) -> Result<Option<String>, StoreTaskError> {
+        #[cfg(feature = "test-support")]
+        if self.faults.take_read_fault(kind) {
+            return Err(StoreTaskError::Unavailable);
+        }
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::ReadModelRow {

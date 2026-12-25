@@ -85,6 +85,19 @@ impl ApprovalViewState {
         self.port = Some(port);
     }
 
+    #[cfg(test)]
+    pub(crate) fn detail_scroll_metrics(&self, item_id: &str) -> (f32, f32) {
+        self.scroll
+            .borrow()
+            .get(item_id)
+            .map_or((0.0, 0.0), |handles| {
+                (
+                    -handles.detail.offset().y.as_f32(),
+                    handles.detail.max_offset().y.as_f32(),
+                )
+            })
+    }
+
     pub(crate) fn port_mut(&mut self) -> Option<&mut dyn ApprovalAnswerPort> {
         self.port
             .as_mut()

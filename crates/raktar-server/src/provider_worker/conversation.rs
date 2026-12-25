@@ -44,6 +44,7 @@ pub(super) fn ensure_conversation_record(
     let existing = {
         let state = lock_state(state);
         state
+            .snapshot
             .conversations
             .iter()
             .find(|conversation| conversation.thread_id == thread_id)
@@ -56,6 +57,7 @@ pub(super) fn ensure_conversation_record(
             conversation.native_conversation_id = Some(native_conversation_id);
             let mut state = lock_state(state);
             if let Some(stored) = state
+                .snapshot
                 .conversations
                 .iter_mut()
                 .find(|stored| stored.id == conversation.id)
@@ -81,7 +83,7 @@ pub(super) fn ensure_conversation_record(
         status: ConversationStatus::Reserved,
     };
     let mut state = lock_state(state);
-    state.conversations.push(record.clone());
+    state.snapshot.conversations.push(record.clone());
     drop(state);
     if events
         .send(ProviderEvent::ConversationChanged(record.clone()))

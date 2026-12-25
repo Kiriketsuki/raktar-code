@@ -17,6 +17,12 @@ use super::system::CommandContext;
 use super::types::{CommandError, CommandTaskError, ProviderInputReply};
 use crate::timestamp::ServerTime;
 
+enum ConversationDecisionOutcome {
+    Ready(ThreadConversationDecision),
+    Refused,
+    CommitFailed,
+}
+
 pub(super) async fn handle_conversation_opened(
     state: DecisionState,
     context: &CommandContext,
@@ -24,21 +30,27 @@ pub(super) async fn handle_conversation_opened(
     run_id: String,
     native_conversation_id: String,
     capability_report: Option<CapabilityReport>,
+    allow_replace_existing: bool,
 ) -> Result<(DecisionState, ProviderInputReply), CommandTaskError> {
     let Some(stamp) = stamp_provider_input(context) else {
-        return Ok((state, ProviderInputReply::Refused));
+        return Ok((state, ProviderInputReply::CommitFailed));
     };
-    let Some(mut decision) = build_conversation_decision(
+    let mut decision = match build_conversation_decision(
         &state,
         context,
         &stamp,
         &thread_id,
         run_id,
         native_conversation_id,
+        allow_replace_existing,
     )
     .await
-    else {
-        return Ok((state, ProviderInputReply::Refused));
+    {
+        ConversationDecisionOutcome::Ready(decision) => decision,
+        ConversationDecisionOutcome::Refused => return Ok((state, ProviderInputReply::Refused)),
+        ConversationDecisionOutcome::CommitFailed => {
+            return Ok((state, ProviderInputReply::CommitFailed));
+        }
     };
     append_capabilities(&state, &mut decision, &stamp, &thread_id, capability_report);
     commit_thread_conversation(
@@ -59,25 +71,20 @@ async fn build_conversation_decision(
     thread_id: &str,
     run_id: String,
     native_conversation_id: String,
-) -> Option<ThreadConversationDecision> {
+    allow_replace_existing: bool,
+) -> ConversationDecisionOutcome {
     let Some(run_thread_id) = run_thread(state, &run_id) else {
         log_provider_skipped(THREAD_CONVERSATION_EVENT);
-        return None;
+        return ConversationDecisionOutcome::Refused;
     };
     if run_thread_id != thread_id {
         log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
-        return None;
+        return ConversationDecisionOutcome::Refused;
     }
-    let replace_existing = match context
-        .store
-        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
-        .await
-    {
-        Ok(row) => row.is_some(),
-        Err(error) => {
-            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
-            return None;
-        }
+    let Some(replace_existing) =
+        read_replace_existing(context, thread_id, allow_replace_existing).await
+    else {
+        return ConversationDecisionOutcome::CommitFailed;
     };
     let input = RecordThreadConversation {
         command_id: stamp.command_id.clone(),
@@ -89,9 +96,30 @@ async fn build_conversation_decision(
         replace_existing,
     };
     match decide_record_thread_conversation(state, &input) {
-        Ok(decision) => Some(decision),
+        Ok(decision) => ConversationDecisionOutcome::Ready(decision),
         Err(_) => {
             log_provider_skipped(THREAD_CONVERSATION_EVENT);
+            ConversationDecisionOutcome::Refused
+        }
+    }
+}
+
+async fn read_replace_existing(
+    context: &CommandContext,
+    thread_id: &str,
+    allow_replace_existing: bool,
+) -> Option<bool> {
+    if !allow_replace_existing {
+        return Some(false);
+    }
+    match context
+        .store
+        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
+        .await
+    {
+        Ok(row) => Some(row.is_some()),
+        Err(error) => {
+            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
             None
         }
     }
@@ -161,7 +189,7 @@ async fn commit_thread_conversation(
         Ok(result) => result,
         Err(error) => {
             log_provider_commit_error(THREAD_CONVERSATION_EVENT, error.tag());
-            return Ok((state, ProviderInputReply::Refused));
+            return Ok((state, ProviderInputReply::CommitFailed));
         }
     };
     if result.repeat {

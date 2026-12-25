@@ -69,7 +69,8 @@ pub struct TimelineView {
     pending_place: Option<KeptPlace>,
     pub(super) pinned_to_end: bool,
     container_focus: FocusHandle,
-    key_scroll_active: bool,
+    key_scroll_focus_gen: u64,
+    key_scroll_fallback: Option<u64>,
     free_focus: Option<FocusHandle>,
     pub(crate) focus: FocusMap,
     hovered: Option<String>,
@@ -134,7 +135,8 @@ impl TimelineView {
             pending_place: None,
             pinned_to_end: false,
             container_focus: cx.focus_handle(),
-            key_scroll_active: false,
+            key_scroll_focus_gen: 0,
+            key_scroll_fallback: None,
             free_focus,
             focus: Rc::new(RefCell::new(HashMap::new())),
             hovered: None,
@@ -180,7 +182,7 @@ impl TimelineView {
         self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.bar_target.cancel();
         self.scroll_hold.reset();
-        self.key_scroll_active = false;
+        self.key_scroll_fallback = None;
         self.go_to_start
             .cancel(GoToStartCancelReason::ThreadChanged);
         let saved = self.model.open_thread(thread_id);
@@ -277,17 +279,29 @@ impl TimelineView {
         self.container_focus.contains_focused(window, cx)
     }
 
+    pub(super) fn arm_key_scroll_fallback(&mut self, window: &Window, cx: &App) {
+        if self.container_focus.contains_focused(window, cx)
+            && !self.container_focus.is_focused(window)
+        {
+            self.key_scroll_focus_gen = self.key_scroll_focus_gen.wrapping_add(1);
+            self.key_scroll_fallback = Some(self.key_scroll_focus_gen);
+        }
+    }
+
     pub(crate) fn clear_key_scroll_active(&mut self) {
-        self.key_scroll_active = false;
+        self.key_scroll_fallback = None;
+    }
+
+    fn expire_key_scroll_fallback(&mut self, generation: u64) {
+        if self.key_scroll_fallback == Some(generation) {
+            self.key_scroll_fallback = None;
+        }
     }
 
     pub(crate) fn take_key_scroll_focus_fallback(&mut self) -> Option<FocusHandle> {
-        if self.key_scroll_active {
-            self.key_scroll_active = false;
-            Some(self.container_focus.clone())
-        } else {
-            None
-        }
+        self.key_scroll_fallback
+            .take()
+            .map(|_| self.container_focus.clone())
     }
 
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
@@ -604,6 +618,13 @@ impl Render for TimelineView {
         self.ensure_history_focus(cx);
         let focus_origin = window_focus_origin(window, cx);
         let weak = cx.weak_entity();
+        if let Some(generation) = self.key_scroll_fallback {
+            let clear_weak = weak.clone();
+            window.defer(cx, move |_window, cx| {
+                let _ =
+                    clear_weak.update(cx, |view, _| view.expire_key_scroll_fallback(generation));
+            });
+        }
         self.publish_approval_actions(window, cx);
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
         let header = self.history_header_render(&theme, focus_origin, column_width, &weak);

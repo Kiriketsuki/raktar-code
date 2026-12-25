@@ -171,7 +171,7 @@ impl TimelineView {
             function: event.keystroke.modifiers.function,
         };
         if self.scroll_by_key(event.keystroke.key.as_str(), modifiers, event.is_held, cx) {
-            self.key_scroll_active = true;
+            self.arm_key_scroll_fallback(window, cx);
             cx.stop_propagation();
         }
     }

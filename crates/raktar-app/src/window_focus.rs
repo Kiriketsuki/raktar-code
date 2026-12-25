@@ -81,7 +81,19 @@ impl MainWindow {
             self.finish_focus_recovery(window, cx);
             return;
         }
-        if self.last_focus_area == FocusArea::Timeline
+        let sidebar_rows = self.sidebar_interactive_count();
+        let settings_open = self.settings_ui.screen.read(cx).is_open();
+        let settings_dialog_open = settings_open
+            && self
+                .settings_ui
+                .screen
+                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
+        let add_step_open = self.add_step.read(cx).is_open();
+        let modal_open = settings_open || settings_dialog_open || add_step_open;
+        if modal_open {
+            self.timeline
+                .update(cx, |timeline, _| timeline.clear_key_scroll_active());
+        } else if self.last_focus_area == FocusArea::Timeline
             && let Some(container) = self
                 .timeline
                 .update(cx, |timeline, _| timeline.take_key_scroll_focus_fallback())
@@ -91,14 +103,6 @@ impl MainWindow {
             self.finish_focus_recovery(window, cx);
             return;
         }
-        let sidebar_rows = self.sidebar_interactive_count();
-        let settings_open = self.settings_ui.screen.read(cx).is_open();
-        let settings_dialog_open = settings_open
-            && self
-                .settings_ui
-                .screen
-                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
-        let add_step_open = self.add_step.read(cx).is_open();
         let availability = RecoveryAvailability {
             sidebar_rows,
             has_composer: self.active_composer_focus(cx).is_some(),

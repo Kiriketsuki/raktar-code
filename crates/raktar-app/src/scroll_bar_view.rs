@@ -614,6 +614,7 @@ impl ScrollBarView {
             .debug_selector(move || hit_debug.clone())
             .role(Role::ScrollBar)
             .aria_label(shared_texts::SCROLL_BAR_LABEL)
+            .block_mouse_except_scroll()
             .absolute()
             .right_0()
             .top_0()

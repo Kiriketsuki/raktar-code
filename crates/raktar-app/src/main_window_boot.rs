@@ -1,10 +1,11 @@
 //! Boot and local connection content views for the main window.
 
 use gpui::{
-    App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::boot_view::{BootContent, ConnectionContent, MainContent};
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
@@ -13,6 +14,17 @@ use crate::theme::{
     APP_ICON_FONT_SIZE, APP_ICON_SIZE, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y,
     MAIN_CONTENT_PADDING, TEXT_SIZE_BODY, TEXT_SIZE_HEADING, Theme,
 };
+
+const BOOT_REFUSAL_ID: &str = "boot-refusal-message";
+const BOOT_STARTING_ID: &str = "boot-starting-text";
+const BOOT_MIGRATION_STEP_ID: &str = "boot-migration-step";
+const BOOT_MIGRATION_ELAPSED_ID: &str = "boot-migration-elapsed";
+const BOOT_STARTUP_NOTICE_ID: &str = "boot-startup-notice";
+const CONNECTION_HEADING_ID: &str = "connection-heading";
+const CONNECTION_STATE_ID: &str = "connection-state-text";
+const CONNECTION_REASON_ID: &str = "connection-failure-reason";
+const CONNECTION_NOTE_ID: &str = "connection-note";
+const CONNECTION_STARTUP_NOTICE_ID: &str = "connection-startup-notice";
 
 pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
     div()
@@ -28,7 +40,7 @@ pub(crate) fn main_content_area(child: impl IntoElement) -> Div {
         .child(child)
 }
 
-pub(crate) fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
+fn body_text(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
         .text_size(px(TEXT_SIZE_BODY))
@@ -42,6 +54,34 @@ pub(crate) fn heading_text(theme: &Theme, text: impl Into<SharedString>) -> Div 
         .text_size(px(TEXT_SIZE_HEADING))
         .text_color(rgb(theme.palette.foreground))
         .child(text)
+}
+
+pub(crate) fn labeled_body_text(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    let element = body_text(theme, text.clone()).id(id);
+    if text.is_empty() {
+        element
+    } else {
+        as_accessible_label(element, text)
+    }
+}
+
+pub(crate) fn labeled_heading_text(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    let element = heading_text(theme, text.clone()).id(id);
+    if text.is_empty() {
+        element
+    } else {
+        as_accessible_label(element, text)
+    }
 }
 
 pub(crate) fn render_main_content(
@@ -66,7 +106,7 @@ fn render_boot(theme: &Theme, content: BootContent) -> Div {
             .flex()
             .flex_col()
             .items_center()
-            .child(body_text(theme, message));
+            .child(labeled_body_text(theme, BOOT_REFUSAL_ID, message));
     }
     let mut boot = div()
         .flex()
@@ -74,19 +114,30 @@ fn render_boot(theme: &Theme, content: BootContent) -> Div {
         .items_center()
         .gap(px(CONTENT_GAP))
         .child(app_icon(theme))
-        .child(body_text(theme, texts::BOOT_STARTING_TEXT));
+        .child(labeled_body_text(
+            theme,
+            BOOT_STARTING_ID,
+            texts::BOOT_STARTING_TEXT,
+        ));
     if let Some(migration) = content.migration {
         let line = match migration.step {
             Some(step) => texts::migration_step_text(step.step_number, step.step_count),
             None => texts::MIGRATION_STARTED_TEXT.to_string(),
         };
-        boot = boot.child(body_text(theme, line)).child(body_text(
-            theme,
-            texts::migration_elapsed_text(migration.elapsed),
-        ));
+        boot = boot
+            .child(labeled_body_text(theme, BOOT_MIGRATION_STEP_ID, line))
+            .child(labeled_body_text(
+                theme,
+                BOOT_MIGRATION_ELAPSED_ID,
+                texts::migration_elapsed_text(migration.elapsed),
+            ));
     }
     if let Some(notice) = content.startup_notice {
-        boot = boot.child(body_text(theme, notice.message()));
+        boot = boot.child(labeled_body_text(
+            theme,
+            BOOT_STARTUP_NOTICE_ID,
+            notice.message(),
+        ));
     }
     boot
 }
@@ -103,19 +154,32 @@ fn render_connection(
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(heading_text(theme, texts::CONNECTION_HEADING))
-        .child(body_text(
+        .child(labeled_heading_text(
             theme,
+            CONNECTION_HEADING_ID,
+            texts::CONNECTION_HEADING,
+        ))
+        .child(labeled_body_text(
+            theme,
+            CONNECTION_STATE_ID,
             texts::connection_state_text(content.state),
         ));
     if let Some(reason) = content.reason {
-        panel = panel.child(body_text(theme, texts::failure_reason_text(reason)));
+        panel = panel.child(labeled_body_text(
+            theme,
+            CONNECTION_REASON_ID,
+            texts::failure_reason_text(reason),
+        ));
     }
     if let Some(note) = content.note {
-        panel = panel.child(body_text(theme, note));
+        panel = panel.child(labeled_body_text(theme, CONNECTION_NOTE_ID, note));
     }
     if let Some(notice) = content.startup_notice {
-        panel = panel.child(body_text(theme, notice.message()));
+        panel = panel.child(labeled_body_text(
+            theme,
+            CONNECTION_STARTUP_NOTICE_ID,
+            notice.message(),
+        ));
     }
     if content.retry_visible {
         panel = panel.child(retry_button(theme, retry_focus, origin, retry_click));

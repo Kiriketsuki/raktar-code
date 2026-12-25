@@ -14,13 +14,18 @@ use crate::control_look::{
     install_focus_origin, is_plain_tab_key, remove_window_focus_state, sync_focus_origin,
     window_focus_origin, with_window_focus_watcher,
 };
-use crate::error_notice::ErrorOrigin;
-use crate::main_window::{body_text, current_theme, heading_text};
+use crate::error_notice::{ErrorOrigin, prepare_display_text};
+use crate::main_window::current_theme;
+use crate::main_window_boot::{labeled_body_text, labeled_heading_text};
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, ERROR_DIALOG_HEIGHT, ERROR_DIALOG_PADDING,
     ERROR_DIALOG_WIDTH, TEXT_SIZE_BODY,
 };
+
+const ERROR_DIALOG_HEADING_ID: &str = "error-dialog-heading";
+const ERROR_DIALOG_MESSAGE_ID: &str = "error-dialog-message";
+const ERROR_DIALOG_LOG_FOLDER_ID: &str = "error-dialog-log-folder";
 
 /// Callback invoked when the error dialog quits the app.
 pub type QuitAction = Arc<dyn Fn(&mut App) + Send + Sync + 'static>;
@@ -79,19 +84,15 @@ impl ErrorDialog {
         window.set_window_title(texts::APP_DISPLAY_NAME);
         window.focus(&self.quit_focus, cx);
     }
-}
-
-impl Render for ErrorDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if window.focused(cx).is_none() {
-            window.focus(&self.root_focus, cx);
-        }
-        sync_focus_origin(window, cx);
-        let theme = current_theme(cx);
-        let focus_origin = window_focus_origin(window, cx);
+    fn quit_button(
+        &self,
+        theme: &crate::theme::Theme,
+        focus_origin: crate::control_look_rule::FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let quit_click =
             cx.listener(|this: &mut ErrorDialog, _: &ClickEvent, _window, cx| (this.on_quit)(cx));
-        let quit = apply_control_look(
+        apply_control_look(
             div()
                 .id("error-dialog-quit")
                 .debug_selector(|| "error-dialog-quit".to_string())
@@ -108,7 +109,19 @@ impl Render for ErrorDialog {
                 .child(texts::QUIT_LABEL),
             Some(&self.quit_focus),
             ControlLook::button(theme.palette, focus_origin, true),
-        );
+        )
+    }
+}
+
+impl Render for ErrorDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
+        sync_focus_origin(window, cx);
+        let theme = current_theme(cx);
+        let focus_origin = window_focus_origin(window, cx);
+        let quit = self.quit_button(&theme, focus_origin, cx);
         let body = div()
             .relative()
             .flex()
@@ -123,9 +136,21 @@ impl Render for ErrorDialog {
             .on_any_mouse_down(|_event, window, _cx| {
                 window.prevent_default();
             })
-            .child(heading_text(&theme, texts::error_heading(self.origin)))
-            .child(body_text(&theme, self.message.clone()))
-            .child(body_text(&theme, log_folder_line()))
+            .child(labeled_heading_text(
+                &theme,
+                ERROR_DIALOG_HEADING_ID,
+                texts::error_heading(self.origin),
+            ))
+            .child(labeled_body_text(
+                &theme,
+                ERROR_DIALOG_MESSAGE_ID,
+                prepare_display_text(&self.message),
+            ))
+            .child(labeled_body_text(
+                &theme,
+                ERROR_DIALOG_LOG_FOLDER_ID,
+                log_folder_line(),
+            ))
             .child(quit);
         with_window_focus_watcher(
             div()

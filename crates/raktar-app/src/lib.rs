@@ -292,6 +292,7 @@ pub(crate) mod work_panel_controller;
 pub mod work_panel_model;
 pub mod work_panel_texts;
 pub mod work_panel_view;
+pub mod x11_key_proof_log;
 
 pub use app_log_writer::log_event;
 pub use open_parts_state::{OpenPartsState, escape_is_free};

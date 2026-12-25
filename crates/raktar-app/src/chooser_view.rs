@@ -582,6 +582,7 @@ pub(crate) fn render_composer_row(
         popup_anchor,
         focus_origin,
     } = targets;
+    crate::x11_key_proof_log::record_focus_tag("send", &send_focus);
     let mut row = composer_row_base();
     let mut chooser_slot = div().relative().child(primary_control(
         theme,

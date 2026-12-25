@@ -524,8 +524,12 @@ pub fn guard_held_activate_key(event: &KeyDownEvent, window: &mut Window, cx: &m
 /// Attach the window-root held-key capture guard, hint layer and focus watcher in one place.
 pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
     root.capture_key_down(|event, window, cx| {
+        crate::x11_key_proof_log::record_key_down(event, window, cx);
         handle_window_hint_key(event, window, cx);
         let _ = guard_held_activate_key(event, window, cx);
+    })
+    .capture_key_up(|event, window, cx| {
+        crate::x11_key_proof_log::record_key_up(event, window, cx);
     })
     .child(hint_frame_reset_element())
     .child(hint_overlay_element())
@@ -536,6 +540,7 @@ pub fn with_window_focus_watcher(root: Stateful<Div>) -> Stateful<Div> {
 pub fn focus_origin_watcher() -> AnyElement {
     canvas(
         |_, window, cx| {
+            crate::x11_key_proof_log::record_frame(window, cx);
             clear_registered_button_focus_handles(window, cx);
         },
         |_, _, window, cx| {

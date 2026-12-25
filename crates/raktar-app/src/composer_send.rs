@@ -124,6 +124,7 @@ impl MainWindow {
     }
 
     pub(crate) fn on_composer_send(&mut self, cx: &mut gpui::Context<Self>) {
+        crate::x11_key_proof_log::record_send_trigger("composer");
         match self.view.route().clone() {
             Route::Thread { .. } => self.on_thread_composer_send(cx),
             Route::Draft { draft_id } => self.on_draft_composer_send(draft_id, cx),
@@ -600,6 +601,7 @@ impl MainWindow {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        crate::x11_key_proof_log::record_send_trigger("send_button");
         self.on_composer_send(cx);
         if let Some(composer) = self.drafts.composer.clone() {
             let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));

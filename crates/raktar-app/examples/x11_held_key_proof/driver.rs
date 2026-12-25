@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
-use raktar_client::{CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate};
+use raktar_client::{
+    CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate, ProviderStatus,
+};
 use raktar_store::{EventFilter, Store};
 
 const SEED_WAIT_SECONDS: u64 = 30;
@@ -63,7 +65,7 @@ fn seed_provider(handle: &ShellHandle, fake_agent_bin: &Path) -> Result<(), Stri
         enabled: true,
         display_name: Some(AGENT_NAME.to_string()),
         executable: fake_agent_bin.to_string_lossy().to_string(),
-        arguments: vec!["--script".to_string(), "full".to_string()],
+        arguments: vec!["--turn-script".to_string(), "full".to_string()],
         environment_variables: Vec::new(),
     };
     handle
@@ -84,14 +86,15 @@ fn seed_provider(handle: &ShellHandle, fake_agent_bin: &Path) -> Result<(), Stri
             CheckRequestInput { provider_id: None },
         )
         .map_err(|err| format!("send check: {}", err.message()))?;
-    wait_seed_event(handle, "provider check", |event| {
-        matches!(
-            event,
-            ShellEvent::CheckRequest {
-                command_id,
-                result: Ok(_),
-            } if command_id == "seed-check"
-        )
+    wait_seed_event(handle, "provider check", |event| match event {
+        ShellEvent::CheckRequest {
+            command_id,
+            result: Ok(reply),
+        } if command_id == "seed-check" => reply
+            .provider_records
+            .iter()
+            .any(|record| record.status == ProviderStatus::Ready),
+        _ => false,
     })
 }
 

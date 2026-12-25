@@ -237,6 +237,7 @@ impl TimelineView {
     pub(crate) fn reset_for_environment_change(&mut self, cx: &mut Context<Self>) {
         self.set_thread_route(None, cx);
         self.model.reset_for_environment_change();
+        self.selection.clear();
         self.pending_place = None;
         self.history.header = false;
         self.clear_pending_anchor_gap();

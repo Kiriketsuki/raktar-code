@@ -401,7 +401,7 @@ fn a50_b161_closed_window_reopened_after_identity_change_with_deleted_thread(
             .unsent_text(&ThreadTextKey::new(&setup.env_b, THREAD_ID)),
         Some(UNSENT_TEXT_B)
     );
-    assert!(saved.drafts.get(DRAFT_ID_A).is_none());
+    assert!(!saved.drafts.contains_key(DRAFT_ID_A));
     assert_eq!(
         saved
             .drafts

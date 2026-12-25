@@ -115,6 +115,7 @@ pub mod local_time;
 mod main_route;
 pub mod main_window;
 mod main_window_boot;
+mod main_window_events;
 pub mod menu;
 mod message_text_code_block;
 mod message_text_fence;

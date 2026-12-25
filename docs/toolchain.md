@@ -133,6 +133,7 @@ Running the desktop app on Linux needs these runtime packages:
 - `libwayland-client0` and `libwayland-egl1` for Wayland sessions
 - `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`
 - One sans-serif and monospace font package, such as `fonts-dejavu-core`
+- `xdg-utils` (`xdg-open`) to open web links in the default browser
 
 GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
 Code views ask for `monospace` in `crates/raktar-app/src/theme.rs`, which fontconfig maps to `DejaVu Sans Mono` with `fonts-dejavu-core`.

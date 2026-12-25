@@ -481,6 +481,35 @@ fn b70_a36_main_window_thread_marks_and_notes_labels(cx: &mut TestAppContext) {
     );
 }
 
+fn assert_dialog_description_once(tree_json: &str, expected: &str) {
+    let root: Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .expect("a11y nodes map");
+    let has_dialog_desc = nodes.iter().any(|(key, node)| {
+        node_id(key, node) == "shared-dialog"
+            && node_role(node) == Some("Dialog")
+            && node.pointer("/aria/description").and_then(Value::as_str) == Some(expected)
+    });
+    assert!(
+        has_dialog_desc,
+        "delete dialog missing aria description {expected:?}"
+    );
+    let mut hits = 0;
+    for node in nodes.values() {
+        for ptr in ["/aria/label", "/aria/value", "/aria/description"] {
+            if node.pointer(ptr).and_then(Value::as_str) == Some(expected) {
+                hits += 1;
+            }
+        }
+    }
+    assert_eq!(
+        hits, 1,
+        "delete dialog text {expected:?} appeared {hits} times in a11y tree"
+    );
+}
+
 #[gpui::test]
 fn b70_a36_delete_dialog_and_top_bar_title_labels(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) =
@@ -501,12 +530,9 @@ fn b70_a36_delete_dialog_and_top_bar_title_labels(cx: &mut TestAppContext) {
     assert!(dialog_open, "delete dialog should be open");
     let tree = support::a11y_tree(&mut visual);
     assert!(assert_label_nodes_valid("delete dialog", &tree) > 0);
+    assert_all_expected_labels("delete dialog", &tree, &["Release plan"]);
     let expected_body = thread_actions_texts::delete_dialog_text("Release plan");
-    assert_all_expected_labels(
-        "delete dialog",
-        &tree,
-        &["Release plan", expected_body.as_str()],
-    );
+    assert_dialog_description_once(&tree, &expected_body);
 }
 
 #[gpui::test]

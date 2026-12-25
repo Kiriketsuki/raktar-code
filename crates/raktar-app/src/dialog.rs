@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::a11y_label::as_accessible_label;
 use crate::control_look::{
     ControlLook, apply_control_look, control_focus_handle, cycle_focus_handles, is_plain_tab_key,
     record_keyboard_focus_step, restore_pending_focus_if_returned, sync_focus_origin,
@@ -508,6 +507,7 @@ impl DialogView {
             .id("shared-dialog")
             .role(Role::Dialog)
             .aria_label(title.clone())
+            .aria_description(text.clone())
             .track_focus(&self.focus_handle)
             .capture_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -526,23 +526,15 @@ impl DialogView {
             .text_color(rgb(palette.foreground))
             .child(dialog_paint_marker(Rc::clone(&self.painted_since_open)))
             .child(div().text_size(px(theme::TEXT_SIZE_HEADING)).child(title))
-            .child(dialog_body_text(text, palette))
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_SIZE_BODY))
+                    .text_color(rgb(palette.muted_foreground))
+                    .child(text),
+            )
             .child(dialog_card_actions(cancel, confirm))
             .into_any_element()
     }
-}
-
-fn dialog_body_text(text: String, palette: Palette) -> AnyElement {
-    let body = div().id("shared-dialog-text");
-    let body = if text.is_empty() {
-        body
-    } else {
-        as_accessible_label(body, text.clone())
-    };
-    body.text_size(px(theme::TEXT_SIZE_BODY))
-        .text_color(rgb(palette.muted_foreground))
-        .child(text)
-        .into_any_element()
 }
 
 fn dialog_paint_marker(painted_flag: Rc<Cell<bool>>) -> AnyElement {

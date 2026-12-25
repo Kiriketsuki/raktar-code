@@ -1,6 +1,7 @@
 //! Opens the real main window on one thread from a local JSON file.
 
-use std::sync::Arc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, QuitMode, Window};
@@ -12,6 +13,7 @@ use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::local_state::{Draft, LocalState, PromotionTarget, ThreadTextKey};
 use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::preferences::{AppearanceMode, DevicePreferences};
+use raktar_app::queue_host::QueueCall;
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::saved_text::set_thread_text;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
@@ -19,12 +21,14 @@ use raktar_app::state_writer::StateWriteRunner;
 use raktar_app::stop_host::StopCall;
 use raktar_app::system_clock::SystemClockFormat;
 use raktar_app::text_field::{TextConfig, TextModel};
+use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{
-    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EmergencyStopInput,
-    FailureReason, StopThreadInput, ThreadPhase,
+    CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EditQueuedMessageInput,
+    EmergencyStopInput, FailureReason, RemoveQueuedMessageInput, StopThreadInput, ThreadPhase,
 };
+use raktar_wire::{ErrorPayload, ErrorTag};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -56,12 +60,26 @@ struct PictureRun {
 }
 
 #[derive(Clone, Deserialize)]
+struct PictureHistoryPage {
+    token: String,
+    items: Vec<Value>,
+    next_cursor: Option<String>,
+    has_older_items: bool,
+}
+
+#[derive(Clone, Deserialize)]
 struct PictureFile {
     project: ProjectFile,
     thread: ThreadFile,
     runs: Vec<Value>,
     pending_requests: Vec<Value>,
     items: Vec<Value>,
+    #[serde(default)]
+    has_older_items: bool,
+    #[serde(default)]
+    older_page_token: Option<String>,
+    #[serde(default)]
+    older_pages: Vec<PictureHistoryPage>,
     #[serde(default)]
     composer_text: Option<String>,
     #[serde(default)]
@@ -78,6 +96,12 @@ struct PictureFile {
     open_folds: Vec<String>,
     #[serde(default)]
     draft: Option<DraftFile>,
+    #[serde(default)]
+    edit_queue_run_id: Option<String>,
+    #[serde(default)]
+    edit_queue_text: Option<String>,
+    #[serde(default)]
+    edit_queue_refusal: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -102,6 +126,10 @@ struct PictureData {
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
+    edit_queue_run_id: Option<String>,
+    edit_queue_text: Option<String>,
+    edit_queue_refusal: Option<String>,
+    older_pages: Vec<PictureHistoryPage>,
 }
 
 struct Options {
@@ -178,6 +206,10 @@ impl PictureData {
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
+            edit_queue_run_id: file.edit_queue_run_id,
+            edit_queue_text: file.edit_queue_text,
+            edit_queue_refusal: file.edit_queue_refusal,
+            older_pages: file.older_pages,
         }
     }
 }
@@ -224,6 +256,8 @@ fn picture_thread(file: &PictureFile) -> ThreadData {
             "runs": file.runs.clone(),
             "pending_requests": file.pending_requests.clone(),
             "items": file.items.clone(),
+            "has_older_items": file.has_older_items,
+            "older_page_token": file.older_page_token,
         }))),
         item_overrides: None,
     }
@@ -368,7 +402,120 @@ fn inject_picture(
         view.set_stop_call(Arc::new(PictureStopCall));
         view.press_stop_current(cx);
     }
+    inject_queue_picture(view, window, data, cx);
+    if !data.older_pages.is_empty() {
+        install_picture_history_port(view, data.older_pages.clone(), cx);
+    }
     window.activate_window();
+}
+
+fn inject_queue_picture(
+    view: &mut MainWindow,
+    window: &mut Window,
+    data: &PictureData,
+    cx: &mut Context<MainWindow>,
+) {
+    let Some(run_id) = data.edit_queue_run_id.as_deref() else {
+        return;
+    };
+    let call = Arc::new(PictureQueueCall::default());
+    view.set_queue_call(call.clone());
+    view.start_editing_queued_message(run_id, window, cx);
+    if let Some(text) = data.edit_queue_text.as_deref() {
+        view.replace_composer_text(text, cx);
+    }
+    if let Some(reason) = data.edit_queue_refusal.as_deref() {
+        view.submit_queue_edit_for_picture(cx);
+        if let Some((command_id, attempt_id)) = call.last_edit_command() {
+            let error = ClientError::server(ErrorPayload::new(ErrorTag::Conflict, reason));
+            view.apply_shell_event(
+                ShellEvent::EditQueuedMessage {
+                    command_id,
+                    attempt_id,
+                    result: Err(error),
+                },
+                Duration::ZERO,
+                cx,
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct PictureQueueCall {
+    last_edit: Mutex<Option<(String, u64)>>,
+}
+
+impl PictureQueueCall {
+    fn last_edit_command(&self) -> Option<(String, u64)> {
+        self.last_edit.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+impl QueueCall for PictureQueueCall {
+    fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        attempt_id: u64,
+        _input: EditQueuedMessageInput,
+    ) {
+        if let Ok(mut guard) = self.last_edit.lock() {
+            *guard = Some((command_id, attempt_id));
+        }
+    }
+
+    fn start_remove_queued_message(&self, _command_id: String, _input: RemoveQueuedMessageInput) {}
+}
+
+struct PictureHistoryPort {
+    sender: mpsc::Sender<HistoryLoadRequest>,
+}
+
+impl HistoryLoadPort for PictureHistoryPort {
+    fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
+        self.sender
+            .send(request)
+            .map_err(|_| "picture history channel closed".to_string())
+    }
+}
+
+fn install_picture_history_port(
+    view: &mut MainWindow,
+    pages: Vec<PictureHistoryPage>,
+    cx: &mut Context<MainWindow>,
+) {
+    let (sender, receiver) = mpsc::channel();
+    view.set_timeline_history_port(Box::new(PictureHistoryPort { sender }), cx);
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(WINDOW_POLL_DELAY).await;
+            while let Ok(request) = receiver.try_recv() {
+                let reply = match pages.iter().find(|page| page.token == request.token) {
+                    Some(page) => Ok(HistoryPageOutcome {
+                        items: page.items.clone(),
+                        next_cursor: page.next_cursor.clone(),
+                        has_older_items: page.has_older_items,
+                    }),
+                    None => Err("no older page in picture data".to_string()),
+                };
+                if this
+                    .update(&mut *cx, |view, cx| {
+                        let _ = view.finish_timeline_history_load(
+                            request.request_id,
+                            &request.thread_id,
+                            &request.token,
+                            reply,
+                            cx,
+                        );
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 struct PictureStopCall;

@@ -18,6 +18,7 @@ mod error;
 mod failure;
 mod file_content;
 mod file_diff;
+mod history_page;
 mod http;
 mod queued_messages;
 mod read_call;
@@ -48,6 +49,7 @@ pub use queued_messages::{
     EditQueuedMessageInput, EditQueuedMessageReply, RemoveQueuedMessageInput,
     RemoveQueuedMessageReply,
 };
+pub use raktar_wire::HistoryPageReply;
 pub use settings::{BindingProblem, BindingReply, BindingRule};
 pub use socket::{CatchUp, Socket, SocketMessage};
 pub use streams::{CatalogStreamEvent, EnvironmentStreamEvent, Subscription, ThreadStreamEvent};

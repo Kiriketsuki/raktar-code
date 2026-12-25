@@ -482,6 +482,7 @@ impl MainWindow {
         for (key, text) in restored {
             set_thread_text(cx, key, text.clone());
             if current.as_ref() == Some(key)
+                && !self.queue.model.is_editing_thread(key)
                 && let Some(composer) = self.drafts.composer.clone()
             {
                 let handle = composer.read_with(cx, |composer, cx| composer.focus_handle(cx));

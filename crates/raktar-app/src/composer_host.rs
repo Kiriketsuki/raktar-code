@@ -176,7 +176,11 @@ impl MainWindow {
         }
         self.composer.text_check = text_check(text);
         if let Some(key) = self.current_thread_key() {
-            set_thread_text(cx, &key, text.to_string());
+            if self.queue.model.is_editing_thread(&key) {
+                self.on_queue_edit_text_changed(text, cx);
+            } else {
+                set_thread_text(cx, &key, text.to_string());
+            }
         } else if self.view.route().draft_id().is_some() {
             self.drafts.text_check = self.composer.text_check;
         }
@@ -191,6 +195,11 @@ impl MainWindow {
         };
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
         self.composer.text_check = text_check(&text);
+        if self.queue.model.is_editing_thread(&key) {
+            self.refresh_approval_hold_for_typing(window, cx);
+            self.on_queue_edit_text_changed(&text, cx);
+            return;
+        }
         self.on_thread_text_changed_for_approvals(&key, &text, window, cx);
         set_thread_text(cx, &key, text);
     }
@@ -208,9 +217,16 @@ impl MainWindow {
         let Some(key) = self.current_thread_key() else {
             if let Some(old) = previous {
                 self.drop_accepted_early(&old);
+                if self.view.route().draft_id().is_none() {
+                    if let Some(composer) = self.drafts.composer.clone() {
+                        composer.update(cx, |composer, cx| composer.set_text("", cx));
+                    }
+                    self.composer.reset_pending = true;
+                }
+            } else {
+                self.composer.reset_pending = false;
             }
             self.composer.bound_thread = None;
-            self.composer.reset_pending = false;
             self.composer.focus_pending = false;
             self.composer.text_check = TextCheck::Empty;
             return;
@@ -231,12 +247,14 @@ impl MainWindow {
             self.drop_accepted_early(&old);
         }
         self.composer.bound_thread = Some(key.clone());
-        self.composer.reset_pending = true;
-        self.composer.focus_pending = true;
-        let text = saved_unsent_text(cx, &key).unwrap_or_default();
-        self.composer.text_check = text_check(&text);
-        if let Some(composer) = self.drafts.composer.clone() {
-            composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+        if !self.queue.model.is_editing_thread(&key) {
+            self.composer.reset_pending = true;
+            self.composer.focus_pending = true;
+            let text = saved_unsent_text(cx, &key).unwrap_or_default();
+            self.composer.text_check = text_check(&text);
+            if let Some(composer) = self.drafts.composer.clone() {
+                composer.update(cx, |composer, cx| composer.set_text(&text, cx));
+            }
         }
         self.sync_early_row_for_thread(&key, cx);
     }
@@ -537,6 +555,7 @@ impl MainWindow {
         match effect {
             SavedTextEffect::PutInComposer { key, text } => {
                 if self.current_thread_key().as_ref() == Some(&key)
+                    && !self.queue.model.is_editing_thread(&key)
                     && let Some(composer) = self.drafts.composer.clone()
                 {
                     self.composer.text_check = text_check(&text);
@@ -596,7 +615,7 @@ impl MainWindow {
         let composer = self.drafts.composer.clone()?;
         let window_width = window.viewport_size().width.as_f32();
         let area_width = if self.composer.area_width > 0.0 {
-            self.composer.area_width
+            self.composer.area_width.min(window_width)
         } else {
             window_width
         };
@@ -607,7 +626,11 @@ impl MainWindow {
             TextCheck::TooLong { excess } => Some(composer_texts::too_long_notice(excess)),
             _ => None,
         };
-        let approval_note = self.composer_approval_note(cx);
+        let approval_note = if self.is_editing_queued_message() {
+            None
+        } else {
+            self.composer_approval_note(cx)
+        };
         let row = self.composer_control_row(theme, &view, composer_width, window, cx);
         Some(ThreadComposerInput {
             composer,
@@ -762,9 +785,9 @@ fn render_thread_composer(theme: &Theme, input: ThreadComposerInput) -> Div {
         .child(div().w_full().h(px(CONTENT_GAP)))
         .on_children_prepainted(move |bounds, _window, cx| {
             let width = bounds
-                .iter()
+                .first()
                 .map(|bounds| bounds.size.width.as_f32())
-                .fold(0.0, f32::max);
+                .unwrap_or(0.0);
             if width > 0.0 {
                 let _ =
                     area_target.update(cx, |view, cx| view.observe_thread_area_width(width, cx));

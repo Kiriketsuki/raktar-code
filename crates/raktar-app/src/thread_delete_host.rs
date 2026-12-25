@@ -13,9 +13,7 @@ use raktar_client::{
     FailureReason, ThreadPhase,
 };
 
-use crate::app_lifecycle::{
-    delete_thread_saved_texts, has_shell, start_delete_thread, state_writes_pending,
-};
+use crate::app_lifecycle::{delete_thread_saved_texts, has_shell, start_delete_thread};
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::catalog_data::CatalogData;
 use crate::client_ids::{new_command_id, random_id_source};
@@ -95,10 +93,6 @@ impl MainWindow {
 
     pub fn set_next_delete_navigation_error(&mut self, reason: Option<String>) {
         self.thread_delete.navigation_error = reason;
-    }
-
-    pub fn state_writes_pending(&self, cx: &App) -> bool {
-        state_writes_pending(cx)
     }
 
     pub fn can_operate_threads(&self) -> bool {
@@ -533,7 +527,16 @@ impl MainWindow {
             }
             ShellEvent::SetThreadPermissionMode { command_id, result } => {
                 self.apply_mode_command_result(command_id, result, cx);
+                self.sync_queue_tail_only(cx);
                 true
+            }
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
+            ShellEvent::RemoveQueuedMessage { command_id, result } => {
+                self.apply_queue_remove_reply(command_id, result, cx)
             }
             event => self.apply_thread_action_reply_event(event, cx),
         }
@@ -696,6 +699,7 @@ impl MainWindow {
         let key = ThreadTextKey::new(environment_id, thread_id);
         delete_thread_saved_texts(cx, &key);
         self.prune_discard_undo_for_deleted_thread(&key, cx);
+        self.on_queue_thread_deleted(&key, cx);
         if self.current_thread_key().as_ref() == Some(&key) {
             self.clear_open_thread_composer(cx);
         }

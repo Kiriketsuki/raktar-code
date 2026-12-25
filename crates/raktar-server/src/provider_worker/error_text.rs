@@ -70,7 +70,7 @@ fn truncate_at_quote(text: &str) -> &str {
 }
 
 /// Spec 05 B130 and B131: clean agent error text.
-fn clean_agent_text(raw: &str) -> String {
+pub(super) fn clean_agent_text(raw: &str) -> String {
     let controls = replace_control_characters(raw);
     let urls = strip_url_private_parts(&controls);
     let words = mask_after_words(&urls, &["bearer", "basic"]);

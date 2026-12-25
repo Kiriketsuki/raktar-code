@@ -223,6 +223,7 @@ pub struct MainWindow {
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
+    pub(crate) queue: crate::queue_host::QueueHost,
     pub(crate) stop: crate::stop_host::StopHost,
     pub(crate) run_failure: crate::run_failure_host::RunFailureHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
@@ -278,6 +279,7 @@ impl MainWindow {
             sidebar_overlay_focus: cx.focus_handle(),
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
+            queue: crate::queue_host::QueueHost::new(cx),
             stop: crate::stop_host::StopHost::new(cx),
             run_failure: crate::run_failure_host::RunFailureHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
@@ -436,6 +438,7 @@ impl MainWindow {
         self.sync_stop_connection(cx);
         self.sync_rename_for_connection(cx);
         self.sync_delete_for_connection(cx);
+        self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -507,6 +510,12 @@ impl MainWindow {
                 self.apply_file_diff_event(read_id, result, cx);
                 true
             }
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result,
+            } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },

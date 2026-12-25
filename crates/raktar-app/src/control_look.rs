@@ -435,6 +435,14 @@ pub fn clear_pending_focus_return(window: &Window, cx: &mut App) {
     }
 }
 
+/// Check whether a pending check return is still waiting for this exact focus handle.
+pub fn has_pending_focus_return_for(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    let key = window.window_handle();
+    cx.try_global::<FocusOriginGlobal>()
+        .and_then(|global| global.windows.get(&key))
+        .is_some_and(|win| win.pending_handle.as_ref() == Some(handle))
+}
+
 /// Restore focus to a temporarily disabled check control as soon as it renders again (B73).
 pub fn restore_pending_focus_if_returned(window: &mut Window, cx: &mut App) -> bool {
     let key = window.window_handle();

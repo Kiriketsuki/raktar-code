@@ -4,17 +4,26 @@ mod support;
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{MouseButton, TestAppContext, point, px, size};
 use raktar_app::control_look::window_focus_origin;
 use raktar_app::control_look_rule::FocusOrigin;
 use raktar_app::local_state::ThreadTextKey;
+use raktar_app::queue_texts::QUEUE_REMOVE_PREFIX;
+use raktar_app::shell_runner::ShellEvent;
 use raktar_app::sidebar_discard_host::thread_discard_id;
 use raktar_app::storage::LocalStateStore;
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_model::RenameTarget;
 use raktar_app::work_panel_view::work_panel_tab_id;
 use raktar_client::ClientError;
+use raktar_wire::ErrorTag;
+use serde_json::{Value, json};
+use support::composer::{composer_text, set_composer_text};
+use support::queue::{
+    M1, M2, Q1, Q2, RecordingQueueCall, TEXT_1, TEXT_2, TIMESTAMP, qid, server_error,
+};
 use support::thread_actions_fix::*;
 
 #[gpui::test]
@@ -226,4 +235,90 @@ fn j10_every_window_with_controls_installs_focus_watcher_and_prunes_unmounted_bu
     fix.draw();
     assert!(!fix.flags().1 && fix.renames().len() == 1);
     assert_eq!(fix.renames()[0].1.title, "Unmounted Commit");
+}
+
+fn t1_queue_projection() -> Value {
+    let run = |id: &str, ord: u64, msg: &str, status: &str, text: Option<&str>| {
+        let mut r = json!({
+            "run_id": id, "thread_id": T1, "ordinal": ord, "user_message_id": msg,
+            "status": status, "provider": "local", "model": "m1",
+            "requested_at": TIMESTAMP, "started_at": null, "completed_at": null, "on_hold": false
+        });
+        if let Some(t) = text {
+            r["queued_message"] =
+                json!({"message_id": msg, "maker": "user", "text": t, "created_at": TIMESTAMP});
+        }
+        r
+    };
+    json!({
+        "thread": {"thread_id": T1, "title": TITLE1, "provider": "local", "model": "m1", "status": "running"},
+        "runs": [
+            run("r1", 1, "u1", "running", None),
+            run(Q1, 2, M1, "queued", Some(TEXT_1)),
+            run(Q2, 3, M2, "queued", Some(TEXT_2)),
+        ],
+        "pending_requests": [],
+        "items": []
+    })
+}
+
+fn start_t1_queue_edit_notice_and_remove(fix: &mut Fix) {
+    let queue_call = Arc::new(RecordingQueueCall::default());
+    fix.with(|v, _, _| v.set_queue_call(queue_call.clone()));
+    fix.open_thread(ENV_ONE, T1, TITLE1, Some(t1_queue_projection()));
+    fix.click_id(&qid(QUEUE_REMOVE_PREFIX, Q2), MouseButton::Left);
+    assert!(fix.with(|v, _, _| v.is_queue_removing(Q2)));
+    fix.with(|v, w, cx| v.start_editing_queued_message(Q1, w, cx));
+    fix.draw();
+    set_composer_text(&mut fix.vis, fix.win, "Edited in t1");
+    fix.with(|v, _, cx| v.submit_queue_edit_for_picture(cx));
+    let (edit_cmd, attempt_id, _) = queue_call.edits()[0].clone();
+    let refused = ShellEvent::EditQueuedMessage {
+        command_id: edit_cmd,
+        attempt_id,
+        result: Err(server_error(ErrorTag::InvalidRequest, "edit refused")),
+    };
+    fix.with(|v, _, cx| v.apply_shell_event(refused, ZERO, cx));
+    fix.draw();
+    assert!(fix.with(|v, _, _| v.is_editing_queued_message() && v.queue_edit_notice().is_some()));
+}
+
+#[gpui::test]
+fn b50_delete_thread_ends_own_queue_edit_removes_and_notice_while_other_thread_delete_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    let seeded = seed_texts(ENV_ONE, &[T1, T2, TH_C]);
+    let mut fix = open_fix_with(cx, "r3-b50-queue", base_rows(), move |s| {
+        s.save_thread_texts(&seeded).expect("seed")
+    });
+    start_t1_queue_edit_notice_and_remove(&mut fix);
+
+    fix.req_del(T2, false);
+    let c2 = fix.deletes()[0].0.clone();
+    fix.del_reply(c2, 10);
+    fix.cat(vec![base_rows()[0].clone(), base_rows()[2].clone()]);
+    fix.wait_writes();
+    assert_eq!(fix.saved(ENV_ONE, T2), None);
+    assert!(fix.with(|v, _, _| {
+        v.is_editing_queued_message() && v.queue_edit_notice().is_some() && v.is_queue_removing(Q2)
+    }));
+    assert_eq!(
+        composer_text(&mut fix.vis, fix.win).as_deref(),
+        Some("Edited in t1")
+    );
+    assert_eq!(fix.saved(ENV_ONE, T1).as_deref(), Some("unsent-t1"));
+
+    fix.with(|v, _, _| v.set_next_delete_navigation_error(Some("stay".into())));
+    fix.req_del(T1, false);
+    let c1 = fix.deletes()[1].0.clone();
+    fix.del_reply(c1, 11);
+    fix.wait_writes();
+    assert!(fix.with(|v, _, _| {
+        !v.is_editing_queued_message()
+            && v.queue_edit_notice().is_none()
+            && !v.is_queue_removing(Q2)
+    }));
+    assert_eq!(composer_text(&mut fix.vis, fix.win).as_deref(), Some(""));
+    assert_eq!(fix.saved(ENV_ONE, T1), None);
+    assert_eq!(fix.saved(ENV_ONE, TH_C).as_deref(), Some("unsent-th-c"));
 }

@@ -18,6 +18,7 @@ use crate::route_view::{CatalogData, ItemOverride, ThreadData, ThreadFailure};
 use crate::stream_thread_cache::{
     item_from_projection, next_item_overrides, next_projection, same_override,
 };
+use crate::thread_data::{HAS_OLDER_ITEMS_FIELD, OLDER_PAGE_TOKEN_FIELD};
 use crate::thread_view_keep::ClosedThreadViews;
 
 // The local server binary keeps its version and migration head for one app run.
@@ -264,10 +265,11 @@ impl StreamController {
             return ThreadChange::default();
         };
         match event {
-            ThreadStreamEvent::Snapshot(snapshot) => {
+            ThreadStreamEvent::Snapshot(mut snapshot) => {
                 stream.retry.reset_item();
                 stream.absent = false;
                 stream.failure = None;
+                stamp_snapshot_history(&mut snapshot);
                 apply_thread_view(stream, ThreadEvent::Snapshot(snapshot), now, actions);
                 ThreadChange::content()
             }
@@ -774,6 +776,20 @@ fn failure_from_client(error: &ClientError) -> ThreadFailure {
         error.message().to_string()
     };
     ThreadFailure { cause }
+}
+
+fn stamp_snapshot_history(snapshot: &mut raktar_wire::ThreadSnapshot) {
+    let Some(object) = snapshot.projection.as_object_mut() else {
+        return;
+    };
+    if let Some(has_older) = snapshot.has_older_items {
+        object.insert(HAS_OLDER_ITEMS_FIELD.to_string(), Value::Bool(has_older));
+    }
+    let token_value = match snapshot.older_page_token.clone() {
+        Some(token) => Value::String(token),
+        None => Value::Null,
+    };
+    object.insert(OLDER_PAGE_TOKEN_FIELD.to_string(), token_value);
 }
 
 fn thread_title(projection: Option<&Value>) -> Option<String> {

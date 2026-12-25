@@ -511,7 +511,7 @@ impl MainWindow {
             }
             TextEvent::Key(key_event) => self.on_rename_text_key(key_event, window, cx),
             TextEvent::FocusOut => self.on_rename_focus_out(window, cx),
-            TextEvent::FocusIn | TextEvent::Scroll(_) => {}
+            TextEvent::FocusIn | TextEvent::Scroll { .. } => {}
         }
     }
 

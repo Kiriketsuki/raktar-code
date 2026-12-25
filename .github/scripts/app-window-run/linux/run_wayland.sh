@@ -144,11 +144,12 @@ wayland_click_start_without_agent() {
 
     {
         printf '=== pointer click did not change view, trying wtype Return ===\n'
+        SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "[pid=$app_pid] focus" 2>&1 || true
         (
             unset DISPLAY
             export XDG_RUNTIME_DIR="$wl_runtime"
             export WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME"
-            wtype -k Return
+            wtype -s 600 -k Return -s 300
         ) 2>&1 || true
     } >> "$LOG_DIR/wayland-click.log" 2>&1
 

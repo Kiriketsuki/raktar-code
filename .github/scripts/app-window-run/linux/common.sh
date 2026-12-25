@@ -158,7 +158,12 @@ if before.size != after.size:
     sys.exit(0)
 
 diff = ImageChops.difference(before, after)
-changed = sum(1 for r, g, b in diff.getdata() if r > 8 or g > 8 or b > 8)
+raw = diff.tobytes()
+changed = sum(
+    1
+    for i in range(0, len(raw), 3)
+    if raw[i] > 8 or raw[i + 1] > 8 or raw[i + 2] > 8
+)
 total = before.size[0] * before.size[1]
 pct = (changed * 100.0) / total if total else 0.0
 print(f"changed_pixels={changed} total_pixels={total} changed_percent={pct:.2f}")

@@ -27,6 +27,8 @@ pub(crate) struct VisiblePreviewLayouts {
     viewport: Option<Bounds<Pixels>>,
     lines: Vec<RenderedLineLayout>,
     drag_pointer: Option<Point<Pixels>>,
+    drag_frame_pending: bool,
+    needs_post_scroll_sync: bool,
 }
 
 impl VisiblePreviewLayouts {
@@ -56,10 +58,29 @@ impl VisiblePreviewLayouts {
 
     pub(crate) fn set_drag_pointer(&mut self, pointer: Option<Point<Pixels>>) {
         self.drag_pointer = pointer;
+        if pointer.is_none() {
+            self.needs_post_scroll_sync = false;
+        }
     }
 
     pub(crate) fn drag_pointer(&self) -> Option<Point<Pixels>> {
         self.drag_pointer
+    }
+
+    pub(crate) fn drag_frame_pending(&self) -> bool {
+        self.drag_frame_pending
+    }
+
+    pub(crate) fn set_drag_frame_pending(&mut self, pending: bool) {
+        self.drag_frame_pending = pending;
+    }
+
+    pub(crate) fn set_needs_post_scroll_sync(&mut self, needs: bool) {
+        self.needs_post_scroll_sync = needs;
+    }
+
+    pub(crate) fn take_needs_post_scroll_sync(&mut self) -> bool {
+        std::mem::take(&mut self.needs_post_scroll_sync)
     }
 
     pub(crate) fn sort_lines(&mut self) {

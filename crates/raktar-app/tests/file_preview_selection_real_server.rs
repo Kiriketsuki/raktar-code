@@ -45,7 +45,7 @@ const REAL_FILE_LINES: usize = 400;
 const WINDOW_WIDTH: i32 = 1200;
 const WINDOW_HEIGHT: i32 = 720;
 const EDGE_DRAG_OVERSHOOT: f32 = 120.0;
-const DRAG_SCROLL_FRAMES: usize = 25;
+const DRAG_SCROLL_FRAMES: usize = 35;
 const LINE_INSET_X: f32 = 4.0;
 const LINE_INSET_Y: f32 = 4.0;
 
@@ -252,10 +252,7 @@ fn wait_for_preview_loaded(
 
 fn step_drag_frames(visual: &mut VisualTestContext, frames: usize) {
     for _ in 0..frames {
-        let requested = visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx)
-        });
+        let requested = visual.update(|window, cx| window.simulate_next_frame(cx));
         visual.run_until_parked();
         if requested == 0 {
             break;

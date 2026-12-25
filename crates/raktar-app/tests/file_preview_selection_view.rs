@@ -14,7 +14,7 @@ use support::file_preview::*;
 
 const LONG_FILE_LINES: usize = 400;
 const LONG_FILE_LINE_LEN: usize = 600;
-const DRAG_SCROLL_FRAMES: usize = 35;
+const DRAG_SCROLL_FRAMES: usize = 100;
 const EDGE_DRAG_OVERSHOOT: f32 = 140.0;
 const LINE_INSET_X: f32 = 4.0;
 const LINE_INSET_Y: f32 = 4.0;
@@ -101,16 +101,22 @@ fn shift_click(visual: &mut VisualTestContext, position: Point<Pixels>) {
 
 fn step_drag_frames(visual: &mut VisualTestContext, frames: usize) {
     for _ in 0..frames {
-        let requested = visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx)
-        });
+        let requested = visual.update(|window, cx| window.simulate_next_frame(cx));
         visual.run_until_parked();
         if requested == 0 {
             break;
         }
     }
     support::draw(visual);
+}
+
+fn drain_in_flight_frame(visual: &mut VisualTestContext) {
+    let requested = visual.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(
+        requested <= 1,
+        "at most one in-flight drag frame may remain, got {requested}"
+    );
+    visual.run_until_parked();
 }
 
 fn expected_slice(contents: &str, range: (PreviewPoint, PreviewPoint)) -> String {
@@ -321,6 +327,7 @@ fn b21_a4_16_a4_06_400_long_wrapped_lines_drag_past_bottom_and_top_edges(cx: &mu
     visual.simulate_mouse_move(below_bottom, Some(MouseButton::Left), Modifiers::none());
     step_drag_frames(&mut visual, DRAG_SCROLL_FRAMES);
     visual.simulate_mouse_up(below_bottom, MouseButton::Left, Modifiers::none());
+    drain_in_flight_frame(&mut visual);
     support::draw(&mut visual);
     assert_no_frame_request(&mut visual);
 
@@ -375,6 +382,7 @@ fn b21_a4_16_a4_06_400_long_wrapped_lines_drag_past_bottom_and_top_edges(cx: &mu
     visual.simulate_mouse_move(above_top, Some(MouseButton::Left), Modifiers::none());
     step_drag_frames(&mut visual, DRAG_SCROLL_FRAMES);
     visual.simulate_mouse_up(above_top, MouseButton::Left, Modifiers::none());
+    drain_in_flight_frame(&mut visual);
     support::draw(&mut visual);
     assert_no_frame_request(&mut visual);
 
@@ -582,6 +590,7 @@ fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut
     support::press(&mut visual, toggle_key());
     support::draw(&mut visual);
     visual.simulate_mouse_up(below_bottom, MouseButton::Left, Modifiers::none());
+    drain_in_flight_frame(&mut visual);
     support::draw(&mut visual);
 
     // Reopening the panel keeps zero active drag and zero requested frames.
@@ -621,7 +630,11 @@ fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut
     support::draw(&mut visual);
     let (after_deactivate, _) = preview_selection(&mut visual, window);
     assert!(!after_deactivate.is_dragging());
+    drain_in_flight_frame(&mut visual);
+    let (after_tick, _) = preview_selection(&mut visual, window);
+    assert_eq!(after_tick, after_deactivate);
     assert_no_frame_request(&mut visual);
+    assert!(line_bounds(&mut visual, window, 399).is_none());
 }
 
 fn triple_click_and_copy(

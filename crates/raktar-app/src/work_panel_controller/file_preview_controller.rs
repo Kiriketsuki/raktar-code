@@ -206,11 +206,8 @@ fn preview_selection_callbacks(cx: &mut Context<MainWindow>) -> PreviewSelection
             let _ = end_weak.update(cx, |view, cx| view.finish_work_panel_preview_selection(cx));
         }),
         on_prepainted: Rc::new(move |window, cx| {
-            let deferred_weak = prepaint_weak.clone();
-            window.defer(cx, move |window, cx| {
-                let _ = deferred_weak.update(cx, |view, cx| {
-                    view.step_work_panel_preview_drag_scroll(window, cx);
-                });
+            let _ = prepaint_weak.update(cx, |view, cx| {
+                view.step_work_panel_preview_drag_scroll(window, cx);
             });
         }),
         on_copy_selection: Rc::new(move |_window, cx| {
@@ -620,18 +617,8 @@ impl MainWindow {
         else {
             return;
         };
-        let (target, scroll_delta) = {
-            let mut layouts = lists.visible_layouts().borrow_mut();
-            let Some(position) = incoming.or_else(|| layouts.drag_pointer()) else {
-                return;
-            };
-            if incoming.is_some() {
-                layouts.set_drag_pointer(Some(position));
-            }
-            (
-                layouts.point_for_position(position),
-                edge_scroll_delta(&layouts, position, total_lines),
-            )
+        let Some((target, scroll_delta)) = resolve_drag_step(&lists, incoming, total_lines) else {
+            return;
         };
         let mut changed = target.is_some_and(|point| {
             self.work_panel
@@ -639,6 +626,10 @@ impl MainWindow {
                 .drag_active_preview_selection(&key, point)
         });
         if scroll_delta != ZERO_SCROLL_DELTA && lists.scroll_vertical(wrap_on, scroll_delta) {
+            lists
+                .visible_layouts()
+                .borrow_mut()
+                .set_needs_post_scroll_sync(true);
             changed = true;
         }
         if changed {
@@ -676,6 +667,22 @@ impl MainWindow {
             cx.notify();
         }
     }
+}
+
+fn resolve_drag_step(
+    lists: &FilePreviewLists,
+    incoming: Option<Point<Pixels>>,
+    total_lines: usize,
+) -> Option<(Option<PreviewPoint>, f32)> {
+    let mut layouts = lists.visible_layouts().borrow_mut();
+    let position = incoming.or_else(|| layouts.drag_pointer())?;
+    if incoming.is_some() {
+        layouts.set_drag_pointer(Some(position));
+    }
+    Some((
+        layouts.point_for_position(position),
+        edge_scroll_delta(&layouts, position, total_lines),
+    ))
 }
 
 fn edge_scroll_delta(

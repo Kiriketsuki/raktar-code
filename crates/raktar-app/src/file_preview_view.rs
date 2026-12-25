@@ -540,14 +540,14 @@ fn build_preview_lines_inner(
         .flex_1()
         .w_full()
         .min_h(px(ZERO_SCROLL_OFFSET))
-        .on_children_prepainted(move |bounds, window, cx| {
-            let (active_drag, keep_scrolling) =
-                finish_lines_prepaint(&prepaint_layouts, &bounds, total_lines);
-            if keep_scrolling {
-                window.request_animation_frame();
-            }
-            if active_drag {
-                on_prepainted(window, cx);
+        .on_children_prepainted(move |bounds, window, _cx| {
+            if finish_lines_prepaint(&prepaint_layouts, &bounds, total_lines) {
+                let clear_pending = prepaint_layouts.clone();
+                let step = on_prepainted.clone();
+                window.on_next_frame(move |window, cx| {
+                    clear_pending.borrow_mut().set_drag_frame_pending(false);
+                    step(window, cx);
+                });
             }
         })
         .child(watcher)
@@ -558,13 +558,12 @@ fn finish_lines_prepaint(
     prepaint_layouts: &Rc<RefCell<VisiblePreviewLayouts>>,
     bounds: &[Bounds<Pixels>],
     total_lines: usize,
-) -> (bool, bool) {
+) -> bool {
     let mut layouts = prepaint_layouts.borrow_mut();
     if let Some(&viewport) = bounds.get(LIST_VIEWPORT_CHILD_INDEX) {
         layouts.set_viewport(viewport);
     }
     layouts.sort_lines();
-    let active_drag = layouts.drag_pointer().is_some();
     let keep_scrolling = layouts.drag_pointer().is_some_and(|position| {
         layouts.viewport().is_some_and(|viewport| {
             let delta = drag_scroll_delta(
@@ -575,7 +574,12 @@ fn finish_lines_prepaint(
             delta != ZERO_SCROLL_DELTA && layouts.can_scroll_vertical(delta, total_lines)
         })
     });
-    (active_drag, keep_scrolling)
+    let needs_sync = layouts.take_needs_post_scroll_sync();
+    let should_schedule = (keep_scrolling || needs_sync) && !layouts.drag_frame_pending();
+    if should_schedule {
+        layouts.set_drag_frame_pending(true);
+    }
+    should_schedule
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -171,6 +171,21 @@ impl StoreHandle {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn thread_rows_query_count(&self) -> usize {
+        self.counters.thread_rows_query_count()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn snapshot_activity_row_read_count(&self) -> usize {
+        self.counters.snapshot_activity_row_read_count()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn point_row_read_count(&self) -> usize {
+        self.counters.point_row_read_count()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn reset_thread_row_read_count(&self) {
         self.counters.reset_thread_row_read_count();
     }
@@ -325,6 +340,8 @@ impl StoreHandle {
         if self.faults.take_read_fault(kind) {
             return Err(StoreTaskError::Unavailable);
         }
+        #[cfg(feature = "test-support")]
+        self.counters.record_point_row_read();
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::ReadModelRow {
@@ -474,7 +491,18 @@ impl StoreHandle {
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
+            Ok(result) => {
+                #[cfg(feature = "test-support")]
+                if let Ok(snapshot) = &result {
+                    let count = snapshot
+                        .parts
+                        .iter()
+                        .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
+                        .count();
+                    self.counters.record_snapshot_activity_rows(count);
+                }
+                result.map_err(StoreTaskError::Store)
+            }
             Err(_) => Err(StoreTaskError::Unavailable),
         }
     }

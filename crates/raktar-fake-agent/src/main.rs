@@ -6,6 +6,8 @@ mod permissions;
 mod plan_scripts;
 mod prompt_error;
 mod real_shape;
+mod session_calls;
+mod turn_scripts;
 mod updates;
 
 use std::sync::OnceLock;
@@ -14,25 +16,23 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, CancelNotification, CloseSessionRequest,
-    ConfigOptionUpdate, Content, ContentBlock, DeleteSessionRequest, Diff, Implementation,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown,
-    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, SessionCapabilities,
-    SessionCloseCapabilities, SessionDeleteCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason, Terminal, TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ConfigOptionUpdate, DeleteSessionRequest, Implementation, InitializeRequest,
+    InitializeResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest,
+    PromptResponse, ResumeSessionRequest, SessionCapabilities, SessionCloseCapabilities,
+    SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{
-    Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio, UntypedMessage,
-};
+use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
 
 use options::{ScriptOptions, TurnScript};
-use permissions::{permission_request_for, request_permission_after, request_raw_permission_after};
+use session_calls::{
+    append_line, handle_close_session, handle_delete_session, handle_load_session,
+    handle_resume_session, handle_set_config, handle_set_mode, record_prompt_markers,
+    wait_for_handshake, wait_for_prompt,
+};
+use turn_scripts::{dispatch_turn_script, handle_exit_permission_prompt, handle_exit_prompt};
 pub(crate) use updates::{log_request, message_chunk, send_updates};
-use updates::{message_chunk_with_id, thought_chunk, tool_status_update};
 
 const SESSION_ID: &str = "scripted-session";
 static SESSION_ID_VALUE: OnceLock<String> = OnceLock::new();
@@ -40,25 +40,8 @@ const TOOL_CALL_ID: &str = "scripted-tool";
 const ALLOW_OPTION_ID: &str = "allow-once";
 const REJECT_OPTION_ID: &str = "reject-once";
 const SIGN_IN_METHOD_ID: &str = "sign-in";
-const TOOL_TITLE: &str = "Scripted tool call";
-const FIRST_CHUNK: &str = "Running the scripted tool.";
-const FINAL_PREFIX: &str = "Permission choice: ";
-const FULL_FIRST_CHUNK: &str = "Stream";
-const FULL_SECOND_CHUNK: &str = "ing text.";
-const FULL_TOOL_TITLE: &str = "Run scripted tool";
-const FULL_TOOL_COMMAND: &str = "echo hello";
-const FULL_TOOL_OUTPUT: &str = "hello";
-const FULL_FINAL_CHUNK: &str = "Done.";
-const PERMISSION_MESSAGE_ID: &str = "permission-choice";
-const FINAL_MESSAGE_ID: &str = "final";
-const EXIT_DELAY: Duration = Duration::from_millis(50);
 const ENV_MISMATCH_MESSAGE: &str = "scripted environment mismatch";
-const WAIT_CANCEL_CHUNK: &str = "Working.";
-const EXIT_PERMISSION_CHUNK: &str = "Working before exit.";
-const ASK_THEN_END_CHUNK: &str = "Asking before the end.";
-const ASK_THEN_END_DELAY: Duration = Duration::from_millis(200);
-const ANSWER_THEN_EXIT_CHUNK: &str = "Done before exit.";
-const STREAM_FIRST_BLOCK: &str = "Start.\n\n";
+const SIGN_IN_EXIT_DELAY: Duration = Duration::from_millis(50);
 const AGENT_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 pub(crate) static CANCEL_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -175,14 +158,6 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
     )
 }
 
-mod session_calls;
-use session_calls::{
-    append_line, handle_close_session, handle_delete_session, handle_file_change_prompt,
-    handle_load_session, handle_open_items_prompt, handle_resume_session, handle_set_config,
-    handle_set_mode, handle_stream_two_blocks, record_prompt_markers, wait_for_handshake,
-    wait_for_prompt,
-};
-
 async fn handle_initialize(
     initialize: InitializeRequest,
     responder: Responder<InitializeResponse>,
@@ -202,6 +177,25 @@ async fn handle_initialize(
             Error::invalid_params().data("ready check capabilities are wrong"),
         );
     }
+    let auth_methods = match &options.sign_in_method {
+        Some(name) => vec![AuthMethod::Agent(AuthMethodAgent::new(
+            SIGN_IN_METHOD_ID,
+            name.clone(),
+        ))],
+        None => Vec::new(),
+    };
+    responder.respond(
+        InitializeResponse::new(initialize.protocol_version)
+            .agent_capabilities(agent_capabilities(options))
+            .auth_methods(auth_methods)
+            .agent_info(Implementation::new(
+                "raktar-fake-agent",
+                env!("CARGO_PKG_VERSION"),
+            )),
+    )
+}
+
+fn agent_capabilities(options: &ScriptOptions) -> AgentCapabilities {
     let mut session = SessionCapabilities::new();
     if options.delete_session {
         session = session.delete(SessionDeleteCapabilities::new());
@@ -212,25 +206,9 @@ async fn handle_initialize(
     if options.close_session {
         session = session.close(SessionCloseCapabilities::new());
     }
-    let capabilities = AgentCapabilities::new()
+    AgentCapabilities::new()
         .load_session(options.load_session || options.by_hand.is_some())
-        .session_capabilities(session);
-    let auth_methods = match &options.sign_in_method {
-        Some(name) => vec![AuthMethod::Agent(AuthMethodAgent::new(
-            SIGN_IN_METHOD_ID,
-            name.clone(),
-        ))],
-        None => Vec::new(),
-    };
-    responder.respond(
-        InitializeResponse::new(initialize.protocol_version)
-            .agent_capabilities(capabilities)
-            .auth_methods(auth_methods)
-            .agent_info(Implementation::new(
-                "raktar-fake-agent",
-                env!("CARGO_PKG_VERSION"),
-            )),
-    )
+        .session_capabilities(session)
 }
 
 async fn handle_new_session(
@@ -244,7 +222,7 @@ async fn handle_new_session(
         let result = responder.respond_with_error(Error::auth_required());
         if let Some(code) = options.exit_on_sign_in {
             cx.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(SIGN_IN_EXIT_DELAY).await;
                 std::process::exit(code);
             })?;
         }
@@ -344,60 +322,6 @@ async fn handle_prompt(
     dispatch_turn_script(responder, cx, options)
 }
 
-fn dispatch_turn_script(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    match options.turn_script {
-        TurnScript::Legacy => handle_legacy_prompt(responder, cx, options),
-        TurnScript::Full => handle_full_prompt(responder, cx, options),
-        TurnScript::EndTurn | TurnScript::ExitPermission => handle_end_turn(responder, cx),
-        TurnScript::Reasoning => handle_reasoning_prompt(responder, cx),
-        TurnScript::Plan => handle_plan_prompt(responder, cx),
-        TurnScript::ToolFailure => handle_tool_failure_prompt(responder, cx),
-        TurnScript::ExitDuringTurn => handle_exit_prompt(responder, cx),
-        TurnScript::AnswerThenExit => handle_answer_then_exit(responder, cx, options),
-        TurnScript::AskThenEnd => handle_ask_then_end(responder, cx, options),
-        TurnScript::WaitCancel => handle_wait_cancel(responder, cx, options),
-        TurnScript::MaxTokens => handle_stop_prompt(responder, cx, StopReason::MaxTokens),
-        TurnScript::MaxTurnRequests => {
-            handle_stop_prompt(responder, cx, StopReason::MaxTurnRequests)
-        }
-        TurnScript::Refusal => handle_stop_prompt(responder, cx, StopReason::Refusal),
-        TurnScript::Cancelled => handle_stop_prompt(responder, cx, StopReason::Cancelled),
-        TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
-        TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
-        TurnScript::StreamTwoBlocks => handle_stream_two_blocks(responder, cx, options),
-        TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
-        TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
-        TurnScript::RealShape => real_shape::unexpected_prompt(responder),
-        TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
-        TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
-        TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
-    }
-}
-
-fn handle_end_turn(responder: Responder<PromptResponse>, cx: ConnectionTo<Client>) -> Result<()> {
-    handle_simple_prompt(
-        responder,
-        cx,
-        &[message_chunk("Done.")],
-        StopReason::EndTurn,
-    )
-}
-
-fn handle_reasoning_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<()> {
-    let updates = [
-        thought_chunk("Thinking "),
-        thought_chunk("through the turn."),
-        message_chunk("Done."),
-    ];
-    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
-}
 fn next_prompt_count(options: &ScriptOptions) -> usize {
     let Some(path) = &options.prompt_counter else {
         return PROMPT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
@@ -413,329 +337,4 @@ fn next_prompt_count(options: &ScriptOptions) -> usize {
     std::fs::read_to_string(path)
         .map(|text| text.lines().count().max(1))
         .unwrap_or(1)
-}
-
-fn handle_legacy_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    send_updates(
-        &cx,
-        &[
-            message_chunk(FIRST_CHUNK),
-            SessionUpdate::ToolCall(ToolCall::new(TOOL_CALL_ID, TOOL_TITLE).kind(ToolKind::Read)),
-            tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
-        ],
-    )?;
-    request_permission_after(
-        cx,
-        permission_request_for(options, ToolKind::Read, TOOL_TITLE),
-        responder,
-        options,
-        move |task_cx, responder, choice, cancelled| {
-            send_updates(
-                &task_cx,
-                &[message_chunk(&format!("{FINAL_PREFIX}{choice}"))],
-            )?;
-            let reason = if cancelled {
-                StopReason::Cancelled
-            } else {
-                StopReason::EndTurn
-            };
-            responder.respond(PromptResponse::new(reason))
-        },
-    )
-}
-
-fn handle_full_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    let title = options
-        .tool_call_title
-        .clone()
-        .unwrap_or_else(|| FULL_TOOL_TITLE.to_owned());
-    let mut tool_call = ToolCall::new(TOOL_CALL_ID, title)
-        .status(ToolCallStatus::Pending)
-        .raw_input(agent_client_protocol::__private::serde_json::json!({
-            "command": FULL_TOOL_COMMAND,
-        }));
-    if !options.tool_call_no_kind {
-        tool_call = tool_call.kind(options.tool_call_kind.unwrap_or(ToolKind::Execute));
-    }
-    if !options.tool_call_locations.is_empty() {
-        let locations: Vec<ToolCallLocation> = options
-            .tool_call_locations
-            .iter()
-            .map(|path| ToolCallLocation::new(path.as_str()))
-            .collect();
-        tool_call = tool_call.locations(locations);
-    }
-    let mut updates = vec![
-        message_chunk(FULL_FIRST_CHUNK),
-        message_chunk(FULL_SECOND_CHUNK),
-        SessionUpdate::ToolCall(tool_call),
-        tool_status_update(TOOL_CALL_ID, ToolCallStatus::InProgress),
-    ];
-    if !options.permission_earlier_paths.is_empty() {
-        let content: Vec<ToolCallContent> = options
-            .permission_earlier_paths
-            .iter()
-            .map(|path| ToolCallContent::Diff(Diff::new(path.as_str(), "scripted diff")))
-            .collect();
-        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new(TOOL_CALL_ID),
-            ToolCallUpdateFields::new().content(content),
-        )));
-    }
-    if options.earlier_unknown_content {
-        updates.push(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new(TOOL_CALL_ID),
-            ToolCallUpdateFields::new().content(vec![ToolCallContent::Terminal(Terminal::new(
-                "scripted-terminal",
-            ))]),
-        )));
-    }
-    send_updates(&cx, &updates)?;
-    for raw in &options.raw_early_updates {
-        let value = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw update json"))?;
-        cx.send_notification(UntypedMessage::new("session/update", value)?)?;
-    }
-    let after = move |task_cx: ConnectionTo<Client>,
-                      responder: Responder<PromptResponse>,
-                      choice: String,
-                      cancelled: bool|
-          -> Result<()> {
-        send_updates(
-            &task_cx,
-            &[
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    ToolCallId::new(TOOL_CALL_ID),
-                    ToolCallUpdateFields::new()
-                        .status(ToolCallStatus::Completed)
-                        .content(vec![ToolCallContent::Content(Content::new(
-                            ContentBlock::Text(TextContent::new(FULL_TOOL_OUTPUT)),
-                        ))]),
-                )),
-                message_chunk_with_id(&format!("{FINAL_PREFIX}{choice}"), PERMISSION_MESSAGE_ID),
-                message_chunk_with_id(FULL_FINAL_CHUNK, FINAL_MESSAGE_ID),
-            ],
-        )?;
-        let reason = if cancelled {
-            StopReason::Cancelled
-        } else {
-            StopReason::EndTurn
-        };
-        responder.respond(PromptResponse::new(reason))
-    };
-    if let Some(raw) = &options.raw_permission_tool_call {
-        let tool_call = agent_client_protocol::__private::serde_json::from_str::<
-            agent_client_protocol::__private::serde_json::Value,
-        >(raw)
-        .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
-        request_raw_permission_after(cx, tool_call, responder, options, after)
-    } else {
-        request_permission_after(
-            cx,
-            permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE),
-            responder,
-            options,
-            after,
-        )
-    }
-}
-
-fn handle_simple_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    updates: &[SessionUpdate],
-    stop_reason: StopReason,
-) -> Result<()> {
-    send_updates(&cx, updates)?;
-    responder.respond(PromptResponse::new(stop_reason))
-}
-
-fn handle_stream_text_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    if options.stream_first_block {
-        send_updates(&cx, &[message_chunk(STREAM_FIRST_BLOCK)])?;
-    }
-    let part = "a".repeat(options.stream_part_bytes);
-    for _ in 0..options.stream_parts {
-        cx.send_notification(SessionNotification::new(
-            current_session_id(),
-            message_chunk(&part),
-        ))?;
-    }
-    responder.respond(PromptResponse::new(StopReason::EndTurn))
-}
-
-fn handle_stop_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    stop_reason: StopReason,
-) -> Result<()> {
-    handle_simple_prompt(responder, cx, &[message_chunk("Stopping.")], stop_reason)
-}
-
-fn handle_plan_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<()> {
-    let updates = [
-        SessionUpdate::Plan(Plan::new(vec![
-            PlanEntry::new(
-                "First step",
-                PlanEntryPriority::High,
-                PlanEntryStatus::Pending,
-            ),
-            PlanEntry::new(
-                "Second step",
-                PlanEntryPriority::Medium,
-                PlanEntryStatus::Completed,
-            ),
-        ])),
-        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
-            "scripted-plan",
-            vec![PlanEntry::new(
-                "Running step",
-                PlanEntryPriority::High,
-                PlanEntryStatus::InProgress,
-            )],
-        ))),
-        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::Markdown(
-            PlanMarkdown::new("proposed-plan", "# Scripted plan"),
-        ))),
-        SessionUpdate::PlanRemoved(PlanRemoved::new("proposed-plan")),
-    ];
-    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
-}
-
-fn handle_tool_failure_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<()> {
-    let updates = [
-        SessionUpdate::ToolCall(
-            ToolCall::new(TOOL_CALL_ID, FULL_TOOL_TITLE)
-                .kind(ToolKind::Execute)
-                .status(ToolCallStatus::InProgress),
-        ),
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            ToolCallId::new(TOOL_CALL_ID),
-            ToolCallUpdateFields::new()
-                .status(ToolCallStatus::Failed)
-                .content(vec![ToolCallContent::Content(Content::new(
-                    ContentBlock::Text(TextContent::new("tool failed")),
-                ))]),
-        )),
-    ];
-    handle_simple_prompt(responder, cx, &updates, StopReason::EndTurn)
-}
-
-fn handle_exit_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<()> {
-    send_updates(&cx, &[message_chunk("Working before exit.")])?;
-    cx.clone().spawn(async move {
-        let _pending = responder;
-        tokio::time::sleep(EXIT_DELAY).await;
-        std::process::exit(0);
-    })
-}
-
-fn handle_exit_permission_prompt(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    send_updates(&cx, &[message_chunk(EXIT_PERMISSION_CHUNK)])?;
-    let exit_cx = cx.clone();
-    exit_cx.spawn(async move {
-        tokio::time::sleep(EXIT_DELAY).await;
-        std::process::exit(0);
-    })?;
-    let request = permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE);
-    let task_cx = cx.clone();
-    cx.spawn(async move {
-        let _result = request_permission_result(request, task_cx).await;
-        let _pending = responder;
-        Ok(())
-    })
-}
-
-async fn request_permission_result(
-    request: RequestPermissionRequest,
-    cx: ConnectionTo<Client>,
-) -> Result<RequestPermissionOutcome> {
-    let response = cx.send_request(request).block_task().await?;
-    Ok(response.outcome)
-}
-
-fn handle_answer_then_exit(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    if options.exit_on_prompt.is_none() {
-        send_updates(&cx, &[message_chunk(ANSWER_THEN_EXIT_CHUNK)])?;
-        responder.respond(PromptResponse::new(StopReason::EndTurn))?;
-        return cx.spawn(async move {
-            tokio::time::sleep(EXIT_DELAY).await;
-            std::process::exit(0);
-        });
-    }
-    handle_simple_prompt(
-        responder,
-        cx,
-        &[message_chunk(ANSWER_THEN_EXIT_CHUNK)],
-        StopReason::EndTurn,
-    )
-}
-
-fn handle_ask_then_end(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    send_updates(&cx, &[message_chunk(ASK_THEN_END_CHUNK)])?;
-    let request = permission_request_for(options, ToolKind::Execute, FULL_TOOL_TITLE);
-    let request_cx = cx.clone();
-    cx.clone().spawn(async move {
-        let _result = request_permission_result(request, request_cx).await;
-        Ok(())
-    })?;
-    cx.spawn(async move {
-        tokio::time::sleep(ASK_THEN_END_DELAY).await;
-        responder.respond(PromptResponse::new(StopReason::EndTurn))
-    })
-}
-
-fn handle_wait_cancel(
-    responder: Responder<PromptResponse>,
-    cx: ConnectionTo<Client>,
-    options: &ScriptOptions,
-) -> Result<()> {
-    send_updates(&cx, &[message_chunk(WAIT_CANCEL_CHUNK)])?;
-    let ignore = options.ignore_cancel;
-    cx.spawn(async move {
-        if ignore {
-            let _pending = responder;
-            std::future::pending::<()>().await;
-            return Ok(());
-        }
-        while !CANCEL_RECEIVED.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        responder.respond(PromptResponse::new(StopReason::Cancelled))
-    })
 }

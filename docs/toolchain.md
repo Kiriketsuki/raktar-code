@@ -118,7 +118,7 @@ The version text and the four version numbers come from the workspace version in
 Building `raktar-app` on Debian or Ubuntu needs these development packages:
 
 - `pkg-config`
-- `libfontconfig1-dev`
+- `libfontconfig-dev`
 - `libfreetype-dev`
 - `libxcb1-dev`
 - `libxkbcommon-dev`
@@ -129,7 +129,7 @@ Running the desktop app on Linux needs these runtime packages:
 - `libxcb1` and `libxcb-xkb1`
 - `libxkbcommon0` and `libxkbcommon-x11-0`
 - `libwayland-client0` and `libwayland-egl1` for Wayland sessions
-- `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers` or `libgl1-mesa-dri`
+- `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`
 - One sans-serif and monospace font package, such as `fonts-dejavu-core`
 
 GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
@@ -161,8 +161,8 @@ cargo clippy -p raktar-server --bin raktar-server -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-The `rust-linux` job installs the Linux build packages before the Rust checks.
-The `Repeat Rust test` Linux job installs the same fixed list.
+The `rust-linux` job installs the Linux build packages through `.github/actions/linux-build-deps` before the Rust checks.
+The `Repeat Rust test` and `App window run` Linux jobs use the same action.
 The `rust-linux` job runs the checks and tests of `raktar-app`.
 The job covers the `cfg(unix)` code and tests.
 In `rust-linux`, the lint and test steps still run after a failed format check or lint.
@@ -233,7 +233,7 @@ The check uploads the `app-window-run` artifact.
 
 ## App window run
 
-The `App window run` workflow starts the real app in a window on a `windows-latest` runner.
+The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
 Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
 Use the branch of a pull request to get a picture for that pull request.
 The summary names the branch and the head SHA.

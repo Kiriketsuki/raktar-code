@@ -19,10 +19,10 @@ A path in the log can hold the name of a person.
 
 ## Linux system libraries
 
-Building the desktop app on Debian or Ubuntu needs `pkg-config`, `libfontconfig1-dev`, `libfreetype-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
+Building the desktop app on Debian or Ubuntu needs `pkg-config`, `libfontconfig-dev`, `libfreetype-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
 Running the desktop app on Linux needs `libxcb1`, `libxcb-xkb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
 Wayland sessions also need `libwayland-client0` and `libwayland-egl1`.
-Drawing needs `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers` or `libgl1-mesa-dri`.
+Drawing needs `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`.
 Text needs a font package, such as `fonts-dejavu-core`.
 See [docs/toolchain.md](docs/toolchain.md) for the full list and font notes.
 

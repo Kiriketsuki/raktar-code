@@ -2,8 +2,8 @@
 
 use raktar_core::binding_rules::{BINDING_RULE_RESET_EVENT, BINDING_RULE_SAVED_EVENT};
 use raktar_core::{
-    DISPLAY_NAME_SET_EVENT, LOCAL_AGENT_SETTINGS_SAVED_EVENT, PROVIDER_RECORD_SAVED_EVENT,
-    SETTINGS_FILE_RESET_EVENT, STARTUP_REPORT_CHANGED_EVENT,
+    DISPLAY_NAME_SET_EVENT, LEGACY_DISPLAY_NAME_SET_EVENT, LOCAL_AGENT_SETTINGS_SAVED_EVENT,
+    PROVIDER_RECORD_SAVED_EVENT, SETTINGS_FILE_RESET_EVENT, STARTUP_REPORT_CHANGED_EVENT,
 };
 use raktar_wire::{
     Envelope, EnvelopeKind, EnvironmentPart, EnvironmentSnapshot, EnvironmentUpdate,
@@ -109,7 +109,7 @@ pub(super) async fn read_part_value(
 
 pub(super) fn parts_for_event(event_type: &str) -> &'static [EnvironmentPart] {
     match event_type {
-        DISPLAY_NAME_SET_EVENT => &DISPLAY_NAME_PARTS,
+        DISPLAY_NAME_SET_EVENT | LEGACY_DISPLAY_NAME_SET_EVENT => &DISPLAY_NAME_PARTS,
         BINDING_RULE_SAVED_EVENT | BINDING_RULE_RESET_EVENT => &BINDING_PARTS,
         PROVIDER_RECORD_SAVED_EVENT => &PROVIDER_PARTS,
         LOCAL_AGENT_SETTINGS_SAVED_EVENT => &LOCAL_AGENT_SETTINGS_PARTS,
@@ -177,4 +177,17 @@ fn log_encode_failed(event: &'static str) {
         error_tag = "internal-error",
         message = ERROR_UPDATE_ENCODE
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_v0_1_0_display_name_event_maps_to_display_name_parts() {
+        assert_eq!(
+            parts_for_event(LEGACY_DISPLAY_NAME_SET_EVENT),
+            parts_for_event(DISPLAY_NAME_SET_EVENT)
+        );
+    }
 }

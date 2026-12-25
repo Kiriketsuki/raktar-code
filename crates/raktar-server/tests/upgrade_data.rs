@@ -113,7 +113,6 @@ fn update_settings_and_run_turn(
 }
 
 #[test]
-#[ignore = "blocked by #713: main rejects v0.1.0 environment.display_name_set event on startup"]
 fn v0_1_0_fixture_upgrades_cleanly_and_second_start_changes_nothing() {
     let home = TempHome::new("upgrade-v0-1-0");
     load_v0_1_0_fixture(&home);

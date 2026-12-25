@@ -145,7 +145,7 @@ pub use run_types::{
 };
 pub use server_settings::{
     DISPLAY_NAME_KEY, DISPLAY_NAME_LIMIT, DISPLAY_NAME_SET_EVENT, ENVIRONMENT_SETTING_KIND,
-    SaveServerSettings,
+    LEGACY_DISPLAY_NAME_SET_EVENT, SaveServerSettings,
 };
 pub use settings_file::{
     ResetServerSettings, SETTING_EVENT_PREFIX, SETTINGS_FILE_RESET_EVENT, SettingsFileRejected,
@@ -521,7 +521,9 @@ fn decide_binding_rule(
 
 pub fn apply(state: DecisionState, event: &Event) -> Result<DecisionState, CoreError> {
     match event.event_type.as_str() {
-        DISPLAY_NAME_SET_EVENT => server_settings::apply_display_name_set(state, event),
+        DISPLAY_NAME_SET_EVENT | LEGACY_DISPLAY_NAME_SET_EVENT => {
+            server_settings::apply_display_name_set(state, event)
+        }
         SETTINGS_FILE_RESET_EVENT => Ok(settings_file::apply_settings_file_reset(state, event)),
         LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             local_agent_settings::apply_local_agent_settings_saved(state, event)
@@ -630,6 +632,9 @@ fn last_setting_event_indexes(events: &[Event]) -> std::collections::HashMap<Str
 
 fn setting_event_key(event: &Event, index: usize) -> String {
     match event.event_type.as_str() {
+        DISPLAY_NAME_SET_EVENT | LEGACY_DISPLAY_NAME_SET_EVENT => {
+            DISPLAY_NAME_SET_EVENT.to_string()
+        }
         PROVIDER_RECORD_SAVED_EVENT | LOCAL_AGENT_SETTINGS_SAVED_EVENT => {
             provider_setting_key(event, index)
         }

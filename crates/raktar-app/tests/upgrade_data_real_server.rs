@@ -260,7 +260,6 @@ fn verify_v010_open_draft_and_preferences(cx: &mut TestAppContext, home: &Path) 
 }
 
 #[gpui::test]
-#[ignore = "blocked by #713: main rejects v0.1.0 environment.display_name_set event on startup"]
 fn v0_1_0_app_connects_and_keeps_drafts_and_preferences_across_two_starts(cx: &mut TestAppContext) {
     let home = TempHome::new(FIXTURE_V010);
     seed_fixture(home.path(), FIXTURE_V010, false);

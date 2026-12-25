@@ -226,7 +226,6 @@ pub(crate) fn text_message(row: &TimelineRow) -> Option<(&str, Arc<str>, bool)> 
     }
 }
 
-#[cfg(test)]
 pub(crate) fn distance_from_end(list: &ListState, count: usize) -> f32 {
     if count == 0 {
         return 0.0;

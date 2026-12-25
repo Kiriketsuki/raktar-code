@@ -25,8 +25,6 @@ impl MainWindow {
         if !focused.is_rendered(window) {
             return;
         }
-        self.timeline
-            .update(cx, |timeline, _| timeline.clear_key_scroll_active());
         self.check_scrolled_out_rename_focus(&focused, window, cx);
         self.last_focus_area = self.classify_focus_area(&focused, window, cx);
         self.last_focused_handle = Some(focused);
@@ -89,20 +87,6 @@ impl MainWindow {
                 .screen
                 .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
         let add_step_open = self.add_step.read(cx).is_open();
-        let modal_open = settings_open || settings_dialog_open || add_step_open;
-        if modal_open {
-            self.timeline
-                .update(cx, |timeline, _| timeline.clear_key_scroll_active());
-        } else if self.last_focus_area == FocusArea::Timeline
-            && let Some(container) = self
-                .timeline
-                .update(cx, |timeline, _| timeline.take_key_scroll_focus_fallback())
-            && container.is_rendered(window)
-        {
-            window.focus(&container, cx);
-            self.finish_focus_recovery(window, cx);
-            return;
-        }
         let availability = RecoveryAvailability {
             sidebar_rows,
             has_composer: self.active_composer_focus(cx).is_some(),

@@ -140,6 +140,7 @@ impl TimelineView {
         if !updated || self.on_sources_flushed_for_gap(spliced_before_gap) {
             return;
         }
+        self.scroll.pending_follow_check = false;
         if self.should_hold_end() {
             self.list.scroll_to_end();
         } else if let Some(place) = self.pending_place.clone() {

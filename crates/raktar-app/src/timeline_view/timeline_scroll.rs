@@ -3,7 +3,7 @@
 use gpui::{App, Context, KeyDownEvent, ListAlignment, ListOffset, ListState, Window, px};
 
 use super::TimelineView;
-use super::timeline_bar::list_scroll_metrics;
+use super::timeline_bar::{list_scroll_metrics, visible_measured_rows};
 use crate::composer_model::{KeyModifiers, ScrollAction};
 use crate::scroll_bar_view::{ScrollMetrics, scroll_focus};
 use crate::scroll_keys_model::{
@@ -12,12 +12,15 @@ use crate::scroll_keys_model::{
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_scroll_model::{
-    PersonScrollKind, TimelineFollowUpdate, distance_from_end_estimate, follow_update_for_scroll,
-    should_auto_load_older,
+    KeyScrollTarget, PersonScrollKind, TimelineFollowUpdate, average_row_height,
+    follow_update_for_scroll, should_auto_load_older, step_scroll_down, step_scroll_up,
 };
+use crate::timeline_view_parts::distance_from_end;
 
 // Keeps Home and End valid when the viewport height is not yet measured.
 const FALLBACK_KEY_PART_HEIGHT: f32 = 1.0;
+const SMALL_UP_STEP_MULTIPLIER: f32 = 2.0;
+const EXTRA_JUMP_GUARD_ROWS: usize = 2;
 
 impl TimelineView {
     pub(super) fn new_scroll_list(cx: &mut Context<Self>) -> ListState {
@@ -45,44 +48,6 @@ impl TimelineView {
         list_scroll_metrics(&self.list)
     }
 
-    pub(super) fn distance_from_end_current(&self) -> f32 {
-        let count = self.list_item_count();
-        let exact = count.checked_sub(1).and_then(|last| {
-            let viewport = self.list.viewport_bounds();
-            self.list
-                .bounds_for_item(last)
-                .map(|bounds| bounds.bottom().as_f32() - viewport.bottom().as_f32())
-        });
-        let top = self.list.logical_scroll_top();
-        let viewport_height = self.list.viewport_bounds().size.height.as_f32();
-        let max_offset = self.list.max_offset_for_scrollbar().y.as_f32();
-        let scroll_offset = -self.list.scroll_px_offset_for_scrollbar().y.as_f32();
-        distance_from_end_estimate(
-            exact,
-            top.item_ix,
-            count,
-            viewport_height,
-            max_offset,
-            scroll_offset,
-        )
-    }
-
-    pub(super) fn distance_from_end_estimated_only(&self) -> f32 {
-        let count = self.list_item_count();
-        let top = self.list.logical_scroll_top();
-        let viewport_height = self.list.viewport_bounds().size.height.as_f32();
-        let max_offset = self.list.max_offset_for_scrollbar().y.as_f32();
-        let scroll_offset = -self.list.scroll_px_offset_for_scrollbar().y.as_f32();
-        distance_from_end_estimate(
-            None,
-            top.item_ix,
-            count,
-            viewport_height,
-            max_offset,
-            scroll_offset,
-        )
-    }
-
     pub(super) fn settle_pending_follow(&mut self, cx: &mut Context<Self>) {
         if !self.scroll.pending_follow_check {
             return;
@@ -92,7 +57,7 @@ impl TimelineView {
             self.model.follow().is_following(),
             self.model.follow().shows_scroll_to_end(),
         );
-        let distance = self.distance_from_end_current();
+        let distance = distance_from_end(&self.list, self.list_item_count());
         self.model.person_scrolled(distance);
         let after = (
             self.model.follow().is_following(),
@@ -113,20 +78,17 @@ impl TimelineView {
             self.cancel_go_to_start(reason);
         }
         self.clear_held_place();
-        let distance = match kind {
-            PersonScrollKind::MovedDown => {
-                self.scroll.pending_follow_check = true;
-                self.distance_from_end_estimated_only()
-            }
-            _ => {
+        match follow_update_for_scroll(kind) {
+            TimelineFollowUpdate::JumpToEnd => {
                 self.scroll.pending_follow_check = false;
-                self.distance_from_end_current()
+                self.model.jump_to_end();
             }
-        };
-        match follow_update_for_scroll(kind, distance) {
-            TimelineFollowUpdate::JumpToEnd => self.model.jump_to_end(),
-            TimelineFollowUpdate::PersonScrolled { distance_from_end } => {
-                self.model.person_scrolled(distance_from_end);
+            TimelineFollowUpdate::StopFollow => {
+                self.scroll.pending_follow_check = false;
+                self.model.person_scrolled(f32::INFINITY);
+            }
+            TimelineFollowUpdate::DeferAfterLayout => {
+                self.scroll.pending_follow_check = true;
             }
         }
         if should_auto_load_older(kind) {
@@ -218,7 +180,6 @@ impl TimelineView {
             function: event.keystroke.modifiers.function,
         };
         if self.scroll_by_key(event.keystroke.key.as_str(), modifiers, event.is_held, cx) {
-            self.arm_key_scroll_fallback(window, cx);
             cx.stop_propagation();
         }
     }
@@ -268,7 +229,7 @@ impl TimelineView {
         match step {
             ScrollKeyStep::Move(delta) => {
                 self.cancel_go_to_start(GoToStartCancelReason::Key);
-                self.list.scroll_by(px(delta));
+                self.move_list_by_key(delta);
                 let kind = if delta < 0.0 {
                     PersonScrollKind::MovedUp
                 } else {
@@ -280,6 +241,51 @@ impl TimelineView {
             ScrollKeyStep::End => {
                 self.cancel_go_to_start(GoToStartCancelReason::End);
                 self.jump_to_end(cx);
+            }
+        }
+    }
+
+    fn move_list_by_key(&mut self, delta: f32) {
+        let count = self.list_item_count();
+        if count == 0 || !delta.is_finite() || delta == 0.0 {
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        let top_offset = top.offset_in_item.as_f32().max(0.0);
+        let measured = visible_measured_rows(&self.list);
+        let avg_h = average_row_height(&measured);
+        if delta < 0.0 {
+            let up = -delta;
+            let row_target = step_scroll_up(top.item_ix, top_offset, up, avg_h);
+            if top_offset < up && top.item_ix > 0 && up <= avg_h * SMALL_UP_STEP_MULTIPLIER {
+                let max_jump = ((up - top_offset) / avg_h).ceil() as usize + EXTRA_JUMP_GUARD_ROWS;
+                self.list.scroll_by(px(delta));
+                let after = self.list.logical_scroll_top();
+                if top.item_ix.saturating_sub(after.item_ix) <= max_jump {
+                    return;
+                }
+            }
+            self.apply_key_scroll_target(row_target);
+        } else {
+            let target = step_scroll_down(count, top.item_ix, top_offset, delta, &measured, avg_h);
+            self.apply_key_scroll_target(target);
+        }
+    }
+
+    fn apply_key_scroll_target(&mut self, target: KeyScrollTarget) {
+        match target {
+            KeyScrollTarget::End => self.list.scroll_to_end(),
+            KeyScrollTarget::Offset {
+                item_ix,
+                offset_in_item,
+            } => {
+                let count = self.list_item_count();
+                if count > 0 {
+                    self.list.scroll_to(ListOffset {
+                        item_ix: item_ix.min(count.saturating_sub(1)),
+                        offset_in_item: px(offset_in_item.max(0.0)),
+                    });
+                }
             }
         }
     }
@@ -304,7 +310,6 @@ impl TimelineView {
 
 const fn cancel_reason_for_scroll(kind: PersonScrollKind) -> Option<GoToStartCancelReason> {
     match kind {
-        PersonScrollKind::Wheel => Some(GoToStartCancelReason::Wheel),
         PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd => Some(GoToStartCancelReason::End),
         PersonScrollKind::MovedUp | PersonScrollKind::MovedDown | PersonScrollKind::AtTop => {
             Some(GoToStartCancelReason::Key)

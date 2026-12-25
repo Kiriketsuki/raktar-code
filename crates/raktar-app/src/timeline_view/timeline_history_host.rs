@@ -4,9 +4,7 @@ use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, 
 
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
-use crate::theme::{
-    TIMELINE_GAP, TIMELINE_MESSAGE_PADDING_Y, TIMELINE_ROW_HEIGHT_HINT, TIMELINE_TEXT_LINE_HEIGHT,
-};
+use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_history::{
     ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
@@ -16,8 +14,6 @@ use crate::timeline_history_texts as history_texts;
 use crate::timeline_history_view::{HistoryHeaderRender, render_history_header};
 use crate::timeline_model::HistoryApplyChange;
 use crate::timeline_row_view::{RenderContext, render_row};
-use crate::timeline_rows::TimelineRow;
-use crate::timeline_scroll_model::estimated_uniform_height;
 use crate::timeline_view_parts::{distance_from_top, ensure_focus_in, entry_position, row_id};
 
 #[derive(Default)]
@@ -85,13 +81,10 @@ impl TimelineView {
 
     pub(super) fn sync_rows_preserving_place(&mut self, cx: &mut Context<Self>) {
         let before_count = self.list_item_count();
-        let before_y = (-self.list.scroll_px_offset_for_scrollbar().y.as_f32()).max(0.0);
         self.sync_rows_with_policy(true, cx);
         if self.is_scrollbar_dragging() {
             let added_entries = self.list_item_count().saturating_sub(before_count);
-            let after_y = (-self.list.scroll_px_offset_for_scrollbar().y.as_f32()).max(0.0);
-            self.bar_target
-                .note_prepended(added_entries, (after_y - before_y).max(0.0));
+            self.bar_target.note_prepended(added_entries);
         }
     }
 
@@ -265,22 +258,16 @@ impl TimelineView {
         }
     }
 
-    pub(super) fn compute_row_height_hint(&self) -> f32 {
-        let rows = self.rows.borrow();
-        estimated_uniform_height(rows.iter().map(estimate_row_height))
-    }
-
     pub(super) fn reset_list_for_entries(&mut self, entry_count: usize) {
         let next_header = self.model.history_phase().is_visible();
         let old_total = self.list_item_count();
         let new_total = entry_count.saturating_add(usize::from(next_header));
         self.history.header = next_header;
-        self.scroll.row_height_hint = self.compute_row_height_hint();
         match (old_total, new_total) {
             (_, 0) => self.list.reset(0),
             (old, total) if old != total => {
                 self.list
-                    .reset_with_uniform_height(total, px(self.scroll.row_height_hint));
+                    .reset_with_uniform_height(total, px(TIMELINE_ROW_HEIGHT_HINT));
             }
             (_, _) => {
                 if next_header {
@@ -380,6 +367,7 @@ impl TimelineView {
                 self.sync_history_header_slot();
             }
             HistoryApplyChange::RowsPrepended => {
+                self.scroll.pending_follow_check = false;
                 self.sync_rows_preserving_place(cx);
             }
         }
@@ -517,17 +505,5 @@ impl TimelineView {
             return;
         }
         cx.notify();
-    }
-}
-
-fn estimate_row_height(row: &TimelineRow) -> f32 {
-    match row {
-        TimelineRow::User(message) | TimelineRow::Assistant(message) => {
-            let lines = message.text.lines().count().max(1) as f32;
-            lines * TIMELINE_TEXT_LINE_HEIGHT + 2.0 * TIMELINE_MESSAGE_PADDING_Y + TIMELINE_GAP
-        }
-        TimelineRow::Tool(_) | TimelineRow::Approval(_) | TimelineRow::Fold(_) => {
-            TIMELINE_ROW_HEIGHT_HINT
-        }
     }
 }

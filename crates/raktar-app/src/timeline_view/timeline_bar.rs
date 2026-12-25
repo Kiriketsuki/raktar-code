@@ -1,8 +1,8 @@
-//! Timeline scroll bar target backed by locked drag geometry.
+//! Timeline scroll bar target backed by row-based geometry and locked drag state.
 
 use std::cell::RefCell;
 
-use gpui::{App, Context, ListOffset, ListState, Point, WeakEntity, Window, px};
+use gpui::{App, Context, ListOffset, ListState, WeakEntity, Window, px};
 
 use super::TimelineView;
 use crate::scroll_bar_model::ScrollThumb;
@@ -10,7 +10,8 @@ use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
 use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_history::HISTORY_AUTO_LOAD_BAND;
 use crate::timeline_scroll_model::{
-    TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind, resolve_drag_pixel_offset,
+    ROW_END_PIXEL_EPSILON, RowScrollGeometry, RowScrollSnapshot, TimelineDragModel,
+    TimelineDragTarget, drag_target_scroll_kind, row_scroll_geometry,
 };
 
 /// Element id and debug selector for the timeline scroll bar.
@@ -18,24 +19,83 @@ pub const TIMELINE_SCROLL_BAR_ID: &str = "scroll-bar-timeline";
 
 const MIN_OFFSET: f32 = 0.0;
 
-pub(super) fn list_scroll_metrics(list: &ListState) -> ScrollMetrics {
-    let part = list.viewport_bounds().size.height.as_f32();
-    let max = list.max_offset_for_scrollbar().y.as_f32();
-    let offset = -list.scroll_px_offset_for_scrollbar().y.as_f32();
-    if !part.is_finite() || !max.is_finite() || !offset.is_finite() {
-        return ScrollMetrics {
-            part_height: MIN_OFFSET,
-            content_height: MIN_OFFSET,
-            offset: MIN_OFFSET,
+pub(super) fn list_row_scroll_geometry(list: &ListState) -> RowScrollGeometry {
+    let viewport = list.viewport_bounds();
+    let vp_top = viewport.top().as_f32();
+    let vp_bottom = viewport.bottom().as_f32();
+    let part_height = viewport.size.height.as_f32();
+    let row_count = list.item_count();
+    let top = list.logical_scroll_top();
+    let top_offset_px = top.offset_in_item.as_f32().max(MIN_OFFSET);
+    let mut top_row_height_px = MIN_OFFSET;
+    let mut visible_rows = MIN_OFFSET;
+    let mut last_row_bottom = None;
+    for ix in top.item_ix..row_count {
+        let Some(bounds) = list.bounds_for_item(ix) else {
+            break;
         };
+        let row_top = bounds.top().as_f32();
+        let row_bottom = bounds.bottom().as_f32();
+        let row_height = bounds.size.height.as_f32();
+        if row_top >= vp_bottom {
+            break;
+        }
+        if ix == top.item_ix {
+            top_row_height_px = row_height;
+        }
+        if row_height > MIN_OFFSET {
+            let overlap = (row_bottom.min(vp_bottom) - row_top.max(vp_top)).max(MIN_OFFSET);
+            visible_rows += (overlap / row_height).clamp(MIN_OFFSET, 1.0);
+        }
+        if ix + 1 == row_count {
+            last_row_bottom = Some(row_bottom);
+        }
     }
-    let part = part.max(MIN_OFFSET);
-    let max = max.max(MIN_OFFSET);
+    let at_end = top.item_ix >= row_count
+        || last_row_bottom.is_some_and(|bottom| bottom <= vp_bottom + ROW_END_PIXEL_EPSILON);
+    let all_rows_visible = row_count == 0
+        || (top.item_ix == 0
+            && top_offset_px <= ROW_END_PIXEL_EPSILON
+            && last_row_bottom.is_some_and(|bottom| bottom <= vp_bottom + ROW_END_PIXEL_EPSILON));
+    row_scroll_geometry(RowScrollSnapshot {
+        part_height,
+        row_count,
+        top_index: top.item_ix,
+        top_offset_px,
+        top_row_height_px,
+        visible_rows,
+        at_end,
+        all_rows_visible,
+    })
+}
+
+pub(super) fn list_scroll_metrics(list: &ListState) -> ScrollMetrics {
+    let geometry = list_row_scroll_geometry(list);
     ScrollMetrics {
-        part_height: part,
-        content_height: part + max,
-        offset: offset.clamp(MIN_OFFSET, max),
+        part_height: geometry.part_height,
+        content_height: geometry.content_height,
+        offset: geometry.offset,
     }
+}
+
+pub(super) fn visible_measured_rows(list: &ListState) -> Vec<(usize, f32)> {
+    let vp_bottom = list.viewport_bounds().bottom().as_f32();
+    let row_count = list.item_count();
+    let top = list.logical_scroll_top();
+    let mut rows = Vec::new();
+    for ix in top.item_ix..row_count {
+        let Some(bounds) = list.bounds_for_item(ix) else {
+            break;
+        };
+        if bounds.top().as_f32() >= vp_bottom {
+            break;
+        }
+        let height = bounds.size.height.as_f32();
+        if height > MIN_OFFSET {
+            rows.push((ix, height));
+        }
+    }
+    rows
 }
 
 pub(super) struct TimelineScrollTarget {
@@ -53,9 +113,9 @@ impl TimelineScrollTarget {
         }
     }
 
-    pub(super) fn note_prepended(&self, added_entries: usize, added_height: f32) {
+    pub(super) fn note_prepended(&self, added_entries: usize) {
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
-            drag.note_prepended(added_entries, added_height);
+            drag.note_prepended(added_entries);
         }
     }
 
@@ -83,13 +143,8 @@ impl ScrollTarget for TimelineScrollTarget {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<ScrollThumb> {
-        let metrics = self.metrics();
-        let drag = TimelineDragModel::begin_thumb_grab(
-            metrics.part_height,
-            metrics.content_height,
-            metrics.offset,
-            pointer_y,
-        )?;
+        let geometry = list_row_scroll_geometry(&self.list);
+        let drag = TimelineDragModel::begin_thumb_grab(geometry, pointer_y)?;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         Some(thumb)
@@ -101,13 +156,9 @@ impl ScrollTarget for TimelineScrollTarget {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<ScrollThumb> {
-        let metrics = self.metrics();
-        let (drag, target) = TimelineDragModel::begin_track_press(
-            metrics.part_height,
-            metrics.content_height,
-            pointer_y,
-        )?;
-        let moved_down = drag.current_offset() >= metrics.offset;
+        let geometry = list_row_scroll_geometry(&self.list);
+        let (drag, target) = TimelineDragModel::begin_track_press(geometry, pointer_y)?;
+        let moved_down = drag.current_offset() >= geometry.offset;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         let _ = self.weak.update(cx, |view, cx| {
@@ -157,6 +208,11 @@ impl TimelineView {
         self.is_scrollbar_dragging()
     }
 
+    pub fn row_scroll_position(&self) -> (f32, f32) {
+        let geometry = list_row_scroll_geometry(&self.list);
+        (geometry.rows_above, geometry.scrollable_rows)
+    }
+
     pub(super) fn should_follow_end(&self) -> bool {
         self.model.follow().is_following() && !self.is_scrollbar_dragging()
     }
@@ -187,14 +243,23 @@ impl TimelineView {
                     self.list.scroll_to_end();
                 }
             }
-            TimelineDragTarget::Fraction {
-                fraction,
-                prepended_height,
+            TimelineDragTarget::Row {
+                item_ix,
+                row_fraction,
             } => {
-                let live_max = self.list.max_offset_for_scrollbar().y.as_f32();
-                let offset = resolve_drag_pixel_offset(fraction, prepended_height, live_max);
-                self.list
-                    .set_offset_from_scrollbar(Point::new(px(MIN_OFFSET), px(-offset)));
+                if count > 0 {
+                    let clamped_ix = item_ix.min(count.saturating_sub(1));
+                    let offset_in_item = self
+                        .list
+                        .bounds_for_item(clamped_ix)
+                        .map_or(MIN_OFFSET, |bounds| {
+                            (row_fraction * bounds.size.height.as_f32()).max(MIN_OFFSET)
+                        });
+                    self.list.scroll_to(ListOffset {
+                        item_ix: clamped_ix,
+                        offset_in_item: px(offset_in_item),
+                    });
+                }
             }
         }
         let kind = drag_target_scroll_kind(target, moved_down);

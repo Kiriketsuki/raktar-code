@@ -30,11 +30,9 @@ use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow};
 use crate::timeline_scroll_model::PersonScrollKind;
 pub(crate) use crate::timeline_view_parts::FocusMap;
-#[cfg(test)]
-use crate::timeline_view_parts::distance_from_end;
 use crate::timeline_view_parts::{
     GpuiClipboard, TextBlocks, TextHeightCache, TextHeights, build_entries_and_ranges, clock_style,
-    place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
+    distance_from_end, place_from_top, prune_focus, restore_parsed_place, restore_place, row_id,
 };
 
 pub use timeline_bar::TIMELINE_SCROLL_BAR_ID;
@@ -48,10 +46,6 @@ pub(super) struct ScrollRuntimeState {
     pub(super) hold: ScrollHoldState,
     pub(super) go_to_start: GoToStartState,
     pub(super) pending_follow_check: bool,
-    pub(super) row_height_hint: f32,
-    pub(super) last_list_width: f32,
-    pub(super) key_scroll_focus_gen: u64,
-    pub(super) key_scroll_fallback: Option<u64>,
 }
 
 impl Default for ScrollRuntimeState {
@@ -60,10 +54,6 @@ impl Default for ScrollRuntimeState {
             hold: ScrollHoldState::new(),
             go_to_start: GoToStartState::new(),
             pending_follow_check: false,
-            row_height_hint: crate::theme::TIMELINE_ROW_HEIGHT_HINT,
-            last_list_width: 0.0,
-            key_scroll_focus_gen: 0,
-            key_scroll_fallback: None,
         }
     }
 }
@@ -196,31 +186,6 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn restore_missing_row_hints(&mut self, cx: &mut Context<Self>) {
-        let list_width = self.list.viewport_bounds().size.width.as_f32();
-        if list_width <= 0.0 || (list_width - self.scroll.last_list_width).abs() <= f32::EPSILON {
-            return;
-        }
-        self.scroll.last_list_width = list_width;
-        let count = self.list_item_count();
-        if count == 0 || self.is_scrollbar_dragging() || self.list.is_scrolled_to_end().is_some() {
-            return;
-        }
-        let anchor = self.list.logical_scroll_top();
-        let hold_end = self.should_hold_end();
-        let pending_gap = self.has_pending_anchor_gap();
-        self.list
-            .reset_with_uniform_height(count, gpui::px(self.scroll.row_height_hint));
-        if hold_end {
-            self.list.scroll_to_end();
-        } else if pending_gap {
-            self.reanchor_pending_gap();
-        } else {
-            self.list.scroll_to(anchor);
-        }
-        cx.notify();
-    }
-
     pub(crate) fn set_thread_route(&mut self, thread_id: Option<String>, cx: &mut Context<Self>) {
         let current = self.model.thread_id().map(str::to_string);
         if current == thread_id {
@@ -232,7 +197,6 @@ impl TimelineView {
         self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.bar_target.cancel();
         self.scroll.hold.reset();
-        self.scroll.key_scroll_fallback = None;
         self.scroll.pending_follow_check = false;
         self.scroll
             .go_to_start
@@ -264,6 +228,7 @@ impl TimelineView {
 
     #[cfg(test)]
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
@@ -306,6 +271,7 @@ impl TimelineView {
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         if early.is_some() {
             self.scroll
                 .go_to_start
@@ -339,32 +305,6 @@ impl TimelineView {
         self.container_focus.contains_focused(window, cx)
     }
 
-    pub(super) fn arm_key_scroll_fallback(&mut self, window: &Window, cx: &App) {
-        if self.container_focus.contains_focused(window, cx)
-            && !self.container_focus.is_focused(window)
-        {
-            self.scroll.key_scroll_focus_gen = self.scroll.key_scroll_focus_gen.wrapping_add(1);
-            self.scroll.key_scroll_fallback = Some(self.scroll.key_scroll_focus_gen);
-        }
-    }
-
-    pub(crate) fn clear_key_scroll_active(&mut self) {
-        self.scroll.key_scroll_fallback = None;
-    }
-
-    fn expire_key_scroll_fallback(&mut self, generation: u64) {
-        if self.scroll.key_scroll_fallback == Some(generation) {
-            self.scroll.key_scroll_fallback = None;
-        }
-    }
-
-    pub(crate) fn take_key_scroll_focus_fallback(&mut self) -> Option<FocusHandle> {
-        self.scroll
-            .key_scroll_fallback
-            .take()
-            .map(|_| self.container_focus.clone())
-    }
-
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
         let next = if hovered {
             Some(id.to_string())
@@ -380,6 +320,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.scroll.pending_follow_check = false;
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_expanded(item_id);
@@ -427,8 +368,17 @@ impl TimelineView {
         cx.notify();
     }
 
-    pub(super) fn on_list_scrolled(&mut self, _list: &ListState, cx: &mut Context<Self>) {
-        self.record_person_scroll(PersonScrollKind::Wheel, true, cx);
+    pub(super) fn on_list_scrolled(&mut self, list: &ListState, cx: &mut Context<Self>) {
+        self.cancel_go_to_start(GoToStartCancelReason::Wheel);
+        self.scroll.pending_follow_check = false;
+        self.pending_place = None;
+        self.pinned_to_end = false;
+        self.clear_pending_anchor_gap();
+        let distance = distance_from_end(list, self.list_item_count());
+        self.model.person_scrolled(distance);
+        self.maybe_auto_load_older(list, cx);
+        self.notify_scroll_bar(cx);
+        cx.notify();
     }
 
     pub(crate) fn sync_clock(&mut self, cx: &mut Context<Self>) {
@@ -683,13 +633,6 @@ impl Render for TimelineView {
         self.ensure_history_focus(cx);
         let focus_origin = window_focus_origin(window, cx);
         let weak = cx.weak_entity();
-        if let Some(generation) = self.scroll.key_scroll_fallback {
-            let clear_weak = weak.clone();
-            window.defer(cx, move |_window, cx| {
-                let _ =
-                    clear_weak.update(cx, |view, _| view.expire_key_scroll_fallback(generation));
-            });
-        }
         self.publish_approval_actions(window, cx);
         let context = self.render_context(&theme, column_width, &focus, &weak, window, cx);
         let header = self.history_header_render(&theme, focus_origin, column_width, &weak);
@@ -715,7 +658,6 @@ impl Render for TimelineView {
                     .map(|bounds| bounds.size.width.as_f32())
                     .fold(0.0, f32::max);
                 let _ = area_weak.update(cx, |view, cx| {
-                    view.restore_missing_row_hints(cx);
                     view.settle_pending_follow(cx);
                     view.settle_anchor_gap(cx);
                     if width > 0.0 {

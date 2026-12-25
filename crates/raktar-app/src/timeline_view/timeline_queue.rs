@@ -6,6 +6,7 @@ use super::TimelineView;
 use super::timeline_place::CapturedPlace;
 use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
+use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_layout::column_layout;
 
@@ -17,6 +18,7 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) {
         let previous = self.capture_place();
+        self.scroll.pending_follow_check = false;
         let old_tail = self.queue_tail.entry_count();
         let old_runs = self.queue_tail.row_ids();
         let tail_grew = tail
@@ -95,6 +97,7 @@ impl TimelineView {
         if !changed && old_tail == new_tail {
             return;
         }
+        self.scroll.pending_follow_check = false;
         if tail_grew {
             self.model.note_tail_grew();
         }
@@ -137,7 +140,7 @@ impl TimelineView {
             new_total if old_tail != new_tail => {
                 // Keep uniform height hints on unrendered tail rows so scroll math stays stable.
                 self.list
-                    .reset_with_uniform_height(new_total, px(self.scroll.row_height_hint));
+                    .reset_with_uniform_height(new_total, px(TIMELINE_ROW_HEIGHT_HINT));
             }
             _ if new_tail > 0 => {
                 self.remeasure_entries(base_count..new_entries);

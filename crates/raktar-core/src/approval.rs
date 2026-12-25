@@ -216,12 +216,14 @@ pub fn decide_approval_request_pending(
         &input.event_id,
         &input.occurred_at,
     );
+    let reason = normalized_reason(input.reason.as_deref());
     let record = ApprovalRequestRecord {
         request_id: request_id.clone(),
         kind: input.kind.clone(),
         state: APPROVAL_REQUEST_STATE_PENDING.to_string(),
         approval_decision: None,
         answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
+        reason: reason.clone(),
         created_at: input.occurred_at.clone(),
         resolved_at: None,
     };
@@ -232,14 +234,24 @@ pub fn decide_approval_request_pending(
         record.to_value(),
     )?;
     let ordinal = builder.state.next_item_ordinal(&run_id)?;
-    let item = request_row_item(input, &request_id, &run, ordinal);
+    let item = request_row_item(input, &request_id, reason.as_deref(), &run, ordinal);
     emit_request_row(&mut builder, &run.thread_id, &run.run_id, item)?;
     builder.finish(RunReply::ApprovalRequestPending { request_id })
+}
+
+fn normalized_reason(reason: Option<&str>) -> Option<String> {
+    let text = reason?;
+    if trim_white_space(text).is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
 }
 
 fn request_row_item(
     input: &ApprovalRequestPending,
     request_id: &str,
+    reason: Option<&str>,
     run: &raktar_messages::RunRecord,
     ordinal: u64,
 ) -> ActivityItemRecord {
@@ -258,8 +270,8 @@ fn request_row_item(
     if input.paths_unknown {
         fields.push((FIELD_PATHS_UNKNOWN.to_string(), Value::Bool(true)));
     }
-    if let Some(reason) = &input.reason {
-        fields.push((FIELD_REASON.to_string(), Value::Text(reason.clone())));
+    if let Some(reason) = reason {
+        fields.push((FIELD_REASON.to_string(), Value::Text(reason.to_string())));
     }
     if let Some(tool_item_id) = input.tool_item_id.as_deref() {
         let trimmed = trim_white_space(tool_item_id);
@@ -492,6 +504,7 @@ pub(crate) fn apply_approval_request_ended(
         request.record.answer_state = APPROVAL_ANSWER_STATE_UNAVAILABLE.to_string();
     }
     request.record.resolved_at = Some(event.occurred_at.clone());
+    request.record.reason = None;
     request.row = None;
     Ok(state)
 }

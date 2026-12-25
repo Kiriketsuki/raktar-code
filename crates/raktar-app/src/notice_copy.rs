@@ -17,6 +17,7 @@ use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
 use crate::shortcuts::Platform;
 use crate::theme::{self, Palette};
+use crate::timeline_view_parts::{is_async_wayland_env, verify_clipboard_write};
 
 pub const NOTICE_TEXT_MIN_WIDTH: f32 = 180.0;
 
@@ -34,9 +35,14 @@ pub struct NoticeCopyControlProps<'a> {
 /// Write `text` to the clipboard and verify readback before showing copied feedback.
 pub fn write_clipboard_verified(text: String, cx: &mut App) -> bool {
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    cx.read_from_clipboard()
-        .and_then(|item| item.text())
-        .is_some_and(|written| written == text)
+    let read_back = cx.read_from_clipboard().and_then(|item| item.text());
+    let env = cx.graphical_environment();
+    verify_clipboard_write(
+        &text,
+        read_back.as_deref(),
+        is_async_wayland_env(env.as_ref()),
+    )
+    .is_ok()
 }
 
 /// Render the shared copy control used by floating and standing notices.

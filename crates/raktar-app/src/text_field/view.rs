@@ -7,14 +7,15 @@ use gpui::{
     KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
-use super::focus_state::{
-    clear_non_composer_focus, clear_text_field_focus, install_text_field_focus,
-    set_composition_state, set_non_composer_focus, set_text_field_focus,
-};
+use super::focus_state::{install_text_field_focus, set_composition_state};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
 use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
+use super::scroll_bar::{
+    cancel_field_scroll_bar, notify_field_scroll_bar, register_focus_subscriptions,
+    spawn_field_scroll_bar,
+};
 use super::text::Position;
 use super::undo::EditKind;
 use crate::composer_model::ScrollAction;
@@ -22,6 +23,7 @@ use crate::control_look::{
     clear_pending_focus_return, control_focus_handle, is_plain_tab_key, record_keyboard_focus_step,
 };
 use crate::open_parts_state::{OpenPartsState, handle_escape_key};
+use crate::scroll_bar_view::ScrollBarView;
 use crate::theme;
 
 const MAX_CACHED_SHAPES: usize = 256;
@@ -47,7 +49,7 @@ pub struct TextKeyEvent {
 pub enum TextEvent {
     Changed,
     Key(TextKeyEvent),
-    Scroll(ScrollAction),
+    Scroll { action: ScrollAction, is_held: bool },
     FocusIn,
     FocusOut,
 }
@@ -199,6 +201,7 @@ pub struct TextFieldView {
     pub(super) props: TextFieldProps,
     pub(super) focus_handle: FocusHandle,
     pub(super) open_parts: Entity<OpenPartsState>,
+    pub(super) scroll_bar: Option<Entity<ScrollBarView>>,
     pub(super) dragging: Rc<Cell<bool>>,
     pub(super) metrics: ViewMetrics,
     pub(super) shape_cache: Rc<RefCell<ShapeCache>>,
@@ -259,30 +262,22 @@ impl TextFieldView {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
         install_text_field_focus(cx);
-        let non_composer = !props.composer_mode;
-        let focus_in_handle = focus_handle.clone();
-        let focus_in = cx.on_focus_in(&focus_handle, window, move |_view, _window, cx| {
-            set_text_field_focus(cx, focus_in_handle.clone());
-            if non_composer {
-                set_non_composer_focus(cx, focus_in_handle.clone());
-            }
-            cx.emit(TextEvent::FocusIn);
-        });
-        let focus_out_handle = focus_handle.clone();
-        let focus_out = cx.on_blur(&focus_handle, window, move |view, window, cx| {
-            clear_text_field_focus(cx, &focus_out_handle);
-            if non_composer {
-                clear_non_composer_focus(cx, &focus_out_handle);
-            }
-            set_composition_state(cx, &focus_out_handle, false);
-            view.blur_commit(window, cx);
-        });
+        let (_focus_in, _focus_out) =
+            register_focus_subscriptions(&focus_handle, !props.composer_mode, window, cx);
+        let layout = Rc::new(RefCell::new(layout));
+        let scroll_bar = spawn_field_scroll_bar(
+            model.multiline(),
+            props.composer_mode,
+            Rc::clone(&layout),
+            cx,
+        );
         Self {
             model: Rc::new(RefCell::new(model)),
-            layout: Rc::new(RefCell::new(layout)),
+            layout,
             props,
             focus_handle,
             open_parts,
+            scroll_bar,
             dragging: Rc::new(Cell::new(false)),
             metrics,
             shape_cache: Rc::new(RefCell::new(ShapeCache::default())),
@@ -291,9 +286,15 @@ impl TextFieldView {
             marks: Rc::new(RefCell::new(PaintMarks::default())),
             scroll_remainder: 0.0,
             clock,
-            _focus_in: focus_in,
-            _focus_out: focus_out,
+            _focus_in,
+            _focus_out,
         }
+    }
+
+    pub fn is_scroll_bar_dragging(&self, cx: &App) -> bool {
+        self.scroll_bar
+            .as_ref()
+            .is_some_and(|bar| bar.read(cx).is_dragging())
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -396,6 +397,7 @@ impl TextFieldView {
     ///
     /// The cursor moves to the end and the undo history clears.
     pub fn set_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.set_value(text, now);
@@ -404,6 +406,7 @@ impl TextFieldView {
 
     /// Sets a new value and selects all of it for inline rename (spec 09 B20, 11 B2).
     pub fn set_value_selected(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.set_value(text, now).select_all();
@@ -412,6 +415,7 @@ impl TextFieldView {
 
     /// Set a new value with a fresh undo history and no window notification.
     pub fn set_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.set_value(text, now);
@@ -419,12 +423,12 @@ impl TextFieldView {
         set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     /// Set a new value at its start with a fresh undo history and no window notification.
     pub fn set_value_quiet_at_start(&mut self, text: &str, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.set_value_at_start(text, now);
@@ -432,14 +436,14 @@ impl TextFieldView {
         set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     /// Restores a value that comes back.
     ///
     /// The cursor moves to the end and the undo history keeps one new step.
     pub fn restore_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.restore_value(text, now);
@@ -447,6 +451,7 @@ impl TextFieldView {
     }
 
     pub fn restore_value_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        cancel_field_scroll_bar(&self.scroll_bar, cx);
         let now = self.now_ms(cx);
         let current = self.take_model();
         let next = current.restore_value(text, now);
@@ -454,8 +459,7 @@ impl TextFieldView {
         set_composition_state(cx, &self.focus_handle, false);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     pub fn insert_line_break(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -468,14 +472,12 @@ impl TextFieldView {
 
     pub fn set_width(&mut self, width: f32, _window: &mut Window, cx: &mut Context<Self>) {
         self.props.width = width;
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     pub fn set_width_quiet(&mut self, width: f32, cx: &mut Context<Self>) {
         self.props.width = width;
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     pub fn set_max_height(
@@ -485,8 +487,7 @@ impl TextFieldView {
         cx: &mut Context<Self>,
     ) {
         self.props.max_height = max_height;
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
     }
 
     pub fn set_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
@@ -529,6 +530,12 @@ impl TextFieldView {
             .update(&model, config, &self.metrics);
     }
 
+    fn sync_and_notify(&self, cx: &mut Context<Self>) {
+        self.sync_layout();
+        notify_field_scroll_bar(&self.scroll_bar, cx);
+        cx.notify();
+    }
+
     fn store_model(
         &mut self,
         next: TextModel,
@@ -542,8 +549,7 @@ impl TextFieldView {
         set_composition_state(cx, &self.focus_handle, composing);
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
         let changed = self.model.borrow().text_revision() != before_revision;
         if changed {
             window.notify_text_input_changed(&self.focus_handle);
@@ -579,8 +585,7 @@ impl TextFieldView {
         }
         self.scroll_remainder = 0.0;
         self.layout.borrow_mut().follow_cursor();
-        self.sync_layout();
-        cx.notify();
+        self.sync_and_notify(cx);
         if changed {
             clear_pending_focus_return(window, cx);
             window.notify_text_input_changed(&self.focus_handle);
@@ -589,7 +594,7 @@ impl TextFieldView {
         window.notify_text_selection_changed(&self.focus_handle);
     }
 
-    fn blur_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn blur_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now_ms(cx);
         let composing = self.model.borrow().is_composing();
         if composing {
@@ -641,7 +646,7 @@ impl TextFieldView {
         let shift = modifiers.shift;
         let alt = modifiers.alt;
         let primary = modifiers.secondary(cx);
-        if self.props.composer_mode && self.composer_scroll_key(key, modifiers, cx) {
+        if self.props.composer_mode && self.composer_scroll_key(key, modifiers, event.is_held, cx) {
             cx.stop_propagation();
             return;
         }

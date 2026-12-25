@@ -79,6 +79,7 @@ impl TextFieldView {
         &mut self,
         key: &str,
         modifiers: gpui::Modifiers,
+        is_held: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let composition_open = self.model.borrow().is_composing();
@@ -98,7 +99,7 @@ impl TextFieldView {
         if action == ScrollAction::Leave {
             return false;
         }
-        cx.emit(TextEvent::Scroll(action));
+        cx.emit(TextEvent::Scroll { action, is_held });
         true
     }
 

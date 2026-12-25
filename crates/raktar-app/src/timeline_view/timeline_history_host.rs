@@ -5,6 +5,7 @@ use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, 
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_history::{
     ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
     HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
@@ -208,6 +209,7 @@ impl TimelineView {
         match action {
             AnchorGapAction::ScrollBy(delta) => {
                 self.list.scroll_by(px(delta));
+                self.bar_target.reanchor_drag();
                 cx.notify();
             }
             AnchorGapAction::ScrollToPreviousOffset(offset) => {
@@ -216,6 +218,7 @@ impl TimelineView {
                         item_ix: list_ix - 1,
                         offset_in_item: px(offset),
                     });
+                    self.bar_target.reanchor_drag();
                     cx.notify();
                 } else {
                     self.history.pending_anchor_gap = None;
@@ -227,6 +230,7 @@ impl TimelineView {
                     offset_in_item: px(0.0),
                 });
                 self.list.scroll_by(px(-back_by));
+                self.bar_target.reanchor_drag();
                 cx.notify();
             }
             AnchorGapAction::WaitForParse => {}
@@ -265,7 +269,7 @@ impl TimelineView {
             }
             (_, _) => {
                 if next_header {
-                    self.list.remeasure_items(0..1);
+                    self.remeasure_header();
                 }
                 if entry_count > 0 {
                     self.remeasure_entries(0..entry_count);
@@ -312,6 +316,9 @@ impl TimelineView {
     }
 
     pub fn press_load_older_history(&mut self, cx: &mut Context<Self>) {
+        self.scroll
+            .go_to_start
+            .cancel(GoToStartCancelReason::ManualLoad);
         let Some(request) = self.model.request_older_history() else {
             return;
         };
@@ -320,15 +327,29 @@ impl TimelineView {
 
     pub(super) fn maybe_auto_load_older(&mut self, list: &ListState, cx: &mut Context<Self>) {
         let distance = distance_from_top(list, self.list_item_count());
+        self.maybe_auto_load_older_at(distance, cx);
+    }
+
+    pub(super) fn maybe_auto_load_older_current(&mut self, cx: &mut Context<Self>) {
+        let list = self.list.clone();
+        self.maybe_auto_load_older(&list, cx);
+    }
+
+    pub(super) fn maybe_auto_load_older_at(&mut self, distance: f32, cx: &mut Context<Self>) {
+        if self.is_scrollbar_dragging() && !self.bar_target.should_auto_load_at(distance) {
+            return;
+        }
         let Some(request) = self.model.request_older_history_near_top(distance) else {
             return;
         };
         self.dispatch_history_load(request, cx);
     }
 
-    pub(super) fn maybe_auto_load_older_current(&mut self, cx: &mut Context<Self>) {
-        let list = self.list.clone();
-        self.maybe_auto_load_older(&list, cx);
+    pub(super) fn request_next_history_page_for_home(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.model.request_older_history_near_top(0.0) else {
+            return;
+        };
+        self.dispatch_history_load(request, cx);
     }
 
     pub fn finish_history_load(
@@ -339,33 +360,66 @@ impl TimelineView {
         result: Result<HistoryPageOutcome, String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        match self
+        let outcome = self
             .model
-            .finish_older_history(request_id, thread_id, request_token, result)
-        {
-            HistoryApplyChange::Ignored => false,
+            .finish_older_history(request_id, thread_id, request_token, result);
+        match outcome {
+            HistoryApplyChange::Ignored => return false,
             HistoryApplyChange::StateOnly => {
                 self.sync_history_header_slot();
-                cx.notify();
-                true
             }
             HistoryApplyChange::RowsPrepended => {
+                self.clear_pending_person_scroll();
                 self.sync_rows_preserving_place(cx);
                 self.resume_edge_scroll_if_outside(cx);
-                cx.notify();
-                true
             }
+        }
+        self.advance_go_to_start_after_page(request_token, outcome, cx);
+        cx.notify();
+        true
+    }
+
+    fn advance_go_to_start_after_page(
+        &mut self,
+        _request_token: &str,
+        outcome: HistoryApplyChange,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scroll.go_to_start.is_active() {
+            return;
+        }
+        let phase = self.model.history_phase();
+        if phase.is_failed() {
+            self.scroll
+                .go_to_start
+                .cancel(GoToStartCancelReason::PageFailed);
+            self.scroll_to_start_item();
+            return;
+        }
+        let rows_added = outcome == HistoryApplyChange::RowsPrepended;
+        match self
+            .scroll
+            .go_to_start
+            .on_page_arrived(phase.token(), phase.is_loading(), rows_added)
+        {
+            GoToStartAction::RequestNextPage => {
+                self.scroll_to_start_item();
+                self.request_next_history_page_for_home(cx);
+            }
+            GoToStartAction::ScrollToFirstItem => {
+                self.scroll_to_start_item();
+            }
+            GoToStartAction::None => {}
         }
     }
 
     pub(super) fn sync_history_header_slot(&mut self) {
+        self.clear_pending_follow();
         let want = self.model.history_phase().is_visible();
         if want == self.history.header {
             if want {
-                self.list.remeasure_items(0..1);
-                if (self.model.follow().is_following() || self.pinned_to_end)
-                    && self.list_item_count() > 0
-                {
+                self.remeasure_header();
+                if self.should_hold_end() && self.list_item_count() > 0 {
                     self.list.scroll_to_end();
                 }
             }
@@ -379,13 +433,14 @@ impl TimelineView {
             self.history.header = false;
             self.list.splice(0..1, 0);
         }
-        if self.model.follow().is_following() || self.pinned_to_end {
+        if self.should_hold_end() {
             if self.list_item_count() > 0 {
                 self.list.scroll_to_end();
             }
         } else if self.pending_place.is_none() {
             self.restore_previous_place(previous);
         }
+        self.sync_bar_row_ids();
     }
 
     pub(super) fn ensure_history_focus(&self, cx: &mut Context<Self>) {

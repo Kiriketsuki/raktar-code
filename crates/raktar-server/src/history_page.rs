@@ -3,13 +3,17 @@
 use std::collections::HashSet;
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, RUN_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED,
-    read_run_record, recovery_notice_item_id,
+    ACTIVITY_ITEM_RECORD_KIND, APPROVAL_REQUEST_RECORD_KIND, RUN_RECORD_KIND,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, read_run_record, recovery_notice_item_id,
 };
 use raktar_messages::{ActivityItemRecord, from_text};
 use raktar_store::ReadModelRow;
 
 use crate::store_task::StoreHandle;
+use crate::thread_parts::pair_cut::{
+    CutRunLookup, MAX_PAIR_LOOKUP_READS_U32, log_pair_lookup_failure, resolve_cut_run_links,
+    run_ordinal_base, trim_cut_pairs,
+};
 use crate::thread_parts::{
     HISTORY_PAGE_MAX_BYTES_B200, HISTORY_PAGE_MAX_ITEMS_B198,
     HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202, HISTORY_PAGE_MAX_PERSON_RUNS_B198,
@@ -24,6 +28,7 @@ struct KeptItem {
 
 struct PageBuilder {
     kept: Vec<KeptItem>,
+    first_after_kept_run: Option<String>,
     bytes: usize,
     collecting: bool,
     person_start_found: bool,
@@ -40,6 +45,7 @@ impl PageBuilder {
     fn new() -> Self {
         Self {
             kept: Vec::new(),
+            first_after_kept_run: None,
             bytes: 0,
             collecting: true,
             person_start_found: false,
@@ -108,6 +114,7 @@ impl PageBuilder {
         if len >= self.kept.len() {
             return;
         }
+        self.first_after_kept_run = self.kept.get(len).and_then(|kept| kept.item.run_id.clone());
         self.kept.truncate(len);
         let mut bytes = 0_usize;
         for kept in &self.kept {
@@ -122,6 +129,9 @@ impl PageBuilder {
             self.kept.is_empty() || self.bytes.saturating_add(size) <= HISTORY_PAGE_MAX_BYTES_B200;
         if !fits || self.kept.len() >= HISTORY_PAGE_MAX_ITEMS_B198 {
             self.collecting = false;
+            if self.first_after_kept_run.is_none() {
+                self.first_after_kept_run = item.run_id;
+            }
             return Ok(());
         }
         self.kept.push(KeptItem { item, size });
@@ -172,6 +182,13 @@ impl PageBuilder {
             return false;
         }
         self.read_count > len
+    }
+
+    fn cut_run_continues(&self, len: usize, cut_run_id: &str) -> bool {
+        if let Some(after) = self.kept.get(len) {
+            return after.item.run_id.as_deref() == Some(cut_run_id);
+        }
+        self.first_after_kept_run.as_deref() == Some(cut_run_id)
     }
 
     fn build_page(&self) -> Result<HistoryPage, ThreadPartsError> {
@@ -238,18 +255,96 @@ pub(crate) async fn read_history_page(
             }
             builder.push(item)?;
             if builder.is_complete() {
-                return builder.build_page();
+                return finish_history_page(store, thread_id, &builder).await;
             }
         }
         if row_count < batch_len {
             builder.finish_thread();
-            return builder.build_page();
+            return finish_history_page(store, thread_id, &builder).await;
         }
         let Some(place) = last_place else {
             return Err(ThreadPartsError::Decode);
         };
         below_place = Some(place);
     }
+}
+
+async fn finish_history_page(
+    store: &StoreHandle,
+    thread_id: &str,
+    builder: &PageBuilder,
+) -> Result<HistoryPage, ThreadPartsError> {
+    let mut page = builder.build_page()?;
+    if !page.has_older_items {
+        return Ok(page);
+    }
+    let Some(oldest) = page.items.first() else {
+        return Ok(page);
+    };
+    let Some(cut_run_id) = oldest.run_id.as_deref() else {
+        return Ok(page);
+    };
+    if !builder.cut_run_continues(page.items.len(), cut_run_id) {
+        return Ok(page);
+    }
+    let oldest_ordinal = oldest.ordinal;
+    let cut_run_id = cut_run_id.to_string();
+    let Some(approval_places) = read_older_approval_places(store, thread_id, oldest_ordinal).await
+    else {
+        return Ok(page);
+    };
+    let lookup = CutRunLookup {
+        thread_id,
+        cut_run_id: &cut_run_id,
+        oldest_ordinal,
+        page_items: &page.items,
+        loaded_older: &[],
+        approval_places: &approval_places,
+    };
+    let Some(older_links) = resolve_cut_run_links(store, &lookup).await else {
+        return Ok(page);
+    };
+    page.items = trim_cut_pairs(page.items, &older_links);
+    page.next_cursor = page
+        .items
+        .first()
+        .map(|item| PageToken::from_ordinal(item.ordinal));
+    Ok(page)
+}
+
+async fn read_older_approval_places(
+    store: &StoreHandle,
+    thread_id: &str,
+    oldest_ordinal: u64,
+) -> Option<Vec<(String, i64)>> {
+    let oldest_place = i64::try_from(oldest_ordinal).ok()?;
+    let run_base = i64::try_from(run_ordinal_base(oldest_ordinal)).ok()?;
+    let snapshot = match store
+        .read_model_thread_rows_snapshot(
+            APPROVAL_REQUEST_RECORD_KIND,
+            thread_id,
+            Some(oldest_place),
+            MAX_PAIR_LOOKUP_READS_U32,
+        )
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log_pair_lookup_failure(thread_id, error.tag());
+            return None;
+        }
+    };
+    let mut places = Vec::new();
+    for row in snapshot.rows {
+        let Some(place) = row.place else {
+            continue;
+        };
+        if place < run_base {
+            break;
+        }
+        places.push((row.key, place));
+    }
+    Some(places)
 }
 
 async fn hidden_item_runs(

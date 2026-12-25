@@ -11,7 +11,7 @@ use raktar_app::main_window::{AppRuntime, MainWindow, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::texts;
-use raktar_app::theme::Theme;
+use raktar_app::theme::{CONTENT_GAP, Theme};
 use raktar_app::window_placement::{PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ThreadNote, ThreadPhase};
 use serde_json::{Value, json};
@@ -24,6 +24,13 @@ const WIDE_WINDOW_WIDTH: f32 = 1600.0;
 const WIDE_WINDOW_HEIGHT: f32 = 900.0;
 const TALL_WINDOW_WIDTH: f32 = 1000.0;
 const TALL_WINDOW_HEIGHT: f32 = 900.0;
+const LONG_NOTE_WINDOW_WIDTH: f32 = 1000.0;
+const LONG_NOTE_WINDOW_HEIGHT: f32 = 600.0;
+const LONG_NOTE_MESSAGE_COUNT: usize = 40;
+const LAST_LONG_ROW_SELECTOR: &str = "timeline-row-m40";
+const TIMELINE_BODY_SELECTOR: &str = "timeline-body";
+const TIMELINE_NOTE_ROW_SELECTOR: &str = "timeline-note-row";
+const TIMELINE_NOTE_SELECTOR: &str = "timeline-note";
 
 fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext) {
     cx.update(|app| {
@@ -599,4 +606,105 @@ fn e10_a11_unknown_item_kind_skips_row_and_keeps_order(cx: &mut TestAppContext) 
     assert!(tree.contains("before unknown"));
     assert!(tree.contains("after unknown"));
     assert!(!tree.contains("secret widget"));
+}
+
+fn long_note_items() -> Vec<Value> {
+    (1..=LONG_NOTE_MESSAGE_COUNT)
+        .map(|index| {
+            let role = if index % 2 == 1 { "user" } else { "assistant" };
+            let id = format!("m{index}");
+            let text = format!("Long thread message {index}");
+            message(&id, "r1", role, index as u64, "completed", &text)
+        })
+        .collect()
+}
+
+fn assert_row_visible_in_body(label: &str, row: Bounds<Pixels>, body: Bounds<Pixels>) {
+    assert!(
+        row.origin.y.as_f32() >= body.origin.y.as_f32() - PIXEL_TOLERANCE
+            && row.bottom().as_f32() <= body.bottom().as_f32() + PIXEL_TOLERANCE,
+        "{label}: row_top={}, row_bottom={}, body_top={}, body_bottom={}",
+        row.origin.y.as_f32(),
+        row.bottom().as_f32(),
+        body.origin.y.as_f32(),
+        body.bottom().as_f32()
+    );
+}
+
+fn assert_note_row_layout(visual: &mut VisualTestContext, body_before: Bounds<Pixels>) {
+    let body_after = visual
+        .debug_bounds(TIMELINE_BODY_SELECTOR)
+        .expect("timeline body after note");
+    let note_row = visual
+        .debug_bounds(TIMELINE_NOTE_ROW_SELECTOR)
+        .expect("timeline note row");
+    let note_label = visual
+        .debug_bounds(TIMELINE_NOTE_SELECTOR)
+        .expect("timeline note label");
+    let last_after = visual
+        .debug_bounds(LAST_LONG_ROW_SELECTOR)
+        .expect("last row with note");
+    let height_drop = body_before.size.height.as_f32() - body_after.size.height.as_f32();
+    assert_close(
+        "list height drops only by note row height",
+        height_drop,
+        note_row.size.height.as_f32(),
+    );
+    assert_close(
+        "note row takes only its own height",
+        note_row.size.height.as_f32(),
+        note_label.size.height.as_f32() + 2.0 * CONTENT_GAP,
+    );
+    assert_row_visible_in_body("last row stays visible with note", last_after, body_after);
+    assert!(
+        note_row.origin.y.as_f32() >= body_after.bottom().as_f32() - PIXEL_TOLERANCE,
+        "note row must sit below list: note_top={}, body_bottom={}",
+        note_row.origin.y.as_f32(),
+        body_after.bottom().as_f32()
+    );
+    let tree = support::a11y_tree(visual);
+    assert!(has_exact_aria_label(&tree, texts::TIMELINE_SYNCING_NOTE));
+}
+
+// Keep the list height and last row visible when a timeline note shows. Issue 733.
+#[gpui::test]
+fn note_row_keeps_list_height_and_last_row_visible(cx: &mut TestAppContext) {
+    let (window, mut visual) = open_window(cx);
+    let runs = vec![run_value("r1", 1, "completed")];
+    let items = long_note_items();
+    open_thread(
+        &mut visual,
+        window,
+        thread_data(1, None, runs.clone(), items.clone()),
+    );
+    visual.simulate_resize(size(
+        px(LONG_NOTE_WINDOW_WIDTH),
+        px(LONG_NOTE_WINDOW_HEIGHT),
+    ));
+    draw(&mut visual);
+    let body_before = visual
+        .debug_bounds(TIMELINE_BODY_SELECTOR)
+        .expect("timeline body before note");
+    let last_before = visual
+        .debug_bounds(LAST_LONG_ROW_SELECTOR)
+        .expect("last row before note");
+    assert_row_visible_in_body("last row before note", last_before, body_before);
+
+    apply_thread(
+        &mut visual,
+        window,
+        thread_data(2, Some(ThreadNote::Syncing), runs.clone(), items.clone()),
+    );
+    assert_note_row_layout(&mut visual, body_before);
+
+    apply_thread(&mut visual, window, thread_data(3, None, runs, items));
+    let body_restored = visual
+        .debug_bounds(TIMELINE_BODY_SELECTOR)
+        .expect("timeline body restored");
+    assert!(visual.debug_bounds(TIMELINE_NOTE_ROW_SELECTOR).is_none());
+    assert_close(
+        "list height returns when note clears",
+        body_restored.size.height.as_f32(),
+        body_before.size.height.as_f32(),
+    );
 }

@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Font, IntoElement, ListOffset,
-    ListState, ParentElement, Styled, div, px,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Font, InteractiveElement,
+    IntoElement, ListOffset, ListState, ParentElement, Styled, div, px,
 };
 use raktar_client::ThreadNote;
 
@@ -434,6 +434,19 @@ pub(crate) fn centered_row(child: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .flex_1()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .py(px(CONTENT_GAP))
+        .text_size(px(TEXT_SIZE_BODY))
+        .child(child)
+}
+
+pub(crate) fn note_row(child: impl IntoElement) -> gpui::Div {
+    div()
+        .debug_selector(|| "timeline-note-row".to_string())
+        .flex()
+        .flex_none()
         .w_full()
         .items_center()
         .justify_center()

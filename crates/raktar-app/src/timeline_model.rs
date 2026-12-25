@@ -280,6 +280,7 @@ impl TimelineModel {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
+        self.refresh_tool_details();
         self.reconcile_selection_for_row(row_id);
     }
 

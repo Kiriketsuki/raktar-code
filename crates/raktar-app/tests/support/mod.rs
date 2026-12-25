@@ -170,6 +170,7 @@ pub fn bounds_of(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pi
 const SCROLL_INTO_VIEW_MAX_STEPS: usize = 12;
 const SCROLL_INTO_VIEW_LINES: f32 = 3.0;
 const SCROLL_INTO_VIEW_MARGIN: f32 = 4.0;
+const SCROLL_INTO_VIEW_TOLERANCE: f32 = 1.0;
 
 /// Scroll a container with wheel events until a control lies in view, then click it.
 pub fn scroll_into_view_and_click(
@@ -199,7 +200,15 @@ pub fn scroll_into_view_and_click(
         });
         draw(visual);
     }
+    let container = bounds_of(visual, container_selector).expect("container bounds");
     let bounds = bounds_of(visual, target_selector).expect("control bounds");
+    assert!(
+        bounds.origin.y.as_f32() >= container.origin.y.as_f32() - SCROLL_INTO_VIEW_TOLERANCE
+            && bounds.bottom().as_f32() <= container.bottom().as_f32() + SCROLL_INTO_VIEW_TOLERANCE
+            && bounds.origin.x.as_f32() >= container.origin.x.as_f32() - SCROLL_INTO_VIEW_TOLERANCE
+            && bounds.right().as_f32() <= container.right().as_f32() + SCROLL_INTO_VIEW_TOLERANCE,
+        "control {target_selector} did not enter {container_selector}: target={bounds:?} container={container:?}",
+    );
     visual.simulate_click(bounds.center(), gpui::Modifiers::none());
     draw(visual);
 }

@@ -213,6 +213,7 @@ fn open_fixture(
     });
     cx.update(open_main_window);
     cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "one window per TestAppContext");
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
@@ -368,7 +369,7 @@ fn h2_scrolled_out_rename_escape_cancels_rename_without_stopping_agent(cx: &mut 
 }
 
 #[gpui::test]
-fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut TestAppContext) {
+fn welcome_gate_passes_sidebar_shortcut_until_sidebar_exists(cx: &mut TestAppContext) {
     // M1: Welcome Gate has no sidebar, so primary+b passes past on_root_key_down to keystroke observers.
     let probe_hits = Arc::new(AtomicUsize::new(0));
     let probe_ref = Arc::clone(&probe_hits);
@@ -381,30 +382,33 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
             }
         })
     });
-    let (_d1, w1, mut v1, _, _) = open_fixture(
+    let (_dir, window, mut visual, _, _) = open_fixture(
         cx,
         "r2-welcome",
         default_binding_rules(),
         vec![ThreadRow::plain("t1", PROJECT_ID, "One")],
         false,
     );
-    support::press(&mut v1, primary_key("b"));
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::press(&mut visual, primary_key("b"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert_eq!(probe_hits.load(Ordering::Relaxed), 1);
 
     // Leaving the Welcome Gate enables the sidebar, so primary+b now toggles and stops propagation.
-    with_main_view(&mut v1, w1, |view, _, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.welcome_start_without_agent(cx);
     });
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-    support::press(&mut v1, primary_key("b"));
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut visual, primary_key("b"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
     assert_eq!(probe_hits.load(Ordering::Relaxed), 1);
     drop(_probe_sub);
+}
 
+#[gpui::test]
+fn empty_work_panel_passes_close_tab_and_notice_copy_checks_modifiers(cx: &mut TestAppContext) {
     // R2 L1 / R3 M1 + A5 / R3 L1:
     // Empty work panel lets close_panel_tab (bound to primary+v) pass on to unfocused composer paste.
     let rules = vec![
@@ -419,15 +423,15 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
             condition: None,
         },
     ];
-    let (_d2, w2, mut v2, _, _) = open_fixture(
+    let (_dir, window, mut visual, _, _) = open_fixture(
         cx,
         "r2-copy-l1",
         rules,
         vec![ThreadRow::plain("t1", PROJECT_ID, "One")],
         true,
     );
-    v2.write_to_clipboard(ClipboardItem::new_string("empty-panel-paste".to_string()));
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    visual.write_to_clipboard(ClipboardItem::new_string("empty-panel-paste".to_string()));
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.toggle_work_panel(window, cx);
         let root = view.root_focus().clone();
         window.focus(&root, cx);
@@ -437,25 +441,25 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
             cx,
         );
     });
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
-    support::press(&mut v2, primary_key("v"));
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
-    let pasted = with_main_view(&mut v2, w2, |view, _, cx| {
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    support::press(&mut visual, primary_key("v"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    let pasted = with_main_view(&mut visual, window, |view, _, cx| {
         view.composer_view().expect("composer").read(cx).text(cx)
     });
     assert_eq!(pasted, "empty-panel-paste");
 
     // Select text inside the floating notice and press primary+c: copies without hiding sidebar.
-    assert!(v2.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-    select_notice_text(&mut v2);
-    support::press(&mut v2, primary_key("c"));
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    select_notice_text(&mut visual);
+    support::press(&mut visual, primary_key("c"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
 
     // R3 L1: primary+shift+c and primary+alt+c do not copy or swallow shortcuts while text is selected.
-    with_main_view(&mut v2, w2, |view, _, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_environment_data(
             live_env(vec![KeyboardBindingRule {
                 action: SIDEBAR_SHOW_HIDE_ACTION.to_string(),
@@ -465,12 +469,12 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
             cx,
         );
     });
-    support::draw(&mut v2);
-    support::press(&mut v2, primary_key("shift-c"));
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::draw(&mut visual);
+    support::press(&mut visual, primary_key("shift-c"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 
-    with_main_view(&mut v2, w2, |view, _, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_environment_data(
             live_env(vec![KeyboardBindingRule {
                 action: SIDEBAR_SHOW_HIDE_ACTION.to_string(),
@@ -480,13 +484,13 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
             cx,
         );
     });
-    support::draw(&mut v2);
-    support::press(&mut v2, primary_key("alt-c"));
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::draw(&mut visual);
+    support::press(&mut visual, primary_key("alt-c"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
 
     // With focus back on root (no notice selection), primary+c runs sidebar_show_hide.
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.apply_environment_data(
             live_env(vec![KeyboardBindingRule {
                 action: SIDEBAR_SHOW_HIDE_ACTION.to_string(),
@@ -498,10 +502,10 @@ fn a5_h4_m1_l1_welcome_gate_empty_panel_and_notice_copy_propagation(cx: &mut Tes
         let root = view.root_focus().clone();
         window.focus(&root, cx);
     });
-    support::draw(&mut v2);
-    support::press(&mut v2, primary_key("c"));
-    support::draw(&mut v2);
-    assert!(v2.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::draw(&mut visual);
+    support::press(&mut visual, primary_key("c"));
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 }
 
 fn select_notice_text(visual: &mut VisualTestContext) {
@@ -625,9 +629,9 @@ fn any_row_record_focused(visual: &mut VisualTestContext, window: AnyWindowHandl
 }
 
 #[gpui::test]
-fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAppContext) {
+fn loading_thread_allows_plain_key_shortcut_without_drawn_composer(cx: &mut TestAppContext) {
     // R3 L2: plain-key shortcut yields when composer is drawn, but runs on a Loading thread route.
-    let (_d1, w1, mut v1, _, _) = open_fixture(
+    let (_dir, window, mut visual, _, _) = open_fixture(
         cx,
         "r3-l2-loading",
         vec![KeyboardBindingRule {
@@ -638,18 +642,18 @@ fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAp
         vec![ThreadRow::plain("t1", PROJECT_ID, "One")],
         true,
     );
-    with_main_view(&mut v1, w1, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         let root = view.root_focus().clone();
         window.focus(&root, cx);
     });
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_some());
-    support::press(&mut v1, "k");
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
+    support::press(&mut visual, "k");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_some());
 
     // Switch to a Loading thread route where no composer is drawn.
-    with_main_view(&mut v1, w1, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(
             Route::Thread {
                 environment_id: ENV_ID.to_string(),
@@ -661,36 +665,39 @@ fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAp
         let root = view.root_focus().clone();
         window.focus(&root, cx);
     });
-    support::draw(&mut v1);
-    support::press(&mut v1, "k");
-    support::draw(&mut v1);
-    assert!(v1.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+    support::draw(&mut visual);
+    support::press(&mut visual, "k");
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
+}
 
+#[gpui::test]
+fn cancelled_dedup_save_does_not_steal_focus_after_move_or_page_leave(cx: &mut TestAppContext) {
     // R3 L3: moving focus away or leaving Keyboard bindings during a dedup save does not steal focus.
-    let (_d2, w2, mut v2, calls, _) = open_fixture(
+    let (_dir, window, mut visual, calls, _) = open_fixture(
         cx,
         "r3-l3-dedup",
         default_binding_rules(),
         vec![ThreadRow::plain("t1", PROJECT_ID, "One")],
         true,
     );
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.open_settings(Some(SettingsPageId::KeyboardBindings), window, cx);
     });
-    support::draw(&mut v2);
-    click(&mut v2, &binding_record_id(0));
-    support::press(&mut v2, primary_key("shift-o"));
-    support::draw(&mut v2);
-    click(&mut v2, &binding_save_id(0));
+    support::draw(&mut visual);
+    click(&mut visual, &binding_record_id(0));
+    support::press(&mut visual, primary_key("shift-o"));
+    support::draw(&mut visual);
+    click(&mut visual, &binding_save_id(0));
     let first_dedup = calls.saves.lock().expect("saves").pop().expect("dedup 1");
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         let toggle = view.sidebar_toggle_focus().clone();
         window.focus(&toggle, cx);
     });
-    support::draw(&mut v2);
+    support::draw(&mut visual);
     let mut only_second = default_binding_rules();
     only_second.retain(|r| !(r.action == NEW_THREAD_ACTION && r.chord == NEW_THREAD_DEFAULT_CHORD));
-    with_main_view(&mut v2, w2, |view, _, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_shell_event(
             ShellEvent::KeyboardBindingSave {
                 command_id: first_dedup.command_id,
@@ -700,34 +707,34 @@ fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAp
             cx,
         );
     });
-    support::draw(&mut v2);
-    support::draw(&mut v2);
-    let toggle_still_focused = with_main_view(&mut v2, w2, |view, window, _| {
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    let toggle_still_focused = with_main_view(&mut visual, window, |view, window, _| {
         view.sidebar_toggle_focus().is_focused(window)
     });
     assert!(toggle_still_focused);
-    assert!(!any_row_record_focused(&mut v2, w2));
+    assert!(!any_row_record_focused(&mut visual, window));
 
     // Reset bindings back to defaults via ShellEvent::Environment so KeyboardBindingsPage syncs,
     // then start another dedup save, leave page before reply, and reopen.
-    with_main_view(&mut v2, w2, |view, _, cx| {
+    with_main_view(&mut visual, window, |view, _, cx| {
         view.apply_shell_event(
             ShellEvent::Environment(live_env(default_binding_rules())),
             Duration::ZERO,
             cx,
         );
     });
-    support::draw(&mut v2);
-    click(&mut v2, &binding_record_id(0));
-    support::press(&mut v2, primary_key("shift-o"));
-    support::draw(&mut v2);
-    click(&mut v2, &binding_save_id(0));
+    support::draw(&mut visual);
+    click(&mut visual, &binding_record_id(0));
+    support::press(&mut visual, primary_key("shift-o"));
+    support::draw(&mut visual);
+    click(&mut visual, &binding_save_id(0));
     let second_dedup = calls.saves.lock().expect("saves").pop().expect("dedup 2");
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.open_settings(Some(SettingsPageId::Providers), window, cx);
     });
-    support::draw(&mut v2);
-    with_main_view(&mut v2, w2, |view, window, cx| {
+    support::draw(&mut visual);
+    with_main_view(&mut visual, window, |view, window, cx| {
         view.apply_shell_event(
             ShellEvent::KeyboardBindingSave {
                 command_id: second_dedup.command_id,
@@ -740,7 +747,7 @@ fn l2_l3_loading_thread_plain_shortcut_and_cancelled_dedup_focus(cx: &mut TestAp
         let root = view.root_focus().clone();
         window.focus(&root, cx);
     });
-    support::draw(&mut v2);
-    support::draw(&mut v2);
-    assert!(!any_row_record_focused(&mut v2, w2));
+    support::draw(&mut visual);
+    support::draw(&mut visual);
+    assert!(!any_row_record_focused(&mut visual, window));
 }

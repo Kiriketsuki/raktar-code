@@ -1,9 +1,8 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -24,7 +23,9 @@ use raktar_app::sidebar_view::{SIDEBAR_PANEL_ID, SIDEBAR_TOGGLE_ID};
 use raktar_app::storage::{FileStateStore, PREFERENCES_FILE};
 use raktar_app::supervision::{StartupFailureKind, SupervisionEffect};
 use raktar_app::text_field::Position;
-use raktar_app::welcome_gate_model::{LocalSettingsState, WelcomeOutput};
+use raktar_app::welcome_gate_model::{
+    LocalSettingsState, WelcomeEvent, WelcomeGateModel, WelcomeOutput,
+};
 use raktar_app::welcome_gate_texts as gate_texts;
 use raktar_app::welcome_gate_view::{
     WELCOME_AGENT_CHECKING_ID, WELCOME_COLUMN_MAX_WIDTH, WELCOME_GATE_ID,
@@ -34,37 +35,11 @@ use raktar_app::welcome_gate_view::{
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{CatalogPhase, ConnectionState, ConnectionUpdate};
 use serde_json::{Value, json};
+use support::composer::TempDir;
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 const WAIT_STEP: Duration = Duration::from_millis(10);
 const ZERO: Duration = Duration::ZERO;
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "raktar-app-gate-{name}-{}-{id}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 fn with_main_view<R>(
     visual: &mut VisualTestContext,
@@ -542,6 +517,20 @@ fn e13_unreadable_settings_block_a_preference_write(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds(WELCOME_RETRY_ID).is_some());
 }
 
+#[test]
+fn e14_model_boundary_pending_below_four_seconds_and_reloads_at_four() {
+    let model =
+        WelcomeGateModel::new().apply(WelcomeEvent::LocalSettings(LocalSettingsState::Ready), ZERO);
+    assert_eq!(
+        model.output(Duration::from_millis(3_999)),
+        WelcomeOutput::Pending
+    );
+    assert_eq!(
+        model.output(Duration::from_secs(4)),
+        WelcomeOutput::RecoveryReload
+    );
+}
+
 #[gpui::test]
 fn e14_a11_reload_clears_recovery_and_times_out_again(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window(cx, "reload", 1100, 780, |_| {});
@@ -549,59 +538,56 @@ fn e14_a11_reload_clears_recovery_and_times_out_again(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
     poll_at(&mut visual, window, Duration::from_secs(3));
     assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
-    poll_at(&mut visual, window, Duration::from_secs(4));
+    let (five, nine) = (Duration::from_secs(5), Duration::from_secs(9));
+    poll_at(&mut visual, window, five);
     assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_some());
     assert!(a11y(&mut visual).contains(gate_texts::CONNECTION_RECOVERY_HEADING));
     click(&mut visual, WELCOME_RELOAD_ID);
-    assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_none());
-    assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
-    let four = Duration::from_secs(4);
-    assert!(wait_for(&mut visual, window, four, |view| {
-        view.welcome_local_settings_state() == LocalSettingsState::Ready
+    assert!(
+        visual.debug_bounds(WELCOME_RELOAD_ID).is_none()
+            && visual.debug_bounds(WELCOME_PENDING_ID).is_some()
+    );
+    assert!(wait_for(&mut visual, window, five, |v| {
+        v.welcome_local_settings_state() == LocalSettingsState::Ready
     }));
-    poll_at(&mut visual, window, four);
+    poll_at(&mut visual, window, five);
     assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
-    poll_at(&mut visual, window, Duration::from_secs(8));
+    poll_at(&mut visual, window, nine);
     assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_some());
     click(&mut visual, WELCOME_RELOAD_ID);
     assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_none());
     deliver_gate_facts(&mut visual, window, checking_record(), Some("Agent"));
-    assert!(wait_for(
-        &mut visual,
-        window,
-        Duration::from_secs(8),
-        |view| { matches!(view.welcome_gate_output(), WelcomeOutput::Gate(_)) }
-    ));
-    assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_none());
-    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
+    assert!(wait_for(&mut visual, window, nine, |v| {
+        matches!(v.welcome_gate_output(), WelcomeOutput::Gate(_))
+    }));
+    assert!(
+        visual.debug_bounds(WELCOME_RELOAD_ID).is_none()
+            && visual.debug_bounds(WELCOME_GATE_ID).is_some()
+    );
 }
 
 #[gpui::test]
 fn e14_reload_ignores_old_facts_until_the_retry_mark(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) = open_window_with_shell(cx, "reload-order", 1100, 780);
     connect(&mut visual, window);
-    let four = Duration::from_secs(4);
-    poll_at(&mut visual, window, four);
+    let five = Duration::from_secs(5);
+    poll_at(&mut visual, window, five);
     assert!(visual.debug_bounds(WELCOME_RELOAD_ID).is_some());
     click(&mut visual, WELCOME_RELOAD_ID);
     apply_catalog(&mut visual, window, empty_catalog());
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(
-            ShellEvent::Environment(environment_data(checking_record(), Some("Agent"))),
-            ZERO,
-            cx,
-        );
+    with_main_view(&mut visual, window, |v, _, cx| {
+        let env = environment_data(checking_record(), Some("Agent"));
+        v.apply_shell_event(ShellEvent::Environment(env), ZERO, cx);
     });
-    assert!(wait_for(&mut visual, window, four, |view| {
-        view.welcome_local_settings_state() == LocalSettingsState::Ready
-            && !view.welcome_reload_waiting()
+    assert!(wait_for(&mut visual, window, five, |v| {
+        v.welcome_local_settings_state() == LocalSettingsState::Ready && !v.welcome_reload_waiting()
     }));
-    poll_at(&mut visual, window, four);
+    poll_at(&mut visual, window, five);
     assert!(visual.debug_bounds(WELCOME_PENDING_ID).is_some());
     apply_catalog(&mut visual, window, empty_catalog());
     deliver_environment(&mut visual, window, checking_record(), Some("Agent"));
-    assert!(wait_for(&mut visual, window, four, |view| {
-        matches!(view.welcome_gate_output(), WelcomeOutput::Gate(_))
+    assert!(wait_for(&mut visual, window, five, |v| {
+        matches!(v.welcome_gate_output(), WelcomeOutput::Gate(_))
     }));
     assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
 }

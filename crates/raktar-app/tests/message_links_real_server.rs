@@ -208,13 +208,14 @@ fn create_project_and_thread(
     });
 }
 
-fn real_server_thread_data() -> ThreadData {
+fn real_server_thread_data(environment_id: &str) -> ThreadData {
     let text = format!(
         "Check `src/main.rs:{CENTER_TARGET_LINE}`, `src/main.rs:{CLAMP_TARGET_LINE}`, \
          `src/empty.txt`, `src/missing.rs`, `./subdir`, `../outside.txt`, \
          and `./{SENSITIVE_FOLDER}/{SENSITIVE_FILE}`."
     );
     ThreadData {
+        environment_id: Some(environment_id.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 99,
         phase: ThreadPhase::Live,
@@ -578,7 +579,7 @@ fn b53_b57_b59_11_a16_16_a3_02_16_a3_03_16_a3_06_16_a4_05_16_a5_07_16_a5_09_16_a
         |visual| support::a11y_tree(visual).contains(texts::TIMELINE_EMPTY_NOTE),
     );
     with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_thread_data(Some(real_server_thread_data()), cx);
+        view.apply_thread_data(Some(real_server_thread_data(&environment_id)), cx);
     });
     for _ in 0..4 {
         support::draw(&mut visual);

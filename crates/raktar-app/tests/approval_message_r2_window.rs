@@ -594,6 +594,7 @@ fn s6_thread_data_without_content_keeps_shown_card_visible(cx: &mut TestAppConte
     );
 
     let empty = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 2,
         phase: ThreadPhase::Synchronizing,

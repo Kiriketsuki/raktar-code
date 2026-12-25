@@ -562,6 +562,16 @@ pub fn reschedule_thread_text_now(state: WriteSchedule) -> WriteSchedule {
     }
 }
 
+pub fn reschedule_draft_now(state: WriteSchedule) -> WriteSchedule {
+    WriteSchedule {
+        drafts: PartSchedule {
+            due_at_ms: Some(0),
+            ..state.drafts
+        },
+        ..state
+    }
+}
+
 pub fn take_due_writes(state: WriteSchedule, now_ms: i64) -> (WriteSchedule, DueWrites) {
     let sidebar_due = is_due(state.sidebar.due_at_ms, now_ms);
     let drafts_due = is_due(state.drafts.due_at_ms, now_ms);

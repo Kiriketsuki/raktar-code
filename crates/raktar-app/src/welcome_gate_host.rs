@@ -10,7 +10,7 @@ use raktar_client::ProviderRecord;
 
 use crate::app_lifecycle::{
     has_shell, initial_local_settings, local_settings_path, request_local_settings_read,
-    retry_shell, take_local_settings_reads,
+    retry_shell, runtime_now_or_zero, take_local_settings_reads,
 };
 use crate::appearance::apply_theme;
 use crate::control_look::{control_focus_handle, window_focus_origin};
@@ -69,10 +69,10 @@ pub(crate) struct WelcomeGateHost {
 
 impl WelcomeGateHost {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
+        let now = runtime_now_or_zero(cx);
         let initial = initial_local_settings(cx);
-        let model =
-            WelcomeGateModel::new().apply(WelcomeEvent::LocalSettings(initial), Duration::ZERO);
-        let last_output = model.output(Duration::ZERO);
+        let model = WelcomeGateModel::new().apply(WelcomeEvent::LocalSettings(initial), now);
+        let last_output = model.output(now);
         let owner = cx.entity_id();
         let scroll = ScrollHandle::new();
         let scroll_bar = ScrollBarView::spawn(
@@ -83,7 +83,7 @@ impl WelcomeGateHost {
         );
         Self {
             model,
-            now: Duration::ZERO,
+            now,
             scroll,
             scroll_bar,
             open_providers_focus: control_focus_handle(cx),

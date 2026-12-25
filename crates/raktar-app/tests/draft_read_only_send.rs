@@ -337,6 +337,7 @@ fn b61_b168_restart_during_first_send_without_state_operate_sends_nothing(cx: &m
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
             ShellEvent::ThreadLookup {
+                environment_id: Some(ENVIRONMENT_ID.to_string()),
                 thread_id: RESTART_THREAD_ID.to_string(),
                 answer: PromotingAnswer::UnknownThread,
             },

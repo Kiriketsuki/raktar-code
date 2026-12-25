@@ -178,6 +178,7 @@ fn build_environment(with_modes: bool, vars: Vec<LocalAgentVariable>) -> Environ
 
 fn thread_data(thread_id: &str, title: &str, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

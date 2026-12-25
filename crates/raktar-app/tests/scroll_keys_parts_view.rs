@@ -203,6 +203,7 @@ fn thread_snapshot_with_pending(
         "older_page_token": has_older.then_some(OLDER_PAGE_TOKEN),
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ONE.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

@@ -360,17 +360,6 @@ impl MainWindow {
         self.apply_rename_effects(effects, None, cx);
     }
 
-    pub(crate) fn reset_rename_for_environment(&mut self, cx: &mut Context<Self>) {
-        self.thread_rename.pending_action = None;
-        self.thread_rename.pending_focus = false;
-        self.thread_rename.scrolled_out = false;
-        self.thread_rename.scrolled_out_anchor_focus = None;
-        let model = std::mem::take(&mut self.thread_rename.model);
-        let (next, effects) = model.on_environment_changed();
-        self.thread_rename.model = next;
-        self.apply_rename_effects(effects, None, cx);
-    }
-
     pub(crate) fn sync_rename_for_scope(
         &mut self,
         can_operate: bool,

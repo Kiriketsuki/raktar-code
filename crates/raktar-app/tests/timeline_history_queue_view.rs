@@ -438,6 +438,7 @@ fn v3_4_leave_and_return_with_top_item_in_tail_and_header(cx: &mut TestAppContex
     h.open_thread_route(THREAD_ID);
     let rev = h.next_revision();
     h.apply_raw_thread(Some(ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: rev,
         phase: ThreadPhase::Synchronizing,

@@ -137,6 +137,7 @@ fn thread_data(
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,

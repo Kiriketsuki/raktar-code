@@ -390,7 +390,10 @@ impl ClientBridge {
             self.streams.thread_revision(),
         );
         if self.cat_rev.replace(cat) != Some(cat) {
-            events.push(ShellEvent::Catalog(self.streams.catalog_data()));
+            events.push(ShellEvent::Catalog {
+                environment_id: self.streams.identity().map(str::to_string),
+                data: self.streams.catalog_data(),
+            });
         }
         if self.thr_rev.replace(thr) != Some(thr) {
             events.push(ShellEvent::Thread(self.streams.thread_data()));
@@ -489,7 +492,10 @@ impl Harness {
         };
         let initial = vec![
             ShellEvent::Snapshot(h.bridge.snapshot()),
-            ShellEvent::Catalog(h.bridge.streams.catalog_data()),
+            ShellEvent::Catalog {
+                environment_id: h.bridge.streams.identity().map(str::to_string),
+                data: h.bridge.streams.catalog_data(),
+            },
         ];
         h.apply_events(initial);
         h.wait_pumped("live catalog", |h| {

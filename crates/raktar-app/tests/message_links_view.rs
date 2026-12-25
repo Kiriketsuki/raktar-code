@@ -54,6 +54,7 @@ fn install_recording_opener(cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> 
 
 fn thread_with_assistant_message(text: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -451,6 +452,7 @@ fn b51_b58_b59_long_message_below_fold_scroll_tab_hint_and_press(cx: &mut TestAp
 
 fn thread_with_reasoning_link(reasoning_text: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

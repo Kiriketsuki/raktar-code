@@ -176,7 +176,7 @@ fn wait_for_catalog_and_environment(handle: &ShellHandle) -> bool {
     while Instant::now() < deadline && !(catalog && environment) {
         for event in handle.drain_events() {
             match event {
-                ShellEvent::Catalog(_) => catalog = true,
+                ShellEvent::Catalog { .. } => catalog = true,
                 ShellEvent::Environment(EnvironmentViewData::Live(_)) => environment = true,
                 _ => {}
             }
@@ -197,7 +197,7 @@ fn drain_quiet(handle: &ShellHandle) {
 }
 
 fn is_live_stream_data(event: &ShellEvent) -> bool {
-    matches!(event, ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live)
+    matches!(event, ShellEvent::Catalog { data, .. } if data.phase == CatalogPhase::Live)
         || matches!(event, ShellEvent::Environment(EnvironmentViewData::Live(_)))
 }
 
@@ -214,7 +214,7 @@ fn collect_retry_until_live(handle: &ShellHandle) -> Vec<ShellEvent> {
             }
             if mark {
                 match &event {
-                    ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live => {
+                    ShellEvent::Catalog { data, .. } if data.phase == CatalogPhase::Live => {
                         live_catalog = true;
                     }
                     ShellEvent::Environment(EnvironmentViewData::Live(_)) => {
@@ -255,7 +255,7 @@ fn e14_worker_emits_retry_started_after_closing_old_streams() {
     );
     assert!(
         events[mark + 1..].iter().any(|event| {
-            matches!(event, ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live)
+            matches!(event, ShellEvent::Catalog { data, .. } if data.phase == CatalogPhase::Live)
         }),
         "no live catalog data after RetryStarted"
     );
@@ -324,7 +324,7 @@ fn wait_for_seeded_rows(handle: &ShellHandle) -> bool {
     while Instant::now() < deadline && !(catalog && thread) {
         for event in handle.drain_events() {
             match event {
-                ShellEvent::Catalog(data)
+                ShellEvent::Catalog { data, .. }
                     if data.project("p1").is_some() && data.thread("t1").is_some() =>
                 {
                     catalog = true;
@@ -420,7 +420,7 @@ fn wait_for_connection_state(handle: &ShellHandle, state: ConnectionState) -> bo
 fn assert_retry_events_keep_rows(events: &[ShellEvent]) {
     for event in events {
         match event {
-            ShellEvent::Catalog(data) => {
+            ShellEvent::Catalog { data, .. } => {
                 assert!(data.project("p1").is_some(), "catalog lost project row");
                 assert!(data.thread("t1").is_some(), "catalog lost thread row");
             }
@@ -479,7 +479,7 @@ fn h1_connected_retry_keeps_rows_and_sends_live_data_after_mark() {
     assert!(
         events[mark + 1..].iter().any(|event| matches!(
             event,
-            ShellEvent::Catalog(data)
+            ShellEvent::Catalog { data, .. }
                 if data.phase == CatalogPhase::Live && data.thread("t1").is_some()
         )),
         "no live catalog after RetryStarted"

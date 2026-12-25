@@ -148,6 +148,7 @@ fn open_thread_window(cx: &mut TestAppContext) -> (gpui::AnyWindowHandle, Visual
         threads: vec![ThreadRow::plain(THREAD_ID, PROJECT_ID, "Thread")].into(),
     };
     let data = ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -321,6 +322,7 @@ impl StopCall for RecordingStopCall {
 
 fn empty_thread_data(revision: u64) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Synchronizing,
@@ -432,6 +434,7 @@ fn v3_choose_send_stop_reply_other_client_narrows_then_send_sends_no_mode_comman
                 view.apply_catalog_data(catalog, cx);
                 view.apply_thread_data(
                     Some(ThreadData {
+                        environment_id: Some(ENV_ID.to_string()),
                         thread_id: THREAD_ID.to_string(),
                         revision: 2,
                         phase: ThreadPhase::Live,
@@ -486,6 +489,7 @@ fn v3_choose_send_stop_reply_other_client_narrows_then_send_sends_no_mode_comman
                 );
                 view.apply_thread_data(
                     Some(ThreadData {
+                        environment_id: Some(ENV_ID.to_string()),
                         thread_id: THREAD_ID.to_string(),
                         revision: 3,
                         phase: ThreadPhase::Live,

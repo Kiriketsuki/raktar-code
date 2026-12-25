@@ -206,6 +206,7 @@ fn thread_data(pending: Vec<Value>, items: Vec<Value>) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

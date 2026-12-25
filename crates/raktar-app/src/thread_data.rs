@@ -49,6 +49,7 @@ impl ItemOverrides {
 
 #[derive(Debug, Clone)]
 pub struct ThreadData {
+    pub environment_id: Option<String>,
     pub thread_id: String,
     pub revision: u64,
     pub phase: ThreadPhase,
@@ -63,7 +64,8 @@ pub struct ThreadData {
 
 impl PartialEq for ThreadData {
     fn eq(&self, other: &Self) -> bool {
-        self.revision == other.revision
+        self.environment_id == other.environment_id
+            && self.revision == other.revision
             && self.thread_id == other.thread_id
             && self.phase == other.phase
             && self.has_projection == other.has_projection
@@ -93,5 +95,68 @@ impl ThreadData {
             .and_then(|value| value.get(OLDER_PAGE_TOKEN_FIELD))
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty())
+    }
+}
+
+/// Trim an optional environment identity and treat blank text as absent.
+pub fn non_empty_identity(identity: Option<&str>) -> Option<&str> {
+    identity.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Decide whether stream data fits the window environment identity.
+/// Same identity applies. Another identity is ignored.
+/// Before the window knows an identity (spec 14 B147, B154, B157), data naming an
+/// environment is ignored until the connection snapshot establishes that identity.
+/// Untagged placeholders apply only while neither side knows an identity yet.
+pub fn thread_data_fits_identity(
+    current_identity: Option<&str>,
+    data_identity: Option<&str>,
+) -> bool {
+    let current = non_empty_identity(current_identity);
+    let data = non_empty_identity(data_identity);
+    match (current, data) {
+        (Some(current), Some(data)) => current == data,
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(environment_id: Option<&str>) -> ThreadData {
+        ThreadData {
+            environment_id: environment_id.map(str::to_string),
+            thread_id: "t1".to_string(),
+            revision: 1,
+            phase: ThreadPhase::Live,
+            has_projection: false,
+            failure: None,
+            absent: false,
+            title: None,
+            note: None,
+            projection: None,
+            item_overrides: None,
+        }
+    }
+
+    #[test]
+    fn b125_b147_b157_b161_thread_data_fits_identity_rule() {
+        assert!(thread_data_fits_identity(Some("env-a"), Some("env-a")));
+        assert!(!thread_data_fits_identity(Some("env-b"), Some("env-a")));
+        assert!(!thread_data_fits_identity(Some("env-b"), None));
+        assert!(!thread_data_fits_identity(Some("env-b"), Some("   ")));
+        assert!(!thread_data_fits_identity(None, Some("env-a")));
+        assert!(!thread_data_fits_identity(Some(""), Some("env-a")));
+        assert!(thread_data_fits_identity(None, None));
+        assert!(thread_data_fits_identity(Some(""), Some("  ")));
+    }
+
+    #[test]
+    fn b122_thread_data_equality_checks_environment_id() {
+        assert_eq!(sample(Some("env-a")), sample(Some("env-a")));
+        assert_ne!(sample(Some("env-a")), sample(Some("env-b")));
+        assert_ne!(sample(Some("env-a")), sample(None));
     }
 }

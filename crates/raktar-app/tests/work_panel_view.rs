@@ -260,6 +260,7 @@ fn b5_e15_b1_a1_toggle_disabled_without_project_and_shortcut_ignored(cx: &mut Te
         view.open_route(thread_route("t1"), window, cx);
         view.apply_thread_data(
             Some(ThreadData {
+                environment_id: None,
                 thread_id: "t1".to_string(),
                 revision: 0,
                 phase: ThreadPhase::Live,

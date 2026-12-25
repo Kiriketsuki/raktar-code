@@ -189,6 +189,7 @@ fn thread_route(thread_id: &str) -> Route {
 
 fn thread_data(id: &str, phase: ThreadPhase, absent: bool) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: id.to_string(),
         revision: 1,
         phase,

@@ -68,17 +68,7 @@ async fn build_conversation_decision(
         log_provider_thread_mismatch(THREAD_CONVERSATION_EVENT);
         return None;
     }
-    let replace_existing = match context
-        .store
-        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
-        .await
-    {
-        Ok(row) => row.is_some(),
-        Err(error) => {
-            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
-            return None;
-        }
-    };
+    let replace_existing = has_existing_conversation(context, thread_id).await?;
     let input = RecordThreadConversation {
         command_id: stamp.command_id.clone(),
         event_id: stamp.event_id.clone(),
@@ -92,6 +82,20 @@ async fn build_conversation_decision(
         Ok(decision) => Some(decision),
         Err(_) => {
             log_provider_skipped(THREAD_CONVERSATION_EVENT);
+            None
+        }
+    }
+}
+
+async fn has_existing_conversation(context: &CommandContext, thread_id: &str) -> Option<bool> {
+    match context
+        .store
+        .read_model_row(THREAD_CONVERSATION_RECORD_KIND, thread_id)
+        .await
+    {
+        Ok(row) => Some(row.is_some()),
+        Err(error) => {
+            log_provider_store_error(THREAD_CONVERSATION_EVENT, error.tag());
             None
         }
     }

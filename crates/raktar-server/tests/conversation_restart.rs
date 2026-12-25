@@ -2,6 +2,8 @@ mod common;
 mod conversation_support;
 mod engine_support;
 
+use std::path::Path;
+
 use common::TempHome;
 use conversation_support::{
     CONVERSATION_NOTICE_TEXT, RunningServer, THREAD_CONVERSATION_RECORD_KIND, THREAD_ID,
@@ -15,6 +17,18 @@ use raktar_core::RESTART_NOTICE_TEXT;
 use raktar_server::state_home;
 use raktar_store::Store;
 use raktar_wire::SEND_MESSAGE;
+
+const OLD_SESSION_ID: &str = "old-session";
+const NEW_SESSION_ID: &str = "new-session";
+const THIRD_SESSION_ID: &str = "third-session";
+const SESSION_LOAD_OLD_LINE: &str = "session/load id=old-session";
+const SESSION_LOAD_NEW_LINE: &str = "session/load id=new-session";
+const SESSION_NEW_LINE: &str = "session/new";
+const SESSION_PROMPT_LINE: &str = "session/prompt";
+const REQUEST_LOG_FILE: &str = "requests.txt";
+const FAILED_STATUS: &str = "failed";
+const WARNING_STATUS: &str = "warning";
+const NOTICE_ITEM_TYPE: &str = "notice";
 
 fn read_conversation_record(home: &TempHome) -> Option<String> {
     let store = Store::open(state_home::database_path(&home.path)).expect("read store");
@@ -310,25 +324,33 @@ fn b208_b209_b210_b212_neither_call_opens_new_conversation_with_one_notice() {
     server.stop_in_order();
 }
 
-#[test]
-fn b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
-    let home = TempHome::new("conversation-restart-load-error");
-    let workspace = workspace_folder(&home);
-    let request_log = home.path.join("requests.txt");
+fn any_notice_item(projection: &serde_json::Value) -> bool {
+    projection["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["type"] == NOTICE_ITEM_TYPE))
+}
+
+fn assert_record_has_only(home: &TempHome, expected: &str, absent: &str) {
+    let record = read_conversation_record(home).expect("conversation record");
+    assert!(record.contains(expected));
+    assert!(!record.contains(absent));
+}
+
+fn seed_old_load_session(home: &TempHome, request_log: &Path, binary: &Path) {
+    let workspace = workspace_folder(home);
     let log_text = request_log.to_string_lossy().into_owned();
-    let binary = fake_agent_path();
-    let first_arguments = [
+    let arguments = [
         "--turn-script",
         "end-turn",
         "--load-session",
         "--session-id",
-        "old-session",
+        OLD_SESSION_ID,
         "--request-log",
         log_text.as_str(),
     ];
-    let mut server = RunningServer::start(&home);
-    server.configure_agent("cmd-agent-1", &binary, &first_arguments);
-    clear_request_log(&request_log);
+    let mut server = RunningServer::start(home);
+    server.configure_agent("cmd-agent-1", binary, &arguments);
+    clear_request_log(request_log);
     server.create_project(&workspace);
     server.create_thread();
     let mut thread = server.open_thread();
@@ -339,21 +361,25 @@ fn b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
         "message-1",
         "First message",
     );
+    assert_record_has_only(home, OLD_SESSION_ID, NEW_SESSION_ID);
     server.stop_in_order();
+}
 
-    let second_arguments = [
+fn assert_a35_load_error_restart(home: &TempHome, request_log: &Path, binary: &Path) {
+    let log_text = request_log.to_string_lossy().into_owned();
+    let arguments = [
         "--turn-script",
         "end-turn",
         "--load-session",
         "--fail-load",
         "--session-id",
-        "new-session",
+        NEW_SESSION_ID,
         "--request-log",
         log_text.as_str(),
     ];
-    let mut server = RunningServer::start(&home);
-    server.configure_agent("cmd-agent-2", &binary, &second_arguments);
-    clear_request_log(&request_log);
+    let mut server = RunningServer::start(home);
+    server.configure_agent("cmd-agent-2", binary, &arguments);
+    clear_request_log(request_log);
     let mut thread = server.open_thread();
     let run_id = send_turn(
         &mut thread,
@@ -362,18 +388,143 @@ fn b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
         "message-2",
         "Second message",
     );
-    assert_eq!(
-        count_log_line(&request_log, "session/load id=old-session"),
-        1
-    );
-    assert_eq!(count_log_line(&request_log, "session/new"), 1);
-    assert_eq!(count_log_line(&request_log, "session/prompt"), 1);
-    let record = read_conversation_record(&home).expect("conversation record");
-    assert!(record.contains("new-session"));
-    assert!(!record.contains("old-session"));
+    assert_eq!(count_log_line(request_log, SESSION_LOAD_OLD_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_NEW_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_PROMPT_LINE), 1);
+    assert_record_has_only(home, NEW_SESSION_ID, OLD_SESSION_ID);
     let projection = thread_projection(server.port, &server.session, THREAD_ID);
     assert!(error_items_for_run(&projection, &run_id).is_empty());
     assert_notice_before_message(&projection, &run_id, "message-2");
+    send_turn(
+        &mut thread,
+        &server,
+        "cmd-send-3",
+        "message-3",
+        "Third message",
+    );
+    assert_eq!(count_log_line(request_log, SESSION_NEW_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_PROMPT_LINE), 2);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    assert_eq!(notice_items(&projection).len(), 1);
+    server.stop_in_order();
+}
+
+fn assert_a35_third_start(home: &TempHome, request_log: &Path, binary: &Path) {
+    let log_text = request_log.to_string_lossy().into_owned();
+    let arguments = [
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--session-id",
+        THIRD_SESSION_ID,
+        "--request-log",
+        log_text.as_str(),
+    ];
+    let mut server = RunningServer::start(home);
+    server.configure_agent("cmd-agent-3", binary, &arguments);
+    clear_request_log(request_log);
+    let mut thread = server.open_thread();
+    send_turn(
+        &mut thread,
+        &server,
+        "cmd-send-4",
+        "message-4",
+        "Fourth message",
+    );
+    assert_eq!(count_log_line(request_log, SESSION_LOAD_NEW_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_NEW_LINE), 0);
+    assert_eq!(count_log_line(request_log, SESSION_PROMPT_LINE), 1);
+    assert_record_has_only(home, NEW_SESSION_ID, THIRD_SESSION_ID);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    assert_eq!(notice_items(&projection).len(), 1);
+    server.stop_in_order();
+}
+
+// Spec 05 A35, B208, B209, B210.
+#[test]
+fn a35_b208_b209_b210_load_error_opens_new_conversation_with_one_notice() {
+    let home = TempHome::new("conversation-restart-load-error");
+    let request_log = home.path.join(REQUEST_LOG_FILE);
+    let binary = fake_agent_path();
+    seed_old_load_session(&home, &request_log, &binary);
+    assert_a35_load_error_restart(&home, &request_log, &binary);
+    assert_a35_third_start(&home, &request_log, &binary);
+}
+
+fn assert_a82_both_fail_turn(
+    home: &TempHome,
+    server: &RunningServer,
+    thread: &mut conversation_support::ThreadClient,
+    request_log: &Path,
+) {
+    let (failed_run, status) =
+        thread.send_and_wait_run_end(server, "cmd-send-2", "message-2", "Second message");
+    assert_eq!(status, FAILED_STATUS);
+    assert_eq!(count_log_line(request_log, SESSION_LOAD_OLD_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_NEW_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_PROMPT_LINE), 0);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    assert_eq!(error_items_for_run(&projection, &failed_run).len(), 1);
+    assert!(notice_items(&projection).is_empty());
+    assert!(!any_notice_item(&projection));
+    assert_record_has_only(home, OLD_SESSION_ID, NEW_SESSION_ID);
+}
+
+fn assert_a82_recovery_turn(
+    home: &TempHome,
+    server: &mut RunningServer,
+    thread: &mut conversation_support::ThreadClient,
+    request_log: &Path,
+    binary: &Path,
+) {
+    let log_text = request_log.to_string_lossy().into_owned();
+    let recover_arguments = [
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--session-id",
+        THIRD_SESSION_ID,
+        "--request-log",
+        log_text.as_str(),
+    ];
+    server.configure_agent("cmd-agent-3", binary, &recover_arguments);
+    clear_request_log(request_log);
+    let ok_run = send_turn(thread, server, "cmd-send-3", "message-3", "Third message");
+    assert_eq!(count_log_line(request_log, SESSION_LOAD_OLD_LINE), 1);
+    assert_eq!(count_log_line(request_log, SESSION_NEW_LINE), 0);
+    assert_eq!(count_log_line(request_log, SESSION_PROMPT_LINE), 1);
+    let projection = thread_projection(server.port, &server.session, THREAD_ID);
+    assert!(notice_items(&projection).is_empty());
+    assert!(!any_notice_item(&projection));
+    assert!(error_items_for_run(&projection, &ok_run).is_empty());
+    assert_record_has_only(home, OLD_SESSION_ID, THIRD_SESSION_ID);
+}
+
+// Spec 05 A82, B209, B210.
+#[test]
+fn a82_b209_b210_load_and_new_both_fail_with_no_notice_then_old_loads() {
+    let home = TempHome::new("conversation-restart-a82-both-fail");
+    let request_log = home.path.join(REQUEST_LOG_FILE);
+    let log_text = request_log.to_string_lossy().into_owned();
+    let binary = fake_agent_path();
+    seed_old_load_session(&home, &request_log, &binary);
+    let fail_arguments = [
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--fail-load",
+        "--fail-session",
+        "--session-id",
+        NEW_SESSION_ID,
+        "--request-log",
+        log_text.as_str(),
+    ];
+    let mut server = RunningServer::start(&home);
+    server.configure_agent_expect_status("cmd-agent-2", &binary, &fail_arguments, WARNING_STATUS);
+    clear_request_log(&request_log);
+    let mut thread = server.open_thread();
+    assert_a82_both_fail_turn(&home, &server, &mut thread, &request_log);
+    assert_a82_recovery_turn(&home, &mut server, &mut thread, &request_log, &binary);
     server.stop_in_order();
 }
 

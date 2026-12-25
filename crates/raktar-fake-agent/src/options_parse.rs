@@ -30,6 +30,8 @@ const REQUEST_LOG_FLAG: &str = "--request-log";
 const FAIL_LOAD_FLAG: &str = "--fail-load";
 const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
 const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
+const LOAD_COUNTER_FLAG: &str = "--load-counter";
+const EXIT_ON_LOAD_COUNT_FLAG: &str = "--exit-on-load-count";
 const SESSION_ID_FLAG: &str = "--session-id";
 const IGNORE_CANCEL_FLAG: &str = "--ignore-cancel";
 const IGNORE_STOP_FLAG: &str = "--ignore-stop";
@@ -142,6 +144,15 @@ fn apply_session_flag(
                 Some(parse_text_arg(LOAD_ERROR_MESSAGE_FLAG, args.next())?);
         }
         EXIT_ON_LOAD_FLAG => options.exit_on_load = true,
+        LOAD_COUNTER_FLAG => {
+            options.load_counter = Some(parse_text_arg(LOAD_COUNTER_FLAG, args.next())?);
+        }
+        EXIT_ON_LOAD_COUNT_FLAG => {
+            options.exit_on_load_count = Some(parse_positive_count_arg(
+                EXIT_ON_LOAD_COUNT_FLAG,
+                args.next(),
+            )?);
+        }
         SESSION_ID_FLAG => {
             options.session_id = Some(parse_text_arg(SESSION_ID_FLAG, args.next())?);
         }
@@ -515,6 +526,17 @@ fn parse_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
     value
         .parse::<usize>()
         .map_err(|_| format!("invalid count value: {value}"))
+}
+
+fn parse_positive_count_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
+    let value = parse_text_arg(flag, value)?;
+    let count = value
+        .parse::<usize>()
+        .map_err(|_| format!("invalid count value: {value}"))?;
+    if count == 0 {
+        return Err(format!("{flag} must be positive"));
+    }
+    Ok(count)
 }
 
 fn parse_text_arg(flag: &str, value: Option<String>) -> Result<String, String> {

@@ -98,6 +98,8 @@ pub struct ScriptOptions {
     pub fail_load: bool,
     pub load_error_message: Option<String>,
     pub exit_on_load: bool,
+    pub load_counter: Option<String>,
+    pub exit_on_load_count: Option<usize>,
     pub session_id: Option<String>,
     pub ignore_cancel: bool,
     pub ignore_stop: bool,
@@ -275,5 +277,28 @@ mod tests {
             Some("Update src/report.rs")
         );
         assert_eq!(options.tool_call_locations, vec!["src/report.rs"]);
+    }
+
+    #[test]
+    fn parses_load_counter_and_exit_on_load_count_flags() {
+        let options = parse(&["--load-counter", "loads.log", "--exit-on-load-count", "2"]).unwrap();
+        assert_eq!(options.load_counter.as_deref(), Some("loads.log"));
+        assert_eq!(options.exit_on_load_count, Some(2));
+    }
+
+    #[test]
+    fn rejects_invalid_load_counter_and_exit_on_load_count_values() {
+        for flag in ["--load-counter", "--exit-on-load-count"] {
+            assert!(parse(&[flag]).is_err(), "{flag} must require a value");
+            assert!(parse(&[flag, ""]).is_err(), "{flag} must reject empty text");
+        }
+        assert!(
+            parse(&["--exit-on-load-count", "0"]).is_err(),
+            "--exit-on-load-count must reject zero"
+        );
+        assert!(
+            parse(&["--exit-on-load-count", "-1"]).is_err(),
+            "--exit-on-load-count must reject negative values"
+        );
     }
 }

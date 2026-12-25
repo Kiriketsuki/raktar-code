@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    CloseSessionRequest, CloseSessionResponse, Content, ContentBlock, DeleteSessionRequest,
-    DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-    TextContent, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    CloseSessionRequest, CloseSessionResponse, ConfigOptionUpdate, Content, ContentBlock,
+    DeleteSessionRequest, DeleteSessionResponse, LoadSessionRequest, LoadSessionResponse,
+    PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptResponse,
+    ResumeSessionRequest, ResumeSessionResponse, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallContent, ToolCallId,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, Result};
@@ -19,6 +19,8 @@ use crate::options::ScriptOptions;
 use crate::{log_request, message_chunk, send_updates};
 
 const LOAD_ERROR_MESSAGE: &str = "scripted load failure";
+const LOAD_COUNTER_LINE: &str = "load\n";
+const LOAD_COUNTER_ERROR: &str = "load counter failed";
 const CLOSE_MARKER_POLL: Duration = Duration::from_millis(2);
 const CLOSE_MARKER_CONTENT: &[u8] = b"close";
 const CLOSE_MARKER_LINE: &str = "close\n";
@@ -46,6 +48,7 @@ const FILE_CHANGE_DEFAULT_TITLE: &str = "Update file";
 const FILE_CHANGE_MESSAGE: &str = "Updated the report file.";
 
 static SET_CONFIG_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) async fn handle_set_config(
     _request: SetSessionConfigOptionRequest,
@@ -96,7 +99,8 @@ pub(crate) async fn handle_load_session(
 ) -> Result<()> {
     log_request(options, "session/load");
     log_request(options, &format!("session/load id={}", request.session_id));
-    if options.exit_on_load {
+    let count = next_load_count(options)?;
+    if options.exit_on_load || options.exit_on_load_count == Some(count) {
         std::process::exit(0);
     }
     if !options.load_session && options.by_hand.is_none() {
@@ -115,7 +119,38 @@ pub(crate) async fn handle_load_session(
     if let Some(folder) = &options.by_hand {
         return crate::by_hand::handle_load_session(request, responder, cx, folder);
     }
+    send_load_model_update(&cx, &request.session_id.to_string(), options)?;
     responder.respond(LoadSessionResponse::new().config_options(options.model_config_options()))
+}
+
+fn next_load_count(options: &ScriptOptions) -> Result<usize> {
+    let Some(path) = &options.load_counter else {
+        return Ok(LOAD_COUNT.fetch_add(1, Ordering::SeqCst) + 1);
+    };
+    append_line(path, LOAD_COUNTER_LINE)
+        .map_err(|_| Error::invalid_params().data(LOAD_COUNTER_ERROR))?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| Error::invalid_params().data(LOAD_COUNTER_ERROR))?;
+    Ok(text.lines().count().max(1))
+}
+
+fn send_load_model_update(
+    cx: &ConnectionTo<Client>,
+    session_id: &str,
+    options: &ScriptOptions,
+) -> Result<()> {
+    if !options.early_model_update {
+        return Ok(());
+    }
+    let Some(config_options) = options.update_model_config_options() else {
+        return Ok(());
+    };
+    let target_session_id = options
+        .update_session_id
+        .clone()
+        .unwrap_or_else(|| session_id.to_owned());
+    let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(config_options));
+    cx.send_notification(SessionNotification::new(target_session_id, update))
 }
 
 pub(crate) async fn handle_resume_session(

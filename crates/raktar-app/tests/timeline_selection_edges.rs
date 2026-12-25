@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyWindowHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
-use raktar_app::app_lifecycle::install_quit_observer;
-use raktar_app::catalog_view::{CatalogData, ProjectRow, ThreadRow};
-use raktar_app::main_window::{AppRuntime, open_main_window};
-use raktar_app::route_view::{Route, ThreadData, ThreadFailure};
+use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
+use raktar_app::route_view::{
+    CatalogData, ProjectRow, Route, ThreadData, ThreadFailure, ThreadRow,
+};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
 use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
@@ -408,7 +408,7 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     let loading = ThreadData {
         thread_id: "t1".to_string(),
         revision: 2,
-        phase: ThreadPhase::Loading,
+        phase: ThreadPhase::Synchronizing,
         has_projection: false,
         failure: None,
         absent: false,
@@ -435,7 +435,7 @@ fn b27_b62_a14_11_a14_07_lost_mouse_up_stops_drag_and_edge_scroll(cx: &mut TestA
     let failed = ThreadData {
         thread_id: "t1".to_string(),
         revision: 4,
-        phase: ThreadPhase::Failed,
+        phase: ThreadPhase::Synchronizing,
         has_projection: false,
         failure: Some(ThreadFailure {
             cause: "lost connection".to_string(),

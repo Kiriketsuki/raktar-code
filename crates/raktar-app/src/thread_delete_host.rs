@@ -139,19 +139,6 @@ impl MainWindow {
         self.thread_delete._dialog_sub = Some(subscription);
     }
 
-    /// Reset menu, rename and delete state on a new environment identity (14 B161).
-    pub(crate) fn on_thread_actions_environment_changed(&mut self, cx: &mut Context<Self>) {
-        self.close_row_menu_for_environment(cx);
-        self.reset_rename_for_environment(cx);
-        self.thread_delete.pending_focus_plans.clear();
-        self.thread_delete.pending_focus_apply = None;
-        let model = std::mem::take(&mut self.thread_delete.model);
-        let (next, effects) = model.on_environment_changed();
-        self.thread_delete.model = next;
-        let _ = self.apply_delete_effects(effects, None, cx);
-        cx.notify();
-    }
-
     /// Request deletion of one thread (defaults to keyboard focus origin for direct callers).
     pub fn request_thread_delete(
         &mut self,
@@ -320,7 +307,7 @@ impl MainWindow {
             },
         };
         let is_unknown = matches!(outcome, DeleteCommandOutcome::OutcomeUnknown);
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
@@ -347,7 +334,7 @@ impl MainWindow {
             return;
         }
         let confirming = self.thread_delete.model.confirming().map(|p| p.key());
-        let before = self.current_thread_id();
+        let before = self.current_thread_key();
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
@@ -421,7 +408,7 @@ impl MainWindow {
     pub(crate) fn apply_delete_replacement_route(
         &mut self,
         route: Route,
-        before: Option<String>,
+        before: Option<ThreadTextKey>,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(reason) = self.thread_delete.navigation_error.take() {

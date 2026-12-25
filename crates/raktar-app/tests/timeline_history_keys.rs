@@ -101,6 +101,7 @@ fn thread_snapshot(items: Vec<Value>, has_older_items: bool, token: Option<&str>
         "older_page_token": token,
     });
     ThreadData {
+        environment_id: Some("env-1".to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -169,8 +170,8 @@ fn setup_thread(
             cx,
         );
         view.apply_catalog_data(catalog(), cx);
-        view.apply_thread_data(Some(data), cx);
         view.apply_shell_event(support::connected_snapshot("env-1"), Duration::ZERO, cx);
+        view.apply_thread_data(Some(data), cx);
         view.poll_at(Duration::ZERO, cx);
     });
     support::activate(&mut visual);

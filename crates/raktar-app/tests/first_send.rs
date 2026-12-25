@@ -608,6 +608,7 @@ fn b168_restart_promoting_draft_restores_on_unknown_and_removes_on_message(
         &mut visual,
         window,
         ShellEvent::ThreadLookup {
+            environment_id: Some(ENVIRONMENT_ID.to_string()),
             thread_id: NEW_THREAD_ID.to_string(),
             answer: PromotingAnswer::UnknownThread,
         },
@@ -641,6 +642,7 @@ fn b168_restart_promoting_draft_removes_when_thread_has_message(cx: &mut TestApp
         &mut visual,
         window,
         ShellEvent::ThreadLookup {
+            environment_id: Some(ENVIRONMENT_ID.to_string()),
             thread_id: NEW_THREAD_ID.to_string(),
             answer: PromotingAnswer::HasMessageOrRun,
         },

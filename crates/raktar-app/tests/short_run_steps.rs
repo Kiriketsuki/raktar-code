@@ -215,6 +215,7 @@ fn run_projection(status: &str, stopped_by: Option<&str>, items: Vec<Value>) -> 
 
 fn thread_data_rev(revision: u64, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

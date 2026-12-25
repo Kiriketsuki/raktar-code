@@ -158,6 +158,7 @@ fn build_thread_with_pending(
         "items": items,
     });
     ThreadData {
+        environment_id: None,
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,

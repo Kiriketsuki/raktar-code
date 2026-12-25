@@ -194,6 +194,7 @@ fn thread_snapshot(
         "older_page_token": older_token,
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision,
         phase: ThreadPhase::Live,

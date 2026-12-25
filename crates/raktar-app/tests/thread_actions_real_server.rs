@@ -227,7 +227,7 @@ impl ObservedEvents {
             } => {
                 panic!("delete thread failed: {}", err.message());
             }
-            ShellEvent::Catalog(data)
+            ShellEvent::Catalog { data, .. }
                 if data.phase == CatalogPhase::Live && data.thread(THREAD_NEXT).is_none() =>
             {
                 self.saw_next_catalog_removal = true;

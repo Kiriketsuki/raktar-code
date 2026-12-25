@@ -139,6 +139,7 @@ fn live_catalog(rows: Vec<ThreadRow>) -> CatalogData {
 
 fn thread_data(id: &str, phase: ThreadPhase, title: Option<&str>) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: id.to_string(),
         revision: 1,
         phase,
@@ -784,14 +785,13 @@ fn spec_11_b4_to_b6_top_bar_validation_scope_and_failure(cx: &mut TestAppContext
     let command_id = fix.rename_call.snapshot()[0].0.clone();
     let error = ClientError::server(ErrorPayload::new(ErrorTag::Unavailable, "unavailable"));
     send_rename_result(&mut fix, command_id, Err(error));
-    assert!(has_notice(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
     assert_eq!(
         title_in_catalog(&mut fix, THREAD_ONE).as_deref(),
         Some(TITLE_ONE)
     );
-
-    with_main(&mut fix.visual, fix.window, |view, window, cx| {
-        view.set_state_operate(false, window, cx);
+    assert!(has_notice(&mut fix, RENAME_FAILED_NOTICE_PREFIX));
+    with_main(&mut fix.visual, fix.window, |v, w, cx| {
+        v.set_state_operate(false, w, cx)
     });
     draw_frames(&mut fix.visual);
     double_click_at(&mut fix.visual, pos);

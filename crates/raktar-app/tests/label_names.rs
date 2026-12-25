@@ -261,6 +261,7 @@ fn sample_catalog(failed_run: bool) -> CatalogData {
 
 fn thread_data_with_projection(projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

@@ -212,6 +212,7 @@ fn hint_catalog(include_project: bool) -> CatalogData {
 
 fn live_thread_data() -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

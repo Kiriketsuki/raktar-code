@@ -284,6 +284,7 @@ fn many_queued_runs(count: usize) -> Vec<Value> {
 
 fn loading_thread(revision: u64) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Synchronizing,

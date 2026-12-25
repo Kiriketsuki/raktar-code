@@ -162,6 +162,7 @@ fn variable_thread_data(thread_id: &str, count: usize) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -183,8 +184,8 @@ fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: Th
     with_main(visual, window, |view, window, cx| {
         view.open_route(route, window, cx);
         view.apply_catalog_data(catalog(), cx);
-        view.apply_thread_data(Some(data), cx);
         view.apply_shell_event(support::connected_snapshot(ENV_ID), Duration::ZERO, cx);
+        view.apply_thread_data(Some(data), cx);
         view.poll_at(Duration::ZERO, cx);
     });
     settle(visual);

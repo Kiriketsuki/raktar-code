@@ -5,10 +5,9 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Window};
 
 use crate::app_lifecycle::{
-    local_state, saved_unsent_text, set_draft_text, set_drafts, set_thread_text, set_thread_texts,
-    with_drafts,
+    saved_unsent_text, set_draft_text, set_drafts, set_thread_text, with_drafts,
 };
-use crate::composer_model::{TextCheck, changed_environment_identity, text_check};
+use crate::composer_model::{TextCheck, text_check};
 use crate::composer_texts;
 use crate::composer_view::{ComposerEvent, ComposerView};
 use crate::draft_model::{draft_content, draft_route_missing, draft_top_bar};
@@ -18,8 +17,6 @@ use crate::local_state::{Draft, ThreadTextKey};
 use crate::main_window::MainWindow;
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::{Route, TopBarContent};
-use crate::saved_text::delete_environment_saved_data;
-use crate::shell_runner::ShellSnapshot;
 use crate::theme::{COMPOSER_BANNER_HEIGHT, TOP_BAR_HEIGHT, Theme};
 use crate::timeline_layout::column_layout;
 use crate::timeline_view::TimelineView;
@@ -65,23 +62,6 @@ impl MainWindow {
         let open_parts = self.open_parts.clone();
         let root_focus = self.root_focus.clone();
         self.drafts.install(window, cx, open_parts, root_focus);
-    }
-
-    pub(crate) fn apply_snapshot_with_draft_cleanup(
-        &mut self,
-        snapshot: ShellSnapshot,
-        cx: &mut Context<Self>,
-    ) {
-        let old_identity = self
-            .drafts
-            .last_environment_identity
-            .clone()
-            .or_else(|| self.state.connection.identity.clone());
-        self.state.apply_snapshot(snapshot);
-        if let Some(current) = self.state.connection.identity.clone() {
-            self.drafts.last_environment_identity = Some(current);
-        }
-        self.on_environment_identity_changed(old_identity, cx);
     }
 
     pub fn composer_view(&self) -> Option<Entity<ComposerView>> {
@@ -233,44 +213,6 @@ impl MainWindow {
         let key = ThreadTextKey::new(target.environment_id, target.thread_id);
         set_thread_text(cx, &key, text);
         true
-    }
-
-    pub(crate) fn on_environment_identity_changed(
-        &mut self,
-        old_identity: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(old_identity) = changed_environment_identity(
-            old_identity.as_deref(),
-            self.state.connection.identity.as_deref(),
-        )
-        .map(str::to_string) else {
-            return;
-        };
-        self.on_queue_environment_identity_changed(&old_identity, cx);
-        let had_pending_save = self.clear_composer_work_for_environment(&old_identity, cx);
-        self.on_thread_actions_environment_changed(cx);
-        let Some(next) =
-            local_state(cx).map(|state| delete_environment_saved_data(state, &old_identity))
-        else {
-            self.clear_open_thread_composer_for_environment(&old_identity, cx);
-            return;
-        };
-        let draft_gone = draft_route_missing(self.view.route(), &next.drafts);
-        self.prune_discard_undo_for_environment(&old_identity, cx);
-        set_drafts(cx, next.drafts);
-        set_thread_texts(cx, next.thread_texts);
-        self.finish_identity_change_for_environment(
-            &old_identity,
-            had_pending_save,
-            draft_gone,
-            cx,
-        );
-        if draft_gone {
-            self.view = self.view.clone().replace(Route::Home);
-            self.maybe_start_home_draft(cx);
-            self.sync_composer_for_route(cx);
-        }
     }
 
     pub(crate) fn draft_render_input(

@@ -144,6 +144,7 @@ fn log_unknown_timeline_items() {
         "items": items
     });
     let data = ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

@@ -245,6 +245,7 @@ mod tests {
 
     fn thread_data(projection: Value) -> ThreadData {
         ThreadData {
+            environment_id: None,
             thread_id: THREAD.to_string(),
             revision: 1,
             phase: ThreadPhase::Live,

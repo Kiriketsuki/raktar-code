@@ -345,6 +345,7 @@ fn o1_restart_unknown_thread_keeps_typed_text_and_offers_first_copy(cx: &mut Tes
         &mut visual,
         window,
         ShellEvent::ThreadLookup {
+            environment_id: Some(ENVIRONMENT_ID.to_string()),
             thread_id: NEW_THREAD_ID.to_string(),
             answer: PromotingAnswer::UnknownThread,
         },
@@ -385,6 +386,7 @@ fn q2_restored_open_draft_keeps_the_first_message(cx: &mut TestAppContext) {
         &mut visual,
         window,
         ShellEvent::ThreadLookup {
+            environment_id: Some(ENVIRONMENT_ID.to_string()),
             thread_id: NEW_THREAD_ID.to_string(),
             answer: PromotingAnswer::UnknownThread,
         },

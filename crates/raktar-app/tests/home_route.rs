@@ -210,6 +210,7 @@ fn apply_absent_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, 
     with_main_view(visual, window, |view, _window, cx| {
         view.apply_thread_data(
             Some(ThreadData {
+                environment_id: Some(IDENTITY.to_string()),
                 thread_id: thread_id.to_string(),
                 revision: 0,
                 phase: ThreadPhase::Synchronizing,

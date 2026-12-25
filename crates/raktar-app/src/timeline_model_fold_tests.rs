@@ -48,6 +48,7 @@ fn data(revision: u64, items: Vec<Value>) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -199,6 +200,7 @@ fn p1_data(thought: &str) -> ThreadData {
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

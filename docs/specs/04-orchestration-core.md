@@ -122,7 +122,7 @@ This spec uses the terms of `00-overview.md`. It adds these local terms.
 ### Retire thread
 
 - B28. A client retires a thread with the Retire thread command and the `state-operate` scope. Content is a thread id. The reply reports commit.
-- B29. The server requires no in-flight run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task.
+- B29. The server requires no in-flight run, no queued user message and no pending approval request. It also requires no awaited command or monitor, subagent or background task. When one of these blocks the command, the reply is HTTP 409 `conflict` with `details.reason` of `retire-blocked`. The form of this reply is a build choice.
 - B30. Retirement sets the retired flag true and records the retired time. The thread leaves the active list and stays readable by thread id. `02-wire-protocol.md` B209 says which retired threads a catalog snapshot holds.
 - B31. Retirement requests release of the thread provider worker under `03-durable-state.md` Q1 and `05-provider-engine.md` B11.
 - B32. Retiring an already retired thread succeeds and keeps its retired time.
@@ -417,7 +417,7 @@ No outside protocol runs in this area. The Agent Client Protocol belongs to area
 - A5. (B16, B17) Send into an active run with queue choice and automatic intent. Check queued runs, order and start after completion.
 - A6. (B19, B20, B21, B22, E7) Steer with active steering and interrupt restart. Check same run, new attempt, superseded attempt, queued steer and failures.
 - A7. (B18, B23, B24, B25, B26, B27, E8, E9, E10) Stop a running run, a starting run and an idle thread with queued messages. Check reply, interrupted states, request cancel and queue hold. Confirm a send releases it. Check that the run of this send starts first and that the older queued run starts after it.
-- A8. (B28, B29, B30, B31, B32, B33, E11, E12, E13, E14, E15) Retire with each blocker and with none. Check refusal, retired fields, active list removal, history, worker release, repeat retire and reactivation.
+- A8. (B28, B29, B30, B31, B32, B33, E11, E12, E13, E14, E15) Retire with each blocker and with none. Check the refusal and its reason under B29, retired fields, active list removal, history, worker release, repeat retire and reactivation.
 - A9. (B34, B35, B36, B37, E16) Restart during work with a pending request and a queued message. Check cancelled work, notice, expired request, hold and action rules.
 - A10. (E17) Repeat one command id. Check stored result and no duplicate work.
 - A11. (B38, B39, B40, B41, B42, B43, E19, E20) Send each open command and each closed command from a tool caller. Check caller state on own and other thread, failure reply and no change.

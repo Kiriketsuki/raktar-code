@@ -62,7 +62,7 @@ This spec uses the terms of `00-overview.md`. Shared terms added there for this 
 
 Repository state:
 
-- B1. A client reads repository state for one workspace folder with the `state-read` scope.
+- B1. A client reads repository state for one workspace folder with the `state-read` scope. B44 limits this read for a remote session, as a rule of Raktar Code.
 - B2. For a repository, repository state sets is repository true and gives the repository root and branch name.
 - B3. The branch name is the checked out branch. It is null when no branch is checked out.
 - B4. Repository state compares the working tree with the current commit. Staged and unstaged edits to one file count once, with combined line counts.

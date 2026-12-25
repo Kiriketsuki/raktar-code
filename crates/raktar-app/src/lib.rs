@@ -147,6 +147,7 @@ pub mod providers_texts;
 pub mod queue_edit_model;
 pub mod queue_host;
 pub mod queue_model;
+mod queue_notice_host;
 pub mod queue_texts;
 pub mod queue_view;
 pub mod refusal_words;

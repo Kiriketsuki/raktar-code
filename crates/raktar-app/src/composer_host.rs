@@ -351,13 +351,12 @@ impl MainWindow {
     }
 
     fn notice_text_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let standing = self.notice_view.as_ref();
         self.notice_layer.has_text_focus(window, cx)
             || self.run_failure.text_focus.is_focused(window)
+            || self.queue.notice.has_text_focus(window)
             || self.composer.agent_notice.has_text_focus(window)
-            || self
-                .notice_view
-                .as_ref()
-                .is_some_and(|view| view.read(cx).has_text_focus(window))
+            || standing.is_some_and(|view| view.read(cx).has_text_focus(window))
     }
 
     pub(crate) fn handle_unfocused_composer_key(

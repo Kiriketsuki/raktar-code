@@ -13,6 +13,9 @@ use crate::first_send_host::first_send_error_notice;
 use crate::local_state::ThreadTextKey;
 use crate::new_thread::new_thread_failed_notice;
 use crate::notices::{Notice, NoticeEnd, NoticeKind};
+use crate::queue_edit_model::{QueueEditAction, QueueEditModel, QueueRemoveOutcome};
+use crate::queue_model::QueuedMessageRow;
+use crate::queue_notice_host::queue_timed_notice;
 use crate::send_machine::{ComposerNoticeSpec, CopyOffer, NoticeCause};
 use crate::stop_host::{stop_failure_notice, stop_notice_to_notice};
 use crate::stop_model::StopNotice;
@@ -142,5 +145,61 @@ fn b72_composer_and_first_send_producers_attach_reason() {
             first_send_error_notice("m3", "hi", false, quota),
             None,
         ),
+    ]);
+}
+
+fn timed_notice_from_actions(actions: Vec<QueueEditAction>) -> Notice {
+    actions
+        .into_iter()
+        .find_map(|action| match action {
+            QueueEditAction::PushTimedNotice {
+                id,
+                kind,
+                text,
+                reason,
+            } => Some(queue_timed_notice(id, kind, text, reason)),
+            _ => None,
+        })
+        .expect("expected timed notice action")
+}
+
+#[test]
+fn b72_queue_timed_error_producers_attach_reason() {
+    let key = ThreadTextKey::new("env", "t1");
+    let row = QueuedMessageRow {
+        run_id: "r1".to_string(),
+        ordinal: 1,
+        message_id: "m1".to_string(),
+        maker: "user".to_string(),
+        text: "hello".to_string(),
+        created_at: None,
+        on_hold: false,
+    };
+    let mut model = QueueEditModel::new();
+    let _ = model.start_edit(key.clone(), &row);
+    let edit_id_err =
+        timed_notice_from_actions(model.submit_edit(true, true, || Err("rng down".to_string())));
+    let _ = model.cancel_edit();
+    let rm_id_err = timed_notice_from_actions(model.request_remove(
+        &key,
+        "r1",
+        std::slice::from_ref(&row),
+        false,
+        true,
+        || Err("rng busy".to_string()),
+    ));
+    let _ = model.request_remove(&key, "r1", std::slice::from_ref(&row), false, true, || {
+        Ok("cmd-1".to_string())
+    });
+    let rm_refused = timed_notice_from_actions(model.on_remove_reply(
+        "cmd-1",
+        QueueRemoveOutcome::Refused {
+            reason: "locked".to_string(),
+        },
+    ));
+    assert_reason_table(&[
+        ("queue_edit_id_err", edit_id_err, Some("rng down")),
+        ("queue_remove_id_err", rm_id_err, Some("rng busy")),
+        ("queue_remove_refused", rm_refused, Some("locked")),
     ]);
 }

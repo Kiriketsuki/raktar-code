@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use gpui::{App, ClipboardItem, Context, Div, FocusHandle, Window};
+use gpui::{App, Context, FocusHandle, Window};
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, EditQueuedMessageInput, EditQueuedMessageReply,
     RemoveQueuedMessageInput, RemoveQueuedMessageReply, ThreadPhase,
@@ -17,21 +17,20 @@ use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::client_ids::{new_command_id, random_id_source};
 use crate::composer_model::text_check;
 use crate::control_look::{
-    clear_pending_focus_return, control_focus_handle, has_pending_focus_return_for,
-    record_keyboard_focus_step, sync_focus_origin, window_focus_origin,
+    clear_pending_focus_return, has_pending_focus_return_for, record_keyboard_focus_step,
+    sync_focus_origin,
 };
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
-use crate::notices::Notice;
 use crate::queue_edit_model::{
     QueueEditAction, QueueEditButtonState, QueueEditModel, QueueEditNotice, QueueEditOutcome,
     QueueRemoveOutcome, map_edit_reply_error, map_remove_reply_error,
 };
 use crate::queue_model::{QueuedMessageRow, RemoveFocusPlan, queued_messages_from_projection};
-use crate::queue_view::{TimelineTailUpdate, render_queue_edit_notice};
+use crate::queue_notice_host::{QueueNoticeHostState, queue_timed_notice};
+use crate::queue_view::TimelineTailUpdate;
 use crate::route_view::ThreadData;
 use crate::send_machine::SendMachine;
-use crate::theme::Theme;
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 
@@ -59,8 +58,7 @@ pub struct QueueHost {
     pub(crate) pending_focus: Vec<PendingRemoveFocus>,
     pub(crate) remove_focus_by_run: HashMap<String, FocusHandle>,
     pub(crate) pending_composer_focus: bool,
-    pub(crate) notice_close_focus: FocusHandle,
-    pub(crate) notice_copy_focus: FocusHandle,
+    pub(crate) notice: QueueNoticeHostState,
 }
 
 impl QueueHost {
@@ -73,8 +71,7 @@ impl QueueHost {
             pending_focus: Vec::new(),
             remove_focus_by_run: HashMap::new(),
             pending_composer_focus: false,
-            notice_close_focus: control_focus_handle(cx),
-            notice_copy_focus: control_focus_handle(cx),
+            notice: QueueNoticeHostState::new(cx),
         }
     }
 }
@@ -507,42 +504,6 @@ impl MainWindow {
         false
     }
 
-    pub(crate) fn queue_edit_notice_element(
-        &self,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let notice = self.queue_edit_notice()?;
-        let close_target = cx.weak_entity();
-        let copy_target = cx.weak_entity();
-        let origin = window_focus_origin(window, cx);
-        Some(render_queue_edit_notice(
-            theme,
-            notice,
-            &self.queue.notice_close_focus,
-            &self.queue.notice_copy_focus,
-            origin,
-            move |_window, cx| {
-                let _ = close_target.update(cx, |this, cx| this.close_queue_edit_notice(cx));
-            },
-            move |_window, cx| {
-                let _ = copy_target.update(cx, |this, cx| this.copy_queue_edit_notice(cx));
-            },
-        ))
-    }
-
-    pub(crate) fn close_queue_edit_notice(&mut self, cx: &mut Context<Self>) {
-        self.queue.model.close_standing_notice();
-        cx.notify();
-    }
-
-    pub(crate) fn copy_queue_edit_notice(&mut self, cx: &mut Context<Self>) {
-        if let Some(notice) = self.queue_edit_notice() {
-            cx.write_to_clipboard(ClipboardItem::new_string(notice.text.clone()));
-        }
-    }
-
     fn queue_tail_update(&self, cx: &Context<Self>) -> TimelineTailUpdate {
         let key = self.current_thread_key();
         let editing_run_id = key
@@ -610,8 +571,13 @@ impl MainWindow {
                 RemoveQueuedMessageInput { thread_id, run_id },
                 cx,
             ),
-            A::PushTimedNotice { id, kind, text } => {
-                self.push_notice(Notice::timed(id, kind, text), cx);
+            A::PushTimedNotice {
+                id,
+                kind,
+                text,
+                reason,
+            } => {
+                self.push_notice(queue_timed_notice(id, kind, text, reason), cx);
             }
             A::MoveFocusAfterRemove { run_id, plan } => {
                 self.queue_pending_remove_focus(&run_id, plan);

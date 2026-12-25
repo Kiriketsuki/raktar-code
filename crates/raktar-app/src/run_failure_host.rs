@@ -207,19 +207,18 @@ impl MainWindow {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let mut queue_edit = self.queue_edit_notice_element(theme, window, cx);
         let mut agent = self.agent_notice_element(theme, window, cx);
         let slots = top_notice_slots_with_queue(
             self.thread_ready(),
-            self.queue_edit_notice().is_some(),
+            queue_edit.is_some(),
             self.run_failure.notice.is_some(),
             agent.is_some(),
         );
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             column = match slot {
-                TopNoticeSlot::QueueEdit => {
-                    column.children(self.queue_edit_notice_element(theme, window, cx))
-                }
+                TopNoticeSlot::QueueEdit => column.children(queue_edit.take()),
                 TopNoticeSlot::RunFailure => {
                     column.children(self.run_failure_element(theme, window, cx))
                 }

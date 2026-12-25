@@ -197,11 +197,22 @@ fn b21_a4_16_a4_06_drag_select_across_wrapped_rows_wrap_on_and_wrap_off(cx: &mut
     assert_eq!(sel_after_toggle.ordered_range(), Some(range_wrapped));
     assert_eq!(text_after_toggle, Some(expected_wrapped));
 
-    // With wrap off, line 0 is one row tall and drag across lines 1 and 2 works.
+    // With wrap off, line 0 collapses to a single unwrapped row and drag across lines 1 and 2 works.
     let b0_plain = line_bounds(&mut visual, window, 0).expect("line 0 plain");
-    assert!(b0_plain.size.height.as_f32() <= PREVIEW_LINE_HEIGHT + 4.0);
     let b1_plain = line_bounds(&mut visual, window, 1).expect("line 1 plain");
     let b2_plain = line_bounds(&mut visual, window, 2).expect("line 2 plain");
+    assert!(
+        b0_plain.size.height < b0.size.height,
+        "unwrapped line 0 must be shorter than wrapped line 0: plain={:?} wrapped={:?}",
+        b0_plain.size.height,
+        b0.size.height
+    );
+    assert!(
+        (b0_plain.size.height.as_f32() - b2_plain.size.height.as_f32()).abs() <= 1.0,
+        "unwrapped line 0 must match single-row line 2: line0={:?} line2={:?}",
+        b0_plain.size.height,
+        b2_plain.size.height
+    );
     drag_between(
         &mut visual,
         point(b1_plain.origin.x + px(LINE_INSET_X), b1_plain.center().y),
@@ -291,9 +302,16 @@ fn b21_a4_16_a4_06_400_long_wrapped_lines_drag_past_bottom_and_top_edges(cx: &mu
         Some(expected_down)
     );
 
-    // Drag past the top edge from a visible line near the bottom to scroll back up.
-    let anchor_line = down_range.1.line.saturating_sub(1);
-    let anchor_bounds = line_bounds(&mut visual, window, anchor_line).expect("scrolled line");
+    // Drag past the top edge from a visible line inside the viewport to scroll back up.
+    let (anchor_line, anchor_bounds) = (0..LONG_FILE_LINES)
+        .rev()
+        .find_map(|index| {
+            let bounds = line_bounds(&mut visual, window, index)?;
+            let click_y = bounds.origin.y + px(LINE_INSET_Y);
+            (bounds.origin.y >= viewport.origin.y && click_y < viewport.bottom())
+                .then_some((index, bounds))
+        })
+        .expect("visible line inside scrolled viewport");
     let up_start = point(
         anchor_bounds.origin.x + px(24.0),
         anchor_bounds.origin.y + px(LINE_INSET_Y),

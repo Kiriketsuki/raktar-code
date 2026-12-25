@@ -23,7 +23,7 @@ use crate::file_preview_model::{
 use crate::file_preview_rows::{
     RowRenderContext, preview_pointer_watcher, render_line_row, render_line_rows,
 };
-use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint};
+use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint, drag_scroll_delta};
 use crate::file_preview_texts;
 use crate::theme::{
     self, CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme,
@@ -474,11 +474,12 @@ fn render_lines(
             handlers,
         )
     };
-    wrap_preview_lines_area(file_path, body, handlers)
+    wrap_preview_lines_area(file_path, total_lines, body, handlers)
 }
 
 fn wrap_preview_lines_area(
     file_path: &str,
+    total_lines: usize,
     body: AnyElement,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
@@ -494,13 +495,11 @@ fn wrap_preview_lines_area(
         .w_full()
         .min_h(px(0.0))
         .on_children_prepainted(move |bounds, window, cx| {
-            let mut layouts = prepaint_layouts.borrow_mut();
-            if let Some(&viewport) = bounds.get(LIST_VIEWPORT_CHILD_INDEX) {
-                layouts.set_viewport(viewport);
+            let (active_drag, keep_scrolling) =
+                finish_lines_prepaint(&prepaint_layouts, &bounds, total_lines);
+            if keep_scrolling {
+                window.request_animation_frame();
             }
-            layouts.sort_lines();
-            let active_drag = layouts.drag_pointer().is_some();
-            drop(layouts);
             if active_drag {
                 on_prepainted(window, cx);
             }
@@ -533,6 +532,30 @@ fn wrap_preview_lines_area(
         )
         .child(inner)
         .into_any_element()
+}
+
+fn finish_lines_prepaint(
+    prepaint_layouts: &Rc<RefCell<VisiblePreviewLayouts>>,
+    bounds: &[Bounds<Pixels>],
+    total_lines: usize,
+) -> (bool, bool) {
+    let mut layouts = prepaint_layouts.borrow_mut();
+    if let Some(&viewport) = bounds.get(LIST_VIEWPORT_CHILD_INDEX) {
+        layouts.set_viewport(viewport);
+    }
+    layouts.sort_lines();
+    let active_drag = layouts.drag_pointer().is_some();
+    let keep_scrolling = layouts.drag_pointer().is_some_and(|position| {
+        layouts.viewport().is_some_and(|viewport| {
+            let delta = drag_scroll_delta(
+                position.y.as_f32(),
+                viewport.origin.y.as_f32(),
+                viewport.bottom().as_f32(),
+            );
+            delta != 0.0 && layouts.can_scroll_vertical(delta, total_lines)
+        })
+    });
+    (active_drag, keep_scrolling)
 }
 
 #[allow(clippy::too_many_arguments)]

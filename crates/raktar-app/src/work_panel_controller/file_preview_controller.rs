@@ -576,20 +576,23 @@ impl MainWindow {
     fn drag_work_panel_preview_selection(
         &mut self,
         position: Point<Pixels>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.apply_preview_drag_position(Some(position), window, cx);
+        self.apply_preview_drag_position(Some(position), cx);
     }
 
-    fn step_work_panel_preview_drag_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_preview_drag_position(None, window, cx);
+    fn step_work_panel_preview_drag_scroll(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_preview_drag_position(None, cx);
     }
 
     fn apply_preview_drag_position(
         &mut self,
         incoming: Option<Point<Pixels>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(key) = self.current_work_panel_thread_key() else {
@@ -629,7 +632,6 @@ impl MainWindow {
                 .drag_active_preview_selection(&key, point)
         });
         if scroll_delta != ZERO_SCROLL_DELTA && lists.scroll_vertical(wrap_on, scroll_delta) {
-            window.request_animation_frame();
             changed = true;
         }
         if changed {

@@ -1,14 +1,15 @@
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::local_state::{
-    Draft, LOCAL_STATE_RETRY_LIMIT, LOCAL_STATE_SLOW_RETRY_DELAY_MS, LocalState, PromotionTarget,
-    SavedThreadTexts, SidebarState, ThreadTextEntry, ThreadTextKey,
+    Draft, LOCAL_STATE_RETRY_DELAY_MS, LOCAL_STATE_RETRY_LIMIT, LOCAL_STATE_SLOW_RETRY_DELAY_MS,
+    LocalState, PromotionTarget, SavedThreadTexts, SidebarState, ThreadTextEntry, ThreadTextKey,
 };
 use raktar_app::model_choice::LastModelChoice;
 use raktar_app::preferences::{AppearanceMode, ClockFormat, DevicePreferences, DeviceSetting};
@@ -17,10 +18,12 @@ use raktar_app::storage::{
     FileStateStore, LocalStateStore, PREFERENCES_FILE, StorageError, StorageErrorKind,
 };
 use raktar_app::window_placement::Placement;
+use support::composer::wait_for;
+use support::state_wait::{
+    check_initial_due_time, wait_for_retry_schedule_at, wait_for_saved_state,
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-const WAIT_LIMIT: Duration = Duration::from_secs(5);
-const WAIT_STEP: Duration = Duration::from_millis(10);
 const START_MS: i64 = 1_000;
 const DUE_MS: i64 = 1_500;
 
@@ -48,17 +51,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < WAIT_LIMIT {
-        if condition() {
-            return true;
-        }
-        thread::sleep(WAIT_STEP);
-    }
-    condition()
 }
 
 fn sample_draft() -> Draft {
@@ -105,10 +97,11 @@ fn spec14_b25_b27_sidebar_write_waits_500_ms_after_the_last_change() {
     assert!(!dir.path().join("sidebar.json").exists());
     runner.poll(START_MS + 200 + 500 - 1);
     assert!(!dir.path().join("sidebar.json").exists());
-    runner.poll(START_MS + 200 + 500);
-    assert!(wait_for(|| {
-        store.load_state().sidebar.sidebar_open == Some(true)
-    }));
+    assert!(wait_for_saved_state(
+        &mut runner,
+        START_MS + 200 + 500,
+        || store.load_state().sidebar.sidebar_open == Some(true)
+    ));
     runner.shutdown(START_MS + 1_000);
 }
 
@@ -260,16 +253,16 @@ fn spec14_e12_failed_write_retries_after_the_delay_and_reaches_disk() {
     runner.set_sidebar_open(false, 0);
     runner.poll(500);
     assert!(wait_for(|| attempts.load(Ordering::SeqCst) >= 1));
-    assert!(wait_for(|| {
-        runner.poll(600);
-        runner.has_pending_writes()
-    }));
+    assert!(wait_for_retry_schedule_at(
+        &mut runner,
+        600,
+        600 + LOCAL_STATE_RETRY_DELAY_MS,
+    ));
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
     runner.poll(600 + 500 - 1);
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
     fail.store(false, Ordering::SeqCst);
-    runner.poll(600 + 500);
-    assert!(wait_for(|| {
+    assert!(wait_for_saved_state(&mut runner, 600 + 500, || {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(2_000);
@@ -348,8 +341,7 @@ fn spec14_e12_slow_retry_after_notice_saves_without_close() {
     fail.store(false, Ordering::SeqCst);
     runner.poll(slow_due - 1);
     assert_eq!(good.load_state().sidebar.sidebar_open, None);
-    runner.poll(slow_due);
-    assert!(wait_for(|| {
+    assert!(wait_for_saved_state(&mut runner, slow_due, || {
         good.load_state().sidebar.sidebar_open == Some(false)
     }));
     runner.shutdown(slow_due + 1_000);
@@ -375,9 +367,7 @@ fn spec14_e12_two_edits_in_one_failure_row_give_one_notice_and_success_resets() 
     assert!(!runner.take_write_failure_notices().any());
     fail.store(false, Ordering::SeqCst);
     let retry_due = runner.latest_due_ms().expect("slow retry due");
-    runner.poll(retry_due);
-    assert!(wait_for(|| {
-        runner.poll(retry_due);
+    assert!(wait_for_saved_state(&mut runner, retry_due, || {
         good.load_state().sidebar.sidebar_open == Some(true)
     }));
     fail.store(true, Ordering::SeqCst);
@@ -742,7 +732,54 @@ fn e13_unreadable_preferences_block_writes_until_a_read_succeeds() {
     runner.save_preferences_now(dark, DeviceSetting::AppearanceMode);
     assert!(wait_for(|| {
         runner.poll(0);
-        store.load_preferences() == dark
+        !runner.has_pending_preferences() && store.load_preferences() == dark
     }));
     runner.shutdown(1_000);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn spec14_e12_windows_open_reader_delays_replace_until_runner_polls_retry() {
+    use raktar_app::storage::SIDEBAR_FILE;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const WINDOWS_SHARE_READ: u32 = 1;
+    const DRAIN_OFFSET_MS: i64 = 100;
+    const STEP_MS: i64 = 1;
+    let dir = TempDir::new("windows-open-reader");
+    let store = FileStateStore::new(dir.path());
+    store
+        .save_sidebar(&SidebarState::new().set_sidebar_open(true))
+        .expect("seed sidebar");
+    let mut runner = StateWriteRunner::new(store.load_state(), store.clone());
+    runner.set_sidebar_open(false, START_MS);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(WINDOWS_SHARE_READ)
+        .open(dir.path().join(SIDEBAR_FILE))
+        .expect("hold saved file open");
+    runner.poll(DUE_MS);
+    let drain_ms = DUE_MS + DRAIN_OFFSET_MS;
+    let retry_due = drain_ms + LOCAL_STATE_RETRY_DELAY_MS;
+    assert!(wait_for_retry_schedule_at(&mut runner, drain_ms, retry_due));
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
+    drop(held);
+    runner.poll(retry_due - STEP_MS);
+    assert_eq!(store.load_state().sidebar.sidebar_open, Some(true));
+    assert!(wait_for_saved_state(&mut runner, retry_due, || {
+        store.load_state().sidebar.sidebar_open == Some(false)
+    }));
+    runner.shutdown(retry_due + STEP_MS);
+}
+
+#[test]
+#[should_panic(expected = "scheduled write is not due at start_ms=1499: latest_due_ms=1500")]
+fn spec14_b27_wait_for_saved_state_rejects_start_one_ms_before_due() {
+    const EARLY_OFFSET_MS: i64 = 1;
+    let mut runner = StateWriteRunner::memory_only(LocalState::default());
+    runner.set_sidebar_open(false, START_MS);
+    let early_ms = DUE_MS - EARLY_OFFSET_MS;
+    let reason = check_initial_due_time(&runner, early_ms).expect_err("must reject early start");
+    assert!(reason.contains(&early_ms.to_string()) && reason.contains(&DUE_MS.to_string()));
+    let _ = wait_for_saved_state(&mut runner, early_ms, || true);
 }

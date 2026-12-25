@@ -36,7 +36,7 @@ impl SimList {
     }
 
     fn max_y(&self) -> f32 {
-        (self.prefix[self.heights.len()] - PART).max(0.0)
+        (self.prefix.last().copied().unwrap_or(0.0) - PART).max(0.0)
     }
 
     fn see(&mut self) {
@@ -45,8 +45,11 @@ impl SimList {
             .partition_point(|&v| v <= (self.y - OVERDRAW).max(0.0))
             .saturating_sub(1);
         let mut i = start;
-        while i < self.heights.len() && self.prefix[i] < self.y + PART + OVERDRAW {
-            self.table.record_height(i, self.heights[i]);
+        while let (Some(&top), Some(&height)) = (self.prefix.get(i), self.heights.get(i)) {
+            if top >= self.y + PART + OVERDRAW {
+                break;
+            }
+            self.table.record_height(i, height);
             i += 1;
         }
     }
@@ -63,10 +66,16 @@ impl SimList {
             .partition_point(|&v| v <= self.y)
             .saturating_sub(1)
             .min(n.saturating_sub(1));
-        let offset = (self.y - self.prefix[top_ix]).max(0.0);
+        let top_prefix = self.prefix.get(top_ix).copied().unwrap_or(0.0);
+        let offset = (self.y - top_prefix).max(0.0);
         let at_end = self.y >= self.max_y() - ROW_END_PIXEL_EPSILON;
-        self.table
-            .bar_place(PART, top_ix, offset, Some(self.heights[top_ix]), at_end)
+        self.table.bar_place(
+            PART,
+            top_ix,
+            offset,
+            self.heights.get(top_ix).copied(),
+            at_end,
+        )
     }
 
     fn apply(&mut self, target: TimelineDragTarget, drag: &mut TimelineDragModel) {
@@ -78,11 +87,15 @@ impl SimList {
                 offset_in_item,
             } => {
                 let ix = item_ix.min(self.heights.len().saturating_sub(1));
-                self.go(self.prefix[ix] + offset_in_item.min(self.heights[ix]));
+                let row_top = self.prefix.get(ix).copied().unwrap_or(0.0);
+                let row_h = self.heights.get(ix).copied().unwrap_or(0.0);
+                self.go(row_top + offset_in_item.min(row_h));
                 if let Some((row, part)) = drag.take_pending_correction()
                     && let Some(real_h) = self.table.known_height(row)
                 {
-                    self.go(self.prefix[row] + (part * real_h).min(self.heights[row]));
+                    let c_top = self.prefix.get(row).copied().unwrap_or(0.0);
+                    let c_h = self.heights.get(row).copied().unwrap_or(0.0);
+                    self.go(c_top + (part * real_h).min(c_h));
                 }
             }
         }
@@ -94,7 +107,8 @@ fn mixed_heights(count: usize, choices: &[f32]) -> Vec<f32> {
     (0..count)
         .map(|_| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            choices[((seed >> 33) as usize) % choices.len()]
+            let idx = ((seed >> 33) as usize) % choices.len().max(1);
+            choices.get(idx).copied().unwrap_or(50.0)
         })
         .collect()
 }
@@ -139,8 +153,11 @@ fn sweep_drag(heights: Vec<f32>, from_end: bool) -> (f32, usize) {
             .partition_point(|&v| v <= sim.y)
             .saturating_sub(1);
         let mut ix = first;
-        while ix < sim.heights.len() && sim.prefix[ix] < sim.y + PART {
-            seen[ix] = true;
+        while let (Some(&top), Some(flag)) = (sim.prefix.get(ix), seen.get_mut(ix)) {
+            if top >= sim.y + PART {
+                break;
+            }
+            *flag = true;
             ix += 1;
         }
     }

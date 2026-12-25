@@ -107,11 +107,13 @@ impl RowHeightTable {
 
     /// Records the measured height of a drawn row. Returns true when the table changed.
     pub fn record_height(&mut self, index: usize, height: f32) -> bool {
-        if !height.is_finite() || height < 0.0 || index >= self.ids.len() {
+        if !height.is_finite() || height < 0.0 {
             return false;
         }
-        let previous = self.slots[index];
-        if let Some(old) = previous {
+        let (Some(slot), Some(id)) = (self.slots.get_mut(index), self.ids.get(index)) else {
+            return false;
+        };
+        if let Some(old) = *slot {
             if (old - height).abs() <= ROW_HEIGHT_CHANGE_EPSILON {
                 return false;
             }
@@ -120,8 +122,8 @@ impl RowHeightTable {
             self.known_sum += f64::from(height);
             self.known_count = self.known_count.saturating_add(1);
         }
-        self.slots[index] = Some(height);
-        self.known.insert(self.ids[index].clone(), height);
+        *slot = Some(height);
+        self.known.insert(id.clone(), height);
         true
     }
 
@@ -168,7 +170,7 @@ impl RowHeightTable {
         let avg = self.average_height();
         let clamped_top = top_index.min(self.slots.len());
         let mut above = 0.0_f64;
-        for slot in &self.slots[..clamped_top] {
+        for slot in self.slots.iter().take(clamped_top) {
             above += f64::from(slot.unwrap_or(avg));
         }
         if clamped_top < self.slots.len() {
@@ -409,8 +411,14 @@ impl TimelineDragModel {
             .partition_point(|&value| value <= y)
             .saturating_sub(1)
             .min(n.saturating_sub(1));
-        let frozen_h = (self.prefix[row + 1] - self.prefix[row]).max(1.0);
-        let part = ((y - self.prefix[row]) / frozen_h).clamp(0.0, 1.0);
+        let row_start = self.prefix.get(row).copied().unwrap_or(0.0);
+        let row_end = self
+            .prefix
+            .get(row.saturating_add(1))
+            .copied()
+            .unwrap_or(row_start);
+        let frozen_h = (row_end - row_start).max(1.0);
+        let part = ((y - row_start) / frozen_h).clamp(0.0, 1.0);
         let offset_in_item = match live_table.known_height(row) {
             Some(real_h) => part * real_h,
             None => {

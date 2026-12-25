@@ -181,7 +181,7 @@ fn wait_for_selector(visual: &mut VisualTestContext, selector: &'static str) -> 
     panic!("selector {selector} did not appear after {SETTLE_PASSES} passes");
 }
 
-fn row_top_y(visual: &VisualTestContext, selector: &'static str) -> f32 {
+fn row_top_y(visual: &mut VisualTestContext, selector: &'static str) -> f32 {
     visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing timeline row {selector}"))
@@ -235,16 +235,7 @@ fn tool_metrics(view: &Entity<TimelineView>, visual: &VisualTestContext, id: &st
 
 fn approval_metrics(view: &Entity<TimelineView>, visual: &VisualTestContext) -> (f32, f32) {
     view.read_with(visual, |view, _| {
-        view.approval
-            .scroll
-            .borrow()
-            .get("request:req-1")
-            .map_or((0.0, 0.0), |handles| {
-                (
-                    -handles.detail.offset().y.as_f32(),
-                    handles.detail.max_offset().y.as_f32(),
-                )
-            })
+        view.approval.detail_scroll_metrics("request:req-1")
     })
 }
 

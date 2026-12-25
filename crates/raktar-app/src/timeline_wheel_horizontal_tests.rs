@@ -181,7 +181,7 @@ fn wait_for_selector(visual: &mut VisualTestContext, selector: &'static str) -> 
     panic!("selector {selector} did not appear after {SETTLE_PASSES} passes");
 }
 
-fn row_top_y(visual: &VisualTestContext, selector: &'static str) -> f32 {
+fn row_top_y(visual: &mut VisualTestContext, selector: &'static str) -> f32 {
     visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing timeline row {selector}"))

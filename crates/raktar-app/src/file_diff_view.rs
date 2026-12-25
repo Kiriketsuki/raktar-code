@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, FocusHandle, Font, HighlightStyle, InteractiveElement,
-    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListState, ParentElement, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Toggled,
-    UniformListScrollHandle, Window, div, list, px, rgb, uniform_list,
+    IntoElement, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState, ParentElement,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Toggled,
+    UniformListScrollHandle, Window, div, list, point, px, rgb, uniform_list,
 };
 
 use crate::code_tokenizer::CodeLanguage;
@@ -94,22 +94,28 @@ impl FileDiffLists {
         }
     }
 
-    /// Keep wrapped list measurements aligned with the current diff state.
+    /// Keep list states aligned with the current diff and start new reads at row zero.
     pub fn sync(&mut self, layout: DiffLayout, wrap_on: bool, row_count: usize, read_number: u64) {
-        if wrap_on != self.synced_wrap
-            || layout != self.synced_layout
-            || row_count != self.synced_rows
-        {
-            if wrap_on {
-                self.wrapped
-                    .reset_with_uniform_height(row_count, px(DIFF_LINE_HEIGHT));
-            }
-            self.synced_wrap = wrap_on;
-            self.synced_layout = layout;
-            self.synced_rows = row_count;
-        } else if wrap_on && read_number != self.synced_read {
-            self.wrapped.remeasure();
+        let new_read = read_number != self.synced_read;
+        let same_shape = wrap_on == self.synced_wrap
+            && layout == self.synced_layout
+            && row_count == self.synced_rows;
+        if new_read || (wrap_on && !same_shape) {
+            self.wrapped
+                .reset_with_uniform_height(row_count, px(DIFF_LINE_HEIGHT));
         }
+        if new_read {
+            let zero = px(ZERO);
+            self.wrapped.scroll_to(ListOffset {
+                item_ix: EMPTY_ROWS,
+                offset_in_item: zero,
+            });
+            let base = &self.plain.0.borrow().base_handle;
+            base.set_offset(point(zero, zero));
+        }
+        self.synced_wrap = wrap_on;
+        self.synced_layout = layout;
+        self.synced_rows = row_count;
         self.synced_read = read_number;
     }
 }
@@ -187,7 +193,10 @@ pub fn render_file_diff(
 }
 
 fn selected(id: &'static str) -> Stateful<Div> {
-    div().id(id).debug_selector(move || id.into())
+    div()
+        .id(id)
+        .accessibility_id(id)
+        .debug_selector(move || id.into())
 }
 
 fn col_fill<E: Styled>(el: E) -> E {
@@ -295,9 +304,7 @@ fn with_header(
 
 fn render_header(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Stateful<Div> {
     let p = theme.palette;
-    div()
-        .id(FILE_DIFF_HEADER_ID)
-        .debug_selector(|| FILE_DIFF_HEADER_ID.into())
+    selected(FILE_DIFF_HEADER_ID)
         .flex()
         .flex_col()
         .flex_none()
@@ -315,19 +322,16 @@ fn render_header(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Sta
 }
 
 fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandlers) -> Div {
+    let btn = |id, focus, aria, click| button_base(theme, h.focus_origin, id, focus, aria, click);
     let copy = texts::copy_path_label(diff.copied_path);
-    let c = button_base(
-        theme,
-        h.focus_origin,
+    let c = btn(
         FILE_DIFF_COPY_PATH_ID,
         &h.copy_path_focus,
         copy,
         &h.copy_path_click,
     )
     .child(copy);
-    let l = button_base(
-        theme,
-        h.focus_origin,
+    let l = btn(
         FILE_DIFF_LAYOUT_ID,
         &h.layout_focus,
         texts::LAYOUT_ARIA_LABEL,
@@ -335,9 +339,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     )
     .aria_toggled(Toggled::from(diff.layout == DiffLayout::Split))
     .child(texts::layout_label(diff.layout));
-    let w = button_base(
-        theme,
-        h.focus_origin,
+    let w = btn(
         FILE_DIFF_WRAP_ID,
         &h.wrap_focus,
         texts::WRAP_ARIA_LABEL,
@@ -345,9 +347,7 @@ fn render_header_controls(theme: &Theme, diff: &FileDiffTab, h: &FileDiffHandler
     )
     .aria_toggled(Toggled::from(diff.wrap_on))
     .child(texts::wrap_label(diff.wrap_on));
-    let s = button_base(
-        theme,
-        h.focus_origin,
+    let s = btn(
         FILE_DIFF_WHITESPACE_ID,
         &h.whitespace_focus,
         texts::WHITESPACE_ARIA_LABEL,
@@ -459,6 +459,7 @@ fn button_base(
     let click = click.clone();
     let button = div()
         .id(id)
+        .accessibility_id(id)
         .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(aria)

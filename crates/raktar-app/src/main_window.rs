@@ -320,22 +320,7 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
-        let timeline = self.timeline.clone();
-        let timeline_answer = cx.subscribe(
-            &timeline,
-            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
-                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
-            },
-        );
-        self._subscriptions.push(timeline_answer);
-        let timeline_path = cx.subscribe_in(
-            &timeline,
-            window,
-            |view, _timeline, event: &crate::timeline_view::OpenPathReference, window, cx| {
-                view.open_work_panel_preview(&event.path, event.line, window, cx);
-            },
-        );
-        self._subscriptions.push(timeline_path);
+        self.install_timeline_events(window, cx);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);

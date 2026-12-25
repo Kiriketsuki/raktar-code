@@ -16,6 +16,7 @@ use crate::file_diff_model::{
 use crate::file_diff_view::{FileDiffHandlers, FileDiffLists};
 use crate::main_window::MainWindow;
 use crate::shell_runner::FileDiffReply;
+use crate::timeline_view::TimelineEvent;
 use crate::work_panel_model::{DiffListSync, WorkPanelThreadKey};
 
 const DIFF_COPY_FEEDBACK: Duration = Duration::from_secs(2);
@@ -140,6 +141,35 @@ fn make_diff_click(
 }
 
 impl MainWindow {
+    pub(crate) fn install_timeline_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        let timeline_answer = cx.subscribe(
+            &timeline,
+            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
+                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
+            },
+        );
+        self._subscriptions.push(timeline_answer);
+        let timeline_events = cx.subscribe_in(
+            &self.timeline,
+            window,
+            |this, _timeline, event: &TimelineEvent, window, cx| match event {
+                TimelineEvent::OpenDiffFile(path) => {
+                    this.open_work_panel_diff_file(path, window, cx);
+                }
+            },
+        );
+        self._subscriptions.push(timeline_events);
+        let timeline_path = cx.subscribe_in(
+            &timeline,
+            window,
+            |view, _timeline, event: &crate::timeline_view::OpenPathReference, window, cx| {
+                view.open_work_panel_preview(&event.path, event.line, window, cx);
+            },
+        );
+        self._subscriptions.push(timeline_path);
+    }
+
     pub fn open_work_panel_diff_file(
         &mut self,
         file_path: &str,

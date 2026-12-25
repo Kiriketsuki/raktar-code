@@ -127,7 +127,7 @@ impl ToolStateMark {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ToolRow {
     pub item_id: String,
     pub run_id: Option<String>,
@@ -144,6 +144,25 @@ pub struct ToolRow {
     /// A plan with an open step whose item is not yet ended. Spec 11 B19 keeps
     /// such a row visible below the final message of an ended run.
     pub plan_open: bool,
+}
+
+// Paths and agent text stay out of Debug output.
+impl std::fmt::Debug for ToolRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ToolRow")
+            .field("item_id", &self.item_id)
+            .field("run_id", &self.run_id)
+            .field("kind", &self.kind)
+            .field("state_mark", &self.state_mark)
+            .field("has_detail", &self.has_detail)
+            .field("has_text", &self.text.is_some())
+            .field("changed_files_count", &self.changed_files.len())
+            .field("item_status", &self.item_status)
+            .field("has_thought", &self.thought.is_some())
+            .field("plan_open", &self.plan_open)
+            .finish()
+    }
 }
 
 pub(crate) struct ApprovalWaits {
@@ -379,7 +398,7 @@ fn tool_activity_row(
         icon: kind.icon(),
         label,
         state_mark: tool_state_mark(status, waiting_for_approval),
-        has_detail: has_tool_detail(body),
+        has_detail: has_tool_detail(body, !changed_files.is_empty()),
         time,
         text: None,
         changed_files,
@@ -396,6 +415,7 @@ fn changed_file_values(body: &Value) -> Vec<String> {
             files
                 .iter()
                 .filter_map(Value::as_str)
+                .filter(|path| !path.is_empty())
                 .map(str::to_string)
                 .collect()
         })
@@ -416,13 +436,10 @@ fn tool_state_mark(status: &str, waiting_for_approval: bool) -> Option<ToolState
     }
 }
 
-fn has_tool_detail(body: &Value) -> bool {
-    text_field(body, INPUT_FIELD).is_some_and(|text| !text.is_empty())
+fn has_tool_detail(body: &Value, has_changed_files: bool) -> bool {
+    has_changed_files
+        || text_field(body, INPUT_FIELD).is_some_and(|text| !text.is_empty())
         || text_field(body, OUTPUT_FIELD).is_some_and(|text| !text.is_empty())
-        || body
-            .get(CHANGED_FILES_FIELD)
-            .and_then(Value::as_array)
-            .is_some_and(|files| files.iter().any(Value::is_string))
 }
 
 fn label_from_title(title: Option<&str>, fallback: &str, kind: ToolRowKind) -> String {

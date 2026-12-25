@@ -2,6 +2,7 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -9,11 +10,15 @@ use gpui::{
     AnyWindowHandle, AppContext, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window, point, px,
 };
+use raktar_app::environment_bindings::KeyboardBindings;
+use raktar_app::environment_data::EnvironmentViewData;
+use raktar_app::environment_parts::EnvironmentParts;
 use raktar_app::file_diff_model::{DiffLayout, FileDiffTab};
 use raktar_app::file_diff_texts;
 use raktar_app::file_diff_view::{
-    FILE_DIFF_COPY_PATH_ID, FILE_DIFF_LAST_LINE_ID, FILE_DIFF_LAYOUT_ID, FILE_DIFF_LINES_ID,
-    FILE_DIFF_LOADING_ID, FILE_DIFF_NO_CHANGE_ID, FILE_DIFF_TRUNCATED_ID, FILE_DIFF_WRAP_ID,
+    FILE_DIFF_COPY_PATH_ID, FILE_DIFF_FIRST_LINE_ID, FILE_DIFF_LAST_LINE_ID, FILE_DIFF_LAYOUT_ID,
+    FILE_DIFF_LINES_ID, FILE_DIFF_LOADING_ID, FILE_DIFF_NO_CHANGE_ID, FILE_DIFF_TRUNCATED_ID,
+    FILE_DIFF_WRAP_ID,
 };
 use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
@@ -24,6 +29,7 @@ use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{
     CatalogPhase, ClientError, FileChange, FileChangeKind, FileDiffResult, ThreadPhase,
 };
+use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -38,6 +44,11 @@ const WIDE_SINGLE_SIDE_COLUMNS: usize = 80;
 const UNIFIED_HEADER_CONTEXT_COLUMNS: usize = 56;
 const UNIFIED_CODE_COLUMNS: usize = 70;
 const SPLIT_HEADER_CONTEXT_COLUMNS: usize = 66;
+const LONG_PAIR_COUNT: usize = 200;
+const DIFFERENT_PAIR_COUNT: usize = 160;
+const LONG_LINE_LENGTH: usize = 240;
+const VERTICAL_WHEEL_STEPS: usize = 500;
+const VERTICAL_WHEEL_STEP: f32 = -8_000.0;
 
 struct TempDir {
     path: PathBuf,
@@ -439,4 +450,194 @@ fn f6_truncated_no_change_shows_truncation_notice(cx: &mut TestAppContext) {
     let tree = support::a11y_tree(&mut visual);
     assert!(tree.contains(file_diff_texts::TRUNCATED_NOTICE_TEXT));
     assert!(tree.contains(file_diff_texts::NO_CHANGE_IGNORE_WHITESPACE_TEXT));
+}
+
+fn environment_data_with_os(os: &str) -> EnvironmentViewData {
+    EnvironmentViewData::Live(Arc::new(EnvironmentParts {
+        environment_profile: Arc::new(json!({ "platform": { "os": os } })),
+        server_settings: Arc::new(json!({})),
+        keyboard_bindings: Arc::new(KeyboardBindings::default()),
+        provider_records: Arc::new(json!([])),
+        local_agent_settings: Arc::new(Vec::new()),
+        startup_report: Arc::new(None),
+    }))
+}
+
+fn long_changed_patch(pair_count: usize, tag: &str) -> String {
+    let mut out = format!("@@ -1,{pair_count} +1,{pair_count} @@\n");
+    for index in 1..=pair_count {
+        let prefix = format!("-{tag}-old {index} ");
+        let pad = LONG_LINE_LENGTH.saturating_sub(prefix.len());
+        out.push_str(&format!("{prefix}{}\n", "x".repeat(pad)));
+    }
+    for index in 1..=pair_count {
+        let prefix = format!("+{tag}-new {index} ");
+        let pad = LONG_LINE_LENGTH.saturating_sub(prefix.len());
+        out.push_str(&format!("{prefix}{}\n", "y".repeat(pad)));
+    }
+    out
+}
+
+fn first_line_in_view(visual: &mut VisualTestContext) -> bool {
+    let Some(view) = visual.debug_bounds(FILE_DIFF_LINES_ID) else {
+        return false;
+    };
+    let Some(first) = visual.debug_bounds(FILE_DIFF_FIRST_LINE_ID) else {
+        return false;
+    };
+    first.origin.y.as_f32() >= view.origin.y.as_f32() - BOUNDS_TOLERANCE
+}
+
+fn last_line_in_view(visual: &mut VisualTestContext) -> bool {
+    let Some(view) = visual.debug_bounds(FILE_DIFF_LINES_ID) else {
+        return false;
+    };
+    let Some(last) = visual.debug_bounds(FILE_DIFF_LAST_LINE_ID) else {
+        return false;
+    };
+    last.origin.y.as_f32() + last.size.height.as_f32()
+        <= view.origin.y.as_f32() + view.size.height.as_f32() + BOUNDS_TOLERANCE
+}
+
+fn wheel_diff_to_end(visual: &mut VisualTestContext) {
+    for _ in 0..VERTICAL_WHEEL_STEPS {
+        if last_line_in_view(visual) {
+            return;
+        }
+        wheel_diff(visual, 0.0, VERTICAL_WHEEL_STEP);
+    }
+    assert!(
+        last_line_in_view(visual),
+        "the last diff line must come into view"
+    );
+}
+
+fn open_loaded_long_file(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    path: &str,
+    pair_count: usize,
+    tag: &str,
+) {
+    let read = open_diff_file(visual, window, path);
+    let patch = long_changed_patch(pair_count, tag);
+    let total = pair_count as u64;
+    apply_diff_result(
+        visual,
+        window,
+        read,
+        Ok(changed_result(path, total, total, &patch)),
+    );
+}
+
+fn assert_at_first_line_and_left_edge(visual: &mut VisualTestContext) {
+    assert!(first_line_in_view(visual));
+    assert!(!last_line_in_view(visual));
+    let view = visual
+        .debug_bounds(FILE_DIFF_LINES_ID)
+        .expect("diff lines viewport");
+    let first = visual
+        .debug_bounds(FILE_DIFF_FIRST_LINE_ID)
+        .expect("first diff line");
+    assert!(
+        first.origin.x.as_f32() >= view.origin.x.as_f32() - BOUNDS_TOLERANCE,
+        "first line must start at left edge: first={first:?} view={view:?}"
+    );
+}
+
+#[gpui::test]
+fn f10_new_file_opens_at_first_line_with_wrap_on_off_and_same_row_count(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_two_thread_panel(cx, "f10-reset-top", WORK_FOLDER);
+    open_loaded_long_file(&mut visual, window, "src/one.rs", LONG_PAIR_COUNT, "one");
+    wheel_diff_to_end(&mut visual);
+    assert!(last_line_in_view(&mut visual));
+    assert!(!first_line_in_view(&mut visual));
+
+    open_loaded_long_file(&mut visual, window, "src/two.rs", LONG_PAIR_COUNT, "two");
+    assert!(first_line_in_view(&mut visual));
+    assert!(!last_line_in_view(&mut visual));
+
+    click_selector(&mut visual, FILE_DIFF_WRAP_ID);
+    assert!(!current_diff_tab(&mut visual, window).wrap_on);
+    wheel_diff_to_end(&mut visual);
+    let before_hscroll = visual
+        .debug_bounds(FILE_DIFF_LAST_LINE_ID)
+        .expect("last line before horizontal scroll");
+    wheel_diff(&mut visual, HORIZONTAL_WHEEL_END, 0.0);
+    let after_hscroll = visual
+        .debug_bounds(FILE_DIFF_LAST_LINE_ID)
+        .expect("last line after horizontal scroll");
+    assert!(after_hscroll.origin.x.as_f32() < before_hscroll.origin.x.as_f32());
+    assert!(last_line_in_view(&mut visual));
+    assert!(!first_line_in_view(&mut visual));
+
+    open_loaded_long_file(
+        &mut visual,
+        window,
+        "src/three.rs",
+        LONG_PAIR_COUNT,
+        "three",
+    );
+    assert_at_first_line_and_left_edge(&mut visual);
+
+    wheel_diff_to_end(&mut visual);
+    assert!(last_line_in_view(&mut visual));
+    assert!(!first_line_in_view(&mut visual));
+
+    open_loaded_long_file(
+        &mut visual,
+        window,
+        "src/four.rs",
+        DIFFERENT_PAIR_COUNT,
+        "four",
+    );
+    assert_at_first_line_and_left_edge(&mut visual);
+}
+
+#[gpui::test]
+fn f11_copy_path_keeps_backslash_on_linux_and_uses_backslash_on_windows(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_two_thread_panel(cx, "f11-copy-os", WORK_FOLDER);
+    let linux_read = open_diff_file(&mut visual, window, "src/dir/a\\b.rs");
+    apply_diff_result(
+        &mut visual,
+        window,
+        linux_read,
+        Ok(changed_result(
+            "src/dir/a\\b.rs",
+            1,
+            1,
+            "@@ -1 +1 @@\n-old\n+new\n",
+        )),
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_environment_data(environment_data_with_os("linux"), cx);
+    });
+    support::draw(&mut visual);
+    click_selector(&mut visual, FILE_DIFF_COPY_PATH_ID);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("src/dir/a\\b.rs".to_string())
+    );
+
+    let win_read = open_diff_file(&mut visual, window, "src/sub/file.rs");
+    apply_diff_result(
+        &mut visual,
+        window,
+        win_read,
+        Ok(changed_result(
+            "src/sub/file.rs",
+            1,
+            1,
+            "@@ -1 +1 @@\n-old\n+new\n",
+        )),
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_environment_data(environment_data_with_os("windows"), cx);
+    });
+    support::draw(&mut visual);
+    click_selector(&mut visual, FILE_DIFF_COPY_PATH_ID);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("src\\sub\\file.rs".to_string())
+    );
 }

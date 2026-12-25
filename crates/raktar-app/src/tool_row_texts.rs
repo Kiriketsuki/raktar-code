@@ -43,7 +43,12 @@ pub const ROW_CLOSED_STATE: &str = "Closed";
 pub const DETAIL_INPUT_LABEL: &str = "Input";
 pub const DETAIL_OUTPUT_LABEL: &str = "Output";
 pub const DETAIL_CHANGED_FILES_LABEL: &str = "Changed files";
+pub const OPEN_DIFF_CONTROL_LABEL: &str = "Changes since last commit";
 pub const CUT_MARKER: &str = "\n[cut]";
+
+pub fn open_diff_aria_label(display_path: &str) -> String {
+    format!("Open changes since last commit for {display_path}")
+}
 
 pub const THINKING_START: &str = "Starting the agent";
 pub const THINKING_WORKING: &str = "The agent is working";

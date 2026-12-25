@@ -99,10 +99,12 @@ function Save-NoticeCopyPictures {
         return
     }
     $expected = 'Agent error: The agent stopped before the turn ended.'
+    Set-Clipboard -Value 'before-notice-copy'
     Send-ScreenClick -Handle $Handle -X $center.X -Y $center.Y
     $matched = Wait-UntilCondition -Condition {
         (Get-Clipboard -Raw -ErrorAction SilentlyContinue) -eq $expected
     } -TimeoutSeconds 2.0 -PollMilliseconds 60
+    [void](Wait-WindowElementByName -Handle $Handle -Name 'Copied' -ControlTypeName 'Button' -TimeoutSeconds 2.0)
     Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName "screen-notice-copy-after-$Palette.png" -WindowName "notice-copy-after-$Palette.png"
     Add-SummaryLine "- Notice copy after ($Palette): saved notice-copy-after-$Palette.png."
     if (-not $matched) {

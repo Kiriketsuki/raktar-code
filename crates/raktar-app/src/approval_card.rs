@@ -212,11 +212,7 @@ impl ApprovalCard {
     }
 
     pub fn reason_source(row: &ApprovalRow) -> Option<&str> {
-        normalize_reason(row.reason.as_deref()).or_else(|| {
-            row.pending
-                .as_ref()
-                .and_then(|record| normalize_reason(record.reason.as_deref()))
-        })
+        normalize_reason(row.reason.as_deref())
     }
 
     pub fn build(input: ApprovalCardInputs<'_>) -> Self {

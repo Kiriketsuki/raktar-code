@@ -11,7 +11,7 @@ use raktar_app::approval_card::{
 use raktar_app::approval_text::ApprovalText;
 use raktar_app::approval_texts::{APPROVAL_REASON_LABEL, hidden_units_text};
 use raktar_app::route_view::ThreadData;
-use raktar_app::timeline_rows::TimelineRow;
+use raktar_app::timeline_rows::{TimelineRow, timeline_rows};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 use support::composer::{THREAD_ID, open_window, setup_thread, with_main_view};
@@ -480,6 +480,59 @@ fn sample_secret_row() -> (PendingApprovalRequest, ApprovalRow) {
         pending: Some(record.clone()),
     };
     (record, row)
+}
+
+fn row_reason_for(pending_reason: Option<&str>, body_reason: Option<Value>) -> Option<String> {
+    let mut item = approval_item(SAMPLE_DETAIL, None, STATUS_WAITING);
+    if let (Some(value), Some(body)) = (
+        body_reason,
+        item.get_mut("body").and_then(Value::as_object_mut),
+    ) {
+        body.insert("reason".to_string(), value);
+    }
+    let thread = json!({"thread_id": THREAD_ID, "title": "Release plan"});
+    let rows = timeline_rows(
+        &thread,
+        &[],
+        &[pending_entry(pending_reason)],
+        &[item],
+        None,
+    );
+    rows.into_iter()
+        .find_map(|row| match row {
+            TimelineRow::Approval(approval) => Some(approval.reason),
+            _ => None,
+        })
+        .expect("approval row")
+}
+
+#[test]
+fn b1_b4_row_body_owns_reason_and_record_only_fills_missing_key() {
+    assert_eq!(
+        row_reason_for(Some("Old record reason"), Some(Value::Null)),
+        None,
+        "explicit null on row body must clear reason"
+    );
+    assert_eq!(
+        row_reason_for(Some("Old record reason"), Some(json!("   \t\n "))),
+        None,
+        "blank text on row body must clear reason"
+    );
+    assert_eq!(
+        row_reason_for(Some("Old record reason"), Some(json!("New row reason"))),
+        Some("New row reason".to_string()),
+        "row body change must replace old record reason"
+    );
+    assert_eq!(
+        row_reason_for(Some("Only record reason"), None),
+        Some("Only record reason".to_string()),
+        "pending record fills reason when row body omits key"
+    );
+    assert_eq!(
+        row_reason_for(Some("Record loses"), Some(json!("Row wins"))),
+        Some("Row wins".to_string()),
+        "row body wins when body and pending record differ"
+    );
 }
 
 #[test]

@@ -596,21 +596,18 @@ fn b4_b21_blank_reasons_are_treated_as_absent() {
 }
 
 #[test]
-fn b4_pending_reason_is_fallback_and_row_reason_wins() {
+fn b4_reason_source_reads_only_row_reason() {
     let mut entry = row("command", "cargo test");
     if let Some(pending) = entry.pending.as_mut() {
         pending.reason = Some("from pending".to_string());
     }
     let record = entry.pending.clone().expect("record");
-    assert_eq!(ApprovalCard::reason_source(&entry), Some("from pending"));
+    assert_eq!(ApprovalCard::reason_source(&entry), None);
     let card = ApprovalCard::build(inputs(&entry, &record));
-    assert_eq!(
-        card.reason.as_ref().map(|text| text.plain_text()),
-        Some("from pending".to_string())
-    );
+    assert_eq!(card.reason, None);
 
     entry.reason = Some("   \n".to_string());
-    assert_eq!(ApprovalCard::reason_source(&entry), Some("from pending"));
+    assert_eq!(ApprovalCard::reason_source(&entry), None);
 
     entry.reason = Some("from row".to_string());
     assert_eq!(ApprovalCard::reason_source(&entry), Some("from row"));

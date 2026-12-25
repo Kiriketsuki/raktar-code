@@ -650,9 +650,13 @@ fn approval_row(
     let body = item.get(BODY_FIELD)?;
     let request_id = text_field(body, REQUEST_ID_FIELD)?;
     let pending = pending_requests.get(request_id).cloned();
-    let pending_reason = pending
-        .as_ref()
-        .and_then(|record| normalize_reason(record.reason.as_deref()));
+    let reason = match body.get(REASON_FIELD) {
+        Some(raw) => normalize_reason(raw.as_str()),
+        None => pending
+            .as_ref()
+            .and_then(|record| normalize_reason(record.reason.as_deref())),
+    }
+    .map(str::to_string);
     Some(ApprovalRow {
         item_id: item_id.to_string(),
         run_id: text_field(item, RUN_ID_FIELD).map(str::to_string),
@@ -665,9 +669,7 @@ fn approval_row(
             .get(PATHS_UNKNOWN_FIELD)
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        reason: normalize_reason(text_field(body, REASON_FIELD))
-            .or(pending_reason)
-            .map(str::to_string),
+        reason,
         status: text_field(item, STATUS_FIELD)
             .unwrap_or_default()
             .to_string(),

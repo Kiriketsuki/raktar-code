@@ -7,6 +7,7 @@ use rusqlite::{Error as SqliteError, ErrorCode};
 pub enum ErrorKind {
     Busy,
     ReadOnly,
+    DiskFull,
     Io,
     Conflict,
     IncompatibleSchema,
@@ -18,6 +19,7 @@ impl ErrorKind {
         match self {
             Self::Busy => "busy",
             Self::ReadOnly => "read-only",
+            Self::DiskFull => "disk-full",
             Self::Io => "io",
             Self::Conflict => "conflict",
             Self::IncompatibleSchema => "incompatible-schema",
@@ -47,6 +49,8 @@ impl StoreError {
             SqliteError::SqliteFailure(sqlite_error, _) => match sqlite_error.code {
                 ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => ErrorKind::Busy,
                 ErrorCode::ReadOnly => ErrorKind::ReadOnly,
+                ErrorCode::DiskFull => ErrorKind::DiskFull,
+                ErrorCode::SystemIoFailure => ErrorKind::Io,
                 ErrorCode::ConstraintViolation => ErrorKind::Conflict,
                 ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => ErrorKind::CorruptRow,
                 _ => ErrorKind::Io,
@@ -62,6 +66,7 @@ impl StoreError {
         let message = match kind {
             ErrorKind::Busy => "database is busy",
             ErrorKind::ReadOnly => "database is read-only",
+            ErrorKind::DiskFull => "database disk is full",
             ErrorKind::Conflict => "database constraint conflict",
             ErrorKind::IncompatibleSchema => "database schema is not compatible",
             ErrorKind::CorruptRow => "stored row is corrupt",
@@ -84,3 +89,48 @@ impl fmt::Display for StoreError {
     }
 }
 impl std::error::Error for StoreError {}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Error as SqliteError, ffi};
+
+    use super::{ErrorKind, StoreError};
+
+    const PERSON_TEXT: &str = "private-person-note-603";
+    const SECRET_TEXT: &str = "secret-token-value-603";
+
+    fn raw_detail() -> String {
+        format!("sqlite failed for {PERSON_TEXT} with {SECRET_TEXT}")
+    }
+
+    fn sqlite_failure(code: i32) -> SqliteError {
+        SqliteError::SqliteFailure(ffi::Error::new(code), Some(raw_detail()))
+    }
+
+    fn assert_safe_text(error: &StoreError) {
+        let rendered = error.to_string();
+        assert!(!error.message().contains(PERSON_TEXT));
+        assert!(!error.message().contains(SECRET_TEXT));
+        assert!(!rendered.contains(PERSON_TEXT));
+        assert!(!rendered.contains(SECRET_TEXT));
+    }
+
+    #[test]
+    fn e7_from_rusqlite_maps_full_disk_and_io_causes_without_raw_detail() {
+        let full_disk = StoreError::from_rusqlite(sqlite_failure(ffi::SQLITE_FULL));
+        assert_eq!(full_disk.kind(), ErrorKind::DiskFull);
+        assert_eq!(full_disk.kind().as_str(), "disk-full");
+        assert_eq!(full_disk.message(), "database disk is full");
+        assert_eq!(full_disk.to_string(), "disk-full: database disk is full");
+        assert_safe_text(&full_disk);
+
+        for code in [ffi::SQLITE_IOERR, ffi::SQLITE_IOERR_WRITE] {
+            let io_error = StoreError::from_rusqlite(sqlite_failure(code));
+            assert_eq!(io_error.kind(), ErrorKind::Io);
+            assert_eq!(io_error.kind().as_str(), "io");
+            assert_eq!(io_error.message(), "database i/o error");
+            assert_eq!(io_error.to_string(), "io: database i/o error");
+            assert_safe_text(&io_error);
+        }
+    }
+}

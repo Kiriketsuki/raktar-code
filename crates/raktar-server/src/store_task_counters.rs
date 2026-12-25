@@ -9,6 +9,9 @@ use crate::store_task::StoreTaskError;
 #[derive(Clone, Default)]
 pub(crate) struct StoreTaskCounters {
     thread_rows_read: Arc<AtomicUsize>,
+    thread_rows_queries: Arc<AtomicUsize>,
+    snapshot_activity_rows_read: Arc<AtomicUsize>,
+    point_rows_read: Arc<AtomicUsize>,
     commit_writes: Arc<AtomicUsize>,
     commit_bytes: Arc<AtomicUsize>,
 }
@@ -18,12 +21,37 @@ impl StoreTaskCounters {
         self.thread_rows_read.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn thread_rows_query_count(&self) -> usize {
+        self.thread_rows_queries.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn snapshot_activity_row_read_count(&self) -> usize {
+        self.snapshot_activity_rows_read.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn point_row_read_count(&self) -> usize {
+        self.point_rows_read.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn reset_thread_row_read_count(&self) {
         self.thread_rows_read.store(0, Ordering::Relaxed);
+        self.thread_rows_queries.store(0, Ordering::Relaxed);
+        self.snapshot_activity_rows_read.store(0, Ordering::Relaxed);
+        self.point_rows_read.store(0, Ordering::Relaxed);
     }
 
     pub(crate) fn record_thread_rows(&self, rows: usize) {
         self.thread_rows_read.fetch_add(rows, Ordering::Relaxed);
+        self.thread_rows_queries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_snapshot_activity_rows(&self, rows: usize) {
+        self.snapshot_activity_rows_read
+            .fetch_add(rows, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_point_row_read(&self) {
+        self.point_rows_read.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn commit_write_count(&self) -> usize {

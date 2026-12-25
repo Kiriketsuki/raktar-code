@@ -193,6 +193,7 @@ pub struct ApprovalRequestRecord {
     pub state: String,
     pub approval_decision: Option<String>,
     pub answer_state: String,
+    pub reason: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
 }
@@ -205,6 +206,7 @@ impl ToValue for ApprovalRequestRecord {
         push_text(&mut fields, "state", &self.state);
         push_optional_text(&mut fields, "approval_decision", &self.approval_decision);
         push_text(&mut fields, "answer_state", &self.answer_state);
+        push_optional_text(&mut fields, "reason", &self.reason);
         push_text(&mut fields, "created_at", &self.created_at);
         push_optional_text(&mut fields, "resolved_at", &self.resolved_at);
         Value::Record(fields)
@@ -223,6 +225,7 @@ impl FromValue for ApprovalRequestRecord {
             state,
             approval_decision: optional(&value, "approval_decision")?,
             answer_state,
+            reason: optional(&value, "reason")?,
             created_at: required(&value, "created_at")?,
             resolved_at: optional(&value, "resolved_at")?,
         })

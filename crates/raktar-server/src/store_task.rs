@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use raktar_store::{
-    ActionRecord, CommandRecord, CommitRequest, CommitResult, EventFilter, ReadModelRow,
-    ReadModelRowSnapshot, ReadModelRowsSnapshot, ReadModelThreadRowsSnapshot,
-    ReadModelThreadSnapshot, Store, StoreError, StoredEdit, StoredEvent,
+    ActionRecord, CommandRecord, CommitRequest, CommitResult, ErrorKind as StoreErrorKind,
+    EventFilter, ReadModelRow, ReadModelRowSnapshot, ReadModelRowsSnapshot,
+    ReadModelThreadRowsSnapshot, ReadModelThreadSnapshot, Store, StoreError, StoredEdit,
+    StoredEvent,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -14,9 +15,10 @@ use crate::logging::COMPONENT;
 #[cfg(feature = "test-support")]
 use crate::store_task_counters::{StoreTaskCounters, commit_write_bytes};
 #[cfg(feature = "test-support")]
-use crate::store_task_faults::StoreTaskFaults;
+use crate::store_task_faults::{StoreTaskFaults, StoreTestAction, handle_test_action};
 
 const STORE_REQUEST_CAPACITY: usize = 16;
+const EVENT_STORE_COMMIT_FAILED: &str = "store_commit_failed";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreTaskError {
@@ -125,6 +127,8 @@ enum StoreRequest {
         marker: String,
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
+    #[cfg(feature = "test-support")]
+    TestAction(StoreTestAction),
     Shutdown,
 }
 
@@ -171,6 +175,21 @@ impl StoreHandle {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn thread_rows_query_count(&self) -> usize {
+        self.counters.thread_rows_query_count()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn snapshot_activity_row_read_count(&self) -> usize {
+        self.counters.snapshot_activity_row_read_count()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn point_row_read_count(&self) -> usize {
+        self.counters.point_row_read_count()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn reset_thread_row_read_count(&self) {
         self.counters.reset_thread_row_read_count();
     }
@@ -209,6 +228,17 @@ impl StoreHandle {
     #[cfg(feature = "test-support")]
     pub fn read_failure_count(&self, kind: &str) -> usize {
         self.faults.read_failure_count(kind)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn send_test_action(
+        &self,
+        action: StoreTestAction,
+    ) -> Result<(), StoreTaskError> {
+        self.requests
+            .send(StoreRequest::TestAction(action))
+            .await
+            .map_err(|_| StoreTaskError::Unavailable)
     }
 
     pub async fn commit(&self, request: CommitRequest) -> Result<CommitResult, StoreTaskError> {
@@ -325,6 +355,8 @@ impl StoreHandle {
         if self.faults.take_read_fault(kind) {
             return Err(StoreTaskError::Unavailable);
         }
+        #[cfg(feature = "test-support")]
+        self.counters.record_point_row_read();
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::ReadModelRow {
@@ -474,7 +506,18 @@ impl StoreHandle {
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
         match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
+            Ok(result) => {
+                #[cfg(feature = "test-support")]
+                if let Ok(snapshot) = &result {
+                    let count = snapshot
+                        .parts
+                        .iter()
+                        .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
+                        .count();
+                    self.counters.record_snapshot_activity_rows(count);
+                }
+                result.map_err(StoreTaskError::Store)
+            }
             Err(_) => Err(StoreTaskError::Unavailable),
         }
     }
@@ -531,6 +574,8 @@ async fn run_store_task(mut store: Store, mut inbox: mpsc::Receiver<StoreRequest
 fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
     match request {
         StoreRequest::Shutdown => return shutdown_store(store),
+        #[cfg(feature = "test-support")]
+        StoreRequest::TestAction(action) => handle_test_action(store, action),
         StoreRequest::ReadEvents { .. }
         | StoreRequest::LatestSequence { .. }
         | StoreRequest::ReadModelRow { .. }
@@ -548,14 +593,14 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
 fn handle_state_request(store: &mut Store, request: StoreRequest) {
     match request {
         StoreRequest::Commit { request, reply } => {
-            send_store_reply(reply, store.commit(request), "commit");
+            send_commit_reply(reply, store.commit(request), "commit");
         }
         StoreRequest::CommitWithEdits {
             request,
             edits,
             reply,
         } => {
-            send_store_reply(
+            send_commit_reply(
                 reply,
                 store.commit_with_stored_edits(request, &edits),
                 "commit with edits",
@@ -602,6 +647,8 @@ fn handle_state_request(store: &mut Store, request: StoreRequest) {
         | StoreRequest::ReadModelThreadRowsSnapshot { .. }
         | StoreRequest::CommandRecord { .. }
         | StoreRequest::Shutdown => {}
+        #[cfg(feature = "test-support")]
+        StoreRequest::TestAction(_) => {}
     }
 }
 
@@ -693,6 +740,25 @@ fn shutdown_store(store: &mut Store) -> bool {
         );
     }
     false
+}
+
+fn send_commit_reply(
+    reply: oneshot::Sender<Result<CommitResult, StoreError>>,
+    result: Result<CommitResult, StoreError>,
+    operation: &'static str,
+) {
+    if let Err(error) = &result
+        && error.kind() != StoreErrorKind::Conflict
+    {
+        tracing::error!(
+            component = COMPONENT,
+            event = EVENT_STORE_COMMIT_FAILED,
+            operation = operation,
+            error_tag = error.kind().as_str(),
+            message = error.message()
+        );
+    }
+    send_store_reply(reply, result, operation);
 }
 
 fn send_store_reply<T>(

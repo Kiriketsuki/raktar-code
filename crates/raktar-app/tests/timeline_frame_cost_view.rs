@@ -309,8 +309,8 @@ fn open_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, data: Th
     with_main(visual, window, |view, window, cx| {
         view.open_route(route, window, cx);
         view.apply_catalog_data(catalog(), cx);
-        view.apply_thread_data(Some(data), cx);
         view.apply_shell_event(support::connected_snapshot(ENV_ID), Duration::ZERO, cx);
+        view.apply_thread_data(Some(data), cx);
         view.poll_at(Duration::ZERO, cx);
     });
     settle(visual);
@@ -357,6 +357,10 @@ fn assert_idle_work_same(label: &str, small: TimelineFrameWork, large: TimelineF
     );
     assert_eq!(small.row_positions_copied, 0, "{label}: small copied");
     assert_eq!(large.row_positions_copied, 0, "{label}: large copied");
+    assert!(
+        small.rows_rendered > 0,
+        "{label}: expected visible rows to render"
+    );
     assert_eq!(
         small.rows_rendered, large.rows_rendered,
         "{label}: rows_rendered differs"

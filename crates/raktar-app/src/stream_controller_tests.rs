@@ -76,8 +76,19 @@ fn b11_b17_r1_7_one_catalog_and_one_thread_subscription_with_no_leak() {
     assert!(again.is_empty());
 }
 
+const TEST_SERVER_VERSION: &str = "1.2.3";
+const TEST_MIGRATION_HEAD: Option<i64> = Some(4);
+
+fn live_profile() -> raktar_client::ProfileStamp {
+    raktar_client::ProfileStamp {
+        server_version: TEST_SERVER_VERSION.to_string(),
+        migration_head: TEST_MIGRATION_HEAD,
+    }
+}
+
 fn open_live_thread(controller: &mut StreamController, now: Instant) {
     let _ = controller.start(now);
+    controller.set_profile(Some(live_profile()));
     let _ = controller.route_changed(Some("t1".to_string()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Snapshot(snapshot()), now);
     let _ = controller.catalog_event(CatalogStreamEvent::Marker(None), now);

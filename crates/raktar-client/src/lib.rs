@@ -32,7 +32,7 @@ mod thread_view;
 mod typed_commands;
 
 pub use catalog_view::{
-    CATALOG_CLOSE_DELAY, CatalogAction, CatalogEvent, CatalogPhase, CatalogView,
+    CATALOG_CLOSE_DELAY, CatalogAction, CatalogEvent, CatalogPhase, CatalogView, ProfileStamp,
     SNAPSHOT_RESUME_MAX_AGE, SnapshotStamp,
 };
 pub use commands::{SEND_MESSAGE_RETRY_LIMIT, SEND_MESSAGE_TIME_LIMIT};

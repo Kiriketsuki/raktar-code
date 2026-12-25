@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, KeepAliveTiming, StartupTokenSource, Subscription, ThreadStreamEvent,
+    ConnectionUpdate, KeepAliveTiming, ProfileStamp, StartupTokenSource, Subscription,
+    ThreadStreamEvent,
 };
 use raktar_wire::{ErrorPayload, ErrorTag, StartupToken};
 
@@ -94,6 +95,7 @@ pub struct LocalConnectionShell {
     desired_thread_id: Option<String>,
     stream_notices: Vec<StreamNotice>,
     environment: Option<EnvironmentLink>,
+    last_profile_generation: u64,
 }
 
 impl LocalConnectionShell {
@@ -117,6 +119,7 @@ impl LocalConnectionShell {
             desired_thread_id: None,
             stream_notices: Vec::new(),
             environment: Some(EnvironmentLink::new()),
+            last_profile_generation: 0,
         }
     }
 
@@ -195,6 +198,7 @@ impl LocalConnectionShell {
         self.updates = None;
         self.forwarded_ready = false;
         self.forwarded_address = None;
+        self.last_profile_generation = 0;
         self.view = self.view.clone().apply_effects(&effects);
         Ok(effects)
     }
@@ -276,8 +280,23 @@ impl LocalConnectionShell {
         for update in pending {
             self.view = self.view.clone().apply_update(update);
         }
+        self.sync_client_profile();
         if let Some(controller) = self.streams.as_mut() {
             controller.set_identity(self.view.identity.as_deref());
+        }
+    }
+
+    fn sync_client_profile(&mut self) {
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        let (generation, stamp) = client.profile_stamp_with_generation();
+        if generation == self.last_profile_generation {
+            return;
+        }
+        self.last_profile_generation = generation;
+        if let Some(controller) = self.streams.as_mut() {
+            controller.set_profile(stamp);
         }
     }
 
@@ -330,6 +349,7 @@ impl LocalConnectionShell {
         let (client, updates) = ConnectionClient::start(config)?;
         self.client = Some(Arc::new(client));
         self.updates = Some(updates);
+        self.last_profile_generation = 0;
         let now = Instant::now();
         let mut controller = StreamController::new();
         let mut actions = controller.start(now);
@@ -343,10 +363,10 @@ impl LocalConnectionShell {
     }
 
     fn poll_streams(&mut self, now: Instant) {
+        self.poll_environment_events(now);
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
         self.drain_lookup_events();
-        self.poll_environment_events(now);
         let state = self.view.state;
         if self.last_connection != state {
             self.apply_connection_state(state, now);
@@ -429,6 +449,12 @@ impl LocalConnectionShell {
         let Some(data) = link.take_notice() else {
             return;
         };
+        if let EnvironmentViewData::Live(parts) = &data
+            && let Some(controller) = self.streams.as_mut()
+        {
+            let stamp = ProfileStamp::from_environment_profile(&parts.environment_profile);
+            controller.set_profile(stamp);
+        }
         self.stream_notices.push(StreamNotice::Environment(data));
     }
 

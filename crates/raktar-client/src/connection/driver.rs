@@ -12,6 +12,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::catalog_view::ProfileStamp;
 use crate::commands::{CommandRequest, ConnectionSignal, SEND_MESSAGE_TIME_LIMIT, run_command};
 use crate::error::ClientError;
 use crate::failure::FailureReason;
@@ -24,7 +25,7 @@ use crate::streams::{
 use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
 
 use super::attempt::{AttemptResult, AttemptTiming, SharedTokenSource, spawn_attempt};
-use super::{ClientControl, ConnectionConfig, ConnectionLoop};
+use super::{ClientControl, ConnectionConfig, ConnectionLoop, ProfileStampState};
 
 const SOCKET_CLOSED_MESSAGE: &str = "the socket closed";
 const ATTEMPT_STOPPED_MESSAGE: &str = "the connection attempt stopped";
@@ -46,6 +47,7 @@ impl ConnectionLoop {
         updates: Sender<ConnectionUpdate>,
         controls: UnboundedReceiver<ClientControl>,
         signal: watch::Sender<ConnectionSignal>,
+        profile_stamp: watch::Sender<ProfileStampState>,
     ) -> Self {
         let ConnectionConfig {
             base_url,
@@ -73,6 +75,7 @@ impl ConnectionLoop {
             attempt_timing,
             subscriptions: Vec::new(),
             signal,
+            profile_stamp,
             alive: true,
             server_ready: false,
         }
@@ -220,8 +223,14 @@ impl ConnectionLoop {
 
     fn drop_socket_and_subscriptions(&mut self, error: ClientError) {
         self.socket = None;
+        self.set_profile_stamp(None);
         close_all_subscriptions(&mut self.subscriptions);
         self.drop_socket(error);
+    }
+
+    fn set_profile_stamp(&self, stamp: Option<ProfileStamp>) {
+        let next_generation = self.profile_stamp.borrow().0.wrapping_add(1);
+        self.profile_stamp.send_replace((next_generation, stamp));
     }
 
     fn on_retry(&mut self) {
@@ -233,6 +242,7 @@ impl ConnectionLoop {
                 handle.abort();
             }
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             if previous == ConnectionState::Failed {
                 self.session = None;
@@ -269,6 +279,7 @@ impl ConnectionLoop {
             }
             self.socket = None;
             self.session = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             self.publish();
             return;
@@ -278,6 +289,7 @@ impl ConnectionLoop {
                 handle.abort();
             }
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
             self.start_attempt();
         }
@@ -296,6 +308,7 @@ impl ConnectionLoop {
         self.kept_identity = Arc::new(std::sync::Mutex::new(None));
         self.socket = None;
         self.session = None;
+        self.set_profile_stamp(None);
         close_all_subscriptions(&mut self.subscriptions);
         self.supervisor = self.supervisor.clone().on_address_change();
         if self.server_ready {
@@ -315,6 +328,7 @@ impl ConnectionLoop {
             Ok(Ok(ready)) => {
                 self.session = Some(ready.session);
                 self.socket = Some(ready.socket);
+                self.set_profile_stamp(ready.profile_stamp);
                 self.supervisor = self.supervisor.clone().on_connected(Instant::now());
                 self.send_subscription_frames().await;
             }
@@ -450,6 +464,7 @@ impl ConnectionLoop {
         {
             // The idle close shuts the socket before the next attempt.
             self.socket = None;
+            self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
         }
         self.publish();

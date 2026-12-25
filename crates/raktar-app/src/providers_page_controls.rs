@@ -64,7 +64,6 @@ pub(crate) fn render_reset_banner(
         .id(PROVIDERS_RESET_BANNER_ID)
         .debug_selector(|| PROVIDERS_RESET_BANNER_ID.to_string())
         .role(Role::Alert)
-        .aria_label(banner.text.clone())
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP))

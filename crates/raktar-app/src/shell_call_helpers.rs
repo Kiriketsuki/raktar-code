@@ -141,6 +141,10 @@ fn poll_command_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.visit.poll_ready() {
         emit(events, ShellEvent::VisitThread { command_id, result });
     }
+    poll_settings_and_thread_calls(calls, events);
+}
+
+fn poll_settings_and_thread_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     for (command_id, result) in calls.settings.poll_ready() {
         emit(
             events,

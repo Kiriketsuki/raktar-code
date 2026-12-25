@@ -627,6 +627,17 @@ fn handle_misc_command(
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
+        command => handle_queue_command(shell, command, calls, events),
+    }
+}
+
+fn handle_queue_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::EditQueuedMessage {
             command_id,
             attempt_id,

@@ -30,7 +30,7 @@ use raktar_app::settings_reset_texts::{
     RESET_CONTROL_LABEL, RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT, RESET_DIALOG_TITLE,
     RESET_SUCCESS_NOTICE, SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
     SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_ID_FAILED_NOTICE_ID,
-    SETTINGS_RESET_SUCCESS_NOTICE_ID,
+    SETTINGS_RESET_SUCCESS_NOTICE_ID, reset_failed_notice,
 };
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
@@ -129,14 +129,14 @@ fn with_main_view<R>(
         .expect("update main window")
 }
 
-fn open_window(
+fn open_window_in_dir(
     cx: &mut TestAppContext,
-    name: &str,
+    dir: &Path,
     width: i32,
     height: i32,
-) -> (TempDir, AnyWindowHandle, VisualTestContext, FakeResetCall) {
-    let dir = TempDir::new(name);
-    let store = FileStateStore::new(dir.path());
+    with_quit_observer: bool,
+) -> (AnyWindowHandle, VisualTestContext, FakeResetCall) {
+    let store = FileStateStore::new(dir);
     let placement = Placement {
         x: 0,
         y: 0,
@@ -153,11 +153,13 @@ fn open_window(
             Some(store),
             Instant::now(),
         ));
-        install_quit_observer(app);
+        if with_quit_observer {
+            install_quit_observer(app);
+        }
     });
     cx.update(open_main_window);
     cx.run_until_parked();
-    let window = cx.windows()[0];
+    let window = cx.windows().last().copied().expect("opened window");
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
     let reset_call = FakeResetCall::default();
@@ -171,6 +173,17 @@ fn open_window(
         cx.notify();
     });
     support::draw(&mut visual);
+    (window, visual, reset_call)
+}
+
+fn open_window(
+    cx: &mut TestAppContext,
+    name: &str,
+    width: i32,
+    height: i32,
+) -> (TempDir, AnyWindowHandle, VisualTestContext, FakeResetCall) {
+    let dir = TempDir::new(name);
+    let (window, visual, reset_call) = open_window_in_dir(cx, dir.path(), width, height, true);
     (dir, window, visual, reset_call)
 }
 
@@ -343,6 +356,26 @@ fn reply_reset(
     support::draw(visual);
 }
 
+fn assert_node_disabled(tree_json: &str, target: &str) {
+    let root: Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .expect("a11y nodes map");
+    let found = nodes.values().find(|node| {
+        node.get("element_id")
+            .and_then(Value::as_str)
+            .map(support::normalize_element_id)
+            == Some(target)
+    });
+    let node = found.unwrap_or_else(|| panic!("missing a11y node {target}"));
+    assert_eq!(
+        node.pointer("/aria/description").and_then(Value::as_str),
+        Some("Disabled"),
+        "expected {target} to be disabled: {node}"
+    );
+}
+
 #[gpui::test]
 fn a49_b185_b186_b187_providers_page_reset_dialog_cancel_busy_and_success(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, call) = open_window(cx, "a49", NORMAL_WIDTH, NORMAL_HEIGHT);
@@ -371,11 +404,15 @@ fn a49_b185_b186_b187_providers_page_reset_dialog_cancel_busy_and_success(cx: &m
     assert_eq!(call.commands().len(), 1);
     let busy_tree = support::a11y_tree(&mut visual);
     assert!(busy_tree.contains(RESET_DIALOG_BUSY_LABEL));
-    assert!(busy_tree.contains("\"description\": \"Disabled\""));
+    assert_node_disabled(&busy_tree, DIALOG_CANCEL_SELECTOR);
+    assert_node_disabled(&busy_tree, DIALOG_CONFIRM_SELECTOR);
+    click(&mut visual, DIALOG_CANCEL_SELECTOR);
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
     click(&mut visual, DIALOG_CONFIRM_SELECTOR);
     support::press(&mut visual, "escape");
     support::draw(&mut visual);
     assert_eq!(call.commands().len(), 1);
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
 
     reply_reset(&mut visual, window, call.commands()[0].clone(), Ok(()));
     assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none());
@@ -427,15 +464,25 @@ fn a51_b184_b187_e25_e26_external_clear_conflict_and_failure_keep_notice_and_dia
     assert!(ids.contains(&SETTINGS_REJECTED_NOTICE_ID.to_string()));
     assert!(ids.contains(&SETTINGS_RESET_FAILED_NOTICE_ID.to_string()));
 
+    with_main_view(&mut visual, window, |v, _, cx| {
+        v.remove_notice(SETTINGS_RESET_FAILED_NOTICE_ID, cx);
+    });
+    support::draw(&mut visual);
     click(&mut visual, DIALOG_CONFIRM_SELECTOR);
     let drop_id = call.commands().last().cloned().expect("drop id");
     let lost = ClientError::transport(FailureReason::ConnectionBreak, "connection lost");
+    let expected_lost = reset_failed_notice(&lost);
     reply_reset(&mut visual, window, drop_id, Err(lost));
     assert_eq!(
         with_main_view(&mut visual, window, |v, _, _| v
             .settings_reset_dialog_state()),
         ResetDialogState::Open
     );
+    let (lost_ids, lost_texts) = with_main_view(&mut visual, window, |v, _, cx| {
+        (v.notice_ids(cx), v.notice_texts(cx))
+    });
+    assert!(lost_ids.contains(&SETTINGS_RESET_FAILED_NOTICE_ID.to_string()));
+    assert!(lost_texts.iter().any(|text| text == &expected_lost));
     deliver_not_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
     deliver_live_environment(&mut visual, window, None);
     assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none());
@@ -700,4 +747,33 @@ fn a43_b159_binding_problem_notice_shows_first_message_once_and_skips_reconnect(
     deliver_live_parts(&mut visual, window, binding_problem_parts(&[second]));
     let texts = with_main_view(&mut visual, window, |v, _, cx| v.notice_texts(cx));
     assert_eq!(texts, vec![second.to_string()]);
+}
+
+#[gpui::test]
+fn a45_b164_rejected_settings_notice_reappears_on_second_app_start(cx: &mut TestAppContext) {
+    let dir = TempDir::new("two-starts");
+    let (window1, mut visual1, _call1) =
+        open_window_in_dir(cx, dir.path(), NORMAL_WIDTH, NORMAL_HEIGHT, false);
+    deliver_live_environment(&mut visual1, window1, Some(PROBLEM_TEXT));
+    let (ids1, texts1, kinds1) = with_main_view(&mut visual1, window1, |v, _, cx| {
+        (v.notice_ids(cx), v.notice_texts(cx), v.notice_kinds(cx))
+    });
+    assert_eq!(ids1, vec![SETTINGS_REJECTED_NOTICE_ID.to_string()]);
+    assert_eq!(texts1, vec![PROBLEM_TEXT.to_string()]);
+    assert_eq!(kinds1, vec![NoticeKind::Warning]);
+
+    click(&mut visual1, NOTICE_CLOSE_SELECTOR);
+    assert!(with_main_view(&mut visual1, window1, |v, _, cx| v.notice_ids(cx)).is_empty());
+    visual1.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+
+    let (window2, mut visual2, _call2) =
+        open_window_in_dir(cx, dir.path(), NORMAL_WIDTH, NORMAL_HEIGHT, false);
+    deliver_live_environment(&mut visual2, window2, Some(PROBLEM_TEXT));
+    let (ids2, texts2, kinds2) = with_main_view(&mut visual2, window2, |v, _, cx| {
+        (v.notice_ids(cx), v.notice_texts(cx), v.notice_kinds(cx))
+    });
+    assert_eq!(ids2, vec![SETTINGS_REJECTED_NOTICE_ID.to_string()]);
+    assert_eq!(texts2, vec![PROBLEM_TEXT.to_string()]);
+    assert_eq!(kinds2, vec![NoticeKind::Warning]);
 }

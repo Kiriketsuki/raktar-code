@@ -495,12 +495,20 @@ fn a51_e26_b72_failure_shows_error_with_reason_keeps_notice_and_dialog_then_reco
 
     let (model, retry_actions) = model.apply(SettingsResetEvent::DialogConfirmed, &mut ids);
     let lost_err = ClientError::transport(FailureReason::ConnectionBreak, "connection broke");
+    let expected_lost_text = reset_failed_notice(&lost_err);
+    let expected_lost_reason = reset_failed_reason(&lost_err);
     let (model, lost_actions) = model.apply(
         reply_event(send_reset_id(retry_actions), Err(lost_err)),
         &mut ids,
     );
     assert_eq!(model.dialog_state(), ResetDialogState::Open);
-    assert_eq!(lost_actions.len(), 2);
+    assert_eq!(
+        lost_actions,
+        vec![
+            error_notice(expected_lost_text, expected_lost_reason),
+            SettingsResetAction::SetDialogBusy(false)
+        ]
+    );
 
     let clear = SettingsResetEvent::EnvironmentLive { problem: None };
     let (model, reconnect_actions) = model.apply(clear, &mut ids);

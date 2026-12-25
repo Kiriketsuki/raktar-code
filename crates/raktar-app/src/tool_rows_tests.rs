@@ -690,27 +690,77 @@ fn b16_latest_answer_time_beats_ordinal_for_one_call() {
     }
 }
 
+fn request_with_times(
+    id: &str,
+    ordinal: u64,
+    decision: &str,
+    completed_at: Option<&str>,
+    updated_at: Option<&str>,
+) -> Value {
+    let mut body = json!({
+        "request_id": id,
+        "tool_item_id": "c1",
+        "approval_decision": decision
+    });
+    if let Some(ts) = completed_at {
+        body["completed_at"] = json!(ts);
+    }
+    let mut item = request_item(id, ordinal, "completed", body);
+    if let Some(ts) = updated_at {
+        item["updated_at"] = json!(ts);
+    }
+    item
+}
+
 #[test]
 fn b16_equal_or_missing_answer_time_uses_higher_ordinal() {
-    for time in [Some("2026-01-15T17:00:05Z"), None] {
-        let mut first_body = json!({
-            "request_id": "req-1",
-            "tool_item_id": "c1",
-            "approval_decision": "decline"
-        });
-        let mut second_body = json!({
-            "request_id": "req-2",
-            "tool_item_id": "c1",
-            "approval_decision": "approve"
-        });
-        if let Some(ts) = time {
-            first_body["completed_at"] = json!(ts);
-            second_body["completed_at"] = json!(ts);
+    let time_cases = [
+        (Some("2026-01-15T17:00:05Z"), None),
+        (None, Some("2026-01-15T17:00:05Z")),
+        (None, None),
+    ];
+    let decision_cases = [("approve", "decline", false), ("decline", "approve", true)];
+    for (completed_at, updated_at) in time_cases {
+        for (higher_decision, lower_decision, expect_declined) in decision_cases {
+            let items = vec![
+                request_with_times("q2", 5, higher_decision, completed_at, updated_at),
+                request_with_times("q1", 2, lower_decision, completed_at, updated_at),
+            ];
+            assert_eq!(
+                waits_of(&items, &[]).declined_tool_rows.contains("c1"),
+                expect_declined,
+                "{higher_decision} over {lower_decision}"
+            );
         }
-        let items = vec![
-            request_item("q1", 1, "cancelled", first_body),
-            request_item("q2", 2, "completed", second_body),
-        ];
-        assert!(!waits_of(&items, &[]).declined_tool_rows.contains("c1"));
+    }
+}
+
+#[test]
+fn b16_updated_at_orders_answers_when_completed_at_is_missing_or_invalid() {
+    let cases = [("approve", "decline", false), ("decline", "approve", true)];
+    for bad_completed in [None, Some("not-a-timestamp")] {
+        for (later_decision, earlier_decision, expect_declined) in cases {
+            let items = vec![
+                request_with_times(
+                    "q1",
+                    2,
+                    later_decision,
+                    bad_completed,
+                    Some("2026-01-15T17:00:10Z"),
+                ),
+                request_with_times(
+                    "q2",
+                    3,
+                    earlier_decision,
+                    bad_completed.is_some().then_some("2026-01-15T17:00:05Z"),
+                    Some("2026-01-15T17:00:05Z"),
+                ),
+            ];
+            assert_eq!(
+                waits_of(&items, &[]).declined_tool_rows.contains("c1"),
+                expect_declined,
+                "{later_decision} over {earlier_decision} ({bad_completed:?})"
+            );
+        }
     }
 }

@@ -276,10 +276,15 @@ fn record_decision<'a>(
     }
 }
 
+fn parse_timestamp(value: &Value, field: &str) -> Option<jiff::Timestamp> {
+    non_empty_text_field(value, field)?
+        .parse::<jiff::Timestamp>()
+        .ok()
+}
+
 fn decision_order(item: &Value, body: &Value) -> DecisionOrder {
-    let answered_at = non_empty_text_field(body, COMPLETED_AT_FIELD)
-        .or_else(|| non_empty_text_field(item, UPDATED_AT_FIELD))
-        .and_then(|text| text.parse::<jiff::Timestamp>().ok());
+    let answered_at = parse_timestamp(body, COMPLETED_AT_FIELD)
+        .or_else(|| parse_timestamp(item, UPDATED_AT_FIELD));
     let ordinal = item.get(ORDINAL_FIELD).and_then(Value::as_u64).unwrap_or(0);
     DecisionOrder {
         answered_at,

@@ -3,6 +3,7 @@
 use super::*;
 
 use super::cut::{ItemAttemptLookup, superseded_run_ids};
+use crate::approval_card::{ApprovalKind, ApprovalRow};
 use crate::fold_texts::{FOLD_KIND_GROUP, KEY_PREFIX, fold_counts_label, fold_key};
 use crate::thread_status::STATUS_WAITING;
 use crate::tool_row_texts as texts;
@@ -434,6 +435,16 @@ pub(crate) fn active_group_display(
         return None;
     }
     let tools = group_tools(group);
+    let running = tools
+        .iter()
+        .rev()
+        .find(|row| row.item_status.as_deref() == Some(STATUS_RUNNING) && !tool_declined(row))
+        .copied();
+    if running.is_none()
+        && let Some(approval) = last_declined_request_without_call(group, &tools)
+    {
+        return Some(declined_request_group_display(approval, &tools));
+    }
     let last_tool = tools.last().copied()?;
     if last_tool.kind != ToolRowKind::Error && tool_failed(last_tool) {
         let note_label = note_label?;
@@ -445,12 +456,7 @@ pub(crate) fn active_group_display(
             hides_note: true,
         });
     }
-    let selected = tools
-        .iter()
-        .rev()
-        .find(|row| row.item_status.as_deref() == Some(STATUS_RUNNING) && !tool_declined(row))
-        .copied()
-        .unwrap_or(last_tool);
+    let selected = running.unwrap_or(last_tool);
     if selected.kind == ToolRowKind::Reasoning {
         return Some(thought_group_display(selected));
     }
@@ -461,6 +467,38 @@ pub(crate) fn active_group_display(
         note_control: false,
         hides_note: false,
     })
+}
+
+fn last_declined_request_without_call<'a>(
+    group: &'a [GroupMember<'a>],
+    tools: &[&ToolRow],
+) -> Option<&'a ApprovalRow> {
+    let Some(GroupMember::Approval(approval)) = group.last() else {
+        return None;
+    };
+    if !approval.is_declined() {
+        return None;
+    }
+    let has_call = approval
+        .tool_item_id
+        .as_deref()
+        .is_some_and(|id| tools.iter().any(|tool| tool.item_id == id));
+    (!has_call).then_some(*approval)
+}
+
+fn declined_request_group_display(
+    approval: &ApprovalRow,
+    tools: &[&ToolRow],
+) -> ActiveGroupDisplay {
+    ActiveGroupDisplay {
+        label: ApprovalKind::from_wire(&approval.kind)
+            .kind_word()
+            .to_string(),
+        above: last_thought_text(tools),
+        state_mark: Some(ToolStateMark::Declined),
+        note_control: false,
+        hides_note: false,
+    }
 }
 
 fn thought_group_display(selected: &ToolRow) -> ActiveGroupDisplay {

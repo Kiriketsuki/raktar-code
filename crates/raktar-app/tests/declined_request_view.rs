@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use gpui::TestAppContext;
 use raktar_app::route_view::ThreadData;
+use raktar_app::timeline_folds::FoldKind;
 use raktar_app::timeline_history::HistoryPageOutcome;
 use raktar_app::timeline_model::{HistoryApplyChange, TimelineModel};
 use raktar_app::timeline_rows::TimelineRow;
-use raktar_app::tool_rows::ToolStateMark;
+use raktar_app::tool_rows::{ToolRowKind, ToolStateMark};
 use raktar_client::ThreadPhase;
 use serde_json::{Value, json};
 use support::composer;
@@ -419,4 +420,117 @@ fn p4_older_history_page_links_call_row_to_newer_declined_request() {
     let final_after = row_index_by_id(model.rows(), FINAL_ITEM_ID).expect("final message row");
     let req_after = request_row_index(model.rows(), REQ_LINKED_ID).expect("declined request row");
     assert!(req_after > final_after);
+}
+
+fn active_model(items: Vec<Value>) -> TimelineModel {
+    let data = ThreadData {
+        thread_id: composer::THREAD_ID.to_string(),
+        revision: 1,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: None,
+        note: None,
+        projection: Some(Arc::new(projection(
+            vec![run_value(STATUS_RUNNING, false)],
+            items,
+            None,
+        ))),
+        item_overrides: None,
+    };
+    let mut model = TimelineModel::new();
+    let _ = model.open_thread(Some(composer::THREAD_ID.to_string()));
+    let _ = model.apply_thread_data(Some(&data));
+    model
+}
+
+fn request_with_kind(ordinal: u64, request_id: &str, kind: &str, link: Option<&str>) -> Value {
+    let mut item = request_item(ordinal, request_id, Some(DECISION_DECLINE), link);
+    if let Some(body) = item.get_mut("body").and_then(Value::as_object_mut) {
+        body.insert("kind".to_string(), json!(kind));
+    }
+    item
+}
+
+fn group_fold(model: &TimelineModel) -> &raktar_app::timeline_folds::FoldRow {
+    model
+        .rows()
+        .iter()
+        .find_map(|row| match row {
+            TimelineRow::Fold(fold) if fold.kind == FoldKind::Group => Some(fold),
+            _ => None,
+        })
+        .expect("group fold")
+}
+
+fn assert_active_declined_case(
+    case_name: &str,
+    prior_item: Value,
+    req_kind: &str,
+    expected_label: &str,
+    expected_above: Option<&str>,
+) {
+    let items = vec![
+        message_item(ORD_USER, USER_ITEM_ID, "user", "Start run."),
+        prior_item,
+        request_with_kind(3, REQ_DECLINED_ID, req_kind, Some("missing-call")),
+    ];
+    let model = active_model(items);
+    let fold = group_fold(&model);
+    assert_eq!(fold.label, expected_label, "{case_name}");
+    assert_eq!(fold.above.as_deref(), expected_above, "{case_name}");
+    assert_eq!(
+        fold.state_mark,
+        Some(ToolStateMark::Declined),
+        "{case_name}"
+    );
+    assert!(!fold.activity_note, "{case_name}");
+    assert!(fold.aria_label.ends_with(LABEL_DECLINED), "{case_name}");
+    let has_thinking = model
+        .rows()
+        .iter()
+        .any(|row| matches!(row, TimelineRow::Tool(tool) if tool.kind == ToolRowKind::Thinking));
+    assert!(has_thinking, "note must stay visible: {case_name}");
+}
+
+#[test]
+fn p2_active_group_ending_with_declined_request_without_call_shows_kind_and_keeps_note() {
+    let thought = timeline_item(
+        2,
+        "t1",
+        "reasoning",
+        STATUS_COMPLETED,
+        json!({"text": "Checking the diff."}),
+    );
+    assert_active_declined_case(
+        "completed_command",
+        command_item(2, CALL_ITEM_ID, STATUS_COMPLETED, CALL_TITLE),
+        "command",
+        "Command",
+        None,
+    );
+    assert_active_declined_case(
+        "thought_with_text",
+        thought,
+        "file change",
+        "File change",
+        Some("Checking the diff."),
+    );
+    assert_active_declined_case(
+        "failed_command",
+        command_item(2, CALL_ITEM_ID, "failed", CALL_TITLE),
+        "file read",
+        "File read",
+        None,
+    );
+    let running_items = vec![
+        message_item(ORD_USER, USER_ITEM_ID, "user", "Start run."),
+        command_item(2, CALL_ITEM_ID, STATUS_RUNNING, CALL_TITLE),
+        request_with_kind(3, REQ_DECLINED_ID, "command", None),
+    ];
+    let running_model = active_model(running_items);
+    let fold = group_fold(&running_model);
+    assert_eq!(fold.label, CALL_TITLE);
+    assert_eq!(fold.state_mark, Some(ToolStateMark::Running));
 }

@@ -189,8 +189,8 @@ impl MainWindow {
                 self.on_composer_send(cx);
                 return;
             }
-            ComposerEvent::TimelineScroll(action) => {
-                self.on_composer_scroll(*action, cx);
+            ComposerEvent::TimelineScroll { action, is_held } => {
+                self.on_composer_scroll(*action, *is_held, cx);
                 return;
             }
             ComposerEvent::FocusIn | ComposerEvent::FocusOut => {

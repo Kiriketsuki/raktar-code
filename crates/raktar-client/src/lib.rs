@@ -37,7 +37,7 @@ pub use catalog_view::{
 };
 pub use commands::{SEND_MESSAGE_RETRY_LIMIT, SEND_MESSAGE_TIME_LIMIT};
 pub use connection::{
-    ATTEMPT_TIME_LIMIT, ConnectionClient, ConnectionConfig, FIRST_LIVE_TIME_LIMIT,
+    ATTEMPT_TIME_LIMIT, AttemptTiming, ConnectionClient, ConnectionConfig, FIRST_LIVE_TIME_LIMIT,
     SESSION_START_RETRY_DELAY, StartupTokenSource,
 };
 pub use error::{ClientError, ClientErrorKind, CommandRefusal};

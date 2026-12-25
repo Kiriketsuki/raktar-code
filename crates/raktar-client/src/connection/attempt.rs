@@ -27,6 +27,24 @@ pub const FIRST_LIVE_TIME_LIMIT: Duration = Duration::from_secs(75);
 /// Wait between session start retries while the server answers unavailable.
 pub const SESSION_START_RETRY_DELAY: Duration = Duration::from_millis(500);
 
+/// Intervals of one local connection attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttemptTiming {
+    pub setup_limit: Duration,
+    pub first_live_limit: Duration,
+    pub session_start_retry_delay: Duration,
+}
+
+impl Default for AttemptTiming {
+    fn default() -> Self {
+        Self {
+            setup_limit: ATTEMPT_TIME_LIMIT,
+            first_live_limit: FIRST_LIVE_TIME_LIMIT,
+            session_start_retry_delay: SESSION_START_RETRY_DELAY,
+        }
+    }
+}
+
 /// Supplies a fresh startup token for each session start.
 pub type StartupTokenSource =
     Box<dyn Fn() -> Result<StartupToken, ClientError> + Send + Sync + 'static>;
@@ -47,6 +65,7 @@ pub(super) fn spawn_attempt(
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
     kept_identity: KeptIdentity,
+    timing: AttemptTiming,
 ) -> tokio::task::JoinHandle<AttemptResult> {
     tokio::spawn(attempt_connection(
         http.clone(),
@@ -54,6 +73,7 @@ pub(super) fn spawn_attempt(
         startup_token_source,
         session,
         kept_identity,
+        timing,
     ))
 }
 
@@ -63,9 +83,17 @@ async fn attempt_connection(
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
     kept_identity: KeptIdentity,
+    timing: AttemptTiming,
 ) -> AttemptResult {
-    let limit = AttemptLimit::start(ATTEMPT_TIME_LIMIT);
-    let setup = setup_connection(http, base_url, startup_token_source, session, kept_identity);
+    let limit = AttemptLimit::start(timing.setup_limit);
+    let setup = setup_connection(
+        http,
+        base_url,
+        startup_token_source,
+        session,
+        kept_identity,
+        timing.session_start_retry_delay,
+    );
     let (mut socket, session, identity) = match limit.run(setup).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return Err(error),
@@ -76,7 +104,7 @@ async fn attempt_connection(
             ));
         }
     };
-    let live_limit = AttemptLimit::start(FIRST_LIVE_TIME_LIMIT);
+    let live_limit = AttemptLimit::start(timing.first_live_limit);
     let snapshot = first_environment_snapshot(&mut socket, &identity);
     match live_limit.run(snapshot).await {
         Ok(Ok(())) => Ok(ReadyConnection { socket, session }),
@@ -111,11 +139,12 @@ async fn setup_connection(
     startup_token_source: SharedTokenSource,
     session: Option<SessionToken>,
     kept_identity: KeptIdentity,
+    retry_delay: Duration,
 ) -> Result<(Socket, SessionToken, String), ClientError> {
     let identity = read_card_identity(&http, &kept_identity).await?;
     let session = match session {
         Some(token) => token,
-        None => start_session_with_retry(&http, &startup_token_source).await?,
+        None => start_session_with_retry(&http, &startup_token_source, retry_delay).await?,
     };
     let pass = http.request_pass(&session).await?.pass;
     let socket = Socket::open(&base_url, &pass).await?;
@@ -180,6 +209,7 @@ async fn first_environment_snapshot(
 async fn start_session_with_retry(
     http: &HttpClient,
     startup_token_source: &SharedTokenSource,
+    retry_delay: Duration,
 ) -> Result<SessionToken, ClientError> {
     loop {
         let startup_token = startup_token_source().map_err(|_| {
@@ -188,7 +218,7 @@ async fn start_session_with_retry(
         match http.start_session(&startup_token).await {
             Ok(reply) => return Ok(reply.session_token),
             Err(error) if retries_session_start(&error) => {
-                tokio::time::sleep(SESSION_START_RETRY_DELAY).await;
+                tokio::time::sleep(retry_delay).await;
             }
             Err(error) => return Err(error),
         }

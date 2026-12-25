@@ -255,7 +255,7 @@ The file name is `raktar-<version>-linux-x64.tar.gz`.
 The file `raktar-<version>-linux-x64.tar.gz.sha256` stands beside the archive.
 The workflow uploads `window_picture_check` as a separate artifact and never puts it in the archive.
 
-The `prove` job runs in a clean `ubuntu:22.04` container with no Rust toolchain.
+The `prove` job runs in a clean `ubuntu:26.04` container with no Rust toolchain.
 It downloads the archive and `window_picture_check`, checks the SHA-256 hash and unpacks the archive.
 It installs only the runtime libraries that `README.md` names and checks `ldd` on the binaries.
 Then it installs Xvfb and screenshot capture tools, starts `raktar` under Xvfb, waits for the local server ready line and saves one picture.

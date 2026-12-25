@@ -210,8 +210,10 @@ jobs:
     name: Prove the Linux package
     needs: package
     if: ${{ always() && needs.package.result == 'success' && !cancelled() }}
-    runs-on: ubuntu-22.04
-    container: ubuntu:22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --shm-size=512m
     timeout-minutes: 20
     permissions:
       contents: read
@@ -320,6 +322,7 @@ jobs:
           out_dir="${RUNNER_TEMP}/linux-proof/artifact"
           log_dir="${out_dir}/logs"
           data_dir="${RUNNER_TEMP}/linux-proof/xdg-data"
+          runtime_dir="${RUNNER_TEMP}/linux-proof/xdg-runtime"
           picture_name="linux-package-window.png"
           picture_path="${out_dir}/${picture_name}"
           summary_path="${out_dir}/summary.md"
@@ -331,8 +334,9 @@ jobs:
           picture_wait_seconds=25
           close_wait_seconds=15
 
-          rm -rf "$out_dir" "$data_dir"
-          mkdir -p "$out_dir" "$log_dir" "$data_dir"
+          rm -rf "$out_dir" "$data_dir" "$runtime_dir"
+          mkdir -p "$out_dir" "$log_dir" "$data_dir" "$runtime_dir"
+          chmod 700 "$runtime_dir"
           : > "$summary_path"
 
           app_pid=""
@@ -432,7 +436,7 @@ jobs:
             sleep "$poll_interval"
           done
 
-          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" XDG_DATA_HOME="$data_dir" XDG_SESSION_TYPE="x11" setsid "$app_bin" \
+          env -u WAYLAND_DISPLAY DISPLAY="$x11_display" XDG_DATA_HOME="$data_dir" XDG_RUNTIME_DIR="$runtime_dir" XDG_SESSION_TYPE="x11" setsid "$app_bin" \
             >"${log_dir}/app-stdout.log" 2>"${log_dir}/app-stderr.log" &
           app_pid=$!
           app_sid="$app_pid"

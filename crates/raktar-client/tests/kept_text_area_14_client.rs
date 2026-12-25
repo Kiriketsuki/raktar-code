@@ -15,7 +15,7 @@ use common::{
 };
 use raktar_client::{
     ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate, FailureReason,
-    KeepAliveTiming,
+    KeepAliveTiming, SEND_MESSAGE_TIME_LIMIT,
 };
 use raktar_wire::{ENVIRONMENT_STREAM, Envelope, EnvelopeKind, SESSION_START, StartupToken};
 use serde_json::json;
@@ -30,6 +30,7 @@ const SOCKET_CLOSED_EVENT: &str = "socket-closed";
 const ENVIRONMENT_MISMATCH_TEXT: &str = "environment mismatch";
 const FIRST_SOCKET_INDEX: usize = 1;
 const SECOND_SOCKET_INDEX: usize = 2;
+const EXPECTED_SEND_MESSAGE_LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(400);
 
 type FrameLog = Arc<Mutex<Vec<String>>>;
@@ -224,4 +225,11 @@ fn a49_b157_reconnect_snapshot_mismatch_closes_second_socket_before_shutdown() {
     assert!(frames_after_mismatch.lock().expect("frames").is_empty());
     assert!(updates.recv_timeout(QUIET).is_err());
     client.shutdown().expect("shutdown");
+}
+
+// Companion to b144_e46_send_message_try_reaches_its_limit_and_reports_unconfirmed in commands.rs.
+// That test proves a try ends at its limit, and connection/driver.rs passes SEND_MESSAGE_TIME_LIMIT.
+#[test]
+fn a42_b144_e46_send_message_time_limit_is_60_seconds() {
+    assert_eq!(SEND_MESSAGE_TIME_LIMIT, EXPECTED_SEND_MESSAGE_LIMIT);
 }

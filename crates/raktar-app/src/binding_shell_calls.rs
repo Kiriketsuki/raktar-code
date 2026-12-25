@@ -13,6 +13,7 @@ use crate::app_lifecycle::with_shell;
 use crate::command_runner::CommandRunner;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{ShellCommand, ShellEvent, ShellHandle, ShellWorkerError};
+use crate::shell_targeted::{ExpectedIdentity, TargetedShellCommand, TargetedShellHandle};
 
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 const BAD_BINDING_RULE_MESSAGE: &str = "the binding rule could not be encoded";
@@ -70,7 +71,7 @@ pub(crate) fn run_binding_shell_command(
     }
 }
 
-impl ShellHandle {
+impl TargetedShellHandle<'_> {
     pub fn start_keyboard_binding_save(
         &self,
         command_id: String,
@@ -82,7 +83,7 @@ impl ShellHandle {
             binding,
             replaced_binding,
         };
-        self.send_command(ShellCommand::KeyboardBinding(cmd))
+        self.send_action(TargetedShellCommand::KeyboardBinding(cmd))
     }
 
     pub fn start_keyboard_binding_reset(
@@ -96,7 +97,43 @@ impl ShellHandle {
             default_binding,
             replaced_binding,
         };
-        self.send_command(ShellCommand::KeyboardBinding(cmd))
+        self.send_action(TargetedShellCommand::KeyboardBinding(cmd))
+    }
+}
+
+impl ShellHandle {
+    pub fn start_keyboard_binding_save(
+        &self,
+        command_id: String,
+        binding: BindingRule,
+        replaced_binding: Option<BindingRule>,
+    ) -> Result<(), ShellWorkerError> {
+        let cmd = BindingShellCommand::Save {
+            command_id,
+            binding,
+            replaced_binding,
+        };
+        self.send_command(ShellCommand::Targeted {
+            expected_identity: ExpectedIdentity::Any,
+            action: Box::new(TargetedShellCommand::KeyboardBinding(cmd)),
+        })
+    }
+
+    pub fn start_keyboard_binding_reset(
+        &self,
+        command_id: String,
+        default_binding: BindingRule,
+        replaced_binding: BindingRule,
+    ) -> Result<(), ShellWorkerError> {
+        let cmd = BindingShellCommand::Reset {
+            command_id,
+            default_binding,
+            replaced_binding,
+        };
+        self.send_command(ShellCommand::Targeted {
+            expected_identity: ExpectedIdentity::Any,
+            action: Box::new(TargetedShellCommand::KeyboardBinding(cmd)),
+        })
     }
 }
 

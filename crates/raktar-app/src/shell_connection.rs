@@ -93,6 +93,8 @@ pub struct LocalConnectionShell {
     view: LocalConnectionView,
     forwarded_ready: bool,
     forwarded_address: Option<String>,
+    last_connected_address: Option<String>,
+    pending_address_confirmation: bool,
     streams: Option<StreamController>,
     catalog_subscription: Option<Subscription<CatalogStreamEvent>>,
     thread_subscription: Option<Subscription<ThreadStreamEvent>>,
@@ -118,6 +120,8 @@ impl LocalConnectionShell {
             view: LocalConnectionView::initial(),
             forwarded_ready: false,
             forwarded_address: None,
+            last_connected_address: None,
+            pending_address_confirmation: false,
             streams: None,
             catalog_subscription: None,
             thread_subscription: None,
@@ -217,6 +221,8 @@ impl LocalConnectionShell {
         self.updates = None;
         self.forwarded_ready = false;
         self.forwarded_address = None;
+        self.last_connected_address = None;
+        self.pending_address_confirmation = false;
         self.last_profile_generation = 0;
         self.view = self.view.clone().apply_effects(&effects);
         Ok(effects)
@@ -246,9 +252,25 @@ impl LocalConnectionShell {
         }
     }
 
+    /// Whether the shell identity matches an expected window identity.
+    pub(crate) fn identity_matches(&self, expected: Option<&str>) -> bool {
+        if self.pending_address_confirmation {
+            return false;
+        }
+        let Some(expected) = crate::thread_data::non_empty_identity(expected) else {
+            return false;
+        };
+        crate::thread_data::non_empty_identity(self.view.identity.as_deref()) == Some(expected)
+    }
+
     /// Ask the server for one thread while the open route stays unchanged.
     pub fn lookup_thread(&mut self, thread_id: String, _first_message_id: Option<String>) {
         if self.thread_lookups.contains_key(&thread_id) {
+            return;
+        }
+        if self.view.state != ConnectionState::Connected {
+            let env = self.view.identity.clone();
+            self.push_lookup_notice(env, thread_id, PromotingAnswer::NoAnswerYet);
             return;
         }
         let Some(client) = self.client.as_ref() else {
@@ -266,18 +288,10 @@ impl LocalConnectionShell {
                 );
             }
             Err(error) if is_unknown_thread_client(&error) => {
-                self.stream_notices.push(StreamNotice::ThreadLookup {
-                    environment_id,
-                    thread_id,
-                    answer: PromotingAnswer::UnknownThread,
-                });
+                self.push_lookup_notice(environment_id, thread_id, PromotingAnswer::UnknownThread);
             }
             Err(_) => {
-                self.stream_notices.push(StreamNotice::ThreadLookup {
-                    environment_id,
-                    thread_id,
-                    answer: PromotingAnswer::NoAnswerYet,
-                });
+                self.push_lookup_notice(environment_id, thread_id, PromotingAnswer::NoAnswerYet);
             }
         }
     }
@@ -313,8 +327,14 @@ impl LocalConnectionShell {
                 pending.push(update);
             }
         }
+        let mut saw_connected = false;
         for update in pending {
+            saw_connected |= update.state == ConnectionState::Connected;
             self.view = self.view.clone().apply_update(update);
+        }
+        if saw_connected && self.view.state == ConnectionState::Connected {
+            self.pending_address_confirmation = false;
+            self.last_connected_address = self.forwarded_address.clone();
         }
         let new_identity = self.view.identity.clone();
         if crate::composer_model::changed_environment_identity(
@@ -332,21 +352,9 @@ impl LocalConnectionShell {
 
     fn reset_streams_for_identity_change(&mut self) {
         self.identity_changed = true;
-        if let Some(subscription) = self.catalog_subscription.take()
-            && let Err(error) = subscription.unsubscribe()
-        {
-            log_unsubscribe_error("catalog", &error);
-        }
-        if let Some(subscription) = self.thread_subscription.take()
-            && let Err(error) = subscription.unsubscribe()
-        {
-            log_unsubscribe_error("thread", &error);
-        }
-        for (_, lookup) in std::mem::take(&mut self.thread_lookups) {
-            if let Err(error) = lookup.subscription.unsubscribe() {
-                log_unsubscribe_error("thread_lookup", &error);
-            }
-        }
+        unsubscribe_slot(&mut self.catalog_subscription, "catalog");
+        unsubscribe_slot(&mut self.thread_subscription, "thread");
+        self.close_thread_lookups();
         self.last_catalog = None;
         self.last_catalog_revision = None;
         self.last_thread = None;
@@ -359,6 +367,9 @@ impl LocalConnectionShell {
         }
         if let Some(controller) = self.streams.as_mut() {
             controller.set_identity(self.view.identity.as_deref());
+            if self.view.state != ConnectionState::Connected {
+                controller.connection_lost(Instant::now());
+            }
         }
         if self.last_connection == ConnectionState::Connected {
             self.last_connection = ConnectionState::Connecting;
@@ -399,6 +410,14 @@ impl LocalConnectionShell {
             self.start_client(address)?;
         }
         if !self.forwarded_ready || self.forwarded_address.as_deref() != Some(address) {
+            if self
+                .last_connected_address
+                .as_deref()
+                .is_some_and(|old| old != address)
+            {
+                self.poll_updates();
+                self.pending_address_confirmation = true;
+            }
             if let Some(client) = self.client.as_ref() {
                 client.set_server_ready_at(address)?;
             }
@@ -432,7 +451,7 @@ impl LocalConnectionShell {
         self.updates = Some(updates);
         self.last_profile_generation = 0;
         let now = Instant::now();
-        let mut controller = StreamController::new();
+        let mut controller = StreamController::new_disconnected();
         let mut actions = controller.start(now);
         if let Some(thread_id) = self.desired_thread_id.clone() {
             actions.extend(controller.route_changed(Some(thread_id), now));
@@ -462,6 +481,7 @@ impl LocalConnectionShell {
         if previous == ConnectionState::Connected && state != ConnectionState::Connected {
             self.close_catalog_subscription();
             self.close_thread_subscription();
+            self.close_thread_lookups();
             self.apply_to_controller(|controller| controller.connection_lost(now));
         } else if state == ConnectionState::Connected {
             self.sync_client_profile();
@@ -481,31 +501,44 @@ impl LocalConnectionShell {
                 LookupOutcome::Keep => {}
                 LookupOutcome::Answer(answer) => {
                     let environment_id = self
-                        .thread_lookups
-                        .remove(&thread_id)
-                        .map(|lookup| {
-                            let env = lookup.environment_id;
-                            if let Err(error) = lookup.subscription.unsubscribe() {
-                                log_unsubscribe_error("thread_lookup", &error);
-                            }
-                            env
-                        })
+                        .remove_thread_lookup(&thread_id)
                         .unwrap_or_else(|| self.view.identity.clone());
-                    self.stream_notices.push(StreamNotice::ThreadLookup {
-                        environment_id,
-                        thread_id,
-                        answer,
-                    });
+                    self.push_lookup_notice(environment_id, thread_id, answer);
                 }
                 LookupOutcome::Drop => {
-                    if let Some(lookup) = self.thread_lookups.remove(&thread_id)
-                        && let Err(error) = lookup.subscription.unsubscribe()
-                    {
-                        log_unsubscribe_error("thread_lookup", &error);
-                    }
+                    let _ = self.remove_thread_lookup(&thread_id);
                 }
             }
         }
+    }
+
+    fn close_thread_lookups(&mut self) {
+        for (_, lookup) in std::mem::take(&mut self.thread_lookups) {
+            if let Err(error) = lookup.subscription.unsubscribe() {
+                log_unsubscribe_error("thread_lookup", &error);
+            }
+        }
+    }
+
+    fn remove_thread_lookup(&mut self, thread_id: &str) -> Option<Option<String>> {
+        let lookup = self.thread_lookups.remove(thread_id)?;
+        if let Err(error) = lookup.subscription.unsubscribe() {
+            log_unsubscribe_error("thread_lookup", &error);
+        }
+        Some(lookup.environment_id)
+    }
+
+    fn push_lookup_notice(
+        &mut self,
+        environment_id: Option<String>,
+        thread_id: String,
+        answer: PromotingAnswer,
+    ) {
+        self.stream_notices.push(StreamNotice::ThreadLookup {
+            environment_id,
+            thread_id,
+            answer,
+        });
     }
 
     fn poll_environment_events(&mut self, now: Instant) {
@@ -560,37 +593,11 @@ impl LocalConnectionShell {
     }
 
     fn drain_catalog_events(&mut self, now: Instant) {
-        let mut events = Vec::new();
-        let mut receiver_closed = false;
-        let mut terminal = false;
-        let mut delivery_profile = None;
-        if let Some(subscription) = self.catalog_subscription.as_mut() {
-            loop {
-                match poll_subscription(subscription) {
-                    Polled::Event(event) => {
-                        terminal = is_terminal_catalog(&event);
-                        events.push(event);
-                        if terminal {
-                            break;
-                        }
-                    }
-                    Polled::Closed => {
-                        receiver_closed = true;
-                        break;
-                    }
-                    Polled::Pending => break,
-                }
-            }
-            if !events.is_empty() {
-                delivery_profile = subscription.profile_stamp();
-            }
-        }
-        if receiver_closed {
-            events.push(CatalogStreamEvent::Closed);
-        }
-        if receiver_closed || terminal {
-            self.catalog_subscription = None;
-        }
+        let (events, delivery_profile) = drain_subscription(
+            &mut self.catalog_subscription,
+            is_terminal_catalog,
+            CatalogStreamEvent::Closed,
+        );
         if events.is_empty() {
             return;
         }
@@ -603,33 +610,11 @@ impl LocalConnectionShell {
     }
 
     fn drain_thread_events(&mut self, now: Instant) {
-        let mut events = Vec::new();
-        let mut receiver_closed = false;
-        let mut terminal = false;
-        if let Some(subscription) = self.thread_subscription.as_mut() {
-            loop {
-                match poll_subscription(subscription) {
-                    Polled::Event(event) => {
-                        terminal = is_terminal_thread(&event);
-                        events.push(event);
-                        if terminal {
-                            break;
-                        }
-                    }
-                    Polled::Closed => {
-                        receiver_closed = true;
-                        break;
-                    }
-                    Polled::Pending => break,
-                }
-            }
-        }
-        if receiver_closed {
-            events.push(ThreadStreamEvent::Closed);
-        }
-        if receiver_closed || terminal {
-            self.thread_subscription = None;
-        }
+        let (events, _) = drain_subscription(
+            &mut self.thread_subscription,
+            is_terminal_thread,
+            ThreadStreamEvent::Closed,
+        );
         for event in events {
             self.apply_to_controller(|controller| controller.thread_event(event, now));
         }
@@ -678,6 +663,9 @@ impl LocalConnectionShell {
 
     fn subscribe_thread(&mut self, thread_id: &str, cursor: Option<u64>, stream_text: bool) {
         self.close_thread_subscription();
+        if self.view.state != ConnectionState::Connected {
+            return;
+        }
         let result = self
             .client
             .as_ref()
@@ -732,20 +720,16 @@ impl LocalConnectionShell {
                 thread_ids: deleted,
             });
         }
-        let revision = controller.catalog_revision();
-        let catalog = if self.last_catalog_revision == Some(revision) {
-            None
-        } else {
-            Some(controller.catalog_data())
-        };
-        if let Some(catalog) = catalog {
-            self.last_catalog_revision = Some(revision);
-            let stamped = (environment_id, catalog.clone());
+        let rev = controller.catalog_revision();
+        if self.last_catalog_revision != Some(rev) {
+            self.last_catalog_revision = Some(rev);
+            let stamped = (environment_id, controller.catalog_data());
             if self.last_catalog.as_ref() != Some(&stamped) {
-                self.last_catalog = Some(stamped.clone());
+                let (env, data) = stamped.clone();
+                self.last_catalog = Some(stamped);
                 self.stream_notices.push(StreamNotice::Catalog {
-                    environment_id: stamped.0,
-                    data: stamped.1,
+                    environment_id: env,
+                    data,
                 });
             }
         }
@@ -761,6 +745,45 @@ impl LocalConnectionShell {
 #[cfg(test)]
 #[path = "shell_connection_tests.rs"]
 mod tests;
+
+fn drain_subscription<T>(
+    slot: &mut Option<Subscription<T>>,
+    is_terminal: fn(&T) -> bool,
+    closed: T,
+) -> (Vec<T>, Option<ProfileStamp>) {
+    let (mut events, mut closed_rx, mut term, mut profile) = (Vec::new(), false, false, None);
+    if let Some(sub) = slot.as_mut() {
+        while !term {
+            match poll_subscription(sub) {
+                Polled::Event(event) => {
+                    term = is_terminal(&event);
+                    events.push(event);
+                }
+                Polled::Closed => {
+                    closed_rx = true;
+                    break;
+                }
+                Polled::Pending => break,
+            }
+        }
+        profile = (!events.is_empty()).then(|| sub.profile_stamp()).flatten();
+    }
+    if closed_rx {
+        events.push(closed);
+    }
+    if closed_rx || term {
+        *slot = None;
+    }
+    (events, profile)
+}
+
+fn unsubscribe_slot<T>(slot: &mut Option<Subscription<T>>, stream: &str) {
+    if let Some(subscription) = slot.take()
+        && let Err(error) = subscription.unsubscribe()
+    {
+        log_unsubscribe_error(stream, &error);
+    }
+}
 
 fn log_unsubscribe_error(stream: &str, error: &ClientError) {
     crate::app_log_writer::log_event(

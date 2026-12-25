@@ -129,6 +129,7 @@ pub struct StreamController {
     identity: Option<String>,
     profile: Option<ProfileStamp>,
     deleted_threads: Vec<String>,
+    connection_available: bool,
 }
 
 impl Default for StreamController {
@@ -153,7 +154,14 @@ impl StreamController {
             identity: None,
             profile: None,
             deleted_threads: Vec::new(),
+            connection_available: true,
         }
+    }
+
+    pub fn new_disconnected() -> Self {
+        let mut controller = Self::new();
+        controller.connection_available = false;
+        controller
     }
 
     /// Current server identity tracked by the stream controller.
@@ -242,7 +250,13 @@ impl StreamController {
                 retry: RetryState::new(),
                 title: None,
             };
-            apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut actions);
+            if self.connection_available {
+                apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut actions);
+            } else {
+                apply_thread_view(&mut stream, ThreadEvent::ViewOpened, now, &mut Vec::new());
+                apply_thread_view(&mut stream, ThreadEvent::StreamClosed, now, &mut Vec::new());
+                stream.subscription_open = false;
+            }
             self.thread = Some(stream);
         }
         self.refresh_thread_cache(true, None);
@@ -352,6 +366,7 @@ impl StreamController {
 
     /// The connection dropped. Keep the content and mark both views held. Spec 14 B8.
     pub fn connection_lost(&mut self, now: Instant) -> Vec<StreamAction> {
+        self.connection_available = false;
         self.catalog_subscription_open = false;
         self.catalog_retry.clear();
         let mut actions = Vec::new();
@@ -367,6 +382,7 @@ impl StreamController {
 
     /// The connection is connected again. Resume streams that closed. Spec 14 B15 and B19.
     pub fn connection_ready(&mut self, now: Instant) -> Vec<StreamAction> {
+        self.connection_available = true;
         let mut actions = Vec::new();
         if !self.catalog_subscription_open {
             self.catalog_retry.clear();
@@ -416,6 +432,9 @@ impl StreamController {
     }
 
     fn retry_thread(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        if !self.connection_available {
+            return;
+        }
         let due = self.thread.as_ref().is_some_and(|stream| {
             !stream.subscription_open
                 && stream.retry.due(now)
@@ -428,6 +447,9 @@ impl StreamController {
     }
 
     fn resubscribe_absent_thread(&mut self, now: Instant, actions: &mut Vec<StreamAction>) {
+        if !self.connection_available {
+            return;
+        }
         let Some(stream) = self.thread.as_ref() else {
             return;
         };

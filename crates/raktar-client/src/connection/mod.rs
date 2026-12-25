@@ -7,13 +7,12 @@ use std::fmt;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, Sender};
 
-use raktar_wire::SessionToken;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::catalog_view::ProfileStamp;
-use crate::commands::{CommandRequest, ConnectionSignal};
+use crate::commands::{CommandRequest, ConnectionSignal, SessionTarget};
 use crate::error::ClientError;
 use crate::http::HttpClient;
 use crate::read_call::ReadRequest;
@@ -85,7 +84,7 @@ struct ConnectionLoop {
     controls: UnboundedReceiver<ClientControl>,
     supervisor: Supervisor,
     last_update: Option<ConnectionUpdate>,
-    session: Option<SessionToken>,
+    session: Option<SessionTarget>,
     socket: Option<Socket>,
     attempt: Option<JoinHandle<AttemptResult>>,
     timing: KeepAliveTiming,

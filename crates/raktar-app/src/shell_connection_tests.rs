@@ -10,6 +10,23 @@ use serde_json::json;
 use super::*;
 use crate::launcher::LauncherConfig;
 
+impl LocalConnectionShell {
+    pub(crate) fn install_test_updates(
+        &mut self,
+        updates: Receiver<ConnectionUpdate>,
+        identity: Option<&str>,
+    ) {
+        self.updates = Some(updates);
+        self.view = self.view.clone().apply_update(ConnectionUpdate {
+            state: ConnectionState::Connected,
+            failure: None,
+            retry_delay: None,
+            identity: identity.map(str::to_string),
+        });
+        self.last_connection = ConnectionState::Connected;
+    }
+}
+
 fn test_shell() -> LocalConnectionShell {
     let dir = std::env::temp_dir().join(format!("raktar-shell-conn-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
@@ -147,4 +164,78 @@ fn b160_b161_same_identity_keeps_last_thread_and_last_catalog() {
     let (env, catalog) = shell.last_catalog.as_ref().expect("kept catalog");
     assert_eq!(env.as_deref(), Some("env-a"));
     assert_eq!(catalog.phase, CatalogPhase::Live);
+}
+
+#[test]
+fn case2_identity_matches_checks_identity_and_pending_address_confirmation() {
+    let mut shell = test_shell();
+    let tx = seed_old_identity(&mut shell);
+    shell.forwarded_address = Some("http://127.0.0.1:4100".to_string());
+    shell.last_connected_address = Some("http://127.0.0.1:4100".to_string());
+    shell.pending_address_confirmation = false;
+
+    assert!(shell.identity_matches(Some("env-a")));
+    assert!(!shell.identity_matches(Some("env-b")));
+    assert!(!shell.identity_matches(None));
+    assert!(!shell.identity_matches(Some("   ")));
+
+    shell.pending_address_confirmation = true;
+    assert!(!shell.identity_matches(Some("env-a")));
+
+    shell.forwarded_address = Some("http://127.0.0.1:4200".to_string());
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+    })
+    .expect("send connected confirmation");
+    shell.poll_updates();
+
+    assert!(!shell.pending_address_confirmation);
+    assert_eq!(
+        shell.last_connected_address.as_deref(),
+        Some("http://127.0.0.1:4200")
+    );
+    assert!(shell.identity_matches(Some("env-a")));
+}
+
+#[test]
+fn case4_no_thread_subscription_or_lookup_while_disconnected() {
+    let mut shell = test_shell();
+    let tx = seed_old_identity(&mut shell);
+    shell.view = shell.view.clone().apply_update(ConnectionUpdate {
+        state: ConnectionState::Connecting,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+    });
+    shell.apply_connection_state(ConnectionState::Connecting, Instant::now());
+    let _ = shell.take_stream_notices();
+
+    shell.lookup_thread("t1".to_string(), None);
+    assert!(shell.thread_lookups.is_empty());
+    let notices = shell.take_stream_notices();
+    assert!(matches!(
+        notices.as_slice(),
+        [StreamNotice::ThreadLookup {
+            environment_id: Some(env),
+            thread_id,
+            answer: PromotingAnswer::NoAnswerYet,
+        }] if env == "env-a" && thread_id == "t1"
+    ));
+
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connecting,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-b".to_string()),
+    })
+    .expect("send disconnected identity change");
+    shell.poll_updates();
+    assert!(shell.take_identity_changed());
+    let _ = shell.take_stream_notices();
+
+    shell.set_thread(Some("t1".to_string()));
+    assert!(shell.thread_subscription.is_none());
 }

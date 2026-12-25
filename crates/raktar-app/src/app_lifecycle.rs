@@ -19,6 +19,7 @@ use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{SaveBeforeSendError, SendSave};
 use crate::shell_runner::{ShellEvent, ShellHandle};
+use crate::shell_targeted::TargetedShellHandle;
 use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
 use crate::storage::{FileStateStore, LocalStateStore, PREFERENCES_FILE, app_data_dir};
 use crate::welcome_gate_model::LocalSettingsState;
@@ -227,15 +228,22 @@ pub(crate) fn retry_shell(cx: &App) -> Option<String> {
 }
 
 pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String> {
-    let runtime = cx.try_global::<AppRuntime>()?;
-    if runtime.window_replacement_pending {
-        return None;
-    }
-    let shell = runtime.shell.as_ref()?;
-    shell
+    active_shell(cx)?
         .set_thread(route)
         .err()
-        .map(|error| error.message().to_string())
+        .map(|e| e.message().to_string())
+}
+
+fn active_shell(cx: &App) -> Option<TargetedShellHandle<'_>> {
+    let rt = cx.try_global::<AppRuntime>()?;
+    if rt.window_replacement_pending {
+        return None;
+    }
+    Some(
+        rt.shell
+            .as_ref()?
+            .for_identity(rt.last_environment_identity.clone()),
+    )
 }
 
 pub(crate) fn start_project_create(
@@ -252,8 +260,8 @@ pub(crate) fn start_file_content_read(
     folder: String,
     file_path: String,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_file_content_read(read_id, folder, file_path)
+    with_shell(cx, |s| {
+        s.start_file_content_read(read_id, folder, file_path)
     })
 }
 
@@ -265,8 +273,8 @@ pub(crate) fn start_file_diff_read(
     previous_path: Option<String>,
     ignore_white_space: bool,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_file_diff_read(
+    with_shell(cx, |s| {
+        s.start_file_diff_read(
             read_id,
             folder,
             file_path,
@@ -282,13 +290,13 @@ pub(crate) fn start_history_page_read(
     thread_id: String,
     token: String,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_history_page_read(request_id, thread_id, token)
+    with_shell(cx, |s| {
+        s.start_history_page_read(request_id, thread_id, token)
     })
 }
 
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
-    with_shell(cx, |shell| shell.start_send_message(command_id, input))
+    with_shell(cx, |s| s.start_send_message(command_id, input))
 }
 
 pub(crate) fn start_set_thread_permission_mode(
@@ -296,8 +304,8 @@ pub(crate) fn start_set_thread_permission_mode(
     command_id: String,
     input: SetThreadPermissionModeInput,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_set_thread_permission_mode(command_id, input)
+    with_shell(cx, |s| {
+        s.start_set_thread_permission_mode(command_id, input)
     })
 }
 
@@ -307,8 +315,8 @@ pub(crate) fn start_edit_queued_message(
     attempt_id: u64,
     input: EditQueuedMessageInput,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_edit_queued_message(command_id, attempt_id, input)
+    with_shell(cx, |s| {
+        s.start_edit_queued_message(command_id, attempt_id, input)
     })
 }
 
@@ -317,25 +325,18 @@ pub(crate) fn start_remove_queued_message(
     command_id: String,
     input: RemoveQueuedMessageInput,
 ) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_remove_queued_message(command_id, input)
-    })
+    with_shell(cx, |s| s.start_remove_queued_message(command_id, input))
 }
 
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_create_thread(command_id, input))
+    with_shell(cx, |s| s.start_create_thread(command_id, input))
 }
 
 pub(crate) fn with_shell(
     cx: &App,
-    run: impl FnOnce(
-        &crate::shell_runner::ShellHandle,
-    ) -> Result<(), crate::shell_runner::ShellWorkerError>,
+    run: impl FnOnce(TargetedShellHandle<'_>) -> Result<(), crate::shell_runner::ShellWorkerError>,
 ) -> bool {
-    cx.try_global::<AppRuntime>()
-        .filter(|runtime| !runtime.window_replacement_pending)
-        .and_then(|runtime| runtime.shell.as_ref())
-        .is_some_and(|shell| run(shell).is_ok())
+    active_shell(cx).is_some_and(|s| run(s).is_ok())
 }
 
 pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThreadInput) -> bool {

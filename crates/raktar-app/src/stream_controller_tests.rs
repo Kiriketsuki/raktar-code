@@ -627,3 +627,87 @@ fn b161_identity_change_drops_thread_cache_catalog_and_retries_while_same_identi
             .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
     );
 }
+
+#[test]
+fn case4_route_changed_while_disconnected_emits_no_subscribe_and_resumes_on_same_identity() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    controller.set_identity(Some("env-a"));
+    open_live_thread(&mut controller, now);
+    let _ = controller.route_changed(None, now);
+    let _ = controller.connection_lost(now);
+
+    let actions = controller.route_changed(Some("t1".to_string()), now);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+    assert!(
+        controller
+            .tick(now + STREAM_RETRY_MAX)
+            .iter()
+            .all(|action| !matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+
+    let ready = controller.connection_ready(now + Duration::from_secs(1));
+    assert!(ready.iter().any(|action| matches!(
+        action,
+        StreamAction::SubscribeThread {
+            thread_id,
+            cursor: Some(4),
+            ..
+        } if thread_id == "t1"
+    )));
+}
+
+#[test]
+fn case4_route_changed_while_disconnected_dropped_on_identity_change() {
+    let now = Instant::now();
+    let mut controller = StreamController::new();
+    controller.set_identity(Some("env-a"));
+    open_live_thread(&mut controller, now);
+    let _ = controller.route_changed(None, now);
+    let _ = controller.connection_lost(now);
+
+    let actions = controller.route_changed(Some("t1".to_string()), now);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+    controller.set_identity(Some("env-b"));
+
+    let ready = controller.connection_ready(now + Duration::from_secs(1));
+    assert!(
+        ready
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeCatalog(None)))
+    );
+    assert!(
+        ready
+            .iter()
+            .all(|action| !matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+}
+
+#[test]
+fn case4_new_disconnected_emits_no_subscribe_on_route_change() {
+    let now = Instant::now();
+    let mut controller = StreamController::new_disconnected();
+    let actions = controller.route_changed(Some("t1".to_string()), now);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, StreamAction::SubscribeThread { .. }))
+    );
+    let ready = controller.connection_ready(now + Duration::from_secs(1));
+    assert!(ready.iter().any(|action| matches!(
+        action,
+        StreamAction::SubscribeThread {
+            thread_id,
+            cursor: None,
+            ..
+        } if thread_id == "t1"
+    )));
+}

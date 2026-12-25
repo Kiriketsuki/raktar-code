@@ -23,7 +23,8 @@ use crate::http::HttpClient;
 use crate::read_call::{ReadRequest, run_read};
 use crate::socket::{Socket, SocketMessage};
 use crate::streams::{
-    SubscriptionEntry, close_all_subscriptions, close_sink, route_envelope, take_subscription,
+    StreamTarget, SubscriptionEntry, close_all_subscriptions, close_sink, route_envelope,
+    take_subscription,
 };
 use crate::supervisor::{ConnectionState, ConnectionUpdate, Supervisor, SupervisorEffect};
 
@@ -119,7 +120,7 @@ impl ConnectionLoop {
     }
 
     fn publish(&mut self) {
-        self.publish_signal();
+        self.publish_signal(false);
         let update = self.supervisor.update();
         if self.last_update.as_ref() == Some(&update) {
             return;
@@ -131,24 +132,30 @@ impl ConnectionLoop {
         self.last_update = Some(update);
     }
 
-    fn publish_signal(&mut self) {
+    fn publish_signal(&mut self, address_changed: bool) {
         let ready = self.supervisor.state() == ConnectionState::Connected
             && self.socket.is_some()
             && self.session.is_some();
-        let session = if ready { self.session.clone() } else { None };
-        let failure = if self.supervisor.state() == ConnectionState::Failed {
-            self.supervisor.update().failure
-        } else {
-            None
-        };
+        let target = ready.then(|| self.session.clone()).flatten();
+        let failure = (self.supervisor.state() == ConnectionState::Failed)
+            .then(|| self.supervisor.update().failure)
+            .flatten();
         let current = self.signal.borrow().clone();
-        if current.ready == ready && current.session == session && current.failure == failure {
+        let address_generation = current
+            .address_generation
+            .saturating_add(u64::from(address_changed));
+        if !address_changed
+            && current.ready == ready
+            && current.target == target
+            && current.failure == failure
+        {
             return;
         }
         let next = ConnectionSignal {
             ready,
             generation: current.generation.saturating_add(1),
-            session,
+            address_generation,
+            target,
             failure,
         };
         let _ = self.signal.send_replace(next);
@@ -173,20 +180,26 @@ impl ConnectionLoop {
     }
 
     fn on_command(&mut self, request: CommandRequest) {
-        let http = self.http.clone();
+        let start = self.signal.borrow().address_generation;
         let signals = self.signal.subscribe();
-        tokio::spawn(run_command(http, request, signals, SEND_MESSAGE_TIME_LIMIT));
+        tokio::spawn(run_command(
+            request,
+            signals,
+            SEND_MESSAGE_TIME_LIMIT,
+            start,
+        ));
     }
 
     fn on_read(&mut self, request: ReadRequest) {
-        let http = self.http.clone();
+        let start = self.signal.borrow().address_generation;
         let signals = self.signal.subscribe();
-        tokio::spawn(run_read(http, request, signals));
+        tokio::spawn(run_read(request, signals, start));
     }
 
     pub(super) async fn on_subscribe(&mut self, entry: SubscriptionEntry) {
         if self.socket.is_none() {
-            if self.supervisor.state() == ConnectionState::Failed || !self.alive {
+            let is_thread = matches!(entry.target, StreamTarget::Thread { .. });
+            if is_thread || self.supervisor.state() == ConnectionState::Failed || !self.alive {
                 close_sink(entry.sink);
                 return;
             }
@@ -330,6 +343,7 @@ impl ConnectionLoop {
         if self.server_ready {
             self.start_attempt();
         }
+        self.publish_signal(true);
         self.publish();
     }
 
@@ -342,7 +356,7 @@ impl ConnectionLoop {
         self.attempt = None;
         match result {
             Ok(Ok(ready)) => {
-                self.session = Some(ready.session);
+                self.session = Some(ready.target);
                 self.socket = Some(ready.socket);
                 self.set_profile_stamp(ready.profile_stamp);
                 self.supervisor = self.supervisor.clone().on_connected(Instant::now());

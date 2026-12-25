@@ -214,6 +214,7 @@ pub mod shared_texts;
 mod shell_call_helpers;
 pub mod shell_connection;
 pub mod shell_runner;
+mod shell_targeted;
 mod shell_types;
 mod shortcut_host;
 pub mod shortcuts;

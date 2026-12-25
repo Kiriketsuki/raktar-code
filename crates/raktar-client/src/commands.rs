@@ -1,5 +1,6 @@
 //! Command call on the connection handle with spec 14 B144, B145 and E46 limits.
 
+use std::fmt;
 use std::time::Duration;
 
 use raktar_wire::{SEND_MESSAGE, SessionToken};
@@ -18,15 +19,43 @@ pub const SEND_MESSAGE_RETRY_LIMIT: usize = 2;
 
 const COMMAND_STOPPED_MESSAGE: &str = "the connection stopped before the command finished";
 const COMMAND_DROPPED_MESSAGE: &str = "the connection dropped before the command finished";
+const ADDRESS_CHANGED_MESSAGE: &str =
+    "the local server address changed before the command finished";
 const SEND_NOT_CONFIRMED_MESSAGE: &str = "the server did not confirm the message";
 const BAD_COMMAND_MESSAGE: &str = "the command id, name and payload must be valid";
+
+/// Server HTTP client paired with its own session token.
+#[derive(Clone)]
+pub(crate) struct SessionTarget {
+    pub(crate) http: HttpClient,
+    pub(crate) session: SessionToken,
+}
+
+impl PartialEq for SessionTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.http.base_url() == other.http.base_url() && self.session == other.session
+    }
+}
+
+impl Eq for SessionTarget {}
+
+impl fmt::Debug for SessionTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionTarget")
+            .field("base_url", &self.http.base_url().as_str())
+            .field("session", &"<redacted>")
+            .finish()
+    }
+}
 
 /// Readiness values shared between the connection loop and command tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConnectionSignal {
     pub(crate) ready: bool,
     pub(crate) generation: u64,
-    pub(crate) session: Option<SessionToken>,
+    pub(crate) address_generation: u64,
+    pub(crate) target: Option<SessionTarget>,
     pub(crate) failure: Option<ClientError>,
 }
 
@@ -35,7 +64,8 @@ impl ConnectionSignal {
         Self {
             ready: false,
             generation: 0,
-            session: None,
+            address_generation: 0,
+            target: None,
             failure: None,
         }
     }
@@ -80,15 +110,16 @@ impl ConnectionClient {
 enum TryResult {
     Replied(Value),
     Failed(ClientError),
+    AddressChanged,
     Dropped(Option<ClientError>),
     TimedOut,
 }
 
 pub(crate) async fn run_command(
-    http: HttpClient,
     request: CommandRequest,
     signals: watch::Receiver<ConnectionSignal>,
     limit: Duration,
+    start_address_generation: u64,
 ) {
     let CommandRequest {
         command_id,
@@ -96,45 +127,48 @@ pub(crate) async fn run_command(
         payload,
         reply,
     } = request;
-    let result = execute_command(http, command_id, name, payload, signals, limit).await;
+    let result = execute_command(
+        command_id,
+        name,
+        payload,
+        signals,
+        limit,
+        start_address_generation,
+    )
+    .await;
     let _ = reply.send(result);
 }
 
 async fn execute_command(
-    http: HttpClient,
     command_id: String,
     name: String,
     payload: Value,
     mut signals: watch::Receiver<ConnectionSignal>,
     limit: Duration,
+    start_address_generation: u64,
 ) -> Result<Value, ClientError> {
     let is_send = name == SEND_MESSAGE;
     let mut retries_left = if is_send { SEND_MESSAGE_RETRY_LIMIT } else { 0 };
     loop {
-        let session = wait_ready(&mut signals).await?;
-        let generation = {
-            let state = signals.borrow();
-            state.generation
+        let (target, generation) = wait_ready(&mut signals, start_address_generation).await?;
+        let call = CommandCall {
+            command_id: &command_id,
+            name: &name,
+            payload: &payload,
+            target: &target,
+            is_send,
+            limit,
         };
-        let outcome = run_try(
-            &http,
-            &CommandCall {
-                command_id: &command_id,
-                name: &name,
-                payload: &payload,
-                session: &session,
-                is_send,
-                limit,
-            },
-            &mut signals,
-            generation,
-        )
-        .await;
+        let outcome = run_try(&call, &mut signals, generation, start_address_generation).await;
         match outcome {
             TryResult::Replied(value) => return Ok(value),
             TryResult::Failed(error) => return Err(error),
+            TryResult::AddressChanged => return Err(address_changed_error()),
             TryResult::TimedOut => return Err(command_time_limit()),
             TryResult::Dropped(error) => {
+                if signals.borrow().address_generation != start_address_generation {
+                    return Err(address_changed_error());
+                }
                 if is_send && retries_left > 0 {
                     retries_left = retries_left.saturating_sub(1);
                     continue;
@@ -143,6 +177,10 @@ async fn execute_command(
             }
         }
     }
+}
+
+fn address_changed_error() -> ClientError {
+    ClientError::runtime(ADDRESS_CHANGED_MESSAGE)
 }
 
 fn command_time_limit() -> ClientError {
@@ -162,25 +200,25 @@ struct CommandCall<'a> {
     command_id: &'a str,
     name: &'a str,
     payload: &'a Value,
-    session: &'a SessionToken,
+    target: &'a SessionTarget,
     is_send: bool,
     limit: Duration,
 }
 
 async fn run_try(
-    http: &HttpClient,
     call: &CommandCall<'_>,
     signals: &mut watch::Receiver<ConnectionSignal>,
     generation: u64,
+    start_address_generation: u64,
 ) -> TryResult {
-    let request = http.send_command(
-        call.session,
+    let request = call.target.http.send_command(
+        &call.target.session,
         call.command_id,
         call.name,
         call.payload.clone(),
     );
     tokio::pin!(request);
-    let dropped = wait_for_drop(signals, generation);
+    let dropped = wait_for_drop(signals, generation, start_address_generation);
     tokio::pin!(dropped);
     let race = async {
         tokio::select! {
@@ -211,9 +249,13 @@ fn http_outcome(result: Result<Value, ClientError>) -> TryResult {
 async fn wait_for_drop(
     signals: &mut watch::Receiver<ConnectionSignal>,
     generation: u64,
+    start_address_generation: u64,
 ) -> TryResult {
     loop {
         let state = { signals.borrow_and_update().clone() };
+        if state.address_generation != start_address_generation {
+            return TryResult::AddressChanged;
+        }
         if !state.ready || state.generation != generation {
             return TryResult::Dropped(state.failure);
         }
@@ -225,13 +267,17 @@ async fn wait_for_drop(
 
 pub(crate) async fn wait_ready(
     signals: &mut watch::Receiver<ConnectionSignal>,
-) -> Result<SessionToken, ClientError> {
+    start_address_generation: u64,
+) -> Result<(SessionTarget, u64), ClientError> {
     loop {
         let state = { signals.borrow_and_update().clone() };
+        if state.address_generation != start_address_generation {
+            return Err(address_changed_error());
+        }
         if state.ready
-            && let Some(session) = state.session
+            && let Some(target) = state.target
         {
-            return Ok(session);
+            return Ok((target, state.generation));
         }
         if let Some(failure) = state.failure {
             return Err(failure);
@@ -255,13 +301,21 @@ mod tests {
     use raktar_wire::{Envelope, EnvelopeKind, decode_http, encode_http};
     use serde_json::json;
 
-    fn ready(generation: u64) -> ConnectionSignal {
+    fn ready_with(generation: u64, http: &HttpClient, token: &str) -> ConnectionSignal {
         ConnectionSignal {
             ready: true,
             generation,
-            session: Some(SessionToken::new("session-secret")),
+            address_generation: 0,
+            target: Some(SessionTarget {
+                http: http.clone(),
+                session: SessionToken::new(token),
+            }),
             failure: None,
         }
+    }
+
+    fn ready(generation: u64, http: &HttpClient) -> ConnectionSignal {
+        ready_with(generation, http, "session-secret")
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -271,7 +325,7 @@ mod tests {
             .expect("test runtime")
     }
 
-    fn read_request(stream: &mut TcpStream) -> Envelope {
+    fn read_auth_and_request(stream: &mut TcpStream) -> (Option<String>, Envelope) {
         let mut raw = Vec::new();
         let mut buffer = [0_u8; 1024];
         let header_end = loop {
@@ -283,6 +337,11 @@ mod tests {
             }
         };
         let head = String::from_utf8(raw[..header_end].to_vec()).expect("head");
+        let auth = head
+            .split("\r\n")
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.trim().to_string());
         let length = head
             .split("\r\n")
             .filter_map(|line| line.split_once(':'))
@@ -294,7 +353,14 @@ mod tests {
             assert!(count > 0, "body ended early");
             raw.extend_from_slice(&buffer[..count]);
         }
-        decode_http(&raw[header_end..header_end + length]).expect("request envelope")
+        (
+            auth,
+            decode_http(&raw[header_end..header_end + length]).expect("request envelope"),
+        )
+    }
+
+    fn read_request(stream: &mut TcpStream) -> Envelope {
+        read_auth_and_request(stream).1
     }
 
     fn reply(stream: &mut TcpStream, request: &Envelope, payload: serde_json::Value) {
@@ -332,16 +398,16 @@ mod tests {
             thread::sleep(Duration::from_millis(200));
         });
         let http = HttpClient::new(&base).expect("http client");
-        let (_tx, rx) = watch::channel(ready(1));
+        let (_tx, rx) = watch::channel(ready(1, &http));
         let started = Instant::now();
         let error = runtime()
             .block_on(execute_command(
-                http,
                 "cmd-timeout".into(),
                 SEND_MESSAGE.into(),
                 json!({"text": "hi"}),
                 rx,
                 Duration::from_millis(60),
+                0,
             ))
             .expect_err("send message must time out");
         assert!(started.elapsed() < Duration::from_millis(180));
@@ -369,20 +435,59 @@ mod tests {
             }
         });
         let http = HttpClient::new(&base).expect("http client");
-        let (_tx, rx) = watch::channel(ready(1));
+        let (_tx, rx) = watch::channel(ready(1, &http));
         let error = runtime()
             .block_on(execute_command(
-                http,
                 "cmd-retry".into(),
                 SEND_MESSAGE.into(),
                 json!({"text": "hi"}),
                 rx,
                 Duration::from_secs(5),
+                0,
             ))
             .expect_err("send message keeps failing");
         assert!(error.message().contains("dropped"));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(count.load(Ordering::SeqCst), SEND_MESSAGE_RETRY_LIMIT + 1);
+    }
+
+    fn not_ready(generation: u64) -> ConnectionSignal {
+        ConnectionSignal {
+            ready: false,
+            generation,
+            address_generation: 0,
+            target: None,
+            failure: None,
+        }
+    }
+
+    fn spawn_auth_server(
+        reply_body: Option<serde_json::Value>,
+    ) -> (
+        HttpClient,
+        std::sync::mpsc::Receiver<Option<String>>,
+        Arc<AtomicUsize>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let http = HttpClient::new(&base_url(&listener)).expect("http");
+        let (auth_tx, auth_rx) = std::sync::mpsc::channel();
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_thread = Arc::clone(&count);
+        thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                count_thread.fetch_add(1, Ordering::SeqCst);
+                let (auth, request) = read_auth_and_request(&mut stream);
+                let _ = auth_tx.send(auth);
+                if let Some(body) = &reply_body {
+                    reply(&mut stream, &request, body.clone());
+                    return;
+                }
+            }
+        });
+        (http, auth_rx, count)
     }
 
     #[test]
@@ -399,44 +504,36 @@ mod tests {
                 let (mut stream, _) = listener.accept().expect("accept");
                 thread::spawn(move || {
                     let request = read_request(&mut stream);
-                    if index == 0 {
-                        thread::sleep(FIRST_REQUEST_DELAY);
+                    let delay = if index == 0 {
+                        FIRST_REQUEST_DELAY
                     } else {
-                        thread::sleep(SECOND_REQUEST_DELAY);
+                        SECOND_REQUEST_DELAY
+                    };
+                    thread::sleep(delay);
+                    if index != 0 {
                         reply(&mut stream, &request, json!({"cursor": 5}));
                     }
                 });
             }
         });
         let http = HttpClient::new(&base).expect("http client");
-        let (tx, rx) = watch::channel(ready(1));
+        let (tx, rx) = watch::channel(ready(1, &http));
         let switch = async {
             tokio::time::sleep(BREAK_AFTER).await;
-            tx.send_replace(ConnectionSignal {
-                ready: false,
-                generation: 2,
-                session: None,
-                failure: None,
-            });
+            tx.send_replace(not_ready(2));
             tokio::time::sleep(RECONNECT_AFTER).await;
-            tx.send_replace(ready(3));
+            tx.send_replace(ready(3, &http));
         };
-        let result = runtime().block_on(async {
-            let command = execute_command(
-                http,
-                "cmd-limit".into(),
-                SEND_MESSAGE.into(),
-                json!({"text": "hi"}),
-                rx,
-                TRY_TIME_LIMIT,
-            );
-            let (result, _) = tokio::join!(command, switch);
-            result
-        });
-        assert_eq!(
-            result.expect("second try gets a fresh limit"),
-            json!({"cursor": 5})
+        let cmd = execute_command(
+            "cmd-limit".into(),
+            SEND_MESSAGE.into(),
+            json!({"text": "hi"}),
+            rx,
+            TRY_TIME_LIMIT,
+            0,
         );
+        let result = runtime().block_on(async { tokio::join!(cmd, switch).0 });
+        assert_eq!(result.expect("fresh limit"), json!({"cursor": 5}));
     }
 
     #[test]
@@ -450,19 +547,51 @@ mod tests {
             reply(&mut stream, &request, json!({"cursor": 7}));
         });
         let http = HttpClient::new(&base).expect("http client");
-        let (_tx, rx) = watch::channel(ready(1));
+        let (_tx, rx) = watch::channel(ready(1, &http));
         let started = Instant::now();
         let result = runtime()
             .block_on(execute_command(
-                http,
                 "cmd-other".into(),
                 "server-settings-save".into(),
                 json!({"display_name": "Desk"}),
                 rx,
                 Duration::from_millis(30),
+                0,
             ))
             .expect("other command waits for its answer");
         assert_eq!(result, json!({"cursor": 7}));
         assert!(started.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn switching_signal_target_pairs_token_b_only_with_http_b() {
+        let (http_a, seen_a_rx, count_a) = spawn_auth_server(None);
+        let (http_b, auth_b_rx, _count_b) = spawn_auth_server(Some(json!({"cursor": 9})));
+        let signal_b = ready_with(3, &http_b, "token-b");
+        let debug = format!("{:?}", signal_b.target);
+        assert!(debug.contains("<redacted>") && !debug.contains("token-b"));
+        let (tx, rx) = watch::channel(ready_with(1, &http_a, "token-a"));
+        let cmd = execute_command(
+            "cmd-switch".into(),
+            SEND_MESSAGE.into(),
+            json!({"text": "hi"}),
+            rx,
+            Duration::from_secs(5),
+            0,
+        );
+        let switch = async {
+            tokio::task::spawn_blocking(move || seen_a_rx.recv_timeout(Duration::from_secs(1)))
+                .await
+                .expect("join")
+                .expect("auth a");
+            tx.send_replace(signal_b);
+        };
+        let result = runtime().block_on(async { tokio::join!(cmd, switch).0 });
+        assert_eq!(result.expect("reply from b"), json!({"cursor": 9}));
+        assert_eq!(
+            auth_b_rx.recv_timeout(Duration::from_secs(1)).expect("b"),
+            Some("Bearer token-b".to_string())
+        );
+        assert_eq!(count_a.load(Ordering::SeqCst), 1);
     }
 }

@@ -1,6 +1,5 @@
 //! Session-owned read route calls without command retry.
 
-use raktar_wire::SessionToken;
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 
@@ -8,10 +7,11 @@ use crate::commands::{ConnectionSignal, wait_ready};
 use crate::connection::{ClientControl, ConnectionClient};
 use crate::error::ClientError;
 use crate::failure::FailureReason;
-use crate::http::HttpClient;
 
 const READ_STOPPED_MESSAGE: &str = "the connection stopped before the read finished";
 const READ_DROPPED_MESSAGE: &str = "the connection dropped before the read finished";
+const READ_ADDRESS_CHANGED_MESSAGE: &str =
+    "the local server address changed before the read finished";
 const BAD_PAYLOAD_MESSAGE: &str = "the read payload must be an object";
 
 pub(crate) enum ReadOperation {
@@ -74,22 +74,21 @@ impl ConnectionClient {
 }
 
 pub(crate) async fn run_read(
-    http: HttpClient,
     request: ReadRequest,
     mut signals: watch::Receiver<ConnectionSignal>,
+    start_address_generation: u64,
 ) {
     let ReadRequest { operation, reply } = request;
-    let result = execute_read(&http, operation, &mut signals).await;
+    let result = execute_read(operation, &mut signals, start_address_generation).await;
     let _ = reply.send(result);
 }
 
 async fn execute_read(
-    http: &HttpClient,
     operation: ReadOperation,
     signals: &mut watch::Receiver<ConnectionSignal>,
+    start_address_generation: u64,
 ) -> Result<Value, ClientError> {
-    let session: SessionToken = wait_ready(signals).await?;
-    let generation = signals.borrow().generation;
+    let (target, generation) = wait_ready(signals, start_address_generation).await?;
     let call = async {
         match operation {
             ReadOperation::Post {
@@ -98,30 +97,46 @@ async fn execute_read(
                 name,
                 payload,
             } => {
-                http.call(path, request_id, name, payload, Some(&session))
+                target
+                    .http
+                    .call(path, request_id, name, payload, Some(&target.session))
                     .await
             }
             ReadOperation::GetHistory { thread_id, cursor } => {
-                http.get_history_page_raw(&session, &thread_id, cursor.as_deref())
+                target
+                    .http
+                    .get_history_page_raw(&target.session, &thread_id, cursor.as_deref())
                     .await
             }
         }
     };
-    tokio::pin!(call);
-    let dropped = wait_dropped(signals, generation);
-    tokio::pin!(dropped);
-    tokio::select! {
-        result = &mut call => result,
-        error = &mut dropped => Err(error),
+    let outcome = {
+        tokio::pin!(call);
+        let dropped = wait_dropped(signals, generation, start_address_generation);
+        tokio::pin!(dropped);
+        tokio::select! {
+            result = &mut call => result,
+            error = &mut dropped => Err(error),
+        }
+    };
+    match outcome {
+        Err(_) if signals.borrow().address_generation != start_address_generation => {
+            Err(ClientError::runtime(READ_ADDRESS_CHANGED_MESSAGE))
+        }
+        other => other,
     }
 }
 
 async fn wait_dropped(
     signals: &mut watch::Receiver<ConnectionSignal>,
     generation: u64,
+    start_address_generation: u64,
 ) -> ClientError {
     loop {
         let state = signals.borrow_and_update().clone();
+        if state.address_generation != start_address_generation {
+            return ClientError::runtime(READ_ADDRESS_CHANGED_MESSAGE);
+        }
         if !state.ready || state.generation != generation {
             return state.failure.unwrap_or_else(|| {
                 ClientError::transport(FailureReason::ConnectionBreak, READ_DROPPED_MESSAGE)

@@ -10,15 +10,14 @@ use gpui::{
     point, px,
 };
 use jiff::Timestamp;
-use raktar_app::catalog_data::{
-    CatalogData, ItemOverride, ItemOverrides, ProjectRow, ThreadData, ThreadRow,
-};
 use raktar_app::control_look::install_focus_origin;
 use raktar_app::local_connection::LocalConnectionView;
 use raktar_app::main_window::{AppRuntime, open_main_window};
-use raktar_app::message_text::PARSE_MIN_INTERVAL;
+use raktar_app::message_text_model::PARSE_MIN_INTERVAL;
 use raktar_app::preferences::DevicePreferences;
-use raktar_app::route_view::Route;
+use raktar_app::route_view::{
+    CatalogData, ItemOverride, ItemOverrides, ProjectRow, Route, ThreadData, ThreadRow,
+};
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::Theme;

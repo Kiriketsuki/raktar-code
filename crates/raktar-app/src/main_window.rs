@@ -495,6 +495,12 @@ impl MainWindow {
                 self.apply_file_diff_event(read_id, result, cx);
                 true
             }
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result,
+            } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },

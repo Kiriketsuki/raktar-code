@@ -49,6 +49,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
         self.model.refresh_tool_details();
         if let Some(&index) = self.row_positions.get(item_id) {
@@ -61,6 +62,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.clear_pending_anchor_gap();
         let changed = self.model.toggle_fold_key(key);
         if changed {
             self.sync_rows_full(cx);
@@ -79,6 +81,7 @@ impl TimelineView {
     }
 
     pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.clear_pending_anchor_gap();
         for id in ids {
             if !self.model.is_row_open(id) {
                 self.model.toggle_open_row(id);

@@ -1,8 +1,8 @@
 //! Timeline chrome layers: notice, body, loading note, link hint and scroll control.
 
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, ParentElement, Styled, Subscription, Window,
-    div, px,
+    App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, px,
 };
 
 use super::TimelineView;
@@ -18,7 +18,6 @@ use crate::timeline_view::FocusMap;
 use crate::timeline_view_parts::{
     centered_note, centered_row, ensure_focus_in, focus_handle, note_text,
 };
-
 /// Event emitted when a person activates a path reference inside a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPathReference {
@@ -48,23 +47,23 @@ impl TimelineView {
         )
     }
 
-    pub(super) fn ensure_controls(
-        &self,
-        focus: &FocusMap,
-        cx: &mut Context<Self>,
-        notice: bool,
-        scroll: bool,
-    ) {
-        if scroll {
-            let _ = ensure_focus_in(focus, "scroll-end", cx);
-        } else {
-            focus.borrow_mut().remove("scroll-end");
-        }
-        if notice {
-            let _ = ensure_focus_in(focus, "notice-close", cx);
-        } else {
-            focus.borrow_mut().remove("notice-close");
-        }
+    pub(super) fn timeline_inner_container(&self) -> gpui::Div {
+        let free_focus = self.free_focus.clone();
+        div()
+            .debug_selector(|| "timeline-list".to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            // Keep K4: a press in empty timeline space never moves focus to container_focus.
+            .on_any_mouse_down(move |_event, window, cx| {
+                if !window.default_prevented() {
+                    if let Some(free) = free_focus.as_ref() {
+                        window.focus(free, cx);
+                    }
+                    window.prevent_default();
+                }
+            })
     }
 
     pub(super) fn add_notice(
@@ -129,6 +128,25 @@ impl TimelineView {
             );
         }
         root
+    }
+
+    pub(super) fn ensure_controls(
+        &self,
+        focus: &FocusMap,
+        cx: &mut Context<Self>,
+        notice: bool,
+        scroll: bool,
+    ) {
+        if scroll {
+            let _ = ensure_focus_in(focus, "scroll-end", cx);
+        } else {
+            focus.borrow_mut().remove("scroll-end");
+        }
+        if notice {
+            let _ = ensure_focus_in(focus, "notice-close", cx);
+        } else {
+            focus.borrow_mut().remove("notice-close");
+        }
     }
 
     pub(super) fn add_link_hint(

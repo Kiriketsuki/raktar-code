@@ -68,13 +68,13 @@ pub(super) fn request_raw_permission_after(
     })
 }
 
-fn record_permission_outcome(path: Option<&str>, choice: &str) {
+pub(crate) fn record_permission_outcome(path: Option<&str>, choice: &str) {
     if let Some(path) = path {
         let _ = std::fs::write(path, choice);
     }
 }
 
-fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
+pub(crate) fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
     match outcome {
         RequestPermissionOutcome::Selected(selected) => selected.option_id.to_string(),
         RequestPermissionOutcome::Cancelled => "cancelled".to_owned(),
@@ -82,7 +82,7 @@ fn permission_choice(outcome: &RequestPermissionOutcome) -> String {
     }
 }
 
-pub(super) fn permission_request_for(
+pub(crate) fn permission_request_for(
     options: &ScriptOptions,
     default_kind: ToolKind,
     title: &str,

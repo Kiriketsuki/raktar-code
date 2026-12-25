@@ -204,6 +204,7 @@ impl MainWindow {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
         };
+        self.cancel_work_panel_preview_drag(cx);
         let next = self.work_panel.model.clone().toggle(&key, true);
         let opened = next.thread(&key).is_open();
         self.work_panel.model = next;
@@ -228,12 +229,9 @@ impl MainWindow {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
         };
-        let next = self
-            .work_panel
-            .model
-            .clone()
-            .open_preview(&key, file_path, line_target);
-        self.work_panel.model = next;
+        self.cancel_work_panel_preview_drag(cx);
+        let model = self.work_panel.model.clone();
+        self.work_panel.model = model.open_preview(&key, file_path, line_target);
         self.mark_work_panel_front_context();
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
@@ -249,8 +247,8 @@ impl MainWindow {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
         };
-        let next = self.work_panel.model.clone().open_diff(&key);
-        self.work_panel.model = next;
+        self.cancel_work_panel_preview_drag(cx);
+        self.work_panel.model = self.work_panel.model.clone().open_diff(&key);
         self.work_panel.diff.ensure_for_thread(&key, cx);
         self.work_panel.ensure_tab_focuses(cx);
         self.sync_work_panel_overlay(Some(&mut *window), cx);
@@ -267,8 +265,8 @@ impl MainWindow {
         let Some(key) = self.current_work_panel_thread_key() else {
             return;
         };
-        let next = self.work_panel.model.clone().activate(&key, index);
-        self.work_panel.model = next;
+        self.cancel_work_panel_preview_drag(cx);
+        self.work_panel.model = self.work_panel.model.clone().activate(&key, index);
         self.mark_work_panel_front_context();
         let state = self.current_work_panel_state();
         if state.is_open() {
@@ -323,6 +321,7 @@ impl MainWindow {
         if !self.work_panel.overlay_registered {
             return;
         }
+        self.cancel_work_panel_preview_drag(cx);
         if let Some(key) = self.current_work_panel_thread_key() {
             let state = self.work_panel.model.thread(&key);
             if state.is_open() {
@@ -643,6 +642,7 @@ impl MainWindow {
         } else if remove_part {
             return;
         }
+        self.cancel_work_panel_preview_drag(cx);
         if remove_part {
             self.open_parts
                 .update(cx, |state, _| state.close(OVERLAY_PART_ID));

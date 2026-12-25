@@ -36,7 +36,7 @@ use crate::local_state::{
     LOCAL_STATE_WRITE_FAILED_NOTICE_ID, LOCAL_STATE_WRITE_FAILED_NOTICE_TEXT,
 };
 use crate::main_window_boot::render_main_content;
-pub(crate) use crate::main_window_boot::{body_text, heading_text, main_content_area};
+pub(crate) use crate::main_window_boot::{heading_text, main_content_area};
 use crate::notice_layer::NoticeLayer;
 use crate::notice_view::StandingNoticeView;
 use crate::notices::{Notice, NoticeKind};
@@ -373,6 +373,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             return;

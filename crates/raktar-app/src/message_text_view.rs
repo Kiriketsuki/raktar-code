@@ -322,7 +322,7 @@ impl MessageTextView {
     }
 
     pub(crate) fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if crate::notice_copy::is_primary_copy_key(event, cx)
+        if crate::notice_copy::is_primary_copy_key(event)
             && let Some(text) = self.model.selected_text().map(str::to_string)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));

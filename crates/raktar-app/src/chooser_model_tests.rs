@@ -740,3 +740,30 @@ fn s2_sending_and_mode_command_lock_controls_with_reason() {
         Some(composer_texts::SEND_DISABLED_MODE_PENDING)
     );
 }
+
+#[test]
+fn b57_b61_unloaded_draft_uses_stored_choice_for_send_and_checks_scope() {
+    let state = AgentNoticeState::new();
+    let unloaded = ProviderView::new(false, &[], &[]);
+    let stored = draft_context(Some("local"), Some("m1"), None);
+    let make_input = |can_operate: bool| ChooserInput {
+        providers: unloaded,
+        context: stored.clone(),
+        connected: true,
+        can_operate,
+        check_running: false,
+        text: ComposerTextState::Ok,
+        has_project: true,
+        sending: false,
+        promoting: false,
+        mode_command_pending: false,
+        notice_state: &state,
+    };
+    let allowed = chooser_view_model(make_input(true));
+    assert!(allowed.model_rows.is_empty());
+    assert_eq!(allowed.provider_line.provider_id, None);
+    assert!(allowed.send.enabled);
+    let blocked = chooser_view_model(make_input(false));
+    assert!(!blocked.send.enabled);
+    assert_eq!(blocked.send.reason, Some(SendBlocker::NoOperateScope));
+}

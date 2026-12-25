@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use raktar_client::{
-    ConnectionState, CreateThreadInput, CreateThreadMessage, CreateThreadReply, ThreadPhase,
-};
+use raktar_client::{CreateThreadInput, CreateThreadMessage, CreateThreadReply, ThreadPhase};
 use serde_json::Value;
 
 use crate::app_lifecycle::{
@@ -12,7 +10,7 @@ use crate::app_lifecycle::{
 };
 use crate::client_ids::{new_thread_id, random_id_source};
 use crate::composer_host::CreateThreadCall;
-use crate::composer_model::{TextCheck, text_check, trimmed_send_text};
+use crate::composer_model::{SendBlocker, text_check, trimmed_send_text};
 use crate::composer_send::{map_send_error, notice_cause_reason};
 use crate::composer_texts;
 use crate::draft_send_choice::{DraftSendChoice, draft_send_choice};
@@ -145,30 +143,39 @@ impl MainWindow {
     ) -> Option<(crate::local_state::Draft, DraftSendChoice, String)> {
         let state = local_state(cx)?;
         let draft = state.drafts.get(draft_id).cloned()?;
-        if draft.is_promoting() || self.draft_machine_sending(draft_id) {
-            self.push_pending_send_notice(cx);
-            return None;
-        }
         let composer = self.drafts.composer.clone()?;
         let text = composer.read_with(cx, |composer, cx| composer.text(cx));
-        let check = text_check(&text);
-        self.drafts.text_check = check;
-        if check != TextCheck::Ok || self.state.connection.state != ConnectionState::Connected {
+        self.drafts.text_check = text_check(&text);
+        let view = self.chooser_view_model(cx)?;
+        if !view.send.enabled {
+            self.handle_blocked_draft_send(view.send.reason, cx);
             return None;
         }
         let choice = draft_send_choice(&draft, &self.environment).ok()?;
-        if self.view.catalog().project(&draft.project_id).is_none() {
-            self.push_notice(
-                Notice::timed(
-                    PROJECT_MISSING_NOTICE_ID,
-                    NoticeKind::Error,
-                    first_send_texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
-                ),
-                cx,
-            );
-            return None;
-        }
         Some((draft, choice, text))
+    }
+
+    fn handle_blocked_draft_send(
+        &mut self,
+        reason: Option<SendBlocker>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match reason {
+            Some(SendBlocker::Sending | SendBlocker::Promoting) => {
+                self.push_pending_send_notice(cx);
+            }
+            Some(SendBlocker::NoProject) => {
+                self.push_notice(
+                    Notice::timed(
+                        PROJECT_MISSING_NOTICE_ID,
+                        NoticeKind::Error,
+                        first_send_texts::DRAFT_PROJECT_UNAVAILABLE_TEXT.to_string(),
+                    ),
+                    cx,
+                );
+            }
+            _ => {}
+        }
     }
 
     fn new_first_send_ids(
@@ -192,6 +199,16 @@ impl MainWindow {
         cx: &mut gpui::Context<Self>,
     ) {
         let key = request.key.clone();
+        if !self.queue.can_operate {
+            self.composer.deferred.push((
+                key,
+                command_id,
+                SendOutcome::Refused {
+                    reason: composer_texts::SEND_NO_OPERATE_REASON.to_string(),
+                },
+            ));
+            return;
+        }
         let input = create_thread_input(&request);
         let started = if has_shell(cx) {
             start_create_thread(cx, command_id.clone(), input)

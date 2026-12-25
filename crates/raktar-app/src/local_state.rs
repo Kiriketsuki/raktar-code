@@ -128,8 +128,15 @@ impl Draft {
         self.promotion_target.is_some()
     }
 
+    pub fn has_first_message_in_flight(&self) -> bool {
+        self.first_message_id.is_some() || self.promotion_started_this_run
+    }
+
     pub fn should_keep(&self) -> bool {
-        !self.text.is_empty() || self.has_stored_choice() || self.is_promoting()
+        !self.text.is_empty()
+            || self.has_stored_choice()
+            || self.is_promoting()
+            || self.has_first_message_in_flight()
     }
 
     pub fn has_required_fields(&self) -> bool {
@@ -395,6 +402,15 @@ where
     }
 }
 
+/// Filter drafts to the records that belong in the saved file. Spec 14 B29, B30 and B167.
+pub fn drafts_for_storage(drafts: &BTreeMap<String, Draft>) -> BTreeMap<String, Draft> {
+    drafts
+        .iter()
+        .filter(|(_draft_id, draft)| draft.should_keep())
+        .map(|(draft_id, draft)| (draft_id.clone(), draft.clone()))
+        .collect()
+}
+
 pub fn prune_empty_drafts(state: LocalState) -> LocalState {
     let LocalState {
         sidebar,
@@ -402,10 +418,7 @@ pub fn prune_empty_drafts(state: LocalState) -> LocalState {
         thread_texts,
         last_model_choice,
     } = state;
-    let drafts = drafts
-        .into_iter()
-        .filter(|(_draft_id, draft)| draft.should_keep())
-        .collect();
+    let drafts = drafts_for_storage(&drafts);
     LocalState {
         sidebar,
         drafts,

@@ -687,10 +687,7 @@ impl MainWindow {
                 self.push_notice(Notice::timed(id, NoticeKind::Warning, text), cx);
             }
             DeleteEffect::ShowError { id, text, reason } => {
-                self.push_notice(
-                    Notice::timed(id, NoticeKind::Error, text).with_copy(reason),
-                    cx,
-                );
+                self.push_notice(delete_error_notice(id, text, reason), cx);
             }
         }
         None
@@ -780,4 +777,8 @@ fn is_unknown_thread_refusal(error: &ClientError) -> bool {
                 Some(ErrorReason::UnknownThread | ErrorReason::NotFound)
             )
     })
+}
+
+pub(crate) fn delete_error_notice(id: String, text: String, reason: String) -> Notice {
+    Notice::timed(id, NoticeKind::Error, text).with_reason(reason)
 }

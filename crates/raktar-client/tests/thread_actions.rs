@@ -498,7 +498,7 @@ fn wait_pending_approval_id(subscription: &mut Subscription<ThreadStreamEvent>) 
                 if let Some(id) = snapshot.projection["pending_requests"]
                     .as_array()
                     .and_then(|items| items.first())
-                    .and_then(|item| item["body"]["request_id"].as_str())
+                    .and_then(|item| item["request_id"].as_str())
                 {
                     return id.to_string();
                 }

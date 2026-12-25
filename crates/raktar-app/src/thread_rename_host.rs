@@ -383,7 +383,7 @@ impl MainWindow {
         self.apply_rename_effects(effects, Some(window), cx);
     }
 
-    /// Commit a scrolled-out or top-bar rename when the route changes (D8).
+    /// Commit any open rename when the route changes (spec 09 B21, K2).
     pub(crate) fn commit_rename_for_route_change(
         &mut self,
         window: Option<&mut Window>,
@@ -392,15 +392,7 @@ impl MainWindow {
         if !self.thread_rename.is_open() {
             return;
         }
-        let should_commit = self.thread_rename.scrolled_out
-            || self.thread_rename.active_target() == Some(RenameTarget::TopBar)
-            || self
-                .thread_rename
-                .active_thread_id()
-                .is_some_and(|id| !self.sidebar_thread_row_visible(id));
-        if should_commit {
-            self.commit_rename_as_blur(RenameBlurCause::Other, window, cx);
-        }
+        self.commit_rename_as_blur(RenameBlurCause::Other, window, cx);
     }
 
     /// Commit a scrolled-out sidebar rename when focus moves to another control (D8).
@@ -692,10 +684,7 @@ impl MainWindow {
                 self.push_notice(Notice::timed(id, NoticeKind::Warning, text), cx);
             }
             RenameEffect::ShowError { id, text, reason } => {
-                self.push_notice(
-                    Notice::timed(id, NoticeKind::Error, text).with_copy(reason),
-                    cx,
-                );
+                self.push_notice(rename_error_notice(id, text, reason), cx);
             }
         }
     }
@@ -759,4 +748,8 @@ impl MainWindow {
             self.apply_rename_result(&command_id, Err(error), cx);
         }
     }
+}
+
+pub(crate) fn rename_error_notice(id: String, text: String, reason: String) -> Notice {
+    Notice::timed(id, NoticeKind::Error, text).with_reason(reason)
 }

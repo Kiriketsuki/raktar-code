@@ -303,6 +303,7 @@ impl DialogView {
             && matches!(key, "enter" | "space" | " ")
             && (event.is_held || !self.painted_since_open.get())
         {
+            window.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -647,7 +648,13 @@ mod tests {
                 w.focus(&v.confirm_focus, cx);
             });
         });
-        send_dialog_key(vis, "enter", false);
+        assert!(!vis.read(|cx| dialog.read(cx).painted_since_open.get()));
+        vis.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("enter").expect("keystroke"),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert!(!vis.read(|cx| dialog.read(cx).painted_since_open.get()));
         send_dialog_click(vis, ok_pos);
         assert_eq!(confirmed.get(), 0);
 
@@ -655,6 +662,7 @@ mod tests {
             w.draw(cx).clear(cx);
         });
         vis.run_until_parked();
+        assert!(vis.read(|cx| dialog.read(cx).painted_since_open.get()));
         send_dialog_key(vis, "enter", false);
         assert_eq!(confirmed.get(), 1);
     }

@@ -104,7 +104,6 @@ impl MainWindow {
     pub fn apply_catalog_data(&mut self, data: CatalogData, cx: &mut Context<Self>) {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
-        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
@@ -139,7 +138,6 @@ impl MainWindow {
 
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
-        let before_route = self.view.route().clone();
         let before = self.current_thread_id();
         let before_route = self.view.route().clone();
         let deleted_thread_id = data

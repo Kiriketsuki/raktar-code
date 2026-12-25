@@ -396,7 +396,15 @@ fn k2_implicit_route_remote_delete_and_home_to_draft_commit_rename(cx: &mut Test
     fix.with(|v, w, cx| {
         v.thread_rename_field()
             .expect("rename field")
-            .update(cx, |f, cx| f.set_value("Home Draft Commit", w, cx));
+            .update(cx, |f, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(
+                    f,
+                    None,
+                    "Home Draft Commit",
+                    w,
+                    cx,
+                );
+            });
     });
     fix.cat(base_rows());
     assert!(matches!(

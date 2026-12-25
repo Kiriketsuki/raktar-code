@@ -513,6 +513,6 @@ fn b71_b2_title_double_click_renames_without_maximizing(cx: &mut TestAppContext)
     support::draw(&mut visual);
     assert!(!propagate, "title double click must stop propagation");
     assert!(with_main_view(&mut visual, window, |view, _, _| {
-        view.thread_rename_open()
+        view.is_thread_rename_open()
     }));
 }

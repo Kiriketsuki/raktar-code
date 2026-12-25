@@ -213,9 +213,13 @@ pub fn effective_chords_for_loaded_action(
     let mut chords = Vec::new();
     let mut had_unreadable = false;
     for rule in server.iter().filter(|rule| rule.action == action) {
-        match parse_chord(&rule.chord) {
-            Some(chord) => chords.push(chord),
-            None => had_unreadable = true,
+        let condition_ok = rule
+            .condition
+            .as_deref()
+            .is_none_or(crate::binding_condition::condition_is_readable);
+        match (parse_chord(&rule.chord), condition_ok) {
+            (Some(chord), true) => chords.push(chord),
+            _ => had_unreadable = true,
         }
     }
     if !chords.is_empty() {

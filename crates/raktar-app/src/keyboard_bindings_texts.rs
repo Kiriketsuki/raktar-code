@@ -24,7 +24,12 @@ pub const RESET_LABEL: &str = "Reset";
 pub const RESET_BUSY_LABEL: &str = "Resetting";
 pub const EMPTY_ROWS_NOTE: &str = "No bindings for New thread are active.";
 pub const READ_ONLY_NOTE: &str = "This connection cannot change keyboard bindings.";
+pub const SAVE_IN_FLIGHT_NOTE: &str =
+    "Saving a keyboard binding. Controls stay off until the server answers.";
+pub const RESET_IN_FLIGHT_NOTE: &str =
+    "Resetting a keyboard binding. Controls stay off until the server answers.";
 pub const SAVE_UNKNOWN_NOTICE: &str = "The connection ended before the server answered the shortcut save. Check the binding after reconnecting.";
+pub const RESET_UNKNOWN_NOTICE: &str = "The connection ended before the server answered the shortcut reset. Check the binding after reconnecting.";
 pub const SAVE_REFUSED_NOTICE_ID: &str = "keyboard-bindings-save-refused";
 pub const SAVE_UNKNOWN_NOTICE_ID: &str = "keyboard-bindings-save-unknown";
 pub const ID_FAILED_NOTICE_ID: &str = "keyboard-bindings-id-failed";
@@ -86,6 +91,15 @@ pub fn not_connected_note(environment_name: &str) -> String {
 /// Warning shown when a draft chord conflicts with another active binding.
 pub fn conflict_warning(action_name: &str, chord_label: &str) -> String {
     format!("Conflicts with {action_name} ({chord_label}). You can still save.")
+}
+
+/// Notice text when a binding save or reset connection ends before a reply.
+pub fn unknown_outcome_notice(is_reset: bool) -> &'static str {
+    if is_reset {
+        RESET_UNKNOWN_NOTICE
+    } else {
+        SAVE_UNKNOWN_NOTICE
+    }
 }
 
 /// Notice text when a binding save request is refused or fails.

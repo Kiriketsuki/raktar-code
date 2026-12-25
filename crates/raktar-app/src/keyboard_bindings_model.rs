@@ -1,6 +1,6 @@
 //! Pure state machine of the keyboard bindings page of spec 15.
 
-use raktar_client::{BindingReply, BindingRule, ClientError};
+use raktar_client::{BindingReply, BindingRule, ClientError, ClientErrorKind};
 
 use crate::binding_dispatch::{
     effective_binding_rules, is_default_binding_for_action, reset_default_binding, rules_equal,
@@ -8,6 +8,7 @@ use crate::binding_dispatch::{
 use crate::client_ids::{IdError, new_command_id};
 use crate::environment_bindings::{
     KeyboardBindingProblem, KeyboardBindingRule, KeyboardBindings, SLICE_ONE_EDITABLE_ACTIONS,
+    parse_chord,
 };
 use crate::keyboard_bindings_conflict::{BindingConflict, find_binding_conflict};
 use crate::keyboard_bindings_recording::{RecordKeyInput, RecordOutcome, process_record_key};
@@ -51,7 +52,13 @@ pub struct BindingRow {
 
 impl BindingRow {
     pub fn is_dirty(&self) -> bool {
-        self.draft_chord.trim() != self.stored.chord.trim()
+        match (
+            parse_chord(&self.draft_chord),
+            parse_chord(&self.stored.chord),
+        ) {
+            (Some(draft), Some(stored)) => draft != stored,
+            _ => self.draft_chord.trim() != self.stored.chord.trim(),
+        }
     }
 
     pub fn is_empty_chord(&self) -> bool {
@@ -98,6 +105,7 @@ pub enum KeyboardBindingsEvent {
     Environment(KeyboardBindingsEnvironment),
     ServerBindings(Option<KeyboardBindings>),
     StartRecording(BindingRowId),
+    CancelRecording,
     RecordKey(RecordKeyInput),
     ClearChord(BindingRowId),
     SaveRow(BindingRowId),
@@ -186,6 +194,16 @@ impl KeyboardBindingsModel {
 
     pub fn read_only_note(&self) -> Option<&'static str> {
         (self.env.connected && !self.env.can_update).then_some(texts::READ_ONLY_NOTE)
+    }
+
+    pub fn busy_note(&self) -> Option<&'static str> {
+        if !self.env.connected || !self.env.can_update {
+            return None;
+        }
+        self.in_flight.as_ref().map(|op| match op.kind {
+            PendingOpKind::Save => texts::SAVE_IN_FLIGHT_NOTE,
+            PendingOpKind::Reset => texts::RESET_IN_FLIGHT_NOTE,
+        })
     }
 
     pub fn effective(&self) -> &[KeyboardBindingRule] {
@@ -284,6 +302,7 @@ impl KeyboardBindingsModel {
             KeyboardBindingsEvent::ResetReply { command_id, result } => {
                 self.apply_reply(PendingOpKind::Reset, &command_id, result, actions);
             }
+            KeyboardBindingsEvent::CancelRecording => self.cancel_all_recording(),
             edit if self.open && self.editable() => {
                 self.apply_edit_event(edit, id_source, actions);
             }
@@ -310,12 +329,20 @@ impl KeyboardBindingsModel {
     fn open_page(&mut self) {
         self.open = true;
         self.epoch = self.epoch.wrapping_add(1);
-        self.reset_rows_from_effective();
+        if self.in_flight.is_none() {
+            self.reset_rows_from_effective();
+        } else {
+            self.reconcile_rows_preserving_in_flight();
+        }
     }
 
     fn leave_page(&mut self) {
         self.cancel_all_recording();
-        self.reset_rows_from_effective();
+        if self.in_flight.is_none() {
+            self.reset_rows_from_effective();
+        } else {
+            self.reconcile_rows_preserving_in_flight();
+        }
         self.open = false;
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -330,8 +357,8 @@ impl KeyboardBindingsModel {
         self.env = env;
         if was_connected && !self.env.connected {
             self.cancel_all_recording();
-            if self.in_flight.take().is_some() {
-                actions.push(save_unknown_notice());
+            if let Some(op) = self.in_flight.take() {
+                actions.push(unknown_outcome_notice(op.kind));
             }
         }
         if was_can_update && !self.env.can_update {
@@ -373,6 +400,7 @@ impl KeyboardBindingsModel {
     }
 
     fn clear_chord(&mut self, id: BindingRowId) {
+        self.cancel_all_recording();
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             row.recording = false;
             row.before_record_chord = None;
@@ -386,6 +414,7 @@ impl KeyboardBindingsModel {
         id_source: &mut dyn FnMut() -> Result<String, IdError>,
         actions: &mut Vec<KeyboardBindingsAction>,
     ) {
+        self.cancel_all_recording();
         let Some(row) = self.row(id).filter(|row| self.row_can_save(row)) else {
             return;
         };
@@ -410,6 +439,7 @@ impl KeyboardBindingsModel {
         id_source: &mut dyn FnMut() -> Result<String, IdError>,
         actions: &mut Vec<KeyboardBindingsAction>,
     ) {
+        self.cancel_all_recording();
         let Some(row) = self.row(id).filter(|row| self.row_can_reset(row)) else {
             return;
         };
@@ -492,6 +522,15 @@ impl KeyboardBindingsModel {
 
     fn reset_rows_from_effective(&mut self) {
         self.rows = reconcile_row_list(Vec::new(), &self.effective, None, &mut self.next_row_id);
+    }
+
+    fn reconcile_rows_preserving_in_flight(&mut self) {
+        let keep_id = self.in_flight.as_ref().map(|op| op.row_id);
+        let old_rows: Vec<BindingRow> = std::mem::take(&mut self.rows)
+            .into_iter()
+            .filter(|row| Some(row.id) == keep_id)
+            .collect();
+        self.rows = reconcile_row_list(old_rows, &self.effective, None, &mut self.next_row_id);
     }
 
     fn reconcile_rows(&mut self, completed_row_id: Option<BindingRowId>) {
@@ -645,15 +684,19 @@ fn bindings_from_reply(reply: BindingReply) -> KeyboardBindings {
     }
 }
 
-fn save_unknown_notice() -> KeyboardBindingsAction {
+fn unknown_outcome_notice(kind: PendingOpKind) -> KeyboardBindingsAction {
+    let is_reset = kind == PendingOpKind::Reset;
     KeyboardBindingsAction::Notice(Notice::timed(
         texts::SAVE_UNKNOWN_NOTICE_ID,
         NoticeKind::Error,
-        texts::SAVE_UNKNOWN_NOTICE,
+        texts::unknown_outcome_notice(is_reset),
     ))
 }
 
 fn refusal_notice(kind: PendingOpKind, error: &ClientError) -> KeyboardBindingsAction {
+    if matches!(error.kind(), ClientErrorKind::Transport) {
+        return unknown_outcome_notice(kind);
+    }
     let words = texts::binding_refusal_words(error);
     let text = match kind {
         PendingOpKind::Save => texts::save_refusal_notice(&words),

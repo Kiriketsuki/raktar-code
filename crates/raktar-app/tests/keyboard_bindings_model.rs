@@ -87,11 +87,7 @@ fn open_model(
 }
 
 fn key_input(key: &str, modifiers: RecordModifiers, is_held: bool) -> RecordKeyInput {
-    RecordKeyInput {
-        key: key.to_string(),
-        modifiers,
-        is_held,
-    }
+    RecordKeyInput::plain(key, modifiers, is_held)
 }
 
 fn ctrl() -> RecordModifiers {
@@ -493,9 +489,9 @@ fn e3_e22_a40_refused_list_full_and_transport_error_keep_draft() {
         &mut ids,
     );
     let transport_notice = first_notice(&actions);
-    assert_eq!(transport_notice.id, texts::SAVE_REFUSED_NOTICE_ID);
+    assert_eq!(transport_notice.id, texts::SAVE_UNKNOWN_NOTICE_ID);
     assert_eq!(transport_notice.kind, NoticeKind::Error);
-    assert!(transport_notice.text.contains("connection was lost"));
+    assert_eq!(transport_notice.text, texts::SAVE_UNKNOWN_NOTICE);
     assert_eq!(model.rows()[0].draft_chord, "primary+k");
 }
 

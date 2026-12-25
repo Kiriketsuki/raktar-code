@@ -1,7 +1,7 @@
 //! Conflict detection for keyboard binding drafts of spec 15 B37, B38 and E4.
 
 use crate::binding_condition::conditions_equal;
-use crate::binding_dispatch::canonical_chord;
+use crate::binding_dispatch::canonical_conflict_chord;
 use crate::environment_bindings::KeyboardBindingRule;
 use crate::keyboard_bindings_texts;
 use crate::shortcuts::Platform;
@@ -31,7 +31,7 @@ pub fn conditions_overlap(left: Option<&str>, right: Option<&str>) -> bool {
     conditions_equal(left, right)
 }
 
-/// Find the first other active binding that conflicts with the draft chord.
+/// Find the active other binding (last in effective order per B150) that conflicts with the draft.
 pub fn find_binding_conflict(
     effective: &[KeyboardBindingRule],
     self_index: Option<usize>,
@@ -39,13 +39,13 @@ pub fn find_binding_conflict(
     draft_condition: Option<&str>,
     platform: Platform,
 ) -> Option<BindingConflict> {
-    let target = canonical_chord(draft_chord, platform)?;
-    for (index, rule) in effective.iter().enumerate() {
+    let target = canonical_conflict_chord(draft_chord, platform)?;
+    for (index, rule) in effective.iter().enumerate().rev() {
         if Some(index) == self_index {
             continue;
         }
         let rule_matches =
-            canonical_chord(&rule.chord, platform).as_deref() == Some(target.as_str());
+            canonical_conflict_chord(&rule.chord, platform).as_deref() == Some(target.as_str());
         if rule_matches && conditions_overlap(draft_condition, rule.condition.as_deref()) {
             return Some(BindingConflict {
                 action: rule.action.clone(),

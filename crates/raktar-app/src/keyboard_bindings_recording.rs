@@ -16,6 +16,7 @@ const KEY_PLUS: &str = "plus";
 const KEY_RETURN: &str = "return";
 const KEY_ENTER: &str = "enter";
 const KEY_ESCAPE: &str = "escape";
+const KEY_DEAD: &str = "dead";
 
 const MODIFIER_ONLY_KEYS: &[&str] = &[
     "",
@@ -52,7 +53,7 @@ pub struct RecordModifiers {
 
 impl RecordModifiers {
     pub const fn any(self) -> bool {
-        self.control || self.alt || self.shift || self.platform || self.function
+        self.control || self.alt || self.shift || self.platform
     }
 }
 
@@ -61,6 +62,20 @@ pub struct RecordKeyInput {
     pub key: String,
     pub modifiers: RecordModifiers,
     pub is_held: bool,
+    pub is_dead_key: bool,
+    pub composition_open: bool,
+}
+
+impl RecordKeyInput {
+    pub fn plain(key: impl Into<String>, modifiers: RecordModifiers, is_held: bool) -> Self {
+        Self {
+            key: key.into(),
+            modifiers,
+            is_held,
+            is_dead_key: false,
+            composition_open: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,14 +96,14 @@ pub fn is_modifier_only_key(key: &str) -> bool {
 
 /// Turn one key event during shortcut recording into an outcome.
 pub fn process_record_key(input: &RecordKeyInput, platform: Platform) -> RecordOutcome {
-    if input.is_held {
+    if input.is_held || input.is_dead_key || input.composition_open || input.modifiers.function {
         return RecordOutcome::Ignored;
     }
     let Some(raw_key) = normalize_raw_key(&input.key) else {
         return RecordOutcome::Ignored;
     };
     let lower = raw_key.to_lowercase();
-    if is_modifier_only_key(&lower) {
+    if lower == KEY_DEAD || is_modifier_only_key(&lower) {
         return RecordOutcome::Ignored;
     }
     if lower == KEY_ESCAPE && !input.modifiers.any() {

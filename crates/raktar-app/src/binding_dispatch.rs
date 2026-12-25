@@ -139,6 +139,19 @@ pub fn reset_default_binding(
 }
 
 pub fn canonical_chord(text: &str, platform: Platform) -> Option<String> {
+    canonical_chord_with_key(text, platform, |key| key.to_string())
+}
+
+/// Canonical chord form that normalizes key aliases for conflict matching (B37, B151).
+pub fn canonical_conflict_chord(text: &str, platform: Platform) -> Option<String> {
+    canonical_chord_with_key(text, platform, canonical_event_key)
+}
+
+fn canonical_chord_with_key(
+    text: &str,
+    platform: Platform,
+    map_key: impl Fn(&str) -> String,
+) -> Option<String> {
     let chord = parse_chord(text)?;
     let mut names = Vec::new();
     // Push in sorted alphabetical order to keep one canonical modifier list.
@@ -154,11 +167,11 @@ pub fn canonical_chord(text: &str, platform: Platform) -> Option<String> {
     if chord.shift {
         names.push(TOKEN_SHIFT);
     }
+    let key = map_key(&chord.key);
     if names.is_empty() {
-        Some(chord.key)
+        Some(key)
     } else {
         let modifiers = names.join(MODIFIER_SEPARATOR);
-        let key = chord.key;
         Some(format!("{modifiers}{MODIFIER_SEPARATOR}{key}"))
     }
 }

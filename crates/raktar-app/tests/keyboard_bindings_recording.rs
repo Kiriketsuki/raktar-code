@@ -5,11 +5,7 @@ use raktar_app::keyboard_bindings_recording::{
 use raktar_app::shortcuts::Platform;
 
 fn input(key: &str, modifiers: RecordModifiers, is_held: bool) -> RecordKeyInput {
-    RecordKeyInput {
-        key: key.to_string(),
-        modifiers,
-        is_held,
-    }
+    RecordKeyInput::plain(key, modifiers, is_held)
 }
 
 fn ctrl() -> RecordModifiers {
@@ -238,6 +234,51 @@ fn invalid_key_tokens_are_ignored() {
     );
     assert_eq!(
         process_record_key(&input("a+b", ctrl(), false), Platform::Other),
+        RecordOutcome::Ignored
+    );
+}
+
+#[test]
+fn m5_dead_key_open_composition_and_function_key_are_ignored() {
+    let dead_flag = RecordKeyInput {
+        key: "^".to_string(),
+        modifiers: RecordModifiers::default(),
+        is_held: false,
+        is_dead_key: true,
+        composition_open: false,
+    };
+    assert_eq!(
+        process_record_key(&dead_flag, Platform::Other),
+        RecordOutcome::Ignored
+    );
+    assert_eq!(
+        process_record_key(
+            &input("dead", RecordModifiers::default(), false),
+            Platform::Other
+        ),
+        RecordOutcome::Ignored
+    );
+    let composing = RecordKeyInput {
+        key: "k".to_string(),
+        modifiers: ctrl(),
+        is_held: false,
+        is_dead_key: false,
+        composition_open: true,
+    };
+    assert_eq!(
+        process_record_key(&composing, Platform::Other),
+        RecordOutcome::Ignored
+    );
+    let fn_mods = RecordModifiers {
+        function: true,
+        ..RecordModifiers::default()
+    };
+    assert_eq!(
+        process_record_key(&input("k", fn_mods, false), Platform::Other),
+        RecordOutcome::Ignored
+    );
+    assert_eq!(
+        process_record_key(&input("escape", fn_mods, false), Platform::Other),
         RecordOutcome::Ignored
     );
 }

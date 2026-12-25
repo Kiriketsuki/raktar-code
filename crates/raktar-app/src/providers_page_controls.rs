@@ -9,6 +9,7 @@ use gpui::{
 };
 use raktar_client::{CheckRequestInput, ClientError, ProviderRecord};
 
+use crate::a11y_label::as_accessible_label;
 use crate::app_lifecycle::{
     request_check as send_check_request, start_local_agent_settings_update,
 };
@@ -95,10 +96,7 @@ pub(crate) fn render_reset_banner(
 }
 
 pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) -> Stateful<Div> {
-    div()
-        .id(text)
-        .role(Role::Label)
-        .aria_value(text)
+    as_accessible_label(div().id(text), text)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(text)
@@ -110,10 +108,7 @@ pub(crate) fn note_element(
     text: String,
     error: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .role(Role::Label)
-        .aria_value(text.clone())
+    as_accessible_label(div().id(id.into()), text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(if error {
             palette.danger
@@ -125,10 +120,7 @@ pub(crate) fn note_element(
 
 pub(crate) fn record_line(theme: &Theme, text: String) -> Stateful<Div> {
     let id = format!("providers-record-{text}");
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_value(text.clone())
+    as_accessible_label(div().id(id), text.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(theme.palette.foreground))
         .child(text)

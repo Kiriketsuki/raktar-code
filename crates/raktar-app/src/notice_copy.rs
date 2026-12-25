@@ -10,6 +10,7 @@ use gpui::{
     div, px, rgb,
 };
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
 use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
@@ -83,6 +84,7 @@ pub struct SelectableNoticeTextProps<'a> {
     pub palette: Palette,
     pub focus: &'a FocusHandle,
     pub single_line: bool,
+    pub expose_label: bool,
 }
 
 pub type TextOffsetAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -107,11 +109,12 @@ pub fn render_selectable_notice_text(
     let mut element = div()
         .id(SharedString::from(props.id))
         .debug_selector(move || debug_id.clone())
-        .role(Role::Label)
-        .aria_value(aria_text)
         .flex_1()
         .min_w(px(0.0))
         .track_focus(props.focus);
+    if props.expose_label && !aria_text.is_empty() {
+        element = as_accessible_label(element, aria_text);
+    }
     element = attach_text_handlers(element, styled, props.focus.clone(), actions);
     if props.single_line {
         element = element.overflow_hidden().whitespace_nowrap();

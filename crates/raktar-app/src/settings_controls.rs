@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, FocusHandle, Role, Toggled, Window, div, px, rgb};
 
+use crate::a11y_label::as_accessible_label;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::control_look_rule::FocusOrigin;
 use crate::main_window::heading_text;
@@ -81,10 +82,7 @@ pub(crate) fn render_setting_section(
         .flex_col()
         .gap(px(CONTENT_GAP))
         .child(
-            div()
-                .id(format!("settings-label-{label}"))
-                .role(Role::Label)
-                .aria_label(label)
+            as_accessible_label(div().id(format!("settings-label-{label}")), label)
                 .child(heading_text(theme, label)),
         )
         .child(

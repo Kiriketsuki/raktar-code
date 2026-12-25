@@ -105,3 +105,42 @@ fn m3_nav_scrollbar_stays_below_search_box_and_narrow_trigger(cx: &mut TestAppCo
     support::draw(&mut visual);
     assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
 }
+
+const NAV_SCROLL_ID: &str = "settings-nav-scroll";
+const NAV_PROVIDERS_ID: &str = "settings-nav-providers";
+const RESULT_COUNT_THE: usize = 10;
+const PAGE_COUNT_ALL: usize = 5;
+
+fn assert_row_inside_nav_scroll(visual: &mut VisualTestContext, selector: &str) {
+    let nav = support::bounds_of(visual, NAV_SCROLL_ID).expect("nav scroll bounds");
+    let row = support::bounds_of(visual, selector)
+        .unwrap_or_else(|| panic!("expected bounds for {selector}"));
+    assert!(
+        row.origin.y.as_f32() >= nav.origin.y.as_f32() - PLACE_TOLERANCE
+            && row.bottom().as_f32() <= nav.bottom().as_f32() + PLACE_TOLERANCE,
+        "{selector} outside nav scroll viewport: row={row:?} nav={nav:?}",
+    );
+}
+
+#[gpui::test]
+fn m4_tab_through_wide_results_and_pages_scrolls_focused_row_into_view(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) = open_app(cx, "m4-tab-scroll", SHORT_WIDTH, SHORT_NAV_HEIGHT);
+    open_settings(&mut visual);
+    type_in_search_box(&mut visual, QUERY_THE);
+    support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+
+    // Tab through all 10 results so the lowest result (Environment variables) takes focus.
+    for _ in 0..RESULT_COUNT_THE {
+        support::press(&mut visual, "tab");
+        support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    }
+    let last_result = search_texts::result_element_id(raktar_app::providers_page::ROW_VARIABLES_ID);
+    assert_row_inside_nav_scroll(&mut visual, &last_result);
+
+    // Continue tabbing into the 5 page entries below the results so Providers enters view.
+    for _ in 0..PAGE_COUNT_ALL {
+        support::press(&mut visual, "tab");
+        support::draw_requested_frames(&mut visual, FRAME_DRAW_LIMIT);
+    }
+    assert_row_inside_nav_scroll(&mut visual, NAV_PROVIDERS_ID);
+}

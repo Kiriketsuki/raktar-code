@@ -29,11 +29,11 @@ use crate::settings_model::{
     SettingsFrame, SettingsModel, SettingsPageDef, SettingsPageId, available_pages,
     is_narrow_navigation, restore_dialog_text,
 };
-use crate::settings_scroll::{self, PendingRowScroll};
+use crate::settings_scroll::{self, PendingRowScroll, ScrollRowKey};
 use crate::settings_search_state::SettingsSearchState;
 use crate::settings_texts as texts;
 use crate::theme::{
-    CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, OVERLAY_DIM_RGBA, SETTINGS_CONTENT_PADDING,
     SETTINGS_HEADER_HEIGHT, SETTINGS_NAV_ITEM_HEIGHT, SETTINGS_NAV_STRIP_WIDTH, SETTINGS_NAV_WIDTH,
     TEXT_SIZE_BODY, TOP_BAR_HEIGHT, Theme,
 };
@@ -46,7 +46,7 @@ const SETTINGS_CLOSE_ID: &str = "settings-close";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScrollTarget {
-    Nav(usize),
+    Nav(ScrollRowKey),
     Page(usize),
     Overlay(usize),
 }
@@ -80,10 +80,11 @@ pub struct SettingsScreen {
     pub(crate) send_focus: Vec<FocusHandle>,
     pub(crate) restore_focus: FocusHandle,
     pub(crate) page_scroll: ScrollHandle,
-    nav_scroll: ScrollHandle,
+    pub(crate) nav_scroll: ScrollHandle,
     pub(crate) page_bar: Entity<ScrollBarView>,
     pub(crate) nav_bar: Entity<ScrollBarView>,
     pub(crate) pending_scroll: PendingRowScroll,
+    pub(crate) nav_pending_scroll: PendingRowScroll,
     pub(crate) search: SettingsSearchState,
     fallback_focus: FocusHandle,
     focus_return: FocusReturn,
@@ -134,6 +135,7 @@ impl SettingsScreen {
             page_bar,
             nav_bar,
             pending_scroll,
+            nav_pending_scroll: PendingRowScroll::new(),
             search,
             fallback_focus,
             focus_return: FocusReturn::new(),
@@ -438,7 +440,7 @@ impl SettingsScreen {
         };
         if let Some(entry) = entries.get(next) {
             match entry.scroll {
-                Some(ScrollTarget::Nav(index)) => self.nav_scroll.scroll_to_item(index),
+                Some(ScrollTarget::Nav(key)) => self.nav_pending_scroll.request_key(key),
                 Some(ScrollTarget::Page(index)) => self.page_scroll.scroll_to_item(index),
                 Some(ScrollTarget::Overlay(index)) => {
                     self.search.overlay_scroll.scroll_to_item(index)
@@ -527,6 +529,7 @@ impl SettingsScreen {
             .role(Role::Button)
             .aria_label(page.title)
             .aria_selected(selected)
+            .relative()
             .flex()
             .items_center()
             .h(px(SETTINGS_NAV_ITEM_HEIGHT))
@@ -536,7 +539,14 @@ impl SettingsScreen {
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
             .on_click(click)
-            .child(content);
+            .child(content)
+            .child(settings_scroll::row_scroll_probe_key(
+                ScrollRowKey::NavPage(page.id),
+                self.nav_scroll.clone(),
+                self.nav_bar.clone(),
+                self.nav_pending_scroll.clone(),
+                CONTENT_GAP,
+            ));
         apply_control_look(
             element,
             Some(focus),

@@ -18,10 +18,17 @@ use crate::theme::{SETTINGS_CONTENT_PADDING, Theme};
 
 pub(crate) const SETTINGS_NAV_ID: &str = "settings-nav";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollRowKey {
+    Page(SettingsPageId, &'static str),
+    NavResult(&'static str),
+    NavPage(SettingsPageId),
+}
+
 /// Holds one pending scroll request until the target row paints.
 #[derive(Clone, Default)]
 pub(crate) struct PendingRowScroll {
-    target: Rc<RefCell<Option<(SettingsPageId, &'static str)>>>,
+    target: Rc<RefCell<Option<ScrollRowKey>>>,
 }
 
 impl PendingRowScroll {
@@ -30,16 +37,20 @@ impl PendingRowScroll {
     }
 
     pub(crate) fn request(&self, page: SettingsPageId, row_id: &'static str) {
-        *self.target.borrow_mut() = Some((page, row_id));
+        self.request_key(ScrollRowKey::Page(page, row_id));
+    }
+
+    pub(crate) fn request_key(&self, key: ScrollRowKey) {
+        *self.target.borrow_mut() = Some(key);
     }
 
     pub(crate) fn clear(&self) {
         *self.target.borrow_mut() = None;
     }
 
-    pub(crate) fn take_if(&self, page: SettingsPageId, row_id: &'static str) -> bool {
+    pub(crate) fn take_if_key(&self, key: ScrollRowKey) -> bool {
         let mut target = self.target.borrow_mut();
-        if *target == Some((page, row_id)) {
+        if *target == Some(key) {
             *target = None;
             true
         } else {
@@ -55,10 +66,26 @@ pub(crate) fn row_scroll_probe(
     bar: Entity<ScrollBarView>,
     pending: PendingRowScroll,
 ) -> AnyElement {
+    row_scroll_probe_key(
+        ScrollRowKey::Page(page, row_id),
+        scroll,
+        bar,
+        pending,
+        SETTINGS_CONTENT_PADDING,
+    )
+}
+
+pub(crate) fn row_scroll_probe_key(
+    key: ScrollRowKey,
+    scroll: ScrollHandle,
+    bar: Entity<ScrollBarView>,
+    pending: PendingRowScroll,
+    top_inset: f32,
+) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            if !pending.take_if(page, row_id) {
+            if !pending.take_if_key(key) {
                 return;
             }
             let viewport = scroll.bounds();
@@ -71,7 +98,7 @@ pub(crate) fn row_scroll_probe(
                 max,
                 bounds.origin.y.as_f32(),
                 bounds.size.height.as_f32(),
-                SETTINGS_CONTENT_PADDING,
+                top_inset,
             );
             if let Some(target) = target {
                 let x = scroll.offset().x;

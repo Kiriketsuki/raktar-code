@@ -13,6 +13,7 @@ use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::settings_controls::render_group_heading;
 use crate::settings_model::{SettingsFrame, SettingsGroup, pages_in_group};
 use crate::settings_screen::SettingsScreen;
+use crate::settings_scroll::{self, ScrollRowKey};
 use crate::settings_search_model::{SearchOutcome, SearchResult};
 use crate::settings_search_state::{narrow_overlay_max_height, narrow_overlay_width};
 use crate::settings_search_texts as search_texts;
@@ -138,7 +139,7 @@ impl SettingsScreen {
             .gap(px(SETTINGS_SEARCH_RESULTS_GAP));
         for (index, result) in self.search.results.iter().copied().enumerate() {
             if let Some(focus) = self.search.result_focus.get(index) {
-                list = list.child(self.render_result_row(theme, result, focus, window, cx));
+                list = list.child(self.render_result_row(theme, result, focus, true, window, cx));
             }
         }
         list.into_any_element()
@@ -327,7 +328,7 @@ impl SettingsScreen {
             .track_scroll(scroll);
         for (index, result) in self.search.results.iter().copied().enumerate() {
             if let Some(focus) = self.search.result_focus.get(index) {
-                list = list.child(self.render_result_row(theme, result, focus, window, cx));
+                list = list.child(self.render_result_row(theme, result, focus, false, window, cx));
             }
         }
         list.into_any_element()
@@ -353,6 +354,7 @@ impl SettingsScreen {
         theme: &Theme,
         result: SearchResult,
         focus: &FocusHandle,
+        with_nav_probe: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -366,11 +368,12 @@ impl SettingsScreen {
                 this.select_search_result(result, event.is_keyboard(), window, cx);
             },
         );
-        let element = div()
+        let mut element = div()
             .id(id)
             .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_label(aria)
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -378,6 +381,15 @@ impl SettingsScreen {
             .py(px(CONTROL_PADDING_Y))
             .on_click(click)
             .child(result_row_text(theme, result));
+        if with_nav_probe {
+            element = element.child(settings_scroll::row_scroll_probe_key(
+                ScrollRowKey::NavResult(result.row_id),
+                self.nav_scroll.clone(),
+                self.nav_bar.clone(),
+                self.nav_pending_scroll.clone(),
+                CONTENT_GAP,
+            ));
+        }
         apply_control_look(
             element,
             Some(focus),

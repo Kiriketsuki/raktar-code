@@ -18,6 +18,7 @@ use crate::settings_composer_page::ROW_SEND_ID;
 use crate::settings_look_page::ROW_APPEARANCE_ID;
 use crate::settings_model::{SettingsFrame, SettingsGroup, SettingsPageId, pages_in_group};
 use crate::settings_screen::{FocusEntry, ScrollTarget, SettingsScreen};
+use crate::settings_scroll::ScrollRowKey;
 use crate::settings_search_model::{
     SearchOutcome, SearchResult, has_search_text, search_available_settings,
 };
@@ -155,6 +156,7 @@ impl SettingsScreen {
         self.search.last_narrow = None;
         self.search.pending_focus = None;
         self.pending_scroll.clear();
+        self.nav_pending_scroll.clear();
         let bar = self.search.overlay_bar.clone();
         bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         if let Some(field) = self.search.field.clone() {
@@ -276,6 +278,7 @@ impl SettingsScreen {
     }
 
     fn apply_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.nav_pending_scroll.clear();
         if !has_search_text(&query) {
             self.search.clear_query_and_results();
             self.open_parts
@@ -334,6 +337,7 @@ impl SettingsScreen {
             .iter()
             .any(|handle| handle.is_focused(window));
         self.search.clear_query_and_results();
+        self.nav_pending_scroll.clear();
         if let Some(field) = self.search.field.clone() {
             field.update(cx, |field, cx| field.set_value("", window, cx));
             if result_was_focused {
@@ -536,7 +540,7 @@ impl SettingsScreen {
                 handle: self.search.trigger_focus.clone(),
                 scroll: None,
             });
-            self.push_nav_focus_entries(&mut entries, 0);
+            self.push_nav_focus_entries(&mut entries);
         } else {
             self.push_wide_search_focus_entries(&mut entries, cx);
         }
@@ -579,35 +583,29 @@ impl SettingsScreen {
                 scroll: None,
             });
         }
-        match self.search.outcome {
-            SearchOutcome::Inactive => self.push_nav_focus_entries(entries, 0),
-            SearchOutcome::Matches(_) => {
-                for handle in self.search.visible_result_handles() {
-                    entries.push(FocusEntry {
-                        handle: handle.clone(),
-                        scroll: Some(ScrollTarget::Nav(0)),
-                    });
-                }
-                self.push_nav_focus_entries(entries, 1);
+        if matches!(self.search.outcome, SearchOutcome::Matches(_)) {
+            for (result, handle) in self
+                .search
+                .results
+                .iter()
+                .zip(self.search.visible_result_handles().iter())
+            {
+                entries.push(FocusEntry {
+                    handle: handle.clone(),
+                    scroll: Some(ScrollTarget::Nav(ScrollRowKey::NavResult(result.row_id))),
+                });
             }
-            SearchOutcome::NoMatch => self.push_nav_focus_entries(entries, 1),
         }
+        self.push_nav_focus_entries(entries);
     }
 
-    fn push_nav_focus_entries(&self, entries: &mut Vec<FocusEntry>, start_child: usize) {
-        let mut nav_child = start_child;
+    fn push_nav_focus_entries(&self, entries: &mut Vec<FocusEntry>) {
         for group in SettingsGroup::ALL {
-            let pages = pages_in_group(group);
-            if pages.is_empty() {
-                continue;
-            }
-            nav_child += 1;
-            for page in pages {
+            for page in pages_in_group(group) {
                 entries.push(FocusEntry {
                     handle: self.nav_focus_for(page.id).clone(),
-                    scroll: Some(ScrollTarget::Nav(nav_child)),
+                    scroll: Some(ScrollTarget::Nav(ScrollRowKey::NavPage(page.id))),
                 });
-                nav_child += 1;
             }
         }
     }

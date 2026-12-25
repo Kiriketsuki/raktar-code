@@ -115,6 +115,42 @@ impl MainWindow {
         sync_focus_origin(window, cx);
     }
 
+    fn cycle_dialog_tab_stops(
+        mut stops: Vec<FocusHandle>,
+        container: FocusHandle,
+        notice_stops: Vec<FocusHandle>,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        stops.extend(notice_stops);
+        if stops.is_empty() {
+            window.focus(&container, cx);
+            record_keyboard_focus_step(window, cx);
+        } else {
+            let _ = cycle_focus_handles(&stops, backwards, window, cx);
+        }
+    }
+
+    fn handle_settings_screen_tab(
+        &self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let notice_stops = self.notice_layer.tab_stops(cx);
+        let screen = self.settings_ui.screen.clone();
+        screen.update(cx, |screen, cx| {
+            if screen.dialog_is_open(cx) {
+                let (stops, container) = screen.dialog_tab_stops(cx);
+                Self::cycle_dialog_tab_stops(stops, container, notice_stops, backwards, window, cx);
+                true
+            } else {
+                screen.cycle_tab_with_extra(backwards, &notice_stops, window, cx)
+            }
+        })
+    }
+
     fn handle_top_open_part_tab(
         &mut self,
         backwards: bool,
@@ -123,34 +159,12 @@ impl MainWindow {
     ) -> bool {
         if self.settings_reset.is_dialog_open(cx) {
             let notice_stops = self.notice_layer.tab_stops(cx);
-            let (mut stops, container) = self.settings_reset.dialog_tab_stops(cx);
-            stops.extend(notice_stops);
-            if stops.is_empty() {
-                window.focus(&container, cx);
-                record_keyboard_focus_step(window, cx);
-            } else {
-                let _ = cycle_focus_handles(&stops, backwards, window, cx);
-            }
+            let (stops, container) = self.settings_reset.dialog_tab_stops(cx);
+            Self::cycle_dialog_tab_stops(stops, container, notice_stops, backwards, window, cx);
             return true;
         }
         if self.settings_ui.screen.read(cx).is_open() {
-            let notice_stops = self.notice_layer.tab_stops(cx);
-            let screen = self.settings_ui.screen.clone();
-            return screen.update(cx, |screen, cx| {
-                if screen.dialog_is_open(cx) {
-                    let (mut stops, container) = screen.dialog_tab_stops(cx);
-                    stops.extend(notice_stops);
-                    if stops.is_empty() {
-                        window.focus(&container, cx);
-                        record_keyboard_focus_step(window, cx);
-                    } else {
-                        let _ = cycle_focus_handles(&stops, backwards, window, cx);
-                    }
-                    true
-                } else {
-                    screen.cycle_tab_with_extra(backwards, &notice_stops, window, cx)
-                }
-            });
+            return self.handle_settings_screen_tab(backwards, window, cx);
         }
         if self.add_step.read(cx).is_open() {
             let notice_stops = self.notice_layer.tab_stops(cx);

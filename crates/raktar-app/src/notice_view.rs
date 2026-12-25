@@ -354,6 +354,46 @@ impl NoticeHost {
         }
     }
 
+    fn build_new_item(
+        notice: &Notice,
+        needs_copy: bool,
+        needs_reason_copy: bool,
+        needs_action: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NoticeItem {
+        let close_focus = control_focus_handle(cx);
+        let (focus_in, focus_out) = Self::focus_pause_pair(&close_focus, &notice.id, window, cx);
+        // Plain focus handle so selectable text does not add a Tab stop.
+        let text_focus = cx.focus_handle();
+        let (text_focus_in, text_focus_out) =
+            Self::focus_pause_pair(&text_focus, &notice.id, window, cx);
+        let (copy_focus, copy_focus_in, copy_focus_out) =
+            Self::ensure_optional_button_focus(needs_copy, &notice.id, window, cx);
+        let (reason_copy_focus, reason_copy_focus_in, reason_copy_focus_out) =
+            Self::ensure_optional_button_focus(needs_reason_copy, &notice.id, window, cx);
+        let (action_focus, action_focus_in, action_focus_out) =
+            Self::ensure_optional_button_focus(needs_action, &notice.id, window, cx);
+        NoticeItem {
+            id: notice.id.clone(),
+            close_focus,
+            copy_focus,
+            reason_copy_focus,
+            action_focus,
+            text_focus,
+            _focus_in: focus_in,
+            _focus_out: focus_out,
+            _text_focus_in: text_focus_in,
+            _text_focus_out: text_focus_out,
+            _copy_focus_in: copy_focus_in,
+            _copy_focus_out: copy_focus_out,
+            _reason_copy_focus_in: reason_copy_focus_in,
+            _reason_copy_focus_out: reason_copy_focus_out,
+            _action_focus_in: action_focus_in,
+            _action_focus_out: action_focus_out,
+        }
+    }
+
     fn ensure_item(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         let needs_copy = notice.copy_text.is_some();
         let needs_reason_copy = notice.copy_reason().is_some();
@@ -376,39 +416,15 @@ impl NoticeHost {
             }
             return;
         }
-        let close_focus = control_focus_handle(cx);
-        let (focus_in, focus_out) = Self::focus_pause_pair(&close_focus, &notice.id, window, cx);
-        // Plain focus handle so selectable text does not add a Tab stop.
-        let text_focus = cx.focus_handle();
-        let (text_focus_in, text_focus_out) =
-            Self::focus_pause_pair(&text_focus, &notice.id, window, cx);
-        let (copy_focus, copy_focus_in, copy_focus_out) =
-            Self::ensure_optional_button_focus(needs_copy, &notice.id, window, cx);
-        let (reason_copy_focus, reason_copy_focus_in, reason_copy_focus_out) =
-            Self::ensure_optional_button_focus(needs_reason_copy, &notice.id, window, cx);
-        let (action_focus, action_focus_in, action_focus_out) =
-            Self::ensure_optional_button_focus(needs_action, &notice.id, window, cx);
-        self.items.insert(
-            0,
-            NoticeItem {
-                id: notice.id.clone(),
-                close_focus,
-                copy_focus,
-                reason_copy_focus,
-                action_focus,
-                text_focus,
-                _focus_in: focus_in,
-                _focus_out: focus_out,
-                _text_focus_in: text_focus_in,
-                _text_focus_out: text_focus_out,
-                _copy_focus_in: copy_focus_in,
-                _copy_focus_out: copy_focus_out,
-                _reason_copy_focus_in: reason_copy_focus_in,
-                _reason_copy_focus_out: reason_copy_focus_out,
-                _action_focus_in: action_focus_in,
-                _action_focus_out: action_focus_out,
-            },
+        let item = Self::build_new_item(
+            notice,
+            needs_copy,
+            needs_reason_copy,
+            needs_action,
+            window,
+            cx,
         );
+        self.items.insert(0, item);
     }
 
     fn text_actions(
@@ -552,28 +568,14 @@ impl NoticeHost {
         ))
     }
 
-    fn render_notice(
-        &self,
+    fn render_notice_box(
         index: usize,
         notice: &Notice,
-        item: &NoticeItem,
         ctx: NoticeRenderCtx,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = notice.id.clone();
-        let text_el = render_selectable_notice_text(
-            SelectableNoticeTextProps {
-                id: format!("notice-text-{}", notice.id),
-                debug_id: format!("notice-text-{index}"),
-                text: notice.text.clone(),
-                selection: self.selection.selected_range(&notice.id, &notice.text),
-                palette: ctx.palette,
-                focus: &item.text_focus,
-                single_line: false,
-            },
-            self.text_actions(notice.id.clone(), notice.text.clone(), cx),
-        );
-        let box_view = div()
+        div()
             .id(format!("notice-row-{}", notice.id))
             .occlude()
             .role(notice_role(notice.kind))
@@ -591,7 +593,30 @@ impl NoticeHost {
             .rounded_sm()
             .px(px(theme::CONTROL_PADDING_X))
             .py(px(theme::CONTROL_PADDING_Y))
-            .text_color(rgb(ctx.palette.foreground));
+            .text_color(rgb(ctx.palette.foreground))
+    }
+
+    fn render_notice(
+        &self,
+        index: usize,
+        notice: &Notice,
+        item: &NoticeItem,
+        ctx: NoticeRenderCtx,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let text_el = render_selectable_notice_text(
+            SelectableNoticeTextProps {
+                id: format!("notice-text-{}", notice.id),
+                debug_id: format!("notice-text-{index}"),
+                text: notice.text.clone(),
+                selection: self.selection.selected_range(&notice.id, &notice.text),
+                palette: ctx.palette,
+                focus: &item.text_focus,
+                single_line: false,
+            },
+            self.text_actions(notice.id.clone(), notice.text.clone(), cx),
+        );
+        let box_view = Self::render_notice_box(index, notice, ctx, cx);
         if let (Some(action), Some(action_focus)) =
             (notice.action.as_ref(), item.action_focus.as_ref())
         {

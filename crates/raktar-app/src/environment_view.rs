@@ -55,8 +55,11 @@ impl MainWindow {
         if self.environment == data {
             return;
         }
+        let sync_reset = should_sync_settings_reset(&self.environment, &data);
         self.environment = data;
-        self.sync_settings_reset_environment(cx);
+        if sync_reset {
+            self.sync_settings_reset_environment(cx);
+        }
         self.sync_chooser_popup(cx);
         self.sync_shortcuts(cx);
         cx.notify();
@@ -81,6 +84,16 @@ impl MainWindow {
         let applied = rebind_shortcuts(cx, &previous, &next);
         self.applied_shortcuts = applied.clone();
         set_shortcut_bindings(cx, applied);
+    }
+}
+
+fn should_sync_settings_reset(previous: &EnvironmentViewData, next: &EnvironmentViewData) -> bool {
+    match (previous, next) {
+        (EnvironmentViewData::Live(prev_parts), EnvironmentViewData::Live(next_parts)) => {
+            prev_parts.server_settings != next_parts.server_settings
+        }
+        (_, EnvironmentViewData::Live(_)) => true,
+        (_, EnvironmentViewData::NotReadYet | EnvironmentViewData::NotLive(_)) => false,
     }
 }
 

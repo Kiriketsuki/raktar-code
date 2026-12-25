@@ -34,13 +34,17 @@ pub fn notice_text_for_problem(message: &str) -> String {
     }
 }
 
-/// Safe notice text for a failed settings reset without raw server text.
-pub fn reset_failed_notice(error: &ClientError) -> String {
-    let words = match error.refusal() {
+/// Safe failure reason for a failed settings reset without raw server text.
+pub fn reset_failed_reason(error: &ClientError) -> &'static str {
+    match error.refusal() {
         Some(refusal) => refusal_words(&refusal),
         None => kind_words(error.kind()),
-    };
-    format!("{RESET_FAILED_PREFIX}{words}")
+    }
+}
+
+/// Safe notice text for a failed settings reset without raw server text.
+pub fn reset_failed_notice(error: &ClientError) -> String {
+    format!("{RESET_FAILED_PREFIX}{}", reset_failed_reason(error))
 }
 
 /// Notice text when the app cannot make a command id for the reset.

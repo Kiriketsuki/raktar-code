@@ -662,7 +662,8 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         let words = texts::local_refusal_words(error);
-        actions.push(save_failed(&words));
+        let text = texts::save_refusal_notice(&words);
+        actions.push(error_notice(texts::SAVE_REFUSED_NOTICE_ID, text, &words));
         if self.open && in_flight.epoch == self.epoch {
             self.revert_refused_single_parts(in_flight);
             if in_flight.parts.contains(PartSet::ARGUMENTS) {
@@ -763,7 +764,8 @@ impl ProvidersFormModel {
             }
             Err(error) => {
                 let words = texts::local_refusal_words(&error);
-                actions.push(check_failed(&words));
+                let text = texts::check_failure_notice(&words);
+                actions.push(error_notice(texts::CHECK_FAILED_NOTICE_ID, text, &words));
             }
         }
     }
@@ -775,24 +777,13 @@ pub fn take_row_id(next_id: &mut RowId) -> RowId {
     id
 }
 
-fn notice(id: &'static str, text: impl Into<String>) -> Notice {
-    Notice::timed(id, NoticeKind::Error, text)
+fn error_notice(id: &'static str, text: String, reason: &str) -> ProviderAction {
+    ProviderAction::Notice(Notice::timed(id, NoticeKind::Error, text).with_reason(reason))
 }
 
 fn id_failed(msg: &str) -> ProviderAction {
-    ProviderAction::Notice(
-        notice(texts::ID_FAILED_NOTICE_ID, texts::id_failure_notice(msg)).with_reason(msg),
-    )
-}
-
-fn save_failed(words: &str) -> ProviderAction {
-    let text = texts::save_refusal_notice(words);
-    ProviderAction::Notice(notice(texts::SAVE_REFUSED_NOTICE_ID, text).with_reason(words))
-}
-
-fn check_failed(words: &str) -> ProviderAction {
-    let text = texts::check_failure_notice(words);
-    ProviderAction::Notice(notice(texts::CHECK_FAILED_NOTICE_ID, text).with_reason(words))
+    let text = texts::id_failure_notice(msg);
+    error_notice(texts::ID_FAILED_NOTICE_ID, text, msg)
 }
 
 #[cfg(test)]

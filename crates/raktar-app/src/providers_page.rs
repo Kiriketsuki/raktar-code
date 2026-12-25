@@ -26,8 +26,8 @@ use crate::providers_form_model::{
 };
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page_controls::{
-    label_element, labeled_field, note_element, plain_control, render_provider_record,
-    render_reset_banner, section_heading, toggle_control,
+    label_element, labeled_field, note_element, plain_control, providers_scroll_box,
+    render_provider_record, render_reset_banner, section_heading, toggle_control,
 };
 use crate::providers_page_fields::{
     default_stored_settings, environment_name, local_session_environment, stored_and_record,
@@ -35,11 +35,9 @@ use crate::providers_page_fields::{
 use crate::providers_page_layout::{content_width as page_content_width, record_below_form};
 use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::settings_controls::render_page_heading;
 use crate::settings_reset_model::SettingsProblemBanner;
-use crate::settings_texts;
 use crate::text_field::{FieldMode, TextFieldView};
-use crate::theme::{CONTENT_GAP, SETTINGS_CONTENT_PADDING, Theme};
+use crate::theme::{CONTENT_GAP, Theme};
 
 const PAGE_ID: &str = "settings-page-providers";
 const CONNECTION_NOTE_ID: &str = "providers-note-connection";
@@ -373,22 +371,7 @@ impl ProvidersPage {
         self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
         let origin = window_focus_origin(window, cx);
-        let mut content = div()
-            .id("providers-scroll-content")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.page_scroll)
-            .gap(px(CONTENT_GAP))
-            .px(px(SETTINGS_CONTENT_PADDING))
-            .py(px(CONTENT_GAP))
-            .child(render_page_heading(
-                &theme,
-                settings_texts::PAGE_PROVIDERS_TITLE,
-            ));
+        let mut content = providers_scroll_box(&self.page_scroll, &theme);
         if let Some(note) = self.model.connection_note() {
             content = content.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
         } else {

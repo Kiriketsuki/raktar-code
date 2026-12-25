@@ -11,7 +11,7 @@ use crate::settings_reset_texts::{
     SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ACTION_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
     SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_ID_FAILED_NOTICE_ID,
     SETTINGS_RESET_SUCCESS_NOTICE_ID, id_failure_notice, notice_text_for_problem,
-    reset_failed_notice,
+    reset_failed_notice, reset_failed_reason,
 };
 
 pub const PROBLEM_FIELD: &str = "problem";
@@ -135,6 +135,7 @@ pub enum SettingsResetAction {
         id: &'static str,
         kind: NoticeKind,
         text: String,
+        reason: Option<String>,
     },
 }
 
@@ -285,12 +286,16 @@ impl SettingsResetModel {
                 (self, actions)
             }
             Err(error) => {
-                let action = SettingsResetAction::ShowStatusNotice {
-                    id: SETTINGS_RESET_ID_FAILED_NOTICE_ID,
-                    kind: NoticeKind::Error,
-                    text: id_failure_notice(error.message()),
-                };
-                (self, vec![action])
+                let actions = vec![
+                    SettingsResetAction::ShowStatusNotice {
+                        id: SETTINGS_RESET_ID_FAILED_NOTICE_ID,
+                        kind: NoticeKind::Error,
+                        text: id_failure_notice(error.message()),
+                        reason: Some(error.message().to_string()),
+                    },
+                    SettingsResetAction::SetDialogBusy(false),
+                ];
+                (self, actions)
             }
         }
     }
@@ -342,6 +347,7 @@ impl SettingsResetModel {
             id,
             kind,
             text: text.to_string(),
+            reason: None,
         });
         (self, actions)
     }
@@ -351,6 +357,7 @@ impl SettingsResetModel {
             id: SETTINGS_RESET_FAILED_NOTICE_ID,
             kind: NoticeKind::Error,
             text: reset_failed_notice(error),
+            reason: Some(reset_failed_reason(error).to_string()),
         }];
         if self.problem_text.is_some() {
             self.dialog = ResetDialogState::Open;

@@ -310,7 +310,6 @@ impl DialogView {
         } else {
             DIALOG_CANCEL_LABEL
         };
-        let label = label.to_string();
         let focus = if confirm {
             &self.confirm_focus
         } else {
@@ -326,20 +325,7 @@ impl DialogView {
         } else {
             rgb(palette.foreground)
         };
-        let mut element = div()
-            .id(selector)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .debug_selector(move || selector.to_string())
-            .flex_none()
-            .px(px(theme::CONTROL_PADDING_X))
-            .py(px(theme::CONTROL_PADDING_Y))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .rounded_sm()
-            .text_size(px(theme::TEXT_SIZE_BODY))
-            .text_color(color)
-            .child(label);
+        let mut element = dialog_button_base(selector, label.to_string(), color, palette);
         if !dialog.busy {
             element = element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if confirm {
@@ -354,6 +340,28 @@ impl DialogView {
         let look = ControlLook::button(palette, origin, !dialog.busy);
         apply_control_look(element, Some(focus), look).into_any_element()
     }
+}
+
+fn dialog_button_base(
+    selector: &'static str,
+    label: String,
+    color: gpui::Rgba,
+    palette: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(selector)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .debug_selector(move || selector.to_string())
+        .flex_none()
+        .px(px(theme::CONTROL_PADDING_X))
+        .py(px(theme::CONTROL_PADDING_Y))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .rounded_sm()
+        .text_size(px(theme::TEXT_SIZE_BODY))
+        .text_color(color)
+        .child(label)
 }
 
 impl DialogView {

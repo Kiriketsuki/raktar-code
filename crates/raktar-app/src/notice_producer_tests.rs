@@ -8,6 +8,7 @@ use crate::add_step_model::{AddStepRefusal, create_error_notice, local_refusal_n
 use crate::approval_decline::DeclineNotice;
 use crate::approval_decline_host::decline_error_notice;
 use crate::chooser_host::{agent_check_failed_notice, mode_failure_notice, mode_uncertain_notice};
+use crate::client_ids::IdError;
 use crate::composer_send::{composer_notice_from_spec, send_id_failed_notice};
 use crate::first_send_host::first_send_error_notice;
 use crate::local_state::ThreadTextKey;
@@ -17,8 +18,12 @@ use crate::queue_edit_model::{QueueEditAction, QueueEditModel, QueueRemoveOutcom
 use crate::queue_model::QueuedMessageRow;
 use crate::queue_notice_host::queue_timed_notice;
 use crate::send_machine::{ComposerNoticeSpec, CopyOffer, NoticeCause};
+use crate::settings_reset_host::status_notice;
+use crate::settings_reset_model::{SettingsResetAction, SettingsResetEvent, SettingsResetModel};
+use crate::settings_reset_texts::{SETTINGS_REJECTED_NOTICE_TEXT, reset_failed_reason};
 use crate::stop_host::{stop_failure_notice, stop_notice_to_notice};
 use crate::stop_model::StopNotice;
+use raktar_wire::{ErrorPayload, ErrorTag};
 
 fn assert_reason_table(cases: &[(&str, Notice, Option<&str>)]) {
     for (name, notice, expected) in cases {
@@ -201,5 +206,86 @@ fn b72_queue_timed_error_producers_attach_reason() {
         ("queue_edit_id_err", edit_id_err, Some("rng down")),
         ("queue_remove_id_err", rm_id_err, Some("rng busy")),
         ("queue_remove_refused", rm_refused, Some("locked")),
+    ]);
+}
+
+fn reset_status_notice(actions: Vec<SettingsResetAction>) -> Notice {
+    actions
+        .into_iter()
+        .find_map(|action| match action {
+            SettingsResetAction::ShowStatusNotice {
+                id,
+                kind,
+                text,
+                reason,
+            } => Some(status_notice(id, kind, text, reason)),
+            _ => None,
+        })
+        .expect("expected status notice action")
+}
+
+fn reset_command_id(actions: Vec<SettingsResetAction>) -> String {
+    actions
+        .into_iter()
+        .find_map(|action| match action {
+            SettingsResetAction::SendReset { command_id } => Some(command_id),
+            _ => None,
+        })
+        .expect("expected send reset command")
+}
+
+#[test]
+fn b72_e26_settings_reset_producers_attach_safe_reason() {
+    let mut ok_ids = || Ok("reset1".to_string());
+    let mut bad_ids = || Err(IdError::RandomSourceFailed);
+    let (model, _) = SettingsResetModel::new().apply(
+        SettingsResetEvent::EnvironmentLive {
+            problem: Some(SETTINGS_REJECTED_NOTICE_TEXT.to_string()),
+        },
+        &mut ok_ids,
+    );
+    let (open, _) = model.apply(SettingsResetEvent::ResetRequested, &mut ok_ids);
+    let (open, id_actions) = open.apply(SettingsResetEvent::DialogConfirmed, &mut bad_ids);
+    let id_notice = reset_status_notice(id_actions);
+
+    let (resetting, send_actions) = open.apply(SettingsResetEvent::DialogConfirmed, &mut ok_ids);
+    let server_err = ClientError::server(ErrorPayload::new(
+        ErrorTag::InternalError,
+        "raw-secret-text",
+    ));
+    let expected_reason = reset_failed_reason(&server_err);
+    let (open_again, fail_actions) = resetting.apply(
+        SettingsResetEvent::ResetReply {
+            command_id: reset_command_id(send_actions),
+            result: Err(server_err),
+        },
+        &mut ok_ids,
+    );
+    let fail_notice = reset_status_notice(fail_actions);
+    let (resetting, retry_actions) =
+        open_again.apply(SettingsResetEvent::DialogConfirmed, &mut ok_ids);
+    let (_, ok_actions) = resetting.apply(
+        SettingsResetEvent::ResetReply {
+            command_id: reset_command_id(retry_actions),
+            result: Ok(()),
+        },
+        &mut ok_ids,
+    );
+    assert_reason_table(&[
+        (
+            "settings_reset::id_failed",
+            id_notice,
+            Some(IdError::RandomSourceFailed.message()),
+        ),
+        (
+            "settings_reset::reset_failed",
+            fail_notice,
+            Some(expected_reason),
+        ),
+        (
+            "settings_reset::reset_ok",
+            reset_status_notice(ok_actions),
+            None,
+        ),
     ]);
 }

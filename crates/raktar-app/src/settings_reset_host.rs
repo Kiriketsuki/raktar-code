@@ -7,7 +7,7 @@ use gpui::{App, Context, Div, Entity, FocusHandle, Stateful, Window, div, px};
 use raktar_client::ClientError;
 
 use crate::app_lifecycle::start_server_settings_reset;
-use crate::client_ids::random_id_source;
+use crate::client_ids::{IdError, random_id_source};
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::environment_data::EnvironmentViewData;
 use crate::main_window::MainWindow;
@@ -33,10 +33,13 @@ enum DialogOp {
     Close,
 }
 
+type IdSourceFn = Box<dyn FnMut() -> Result<String, IdError>>;
+
 pub struct SettingsResetHost {
     pub(crate) model: SettingsResetModel,
     pub(crate) dialog: Entity<DialogView>,
     pub(crate) reset_call: Option<Arc<dyn SettingsResetCall>>,
+    id_source: Option<IdSourceFn>,
     pending_dialog: Vec<DialogOp>,
 }
 
@@ -47,6 +50,7 @@ impl SettingsResetHost {
             model: SettingsResetModel::new(),
             dialog,
             reset_call: None,
+            id_source: None,
             pending_dialog: Vec::new(),
         }
     }
@@ -120,9 +124,29 @@ fn dialog_from_content(content: ResetDialogContent) -> Dialog {
         .with_busy(content.busy)
 }
 
+pub(crate) fn status_notice(
+    id: &'static str,
+    kind: NoticeKind,
+    text: String,
+    reason: Option<String>,
+) -> Notice {
+    let notice = Notice::timed(id, kind, text);
+    match reason {
+        Some(reason) => notice.with_reason(reason),
+        None => notice,
+    }
+}
+
 impl MainWindow {
     pub fn set_settings_reset_call(&mut self, call: Arc<dyn SettingsResetCall>) {
         self.settings_reset.reset_call = Some(call);
+    }
+
+    pub fn set_settings_reset_id_source(
+        &mut self,
+        source: impl FnMut() -> Result<String, IdError> + 'static,
+    ) {
+        self.settings_reset.id_source = Some(Box::new(source));
     }
 
     pub fn settings_reset_dialog_state(&self) -> ResetDialogState {
@@ -219,8 +243,12 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let model = std::mem::take(&mut self.settings_reset.model);
-        let mut source = random_id_source;
-        let (next, actions) = model.apply(event, &mut source);
+        let (next, actions) = if let Some(source) = self.settings_reset.id_source.as_mut() {
+            model.apply(event, source.as_mut())
+        } else {
+            let mut source = random_id_source;
+            model.apply(event, &mut source)
+        };
         self.settings_reset.model = next;
         for action in actions {
             self.run_settings_reset_action(action, window.as_deref_mut(), cx);
@@ -261,8 +289,13 @@ impl MainWindow {
             SettingsResetAction::SendReset { command_id } => {
                 self.dispatch_settings_reset_call(command_id, cx);
             }
-            SettingsResetAction::ShowStatusNotice { id, kind, text } => {
-                self.push_notice(Notice::timed(id, kind, text), cx);
+            SettingsResetAction::ShowStatusNotice {
+                id,
+                kind,
+                text,
+                reason,
+            } => {
+                self.push_notice(status_notice(id, kind, text, reason), cx);
             }
         }
     }

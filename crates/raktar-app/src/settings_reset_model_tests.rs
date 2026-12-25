@@ -16,7 +16,7 @@ use crate::settings_reset_texts::{
     SETTINGS_REJECTED_NOTICE_ID, SETTINGS_REJECTED_NOTICE_TEXT, SETTINGS_RESET_ACTION_ID,
     SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID, SETTINGS_RESET_FAILED_NOTICE_ID,
     SETTINGS_RESET_ID_FAILED_NOTICE_ID, SETTINGS_RESET_SUCCESS_NOTICE_ID, id_failure_notice,
-    reset_failed_notice,
+    reset_failed_notice, reset_failed_reason,
 };
 
 const FIXED_ID: &str = "abc123";
@@ -322,6 +322,7 @@ fn a49_b187_confirm_sets_busy_sends_once_and_success_closes_with_notice() {
                 id: SETTINGS_RESET_SUCCESS_NOTICE_ID,
                 kind: NoticeKind::Success,
                 text: RESET_SUCCESS_NOTICE.to_string(),
+                reason: None,
             },
         ]
     );
@@ -387,6 +388,7 @@ fn a51_b187_problem_cleared_while_resetting_waits_for_reply() {
                 id: SETTINGS_RESET_SUCCESS_NOTICE_ID,
                 kind: NoticeKind::Success,
                 text: RESET_SUCCESS_NOTICE.to_string(),
+                reason: None,
             },
         ]
     );
@@ -436,6 +438,7 @@ fn a51_e25_not_rejected_conflict_closes_dialog_and_informs_person() {
                 id: SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
                 kind: NoticeKind::Info,
                 text: RESET_ALREADY_CLEAR_NOTICE.to_string(),
+                reason: None,
             },
         ]
     );
@@ -455,32 +458,37 @@ fn reply_event(command_id: String, result: Result<(), ClientError>) -> SettingsR
     SettingsResetEvent::ResetReply { command_id, result }
 }
 
-fn error_notice(text: String) -> SettingsResetAction {
+fn error_notice(text: String, reason: &str) -> SettingsResetAction {
     SettingsResetAction::ShowStatusNotice {
         id: SETTINGS_RESET_FAILED_NOTICE_ID,
         kind: NoticeKind::Error,
         text,
+        reason: Some(reason.to_string()),
     }
 }
 
 #[test]
-fn a51_e26_failure_shows_error_keeps_notice_and_dialog_then_reconnect_clear_closes() {
+fn a51_e26_b72_failure_shows_error_with_reason_keeps_notice_and_dialog_then_reconnect_clear_closes()
+{
     let mut ids = fixed_id_source();
-    let scope_text = reset_failed_notice(&scope_denied_error(Scope::SettingsUpdate));
-    assert!(!scope_text.contains(SECRET_MARKER));
+    let scope_err = scope_denied_error(Scope::SettingsUpdate);
+    let scope_text = reset_failed_notice(&scope_err);
+    let scope_reason = reset_failed_reason(&scope_err);
+    assert!(!scope_text.contains(SECRET_MARKER) && !scope_reason.contains(SECRET_MARKER));
     assert!(scope_text.starts_with("The settings file could not be reset: "));
 
     let (model, command_id) = model_while_resetting(SETTINGS_REJECTED_NOTICE_TEXT);
     let commit_err = refusal_error(ErrorTag::InternalError, None, SECRET_MARKER);
     let expected_text = reset_failed_notice(&commit_err);
-    assert!(!expected_text.contains(SECRET_MARKER));
+    let expected_reason = reset_failed_reason(&commit_err);
+    assert!(!expected_text.contains(SECRET_MARKER) && !expected_reason.contains(SECRET_MARKER));
     let (model, fail_actions) = model.apply(reply_event(command_id, Err(commit_err)), &mut ids);
     assert!(model.problem_active() && model.notice_visible());
     assert_eq!(model.dialog_state(), ResetDialogState::Open);
     assert_eq!(
         fail_actions,
         vec![
-            error_notice(expected_text),
+            error_notice(expected_text, expected_reason),
             SettingsResetAction::SetDialogBusy(false)
         ]
     );
@@ -502,19 +510,24 @@ fn a51_e26_failure_shows_error_keeps_notice_and_dialog_then_reconnect_clear_clos
 }
 
 #[test]
-fn b187_stale_reply_and_id_generation_failure_are_handled_safely() {
+fn b72_b187_e26_stale_reply_and_id_generation_failure_attach_reason_and_unlatch_dialog() {
     let model = model_with_open_dialog(SETTINGS_REJECTED_NOTICE_TEXT);
     let mut bad_ids = failing_id_source(IdError::RandomSourceFailed);
     let (model, id_actions) = model.apply(SettingsResetEvent::DialogConfirmed, &mut bad_ids);
     assert_eq!(model.dialog_state(), ResetDialogState::Open);
     assert_eq!(model.in_flight_command_id(), None);
+    let id_reason = IdError::RandomSourceFailed.message();
     assert_eq!(
         id_actions,
-        vec![SettingsResetAction::ShowStatusNotice {
-            id: SETTINGS_RESET_ID_FAILED_NOTICE_ID,
-            kind: NoticeKind::Error,
-            text: id_failure_notice(IdError::RandomSourceFailed.message()),
-        }]
+        vec![
+            SettingsResetAction::ShowStatusNotice {
+                id: SETTINGS_RESET_ID_FAILED_NOTICE_ID,
+                kind: NoticeKind::Error,
+                text: id_failure_notice(id_reason),
+                reason: Some(id_reason.to_string()),
+            },
+            SettingsResetAction::SetDialogBusy(false),
+        ]
     );
 
     let mut good_ids = fixed_id_source();
@@ -528,12 +541,16 @@ fn b187_stale_reply_and_id_generation_failure_are_handled_safely() {
     let (model, _) = model.apply(clear, &mut good_ids);
     let fail = refusal_error(ErrorTag::Unavailable, None, SECRET_MARKER);
     let expected = reset_failed_notice(&fail);
+    let expected_reason = reset_failed_reason(&fail);
     let reply = reply_event(FIXED_COMMAND_ID.to_string(), Err(fail));
     let (model, clear_fail) = model.apply(reply, &mut good_ids);
     assert_eq!(model.dialog_state(), ResetDialogState::Closed);
     assert_eq!(
         clear_fail,
-        vec![error_notice(expected), SettingsResetAction::CloseDialog]
+        vec![
+            error_notice(expected, expected_reason),
+            SettingsResetAction::CloseDialog
+        ]
     );
 }
 

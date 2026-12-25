@@ -12,6 +12,7 @@ use gpui::{
     AnyWindowHandle, AppContext, Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext,
     Window, px,
 };
+use raktar_app::client_ids::IdError;
 use raktar_app::dialog::{Dialog, DialogView};
 use raktar_app::environment_bindings::KeyboardBindings;
 use raktar_app::environment_data::EnvironmentViewData;
@@ -27,7 +28,8 @@ use raktar_app::settings_reset_texts::{
     RESET_ALREADY_CLEAR_NOTICE, RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL,
     RESET_DIALOG_BUSY_LABEL, RESET_DIALOG_TEXT, RESET_DIALOG_TITLE, RESET_SUCCESS_NOTICE,
     SETTINGS_REJECTED_NOTICE_ID, SETTINGS_RESET_ALREADY_CLEAR_NOTICE_ID,
-    SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_SUCCESS_NOTICE_ID,
+    SETTINGS_RESET_FAILED_NOTICE_ID, SETTINGS_RESET_ID_FAILED_NOTICE_ID,
+    SETTINGS_RESET_SUCCESS_NOTICE_ID,
 };
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
@@ -55,6 +57,8 @@ const PROVIDERS_RESET_SELECTOR: &str = "providers-settings-reset-button";
 const NOTICE_ITEM_SELECTOR: &str = "notice-item-0";
 const NOTICE_ACTION_SELECTOR: &str = "notice-action-0";
 const NOTICE_CLOSE_SELECTOR: &str = "notice-close-0";
+const NOTICE_REASON_COPY_SELECTOR: &str = "notice-reason-copy-0";
+const NOTICE_ACTION_ELEMENT_ID: &str = "notice-action-settings-file-rejected";
 const DIALOG_SELECTOR: &str = "shared-dialog";
 const DIALOG_CANCEL_SELECTOR: &str = "dialog-cancel";
 const DIALOG_CONFIRM_SELECTOR: &str = "dialog-confirm";
@@ -169,7 +173,10 @@ fn open_window(
     (dir, window, visual, reset_call)
 }
 
-fn environment_parts(problem: Option<&str>) -> Arc<EnvironmentParts> {
+fn environment_parts_with_providers(
+    problem: Option<&str>,
+    provider_records: Value,
+) -> Arc<EnvironmentParts> {
     let server_settings = match problem {
         Some(message) => json!({
             "display_name": "",
@@ -184,10 +191,27 @@ fn environment_parts(problem: Option<&str>) -> Arc<EnvironmentParts> {
         environment_profile: Arc::new(json!({ "display_name": "Local" })),
         server_settings: Arc::new(server_settings),
         keyboard_bindings: Arc::new(KeyboardBindings::default()),
-        provider_records: Arc::new(json!([])),
+        provider_records: Arc::new(provider_records),
         local_agent_settings: Arc::new(Vec::new()),
         startup_report: Arc::new(None),
     })
+}
+
+fn environment_parts(problem: Option<&str>) -> Arc<EnvironmentParts> {
+    environment_parts_with_providers(problem, json!([]))
+}
+
+fn deliver_live_parts(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    parts: Arc<EnvironmentParts>,
+) {
+    let data = EnvironmentViewData::Live(parts);
+    with_main_view(visual, window, |view, _window, cx| {
+        view.apply_environment_data(data, cx);
+        view.poll_at(Duration::ZERO, cx);
+    });
+    support::draw(visual);
 }
 
 fn deliver_live_environment(
@@ -195,12 +219,7 @@ fn deliver_live_environment(
     window: AnyWindowHandle,
     problem: Option<&str>,
 ) {
-    let data = EnvironmentViewData::Live(environment_parts(problem));
-    with_main_view(visual, window, |view, _window, cx| {
-        view.apply_environment_data(data, cx);
-        view.poll_at(Duration::ZERO, cx);
-    });
-    support::draw(visual);
+    deliver_live_parts(visual, window, environment_parts(problem));
 }
 
 fn deliver_not_live_environment(
@@ -502,4 +521,123 @@ fn b186_overflow_dialog_body_keeps_cancel_and_confirm_inside_tiny_window(cx: &mu
     }
     assert!(tab_until_element(visual, DIALOG_CANCEL_SELECTOR));
     assert!(tab_until_element(visual, DIALOG_CONFIRM_SELECTOR));
+}
+
+#[gpui::test]
+fn b72_b187_e26_id_failure_attaches_copy_reason_and_second_confirm_sends_command(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual, call) = open_window(cx, "id-retry", NORMAL_WIDTH, NORMAL_HEIGHT);
+    let mut attempts = 0usize;
+    with_main_view(&mut visual, window, |view, _, _| {
+        view.set_settings_reset_id_source(move || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(IdError::RandomSourceFailed)
+            } else {
+                Ok(format!("retry{attempts}"))
+            }
+        });
+    });
+    deliver_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
+    click(&mut visual, NOTICE_ACTION_SELECTOR);
+    click(&mut visual, DIALOG_CONFIRM_SELECTOR);
+    assert!(call.commands().is_empty());
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    let ids = with_main_view(&mut visual, window, |v, _, cx| v.notice_ids(cx));
+    assert!(ids.contains(&SETTINGS_RESET_ID_FAILED_NOTICE_ID.to_string()));
+    assert!(visual.debug_bounds(NOTICE_REASON_COPY_SELECTOR).is_some());
+
+    click(&mut visual, DIALOG_CONFIRM_SELECTOR);
+    assert_eq!(call.commands().len(), 1);
+    let fail_id = call.commands()[0].clone();
+    let server_err = ClientError::server(ErrorPayload::new(ErrorTag::InternalError, "raw-secret"));
+    reply_reset(&mut visual, window, fail_id, Err(server_err));
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    let ids = with_main_view(&mut visual, window, |v, _, cx| v.notice_ids(cx));
+    assert!(ids.contains(&SETTINGS_RESET_FAILED_NOTICE_ID.to_string()));
+    assert!(visual.debug_bounds(NOTICE_REASON_COPY_SELECTOR).is_some());
+}
+
+fn assert_unrelated_update_keeps_reset_cleared(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    call: &FakeResetCall,
+    reply: Result<(), ClientError>,
+    provider_tag: &str,
+) {
+    deliver_live_environment(visual, window, Some(PROBLEM_TEXT));
+    click(visual, PROVIDERS_RESET_SELECTOR);
+    click(visual, DIALOG_CONFIRM_SELECTOR);
+    let cmd_id = call.commands().last().cloned().expect("reset command id");
+    reply_reset(visual, window, cmd_id, reply);
+    assert!(visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_none());
+
+    let stale_with_other_part =
+        environment_parts_with_providers(Some(PROBLEM_TEXT), json!([{ "id": provider_tag }]));
+    deliver_live_parts(visual, window, stale_with_other_part);
+    let ids = with_main_view(visual, window, |v, _, cx| v.notice_ids(cx));
+    assert!(!ids.contains(&SETTINGS_REJECTED_NOTICE_ID.to_string()));
+    assert!(visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_none());
+    deliver_live_environment(visual, window, None);
+    assert!(visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_none());
+}
+
+#[gpui::test]
+fn b164_b184_b187_e25_unrelated_environment_update_before_clear_does_not_retrigger_notice(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, window, mut visual, call) =
+        open_window(cx, "stale-part", NORMAL_WIDTH, NORMAL_HEIGHT);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(Some(SettingsPageId::Providers), window, cx);
+    });
+    support::draw(&mut visual);
+    assert_unrelated_update_keeps_reset_cleared(&mut visual, window, &call, Ok(()), "p1");
+    let e25 = Err(conflict_error(SETTINGS_FILE_NOT_REJECTED));
+    assert_unrelated_update_keeps_reset_cleared(&mut visual, window, &call, e25, "p2");
+    deliver_live_environment(&mut visual, window, Some(SECOND_PROBLEM_TEXT));
+    assert!(visual.debug_bounds(PROVIDERS_BANNER_SELECTOR).is_some());
+}
+
+fn activate_with_key(visual: &mut VisualTestContext, target: &str, key: &str) {
+    assert!(tab_until_element(visual, target));
+    support::press(visual, key);
+    support::draw(visual);
+}
+
+#[gpui::test]
+fn b60_enter_and_space_activate_notice_providers_and_dialog_controls(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual, call) = open_window(cx, "keys", NORMAL_WIDTH, NORMAL_HEIGHT);
+    deliver_live_environment(&mut visual, window, Some(PROBLEM_TEXT));
+
+    activate_with_key(&mut visual, NOTICE_ACTION_ELEMENT_ID, "enter");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    activate_with_key(&mut visual, DIALOG_CANCEL_SELECTOR, "space");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none() && call.commands().is_empty());
+
+    activate_with_key(&mut visual, NOTICE_ACTION_ELEMENT_ID, "space");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    activate_with_key(&mut visual, DIALOG_CANCEL_SELECTOR, "enter");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none() && call.commands().is_empty());
+
+    click(&mut visual, NOTICE_CLOSE_SELECTOR);
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.open_settings(Some(SettingsPageId::Providers), window, cx);
+    });
+    support::draw(&mut visual);
+
+    activate_with_key(&mut visual, PROVIDERS_RESET_SELECTOR, "space");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    activate_with_key(&mut visual, DIALOG_CONFIRM_SELECTOR, "enter");
+    assert_eq!(call.commands().len(), 1);
+    reply_reset(&mut visual, window, call.commands()[0].clone(), Ok(()));
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_none());
+
+    deliver_live_environment(&mut visual, window, None);
+    deliver_live_environment(&mut visual, window, Some(SECOND_PROBLEM_TEXT));
+    activate_with_key(&mut visual, PROVIDERS_RESET_SELECTOR, "enter");
+    assert!(visual.debug_bounds(DIALOG_SELECTOR).is_some());
+    activate_with_key(&mut visual, DIALOG_CONFIRM_SELECTOR, "space");
+    assert_eq!(call.commands().len(), 2);
 }

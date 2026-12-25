@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, Toggled,
-    Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Role, ScrollHandle, Stateful,
+    Toggled, Window, div, px, rgb,
 };
 use raktar_client::{CheckRequestInput, ClientError, ProviderRecord};
 
@@ -17,19 +17,40 @@ use crate::control_look_rule::FocusOrigin;
 use crate::main_window::{MainWindow, heading_text};
 use crate::providers_form_model::{ProviderAction, ProvidersEvent};
 use crate::providers_texts as texts;
+use crate::settings_controls::render_page_heading;
 use crate::settings_reset_model::SettingsProblemBanner;
 use crate::settings_reset_texts::{RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL};
+use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::TextFieldView;
 use crate::theme::{
-    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PROVIDERS_RECORD_WIDTH, TEXT_SIZE_BODY,
-    Theme,
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PROVIDERS_RECORD_WIDTH,
+    SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY, Theme,
 };
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 pub const PROVIDERS_RESET_BANNER_ID: &str = "providers-settings-reset-banner";
 pub const PROVIDERS_RESET_TEXT_ID: &str = "providers-settings-reset-text";
 pub const PROVIDERS_RESET_BUTTON_ID: &str = "providers-settings-reset-button";
+
+pub(crate) fn providers_scroll_box(scroll: &ScrollHandle, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("providers-scroll-content")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .gap(px(CONTENT_GAP))
+        .px(px(SETTINGS_CONTENT_PADDING))
+        .py(px(CONTENT_GAP))
+        .child(render_page_heading(
+            theme,
+            settings_texts::PAGE_PROVIDERS_TITLE,
+        ))
+}
 
 pub(crate) fn render_reset_banner(
     theme: &Theme,

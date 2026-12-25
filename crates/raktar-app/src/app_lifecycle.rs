@@ -147,6 +147,14 @@ pub(crate) fn set_main_window_handle(cx: &mut App, handle: Option<AnyWindowHandl
     }
 }
 
+pub(crate) fn set_pending_initial_maximize(cx: &mut App, pending: bool) {
+    if cx.has_global::<AppRuntime>() {
+        cx.global_mut::<AppRuntime>()
+            .placement
+            .set_pending_initial_maximize(pending);
+    }
+}
+
 pub(crate) fn has_shell(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.shell.is_some())

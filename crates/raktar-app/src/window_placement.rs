@@ -286,6 +286,7 @@ pub struct PlacementTracker {
     placement: Placement,
     mode: PlacementMode,
     preserve_normal_bounds: bool,
+    pending_initial_maximize: bool,
     dirty: bool,
     due_at: Option<Duration>,
 }
@@ -300,6 +301,7 @@ impl PlacementTracker {
             placement,
             mode,
             preserve_normal_bounds: false,
+            pending_initial_maximize: false,
             dirty: false,
             due_at: None,
         }
@@ -309,6 +311,16 @@ impl PlacementTracker {
     pub fn with_preserve_normal_bounds(mut self, preserve: bool) -> Self {
         self.preserve_normal_bounds = preserve;
         self
+    }
+
+    /// Guard a deferred X11 startup maximize until the WM confirms maximized state. Spec 08 B8.
+    pub fn with_pending_initial_maximize(mut self, pending: bool) -> Self {
+        self.pending_initial_maximize = pending;
+        self
+    }
+
+    pub fn set_pending_initial_maximize(&mut self, pending: bool) {
+        self.pending_initial_maximize = pending;
     }
 
     pub fn preserves_normal_bounds(&self) -> bool {
@@ -338,7 +350,11 @@ impl PlacementTracker {
     /// Record new bounds and start the 500 millisecond save delay of B7.
     /// When preserving normal bounds on Linux, bounds events only arm the delay.
     pub fn bounds_changed(&mut self, bounds: Rect, maximized: bool, now: Duration) {
-        if !self.preserve_normal_bounds {
+        if self.preserve_normal_bounds {
+            if maximized {
+                self.pending_initial_maximize = false;
+            }
+        } else {
             self.placement = placement_from_bounds(bounds, maximized);
         }
         self.dirty = true;
@@ -427,9 +443,12 @@ impl PlacementTracker {
         }
         match kind {
             WindowBoundsKind::Normal => {
-                self.placement = placement_from_bounds(bounds, false);
+                if !self.pending_initial_maximize {
+                    self.placement = placement_from_bounds(bounds, false);
+                }
             }
             WindowBoundsKind::Maximized => {
+                self.pending_initial_maximize = false;
                 self.placement.maximized = true;
             }
             WindowBoundsKind::Fullscreen => {}

@@ -114,6 +114,9 @@ jobs:
             xdotool \
             scrot \
             sway \
+            labwc \
+            wlr-randr \
+            wlrctl \
             grim \
             wtype \
             jq

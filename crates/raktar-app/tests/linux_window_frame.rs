@@ -467,6 +467,51 @@ fn f1_linux_live_poll_and_close_within_delay_save_real_resize(cx: &mut TestAppCo
     assert_eq!((after_close.width, after_close.height), (880, 590));
 }
 
+#[gpui::test]
+fn b8_x11_deferred_maximize_preserves_saved_maximized_state_on_early_close(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new("x11-deferred-max-early-close");
+    let store = FileStateStore::new(dir.0.clone());
+    let saved_max = Placement {
+        x: 36,
+        y: 21,
+        width: 1000,
+        height: 700,
+        maximized: true,
+    };
+    cx.update(|app| {
+        set_window_system_override(app, Some(WindowSystem::X11));
+        let tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+            .with_preserve_normal_bounds(true);
+        app.set_global(AppRuntime::new(
+            None::<raktar_app::shell_runner::ShellHandle>,
+            tracker,
+            Some(store),
+            Instant::now(),
+        ));
+    });
+    cx.update(open_main_window);
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    // Closing before the WM sends _NET_WM_STATE_MAXIMIZED must not overwrite maximized=true.
+    assert!(visual.simulate_close());
+    let persisted = FileStateStore::new(dir.0.clone())
+        .load_saved_window_placement()
+        .expect("saved placement after early close");
+    assert_eq!(
+        (
+            persisted.x,
+            persisted.y,
+            persisted.width,
+            persisted.height,
+            persisted.maximized
+        ),
+        (Some(36), Some(21), 1000, 700, true)
+    );
+}
+
 #[test]
 fn f5_saved_size_without_place_falls_back_to_b6_with_larger_second_display() {
     let main = Rect {

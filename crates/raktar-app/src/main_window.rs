@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, Styled, Subscription, Task,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, div, point, px, rgb, size,
+    Window, WindowHandle, div, rgb,
 };
 
 use crate::add_step_view::AddStepView;
@@ -19,7 +18,7 @@ use crate::app_lifecycle::{
     bounds_changed, current_placement, drain_shell_events, duration_ms, fatal_shown,
     flush_state_on_close, has_shell, latest_state_write_due_ms, poll_placement, poll_state_writer,
     retry_shell, runtime_now, save_placement_on_close, saved_sidebar_open, set_main_window_handle,
-    snapshot_error, take_local_state_write_failures,
+    set_pending_initial_maximize, snapshot_error, take_local_state_write_failures,
 };
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
@@ -53,19 +52,15 @@ use crate::sidebar_controller::bind_sidebar_shortcut;
 use crate::sidebar_frame::SidebarFrame;
 use crate::storage::{FileStateStore, LocalStateStore, app_data_dir};
 use crate::system_clock::SystemClockFormat;
-use crate::texts::APP_ID;
-use crate::theme::{
-    TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT,
-    WINDOW_MIN_WIDTH,
-};
+use crate::theme::{Theme, WINDOW_DEFAULT_WIDTH};
 use crate::timeline_view::TimelineView;
 use crate::top_bar::top_bar_drag_watcher;
 use crate::top_bar_rule::TopBarDragState;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_frame::{
-    bounds_from_placement, placement_mode_for_app, preserves_normal_bounds_on_maximize,
-    resize_frame_for_window, resolve_initial_placement, start_window_resize, window_bounds_of,
-    with_resize_overlay,
+    defer_x11_maximize_for_app, main_window_options, placement_mode_for_app,
+    preserves_normal_bounds_on_maximize, resize_frame_for_window, resolve_initial_placement,
+    start_window_resize, window_bounds_of, with_resize_overlay,
 };
 use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
@@ -152,53 +147,35 @@ pub fn open_main_window(cx: &mut App) {
     }
     let placement = current_placement(cx)
         .unwrap_or_else(|| resolve_initial_placement(cx, placement_mode_for_app(cx), None));
+    let defer_x11_maximize = defer_x11_maximize_for_app(cx, placement.maximized);
+    set_pending_initial_maximize(cx, defer_x11_maximize);
     let title = window_title(None, None);
-    let options = main_window_options(placement, title);
+    let options = main_window_options(placement, title, defer_x11_maximize);
     let opened = cx.open_window(options, |window, cx| {
         install_appearance_observer(window, cx);
         let view = cx.new(MainWindow::new);
         view.update(cx, |this, cx| this.install_window(window, cx));
         view
     });
-    reveal_main_window(cx, opened);
+    reveal_main_window(cx, opened, defer_x11_maximize);
 }
 
-fn main_window_options(placement: Placement, title: String) -> WindowOptions {
-    let bounds = bounds_from_placement(placement);
-    let window_bounds = if placement.maximized {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    };
-    WindowOptions {
-        window_bounds: Some(window_bounds),
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(
-                px(TRAFFIC_LIGHT_INSET_X),
-                px(TRAFFIC_LIGHT_INSET_Y),
-            )),
-        }),
-        show: false,
-        window_min_size: Some(size(
-            px(WINDOW_MIN_WIDTH as f32),
-            px(WINDOW_MIN_HEIGHT as f32),
-        )),
-        window_background: WindowBackgroundAppearance::Opaque,
-        window_decorations: Some(WindowDecorations::Client),
-        app_id: Some(APP_ID.to_string()),
-        ..Default::default()
-    }
-}
-
-fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainWindow>>>) {
+fn reveal_main_window(
+    cx: &mut App,
+    opened: Task<gpui::Result<WindowHandle<MainWindow>>>,
+    maximize_after_show: bool,
+) {
     cx.spawn(async move |cx| match opened.await {
         Ok(handle) => {
             let fatal = cx.update(|cx| fatal_shown(cx));
             if !fatal
                 && handle
-                    .update(&mut *cx, |_view, window, _cx| window.activate_window())
+                    .update(&mut *cx, |_view, window, _cx| {
+                        window.activate_window();
+                        if maximize_after_show && !window.is_maximized() {
+                            window.zoom_window();
+                        }
+                    })
                     .is_ok()
             {
                 cx.update(|cx| cx.activate(true));
@@ -776,7 +753,7 @@ fn viewport_width(window: &Window) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use gpui::Bounds;
+    use gpui::{Bounds, point, px, size};
 
     use super::*;
     use crate::window_frame::free_area_rect_from_bounds;

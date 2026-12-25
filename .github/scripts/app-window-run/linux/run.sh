@@ -10,6 +10,8 @@ source "$SCRIPT_DIR/run_x11.sh"
 source "$SCRIPT_DIR/run_x11_csd.sh"
 # shellcheck source=run_wayland.sh
 source "$SCRIPT_DIR/run_wayland.sh"
+# shellcheck source=run_wayland_max.sh
+source "$SCRIPT_DIR/run_wayland_max.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then

@@ -478,5 +478,8 @@ run_wayland_session() {
 
     copy_server_logs 'wayland' "$wl_data"
     cleanup_all
+    if [ "$ok" -eq 0 ]; then
+        wayland_run_maximized_restart_session "$app_bin" "$LOG_DIR/wayland-launch1-window-placement.json" || ok=1
+    fi
     return "$ok"
 }

@@ -650,3 +650,37 @@ fn b7_linux_fullscreen_never_becomes_the_normal_rectangle() {
     let closed = tracker.close_record_live(screen, WindowBoundsKind::Fullscreen);
     assert_eq!(closed, normal);
 }
+
+#[test]
+fn b8_x11_pending_initial_maximize_guards_early_poll_close_and_quit_then_allows_restore() {
+    let saved_max = placement(36, 21, 1000, 700, true);
+    let normal = saved_max.rect();
+    let screen = rect(1280, 800);
+    let mut tracker = PlacementTracker::new_with_mode(saved_max, PlacementMode::PositionAndSize)
+        .with_preserve_normal_bounds(true)
+        .with_pending_initial_maximize(true);
+
+    // Before the WM confirms maximize, a 500 ms save or early close/quit keeps maximized=true.
+    tracker.bounds_changed(normal, false, Duration::from_millis(10));
+    let due_early = tracker
+        .take_due_record_live(
+            Duration::from_millis(510),
+            Some((normal, WindowBoundsKind::Normal)),
+        )
+        .expect("early poll due");
+    assert_eq!(due_early, saved_max);
+    assert_eq!(
+        tracker.close_record_live(normal, WindowBoundsKind::Normal),
+        saved_max
+    );
+    assert_eq!(
+        tracker.flush_on_quit_live(Some((normal, WindowBoundsKind::Normal))),
+        Some(saved_max)
+    );
+
+    // Once the WM reports maximized, a subsequent restore clears maximized and keeps old size.
+    tracker.bounds_changed(screen, true, Duration::from_millis(600));
+    tracker.bounds_changed(normal, false, Duration::from_millis(700));
+    let restored = tracker.close_record_live(normal, WindowBoundsKind::Normal);
+    assert_eq!(restored, placement(36, 21, 1000, 700, false));
+}

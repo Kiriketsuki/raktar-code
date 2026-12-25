@@ -4,10 +4,14 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Decorations, Div, Global, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, PlatformDisplay, ResizeEdge, Stateful, Styled,
-    Window, WindowBounds, div, point, px, rgb, size,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, div, point, px, rgb, size,
 };
 
-use crate::theme::Theme;
+use crate::texts::APP_ID;
+use crate::theme::{
+    TRAFFIC_LIGHT_INSET_X, TRAFFIC_LIGHT_INSET_Y, Theme, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+};
 use crate::window_frame_rule::{
     FRAME_BORDER_WIDTH, FrameDecorations, FrameTiling, ResizeCursor, ResizeFrame, TargetOs,
     WindowButtonsLayout, WindowResizeEdge, WindowSystem, default_window_buttons_layout,
@@ -84,6 +88,11 @@ pub fn preserves_normal_bounds_on_maximize(cx: &App) -> bool {
     )
 }
 
+/// Whether X11 must map the saved normal bounds first and call zoom_window after reveal.
+pub fn defer_x11_maximize_for_app(cx: &App, maximized: bool) -> bool {
+    maximized && window_system_for_app(cx) == Some(WindowSystem::X11)
+}
+
 /// Resolve initial window placement against the connected displays.
 pub fn resolve_initial_placement(
     cx: &App,
@@ -108,6 +117,39 @@ pub fn bounds_from_placement(placement: Placement) -> Bounds<Pixels> {
         point(px(placement.x as f32), px(placement.y as f32)),
         size(px(placement.width as f32), px(placement.height as f32)),
     )
+}
+
+pub(crate) fn main_window_options(
+    placement: Placement,
+    title: String,
+    defer_x11_maximize: bool,
+) -> WindowOptions {
+    let bounds = bounds_from_placement(placement);
+    let window_bounds = if placement.maximized && !defer_x11_maximize {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(
+                px(TRAFFIC_LIGHT_INSET_X),
+                px(TRAFFIC_LIGHT_INSET_Y),
+            )),
+        }),
+        show: false,
+        window_min_size: Some(size(
+            px(WINDOW_MIN_WIDTH as f32),
+            px(WINDOW_MIN_HEIGHT as f32),
+        )),
+        window_background: WindowBackgroundAppearance::Opaque,
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some(APP_ID.to_string()),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn window_bounds_of(window: &Window) -> (Rect, bool) {

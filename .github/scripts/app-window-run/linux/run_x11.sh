@@ -302,6 +302,13 @@ x11_check_move_and_maximize() {
     sleep 0.8
     if x11_window_is_maximized "$win_id"; then
         summary_add '- X11 openbox top-bar double click maximized the window.'
+        if geom="$(x11_window_geometry "$win_id")"; then
+            read -r nx ny nw nh <<< "$geom"
+            if pts="$("$CHECK_VIEWS_BIN" drag-points "$nx" "$ny" "$nw" "$nh" 96 2>>"$LOG_DIR/x11-move-max.log")"; then
+                read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+            fi
+        fi
+        printf 'second_double_click=(%s,%s)\n' "$free_x" "$free_y" >> "$LOG_DIR/x11-move-max.log"
         DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$free_x" "$free_y" click --repeat 2 --delay 80 1 >>"$LOG_DIR/x11-move-max.log" 2>&1 || true
         sleep 0.8
         if x11_window_is_maximized "$win_id"; then

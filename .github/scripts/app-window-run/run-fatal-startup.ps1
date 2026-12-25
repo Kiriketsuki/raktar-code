@@ -69,10 +69,17 @@ function Invoke-FatalStartupRun {
         $heading = Find-WindowElementByName -Handle $run.Handle -Name 'The app could not start'
         $missingMsgNodes = @(Find-WindowElementsMatching -Handle $run.Handle -NameContains 'RAKTAR_SERVER_BIN')
         $visibleMsgNodes = @($missingMsgNodes | Where-Object { Test-ElementHasValidBounds -Element $_ })
+        $msgBoundsText = 'none'
+        if ($missingMsgNodes.Count -gt 0) {
+            $msgBounds = Get-ElementBounds -Element $missingMsgNodes[0]
+            if ($null -ne $msgBounds) {
+                $msgBoundsText = "$([int][Math]::Round($msgBounds.Width))x$([int][Math]::Round($msgBounds.Height))"
+            }
+        }
         $welcomeBtn = Find-WindowElementById -Handle $run.Handle -AutomationId 'welcome-start-primary'
         $sidebarToggle = Find-WindowElementById -Handle $run.Handle -AutomationId 'sidebar-toggle'
         $noMainControls = ($null -eq $welcomeBtn) -and ($null -eq $sidebarToggle)
-        Add-SummaryLine "- Fatal startup dialog controls (08 B5, E3, A2): heading=$($null -ne $heading), missing_server_message_node=$($missingMsgNodes.Count -gt 0), missing_server_message_visible=$($visibleMsgNodes.Count -gt 0), quit_button=$($null -ne $quitButton), no_main_controls=$noMainControls."
+        Add-SummaryLine "- Fatal startup dialog controls (08 B5, E3, A2): heading=$($null -ne $heading), missing_server_message_node=$($missingMsgNodes.Count -gt 0), missing_server_message_visible=$($visibleMsgNodes.Count -gt 0), missing_server_message_bounds=$msgBoundsText, quit_button=$($null -ne $quitButton), no_main_controls=$noMainControls."
         if ($null -eq $heading) {
             Add-Failure 'Fatal startup error (A2): error heading was not found in the error window.'
         }

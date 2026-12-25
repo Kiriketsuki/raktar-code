@@ -10,8 +10,9 @@ use raktar_client::{
     DeleteThreadReply, EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput,
     EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
     RemoveQueuedMessageInput, RemoveQueuedMessageReply, RenameThreadInput, RenameThreadReply,
-    SendMessageInput, SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply,
-    StopThreadInput, StopThreadReply, VisitThreadInput, VisitThreadReply,
+    SendMessageInput, SendMessageReply, ServerSettingsResetReply, SetThreadPermissionModeInput,
+    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
+    VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -28,8 +29,8 @@ use crate::shell_call_helpers::{
     start_create_thread_call, start_delete_call, start_edit_queued_message_call,
     start_emergency_call, start_file_call, start_file_diff_call, start_history_page_call,
     start_local_agent_settings_update, start_mode_call, start_project_call,
-    start_remove_queued_message_call, start_rename_call, start_send_call, start_stop_call,
-    start_visit_call,
+    start_remove_queued_message_call, start_rename_call, start_send_call,
+    start_server_settings_reset_call, start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
 pub use crate::shell_types::{
@@ -81,6 +82,10 @@ pub enum ShellEvent {
     LocalAgentSettingsUpdate {
         command_id: String,
         result: LocalAgentSettingsOutcome,
+    },
+    ServerSettingsReset {
+        command_id: String,
+        result: Result<ServerSettingsResetReply, ClientError>,
     },
     CheckRequest {
         command_id: String,
@@ -173,6 +178,9 @@ pub(crate) enum ShellCommand {
     UpdateLocalAgentSettings {
         command_id: String,
         input: LocalAgentSettingsUpdate,
+    },
+    ResetServerSettings {
+        command_id: String,
     },
     CheckRequest {
         command_id: String,
@@ -332,6 +340,10 @@ impl ShellHandle {
         input: LocalAgentSettingsUpdate,
     ) -> Result<(), ShellWorkerError> {
         self.send_command(ShellCommand::UpdateLocalAgentSettings { command_id, input })
+    }
+
+    pub fn start_server_settings_reset(&self, command_id: String) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::ResetServerSettings { command_id })
     }
 
     pub fn request_check(
@@ -618,12 +630,26 @@ fn handle_misc_command(
                 input,
             );
         }
+        ShellCommand::ResetServerSettings { command_id } => {
+            start_server_settings_reset_call(&mut calls.reset_settings, shell, events, command_id);
+        }
         ShellCommand::CheckRequest { command_id, input } => {
             start_check_request(&mut calls.check, shell, events, command_id, input);
         }
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
+        command => handle_queue_command(shell, command, calls, events),
+    }
+}
+
+fn handle_queue_command(
+    shell: &mut LocalConnectionShell,
+    command: ShellCommand,
+    calls: &mut ShellCalls,
+    events: &Sender<ShellEvent>,
+) {
+    match command {
         ShellCommand::EditQueuedMessage {
             command_id,
             attempt_id,

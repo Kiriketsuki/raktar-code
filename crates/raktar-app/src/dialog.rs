@@ -10,14 +10,16 @@ use crate::control_look::{
 use crate::control_look_rule::FocusOrigin;
 use crate::focus_return::FocusReturn;
 use crate::open_parts_state::{CloseHandler, OpenPartsState, handle_escape_key};
+use crate::settings_reset_model::dialog_box_bounds;
 use crate::shared_texts::{DIALOG_BUSY_LABEL, DIALOG_CANCEL_LABEL, DISABLED_DESCRIPTION};
 use crate::theme::{self, Palette};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, Role, Subscription, Window, canvas, div, px, rgb, rgba,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role, Stateful, Subscription, Window, canvas, div, px, rgb, rgba,
 };
 
+const DIALOG_BODY_SHRINK: f32 = 1.0;
 const REDACTED_DIALOG_TEXT: &str = "[redacted]";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -66,6 +68,16 @@ impl Dialog {
     pub fn with_busy(mut self, busy: bool) -> Self {
         self.busy = busy;
         self.confirmed = false;
+        self
+    }
+
+    pub fn with_busy_label(mut self, label: impl Into<String>) -> Self {
+        self.busy_label = label.into();
+        self
+    }
+
+    pub fn with_destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
         self
     }
 
@@ -444,6 +456,7 @@ impl DialogView {
             .role(Role::Button)
             .aria_label(label.clone())
             .debug_selector(move || selector.to_string())
+            .flex_none()
             .px(px(theme::CONTROL_PADDING_X))
             .py(px(theme::CONTROL_PADDING_Y))
             .rounded_sm()
@@ -454,6 +467,17 @@ impl DialogView {
         let look = ControlLook::borderless_button(palette, origin, !dialog.busy);
         apply_control_look(element, Some(focus), look).into_any_element()
     }
+}
+
+fn dialog_body_element(text: String, palette: Palette) -> Stateful<Div> {
+    div()
+        .id("shared-dialog-body")
+        .flex_shrink(DIALOG_BODY_SHRINK)
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .text_size(px(theme::TEXT_SIZE_BODY))
+        .text_color(rgb(palette.muted_foreground))
+        .child(text)
 }
 
 impl Render for DialogView {
@@ -467,11 +491,18 @@ impl Render for DialogView {
         let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
+        let viewport = window.viewport_size();
+        let bounds = dialog_box_bounds(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            theme::DIALOG_WIDTH,
+            theme::CONTENT_GAP,
+        );
         let title = dialog.title.clone();
         let text = dialog.text.clone();
         let cancel = self.render_button(false, palette, origin, cx);
         let confirm = self.render_button(true, palette, origin, cx);
-        let card = self.render_dialog_card(title, text, cancel, confirm, palette, cx);
+        let card = self.render_dialog_card(title, text, cancel, confirm, palette, bounds, cx);
         div()
             .relative()
             .size_full()
@@ -482,8 +513,9 @@ impl Render for DialogView {
                     .top(px(0.0))
                     .left(px(0.0))
                     .size_full()
-                    .bg(rgba(theme::OVERLAY_DIM_RGBA))
                     .occlude()
+                    .bg(rgba(theme::OVERLAY_DIM_RGBA))
+                    .p(px(theme::CONTENT_GAP))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -494,6 +526,7 @@ impl Render for DialogView {
 }
 
 impl DialogView {
+    #[allow(clippy::too_many_arguments)]
     fn render_dialog_card(
         &self,
         title: String,
@@ -501,10 +534,13 @@ impl DialogView {
         cancel: AnyElement,
         confirm: AnyElement,
         palette: Palette,
+        bounds: (f32, f32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (width, max_height) = bounds;
         div()
             .id("shared-dialog")
+            .debug_selector(|| "shared-dialog".to_string())
             .role(Role::Dialog)
             .aria_label(title.clone())
             .aria_description(text.clone())
@@ -518,20 +554,21 @@ impl DialogView {
             .flex_col()
             .gap(px(theme::CONTENT_GAP))
             .p(px(theme::ERROR_DIALOG_PADDING))
-            .w(px(theme::DIALOG_WIDTH))
+            .w(px(width))
+            .max_h(px(max_height))
             .bg(rgb(palette.panel))
             .border_1()
             .border_color(rgb(palette.border))
             .rounded_sm()
             .text_color(rgb(palette.foreground))
             .child(dialog_paint_marker(Rc::clone(&self.painted_since_open)))
-            .child(div().text_size(px(theme::TEXT_SIZE_HEADING)).child(title))
             .child(
                 div()
-                    .text_size(px(theme::TEXT_SIZE_BODY))
-                    .text_color(rgb(palette.muted_foreground))
-                    .child(text),
+                    .flex_none()
+                    .text_size(px(theme::TEXT_SIZE_HEADING))
+                    .child(title),
             )
+            .child(dialog_body_element(text, palette))
             .child(dialog_card_actions(cancel, confirm))
             .into_any_element()
     }
@@ -551,7 +588,9 @@ fn dialog_paint_marker(painted_flag: Rc<Cell<bool>>) -> AnyElement {
 
 fn dialog_card_actions(cancel: AnyElement, confirm: AnyElement) -> AnyElement {
     div()
+        .flex_none()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(px(theme::CONTENT_GAP))
         .child(cancel)

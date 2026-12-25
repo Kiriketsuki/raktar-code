@@ -92,6 +92,7 @@ pub enum ProviderAction {
     Save(SaveRequest),
     Check(CheckRequest),
     Notice(Notice),
+    RequestSettingsReset,
 }
 
 struct SaveInFlight {
@@ -325,10 +326,8 @@ impl ProvidersFormModel {
 
     fn connection_lost(&mut self, actions: &mut Vec<ProviderAction>) {
         if self.in_flight.take().is_some() {
-            actions.push(ProviderAction::Notice(notice(
-                texts::SAVE_UNKNOWN_NOTICE_ID,
-                texts::SAVE_UNKNOWN_NOTICE,
-            )));
+            let t = texts::SAVE_UNKNOWN_NOTICE.to_string();
+            actions.push(err(texts::SAVE_UNKNOWN_NOTICE_ID, t, ""));
         }
         self.waiting = Waiting::default();
         self.check_request = None;
@@ -774,24 +773,22 @@ pub fn take_row_id(next_id: &mut RowId) -> RowId {
     id
 }
 
-fn notice(id: &'static str, text: impl Into<String>) -> Notice {
-    Notice::timed(id, NoticeKind::Error, text)
+fn err(id: &'static str, text: String, reason: &str) -> ProviderAction {
+    ProviderAction::Notice(Notice::timed(id, NoticeKind::Error, text).with_reason(reason))
 }
 
-fn id_failed(msg: &str) -> ProviderAction {
-    ProviderAction::Notice(
-        notice(texts::ID_FAILED_NOTICE_ID, texts::id_failure_notice(msg)).with_reason(msg),
-    )
+fn id_failed(m: &str) -> ProviderAction {
+    err(texts::ID_FAILED_NOTICE_ID, texts::id_failure_notice(m), m)
 }
 
-fn save_failed(words: &str) -> ProviderAction {
-    let text = texts::save_refusal_notice(words);
-    ProviderAction::Notice(notice(texts::SAVE_REFUSED_NOTICE_ID, text).with_reason(words))
+fn save_failed(w: &str) -> ProviderAction {
+    let t = texts::save_refusal_notice(w);
+    err(texts::SAVE_REFUSED_NOTICE_ID, t, w)
 }
 
-fn check_failed(words: &str) -> ProviderAction {
-    let text = texts::check_failure_notice(words);
-    ProviderAction::Notice(notice(texts::CHECK_FAILED_NOTICE_ID, text).with_reason(words))
+fn check_failed(w: &str) -> ProviderAction {
+    let t = texts::check_failure_notice(w);
+    err(texts::CHECK_FAILED_NOTICE_ID, t, w)
 }
 
 #[cfg(test)]

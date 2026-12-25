@@ -1,6 +1,6 @@
 //! Main window Tab stepping, overlay/modal Tab traps, sidebar scroll-into-view and B73 recovery.
 
-use gpui::{Context, FocusHandle, KeyDownEvent, Window};
+use gpui::{App, Context, FocusHandle, KeyDownEvent, Window};
 
 use crate::control_look::{
     cycle_focus_handles, handle_window_tab, is_plain_tab_key, record_keyboard_focus_step,
@@ -84,11 +84,13 @@ impl MainWindow {
         }
         let sidebar_rows = self.sidebar_interactive_count();
         let settings_open = self.settings_ui.screen.read(cx).is_open();
-        let settings_dialog_open = settings_open
-            && self
-                .settings_ui
-                .screen
-                .read_with(cx, |screen, cx| screen.dialog_is_open(cx));
+        let reset_dialog_open = self.settings_reset.is_dialog_open(cx);
+        let settings_dialog_open = reset_dialog_open
+            || (settings_open
+                && self
+                    .settings_ui
+                    .screen
+                    .read_with(cx, |screen, cx| screen.dialog_is_open(cx)));
         let add_step_open = self.add_step.read(cx).is_open();
         let availability = RecoveryAvailability {
             sidebar_rows,
@@ -121,33 +123,59 @@ impl MainWindow {
         sync_focus_origin(window, cx);
     }
 
+    fn cycle_dialog_tab_stops(
+        mut stops: Vec<FocusHandle>,
+        container: FocusHandle,
+        notice_stops: Vec<FocusHandle>,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        stops.extend(notice_stops);
+        if stops.is_empty() {
+            window.focus(&container, cx);
+            record_keyboard_focus_step(window, cx);
+        } else {
+            let _ = cycle_focus_handles(&stops, backwards, window, cx);
+        }
+    }
+
+    fn handle_settings_screen_tab(
+        &self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let notice_stops = self.notice_layer.tab_stops(cx);
+        let screen = self.settings_ui.screen.clone();
+        screen.update(cx, |screen, cx| {
+            if screen.dialog_is_open(cx) {
+                let (stops, container) = screen.dialog_tab_stops(cx);
+                Self::cycle_dialog_tab_stops(stops, container, notice_stops, backwards, window, cx);
+                true
+            } else {
+                screen.cycle_tab_with_extra(backwards, &notice_stops, window, cx)
+            }
+        })
+    }
+
     fn handle_top_open_part_tab(
         &mut self,
         backwards: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.settings_reset.is_dialog_open(cx) {
+            let notice_stops = self.notice_layer.tab_stops(cx);
+            let (stops, container) = self.settings_reset.dialog_tab_stops(cx);
+            Self::cycle_dialog_tab_stops(stops, container, notice_stops, backwards, window, cx);
+            return true;
+        }
         if self.handle_thread_action_tab(backwards, window, cx) {
             return true;
         }
         if self.settings_ui.screen.read(cx).is_open() {
-            let notice_stops = self.notice_layer.tab_stops(cx);
-            let screen = self.settings_ui.screen.clone();
-            return screen.update(cx, |screen, cx| {
-                if screen.dialog_is_open(cx) {
-                    let (mut stops, container) = screen.dialog_tab_stops(cx);
-                    stops.extend(notice_stops);
-                    if stops.is_empty() {
-                        window.focus(&container, cx);
-                        record_keyboard_focus_step(window, cx);
-                    } else {
-                        let _ = cycle_focus_handles(&stops, backwards, window, cx);
-                    }
-                    true
-                } else {
-                    screen.cycle_tab_with_extra(backwards, &notice_stops, window, cx)
-                }
-            });
+            return self.handle_settings_screen_tab(backwards, window, cx);
         }
         if self.add_step.read(cx).is_open() {
             let notice_stops = self.notice_layer.tab_stops(cx);
@@ -211,6 +239,9 @@ impl MainWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> FocusArea {
+        if self.settings_reset.is_dialog_open(cx) {
+            return FocusArea::SettingsDialog;
+        }
         if self.settings_ui.screen.read(cx).is_open() {
             let dialog_open = self
                 .settings_ui
@@ -309,6 +340,9 @@ impl MainWindow {
             RecoveryTarget::WorkPanelFallback => self.focus_work_panel_fallback(window, cx),
             RecoveryTarget::TopBarFallback => self.focus_top_bar_fallback(window, cx),
             RecoveryTarget::SettingsDialogFallback => {
+                if self.settings_reset.focus_dialog_fallback(window, cx) {
+                    return true;
+                }
                 let screen = self.settings_ui.screen.clone();
                 screen.update(cx, |screen, cx| screen.focus_dialog_fallback(window, cx))
             }

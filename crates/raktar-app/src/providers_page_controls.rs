@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, Role, Stateful, Toggled, Window, div, px,
-    rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Role, ScrollHandle, Stateful,
+    Toggled, Window, div, px, rgb,
 };
-use raktar_client::{CheckRequestInput, ClientError};
+use raktar_client::{CheckRequestInput, ClientError, ProviderRecord};
 
 use crate::a11y_label::as_accessible_label;
 use crate::app_lifecycle::{
@@ -17,11 +17,82 @@ use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::main_window::{MainWindow, heading_text};
 use crate::providers_form_model::{ProviderAction, ProvidersEvent};
+use crate::providers_texts as texts;
+use crate::settings_controls::render_page_heading;
+use crate::settings_reset_model::SettingsProblemBanner;
+use crate::settings_reset_texts::{RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL};
+use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::TextFieldView;
-use crate::theme::{CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, Theme};
+use crate::theme::{
+    CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, PROVIDERS_RECORD_WIDTH,
+    SETTINGS_CONTENT_PADDING, TEXT_SIZE_BODY, Theme,
+};
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
+pub const PROVIDERS_RESET_BANNER_ID: &str = "providers-settings-reset-banner";
+pub const PROVIDERS_RESET_TEXT_ID: &str = "providers-settings-reset-text";
+pub const PROVIDERS_RESET_BUTTON_ID: &str = "providers-settings-reset-button";
+
+pub(crate) fn providers_scroll_box(scroll: &ScrollHandle, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("providers-scroll-content")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .gap(px(CONTENT_GAP))
+        .px(px(SETTINGS_CONTENT_PADDING))
+        .py(px(CONTENT_GAP))
+        .child(render_page_heading(
+            theme,
+            settings_texts::PAGE_PROVIDERS_TITLE,
+        ))
+}
+
+pub(crate) fn render_reset_banner(
+    theme: &Theme,
+    banner: &SettingsProblemBanner,
+    focus: &FocusHandle,
+    origin: FocusOrigin,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let mut box_view = div()
+        .id(PROVIDERS_RESET_BANNER_ID)
+        .debug_selector(|| PROVIDERS_RESET_BANNER_ID.to_string())
+        .role(Role::Alert)
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP))
+        .p(px(CONTROL_PADDING_X))
+        .bg(rgb(theme.palette.panel))
+        .border_1()
+        .border_color(rgb(theme.palette.danger))
+        .rounded_sm()
+        .child(note_element(
+            theme.palette,
+            PROVIDERS_RESET_TEXT_ID,
+            banner.text.clone(),
+            false,
+        ));
+    if banner.show_reset_control {
+        let button = plain_control(
+            theme.palette,
+            PROVIDERS_RESET_BUTTON_ID.to_string(),
+            RESET_CONTROL_LABEL.to_string(),
+            RESET_CONTROL_ARIA_LABEL.to_string(),
+            true,
+            focus,
+            origin,
+            click,
+        );
+        box_view = box_view.child(div().flex().justify_start().child(button));
+    }
+    box_view
+}
 
 pub(crate) fn label_element(palette: crate::theme::Palette, text: &'static str) -> Stateful<Div> {
     as_accessible_label(div().id(text), text)
@@ -77,6 +148,51 @@ pub(crate) fn labeled_field(
 
 pub(crate) fn record_field(theme: &Theme, label: &str, value: &str) -> Stateful<Div> {
     record_line(theme, format!("{label}: {value}"))
+}
+
+pub(crate) fn render_provider_record(
+    theme: &Theme,
+    agent_name: String,
+    record: Option<&ProviderRecord>,
+    stacked: bool,
+) -> AnyElement {
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .gap(px(CONTENT_GAP))
+        .child(section_heading(theme, texts::RECORD_HEADING))
+        .child(record_line(theme, agent_name));
+    column = if stacked {
+        column.w_full()
+    } else {
+        column.w(px(PROVIDERS_RECORD_WIDTH)).flex_none()
+    };
+    if let Some(record) = record {
+        column = column.child(record_field(
+            theme,
+            texts::RECORD_STATE_LABEL,
+            texts::record_state_text(record),
+        ));
+        if let Some(msg) = record.message.as_deref().filter(|text| !text.is_empty()) {
+            column = column.child(record_field(theme, texts::RECORD_MESSAGE_LABEL, msg));
+        }
+        if let Some(ver) = record.version.as_deref() {
+            column = column.child(record_field(theme, texts::RECORD_VERSION_LABEL, ver));
+        }
+        column = column.child(record_field(
+            theme,
+            texts::RECORD_SIGN_IN_LABEL,
+            texts::sign_in_text(record.sign_in_status),
+        ));
+    } else {
+        column = column.child(note_element(
+            theme.palette,
+            "providers-note-record-empty".to_string(),
+            texts::RECORD_EMPTY.to_string(),
+            false,
+        ));
+    }
+    column.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -192,8 +308,11 @@ impl MainWindow {
         let environment = self.environment.clone();
         let threads = Arc::clone(&self.view.catalog().threads);
         let connection = self.state.connection.state;
+        let connected = connection == raktar_client::ConnectionState::Connected;
+        let reset_banner = self.settings_reset_banner(connected);
         page.update(cx, |page, cx| {
             page.sync_from_main(&environment, &threads, connection, cx);
+            page.set_reset_banner(reset_banner, cx);
         });
     }
 
@@ -205,11 +324,12 @@ impl MainWindow {
     fn on_provider_action(
         &mut self,
         action: ProviderAction,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
             ProviderAction::Notice(notice) => self.push_notice(notice, cx),
+            ProviderAction::RequestSettingsReset => self.request_settings_reset(window, cx),
             ProviderAction::Save(request) => {
                 let command_id = request.command_id.clone();
                 if !start_local_agent_settings_update(cx, request.command_id, request.input) {

@@ -26,8 +26,8 @@ use crate::providers_form_model::{
 };
 use crate::providers_form_rows::{RowId, VariableRow, variable_identity_locked};
 use crate::providers_page_controls::{
-    label_element, labeled_field, note_element, plain_control, record_field, record_line,
-    section_heading, toggle_control,
+    label_element, labeled_field, note_element, plain_control, providers_scroll_box,
+    render_provider_record, render_reset_banner, section_heading, toggle_control,
 };
 use crate::providers_page_fields::{
     default_stored_settings, environment_name, local_session_environment, stored_and_record,
@@ -35,10 +35,9 @@ use crate::providers_page_fields::{
 use crate::providers_page_layout::{content_width as page_content_width, record_below_form};
 use crate::providers_texts as texts;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource, handle_scroll_key};
-use crate::settings_controls::render_page_heading;
-use crate::settings_texts;
+use crate::settings_reset_model::SettingsProblemBanner;
 use crate::text_field::{FieldMode, TextFieldView};
-use crate::theme::{CONTENT_GAP, PROVIDERS_RECORD_WIDTH, SETTINGS_CONTENT_PADDING, Theme};
+use crate::theme::{CONTENT_GAP, Theme};
 
 const PAGE_ID: &str = "settings-page-providers";
 const CONNECTION_NOTE_ID: &str = "providers-note-connection";
@@ -73,11 +72,13 @@ pub struct ProvidersPage {
     pub(crate) variable_values: HashMap<RowId, FieldSlot>,
     switch_focus: FocusHandle,
     check_focus: FocusHandle,
+    reset_focus: FocusHandle,
     add_argument_focus: FocusHandle,
     add_variable_focus: FocusHandle,
     pub(crate) remove_argument_focus: HashMap<RowId, FocusHandle>,
     pub(crate) remove_variable_focus: HashMap<RowId, FocusHandle>,
     pub(crate) sensitive_focus: HashMap<RowId, FocusHandle>,
+    reset_banner: Option<SettingsProblemBanner>,
     last_environment: Option<EnvironmentViewData>,
     last_threads: Option<Arc<Vec<ThreadRow>>>,
     last_connected: Option<bool>,
@@ -120,11 +121,13 @@ impl ProvidersPage {
             variable_values: HashMap::new(),
             switch_focus: control_focus_handle(cx),
             check_focus: control_focus_handle(cx),
+            reset_focus: control_focus_handle(cx),
             add_argument_focus: control_focus_handle(cx),
             add_variable_focus: control_focus_handle(cx),
             remove_argument_focus: HashMap::new(),
             remove_variable_focus: HashMap::new(),
             sensitive_focus: HashMap::new(),
+            reset_banner: None,
             last_environment: None,
             last_threads: None,
             last_connected: None,
@@ -160,6 +163,17 @@ impl ProvidersPage {
         self.apply_event_in_page(ProvidersEvent::Leave, cx);
         self.clear_fields();
         cx.notify();
+    }
+
+    pub fn set_reset_banner(
+        &mut self,
+        banner: Option<SettingsProblemBanner>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reset_banner != banner {
+            self.reset_banner = banner;
+            cx.notify();
+        }
     }
 
     pub fn apply_from_main(&mut self, event: ProvidersEvent, cx: &mut Context<Self>) {
@@ -271,6 +285,13 @@ impl ProvidersPage {
         if self.model.check_enabled() {
             stops.push(self.check_focus.clone());
         }
+        if self
+            .reset_banner
+            .as_ref()
+            .is_some_and(|banner| banner.show_reset_control)
+        {
+            stops.push(self.reset_focus.clone());
+        }
         if editable {
             stops.push(self.switch_focus.clone());
         }
@@ -350,26 +371,23 @@ impl ProvidersPage {
         self.sync_fields(window, cx, content_width);
         let theme = current_theme(cx);
         let origin = window_focus_origin(window, cx);
-        let mut content = div()
-            .id("providers-scroll-content")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.page_scroll)
-            .gap(px(CONTENT_GAP))
-            .px(px(SETTINGS_CONTENT_PADDING))
-            .py(px(CONTENT_GAP))
-            .child(render_page_heading(
-                &theme,
-                settings_texts::PAGE_PROVIDERS_TITLE,
-            ));
+        let mut content = providers_scroll_box(&self.page_scroll, &theme);
         if let Some(note) = self.model.connection_note() {
             content = content.child(note_element(theme.palette, CONNECTION_NOTE_ID, note, false));
         } else {
             content = content.child(self.render_header(&theme, origin, cx));
+            if let Some(banner) = self.reset_banner.as_ref() {
+                let click = cx.listener(|_this: &mut ProvidersPage, _: &ClickEvent, _w, cx| {
+                    cx.emit(ProviderAction::RequestSettingsReset);
+                });
+                content = content.child(render_reset_banner(
+                    &theme,
+                    banner,
+                    &self.reset_focus,
+                    origin,
+                    click,
+                ));
+            }
             if let Some(note) = self.model.runs_note() {
                 content = content.child(note_element(theme.palette, RUNS_NOTE_ID, note, false));
             }
@@ -446,7 +464,12 @@ impl ProvidersPage {
             body.flex_row().items_start()
         };
         body.child(self.render_form(theme, origin, cx, stacked))
-            .child(self.render_record(theme, stacked))
+            .child(render_provider_record(
+                theme,
+                self.model.agent_name(),
+                self.model.record(),
+                stacked,
+            ))
             .into_any_element()
     }
 
@@ -743,46 +766,6 @@ impl ProvidersPage {
             click,
         )
         .into_any_element()
-    }
-
-    fn render_record(&self, theme: &Theme, stacked: bool) -> AnyElement {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(CONTENT_GAP))
-            .child(section_heading(theme, texts::RECORD_HEADING))
-            .child(record_line(theme, self.model.agent_name()));
-        column = if stacked {
-            column.w_full()
-        } else {
-            column.w(px(PROVIDERS_RECORD_WIDTH)).flex_none()
-        };
-        if let Some(record) = self.model.record() {
-            column = column.child(record_field(
-                theme,
-                texts::RECORD_STATE_LABEL,
-                texts::record_state_text(record),
-            ));
-            if let Some(msg) = record.message.as_deref().filter(|text| !text.is_empty()) {
-                column = column.child(record_field(theme, texts::RECORD_MESSAGE_LABEL, msg));
-            }
-            if let Some(ver) = record.version.as_deref() {
-                column = column.child(record_field(theme, texts::RECORD_VERSION_LABEL, ver));
-            }
-            column = column.child(record_field(
-                theme,
-                texts::RECORD_SIGN_IN_LABEL,
-                texts::sign_in_text(record.sign_in_status),
-            ));
-        } else {
-            column = column.child(note_element(
-                theme.palette,
-                "providers-note-record-empty".to_string(),
-                texts::RECORD_EMPTY.to_string(),
-                false,
-            ));
-        }
-        column.into_any_element()
     }
 }
 

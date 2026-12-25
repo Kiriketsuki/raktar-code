@@ -2,20 +2,21 @@ use raktar_core::{
     ACTIVITY_ITEM_CHANGED_EVENT, ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED,
     ACTIVITY_ITEM_STATUS_COMPLETED, ACTIVITY_ITEM_STATUS_FAILED, ACTIVITY_ITEM_STATUS_INTERRUPTED,
     ACTIVITY_ITEM_STATUS_WAITING, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_MESSAGE,
-    APPROVAL_REQUEST_PENDING_EVENT, ActivityItemUpdate, AnswerApprovalRequest,
-    ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending, Command, CreateProject,
-    CreateThreadWithFirstMessage, DecisionState, ID_MAX_LENGTH, LOCAL_PROVIDER_ID,
-    PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RunDecision, RunReply,
-    TurnStarted, WORK_STYLE_NORMAL, WorkspaceReady, apply, approval_request_row_id, decide,
-    decide_activity_item_changed, decide_answer_approval_request, decide_approval_request_ended,
-    decide_approval_request_pending, decide_create_thread_with_first_message, decide_turn_started,
-    decide_workspace_ready, read_activity_item_record, record_provider_check, record_request_row,
-    thread_stream, utf16_length,
+    APPROVAL_REQUEST_PENDING_EVENT, APPROVAL_REQUEST_RECORD_KIND, ActivityItemUpdate,
+    AnswerApprovalRequest, ApprovalRequestEndReason, ApprovalRequestEnded, ApprovalRequestPending,
+    Command, CreateProject, CreateThreadWithFirstMessage, DecisionState, ID_MAX_LENGTH,
+    LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck,
+    RunDecision, RunReply, TurnStarted, WORK_STYLE_NORMAL, WorkspaceReady, apply,
+    approval_request_row_id, decide, decide_activity_item_changed, decide_answer_approval_request,
+    decide_approval_request_ended, decide_approval_request_pending,
+    decide_create_thread_with_first_message, decide_turn_started, decide_workspace_ready,
+    read_activity_item_record, read_approval_request_record, record_provider_check,
+    record_request_row, thread_stream, utf16_length,
 };
 use raktar_messages::{
     APPROVAL_DECISION_APPROVE, APPROVAL_DECISION_DECLINE, ActivityItemChanged, ActivityItemRecord,
-    ApprovalDecision, ErrorKind, Event, FromValue, ReadModelChange, ToValue, Value, record_field,
-    to_text,
+    ApprovalDecision, ApprovalRequestRecord, ErrorKind, Event, FromValue, ReadModelChange, ToValue,
+    Value, record_field, to_text,
 };
 
 const TIME_1: &str = "2026-12-21T16:00:00Z";
@@ -32,6 +33,7 @@ const TOOL_ITEM_ID: &str = "turn-1:tool-1";
 const FIELD_REQUEST_ID: &str = "request_id";
 const FIELD_KIND: &str = "kind";
 const FIELD_DETAIL: &str = "detail";
+const FIELD_REASON: &str = "reason";
 const FIELD_STARTED_AT: &str = "started_at";
 const FIELD_COMPLETED_AT: &str = "completed_at";
 const FIELD_TOOL_ITEM_ID: &str = "tool_item_id";
@@ -452,4 +454,80 @@ fn long_tool_item_id_matches_activity_item_changed_id() {
             .expect("pending decision");
     let row = request_row_from_event(&pending);
     assert_text_field(&row.body, FIELD_TOOL_ITEM_ID, &expected_id);
+}
+
+fn pending_record_from_event(decision: &RunDecision) -> ApprovalRequestRecord {
+    let event = decision
+        .events
+        .iter()
+        .find(|event| event.event_type == APPROVAL_REQUEST_PENDING_EVENT)
+        .expect("pending event");
+    ApprovalRequestRecord::from_value(event.payload.clone()).expect("decode pending record")
+}
+
+fn stored_request_record(decision: &RunDecision) -> ApprovalRequestRecord {
+    let text = decision
+        .read_model_changes
+        .iter()
+        .find_map(|change| match change {
+            ReadModelChange::Put {
+                kind,
+                key,
+                record_text,
+                ..
+            } if kind == APPROVAL_REQUEST_RECORD_KIND && key == REQUEST_ID => {
+                Some(record_text.as_str())
+            }
+            _ => None,
+        })
+        .expect("approval request read model change");
+    read_approval_request_record(text).expect("decode approval request record")
+}
+
+#[test]
+// Spec 12 B1, B4, B19 and B21: pending record and row carry a reason and omit blank values.
+fn spec12_b1_b4_b19_b21_pending_record_and_row_carry_or_omit_reason() {
+    let state = running_state();
+    let mut with_reason = pending_input("cmd-reason", None);
+    with_reason.reason = Some("Need to run tests.".to_string());
+    let decision = decide_approval_request_pending(&state, &with_reason).expect("pending");
+    let record = pending_record_from_event(&decision);
+    assert_eq!(record.reason.as_deref(), Some("Need to run tests."));
+    assert_eq!(stored_request_record(&decision), record);
+    let row = request_row_from_event(&decision);
+    assert_text_field(&row.body, FIELD_REASON, "Need to run tests.");
+    assert_eq!(request_row_from_changes(&decision, &row.item_id), row);
+
+    for (index, raw) in [None, Some(""), Some(WHITESPACE_TOOL_ID)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut absent = pending_input(&format!("cmd-blank-{index}"), None);
+        absent.reason = raw.map(str::to_string);
+        let decision = decide_approval_request_pending(&state, &absent).expect("pending blank");
+        let record = pending_record_from_event(&decision);
+        assert_eq!(record.reason, None);
+        assert!(record_field(&record.to_value(), FIELD_REASON).is_err());
+        let row = request_row_from_event(&decision);
+        assert_field_missing(&row.body, FIELD_REASON);
+    }
+}
+
+#[test]
+// Spec 12 B4 and B11: ended row keeps the reason while decision state drops the text.
+fn spec12_b4_b11_ended_request_keeps_row_reason_and_drops_from_state() {
+    let state = running_state();
+    let mut input = pending_input("cmd-reason-end", None);
+    input.reason = Some("secret-free reason marker".to_string());
+    let pending = decide_approval_request_pending(&state, &input).expect("pending");
+    let state = apply_run(state, &pending);
+    let answered = decide_answer_approval_request(
+        &state,
+        &answer_input("cmd-answer-reason", ApprovalDecision::Approve),
+    )
+    .expect("answer");
+    let row = request_row_from_event(&answered);
+    assert_text_field(&row.body, FIELD_REASON, "secret-free reason marker");
+    let after = apply_run(state, &answered);
+    assert!(!format!("{after:?}").contains("secret-free reason marker"));
 }

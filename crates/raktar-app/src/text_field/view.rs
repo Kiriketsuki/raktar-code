@@ -7,10 +7,7 @@ use gpui::{
     KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
 };
 
-use super::focus_state::{
-    clear_non_composer_focus, clear_text_field_focus, install_text_field_focus,
-    set_composition_state, set_non_composer_focus, set_text_field_focus,
-};
+use super::focus_state::{install_text_field_focus, set_composition_state};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
@@ -597,7 +594,7 @@ impl TextFieldView {
         window.notify_text_selection_changed(&self.focus_handle);
     }
 
-    fn blur_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn blur_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now_ms(cx);
         let composing = self.model.borrow().is_composing();
         if composing {

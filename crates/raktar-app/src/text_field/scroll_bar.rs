@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Context, Entity, FocusHandle, Subscription, Window};
 
-use super::focus::{
+use super::focus_state::{
     clear_non_composer_focus, clear_text_field_focus, set_composition_state,
     set_non_composer_focus, set_text_field_focus,
 };

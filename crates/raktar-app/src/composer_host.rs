@@ -18,7 +18,6 @@ use crate::composer_model::{
     thread_text_key, unfocused_key_decision,
 };
 use crate::composer_texts;
-use crate::composer_view::ComposerView;
 use crate::control_look::control_focus_handle;
 use crate::local_state::{LocalState, ThreadTextKey, set_draft_text as set_draft_text_in_state};
 use crate::main_window::MainWindow;

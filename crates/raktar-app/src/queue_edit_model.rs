@@ -373,6 +373,14 @@ impl QueueEditModel {
                 self.phase = EditPhase::Editing(updating.edit);
                 Vec::new()
             }
+            QueueEditOutcome::ThreadDeleted => {
+                self.notice = None;
+                self.removing
+                    .retain(|_, entry| entry.key != updating.edit.key);
+                vec![QueueEditAction::ClearComposer {
+                    key: updating.edit.key,
+                }]
+            }
             QueueEditOutcome::Refused { reason, left_queue } => {
                 if updating.left_queue || left_queue {
                     self.notice = None;
@@ -568,12 +576,6 @@ impl QueueEditModel {
             self.phase = EditPhase::Idle;
             self.notice = None;
             actions.push(QueueEditAction::ClearComposer { key: key.clone() });
-        } else if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.thread_id == key.thread_id)
-        {
-            self.notice = None;
         }
         self.removing.retain(|_, entry| entry.key != *key);
         actions

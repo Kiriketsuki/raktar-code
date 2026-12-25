@@ -561,7 +561,16 @@ fn dialog_card_actions(cancel: AnyElement, confirm: AnyElement) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dialog, REDACTED_DIALOG_TEXT};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{
+        AppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent,
+        TestAppContext, VisualTestContext,
+    };
+
+    use super::{Dialog, DialogEvent, DialogView, REDACTED_DIALOG_TEXT};
+    use crate::open_parts_state::OpenPartsState;
 
     #[test]
     fn d10_dialog_debug_redacts_title_and_text() {
@@ -570,5 +579,83 @@ mod tests {
         assert!(!shown.contains("Secret thread title"));
         assert!(!shown.contains("Secret thread body"));
         assert!(shown.contains(REDACTED_DIALOG_TEXT));
+    }
+
+    fn send_dialog_key(vis: &mut VisualTestContext, key: &'static str, is_held: bool) {
+        vis.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("keystroke"),
+            is_held,
+            prefer_character_input: false,
+        });
+        vis.run_until_parked();
+    }
+
+    fn send_dialog_click(vis: &mut VisualTestContext, pos: gpui::Point<gpui::Pixels>) {
+        let modifiers = gpui::Modifiers::none();
+        vis.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        });
+        vis.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers,
+            click_count: 1,
+        });
+        vis.run_until_parked();
+    }
+
+    fn destructive_dialog() -> Dialog {
+        let mut dialog = Dialog::new("Delete thread", "Delete it?", "Delete");
+        dialog.destructive = true;
+        dialog
+    }
+
+    #[gpui::test]
+    fn k6_dialog_alone_blocks_held_enter_and_pre_paint_confirm(cx: &mut TestAppContext) {
+        let confirmed = Rc::new(Cell::new(0usize));
+        let count_sub = Rc::clone(&confirmed);
+        let (dialog, vis) = cx.add_window_view(|_w, cx| {
+            let parts = cx.new(|_| OpenPartsState::new());
+            DialogView::new(cx, parts)
+        });
+        vis.update(|w, cx| {
+            w.activate_window();
+            cx.subscribe(&dialog, move |_, event: &DialogEvent, _| {
+                if *event == DialogEvent::Confirmed {
+                    count_sub.set(count_sub.get() + 1);
+                }
+            })
+            .detach();
+            dialog.update(cx, |v, cx| {
+                v.open_focusing_cancel(destructive_dialog(), w, cx);
+            });
+            w.draw(cx).clear(cx);
+        });
+        vis.run_until_parked();
+        send_dialog_key(vis, "tab", false);
+        send_dialog_key(vis, "enter", true);
+        assert_eq!(confirmed.get(), 0);
+
+        let ok_pos = vis.debug_bounds("dialog-confirm").expect("ok").center();
+        vis.update(|w, cx| {
+            dialog.update(cx, |v, cx| {
+                v.open_focusing_cancel(destructive_dialog(), w, cx);
+                w.focus(&v.confirm_focus, cx);
+            });
+        });
+        send_dialog_key(vis, "enter", false);
+        send_dialog_click(vis, ok_pos);
+        assert_eq!(confirmed.get(), 0);
+
+        vis.update(|w, cx| {
+            w.draw(cx).clear(cx);
+        });
+        vis.run_until_parked();
+        send_dialog_key(vis, "enter", false);
+        assert_eq!(confirmed.get(), 1);
     }
 }

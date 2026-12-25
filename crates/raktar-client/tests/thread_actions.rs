@@ -574,7 +574,7 @@ fn j8_real_server_scope_denied_for_rename_and_delete() {
 #[test]
 fn j8_real_server_delete_thread_with_waiting_approval() {
     let (server, client) = start_real_client("typed-delete-approval");
-    setup_thread_with(&server, &client, "ask-then-end", PermissionMode::AskFirst);
+    setup_thread_with(&server, &client, "full", PermissionMode::AskFirst);
     let mut catalog_sub = client.subscribe_catalog(None).expect("subscribe catalog");
     let mut thread_sub = client
         .subscribe_thread(THREAD_ID, None, false)

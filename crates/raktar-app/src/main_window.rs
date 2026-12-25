@@ -437,7 +437,6 @@ impl MainWindow {
         self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
         self.sync_rename_for_connection(cx);
-        self.sync_delete_for_connection(cx);
         self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
         true

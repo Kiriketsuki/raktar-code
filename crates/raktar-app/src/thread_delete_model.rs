@@ -9,9 +9,10 @@ use raktar_client::CatalogPhase;
 use crate::catalog_data::CatalogData;
 use crate::route_view::Route;
 use crate::thread_actions_texts::{
-    DELETE_CONNECTION_LOST_NOTICE_TEXT, DELETE_DIALOG_CONFIRM_LABEL, DELETE_DIALOG_TITLE,
-    DELETE_DISCONNECTED_NOTICE_ID, DELETE_DISCONNECTED_NOTICE_TEXT, DELETE_FAILED_NOTICE_PREFIX,
-    DELETE_NAVIGATION_FAILED_NOTICE_ID, delete_dialog_text, delete_failed_notice,
+    DELETE_DIALOG_CONFIRM_LABEL, DELETE_DIALOG_TITLE, DELETE_DISCONNECTED_NOTICE_ID,
+    DELETE_DISCONNECTED_NOTICE_TEXT, DELETE_FAILED_NOTICE_PREFIX,
+    DELETE_NAVIGATION_FAILED_NOTICE_ID, DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX,
+    DELETE_OUTCOME_UNKNOWN_NOTICE_TEXT, delete_dialog_text, delete_failed_notice,
     delete_navigation_failed_notice,
 };
 
@@ -63,10 +64,9 @@ struct InFlightDelete {
     command_id: String,
     key: ThreadDeleteKey,
     project_id: String,
+    after_unknown: bool,
+    gone_during_call: bool,
     route_handled: bool,
-    accepted: bool,
-    confirmed_gone: bool,
-    connection_lost: bool,
     cleared_saved_text: bool,
 }
 
@@ -74,7 +74,10 @@ struct InFlightDelete {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteCommandOutcome {
     Accepted(i64),
-    Refused(String),
+    Refused {
+        reason: String,
+        unknown_thread: bool,
+    },
     OutcomeUnknown,
 }
 
@@ -94,6 +97,10 @@ pub enum DeleteEffect {
     ClearSavedText {
         environment_id: String,
         thread_id: String,
+    },
+    ShowWarning {
+        id: String,
+        text: String,
     },
     ShowError {
         id: String,
@@ -135,6 +142,11 @@ impl fmt::Debug for DeleteEffect {
                 .debug_struct("DeleteEffect::ClearSavedText")
                 .field("environment_id", environment_id)
                 .field("thread_id", thread_id)
+                .finish(),
+            Self::ShowWarning { id, text } => formatter
+                .debug_struct("DeleteEffect::ShowWarning")
+                .field("id", id)
+                .field("text", text)
                 .finish(),
             Self::ShowError { id, text, reason } => formatter
                 .debug_struct("DeleteEffect::ShowError")
@@ -188,6 +200,7 @@ pub fn next_route_after_delete(
 pub struct ThreadDeleteModel {
     confirming: Option<PendingDeleteConfirm>,
     in_flight: BTreeMap<ThreadDeleteKey, InFlightDelete>,
+    unknown_own_deletes: BTreeMap<ThreadDeleteKey, String>,
     cleared_threads: BTreeSet<ThreadDeleteKey>,
 }
 
@@ -205,7 +218,12 @@ impl ThreadDeleteModel {
     }
 
     pub fn is_own_delete(&self, environment_id: &str, thread_id: &str) -> bool {
-        self.in_flight
+        let key = ThreadDeleteKey::new(environment_id, thread_id);
+        self.in_flight.contains_key(&key) || self.unknown_own_deletes.contains_key(&key)
+    }
+
+    pub fn has_unknown_delete(&self, environment_id: &str, thread_id: &str) -> bool {
+        self.unknown_own_deletes
             .contains_key(&ThreadDeleteKey::new(environment_id, thread_id))
     }
 
@@ -311,9 +329,10 @@ impl ThreadDeleteModel {
         (self, Vec::new())
     }
 
-    /// Reset dialog, in-flight and cleared tracking on a new environment identity (14 B161).
+    /// Reset dialog, in-flight, unknown and cleared tracking on a new environment identity (14 B161).
     pub fn on_environment_changed(mut self) -> (Self, Vec<DeleteEffect>) {
         self.in_flight.clear();
+        self.unknown_own_deletes.clear();
         self.cleared_threads.clear();
         if self.confirming.take().is_some() {
             return (self, vec![DeleteEffect::CloseDialog]);
@@ -321,17 +340,7 @@ impl ThreadDeleteModel {
         (self, Vec::new())
     }
 
-    /// Mark in-flight deletes when the connection drops so the next live catalog settles them.
-    pub fn on_connection_changed(mut self, connected: bool) -> Self {
-        if !connected {
-            for entry in self.in_flight.values_mut() {
-                entry.connection_lost = true;
-            }
-        }
-        self
-    }
-
-    /// Handle a completed delete command reply (spec 09 B26 to B28, E8, E10, E11, J1).
+    /// Handle a completed delete command reply (spec 09 B26 to B28, E8, E10, E11, K1).
     pub fn on_command_finished(
         self,
         command_id: &str,
@@ -347,30 +356,26 @@ impl ThreadDeleteModel {
                 self.handle_delete_accepted(&key, current_route, catalog)
             }
             DeleteCommandOutcome::OutcomeUnknown => self.handle_delete_outcome_unknown(&key),
-            DeleteCommandOutcome::Refused(reason) => self.handle_delete_failed(&key, reason),
+            DeleteCommandOutcome::Refused {
+                reason,
+                unknown_thread,
+            } => self.handle_delete_refused(&key, reason, unknown_thread, current_route, catalog),
         }
     }
 
-    /// Observe explicit thread deletions from `thread_removed` catalog changes (14 B166, J3).
+    /// Observe explicit thread deletions from `thread_removed` catalog changes (14 B166, J3, K1e).
     pub fn on_threads_deleted(
         mut self,
         thread_ids: &[String],
         environment_id: &str,
+        current_route: &Route,
+        catalog: &CatalogData,
     ) -> (Self, Vec<DeleteEffect>) {
         let mut effects = Vec::new();
         for thread_id in thread_ids {
             let key = ThreadDeleteKey::new(environment_id, thread_id);
-            if self
-                .confirming
-                .as_ref()
-                .is_some_and(|pending| pending.key() == key)
-            {
-                self.confirming = None;
-                effects.push(DeleteEffect::CloseDialog);
-            }
-            if let Some(entry) = self.in_flight.get_mut(&key) {
-                entry.cleared_saved_text = true;
-            }
+            self.close_confirming_for_key(&key, &mut effects);
+            self.settle_gone_own_delete(&key, current_route, catalog, &mut effects);
             self.emit_clear_saved_text_once(&key, &mut effects);
         }
         (self, effects)
@@ -378,6 +383,7 @@ impl ThreadDeleteModel {
 
     /// Observe a catalog update. Never clears saved text merely because a row is absent (J3).
     /// Retired or archived rows close the confirm dialog while keeping their saved texts.
+    /// Live catalogs that still contain a thread decide nothing for in-flight or unknown deletes (K1e).
     pub fn on_catalog_changed(
         mut self,
         catalog: &CatalogData,
@@ -395,7 +401,7 @@ impl ThreadDeleteModel {
             .map(|row| ThreadDeleteKey::new(environment_id, row.thread_id.clone()))
             .collect();
         self.cleared_threads.retain(|key| !live_keys.contains(key));
-        self.settle_in_flight_on_live_catalog(
+        self.settle_gone_on_live_catalog(
             catalog,
             current_route,
             environment_id,
@@ -415,16 +421,9 @@ impl ThreadDeleteModel {
     ) -> (Self, Vec<DeleteEffect>) {
         let key = ThreadDeleteKey::new(environment_id, thread_id);
         let mut effects = Vec::new();
-        if self
-            .confirming
-            .as_ref()
-            .is_some_and(|pending| pending.key() == key)
-        {
-            self.confirming = None;
-            effects.push(DeleteEffect::CloseDialog);
-        }
+        self.close_confirming_for_key(&key, &mut effects);
+        self.settle_gone_own_delete(&key, current_route, catalog, &mut effects);
         self.emit_clear_saved_text_once(&key, &mut effects);
-        self.settle_in_flight_on_deleted_phase(&key, current_route, catalog, &mut effects);
         (self, effects)
     }
 
@@ -435,6 +434,17 @@ impl ThreadDeleteModel {
             id: DELETE_NAVIGATION_FAILED_NOTICE_ID.to_string(),
             text: delete_navigation_failed_notice(&reason),
             reason,
+        }
+    }
+
+    fn close_confirming_for_key(&mut self, key: &ThreadDeleteKey, effects: &mut Vec<DeleteEffect>) {
+        if self
+            .confirming
+            .as_ref()
+            .is_some_and(|pending| pending.key() == *key)
+        {
+            self.confirming = None;
+            effects.push(DeleteEffect::CloseDialog);
         }
     }
 
@@ -456,16 +466,15 @@ impl ThreadDeleteModel {
         }
     }
 
-    fn settle_in_flight_on_deleted_phase(
+    fn settle_gone_own_delete(
         &mut self,
         key: &ThreadDeleteKey,
         current_route: &Route,
         catalog: &CatalogData,
         effects: &mut Vec<DeleteEffect>,
     ) {
-        let mut remove = false;
         if let Some(entry) = self.in_flight.get_mut(key) {
-            entry.confirmed_gone = true;
+            entry.gone_during_call = true;
             entry.cleared_saved_text = true;
             if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
                 entry.route_handled = true;
@@ -476,10 +485,17 @@ impl ThreadDeleteModel {
                     catalog,
                 )));
             }
-            remove = entry.accepted || entry.connection_lost;
+            return;
         }
-        if remove {
-            self.in_flight.remove(key);
+        if let Some(project_id) = self.unknown_own_deletes.remove(key)
+            && route_matches_thread(current_route, key)
+        {
+            effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
+                &key.thread_id,
+                &key.environment_id,
+                &project_id,
+                catalog,
+            )));
         }
     }
 
@@ -507,6 +523,7 @@ impl ThreadDeleteModel {
     {
         match new_command_id() {
             Ok(command_id) => {
+                let after_unknown = self.unknown_own_deletes.remove(&key).is_some();
                 let thread_id = key.thread_id.clone();
                 self.in_flight.insert(
                     key.clone(),
@@ -514,10 +531,9 @@ impl ThreadDeleteModel {
                         command_id: command_id.clone(),
                         key,
                         project_id,
+                        after_unknown,
+                        gone_during_call: false,
                         route_handled: false,
-                        accepted: false,
-                        confirmed_gone: false,
-                        connection_lost: false,
                         cleared_saved_text: false,
                     },
                 );
@@ -546,59 +562,67 @@ impl ThreadDeleteModel {
         current_route: &Route,
         catalog: &CatalogData,
     ) -> (Self, Vec<DeleteEffect>) {
+        let Some(entry) = self.in_flight.remove(key) else {
+            return (self, Vec::new());
+        };
+        self.unknown_own_deletes.remove(key);
         let mut effects = Vec::new();
-        let mut remove = false;
-        let mut need_clear = false;
-        if let Some(entry) = self.in_flight.get_mut(key) {
-            entry.accepted = true;
-            if !entry.cleared_saved_text {
-                entry.cleared_saved_text = true;
-                need_clear = true;
-            }
-            if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
-                entry.route_handled = true;
-                effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
-                    &entry.key.thread_id,
-                    &entry.key.environment_id,
-                    &entry.project_id,
-                    catalog,
-                )));
-            }
-            remove = entry.confirmed_gone;
-        }
-        if need_clear {
+        if !entry.cleared_saved_text {
             self.emit_clear_saved_text_once(key, &mut effects);
         }
-        if remove {
-            self.in_flight.remove(key);
+        if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
+            effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
+                &entry.key.thread_id,
+                &entry.key.environment_id,
+                &entry.project_id,
+                catalog,
+            )));
         }
         (self, effects)
     }
 
     fn handle_delete_outcome_unknown(mut self, key: &ThreadDeleteKey) -> (Self, Vec<DeleteEffect>) {
-        let mut remove = false;
-        if let Some(entry) = self.in_flight.get_mut(key) {
-            if entry.confirmed_gone {
-                remove = true;
-            } else {
-                entry.connection_lost = true;
-            }
-        }
-        if remove {
-            self.in_flight.remove(key);
-        }
-        (self, Vec::new())
-    }
-
-    fn handle_delete_failed(
-        mut self,
-        key: &ThreadDeleteKey,
-        reason: String,
-    ) -> (Self, Vec<DeleteEffect>) {
         let Some(entry) = self.in_flight.remove(key) else {
             return (self, Vec::new());
         };
-        if entry.confirmed_gone {
+        if entry.gone_during_call {
+            return (self, Vec::new());
+        }
+        self.unknown_own_deletes
+            .insert(entry.key.clone(), entry.project_id);
+        (
+            self,
+            vec![DeleteEffect::ShowWarning {
+                id: format!(
+                    "{DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX}{}",
+                    entry.key.thread_id
+                ),
+                text: DELETE_OUTCOME_UNKNOWN_NOTICE_TEXT.to_string(),
+            }],
+        )
+    }
+
+    fn handle_delete_refused(
+        mut self,
+        key: &ThreadDeleteKey,
+        reason: String,
+        unknown_thread: bool,
+        current_route: &Route,
+        catalog: &CatalogData,
+    ) -> (Self, Vec<DeleteEffect>) {
+        if unknown_thread
+            && self
+                .in_flight
+                .get(key)
+                .is_some_and(|entry| entry.after_unknown)
+        {
+            return self.handle_delete_accepted(key, current_route, catalog);
+        }
+        let Some(entry) = self.in_flight.remove(key) else {
+            return (self, Vec::new());
+        };
+        self.unknown_own_deletes.remove(key);
+        if entry.gone_during_call {
             return (self, Vec::new());
         }
         (
@@ -611,7 +635,7 @@ impl ThreadDeleteModel {
         )
     }
 
-    fn settle_in_flight_on_live_catalog(
+    fn settle_gone_on_live_catalog(
         &mut self,
         catalog: &CatalogData,
         current_route: &Route,
@@ -619,61 +643,25 @@ impl ThreadDeleteModel {
         live_keys: &BTreeSet<ThreadDeleteKey>,
         effects: &mut Vec<DeleteEffect>,
     ) {
-        let env_keys: Vec<ThreadDeleteKey> = self
+        let gone_in_flight: Vec<ThreadDeleteKey> = self
             .in_flight
             .keys()
-            .filter(|key| key.environment_id == environment_id)
+            .filter(|key| key.environment_id == environment_id && !live_keys.contains(*key))
             .cloned()
             .collect();
-        for key in env_keys {
-            if !live_keys.contains(&key) {
-                self.settle_gone_in_flight(&key, catalog, current_route, effects);
-            } else if self
-                .in_flight
-                .get(&key)
-                .is_some_and(|entry| entry.connection_lost)
-            {
-                self.in_flight.remove(&key);
-                effects.push(DeleteEffect::ShowError {
-                    id: format!("{DELETE_FAILED_NOTICE_PREFIX}{}", key.thread_id),
-                    text: DELETE_CONNECTION_LOST_NOTICE_TEXT.to_string(),
-                    reason: DELETE_CONNECTION_LOST_NOTICE_TEXT.to_string(),
-                });
-            }
+        for key in gone_in_flight {
+            self.settle_gone_own_delete(&key, current_route, catalog, effects);
+            self.emit_clear_saved_text_once(&key, effects);
         }
-    }
-
-    fn settle_gone_in_flight(
-        &mut self,
-        key: &ThreadDeleteKey,
-        catalog: &CatalogData,
-        current_route: &Route,
-        effects: &mut Vec<DeleteEffect>,
-    ) {
-        let mut remove = false;
-        let mut need_clear = false;
-        if let Some(entry) = self.in_flight.get_mut(key) {
-            entry.confirmed_gone = true;
-            if !entry.cleared_saved_text {
-                entry.cleared_saved_text = true;
-                need_clear = true;
-            }
-            if !entry.route_handled && route_matches_thread(current_route, &entry.key) {
-                entry.route_handled = true;
-                effects.push(DeleteEffect::ReplaceRoute(next_route_after_delete(
-                    &entry.key.thread_id,
-                    &entry.key.environment_id,
-                    &entry.project_id,
-                    catalog,
-                )));
-            }
-            remove = entry.accepted || entry.connection_lost;
-        }
-        if need_clear {
-            self.emit_clear_saved_text_once(key, effects);
-        }
-        if remove {
-            self.in_flight.remove(key);
+        let gone_unknown: Vec<ThreadDeleteKey> = self
+            .unknown_own_deletes
+            .keys()
+            .filter(|key| key.environment_id == environment_id && !live_keys.contains(*key))
+            .cloned()
+            .collect();
+        for key in gone_unknown {
+            self.settle_gone_own_delete(&key, current_route, catalog, effects);
+            self.emit_clear_saved_text_once(&key, effects);
         }
     }
 }

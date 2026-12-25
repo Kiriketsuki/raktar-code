@@ -12,6 +12,7 @@ use raktar_client::{
     ClientError, ClientErrorKind, ConnectionState, DeleteThreadInput, DeleteThreadReply,
     FailureReason, ThreadPhase,
 };
+use raktar_wire::{ErrorReason, ErrorTag};
 
 use crate::app_lifecycle::{delete_thread_saved_texts, has_shell, start_delete_thread};
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
@@ -149,13 +150,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn sync_delete_for_connection(&mut self, cx: &mut Context<Self>) {
-        let connected = self.state.connection.state == ConnectionState::Connected;
-        let model = std::mem::take(&mut self.thread_delete.model);
-        self.thread_delete.model = model.on_connection_changed(connected);
-        let _ = cx;
-    }
-
     /// Request deletion of one thread (defaults to keyboard focus origin for direct callers).
     pub fn request_thread_delete(
         &mut self,
@@ -289,40 +283,49 @@ impl MainWindow {
         let outcome = match result {
             Ok(reply) => DeleteCommandOutcome::Accepted(reply.cursor),
             Err(error) if is_unknown_delete_outcome(&error) => DeleteCommandOutcome::OutcomeUnknown,
-            Err(error) => DeleteCommandOutcome::Refused(thread_action_error_reason(&error, false)),
+            Err(error) => DeleteCommandOutcome::Refused {
+                reason: thread_action_error_reason(&error, false),
+                unknown_thread: is_unknown_thread_refusal(&error),
+            },
         };
-        let is_refused = matches!(outcome, DeleteCommandOutcome::Refused(_));
+        let is_unknown = matches!(outcome, DeleteCommandOutcome::OutcomeUnknown);
+        let before = self.current_thread_id();
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_command_finished(command_id, outcome, &route, &catalog);
         self.thread_delete.model = next;
-        if is_refused
+        let failed = effects
+            .iter()
+            .any(|effect| matches!(effect, DeleteEffect::ShowError { .. }));
+        if (is_unknown || failed)
             && let Some(key) = key
-            && !self
-                .thread_delete
-                .model
-                .is_own_delete(&key.environment_id, &key.thread_id)
         {
             self.thread_delete.pending_focus_plans.remove(&key);
         }
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
-            let _ = self.apply_delete_replacement_route(replacement, cx);
+            let _ = self.apply_delete_replacement_route(replacement, before, cx);
         }
         cx.notify();
         true
     }
 
-    /// Process explicit thread removals from `thread_removed` catalog changes (14 B166, J3).
+    /// Process explicit thread removals from `thread_removed` catalog changes (14 B166, J3, K1e).
     pub fn apply_catalog_threads_deleted(&mut self, thread_ids: &[String], cx: &mut Context<Self>) {
         if thread_ids.is_empty() {
             return;
         }
+        let before = self.current_thread_id();
         let environment_id = self.state.connection.identity.clone().unwrap_or_default();
+        let route = self.view.route().clone();
+        let catalog = self.view.catalog().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
-        let (next, effects) = model.on_threads_deleted(thread_ids, &environment_id);
+        let (next, effects) =
+            model.on_threads_deleted(thread_ids, &environment_id, &route, &catalog);
         self.thread_delete.model = next;
-        let _ = self.apply_delete_effects(effects, None, cx);
+        if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
+            let _ = self.apply_delete_replacement_route(replacement, before, cx);
+        }
         cx.notify();
     }
 
@@ -384,6 +387,7 @@ impl MainWindow {
     pub(crate) fn apply_delete_replacement_route(
         &mut self,
         route: Route,
+        before: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(reason) = self.thread_delete.navigation_error.take() {
@@ -391,7 +395,6 @@ impl MainWindow {
             let _ = self.apply_delete_effects(vec![effect], None, cx);
             return false;
         }
-        let before = self.current_thread_id();
         self.commit_rename_for_route_change(None, cx);
         self.close_sidebar_overlay_silently(cx);
         self.view = self.view.clone().replace(route);
@@ -680,6 +683,9 @@ impl MainWindow {
                 environment_id,
                 thread_id,
             } => self.clear_deleted_thread_text(environment_id, thread_id, cx),
+            DeleteEffect::ShowWarning { id, text } => {
+                self.push_notice(Notice::timed(id, NoticeKind::Warning, text), cx);
+            }
             DeleteEffect::ShowError { id, text, reason } => {
                 self.push_notice(
                     Notice::timed(id, NoticeKind::Error, text).with_copy(reason),
@@ -764,4 +770,14 @@ fn is_unknown_delete_outcome(error: &ClientError) -> bool {
                     | FailureReason::NoAnswer
             )
         )
+}
+
+fn is_unknown_thread_refusal(error: &ClientError) -> bool {
+    error.refusal().is_some_and(|refusal| {
+        refusal.tag == ErrorTag::NotFound
+            || matches!(
+                refusal.reason,
+                Some(ErrorReason::UnknownThread | ErrorReason::NotFound)
+            )
+    })
 }

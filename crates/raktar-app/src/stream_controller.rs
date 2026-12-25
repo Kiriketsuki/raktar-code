@@ -213,7 +213,8 @@ impl StreamController {
     }
 
     pub fn catalog_event(&mut self, event: CatalogStreamEvent, now: Instant) -> Vec<StreamAction> {
-        self.deleted_threads.extend(removed_thread_ids(&event));
+        let candidate_deleted = removed_thread_ids(&event);
+        let before_cursor = self.catalog.cursor();
         let (event, closes, item) = map_catalog_stream_event(event);
         if closes {
             self.catalog_subscription_open = false;
@@ -224,6 +225,9 @@ impl StreamController {
         }
         let mut actions = Vec::new();
         self.apply_catalog(event, now, true, &mut actions);
+        if !candidate_deleted.is_empty() && self.catalog.cursor() > before_cursor {
+            self.deleted_threads.extend(candidate_deleted);
+        }
         self.resubscribe_absent_thread(now, &mut actions);
         self.refresh_thread_cache(false, None);
         actions
@@ -741,23 +745,11 @@ fn is_authorization_payload(payload: &ErrorPayload) -> bool {
 }
 
 fn is_unknown_thread_client(error: &ClientError) -> bool {
-    match error.kind() {
-        ClientErrorKind::Server(payload) => is_unknown_thread_payload(payload.as_ref()),
-        ClientErrorKind::Transport
-        | ClientErrorKind::Protocol
-        | ClientErrorKind::Input
-        | ClientErrorKind::Runtime => false,
-    }
+    matches!(error.kind(), ClientErrorKind::Server(p) if is_unknown_thread_payload(p))
 }
 
 fn is_authorization_client(error: &ClientError) -> bool {
-    match error.kind() {
-        ClientErrorKind::Server(payload) => is_authorization_payload(payload.as_ref()),
-        ClientErrorKind::Transport
-        | ClientErrorKind::Protocol
-        | ClientErrorKind::Input
-        | ClientErrorKind::Runtime => false,
-    }
+    matches!(error.kind(), ClientErrorKind::Server(p) if is_authorization_payload(p))
 }
 
 fn failure_from_payload(payload: &ErrorPayload) -> ThreadFailure {

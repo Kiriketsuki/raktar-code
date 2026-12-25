@@ -103,6 +103,7 @@ impl MainWindow {
         self.welcome_gate.record_catalog_data();
         self.set_app_shown();
         let before = self.current_thread_id();
+        let before_route = self.view.route().clone();
         let delete_route = self.handle_delete_catalog_update(&data, cx);
         self.view = self.view.clone().apply_catalog(data);
         self.prune_discard_undo_for_catalog(cx);
@@ -110,13 +111,13 @@ impl MainWindow {
         self.sync_rename_for_catalog(cx);
         self.sync_row_menu_for_catalog(cx);
         if let Some(route) = delete_route
-            && self.apply_delete_replacement_route(route, cx)
+            && self.apply_delete_replacement_route(route, before.clone(), cx)
         {
             self.apply_saved_text_recovery(cx);
             return;
         }
         self.maybe_start_home_draft(cx);
-        if before != self.current_thread_id() {
+        if &before_route != self.view.route() {
             self.commit_rename_for_route_change(None, cx);
         }
         self.sync_thread_visit(None, cx);
@@ -133,6 +134,7 @@ impl MainWindow {
     pub fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
         self.set_app_shown();
         let before = self.current_thread_id();
+        let before_route = self.view.route().clone();
         let deleted_thread_id = data
             .as_ref()
             .filter(|thread| {
@@ -156,14 +158,14 @@ impl MainWindow {
             self.drop_queue_removes_for_thread(gone);
         }
         if let Some(route) = delete_route
-            && self.apply_delete_replacement_route(route, cx)
+            && self.apply_delete_replacement_route(route, before.clone(), cx)
         {
             self.apply_saved_text_recovery(cx);
             self.check_abandoned_messages(cx);
             return;
         }
         self.maybe_start_home_draft(cx);
-        if before != self.current_thread_id() {
+        if &before_route != self.view.route() {
             self.commit_rename_for_route_change(None, cx);
         }
         self.sync_work_panel_overlay(None, cx);
@@ -193,6 +195,10 @@ impl MainWindow {
 
     pub fn timeline_timer_active(&self, cx: &App) -> bool {
         self.timeline.read(cx).run_status_timer_active()
+    }
+
+    pub fn timeline_thread_id(&self, cx: &App) -> Option<String> {
+        self.timeline.read(cx).model.thread_id().map(str::to_string)
     }
 
     pub fn timeline_row_ids(&self, cx: &App) -> Vec<String> {
@@ -338,11 +344,12 @@ impl MainWindow {
     fn run_home_draft_request(&mut self, request: HomeDraftRequest, cx: &mut Context<Self>) {
         let result = self.open_project_draft(&request.project_id, cx);
         let before = self.current_thread_id();
+        let before_route = self.view.route().clone();
         self.view = self
             .view
             .clone()
             .complete_home_draft(request.request_id, result);
-        if before != self.current_thread_id() {
+        if &before_route != self.view.route() {
             self.commit_rename_for_route_change(None, cx);
         }
         self.sync_thread(before, cx);

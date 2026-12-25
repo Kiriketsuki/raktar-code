@@ -9,13 +9,16 @@ use raktar_app::draft_rows_view::draft_row_id;
 use raktar_app::local_state::Draft;
 use raktar_app::sidebar_discard_host::{thread_discard_id, thread_draft_mark_id};
 use raktar_app::storage::LocalStateStore;
-use raktar_app::thread_actions_texts::DELETE_FAILED_NOTICE_PREFIX;
+use raktar_app::thread_actions_texts::{
+    DELETE_FAILED_NOTICE_PREFIX, DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX,
+};
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_host::TOP_BAR_RENAME_FIELD_ID;
 use raktar_app::thread_rename_model::RenameTarget;
 use raktar_app::work_panel_view::{WORK_PANEL_TOGGLE_ID, work_panel_tab_id};
-use raktar_client::{ClientError, ConnectionState, FailureReason};
-use serde_json::json;
+use raktar_client::{ClientError, FailureReason};
+use raktar_wire::{ErrorPayload, ErrorTag};
+use serde_json::{Map, Value, json};
 use support::thread_actions_fix::*;
 
 #[gpui::test]
@@ -48,49 +51,48 @@ fn d1_environment_identity_change_closes_menu_rename_and_dialog_and_blocks_cross
     assert!(fix.with(|v, _, _| v.route_view().catalog().thread(T1).is_some()));
 }
 
+fn unknown_thread_err() -> ClientError {
+    let mut details = Map::new();
+    details.insert("reason".to_string(), json!("unknown-thread"));
+    ClientError::server(ErrorPayload::new(ErrorTag::NotFound, "missing").with_details(details))
+}
+
 #[gpui::test]
 fn d2_lost_connection_delete_resolves_on_reconnect_catalog_and_allows_retry(
     cx: &mut TestAppContext,
 ) {
-    let seeded = seed_texts(ENV_ONE, &[T2]);
+    let seeded = seed_texts(ENV_ONE, &[T1, T2]);
     let mut fix = open_fix_with(cx, "r2-d2", base_rows(), move |s| {
         s.save_thread_texts(&seeded).expect("seed")
     });
-    let has_err = |f: &mut Fix| {
+    let has_prefix = |f: &mut Fix, prefix: &str| {
         f.with(|v, _, cx| v.notice_ids(cx))
             .iter()
-            .any(|id| id.starts_with(DELETE_FAILED_NOTICE_PREFIX))
+            .any(|id| id.starts_with(prefix))
     };
+    fix.open_thread(ENV_ONE, T1, TITLE1, None);
     fix.req_del(T1, false);
     let c1 = fix.deletes()[0].0.clone();
     fix.del_res(
         c1,
-        Err(ClientError::transport(
-            FailureReason::ConnectionBreak,
-            "drop",
-        )),
-    );
-    assert!(!has_err(&mut fix));
-    fix.switch_env(ENV_ONE);
-    assert!(has_err(&mut fix));
-    fix.req_del(T1, false);
-    assert_eq!(fix.deletes().len(), 2);
-
-    fix.open_thread(ENV_ONE, T2, TITLE2, None);
-    fix.req_del(T2, false);
-    let c2 = fix.deletes()[2].0.clone();
-    fix.with(|v, _, cx| set_conn(v, None, ConnectionState::Reconnecting, cx));
-    fix.del_res(
-        c2,
         Err(ClientError::transport(FailureReason::TimeLimit, "timeout")),
     );
-    fix.with(|v, _, cx| set_conn(v, Some(ENV_ONE), ConnectionState::Connected, cx));
-    let rem = vec![base_rows()[0].clone(), base_rows()[2].clone()];
-    fix.cat(rem.clone());
-    fix.cat(rem);
+    assert!(has_prefix(&mut fix, DELETE_OUTCOME_UNKNOWN_NOTICE_PREFIX));
+    assert!(!has_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
+    fix.req_del(T1, false);
+    assert_eq!(fix.deletes().len(), 2);
+    let c1_retry = fix.deletes()[1].0.clone();
+    fix.del_res(c1_retry, Err(unknown_thread_err()));
     fix.wait_writes();
-    assert_eq!(fix.saved(ENV_ONE, T2), None);
+    assert!(!has_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
+    assert_eq!(fix.saved(ENV_ONE, T1), None);
     assert_eq!(fix.with(|v, _, _| v.route().clone()), route(ENV_ONE, TH_C));
+
+    fix.req_del(T2, false);
+    let c2 = fix.deletes()[2].0.clone();
+    fix.del_reply(c2, 9);
+    fix.switch_env(ENV_ONE);
+    assert!(!has_prefix(&mut fix, DELETE_FAILED_NOTICE_PREFIX));
 }
 
 #[gpui::test]
@@ -150,18 +152,44 @@ fn d5_top_bar_title_and_rename_field_sit_outside_free_drag_and_narrow_keeps_drag
     fix.assert_drag_clear(TOP_BAR_RENAME_FIELD_ID);
 }
 
+fn fold_and_tool_projection() -> Value {
+    let mut items = vec![json!({
+        "item_id": "u1", "thread_id": T1, "run_id": "r1", "ordinal": 1,
+        "type": "message", "status": "completed",
+        "body": {"role": "user", "maker": "user", "text": "Run", "created_at": T_BASE},
+        "updated_at": T_BASE
+    })];
+    for idx in 1..=6u64 {
+        items.push(json!({
+            "item_id": format!("tool-{idx}"), "thread_id": T1, "run_id": "r1",
+            "ordinal": idx + 1, "type": "command", "status": "running",
+            "body": {"title": format!("Check {idx}"), "output": "ok", "created_at": T_BASE},
+            "updated_at": T_BASE
+        }));
+    }
+    json!({
+        "thread": {"thread_id": T1, "title": TITLE1, "status": "running"},
+        "runs": [{
+            "run_id": "r1", "thread_id": T1, "ordinal": 1, "user_message_id": "u1",
+            "status": "running", "provider": "local", "model": "m1",
+            "requested_at": T_BASE, "started_at": T_BASE, "completed_at": null, "on_hold": false
+        }],
+        "pending_requests": [],
+        "items": items
+    })
+}
+
 #[gpui::test]
 fn d6_top_bar_rename_blur_to_any_button_cancels_by_mouse_and_tab(cx: &mut TestAppContext) {
     let mut fix = open_fix(cx, "r2-d6", base_rows());
-    let tool = json!({
-        "item_id": "tool-1", "thread_id": T1, "run_id": "r1", "ordinal": 1,
-        "type": "command", "status": "completed",
-        "body": {"title": "Check", "output": "ok", "created_at": T_BASE}, "updated_at": T_BASE
-    });
-    let proj = json!({"thread": {"thread_id": T1, "title": TITLE1}, "runs": [], "pending_requests": [], "items": [tool]});
-    fix.open_thread(ENV_ONE, T1, TITLE1, Some(proj));
+    fix.open_thread(ENV_ONE, T1, TITLE1, Some(fold_and_tool_projection()));
     fix.with(|v, w, cx| v.open_work_panel_preview("src/lib.rs", None, w, cx));
     fix.draw();
+
+    fix.dbl_title();
+    fix.vis.simulate_input("Fold Cancel");
+    fix.click_id("timeline-fold-row-fold:group:r1:tool-1", MouseButton::Left);
+    assert!(!fix.flags().1 && fix.renames().is_empty());
 
     fix.dbl_title();
     fix.vis.simulate_input("Tool Cancel");

@@ -740,32 +740,5 @@ fn ensure_focus_global(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::LIGHT_PALETTE;
-
-    #[test]
-    fn k2_borderless_focus_mark_uses_two_pixel_inset_shadow_with_no_border() {
-        let style = focus_mark_style(StyleRefinement::default(), LIGHT_PALETTE.focus_mark, false);
-        assert!(style.border_color.is_none());
-        let shadows = style.box_shadow.expect("inset shadow");
-        assert_eq!(shadows.len(), 1);
-        assert!(shadows[0].inset);
-        assert_eq!(shadows[0].spread_radius, px(FOCUS_MARK_BORDERLESS_SPREAD));
-        assert_eq!(shadows[0].blur_radius, px(0.0));
-        assert_eq!(shadows[0].color, Hsla::from(rgb(LIGHT_PALETTE.focus_mark)));
-    }
-
-    #[test]
-    fn k2_bordered_focus_mark_sets_border_color_and_one_pixel_inset_shadow() {
-        let style = focus_mark_style(StyleRefinement::default(), LIGHT_PALETTE.focus_mark, true);
-        assert_eq!(
-            style.border_color,
-            Some(Hsla::from(rgb(LIGHT_PALETTE.focus_mark)))
-        );
-        let shadows = style.box_shadow.expect("inset shadow");
-        assert_eq!(shadows.len(), 1);
-        assert!(shadows[0].inset);
-        assert_eq!(shadows[0].spread_radius, px(FOCUS_MARK_RING_SPREAD));
-    }
-}
+#[path = "control_look_tests.rs"]
+mod tests;

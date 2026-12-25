@@ -9,7 +9,9 @@ use super::{
 };
 use crate::catalog_data::{CatalogData, ThreadRow};
 use crate::route_view::Route;
-use crate::thread_actions_texts::DELETE_DISCONNECTED_NOTICE_ID;
+use crate::thread_actions_texts::{
+    DELETE_DISCONNECTED_NOTICE_ID, DELETE_OUTCOME_UNKNOWN_NOTICE_TEXT,
+};
 
 fn ts(value: &str) -> Timestamp {
     value.parse().expect("timestamp")
@@ -284,42 +286,30 @@ fn b28_b29_14_b166_failed_delete_keeps_row_and_archive_keeps_text_while_explicit
     );
     let held_empty = catalog(CatalogPhase::Held, Vec::new());
     let live_empty = catalog(CatalogPhase::Live, Vec::new());
+    let r1 = thread_route("t1");
+    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&before, &r1, "env-1");
+    let (model, held_eff) = model.on_catalog_changed(&held_empty, &r1, "env-1");
+    assert!(held_eff.is_empty());
+    let (model, arch_eff) = model.on_catalog_changed(&live_empty, &r1, "env-1");
+    assert!(arch_eff.is_empty());
 
-    let (model, _) =
-        ThreadDeleteModel::new().on_catalog_changed(&before, &thread_route("t1"), "env-1");
-    let (model, held_effects) = model.on_catalog_changed(&held_empty, &thread_route("t1"), "env-1");
-    assert!(held_effects.is_empty());
-
-    // Absence from a live catalog (for example archiving) must NOT clear saved text (J3).
-    let (model, archived_effects) =
-        model.on_catalog_changed(&live_empty, &thread_route("t1"), "env-1");
-    assert!(archived_effects.is_empty());
-
-    // Explicit thread_removed clears saved text once and changes no route for a remote delete.
-    let (model, deleted_effects) = model.on_threads_deleted(&["t1".to_string()], "env-1");
-    assert_eq!(
-        deleted_effects,
-        vec![DeleteEffect::ClearSavedText {
-            environment_id: "env-1".to_string(),
-            thread_id: "t1".to_string(),
-        }]
-    );
-    assert!(!has_replace_route(&deleted_effects));
-    let (model, dup_effects) = model.on_threads_deleted(&["t1".to_string()], "env-1");
-    assert!(dup_effects.is_empty());
+    let (model, del_eff) = model.on_threads_deleted(&["t1".to_string()], "env-1", &r1, &live_empty);
+    assert_eq!(clear_text_count(&del_eff), 1);
+    assert!(!has_replace_route(&del_eff));
+    let (model, dup_eff) = model.on_threads_deleted(&["t1".to_string()], "env-1", &r1, &live_empty);
+    assert!(dup_eff.is_empty());
 
     let (model, _) = delete_req(model, "t2", true, true, false, "cmd-fail");
-    let (model, fail_effects) = model.on_command_finished(
-        "cmd-fail",
-        DeleteCommandOutcome::Refused("server error".to_string()),
-        &thread_route("t2"),
-        &before,
-    );
+    let refused = DeleteCommandOutcome::Refused {
+        reason: "server error".to_string(),
+        unknown_thread: false,
+    };
+    let (model, fail_eff) =
+        model.on_command_finished("cmd-fail", refused, &thread_route("t2"), &before);
     assert_eq!(model.in_flight_count(), 0);
-    assert!(matches!(
-        fail_effects.as_slice(),
-        [DeleteEffect::ShowError { text, .. }] if text.contains("server error")
-    ));
+    assert!(
+        matches!(fail_eff.as_slice(), [DeleteEffect::ShowError { text, .. }] if text.contains("server error"))
+    );
 }
 
 #[test]
@@ -382,8 +372,7 @@ fn clear_text_count(effects: &[DeleteEffect]) -> usize {
         .count()
 }
 
-#[test]
-fn d2_lost_connection_resolves_on_next_live_catalog_and_clears_text_once() {
+fn k1_two_rows() -> (CatalogData, CatalogData) {
     let t2 = live_row("t2", "p1", "2027-01-01T00:00:00Z", None);
     let both = catalog(
         CatalogPhase::Live,
@@ -392,31 +381,80 @@ fn d2_lost_connection_resolves_on_next_live_catalog_and_clears_text_once() {
             t2.clone(),
         ],
     );
-    let only_t2 = catalog(CatalogPhase::Live, vec![t2]);
+    (both, catalog(CatalogPhase::Live, vec![t2]))
+}
+
+#[test]
+fn k1_unknown_answer_leaves_in_flight_and_settles_on_later_removal() {
+    let (both, only_t2) = k1_two_rows();
+    let r1 = thread_route("t1");
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-1");
+    let (model, unk) =
+        model.on_command_finished("cmd-1", DeleteCommandOutcome::OutcomeUnknown, &r1, &both);
+    assert!(model.in_flight_count() == 0 && model.has_unknown_delete("env-1", "t1"));
+    assert!(
+        matches!(unk.as_slice(), [DeleteEffect::ShowWarning { text, .. }] if text == DELETE_OUTCOME_UNKNOWN_NOTICE_TEXT)
+    );
+
+    let (model, old_cat) = model.on_catalog_changed(&both, &r1, "env-1");
+    assert!(old_cat.is_empty() && model.has_unknown_delete("env-1", "t1"));
+
+    let (model, gone) = model.on_catalog_changed(&only_t2, &r1, "env-1");
+    assert!(!model.has_unknown_delete("env-1", "t1") && clear_text_count(&gone) == 1);
+    assert!(gone.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
+    assert!(
+        !gone
+            .iter()
+            .any(|e| matches!(e, DeleteEffect::ShowError { .. }))
+    );
+
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-rem");
     let (model, _) =
-        ThreadDeleteModel::new().on_catalog_changed(&both, &thread_route("t1"), "env-1");
-    let (model, _) = delete_req(model, "t1", true, true, false, "cmd-1");
-    let model = model.on_connection_changed(false);
-    let (model, still_there) = model.on_catalog_changed(&both, &thread_route("t1"), "env-1");
-    assert_eq!(model.in_flight_count(), 0);
-    assert!(matches!(
-        still_there.as_slice(),
-        [DeleteEffect::ShowError { .. }]
-    ));
+        model.on_command_finished("cmd-rem", DeleteCommandOutcome::OutcomeUnknown, &r1, &both);
+    let (model, rem) = model.on_threads_deleted(&["t1".to_string()], "env-1", &r1, &both);
+    assert!(!model.has_unknown_delete("env-1", "t1") && clear_text_count(&rem) == 1);
+    assert!(rem.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
+}
 
-    let (model, retry) = delete_req(model, "t1", true, true, false, "cmd-2");
-    assert!(matches!(
-        retry.as_slice(),
-        [DeleteEffect::SendDelete { command_id, .. }] if command_id == "cmd-2"
-    ));
+#[test]
+fn k1_second_try_unknown_thread_counts_as_accepted_and_accepted_stays_clean() {
+    let (both, _) = k1_two_rows();
+    let r1 = thread_route("t1");
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-ok");
+    let (model, ok_eff) =
+        model.on_command_finished("cmd-ok", DeleteCommandOutcome::Accepted(5), &r1, &both);
+    assert!(
+        model.in_flight_count() == 0
+            && ok_eff.contains(&DeleteEffect::ReplaceRoute(thread_route("t2")))
+    );
+    let (_model, stale_cat) = model.on_catalog_changed(&both, &thread_route("t2"), "env-1");
+    assert!(stale_cat.is_empty());
 
-    let model = model.on_connection_changed(false);
-    let (model, gone_effects) = model.on_catalog_changed(&only_t2, &thread_route("t1"), "env-1");
-    assert_eq!(model.in_flight_count(), 0);
-    assert_eq!(clear_text_count(&gone_effects), 1);
-    assert!(gone_effects.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
-    let (_model, second_cat) = model.on_catalog_changed(&only_t2, &thread_route("t2"), "env-1");
-    assert!(second_cat.is_empty());
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-u1");
+    let (model, _) =
+        model.on_command_finished("cmd-u1", DeleteCommandOutcome::OutcomeUnknown, &r1, &both);
+    let (model, retry) = delete_req(model, "t1", true, true, false, "cmd-u2");
+    assert!(!model.has_unknown_delete("env-1", "t1"));
+    assert!(
+        matches!(retry.as_slice(), [DeleteEffect::SendDelete { command_id, .. }] if command_id == "cmd-u2")
+    );
+    let not_found = DeleteCommandOutcome::Refused {
+        reason: "the thread no longer exists".to_string(),
+        unknown_thread: true,
+    };
+    let (model, eff) = model.on_command_finished("cmd-u2", not_found, &r1, &both);
+    assert!(model.in_flight_count() == 0 && clear_text_count(&eff) == 1);
+    assert!(eff.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
+    assert!(
+        !eff.iter()
+            .any(|e| matches!(e, DeleteEffect::ShowError { .. }))
+    );
+
+    let (model, _) = delete_req(ThreadDeleteModel::new(), "t1", true, true, false, "cmd-e");
+    let (model, _) =
+        model.on_command_finished("cmd-e", DeleteCommandOutcome::OutcomeUnknown, &r1, &both);
+    let (model, _) = model.on_environment_changed();
+    assert!(!model.has_unknown_delete("env-1", "t1"));
 }
 
 #[test]
@@ -475,49 +513,4 @@ fn d14_b27_missing_times_equal_times_and_own_project_exclusion() {
         ],
     );
     assert_eq!(pick_next_thread_after_delete("t1", "p1", &other), None);
-}
-
-#[test]
-fn j1_transport_and_timeout_errors_keep_in_flight_until_live_catalog() {
-    let t2 = live_row("t2", "p1", "2027-01-01T00:00:00Z", None);
-    let both = catalog(
-        CatalogPhase::Live,
-        vec![
-            live_row("t1", "p1", "2027-01-02T00:00:00Z", None),
-            t2.clone(),
-        ],
-    );
-    let only_t2 = catalog(CatalogPhase::Live, vec![t2]);
-    let route_t1 = thread_route("t1");
-    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&both, &route_t1, "env-1");
-    let (model, _) = delete_req(model, "t1", true, true, false, "cmd-a");
-    let (model, err_effects) = model.on_command_finished(
-        "cmd-a",
-        DeleteCommandOutcome::OutcomeUnknown,
-        &route_t1,
-        &both,
-    );
-    assert!(err_effects.is_empty() && model.is_own_delete("env-1", "t1"));
-    let model = model.on_connection_changed(false);
-    let (model, gone_effects) = model.on_catalog_changed(&only_t2, &route_t1, "env-1");
-    assert_eq!(model.in_flight_count(), 0);
-    assert_eq!(clear_text_count(&gone_effects), 1);
-    assert!(gone_effects.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
-
-    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&both, &route_t1, "env-1");
-    let (model, _) = delete_req(model, "t1", true, true, false, "cmd-b");
-    let model = model.on_connection_changed(false);
-    let (model, err_effects) = model.on_command_finished(
-        "cmd-b",
-        DeleteCommandOutcome::OutcomeUnknown,
-        &route_t1,
-        &both,
-    );
-    assert!(err_effects.is_empty() && model.is_own_delete("env-1", "t1"));
-    let (model, still_effects) = model.on_catalog_changed(&both, &route_t1, "env-1");
-    assert_eq!(model.in_flight_count(), 0);
-    assert!(matches!(
-        still_effects.as_slice(),
-        [DeleteEffect::ShowError { .. }]
-    ));
 }

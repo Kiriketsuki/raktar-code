@@ -401,7 +401,12 @@ fn q4_deleted_thread_clears_composer_without_saving(cx: &mut TestAppContext) {
     };
     h.apply_raw_thread(Some(deleted));
     assert_eq!(h.text().as_deref(), Some(""));
-    h.wait_saved_text(Some(PRIOR_TEXT));
+    h.wait_saved_text(None);
+    let saved = FileStateStore::new(h.dir.path()).load_state().thread_texts;
+    assert!(
+        saved.environments.is_empty(),
+        "expected deleted thread text cleared and edit not saved: {saved:?}"
+    );
     h.submit_enter();
     assert!(h.send.requests().is_empty() && h.queue.edits().is_empty());
 }

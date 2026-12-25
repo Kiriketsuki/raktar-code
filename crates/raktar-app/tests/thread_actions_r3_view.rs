@@ -4,25 +4,29 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{MouseButton, TestAppContext, point, px, size};
+use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ThreadData};
+use raktar_app::composer_host::CreateThreadCall;
 use raktar_app::control_look::window_focus_origin;
 use raktar_app::control_look_rule::FocusOrigin;
-use raktar_app::local_state::ThreadTextKey;
+use raktar_app::local_state::{Draft, ThreadTextKey};
 use raktar_app::queue_texts::QUEUE_REMOVE_PREFIX;
+use raktar_app::route_view::Route;
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::sidebar_discard_host::thread_discard_id;
 use raktar_app::storage::LocalStateStore;
 use raktar_app::thread_list_view::thread_row_id;
 use raktar_app::thread_rename_model::RenameTarget;
 use raktar_app::work_panel_view::work_panel_tab_id;
-use raktar_client::ClientError;
+use raktar_client::{CatalogPhase, ClientError, CreateThreadInput, CreateThreadReply, ThreadPhase};
 use raktar_wire::ErrorTag;
 use serde_json::{Value, json};
 use support::composer::{composer_text, set_composer_text};
 use support::queue::{
-    M1, M2, Q1, Q2, RecordingQueueCall, TEXT_1, TEXT_2, TIMESTAMP, qid, server_error,
+    M1, M2, Q1, Q2, RecordingQueueCall, TEXT_1, TEXT_2, TIMESTAMP, live_environment, qid,
+    server_error,
 };
 use support::thread_actions_fix::*;
 
@@ -119,6 +123,8 @@ fn j5_post_delete_focus_mouse_plus_key_and_concurrent_deletes(cx: &mut TestAppCo
     fix.click_id(MENU_DEL, MouseButton::Left);
     fix.click_id(DIALOG_OK, MouseButton::Left);
     fix.press("a");
+    let c0 = fix.deletes()[0].0.clone();
+    fix.del_reply(c0, 1);
     fix.cat(base_rows()[1..].to_vec());
     assert_ne!(
         fix.vis.update(|w, cx| window_focus_origin(w, cx)),
@@ -321,4 +327,169 @@ fn b50_delete_thread_ends_own_queue_edit_removes_and_notice_while_other_thread_d
     assert_eq!(composer_text(&mut fix.vis, fix.win).as_deref(), Some(""));
     assert_eq!(fix.saved(ENV_ONE, T1), None);
     assert_eq!(fix.saved(ENV_ONE, TH_C).as_deref(), Some("unsent-th-c"));
+}
+
+#[derive(Default)]
+struct RecordingCreate {
+    calls: Mutex<Vec<(String, CreateThreadInput)>>,
+}
+
+impl CreateThreadCall for RecordingCreate {
+    fn start_create_thread(&self, command_id: String, input: CreateThreadInput) {
+        self.calls.lock().expect("create").push((command_id, input));
+    }
+}
+
+fn deleted_td(id: &str) -> ThreadData {
+    ThreadData {
+        thread_id: id.into(),
+        revision: 9,
+        phase: ThreadPhase::Deleted,
+        has_projection: false,
+        failure: None,
+        absent: false,
+        title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
+    }
+}
+
+fn absent_td(id: &str) -> ThreadData {
+    ThreadData {
+        thread_id: id.into(),
+        revision: 8,
+        phase: ThreadPhase::Synchronizing,
+        has_projection: false,
+        failure: None,
+        absent: true,
+        title: None,
+        note: None,
+        projection: None,
+        item_overrides: None,
+    }
+}
+
+#[gpui::test]
+fn k2_implicit_route_remote_delete_and_home_to_draft_commit_rename(cx: &mut TestAppContext) {
+    let mut fix = open_fix(cx, "r4-k2-a", base_rows());
+    fix.open_thread(ENV_ONE, T1, TITLE1, None);
+    fix.start_ren(T2, RenameTarget::SidebarRow);
+    fix.vis.simulate_input("Remote Commit");
+    fix.with(|v, _, cx| v.apply_thread_data(Some(deleted_td(T1)), cx));
+    fix.draw();
+    assert!(!fix.flags().1 && fix.renames().len() == 1);
+    assert_eq!(fix.renames()[0].1.title, "Remote Commit");
+
+    let no_proj = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Vec::new().into(),
+        threads: base_rows().into(),
+    };
+    fix.with(|v, w, cx| {
+        v.apply_catalog_data(no_proj, cx);
+        v.open_route(Route::Home, w, cx);
+    });
+    fix.draw();
+    assert_eq!(fix.with(|v, _, _| v.route().clone()), Route::Home);
+    fix.start_ren(T1, RenameTarget::SidebarRow);
+    fix.with(|v, w, cx| {
+        v.thread_rename_field()
+            .expect("rename field")
+            .update(cx, |f, cx| f.set_value("Home Draft Commit", w, cx));
+    });
+    fix.cat(base_rows());
+    assert!(matches!(
+        fix.with(|v, _, _| v.route().clone()),
+        Route::Draft { .. }
+    ));
+    assert!(!fix.flags().1 && fix.renames().len() == 2);
+    assert_eq!(fix.renames()[1].1.title, "Home Draft Commit");
+}
+
+#[gpui::test]
+fn k2_implicit_route_first_send_commits_rename(cx: &mut TestAppContext) {
+    let mut fix = open_fix(cx, "r4-k2-b", base_rows());
+    let create = Arc::new(RecordingCreate::default());
+    let draft = Draft {
+        draft_id: "d-k2".into(),
+        environment_id: ENV_ONE.into(),
+        project_id: P1.into(),
+        created_at_ms: 1000,
+        text: "hello draft".into(),
+        configured_provider: None,
+        model: None,
+        permission_mode: None,
+        promotion_target: None,
+        first_message_id: None,
+        promotion_started_this_run: false,
+    };
+    fix.with(|v, w, cx| {
+        v.apply_environment_data(live_environment(), cx);
+        v.set_create_thread_call(create.clone());
+        v.seed_picture_drafts(vec![draft], cx);
+        v.open_route(
+            Route::Draft {
+                draft_id: "d-k2".into(),
+            },
+            w,
+            cx,
+        );
+    });
+    fix.draw();
+    fix.press("enter");
+    fix.wait_writes();
+    fix.with(|v, _, cx| v.poll_at(ZERO, cx));
+    let (cmd_id, input) = create.calls.lock().expect("create")[0].clone();
+    let new_tid = input.thread_id.expect("thread id");
+    fix.start_ren(T1, RenameTarget::SidebarRow);
+    fix.vis.simulate_input("First Send Commit");
+    let created = ShellEvent::CreateThread {
+        command_id: cmd_id,
+        result: Ok(CreateThreadReply {
+            cursor: 5,
+            thread_id: new_tid,
+            projection: json!({"thread": {"thread_id": "new", "title": "hello"}, "runs": [], "pending_requests": [], "items": []}),
+            repeat: false,
+        }),
+    };
+    fix.with(|v, _, cx| v.apply_shell_event(created, ZERO, cx));
+    fix.draw();
+    assert!(!fix.flags().1 && fix.renames().len() == 1);
+    assert_eq!(fix.renames()[0].1.title, "First Send Commit");
+}
+
+#[gpui::test]
+fn k3_deleting_last_thread_after_absent_cleans_shell_queue_and_notices(cx: &mut TestAppContext) {
+    let mut only = row(T1, P1, TITLE1, Some(T_BASE));
+    only.presented_run = Some(PresentedRunRow {
+        run_id: "r-fail".into(),
+        status: "failed".into(),
+        ..PresentedRunRow::default()
+    });
+    let mut fix = open_fix(cx, "r4-k3", vec![only]);
+    start_t1_queue_edit_notice_and_remove(&mut fix);
+    assert_eq!(
+        fix.with(|v, _, cx| v.timeline_thread_id(cx)).as_deref(),
+        Some(T1)
+    );
+    assert!(fix.with(|v, _, _| v.run_failure_notice().is_some()));
+
+    fix.req_del(T1, false);
+    fix.with(|v, _, cx| v.apply_thread_data(Some(absent_td(T1)), cx));
+    fix.draw();
+    let empty = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: Vec::new().into(),
+        threads: Vec::new().into(),
+    };
+    fix.with(|v, _, cx| v.apply_catalog_data(empty, cx));
+    fix.draw();
+    assert_eq!(fix.with(|v, _, cx| v.timeline_thread_id(cx)), None);
+    assert!(fix.with(|v, _, _| {
+        v.queued_messages().is_empty()
+            && !v.is_editing_queued_message()
+            && v.queue_edit_notice().is_none()
+            && v.run_failure_notice().is_none()
+    }));
 }

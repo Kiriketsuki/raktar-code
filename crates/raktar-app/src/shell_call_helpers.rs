@@ -6,11 +6,12 @@ use std::sync::mpsc::Sender;
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, ClientError,
-    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, FileContentResult, FileDiffResult, HistoryPageReply,
-    LocalAgentSettingsUpdate, SendMessageInput, SendMessageReply, SetThreadPermissionModeInput,
-    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
-    VisitThreadReply,
+    ConnectionClient, CreateProjectInput, CreateThreadInput, CreateThreadReply,
+    EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply,
+    FileContentResult, FileDiffResult, HistoryPageReply, LocalAgentSettingsUpdate,
+    RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput, SendMessageReply,
+    SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput, StopThreadReply,
+    VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
@@ -35,9 +36,181 @@ pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>
 pub(crate) type SettingsCalls = CommandRunner<LocalAgentSettingsOutcome>;
 pub(crate) type CheckCalls = CommandRunner<CheckRequestOutcome>;
 pub(crate) type ModeCalls = CommandRunner<Result<SetThreadPermissionModeReply, ClientError>>;
+pub(crate) type EditQueueCalls = CommandRunner<(u64, Result<EditQueuedMessageReply, ClientError>)>;
+pub(crate) type RemoveQueueCalls = CommandRunner<Result<RemoveQueuedMessageReply, ClientError>>;
 pub(crate) type StopCalls = CommandRunner<Result<StopThreadReply, ClientError>>;
 pub(crate) type EmergencyCalls =
     CommandRunner<(EmergencyStopInput, Result<EmergencyStopReply, ClientError>)>;
+
+pub(crate) struct ShellCalls {
+    pub(crate) project: ProjectCalls,
+    pub(crate) answer: AnswerCalls,
+    pub(crate) send: SendCalls,
+    pub(crate) create: CreateCalls,
+    pub(crate) visit: VisitCalls,
+    pub(crate) settings: SettingsCalls,
+    pub(crate) check: CheckCalls,
+    pub(crate) stop: StopCalls,
+    pub(crate) emergency: EmergencyCalls,
+    pub(crate) file: FileCalls,
+    pub(crate) diff: DiffCalls,
+    pub(crate) history: HistoryCalls,
+    pub(crate) mode: ModeCalls,
+    pub(crate) edit_queue: EditQueueCalls,
+    pub(crate) remove_queue: RemoveQueueCalls,
+    pub(crate) pending_file_reads: BTreeSet<u64>,
+    pub(crate) pending_file_diff_reads: BTreeSet<u64>,
+    pub(crate) pending_history_reads: BTreeMap<u64, (String, String)>,
+}
+
+impl ShellCalls {
+    pub(crate) fn new() -> Self {
+        Self {
+            project: CommandRunner::new(),
+            answer: CommandRunner::new(),
+            send: CommandRunner::new(),
+            create: CommandRunner::new(),
+            visit: CommandRunner::new(),
+            settings: CommandRunner::new(),
+            check: CommandRunner::new(),
+            stop: CommandRunner::new(),
+            emergency: CommandRunner::new(),
+            file: CommandRunner::new(),
+            diff: CommandRunner::new(),
+            history: CommandRunner::new(),
+            mode: CommandRunner::new(),
+            edit_queue: CommandRunner::new(),
+            remove_queue: CommandRunner::new(),
+            pending_file_reads: BTreeSet::new(),
+            pending_file_diff_reads: BTreeSet::new(),
+            pending_history_reads: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.project.clear();
+        self.answer.clear();
+        self.send.clear();
+        self.create.clear();
+        self.visit.clear();
+        self.settings.clear();
+        self.check.clear();
+        self.stop.clear();
+        self.emergency.clear();
+        self.file.clear();
+        self.diff.clear();
+        self.history.clear();
+        self.mode.clear();
+        self.edit_queue.clear();
+        self.remove_queue.clear();
+    }
+}
+
+pub(crate) fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    poll_command_calls(calls, events);
+    poll_read_calls(calls, events);
+    poll_mode_and_queue_calls(calls, events);
+}
+
+fn poll_command_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    for (command_id, result) in calls.project.poll_ready() {
+        emit(events, ShellEvent::ProjectCreate { command_id, result });
+    }
+    for (command_id, result) in calls.answer.poll_ready() {
+        emit(events, ShellEvent::ApprovalAnswer { command_id, result });
+    }
+    for (command_id, result) in calls.send.poll_ready() {
+        emit(events, ShellEvent::SendMessage { command_id, result });
+    }
+    for (command_id, result) in calls.create.poll_ready() {
+        emit(events, ShellEvent::CreateThread { command_id, result });
+    }
+    for (command_id, result) in calls.visit.poll_ready() {
+        emit(events, ShellEvent::VisitThread { command_id, result });
+    }
+    for (command_id, result) in calls.settings.poll_ready() {
+        emit(
+            events,
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result },
+        );
+    }
+    for (command_id, result) in calls.check.poll_ready() {
+        emit(events, ShellEvent::CheckRequest { command_id, result });
+    }
+    for (command_id, result) in calls.stop.poll_ready() {
+        emit(events, ShellEvent::StopThread { command_id, result });
+    }
+    for (command_id, (input, result)) in calls.emergency.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EmergencyStop {
+                command_id,
+                input,
+                result,
+            },
+        );
+    }
+}
+
+fn poll_read_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    for (_command_id, (read_id, result)) in calls.file.poll_ready() {
+        calls.pending_file_reads.remove(&read_id);
+        emit(
+            events,
+            ShellEvent::FileContent {
+                read_id,
+                result: FileContentReply(result),
+            },
+        );
+    }
+    for (_command_id, (read_id, result)) in calls.diff.poll_ready() {
+        calls.pending_file_diff_reads.remove(&read_id);
+        emit(
+            events,
+            ShellEvent::FileDiff {
+                read_id,
+                result: FileDiffReply(result),
+            },
+        );
+    }
+    for (_command_id, (request_id, thread_id, token, result)) in calls.history.poll_ready() {
+        calls.pending_history_reads.remove(&request_id);
+        emit(
+            events,
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result: HistoryPageResult(result),
+            },
+        );
+    }
+}
+
+fn poll_mode_and_queue_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
+    for (command_id, result) in calls.mode.poll_ready() {
+        emit(
+            events,
+            ShellEvent::SetThreadPermissionMode { command_id, result },
+        );
+    }
+    for (command_id, (attempt_id, result)) in calls.edit_queue.poll_ready() {
+        emit(
+            events,
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            },
+        );
+    }
+    for (command_id, result) in calls.remove_queue.poll_ready() {
+        emit(
+            events,
+            ShellEvent::RemoveQueuedMessage { command_id, result },
+        );
+    }
+}
 
 pub(crate) struct FileDiffReadRequest {
     pub(crate) read_id: u64,
@@ -433,6 +606,57 @@ pub(crate) fn start_mode_call(
         emit(
             events,
             ShellEvent::SetThreadPermissionMode {
+                command_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_edit_queued_message_call(
+    calls: &mut EditQueueCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    attempt_id: u64,
+    input: EditQueuedMessageInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            (
+                attempt_id,
+                client.edit_queued_message(&call_id, input).await,
+            )
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
+            },
+        );
+    }
+}
+
+pub(crate) fn start_remove_queued_message_call(
+    calls: &mut RemoveQueueCalls,
+    shell: &LocalConnectionShell,
+    events: &Sender<ShellEvent>,
+    command_id: String,
+    input: RemoveQueuedMessageInput,
+) {
+    if let Some(client) = shell.client() {
+        let call_id = command_id.clone();
+        calls.start(command_id, async move {
+            client.remove_queued_message(&call_id, input).await
+        });
+    } else {
+        emit(
+            events,
+            ShellEvent::RemoveQueuedMessage {
                 command_id,
                 result: Err(ClientError::runtime(CLIENT_UNAVAILABLE_MESSAGE)),
             },

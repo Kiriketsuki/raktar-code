@@ -14,6 +14,9 @@ $TimelineCutWorkClosedDataRelativePath = 'crates\raktar-app\examples\timeline_cu
 $TimelineCutWorkOpenDataRelativePath = 'crates\raktar-app\examples\timeline_cut_work_open.json'
 $TimelineFailedRunLightDataRelativePath = 'crates\raktar-app\examples\timeline_failed_run_light.json'
 $TimelineLinksLightDataRelativePath = 'crates\raktar-app\examples\timeline_links_light.json'
+$TimelineQueueListDataRelativePath = 'crates\raktar-app\examples\timeline_queue_list.json'
+$TimelineQueueEditDataRelativePath = 'crates\raktar-app\examples\timeline_queue_edit.json'
+$TimelineQueueNoticeDataRelativePath = 'crates\raktar-app\examples\timeline_queue_notice.json'
 $TimelineHistoryLightDataRelativePath = 'crates\raktar-app\examples\timeline_history_light.json'
 $FirstSendWaitingDataRelativePath = 'crates\raktar-app\examples\first_send_waiting.json'
 
@@ -150,6 +153,12 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-cut-work-open-dark' -WindowName 'timeline-cut-work-open-dark.png' -ScreenName 'timeline-cut-work-open-screen-dark.png' -DataRelativePath $TimelineCutWorkOpenDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-links-light' -WindowName 'timeline-links-light.png' -ScreenName 'timeline-links-screen-light.png' -DataRelativePath $TimelineLinksLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'queue-list-light' -WindowName 'queue-list-light.png' -ScreenName 'queue-list-screen-light.png' -DataRelativePath $TimelineQueueListDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'queue-list-dark' -WindowName 'queue-list-dark.png' -ScreenName 'queue-list-screen-dark.png' -DataRelativePath $TimelineQueueListDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'queue-edit-light' -WindowName 'queue-edit-light.png' -ScreenName 'queue-edit-screen-light.png' -DataRelativePath $TimelineQueueEditDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'queue-edit-dark' -WindowName 'queue-edit-dark.png' -ScreenName 'queue-edit-screen-dark.png' -DataRelativePath $TimelineQueueEditDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'queue-notice-light' -WindowName 'queue-notice-light.png' -ScreenName 'queue-notice-screen-light.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'dark' -Tag 'queue-notice-dark' -WindowName 'queue-notice-dark.png' -ScreenName 'queue-notice-screen-dark.png' -DataRelativePath $TimelineQueueNoticeDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-HistoryPictureRun -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'first-send-waiting' -WindowName 'first-send-waiting.png' -ScreenName 'first-send-waiting-screen.png' -DataRelativePath $FirstSendWaitingDataRelativePath -ArtifactRoot $ArtifactRoot
 }

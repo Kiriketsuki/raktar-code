@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 pub const NOTICE_DURATION: Duration = Duration::from_secs(5);
@@ -17,7 +18,7 @@ pub enum NoticeEnd {
     UntilRemoved,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
     pub id: String,
     pub kind: NoticeKind,
@@ -25,6 +26,23 @@ pub struct Notice {
     pub end: NoticeEnd,
     pub remaining: Duration,
     pub copy_text: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl fmt::Debug for Notice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print notice text, copy payloads or raw reasons in debug output.
+        formatter
+            .debug_struct("Notice")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("end", &self.end)
+            .field("remaining", &self.remaining)
+            .field("has_copy_text", &self.copy_text.is_some())
+            .field("has_reason", &self.reason.is_some())
+            .field("reason_len", &self.reason.as_ref().map(String::len))
+            .finish()
+    }
 }
 
 impl Notice {
@@ -50,12 +68,32 @@ impl Notice {
             end,
             remaining,
             copy_text: None,
+            reason: None,
         }
     }
 
     pub fn with_copy(mut self, text: impl Into<String>) -> Self {
         self.copy_text = Some(text.into());
         self
+    }
+
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        if self.kind == NoticeKind::Error {
+            let raw = reason.into();
+            if !raw.trim().is_empty() {
+                self.reason = Some(raw);
+            }
+        }
+        self
+    }
+
+    pub fn copy_reason(&self) -> Option<&str> {
+        if self.kind != NoticeKind::Error || self.copy_text.is_some() {
+            return None;
+        }
+        self.reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
     }
 
     pub const fn is_timed(&self) -> bool {

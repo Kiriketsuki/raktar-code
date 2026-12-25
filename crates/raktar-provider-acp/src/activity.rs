@@ -151,10 +151,20 @@ impl ActivityMapper {
         Some(item_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_update_with_changed_files(
         &mut self,
         update: &SessionUpdate,
         changed_files: Vec<String>,
+    ) -> Vec<ActivityItemChange> {
+        self.apply_update_with_plan_status(update, changed_files, None)
+    }
+
+    pub(crate) fn apply_update_with_plan_status(
+        &mut self,
+        update: &SessionUpdate,
+        changed_files: Vec<String>,
+        raw_plan_all_closed: Option<bool>,
     ) -> Vec<ActivityItemChange> {
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
@@ -166,37 +176,27 @@ impl ActivityMapper {
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 self.text_chunk(TextSource::Reasoning, chunk)
             }
-            SessionUpdate::ToolCall(call) => {
-                let Some(call_id) = normalized_id(&call.tool_call_id.to_string()) else {
-                    return Vec::new();
-                };
-                self.after_closing_texts(|this| this.upsert_tool(call_id, call, changed_files))
-            }
-            SessionUpdate::ToolCallUpdate(update) => {
-                let Some(call_id) = normalized_id(&update.tool_call_id.to_string()) else {
-                    return Vec::new();
-                };
-                self.after_closing_texts(|this| this.update_tool(call_id, update, changed_files))
-            }
+            SessionUpdate::ToolCall(call) => self.apply_tool_call(call, changed_files),
+            SessionUpdate::ToolCallUpdate(update) => self.apply_tool_update(update, changed_files),
             SessionUpdate::Plan(plan) => {
                 let steps = plan_steps(&plan.entries);
+                let status = plan_item_status(&plan.entries, raw_plan_all_closed);
                 self.after_closing_texts(|this| {
                     Some(this.upsert_plan(
                         LEGACY_PLAN_KEY,
                         ActivityKind::Plan,
                         ActivityBody::Plan { steps },
-                        ActivityStatus::Running,
+                        status,
                     ))
                 })
             }
             SessionUpdate::PlanUpdate(update) => {
-                let Some(plan_id) = plan_update_id(update) else {
+                let Some(plan_id) = plan_update_id(update).and_then(|id| normalized_id(&id)) else {
                     return Vec::new();
                 };
-                let Some(plan_id) = normalized_id(&plan_id) else {
-                    return Vec::new();
-                };
-                self.after_closing_texts(|this| this.apply_plan_update(update, &plan_id))
+                self.after_closing_texts(|this| {
+                    this.apply_plan_update(update, &plan_id, raw_plan_all_closed)
+                })
             }
             SessionUpdate::PlanRemoved(removed) => {
                 let Some(plan_id) = normalized_id(&removed.plan_id.to_string()) else {
@@ -206,6 +206,28 @@ impl ActivityMapper {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn apply_tool_call(
+        &mut self,
+        call: &ToolCall,
+        changed_files: Vec<String>,
+    ) -> Vec<ActivityItemChange> {
+        let Some(call_id) = normalized_id(&call.tool_call_id.to_string()) else {
+            return Vec::new();
+        };
+        self.after_closing_texts(|this| this.upsert_tool(call_id, call, changed_files))
+    }
+
+    fn apply_tool_update(
+        &mut self,
+        update: &ToolCallUpdate,
+        changed_files: Vec<String>,
+    ) -> Vec<ActivityItemChange> {
+        let Some(call_id) = normalized_id(&update.tool_call_id.to_string()) else {
+            return Vec::new();
+        };
+        self.after_closing_texts(|this| this.update_tool(call_id, update, changed_files))
     }
 
     pub(crate) fn finish(&mut self, status: ActivityStatus) -> Vec<ActivityItemChange> {
@@ -384,15 +406,21 @@ impl ActivityMapper {
         Some(change)
     }
 
-    fn apply_plan_update(&mut self, update: &PlanUpdate, key: &str) -> Option<ActivityItemChange> {
+    fn apply_plan_update(
+        &mut self,
+        update: &PlanUpdate,
+        key: &str,
+        raw_plan_all_closed: Option<bool>,
+    ) -> Option<ActivityItemChange> {
         match &update.plan {
             PlanUpdateContent::Items(items) => {
                 let steps = plan_steps(&items.entries);
+                let status = plan_item_status(&items.entries, raw_plan_all_closed);
                 Some(self.upsert_plan(
                     key,
                     ActivityKind::Plan,
                     ActivityBody::Plan { steps },
-                    ActivityStatus::Running,
+                    status,
                 ))
             }
             PlanUpdateContent::Markdown(markdown) => {
@@ -610,6 +638,20 @@ fn tool_status(status: ToolCallStatus) -> ActivityStatus {
         ToolCallStatus::Completed => ActivityStatus::Completed,
         ToolCallStatus::Failed => ActivityStatus::Failed,
         _ => ActivityStatus::Pending,
+    }
+}
+
+fn plan_item_status(entries: &[PlanEntry], raw_plan_all_closed: Option<bool>) -> ActivityStatus {
+    let all_closed = raw_plan_all_closed.unwrap_or_else(|| {
+        !entries.is_empty()
+            && entries
+                .iter()
+                .all(|entry| entry.status == PlanEntryStatus::Completed)
+    });
+    if all_closed {
+        ActivityStatus::Completed
+    } else {
+        ActivityStatus::Running
     }
 }
 

@@ -6,8 +6,8 @@ use super::super::data::{
     ApprovalRequestRecord, ApprovalStatus, ProviderEvent, ProviderInput, TurnContext,
 };
 use super::super::policy;
-use super::start_support::acp_failure;
-use super::state::{failure, update_approval_status};
+use super::start_retry::acp_failure;
+use super::state::{failure, remove_approval};
 use super::{
     AgentRuntime, EVENT_APPROVAL_INPUT_REFUSED, EVENT_AUTO_APPROVAL_FAILED, MSG_REQUEST_NOT_FOUND,
     PendingEntry, TAG_REFUSED_APPROVAL_CANCELLED, TAG_REQUEST_NOT_FOUND, WorkerActor,
@@ -160,18 +160,21 @@ impl WorkerActor {
     }
 
     fn set_approval_status(&self, request_id: &str, status: ApprovalStatus) {
-        let Some(updated) = update_approval_status(&self.state, request_id, status) else {
+        if status == ApprovalStatus::Pending {
+            return;
+        }
+        let Some(removed) = remove_approval(&self.state, request_id) else {
             return;
         };
         match status {
             ApprovalStatus::Resolved => self.publish(ProviderEvent::ApprovalResolved {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Cancelled => self.publish(ProviderEvent::ApprovalCancelled {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Expired => self.publish(ProviderEvent::ApprovalExpired {
-                request_id: updated.request_id,
+                request_id: removed.request_id,
             }),
             ApprovalStatus::Pending => {}
         }

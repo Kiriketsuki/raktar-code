@@ -1,5 +1,14 @@
 #![allow(dead_code)]
 
+mod steer_and_settings;
+mod step_checks;
+pub use steer_and_settings::{
+    SETTINGS_SAVE_ENV_NAME, SETTINGS_SAVE_ENV_VALUE, SteerPrompts, settings_save_env_vars,
+};
+pub use step_checks::{
+    assert_idle_projection_clean, verify_settings_save_projection, verify_steer_projection,
+};
+
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -43,9 +52,9 @@ pub const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_LOG_FILE_NAME: &str = "real-agent-transcript.jsonl";
 const DEFAULT_MODEL_ID: &str = "default";
 const WORK_STYLE_NORMAL: &str = "normal_work";
-const DELIVERY_AUTOMATIC: &str = "automatic";
+pub(super) const DELIVERY_AUTOMATIC: &str = "automatic";
 const DECISION_APPROVE: &str = "approve";
-const DECISION_DECLINE: &str = "decline";
+pub(super) const DECISION_DECLINE: &str = "decline";
 
 pub struct RealAgentConfig {
     pub program: PathBuf,
@@ -306,7 +315,10 @@ impl RealServer {
     }
 }
 
-fn extract_settled_provider_record(frame: &Envelope, accept_snapshot_ready: bool) -> Option<Value> {
+pub(super) fn extract_settled_provider_record(
+    frame: &Envelope,
+    accept_snapshot_ready: bool,
+) -> Option<Value> {
     if frame.name != "environment" {
         return None;
     }
@@ -338,9 +350,9 @@ pub struct RunObservation {
 }
 
 pub struct ThreadSession {
-    thread_id: String,
-    client: WebSocketClient,
-    known_runs: HashSet<String>,
+    pub(super) thread_id: String,
+    pub(super) client: WebSocketClient,
+    pub(super) known_runs: HashSet<String>,
 }
 
 impl ThreadSession {
@@ -490,7 +502,7 @@ impl ThreadSession {
     }
 }
 
-fn empty_observation() -> RunObservation {
+pub(super) fn empty_observation() -> RunObservation {
     RunObservation {
         run_id: String::new(),
         status: String::new(),
@@ -500,7 +512,7 @@ fn empty_observation() -> RunObservation {
     }
 }
 
-fn answer_approval(
+pub(super) fn answer_approval(
     server: &RealServer,
     thread_id: &str,
     command_id: &str,
@@ -550,7 +562,7 @@ fn send_stop_command(server: &RealServer, thread_id: &str, log: &TranscriptLog) 
     assert_eq!(reply.status, 200);
 }
 
-fn is_active_run_frame(frame: &Envelope, known_runs: &HashSet<String>) -> bool {
+pub(super) fn is_active_run_frame(frame: &Envelope, known_runs: &HashSet<String>) -> bool {
     let Some(event) = thread_event(frame) else {
         return false;
     };
@@ -561,9 +573,9 @@ fn is_active_run_frame(frame: &Envelope, known_runs: &HashSet<String>) -> bool {
             .is_some_and(|id| !known_runs.contains(id))
 }
 
-fn is_agent_output_frame(frame: &Envelope) -> bool {
+pub(super) fn is_agent_output_frame(frame: &Envelope) -> bool {
     if frame.kind == EnvelopeKind::Update && frame.name == "thread" {
-        if frame.payload.get("chunk").is_some() {
+        if frame.payload.get("chunk").is_some() || frame.payload.get("text_chunk").is_some() {
             return true;
         }
         if let Some(event) = thread_event(frame)
@@ -576,7 +588,7 @@ fn is_agent_output_frame(frame: &Envelope) -> bool {
     false
 }
 
-fn record_thread_frame(
+pub(super) fn record_thread_frame(
     frame: &Envelope,
     obs: &mut RunObservation,
     known_runs: &HashSet<String>,
@@ -651,7 +663,7 @@ fn wait_thread_snapshot(client: &mut WebSocketClient, log: &TranscriptLog) -> Va
     }
 }
 
-fn recv_frame(client: &mut WebSocketClient, timeout: Duration) -> Option<Envelope> {
+pub(super) fn recv_frame(client: &mut WebSocketClient, timeout: Duration) -> Option<Envelope> {
     match client.recv(timeout) {
         WsRead::Frame(envelope) => Some(envelope),
         WsRead::Timeout => None,
@@ -659,7 +671,7 @@ fn recv_frame(client: &mut WebSocketClient, timeout: Duration) -> Option<Envelop
     }
 }
 
-fn thread_event(frame: &Envelope) -> Option<&Value> {
+pub(super) fn thread_event(frame: &Envelope) -> Option<&Value> {
     if frame.kind == EnvelopeKind::Update && frame.name == "thread" {
         frame.payload.get("event")
     } else {
@@ -667,7 +679,7 @@ fn thread_event(frame: &Envelope) -> Option<&Value> {
     }
 }
 
-fn frame_to_json(frame: &Envelope) -> Value {
+pub(super) fn frame_to_json(frame: &Envelope) -> Value {
     json!({
         "kind": format!("{:?}", frame.kind),
         "id": frame.id,
@@ -676,6 +688,6 @@ fn frame_to_json(frame: &Envelope) -> Value {
     })
 }
 
-fn is_terminal_run_status(status: &str) -> bool {
+pub(super) fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "interrupted" | "cancelled")
 }

@@ -256,6 +256,7 @@ fn b90_activation_focus_keeps_selection_fields_parts_and_sidebar_row() {
         ActivationFocus::OtherTextField,
         ActivationFocus::SidebarRowFromKey,
         ActivationFocus::TimelineSelection,
+        ActivationFocus::NoticeText,
     ] {
         assert!(!activation_focus_target(true, focus, 0));
     }

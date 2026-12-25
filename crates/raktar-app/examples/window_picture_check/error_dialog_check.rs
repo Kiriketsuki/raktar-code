@@ -48,8 +48,7 @@ pub fn check_error_dialog_size(width: u32, height: u32) -> ErrorDialogSizeReport
     let size_report = check_window_size(width, height);
     let ok = size_report.error_size
         && width >= ERROR_DIALOG_MIN_WIDTH_PX
-        && height >= ERROR_DIALOG_MIN_HEIGHT_PX
-        && height < WINDOW_MIN_HEIGHT_PX;
+        && (ERROR_DIALOG_MIN_HEIGHT_PX..WINDOW_MIN_HEIGHT_PX).contains(&height);
     ErrorDialogSizeReport { ok, width, height }
 }
 

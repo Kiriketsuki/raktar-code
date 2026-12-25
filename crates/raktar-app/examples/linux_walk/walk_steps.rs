@@ -465,6 +465,7 @@ fn switch_to_ask_first(
         cfg.backend.send_key(win, pid, Key::Return)?;
         cfg.backend.send_key(win, pid, Key::Tab)?;
         cfg.backend.send_key(win, pid, Key::Return)?;
+        cfg.backend.send_key(win, pid, Key::Home)?;
         cfg.backend.send_key(win, pid, Key::Return)?;
         Ok(())
     })();
@@ -580,14 +581,10 @@ fn step4_settings_change(
         ));
         return;
     }
+    // BasicPreferences opens by default; Tab -> Shift+Tab lands on the last focus stop (Clock format: 24 hour).
     let seq = (|| -> Result<(), String> {
         cfg.backend.send_key(win, pid, Key::Tab)?;
-        cfg.backend.send_key(win, pid, Key::Tab)?;
-        cfg.backend.type_text(win, pid, "Clock format")?;
-        cfg.backend.send_key(win, pid, Key::Tab)?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        cfg.backend.send_key(win, pid, Key::Tab)?;
-        cfg.backend.send_key(win, pid, Key::Tab)?;
+        cfg.backend.send_key(win, pid, Key::ShiftTab)?;
         cfg.backend.send_key(win, pid, Key::Return)?;
         Ok(())
     })();

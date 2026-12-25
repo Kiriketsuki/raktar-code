@@ -12,7 +12,7 @@ use crate::backend::{WindowInfo, find_leftover_pids, process_alive};
 use crate::checks::find_bad_log_line;
 use crate::load_png;
 use crate::picture_checks::{
-    check_no_welcome_gate, check_picture_changed, check_settings_open, theme_control_points,
+    check_picture_changed, check_settings_open, check_workspace_painted, theme_control_points,
 };
 use crate::store_probe::{
     StoreSnapshot, check_answer_completed, check_approval_resolved, check_device_preferences_json,
@@ -170,7 +170,7 @@ fn verify_restarted_state(
     let pic_ok = wait_until("restarted workspace without welcome", STATE_TIMEOUT, || {
         cfg.backend.screenshot(&restart_png)?;
         let img = load_png(&restart_png)?;
-        check_no_welcome_gate(&img, win1.rect)
+        check_workspace_painted(&img, win1.rect)
     });
     let state_ok = read_store_snapshot(&env.state_home).and_then(|snap| {
         check_project_added(&snap, &env.project_dir.to_string_lossy())?;
@@ -265,7 +265,7 @@ fn verify_first_window_front(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report:
         let _ = wait_until("restored window painted", Duration::from_secs(5), || {
             cfg.backend.screenshot(&png)?;
             let img = load_png(&png)?;
-            check_no_welcome_gate(&img, info.rect)
+            check_workspace_painted(&img, info.rect)
         });
     } else {
         let _ = cfg.backend.screenshot(&png);

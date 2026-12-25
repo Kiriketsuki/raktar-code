@@ -8,9 +8,10 @@ use crate::backend::{BackendKind, find_sway_node, parse_proc_sid, parse_xwininfo
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::picture_checks::{
-    LIGHT_ACCENT, check_home_scaled, check_no_welcome_gate, check_picture_changed,
-    check_scaled_sharpness, check_settings_open, find_non_black_window_rect,
-    find_timeline_link_point, find_welcome_button_scaled, theme_control_points,
+    LIGHT_ACCENT, LIGHT_DANGER, check_home_scaled, check_no_copy_error_banner,
+    check_no_welcome_gate, check_picture_changed, check_scaled_sharpness, check_settings_open,
+    check_workspace_painted, find_non_black_window_rect, find_timeline_link_point,
+    find_welcome_button_scaled, theme_control_points,
 };
 use crate::rkm_parse::parse_rkm_record;
 use crate::store_probe::{
@@ -324,6 +325,36 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
     assert_eq!(found_rect.y, 20);
     assert_eq!(found_rect.width, 200);
     assert_eq!(found_rect.height, 160);
+
+    // Two blue links on the same row must return the center of the first cluster, not the gap.
+    let rect_1x = WindowRect {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 780,
+    };
+    let mut two_links = solid_image(1100, 780, LIGHT_BACKGROUND);
+    paint_rect(&mut two_links, 300, 500, 80, 12, LIGHT_ACCENT);
+    paint_rect(&mut two_links, 500, 500, 70, 12, LIGHT_ACCENT);
+    let link_pt = find_timeline_link_point(&two_links, rect_1x).expect("first link cluster");
+    assert!(
+        (300..=380).contains(&link_pt.0),
+        "expected click inside first link cluster 300..=380, got {}",
+        link_pt.0
+    );
+
+    // Workspace painted rejects a solid black image and accepts a painted workspace.
+    let black_win = solid_image(1100, 780, Rgb { r: 0, g: 0, b: 0 });
+    assert!(check_workspace_painted(&black_win, rect_1x).is_err());
+    let mut painted = solid_image(1100, 780, LIGHT_BACKGROUND);
+    paint_rect(&mut painted, 0, 36, 240, 744, LIGHT_SIDEBAR);
+    assert!(check_workspace_painted(&painted, rect_1x).is_ok());
+
+    // Copy error banner check rejects a red danger banner in the top timeline band.
+    assert!(check_no_copy_error_banner(&painted, rect_1x).is_ok());
+    let mut with_banner = painted;
+    paint_rect(&mut with_banner, 300, 80, 200, 4, LIGHT_DANGER);
+    assert!(check_no_copy_error_banner(&with_banner, rect_1x).is_err());
 }
 
 #[test]

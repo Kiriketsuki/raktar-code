@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use crate::backend::{Key, WindowInfo};
 use crate::load_png;
-use crate::picture_checks::{find_timeline_link_point, theme_control_points};
+use crate::picture_checks::{
+    check_no_copy_error_banner, find_timeline_link_point, theme_control_points,
+};
 use crate::store_probe::{check_clipboard_contains, check_url_opener_capture, read_text_file};
 use crate::walk_lifecycle::{
     launch_and_wait, server_logs_have_marker, step5_close_and_verify, wait_until,
@@ -60,11 +62,20 @@ pub fn run_clipboard_checks(
         },
     ) {
         Ok(got) => {
-            report.note(format!(
-                "- {} point 8a passed: copied timeline message ({} bytes) read by external clipboard tool.",
-                env.tag,
-                got.len()
-            ));
+            let png = cfg.out_dir.join(format!("{}-point8-copied.png", env.tag));
+            let banner_ok = cfg
+                .backend
+                .screenshot(&png)
+                .and_then(|()| load_png(&png))
+                .and_then(|img| check_no_copy_error_banner(&img, win.rect));
+            match banner_ok {
+                Ok(()) => report.note(format!(
+                    "- {} point 8a passed: copied timeline message ({} bytes) read by external clipboard tool with no error banner.",
+                    env.tag,
+                    got.len()
+                )),
+                Err(err) => report.fail(format!("{} point 8a copy banner check failed: {err}", env.tag)),
+            }
         }
         Err(e) => report.fail(format!("{} point 8a timeline copy failed: {e}", env.tag)),
     }

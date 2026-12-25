@@ -1,8 +1,9 @@
 //! Picture checks and theme-backed control locations for linux_walk.
 
 use raktar_app::theme::{
-    COMPOSER_ROW_HEIGHT, LIGHT_PALETTE, SIDEBAR_PART_HEIGHT, SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH,
-    TEXT_FIELD_LINE_HEIGHT, TOP_BAR_HEIGHT, WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
+    COMPOSER_ROW_HEIGHT, LIGHT_PALETTE, SIDEBAR_PART_HEIGHT, SIDEBAR_PART_PADDING_X,
+    SIDEBAR_ROW_HEIGHT, SIDEBAR_WIDTH, TEXT_FIELD_LINE_HEIGHT, TOP_BAR_HEIGHT,
+    WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
 };
 
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR, check_welcome};
@@ -12,7 +13,13 @@ use crate::window_checks::LIGHT_PANEL;
 const COLOR_TOLERANCE: u8 = 4;
 const FRACTIONAL_BORDER_TOLERANCE: u8 = 20;
 const NON_BLACK_THRESHOLD: u8 = 12;
-const ACCENT_TOLERANCE: u8 = 24;
+const ACCENT_TOLERANCE: u8 = 16;
+const DANGER_TOLERANCE: u8 = 24;
+const LINK_CLUSTER_GAP: u32 = 16;
+const LINK_LINE_HEIGHT: u32 = 20;
+const SIDEBAR_SETTINGS_INSET_X: u32 = 36;
+const MIN_WORKSPACE_LIGHT_RATIO: f64 = 0.20;
+const MAX_ALLOWED_DANGER_PIXELS: usize = 20;
 const DIM_MAX_CHANNEL: u8 = 180;
 const DARK_INK_MAX_CHANNEL: u8 = 120;
 const BUTTON_MIN_HEIGHT_1X: u32 = 22;
@@ -30,6 +37,7 @@ const SCALED_HOME_SIDEBAR_MIN: f64 = 0.65;
 const SCALED_HOME_DIFF_MIN: f64 = 1.0;
 
 pub const LIGHT_ACCENT: Rgb = Rgb::from_hex(LIGHT_PALETTE.accent);
+pub const LIGHT_DANGER: Rgb = Rgb::from_hex(LIGHT_PALETTE.danger);
 
 /// Control points computed from raktar_app::theme constants and current window bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +59,7 @@ pub fn theme_control_points(rect: WindowRect) -> ThemeControlPoints {
     let main_cx = left + sidebar_w + rect.width.saturating_sub(sidebar_w) / 2;
     ThemeControlPoints {
         sidebar_settings: (
-            left + sidebar_w / 2,
+            left + SIDEBAR_PART_PADDING_X as u32 + SIDEBAR_SETTINGS_INSET_X,
             top + rect.height.saturating_sub(part_h / 2),
         ),
         sidebar_first_thread: (left + sidebar_w / 2, top + top_h + part_h + row_h / 2),
@@ -85,6 +93,63 @@ pub fn check_no_welcome_gate(image: &RgbImage, rect: WindowRect) -> Result<(), S
     let report = check_welcome(image, rect).map_err(|e| e.to_string())?;
     if report.ok {
         return Err("window still shows the welcome gate".to_string());
+    }
+    Ok(())
+}
+
+/// Check that the workspace window is genuinely painted (not blank/black) and past the welcome gate.
+pub fn check_workspace_painted(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    check_no_welcome_gate(image, rect)?;
+    let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
+    let colors = count_colors(&crop);
+    if !colors.has_multiple() {
+        return Err("workspace window appears single-color or black".to_string());
+    }
+    let mut light_hits = 0usize;
+    let mut total = 0usize;
+    for y in (0..crop.height()).step_by(8) {
+        for x in (0..crop.width()).step_by(8) {
+            total += 1;
+            if crop.pixel(x, y).is_some_and(|p| {
+                p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
+                    || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
+                    || p.is_close(LIGHT_SIDEBAR, COLOR_TOLERANCE)
+            }) {
+                light_hits += 1;
+            }
+        }
+    }
+    let light_ratio = ratio(light_hits, total);
+    if light_ratio < MIN_WORKSPACE_LIGHT_RATIO {
+        return Err(format!(
+            "workspace window not painted yet (light_ratio={light_ratio:.2})"
+        ));
+    }
+    Ok(())
+}
+
+/// Check that no red danger error banner appeared in the top timeline band after a copy.
+pub fn check_no_copy_error_banner(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
+    let x0 = (SIDEBAR_WIDTH as u32 + 12).min(crop.width());
+    let x1 = crop.width().saturating_sub(12);
+    let y0 = (TOP_BAR_HEIGHT as u32 + 36).min(crop.height());
+    let y1 = (y0 + 96).min(crop.height());
+    let mut danger_pixels = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if crop
+                .pixel(x, y)
+                .is_some_and(|p| p.is_close(LIGHT_DANGER, DANGER_TOLERANCE))
+            {
+                danger_pixels += 1;
+            }
+        }
+    }
+    if danger_pixels >= MAX_ALLOWED_DANGER_PIXELS {
+        return Err(format!(
+            "copy error banner appeared after timeline copy ({danger_pixels} danger pixels)"
+        ));
     }
     Ok(())
 }
@@ -350,7 +415,7 @@ pub fn check_scaled_sharpness(
     })
 }
 
-/// Find the center of the first accent-colored link run inside the timeline area.
+/// Find the center of the first contiguous accent-colored link cluster inside the timeline area.
 pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u32, u32), String> {
     let (crop, left, top) = image.crop_window(rect).map_err(|e| e.to_string())?;
     let x0 = (SIDEBAR_WIDTH as u32 + 24).min(crop.width());
@@ -360,13 +425,11 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
         .height()
         .saturating_sub(COMPOSER_ROW_HEIGHT as u32 + 80)
         .max(y0);
-    let mut sum_x = 0u64;
-    let mut sum_y = 0u64;
-    let mut count = 0usize;
+    let mut points: Vec<(u32, u32)> = Vec::new();
     let mut first_y = None;
     for y in y0..y1 {
         if let Some(fy) = first_y
-            && y > fy + 24
+            && y > fy + LINK_LINE_HEIGHT
         {
             break;
         }
@@ -378,11 +441,25 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
                 if first_y.is_none() {
                     first_y = Some(y);
                 }
-                sum_x += u64::from(x);
-                sum_y += u64::from(y);
-                count += 1;
+                points.push((x, y));
             }
         }
+    }
+    points.sort_unstable_by_key(|&(x, y)| (x, y));
+    let mut sum_x = 0u64;
+    let mut sum_y = 0u64;
+    let mut count = 0usize;
+    let mut prev_x: Option<u32> = None;
+    for (x, y) in points {
+        if let Some(px) = prev_x
+            && x > px + LINK_CLUSTER_GAP
+        {
+            break;
+        }
+        prev_x = Some(x);
+        sum_x += u64::from(x);
+        sum_y += u64::from(y);
+        count += 1;
     }
     if count < MIN_LINK_CLUSTER_PIXELS {
         return Err(format!(

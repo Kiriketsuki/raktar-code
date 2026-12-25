@@ -1,5 +1,7 @@
 //! Error dialog of spec 08 B5, E3 and the running app error text.
 
+use std::sync::Arc;
+
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, Role, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
@@ -20,16 +22,33 @@ use crate::theme::{
     ERROR_DIALOG_WIDTH, TEXT_SIZE_BODY,
 };
 
+/// Callback invoked when the error dialog quits the app.
+pub type QuitAction = Arc<dyn Fn(&mut App) + Send + Sync + 'static>;
+
+fn default_quit_action() -> QuitAction {
+    Arc::new(|cx: &mut App| cx.quit())
+}
+
 /// Error dialog view with the message and one quit control. Spec 08 B5 and E3.
 pub struct ErrorDialog {
     origin: ErrorOrigin,
     message: String,
     root_focus: gpui::FocusHandle,
     quit_focus: gpui::FocusHandle,
+    on_quit: QuitAction,
 }
 
 impl ErrorDialog {
     pub fn new(message: String, origin: ErrorOrigin, cx: &mut Context<Self>) -> Self {
+        Self::with_quit(message, origin, default_quit_action(), cx)
+    }
+
+    pub fn with_quit(
+        message: String,
+        origin: ErrorOrigin,
+        on_quit: QuitAction,
+        cx: &mut Context<Self>,
+    ) -> Self {
         install_focus_origin(cx);
         crate::app_log_writer::log_event("error_window", &[("origin", origin_tag(origin))]);
         Self {
@@ -37,6 +56,7 @@ impl ErrorDialog {
             message,
             root_focus: cx.focus_handle(),
             quit_focus: control_focus_handle(cx),
+            on_quit,
         }
     }
 
@@ -50,9 +70,10 @@ impl ErrorDialog {
 
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
+        let on_quit = Arc::clone(&self.on_quit);
         window.on_window_should_close(cx, move |_window, cx| {
             remove_window_focus_state(handle, cx);
-            cx.quit();
+            on_quit(cx);
             true
         });
         window.set_window_title(texts::APP_DISPLAY_NAME);
@@ -69,7 +90,7 @@ impl Render for ErrorDialog {
         let theme = current_theme(cx);
         let focus_origin = window_focus_origin(window, cx);
         let quit_click =
-            cx.listener(|_this: &mut ErrorDialog, _: &ClickEvent, _window, cx| cx.quit());
+            cx.listener(|this: &mut ErrorDialog, _: &ClickEvent, _window, cx| (this.on_quit)(cx));
         let quit = apply_control_look(
             div()
                 .id("error-dialog-quit")
@@ -119,6 +140,16 @@ impl Render for ErrorDialog {
 
 /// Open the small app error dialog, then quit when the person closes it. Spec 08 B5, E3.
 pub fn open_error_window(cx: &mut App, origin: ErrorOrigin, message: String) {
+    open_error_window_with_quit(cx, origin, message, default_quit_action());
+}
+
+/// Open the error dialog with a caller-supplied quit action. Spec 08 B5, E3.
+pub fn open_error_window_with_quit(
+    cx: &mut App,
+    origin: ErrorOrigin,
+    message: String,
+    on_quit: QuitAction,
+) {
     if !claim_fatal_error(cx) {
         return;
     }
@@ -135,14 +166,15 @@ pub fn open_error_window(cx: &mut App, origin: ErrorOrigin, message: String) {
         }),
         ..Default::default()
     };
+    let dialog_quit = Arc::clone(&on_quit);
     let opened = cx.open_window(options, move |window, cx| {
-        let view = cx.new(move |cx| ErrorDialog::new(message, origin, cx));
+        let view = cx.new(move |cx| ErrorDialog::with_quit(message, origin, dialog_quit, cx));
         view.update(cx, |dialog, cx| dialog.install(window, cx));
         view
     });
     cx.spawn(async move |cx| {
         if opened.await.is_err() {
-            cx.update(|cx| cx.quit());
+            cx.update(|cx| on_quit(cx));
         }
     })
     .detach();

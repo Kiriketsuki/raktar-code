@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -22,7 +22,7 @@ use raktar_app::route_view::{
 use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
 use raktar_app::storage::FileStateStore;
 use raktar_app::theme::Theme;
-use raktar_app::timeline_history::HistoryLoadPort;
+use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
 use raktar_app::timeline_view::TIMELINE_SCROLL_BAR_ID;
 use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_client::{CatalogPhase, ConnectionState, ThreadPhase};
@@ -42,7 +42,26 @@ const TALL_ROW_LINES: usize = 12;
 const SHORT_ROW_LINES: usize = 2;
 const STREAM_PARAGRAPHS: usize = 30;
 const SLIGHT_UP_PX: f32 = 80.0;
+const MIDDLE_SHARE: f32 = 0.5;
 const ZERO: Duration = Duration::ZERO;
+
+#[derive(Clone, Default)]
+struct RecordingPort {
+    requests: Arc<Mutex<Vec<HistoryLoadRequest>>>,
+}
+
+impl RecordingPort {
+    fn requests(&self) -> Vec<HistoryLoadRequest> {
+        self.requests.lock().expect("requests lock").clone()
+    }
+}
+
+impl HistoryLoadPort for RecordingPort {
+    fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
+        self.requests.lock().expect("requests lock").push(request);
+        Ok(())
+    }
+}
 
 struct Fixture {
     _dir: TempDir,
@@ -380,4 +399,84 @@ fn b26_b28_b66_drag_to_end_with_new_text_before_layout_stays_at_live_end(cx: &mu
     settle(&mut fix.visual);
 
     assert_drag_to_end_with_streaming_text_stays_at_end(&mut fix, &mut items);
+}
+
+fn dispatch_drag_and_history_load(
+    fix: &mut Fixture,
+    pos: Point<Pixels>,
+    req_id: u64,
+    older: Vec<Value>,
+) {
+    fix.visual
+        .update_window(fix.window, |root, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |v, cx| {
+                assert!(v.finish_timeline_history_load(
+                    req_id,
+                    THREAD_ONE,
+                    "p1",
+                    Ok(HistoryPageOutcome {
+                        items: older,
+                        has_older_items: true,
+                        next_cursor: Some("p2".to_string()),
+                    }),
+                    cx,
+                ));
+            });
+        })
+        .expect("atomic drag down and older page arrival");
+}
+
+#[gpui::test]
+fn b30_b31_b66_older_rows_with_drag_down_same_frame_keeps_upper_band_rearm(
+    cx: &mut TestAppContext,
+) {
+    let port = RecordingPort::default();
+    let items: Vec<Value> = (21..=50).map(|n| user_item(n, SHORT_ROW_LINES)).collect();
+    let initial = thread_data(1, items, Vec::new(), true, Some("p1"));
+    let mut fix = open_fixture(
+        cx,
+        "same-frame-drag-down-prepend",
+        initial,
+        Some(Box::new(port.clone())),
+    );
+
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    drag_to(&mut fix.visual, thumb.center().x, bar.origin.y);
+    assert_eq!(port.requests().len(), 1);
+    let req_id = port.requests()[0].request_id;
+
+    let mid_pos = point(
+        thumb.center().x,
+        bar.origin.y + px(bar.size.height.as_f32() * MIDDLE_SHARE),
+    );
+    let older: Vec<Value> = (1..=20).map(|n| user_item(n, SHORT_ROW_LINES)).collect();
+    dispatch_drag_and_history_load(&mut fix, mid_pos, req_id, older);
+    settle(&mut fix.visual);
+
+    drag_to(&mut fix.visual, thumb.center().x, bar.origin.y);
+    let requests = port.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "upper band rearm was lost after same-frame drag down and prepend: requests={requests:?}"
+    );
+    assert_eq!(requests[1].token, "p2");
+    fix.visual
+        .simulate_mouse_up(bar.origin, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
 }

@@ -364,7 +364,7 @@ impl TimelineView {
                 self.sync_history_header_slot();
             }
             HistoryApplyChange::RowsPrepended => {
-                self.clear_pending_person_scroll();
+                self.clear_pending_scroll_for_prepend();
                 self.sync_rows_preserving_place(cx);
             }
         }

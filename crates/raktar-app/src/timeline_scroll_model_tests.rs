@@ -296,6 +296,20 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).hold_end_until_layout);
     assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).check_older_history);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).check_older_history);
+
+    let moved_down = pending_scroll_for_kind(PersonScrollKind::MovedDown, false);
+    assert_eq!(moved_down.after_history_prepend(false), None);
+    assert_eq!(
+        moved_down.after_history_prepend(true),
+        Some(PendingPersonScroll::observe_top_only())
+    );
+    let moved_up = pending_scroll_for_kind(PersonScrollKind::MovedUp, false);
+    assert_eq!(
+        moved_up.after_history_prepend(true),
+        Some(PendingPersonScroll::observe_top_only())
+    );
+    let at_end = pending_scroll_for_kind(PersonScrollKind::AtEnd, false);
+    assert_eq!(at_end.after_history_prepend(true), Some(at_end));
 }
 
 // Removing the directional guard (`!moved_down` / `moved_down`) on `TIMELINE_DRAG_END_EPSILON`

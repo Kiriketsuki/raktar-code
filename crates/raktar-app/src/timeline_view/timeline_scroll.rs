@@ -10,7 +10,9 @@ use crate::scroll_keys_model::{
 };
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
-use crate::timeline_scroll_model::{PersonScrollKind, pending_scroll_for_kind};
+use crate::timeline_scroll_model::{
+    PendingPersonScroll, PersonScrollKind, pending_scroll_for_kind,
+};
 use crate::timeline_view_parts::{distance_from_end, distance_from_top};
 
 // Keeps Home and End valid when the viewport height is not yet measured.
@@ -40,6 +42,15 @@ impl TimelineView {
 
     pub(super) fn clear_pending_person_scroll(&mut self) {
         self.scroll.pending_scroll = None;
+    }
+
+    pub(super) fn clear_pending_scroll_for_prepend(&mut self) {
+        let dragging = self.is_scrollbar_dragging();
+        self.scroll.pending_scroll = match self.scroll.pending_scroll {
+            Some(pending) => pending.after_history_prepend(dragging),
+            None if dragging => Some(PendingPersonScroll::observe_top_only()),
+            None => None,
+        };
     }
 
     pub(super) fn pending_end_target(&self) -> bool {

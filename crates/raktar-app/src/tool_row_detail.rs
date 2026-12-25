@@ -19,7 +19,6 @@ const INPUT_FIELD: &str = "input";
 const OUTPUT_FIELD: &str = "output";
 const TEXT_FIELD: &str = "text";
 const ITEM_ID_FIELD: &str = "item_id";
-const CHANGED_FILES_FIELD: &str = "changed_files";
 
 /// One labelled block of a detail. The view draws each block and the height counts it.
 #[derive(Clone, PartialEq, Eq)]
@@ -97,25 +96,7 @@ fn tool_sections(body: &Value, kind: ToolRowKind) -> Vec<DetailSection> {
         let limited = limit_utf8(output, MAX_DETAIL_BYTES);
         sections.push(labelled(texts::DETAIL_OUTPUT_LABEL, limited, code));
     }
-    if kind == ToolRowKind::FileChange {
-        sections.extend(changed_files_section(body));
-    }
     sections
-}
-
-fn changed_files_section(body: &Value) -> Option<DetailSection> {
-    let paths: Vec<String> = body
-        .get(CHANGED_FILES_FIELD)
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(control_pictures)
-        .collect();
-    if paths.is_empty() {
-        return None;
-    }
-    let shown = limit_utf8(&paths.join("\n"), MAX_DETAIL_BYTES);
-    Some(labelled(texts::DETAIL_CHANGED_FILES_LABEL, shown, false))
 }
 
 /// Height of the drawn detail. `measure` gets each text and whether it uses the code font.
@@ -229,6 +210,8 @@ pub(crate) fn sync_tool_details(
         if let Some(content) = build_detail(item, tool.kind) {
             next_open.insert(tool.item_id.clone());
             next_entries.insert(tool.item_id.clone(), CachedDetail { source, content });
+        } else if tool.kind == ToolRowKind::FileChange && !tool.changed_files.is_empty() {
+            next_open.insert(tool.item_id.clone());
         }
     }
     *open_rows = next_open;

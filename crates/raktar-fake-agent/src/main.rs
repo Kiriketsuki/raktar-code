@@ -177,9 +177,9 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
 
 mod session_calls;
 use session_calls::{
-    append_line, handle_close_session, handle_delete_session, handle_load_session,
-    handle_open_items_prompt, handle_resume_session, handle_set_config, handle_set_mode,
-    record_prompt_markers, wait_for_handshake, wait_for_prompt,
+    append_line, handle_close_session, handle_delete_session, handle_file_change_prompt,
+    handle_load_session, handle_open_items_prompt, handle_resume_session, handle_set_config,
+    handle_set_mode, record_prompt_markers, wait_for_handshake, wait_for_prompt,
 };
 
 async fn handle_initialize(
@@ -368,6 +368,7 @@ fn dispatch_turn_script(
         TurnScript::PromptError => prompt_error::respond_prompt_error(responder, options),
         TurnScript::StreamText => handle_stream_text_prompt(responder, cx, options),
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
+        TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
         TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
         TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),

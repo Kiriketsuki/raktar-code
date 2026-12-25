@@ -36,6 +36,8 @@ use crate::timeline_view_parts::{
 use timeline_place::{CapturedPlace, ScrollAnchor};
 use timeline_text::TextSource;
 
+pub use tool_row_host::TimelineEvent;
+
 pub struct TimelineView {
     pub(crate) model: TimelineModel,
     pub(crate) approval: ApprovalViewState,

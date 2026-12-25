@@ -700,7 +700,7 @@ fn status_text(status: &str) -> Option<&'static str> {
     }
 }
 
-fn approval_display(parsed: &ApprovalText, theme: &Theme) -> ApprovalDisplay {
+pub(crate) fn approval_display(parsed: &ApprovalText, theme: &Theme) -> ApprovalDisplay {
     let mut display = ApprovalDisplay::default();
     for (index, part) in parsed.parts.iter().enumerate() {
         if parsed.cut_after_part == Some(index) {

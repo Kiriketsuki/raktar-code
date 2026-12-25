@@ -239,6 +239,56 @@ fn g1_open_detail_height_comes_from_the_cache_on_a_second_drawing(cx: &mut TestA
 }
 
 #[gpui::test]
+fn b65_f1_open_file_change_with_256_paths_caches_parses_and_measures(cx: &mut TestAppContext) {
+    const MAX_CHANGED_FILES: usize = 256;
+    const EARLY_STOP_MEASURE_LIMIT: usize = 32;
+    let (view, cx) = open_view(cx);
+    let paths: Vec<String> = (0..MAX_CHANGED_FILES)
+        .map(|index| format!("src/module_{index:03}/file_{index:03}.rs"))
+        .collect();
+    let item = tool_item(
+        "fc-256",
+        "file_change",
+        "completed",
+        json!({"title": "Update 256 files", "changed_files": paths}),
+    );
+    set_thread(
+        &view,
+        cx,
+        "t1",
+        thread_data(
+            "t1",
+            1,
+            vec![json!({"run_id": "r1", "ordinal": 1, "status": "running"})],
+            vec![item],
+        ),
+    );
+    crate::approval_text::reset_parse_count();
+    crate::timeline_row_view::reset_measure_count();
+    view.update(cx, |view, cx| view.toggle_tool_row("fc-256", cx));
+    draw(cx);
+    assert_eq!(crate::approval_text::parse_count(), MAX_CHANGED_FILES);
+    let first_measures = crate::timeline_row_view::measure_count();
+    assert!(first_measures > 2);
+    assert!(first_measures < EARLY_STOP_MEASURE_LIMIT);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.tool_views.diff_controls.borrow().len()),
+        1
+    );
+    crate::approval_text::reset_parse_count();
+    crate::timeline_row_view::reset_measure_count();
+    draw(cx);
+    assert_eq!(crate::approval_text::parse_count(), 0);
+    assert_eq!(crate::timeline_row_view::measure_count(), 0);
+    view.update(cx, |view, cx| view.toggle_tool_row("fc-256", cx));
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.tool_views.diff_controls.borrow().len()),
+        0
+    );
+}
+
+#[gpui::test]
 fn g2_status_tick_uses_the_app_clock_not_a_fixed_step(cx: &mut TestAppContext) {
     let (view, cx) = open_view(cx);
     let started = "2026-01-15T17:00:00Z";

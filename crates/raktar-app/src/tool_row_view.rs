@@ -24,7 +24,10 @@ use crate::timeline_model::TimelineModel;
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
-use crate::tool_row_detail::{DetailSection, detail_height};
+use crate::tool_row_detail::detail_height;
+use crate::tool_row_diff_controls::{
+    DiffControlsCache, cached_diff_controls, detail_body, has_file_change_diffs,
+};
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
 
@@ -39,6 +42,7 @@ pub(crate) struct ToolViewState {
     pub(crate) reasoning_overflow: Rc<RefCell<HashMap<String, bool>>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
     pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
+    pub(crate) diff_controls: Rc<RefCell<DiffControlsCache>>,
     pub(crate) timer: Option<Task<()>>,
     pub(crate) timer_active: bool,
     pub(crate) timer_generation: u64,
@@ -53,6 +57,7 @@ impl ToolViewState {
             reasoning_overflow: Rc::new(RefCell::new(HashMap::new())),
             scroll: Rc::new(RefCell::new(HashMap::new())),
             scroll_bars: Rc::new(RefCell::new(HashMap::new())),
+            diff_controls: Rc::new(RefCell::new(DiffControlsCache::new())),
             timer: None,
             timer_active: false,
             timer_generation: 0,
@@ -66,6 +71,7 @@ impl ToolViewState {
         self.reasoning_overflow.borrow_mut().clear();
         self.scroll.borrow_mut().clear();
         self.scroll_bars.borrow_mut().clear();
+        self.diff_controls.borrow_mut().clear();
         self.timer = None;
         self.timer_active = false;
         self.timer_generation = self.timer_generation.wrapping_add(1);
@@ -77,6 +83,7 @@ impl ToolViewState {
         self.scroll_bars
             .borrow_mut()
             .retain(|id, _| open_rows.contains(id));
+        self.diff_controls.borrow_mut().retain_open(open_rows);
         let details = open_rows
             .iter()
             .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
@@ -95,6 +102,7 @@ impl ToolViewState {
             reasoning_overflow: self.reasoning_overflow.clone(),
             scroll: self.scroll.clone(),
             scroll_bars: self.scroll_bars.clone(),
+            diff_controls: self.diff_controls.clone(),
         }
     }
 }
@@ -108,6 +116,7 @@ pub(crate) struct ToolRenderState {
     pub(crate) reasoning_overflow: Rc<RefCell<HashMap<String, bool>>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
     pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
+    pub(crate) diff_controls: Rc<RefCell<DiffControlsCache>>,
 }
 
 pub(crate) fn render_tool_row(
@@ -142,10 +151,17 @@ pub(crate) fn render_tool_row(
         ));
     }
     if open {
+        let has_diff_files = has_file_change_diffs(row);
         container = if row.kind == ToolRowKind::Reasoning {
             container.child(reasoning_detail(row, context, cx))
-        } else if let Some(text) = detail.as_ref() {
-            container.child(planned_or_plain_detail(row, text, context, window, cx))
+        } else if detail.is_some() || has_diff_files {
+            container.child(planned_or_plain_detail(
+                row,
+                detail.as_ref(),
+                context,
+                window,
+                cx,
+            ))
         } else {
             container
         };
@@ -164,8 +180,10 @@ fn row_header(
         .has_detail
         .then(|| ensure_focus_in(&context.focus, &format!("tool:{id}"), cx));
     let label = display_label(row, open);
+    let selector_id = id.to_string();
     let mut header = div()
         .id(format!("timeline-tool-header-{id}"))
+        .debug_selector(move || format!("timeline-tool-header-{selector_id}"))
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))
@@ -180,6 +198,7 @@ fn row_header(
     if let Some(handle) = focus {
         header = apply_control_look(
             header
+                .accessibility_id(format!("timeline-tool-header-{id}"))
                 .role(Role::Button)
                 .aria_label(row_aria_label_for(row, &label))
                 .aria_expanded(open)
@@ -322,9 +341,13 @@ fn fold_header(
     weak: WeakEntity<TimelineView>,
 ) -> Stateful<Div> {
     let id = row.item_id.as_str();
+    let selector_id = id.to_string();
     let key = row.item_id.clone();
+    let muted = context.theme.palette.muted_foreground;
     let header = div()
         .id(format!("timeline-fold-header-{id}"))
+        .debug_selector(move || format!("timeline-fold-header-{selector_id}"))
+        .accessibility_id(format!("timeline-fold-header-{id}"))
         .flex()
         .items_center()
         .gap(px(CONTENT_GAP))
@@ -335,7 +358,7 @@ fn fold_header(
             div()
                 .w(px(TIMELINE_TOOL_ICON_WIDTH))
                 .flex_none()
-                .text_color(rgb(context.theme.palette.muted_foreground))
+                .text_color(rgb(muted))
                 .child(texts::disclosure_mark(open)),
         )
         .child(
@@ -562,7 +585,7 @@ fn overflowing_scroll_box(
 
 fn planned_or_plain_detail(
     row: &ToolRow,
-    detail: &ToolDetail,
+    detail: Option<&ToolDetail>,
     context: &RenderContext,
     window: &Window,
     cx: &mut App,
@@ -570,39 +593,40 @@ fn planned_or_plain_detail(
     let id = row.item_id.as_str();
     let handle = scroll_handle(context, id);
     let width = detail_content_width(context);
-    let height = cached_detail_height(context, window, id, detail, width);
-    let overflows = height > TIMELINE_TOOL_DETAIL_MAX_HEIGHT;
-    let text_selector = format!("timeline-tool-detail-text-{id}");
-    let mut body = div()
-        .debug_selector(move || text_selector.clone())
-        .flex()
-        .flex_col()
-        .gap(px(TIMELINE_TEXT_LINE_HEIGHT));
-    for section in detail.iter() {
-        body = body.child(detail_section(section));
-    }
+    let (diff_items, diff_h) = cached_diff_controls(row, context, window, width);
+    let has_diff_controls = !diff_items.is_empty();
+    let diff_height = has_diff_controls.then_some(diff_h);
+    let overflows = detail_overflows(context, window, id, detail, diff_height, width);
+    let body = detail_body(id, detail, &diff_items, context, cx);
     let focus_key = format!("tool-detail:{id}");
     let spec = ScrollBoxSpec {
         id,
         aria_label: SharedString::from(row.label.clone()),
         focus_key: &focus_key,
         overflows,
-        tab_stop: overflows,
+        tab_stop: overflows && !has_diff_controls,
         handle: &handle,
     };
     render_scroll_box(spec, body, context, cx)
 }
 
-fn detail_section(section: &DetailSection) -> Div {
-    let mut block = div().flex().flex_col();
-    if let Some(label) = &section.label {
-        block = block.child(div().child(SharedString::from(label.clone())));
-    }
-    let mut text = div().child(SharedString::from(section.text.clone()));
-    if section.code {
-        text = text.font(code_font());
-    }
-    block.child(text)
+fn detail_overflows(
+    context: &RenderContext,
+    window: &Window,
+    id: &str,
+    detail: Option<&ToolDetail>,
+    diff_h: Option<f32>,
+    width: f32,
+) -> bool {
+    let detail_h = detail.map_or(0.0, |content| {
+        cached_detail_height(context, window, id, content, width)
+    });
+    let gap = if detail.is_some() && diff_h.is_some() {
+        TIMELINE_TEXT_LINE_HEIGHT
+    } else {
+        0.0
+    };
+    detail_h + gap + diff_h.unwrap_or(0.0) > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
 }
 
 // Counts the same texts, fonts and gaps as `detail_section` draws.

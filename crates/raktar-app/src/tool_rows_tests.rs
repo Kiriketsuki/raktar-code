@@ -195,7 +195,7 @@ fn b17_open_row_detail_is_lazy_and_a_live_update_keeps_it_open() {
 }
 
 #[test]
-fn b17_changed_files_stay_separate_and_open_detail_lists_them() {
+fn b17_changed_files_stay_separate_and_skip_plain_detail_duplication() {
     let item = tool_item(
         "f1",
         "file_change",
@@ -205,12 +205,7 @@ fn b17_changed_files_stay_separate_and_open_detail_lists_them() {
     let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
     assert_eq!(row.changed_files, vec!["src/a.rs", "src/\u{1b}b.rs"]);
     assert!(row.has_detail);
-    let detail = plain_text(&build_detail(&item, ToolRowKind::FileChange).expect("detail"));
-    let lines: Vec<&str> = detail.lines().collect();
-    assert_eq!(
-        lines,
-        vec!["Changed files:", "src/a.rs", "src/\u{241b}b.rs"]
-    );
+    assert!(build_detail(&item, ToolRowKind::FileChange).is_none());
 }
 
 #[test]
@@ -223,7 +218,7 @@ fn b17_older_file_change_without_list_has_no_paths_or_detail() {
 }
 
 #[test]
-fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
+fn b17_long_changed_files_row_stays_open_without_copying_text() {
     let paths: Vec<String> = (0..4_000)
         .map(|index| format!("src/segment-{index:04}-{}.rs", "segment".repeat(8)))
         .collect();
@@ -260,8 +255,59 @@ fn b17_long_changed_files_detail_stays_lazy_and_cuts() {
         1,
         true,
     );
-    let detail = plain_text(cache.detail("f1").expect("detail"));
-    assert!(detail.ends_with(texts::CUT_MARKER));
+    assert!(open.contains("f1"));
+    assert!(cache.detail("f1").is_none());
+    assert_eq!(crate::timeline_rows::copied_text_bytes(), 0);
+}
+
+#[test]
+fn tool_row_debug_omits_paths_and_agent_text() {
+    let secret_path = "src/secret_dir/private_key.rs";
+    let item = tool_item(
+        "f1",
+        "file_change",
+        "completed",
+        json!({"title": "private title text", "changed_files": [secret_path]}),
+    );
+    let row = tool_row_from_item(&item, KnownItemType::FileChange, false).expect("row");
+    let debug = format!("{row:?}");
+    assert!(!debug.contains(secret_path));
+    assert!(!debug.contains("private title text"));
+    assert!(debug.contains("changed_files_count: 1"));
+}
+
+#[test]
+fn b65_open_diff_labels_name_last_commit_and_never_say_step() {
+    let label = texts::OPEN_DIFF_CONTROL_LABEL;
+    let aria = texts::open_diff_aria_label("src/file.rs");
+    assert!(label.to_lowercase().contains("last commit"));
+    assert!(!label.to_lowercase().contains("step"));
+    assert!(aria.to_lowercase().contains("last commit"));
+    assert!(aria.contains("src/file.rs"));
+    assert!(!aria.to_lowercase().contains("step"));
+}
+
+#[test]
+fn b213_non_file_change_rows_ignore_changed_files_and_empty_paths() {
+    let command = tool_item(
+        "c1",
+        "command",
+        "completed",
+        json!({"title": "ls", "changed_files": ["src/a.rs"]}),
+    );
+    let row = tool_row_from_item(&command, KnownItemType::Command, false).expect("row");
+    assert!(row.changed_files.is_empty());
+    assert!(!row.has_detail);
+
+    let empty_entry = tool_item(
+        "f2",
+        "file_change",
+        "completed",
+        json!({"title": "Edit", "changed_files": [""]}),
+    );
+    let row = tool_row_from_item(&empty_entry, KnownItemType::FileChange, false).expect("row");
+    assert!(row.changed_files.is_empty());
+    assert!(!row.has_detail);
 }
 
 fn texts_of(sections: &[DetailSection], code: bool) -> Vec<&str> {
@@ -295,7 +341,7 @@ fn owner_tool_detail_uses_code_font_for_command_output_and_changed_text() {
     );
     let detail = build_detail(&file, ToolRowKind::FileChange).expect("detail");
     assert_eq!(texts_of(&detail, true), vec!["- old\n+ new"]);
-    assert_eq!(texts_of(&detail, false), vec!["src/a.rs"]);
+    assert!(texts_of(&detail, false).is_empty());
 }
 
 #[test]

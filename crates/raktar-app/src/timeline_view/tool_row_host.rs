@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{AppContext, Context};
+use gpui::{AppContext, Context, EventEmitter};
 
 use super::TimelineView;
 use crate::message_text_view::MessageTextView;
@@ -12,7 +12,30 @@ use crate::timeline_rows::TimelineRow;
 use crate::tool_row_view::ReasoningView;
 use crate::tool_rows::ToolRowKind;
 
+/// Events emitted from timeline row controls to the main window.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TimelineEvent {
+    OpenDiffFile(String),
+}
+
+impl std::fmt::Debug for TimelineEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OpenDiffFile(path) => formatter
+                .debug_struct("OpenDiffFile")
+                .field("has_path", &!path.is_empty())
+                .finish(),
+        }
+    }
+}
+
+impl EventEmitter<TimelineEvent> for TimelineView {}
+
 impl TimelineView {
+    pub(crate) fn open_diff_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(TimelineEvent::OpenDiffFile(path.to_string()));
+    }
+
     pub(crate) fn prepare_tool_rows(&mut self, cx: &mut Context<Self>) {
         self.sync_reasoning_views(cx);
         let _ = self.sync_live_run_labels();

@@ -513,6 +513,7 @@ fn b50_b51_b52_b55_r2_f1_r2_f2_r2_f3_parser_format_chars_entities_and_spaced_pat
                         [u13](https://example.com/a&lt;b) \
                         [u14](https://example.com/a&gt;b) \
                         [u15](https://example.com/a`b) \
+                        [u16](\u{0000}https://x) \
                         `java\u{200B}script:foo/bar.rs`";
     let parsed_blocked = parse_message_text(blocked_text, false);
     let mut blocked_spans = Vec::new();

@@ -42,6 +42,9 @@ impl TimelineView {
                         line: *line,
                     });
                 }
+                MessageTextEvent::OpenUrlFailed { reason } => {
+                    cx.emit(super::TimelineEvent::OpenUrlFailed(reason.clone()));
+                }
                 MessageTextEvent::HoverChanged => cx.notify(),
             },
         )

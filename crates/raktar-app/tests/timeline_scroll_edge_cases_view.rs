@@ -44,6 +44,7 @@ const FOLDABLE_ROW_LINES: usize = 40;
 const TWENTY_SCREEN_LINES: usize = 600;
 const SMALL_UP_STEPS: usize = 5;
 const TOP_BAND_NUDGE_PX: f32 = 4.0;
+const MAX_TAB_STEPS: usize = 80;
 const ZERO: Duration = Duration::ZERO;
 
 #[derive(Clone, Default)]
@@ -435,6 +436,63 @@ fn assert_fold_open_keeps_pageup_share(fix: &mut Fixture) {
     assert!((actual - expected).abs() <= PAGE_THUMB_SHARE_TOLERANCE);
 }
 
+fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
+    let root: Value = serde_json::from_str(&support::a11y_tree(visual)).ok()?;
+    let focus_key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(focus_key)?
+        .get("element_id")?
+        .as_str()
+        .map(|raw| support::normalize_element_id(raw).to_string())
+}
+
+fn focus_element_by_tab(visual: &mut VisualTestContext, target: &str) {
+    for _ in 0..MAX_TAB_STEPS {
+        if focused_element_id(visual).as_deref() == Some(target) {
+            return;
+        }
+        support::press(visual, "tab");
+        settle(visual);
+    }
+    let current = focused_element_id(visual);
+    panic!("tab did not reach {target}: focused={current:?}");
+}
+
+fn short_command_item(ordinal: usize) -> Value {
+    json!({
+        "item_id": format!("c{ordinal}"),
+        "thread_id": THREAD_ONE,
+        "run_id": format!("r{ordinal}"),
+        "ordinal": ordinal as u64,
+        "type": "command",
+        "status": "completed",
+        "body": {"title": "Short check", "output": "ok"},
+        "updated_at": "2027-01-15T08:00:00Z"
+    })
+}
+
+fn dispatch_pagedown_then_update(fix: &mut Fixture, next_data: ThreadData) {
+    fix.visual
+        .update_window(fix.window, |root, window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("pagedown").expect("pagedown"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            let view = root
+                .downcast::<MainWindow>()
+                .map_err(|_| ())
+                .expect("main window");
+            view.update(cx, |view, cx| view.apply_thread_data(Some(next_data), cx));
+        })
+        .expect("atomic pagedown and thread update");
+}
+
+// Removing `clear_pending_follow()` in `timeline_view.rs::sync_rows_with_policy_and_place`
+// makes this test fail: the short appended row (~28 px <= 48 px end band) would resume follow.
 #[gpui::test]
 fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_share(
     cx: &mut TestAppContext,
@@ -463,27 +521,11 @@ fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_shar
     let (_, thumb) = bar_and_thumb(&mut fix.visual);
     drag_thumb_and_release(&mut fix.visual, thumb, thumb.center().y - px(24.0));
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
-    // Dispatch Page Down and the incoming message inside one update_window so GPUI test
-    // mode does not flush and draw a frame between them.
-    items.push(message_item(REGULAR_ROW_COUNT + 1, 2));
-    let next_data = thread_data_with(3, items, false, None);
-    fix.visual
-        .update_window(fix.window, |root, window, cx| {
-            window.dispatch_event(
-                PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke: Keystroke::parse("pagedown").expect("pagedown"),
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main window");
-            view.update(cx, |view, cx| view.apply_thread_data(Some(next_data), cx));
-        })
-        .expect("atomic pagedown and thread update");
+    // Focus inside the timeline so Page Down hits on_timeline_key_down synchronously
+    // before apply_thread_data runs in the same update_window.
+    focus_element_by_tab(&mut fix.visual, SCROLL_TO_END_ID);
+    items.push(short_command_item(REGULAR_ROW_COUNT + 1));
+    dispatch_pagedown_then_update(&mut fix, thread_data_with(3, items, false, None));
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 

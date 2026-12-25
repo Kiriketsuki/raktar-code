@@ -38,6 +38,7 @@ const SETTLE_LIMIT: usize = 10;
 const TWENTY_SCREEN_LINES: usize = 600;
 const TALL_PREPEND_LINES: usize = 18;
 const PIXEL_TOLERANCE: f32 = 1.0;
+const MAX_TAB_STEPS: usize = 80;
 const ZERO: Duration = Duration::ZERO;
 
 #[derive(Clone, Default)]
@@ -271,6 +272,28 @@ fn drag_to(visual: &mut VisualTestContext, x: Pixels, y: Pixels) {
     settle(visual);
 }
 
+fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
+    let root: Value = serde_json::from_str(&support::a11y_tree(visual)).ok()?;
+    let focus_key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(focus_key)?
+        .get("element_id")?
+        .as_str()
+        .map(|raw| support::normalize_element_id(raw).to_string())
+}
+
+fn focus_element_by_tab(visual: &mut VisualTestContext, target: &str) {
+    for _ in 0..MAX_TAB_STEPS {
+        if focused_element_id(visual).as_deref() == Some(target) {
+            return;
+        }
+        support::press(visual, "tab");
+        settle(visual);
+    }
+    let current = focused_element_id(visual);
+    panic!("tab did not reach {target}: focused={current:?}");
+}
+
 fn assert_noop_catalog_keeps_follow(fix: &mut Fixture) {
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
@@ -291,6 +314,9 @@ fn assert_noop_catalog_keeps_follow(fix: &mut Fixture) {
     );
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
+    // Focus inside the timeline so Page Down hits on_timeline_key_down synchronously
+    // before apply_catalog_data runs in the same update_window.
+    focus_element_by_tab(&mut fix.visual, SCROLL_TO_END_ID);
 
     fix.visual
         .update_window(fix.window, |root, window, cx| {

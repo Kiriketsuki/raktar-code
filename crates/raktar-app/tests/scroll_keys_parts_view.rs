@@ -38,14 +38,16 @@ const THREAD_ONE: &str = "t-00";
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
 const TOOL_ROW_ID: &str = "timeline-tool-row-c40";
+const TOOL_HEADER_ID: &str = "timeline-tool-header-c40";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SIDEBAR_COUNT: usize = 40;
-const TIMELINE_MESSAGE_COUNT: usize = 40;
+const COMPOSER_LONG_MESSAGE_COUNT: usize = 240;
 const TIMELINE_WITH_TOOL_MESSAGES: usize = 39;
 const TOOL_ORDINAL: u64 = 40;
-const TALL_MESSAGE_LINES: usize = 8;
+const SHORT_MESSAGE_LINES: usize = 2;
 const MEDIUM_MESSAGE_LINES: usize = 4;
+const MAX_TAB_STEPS: usize = 60;
 const SETTLE_LIMIT: usize = 8;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const HOLD_FIRST_STEP_MS: u64 = 200;
@@ -261,7 +263,7 @@ fn open_thread(fix: &mut Fixture, data: ThreadData) {
 
 fn timeline_tops(visual: &mut VisualTestContext) -> BTreeMap<String, f32> {
     let mut tops = BTreeMap::new();
-    for i in 1..=TIMELINE_MESSAGE_COUNT {
+    for i in 1..=COMPOSER_LONG_MESSAGE_COUNT {
         let key = format!("timeline-row-m{i}");
         if let Some(bounds) = support::bounds_of(visual, &key) {
             tops.insert(key, bounds.origin.y.as_f32());
@@ -271,6 +273,27 @@ fn timeline_tops(visual: &mut VisualTestContext) -> BTreeMap<String, f32> {
         tops.insert(TOOL_ROW_ID.to_string(), bounds.origin.y.as_f32());
     }
     tops
+}
+
+fn focused_element_id(visual: &mut VisualTestContext) -> Option<String> {
+    let root: Value = serde_json::from_str(&support::a11y_tree(visual)).ok()?;
+    let focus_key = root.get("gpui_focus")?.as_str()?;
+    root.get("nodes")?
+        .get(focus_key)?
+        .get("element_id")?
+        .as_str()
+        .map(|raw| support::normalize_element_id(raw).to_string())
+}
+
+fn focus_element_by_tab(visual: &mut VisualTestContext, target: &str) {
+    for _ in 0..MAX_TAB_STEPS {
+        if focused_element_id(visual).as_deref() == Some(target) {
+            return;
+        }
+        press_and_settle(visual, "tab");
+    }
+    let current = focused_element_id(visual);
+    panic!("tab did not reach {target}: focused={current:?}");
 }
 
 fn timeline_thumb_top(visual: &mut VisualTestContext) -> f32 {
@@ -546,9 +569,8 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
     let runs = vec![json!({"run_id": "r40", "ordinal": TOOL_ORDINAL, "status": "running"})];
     open_thread(&mut fix, thread_snapshot(items, runs));
 
-    let tool = support::bounds_of(&mut fix.visual, TOOL_ROW_ID).expect("tool row");
-    click_at(&mut fix.visual, tool.center(), MouseButton::Left);
-    click_at(&mut fix.visual, tool.center(), MouseButton::Left);
+    assert!(support::bounds_of(&mut fix.visual, TOOL_ROW_ID).is_some());
+    focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
     let composer_focused = with_main(&mut fix.visual, fix.window, |view, window, cx| {
         view.composer_view()
             .expect("composer")
@@ -577,8 +599,8 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
 #[gpui::test]
 fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAppContext) {
     let mut fix = open_fixture(cx, "composer-scroll-keys");
-    let items: Vec<Value> = (1..=TIMELINE_MESSAGE_COUNT)
-        .map(|n| message_item(n, TALL_MESSAGE_LINES))
+    let items: Vec<Value> = (1..=COMPOSER_LONG_MESSAGE_COUNT)
+        .map(|n| message_item(n, SHORT_MESSAGE_LINES))
         .collect();
     open_thread(&mut fix, thread_snapshot(items, Vec::new()));
 
@@ -606,7 +628,9 @@ fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers(cx: &mut TestAp
         "expected pagedown thumb move: up={up_thumb}, down={down_thumb}"
     );
 
+    press_and_settle(&mut fix.visual, "end");
     let (first_step, held_step) = held_thumb_step_pair(&mut fix.visual, "pageup");
+    assert!(first_step > 0.0, "expected pageup step: first={first_step}");
     assert!(
         held_step > first_step,
         "expected held pageup acceleration: first={first_step}, held={held_step}"

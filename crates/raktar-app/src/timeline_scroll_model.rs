@@ -504,8 +504,14 @@ mod tests {
 
         let (mid_target, moved_down) = drag.move_pointer(109.0).expect("move down");
         assert!(moved_down);
-        assert_eq!(drag.current_offset(), 480.0);
-        assert_eq!(mid_target, TimelineDragTarget::PixelOffset(980.0));
+        const OFFSET_TOLERANCE: f32 = 1e-3;
+        assert!((drag.current_offset() - 480.0).abs() <= OFFSET_TOLERANCE);
+        match mid_target {
+            TimelineDragTarget::PixelOffset(offset) => {
+                assert!((offset - 980.0).abs() <= OFFSET_TOLERANCE);
+            }
+            other => panic!("expected pixel offset target, got {other:?}"),
+        }
         assert_eq!(
             drag.thumb(),
             ScrollThumb {

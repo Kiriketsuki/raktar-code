@@ -449,7 +449,7 @@ fn assert_bar_a11y_role(visual: &mut VisualTestContext) {
                 .map(support::normalize_element_id)
                 == Some(TIMELINE_HIT_ID)
         })
-        .and_then(|node| node.get("role"))
+        .and_then(|node| node.pointer("/aria/role"))
         .and_then(Value::as_str);
     assert_eq!(role, Some(SCROLL_BAR_ROLE));
 }

@@ -25,6 +25,8 @@ impl MainWindow {
         if !focused.is_rendered(window) {
             return;
         }
+        self.timeline
+            .update(cx, |timeline, _| timeline.clear_key_scroll_active());
         self.check_scrolled_out_rename_focus(&focused, window, cx);
         self.last_focus_area = self.classify_focus_area(&focused, window, cx);
         self.last_focused_handle = Some(focused);
@@ -76,6 +78,16 @@ impl MainWindow {
 
     pub(crate) fn restore_focus_after_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.restore_thread_action_focus(window, cx) {
+            self.finish_focus_recovery(window, cx);
+            return;
+        }
+        if self.last_focus_area == FocusArea::Timeline
+            && let Some(container) = self
+                .timeline
+                .update(cx, |timeline, _| timeline.take_key_scroll_focus_fallback())
+            && container.is_rendered(window)
+        {
+            window.focus(&container, cx);
             self.finish_focus_recovery(window, cx);
             return;
         }

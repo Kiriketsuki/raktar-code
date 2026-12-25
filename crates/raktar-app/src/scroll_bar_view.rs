@@ -343,6 +343,8 @@ impl ScrollBarView {
         if event.button != MouseButton::Left {
             return;
         }
+        // Left clicks on the bar hit strip never fall through to content behind it.
+        cx.stop_propagation();
         let Some(bounds) = *self.bounds.borrow() else {
             return;
         };
@@ -612,7 +614,6 @@ impl ScrollBarView {
             .debug_selector(move || hit_debug.clone())
             .role(Role::ScrollBar)
             .aria_label(shared_texts::SCROLL_BAR_LABEL)
-            .block_mouse_except_scroll()
             .absolute()
             .right_0()
             .top_0()

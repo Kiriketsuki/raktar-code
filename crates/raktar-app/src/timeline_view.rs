@@ -67,6 +67,7 @@ pub struct TimelineView {
     pending_place: Option<KeptPlace>,
     pub(super) pinned_to_end: bool,
     container_focus: FocusHandle,
+    key_scroll_active: bool,
     free_focus: Option<FocusHandle>,
     pub(crate) focus: FocusMap,
     hovered: Option<String>,
@@ -130,6 +131,7 @@ impl TimelineView {
             pending_place: None,
             pinned_to_end: false,
             container_focus: cx.focus_handle(),
+            key_scroll_active: false,
             free_focus,
             focus: Rc::new(RefCell::new(HashMap::new())),
             hovered: None,
@@ -175,6 +177,7 @@ impl TimelineView {
         self.scroll_bar.update(cx, |bar, cx| bar.cancel_drag(cx));
         self.bar_target.cancel();
         self.scroll_hold.reset();
+        self.key_scroll_active = false;
         let saved = self.model.open_thread(thread_id);
         self.pending_place = saved;
         self.pinned_to_end = false;
@@ -247,6 +250,19 @@ impl TimelineView {
 
     pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {
         self.container_focus.contains_focused(window, cx)
+    }
+
+    pub(crate) fn clear_key_scroll_active(&mut self) {
+        self.key_scroll_active = false;
+    }
+
+    pub(crate) fn take_key_scroll_focus_fallback(&mut self) -> Option<FocusHandle> {
+        if self.key_scroll_active {
+            self.key_scroll_active = false;
+            Some(self.container_focus.clone())
+        } else {
+            None
+        }
     }
 
     pub(crate) fn set_hovered(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {

@@ -16,4 +16,6 @@ pub mod session;
 mod socket;
 mod state;
 
+#[cfg(feature = "test-support")]
+pub use file_content::{FileContentBackend, FileContentCounters, FileContentHook, ReadFileFuture};
 pub use state::{HttpServer, HttpState};

@@ -74,9 +74,11 @@ impl Drop for TempDir {
 fn primary_key(suffix: &str) -> &'static str {
     match (Platform::current(), suffix) {
         (Platform::MacOs, "k") => "cmd-k",
+        (Platform::MacOs, "alt-b") => "cmd-alt-b",
         (Platform::MacOs, "-") => "cmd--",
         (Platform::MacOs, "+") => "cmd-+",
         (_, "k") => "ctrl-k",
+        (_, "alt-b") => "ctrl-alt-b",
         (_, "-") => "ctrl--",
         (_, "+") => "ctrl-+",
         _ => panic!("unknown key suffix {suffix}"),
@@ -438,8 +440,54 @@ fn h4_h5_l3_altgr_focused_button_and_draft_empty_composer_in_window(cx: &mut Tes
     support::draw(&mut visual);
     assert!(visual.debug_bounds(SIDEBAR_PANEL_ID).is_none());
 
-    // H4 + L3 + M1: Open a draft, type into composer, test AltGr+B (focused and unfocused)
-    // and empty_composer_focused on a non-empty draft.
+    // H4 + M1: On a ready Thread route (where work panel can open), AltGr+B with
+    // prefer_character_input true yields in both focused and unfocused composer,
+    // while prefer_character_input false opens the work panel in both states.
+    with_main_view(&mut visual, window, |view, window, cx| {
+        let composer = view.composer_view().expect("thread composer");
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    support::draw(&mut visual);
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(primary_key("alt-b")).expect("altgr focused"),
+        is_held: false,
+        prefer_character_input: true,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
+
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(primary_key("alt-b")).expect("chord focused"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.toggle_work_panel(window, cx);
+        let root = view.root_focus().clone();
+        window.focus(&root, cx);
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
+
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(primary_key("alt-b")).expect("altgr unfocused"),
+        is_held: false,
+        prefer_character_input: true,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
+
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(primary_key("alt-b")).expect("chord unfocused"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_some());
+
+    // L3: On a Draft route with text, empty_composer_focused stays false.
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(Route::Home, window, cx);
     });
@@ -447,30 +495,9 @@ fn h4_h5_l3_altgr_focused_button_and_draft_empty_composer_in_window(cx: &mut Tes
     let draft_before = draft_id(&mut visual, window).expect("home opens draft");
     visual.simulate_keystrokes("hello");
     support::draw(&mut visual);
-    visual.simulate_event(KeyDownEvent {
-        keystroke: Keystroke::parse("ctrl-alt-b").expect("altgr"),
-        is_held: false,
-        prefer_character_input: true,
-    });
-    support::draw(&mut visual);
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
-
     support::press(&mut visual, primary_key("k"));
     support::draw(&mut visual);
     assert_eq!(draft_id(&mut visual, window), Some(draft_before));
-
-    with_main_view(&mut visual, window, |view, window, cx| {
-        let root = view.root_focus().clone();
-        window.focus(&root, cx);
-    });
-    support::draw(&mut visual);
-    visual.simulate_event(KeyDownEvent {
-        keystroke: Keystroke::parse("ctrl-alt-b").expect("altgr unfocused"),
-        is_held: false,
-        prefer_character_input: true,
-    });
-    support::draw(&mut visual);
-    assert!(visual.debug_bounds(WORK_PANEL_PANEL_ID).is_none());
 }
 
 #[gpui::test]

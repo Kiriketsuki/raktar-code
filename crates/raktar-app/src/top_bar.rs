@@ -170,7 +170,7 @@ where
     strip.child(render_free_drag_area(platform, actions))
 }
 
-fn render_title_slot_box(title: AnyElement) -> Div {
+fn render_title_slot_box(title: AnyElement) -> impl IntoElement {
     div()
         .id(TOP_BAR_TITLE_SLOT_ID)
         .debug_selector(|| TOP_BAR_TITLE_SLOT_ID.to_string())
@@ -288,8 +288,8 @@ pub fn top_bar_drag_watcher(
     overlay_open: impl Fn(&App) -> bool + 'static,
     start_move: impl Fn(&mut Window) + 'static,
 ) -> AnyElement {
-    let overlay_open = Rc::new(overlay_open);
-    let start_move = Rc::new(start_move);
+    let overlay_open: Rc<dyn Fn(&App) -> bool> = Rc::new(overlay_open);
+    let start_move: Rc<dyn Fn(&mut Window)> = Rc::new(start_move);
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {

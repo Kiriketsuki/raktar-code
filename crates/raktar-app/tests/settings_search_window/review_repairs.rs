@@ -308,3 +308,31 @@ fn m6_disconnected_providers_jump_expires_and_never_fires_on_reconnect(cx: &mut 
         .expect("variables row");
     super::assert_below_header_in_screen("providers-variables", row, header, screen);
 }
+
+const DRAG_OUTSIDE_OFFSET: f32 = 80.0;
+
+#[gpui::test]
+fn l2_drag_off_narrow_search_trigger_does_not_drop_next_activation(cx: &mut TestAppContext) {
+    let (_dir, _window, mut visual) =
+        open_app(cx, "l2-trigger-drag", THRESHOLD_NARROW, THRESHOLD_HEIGHT);
+    open_settings(&mut visual);
+    click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+
+    // Press down on trigger, drag off and release outside: overlay closes and flag clears.
+    let trigger =
+        support::bounds_of(&mut visual, search_texts::SEARCH_TRIGGER_ID).expect("trigger");
+    let outside = point(
+        trigger.right() + px(DRAG_OUTSIDE_OFFSET),
+        trigger.bottom() + px(DRAG_OUTSIDE_OFFSET),
+    );
+    visual.simulate_mouse_down(trigger.center(), gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_none());
+
+    // Next click opens the overlay immediately.
+    click_selector(&mut visual, search_texts::SEARCH_TRIGGER_ID);
+    assert!(support::bounds_of(&mut visual, search_texts::SEARCH_OVERLAY_ID).is_some());
+}

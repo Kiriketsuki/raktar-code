@@ -206,6 +206,12 @@ impl SettingsScreen {
                     }
                 }),
             )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.search.suppress_trigger_click = false;
+                }),
+            )
             .on_click(cx.listener(SettingsScreen::on_narrow_trigger_click))
             .child(search_texts::SEARCH_ICON);
         apply_control_look(

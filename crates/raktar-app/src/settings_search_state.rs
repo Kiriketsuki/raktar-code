@@ -391,7 +391,8 @@ impl SettingsScreen {
     ) {
         self.keyboard_bindings_page
             .update(cx, |page, cx| page.cancel_recording(cx));
-        if std::mem::take(&mut self.search.suppress_trigger_click) {
+        let suppress = std::mem::take(&mut self.search.suppress_trigger_click);
+        if suppress && !event.is_keyboard() {
             return;
         }
         if self.search.overlay_open {

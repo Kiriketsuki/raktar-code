@@ -501,6 +501,16 @@ impl SettingsScreen {
         settings_scroll::nav_wrapper(theme, width, body)
     }
 
+    fn nav_item_scroll_probe(&self, page: SettingsPageId) -> AnyElement {
+        settings_scroll::row_scroll_probe_key(
+            ScrollRowKey::NavPage(page),
+            self.nav_scroll.clone(),
+            self.nav_bar.clone(),
+            self.nav_pending_scroll.clone(),
+            CONTENT_GAP,
+        )
+    }
+
     pub(crate) fn render_nav_item(
         &self,
         theme: &Theme,
@@ -512,18 +522,11 @@ impl SettingsScreen {
     ) -> AnyElement {
         let selected = self.model.page() == page.id;
         let key = page.id.key();
-        let click = cx.listener(
-            move |this: &mut SettingsScreen, _: &ClickEvent, _window, cx| {
-                this.select_page(page.id, cx);
-            },
-        );
         let background = if selected {
             theme.palette.selection_background
         } else {
             theme.palette.panel
         };
-        let content = nav_item_content(page, narrow);
-        let origin = window_focus_origin(window, cx);
         let element = div()
             .id(format!("settings-nav-{key}"))
             .debug_selector(move || format!("settings-nav-{key}"))
@@ -539,15 +542,12 @@ impl SettingsScreen {
             .bg(rgb(background))
             .text_size(px(TEXT_SIZE_BODY))
             .text_color(rgb(theme.palette.foreground))
-            .on_click(click)
-            .child(content)
-            .child(settings_scroll::row_scroll_probe_key(
-                ScrollRowKey::NavPage(page.id),
-                self.nav_scroll.clone(),
-                self.nav_bar.clone(),
-                self.nav_pending_scroll.clone(),
-                CONTENT_GAP,
-            ));
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.select_page(page.id, cx);
+            }))
+            .child(nav_item_content(page, narrow))
+            .child(self.nav_item_scroll_probe(page.id));
+        let origin = window_focus_origin(window, cx);
         apply_control_look(
             element,
             Some(focus),

@@ -54,7 +54,40 @@ jobs:
       # Run tests after a failed lint check so one run shows every failure.
       - name: Run tests
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
-        run: cargo test --workspace --no-fail-fast
+        shell: pwsh
+        run: |
+          netsh int ipv4 show dynamicport tcp
+          netsh int ipv6 show dynamicport tcp
+          $wrapper = Join-Path $env:RUNNER_TEMP 'socket-diag.ps1'
+          @'
+          $exe = $args[0]
+          $rest = if ($args.Length -gt 1) { $args[1..($args.Length - 1)] } else { @() }
+          $name = [System.IO.Path]::GetFileNameWithoutExtension($exe)
+          if ($rest.Length -gt 0) {
+            & $exe @rest
+          } else {
+            & $exe
+          }
+          $code = $LASTEXITCODE
+          $conns = @(Get-NetTCPConnection -ErrorAction SilentlyContinue)
+          $states = ($conns | Group-Object State | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+          $lb = @($conns | Where-Object { $_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '::1' })
+          $lbStates = ($lb | Group-Object State | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+          $topProcs = ($conns | Group-Object OwningProcess | Sort-Object Count -Descending | Select-Object -First 6 | ForEach-Object {
+            $procId = [int]$_.Name
+            $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            $pname = if ($p) { $p.ProcessName } else { 'gone' }
+            "$procId($pname)=$($_.Count)"
+          }) -join ' '
+          $raktar = @(Get-Process -Name 'raktar*' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)($($_.ProcessName))" }) -join ' '
+          Write-Host "[SOCK-DIAG] program=$name exit=$code total=$($conns.Count) states=[$states] lb=$($lb.Count) lb_states=[$lbStates] procs=[$topProcs] raktar=[$raktar]"
+          exit $code
+          '@ | Set-Content -Path $wrapper -Encoding UTF8
+          $base = @(Get-NetTCPConnection -ErrorAction SilentlyContinue)
+          $baseStates = ($base | Group-Object State | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+          Write-Host "[SOCK-DIAG] program=BASELINE exit=0 total=$($base.Count) states=[$baseStates]"
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER = "pwsh -NoProfile -File $wrapper"
+          cargo test --workspace --no-fail-fast
   rust-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 45

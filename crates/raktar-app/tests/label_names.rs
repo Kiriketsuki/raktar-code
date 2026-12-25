@@ -275,7 +275,7 @@ fn rich_thread_projection() -> Value {
             {"item_id": "m-stop", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 3, "type": "message", "status": "interrupted", "body": {"role": "assistant", "maker": "agent", "text": "Stopped part.", "created_at": "2027-01-01T00:00:03Z"}, "updated_at": "2027-01-01T00:00:03Z"},
             {"item_id": "m-empty", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 4, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2027-01-01T00:00:04Z"}, "updated_at": "2027-01-01T00:00:04Z"},
             {"item_id": "c-decl", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 5, "type": "command", "status": "declined", "body": {"title": "Run clean", "output": "declined"}, "updated_at": "2027-01-01T00:00:05Z"},
-            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
             {"item_id": "request:req-wait", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 7, "type": "approval_request", "status": "waiting", "body": {"request_id": "req-wait", "kind": "command", "detail": long_cmd, "reason": "Check build", "paths_unknown": true, "started_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"}
         ]
     })
@@ -476,7 +476,10 @@ fn b70_a36_notices_avoid_duplicate_reading(cx: &mut TestAppContext) {
         &standing_tree,
         "Reconnecting to local server"
     ));
+}
 
+#[gpui::test]
+fn b70_a36_agent_notice_avoids_duplicate_reading(cx: &mut TestAppContext) {
     let (_dir, window, mut agent_visual) = open_connected_main(
         cx,
         "agent-notice",

@@ -265,41 +265,12 @@ fn bar_and_thumb(visual: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixe
     (bar, thumb)
 }
 
-// Removing `clear_pending_follow` (keeping full `pending_scroll = None`) or clearing
-// unconditionally in `apply_thread_data_and_tail` makes this test fail.
-#[gpui::test]
-fn r6_1_mid_scroll_update_keeps_older_history_and_noop_catalog_keeps_follow(
-    cx: &mut TestAppContext,
-) {
-    let port = RecordingPort::default();
-    let mut items: Vec<Value> = (21..=50).map(|n| user_item(n, 2)).collect();
-    let initial = thread_data(1, items.clone(), true, Some("p1"));
-    let mut fix = open_fixture(cx, "r6-pending-follow-split", initial, Some(port.clone()));
+fn drag_to(visual: &mut VisualTestContext, x: Pixels, y: Pixels) {
+    visual.simulate_mouse_move(point(x, y), Some(MouseButton::Left), Modifiers::none());
+    settle(visual);
+}
 
-    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
-    fix.visual
-        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    // Drag to top without settling, then deliver a new message before prepaint.
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    items.push(user_item(51, 2));
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        v.apply_thread_data(Some(thread_data(2, items, true, Some("p1"))), cx);
-    });
-    settle(&mut fix.visual);
-    assert_eq!(
-        port.requests().len(),
-        1,
-        "intervening row update must drop only decide_follow, not check_older_history"
-    );
-
-    fix.visual
-        .simulate_mouse_up(bar.origin, MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
+fn assert_noop_catalog_keeps_follow(fix: &mut Fixture) {
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
     let (_, end_thumb) = bar_and_thumb(&mut fix.visual);
@@ -320,7 +291,6 @@ fn r6_1_mid_scroll_update_keeps_older_history_and_noop_catalog_keeps_follow(
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
-    // Page Down without settling, then deliver an unrelated catalog update before prepaint.
     support::press(&mut fix.visual, "pagedown");
     with_main(&mut fix.visual, fix.window, |v, _, cx| {
         v.apply_catalog_data(catalog_with_other_title("Thread 01 Renamed"), cx);
@@ -330,6 +300,39 @@ fn r6_1_mid_scroll_update_keeps_older_history_and_noop_catalog_keeps_follow(
         support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
         "no-op catalog update must not clear decide_follow"
     );
+}
+
+// Removing `clear_pending_follow` (keeping full `pending_scroll = None`) or clearing
+// unconditionally in `apply_thread_data_and_tail` makes this test fail.
+#[gpui::test]
+fn r6_1_mid_scroll_update_keeps_older_history_and_noop_catalog_keeps_follow(
+    cx: &mut TestAppContext,
+) {
+    let port = RecordingPort::default();
+    let mut items: Vec<Value> = (21..=50).map(|n| user_item(n, 2)).collect();
+    let initial = thread_data(1, items.clone(), true, Some("p1"));
+    let mut fix = open_fixture(cx, "r6-pending-follow-split", initial, Some(port.clone()));
+
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    fix.visual.simulate_mouse_move(
+        point(thumb.center().x, bar.origin.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    items.push(user_item(51, 2));
+    with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.apply_thread_data(Some(thread_data(2, items, true, Some("p1"))), cx);
+    });
+    settle(&mut fix.visual);
+    assert_eq!(port.requests().len(), 1);
+    fix.visual
+        .simulate_mouse_up(bar.origin, MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    assert_noop_catalog_keeps_follow(&mut fix);
 }
 
 // Removing `self.cancel()` in `TimelineScrollTarget::end_drag` or the `!self.is_dragging()` guard
@@ -413,6 +416,25 @@ fn r6_3_thumb_held_at_end_with_giant_last_row_keeps_text_steady_on_new_row(
     settle(&mut fix.visual);
 }
 
+fn finish_tall_older_page(fix: &mut Fixture, req_id: u64) {
+    let mut older: Vec<Value> = (1..=19).map(|n| user_item(n, 2)).collect();
+    older.push(assistant_lines_item(20, TALL_PREPEND_LINES));
+    with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        assert!(v.finish_timeline_history_load(
+            req_id,
+            THREAD_ONE,
+            "p1",
+            Ok(HistoryPageOutcome {
+                items: older,
+                has_older_items: true,
+                next_cursor: Some("p2".to_string()),
+            }),
+            cx,
+        ));
+    });
+    settle(&mut fix.visual);
+}
+
 // Removing `self.bar_target.reanchor_drag()` in `timeline_history_host.rs::apply_anchor_gap_action`
 // makes this test fail by jumping upward on the first downward drag step after a tall prepend.
 #[gpui::test]
@@ -433,31 +455,9 @@ fn r6_4_mid_drag_prepend_tall_row_reanchors_after_anchor_gap_and_moves_down(
     fix.visual
         .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_to(&mut fix.visual, thumb.center().x, bar.origin.y);
     assert_eq!(port.requests().len(), 1);
-
-    let mut older: Vec<Value> = (1..=19).map(|n| user_item(n, 2)).collect();
-    older.push(assistant_lines_item(20, TALL_PREPEND_LINES));
-    let req_id = port.requests()[0].request_id;
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        assert!(v.finish_timeline_history_load(
-            req_id,
-            THREAD_ONE,
-            "p1",
-            Ok(HistoryPageOutcome {
-                items: older,
-                has_older_items: true,
-                next_cursor: Some("p2".to_string()),
-            }),
-            cx,
-        ));
-    });
-    settle(&mut fix.visual);
+    finish_tall_older_page(&mut fix, port.requests()[0].request_id);
 
     let m21_before = support::bounds_of(&mut fix.visual, "timeline-row-m21")
         .expect("m21 anchored in view")
@@ -466,12 +466,7 @@ fn r6_4_mid_drag_prepend_tall_row_reanchors_after_anchor_gap_and_moves_down(
         .as_f32();
     let (_, top_thumb) = bar_and_thumb(&mut fix.visual);
     let step_down_y = top_thumb.center().y + px(4.0);
-    fix.visual.simulate_mouse_move(
-        point(top_thumb.center().x, step_down_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_to(&mut fix.visual, top_thumb.center().x, step_down_y);
     let m21_after = support::bounds_of(&mut fix.visual, "timeline-row-m21")
         .expect("m21 moved up on downward drag")
         .origin

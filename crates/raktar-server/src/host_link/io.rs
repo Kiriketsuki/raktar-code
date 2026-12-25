@@ -115,9 +115,7 @@ impl AsyncRead for HostOutputReader {
                     return Poll::Ready(Ok(0));
                 }
                 Poll::Ready(Some(HostEvent::Output { stream, bytes, .. })) => {
-                    if stream == OutputStream::StandardOutput {
-                        self.current.extend_from_slice(&bytes);
-                    }
+                    self.record_output(stream, &bytes);
                 }
                 Poll::Ready(Some(HostEvent::Exited { exit_code, .. })) => {
                     let _ = self.exit_code.set(exit_code);
@@ -142,15 +140,24 @@ impl HostOutputReader {
 
     fn accept_event(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Output {
-                stream: OutputStream::StandardOutput,
-                bytes,
-                ..
-            } => self.current.extend_from_slice(&bytes),
+            HostEvent::Output { stream, bytes, .. } => self.record_output(stream, &bytes),
             HostEvent::Exited { exit_code, .. } => {
                 let _ = self.exit_code.set(exit_code);
             }
-            HostEvent::Output { .. } => {}
         }
+    }
+
+    fn record_output(&mut self, stream: OutputStream, bytes: &[u8]) {
+        match stream {
+            OutputStream::StandardOutput => self.current.extend_from_slice(bytes),
+            OutputStream::StandardError => {}
+        }
+    }
+}
+
+impl Drop for HostOutputReader {
+    fn drop(&mut self) {
+        // Drain queued exit events before the receiver drops.
+        self.drain_exited_events();
     }
 }

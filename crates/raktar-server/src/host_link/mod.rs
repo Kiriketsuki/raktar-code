@@ -10,12 +10,18 @@ use tokio::task::JoinHandle;
 
 mod io;
 mod routes;
+mod start_failure;
 #[cfg(test)]
 mod tests;
 
 use io::run_writer;
 pub(crate) use io::{HostInputWriter, HostOutputReader};
 use routes::{Routes, RoutesInner, StartGuard, begin_shutdown, close_route, route_event};
+use start_failure::StartFailureLogGate;
+pub(crate) use start_failure::{
+    STEP_CONNECT, STEP_INITIALIZE, STEP_READY_CHECK, STEP_SESSION_NEW, STEP_SETUP, STEP_SPAWN,
+    log_agent_start_failed,
+};
 
 const PROCESS_START_FAILED_MESSAGE: &str = "process start failed";
 
@@ -76,6 +82,7 @@ pub(crate) struct HostProcess {
     input: Option<HostInputWriter>,
     output: Option<HostOutputReader>,
     exit_code: Arc<OnceLock<Option<i32>>>,
+    start_failure_log: StartFailureLogGate,
     route_closed: bool,
     stopped: bool,
 }
@@ -99,6 +106,14 @@ impl HostProcess {
             Ok(result) => result,
             Err(_) => Err(PROCESS_START_FAILED_MESSAGE.to_string()),
         }
+    }
+
+    pub(crate) fn disable_start_failure_log(&self) {
+        self.start_failure_log.disable();
+    }
+
+    pub(crate) fn log_start_failure(&self, agent: &str, step: &str, exit_code: Option<i32>) {
+        self.start_failure_log.log_once(agent, step, exit_code);
     }
 
     pub(crate) fn take_io(&mut self) -> Option<(HostInputWriter, HostOutputReader)> {
@@ -164,6 +179,7 @@ async fn start_process(
                 input: Some(HostInputWriter::new(input_tx)),
                 output: Some(output),
                 exit_code,
+                start_failure_log: StartFailureLogGate::new(),
                 route_closed: false,
                 stopped: false,
             })

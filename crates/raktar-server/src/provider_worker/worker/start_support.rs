@@ -7,7 +7,6 @@ use raktar_messages::{ConfiguredProviderRecord, FailureItem};
 use raktar_provider_acp::{AcpError, AcpOptions, PermissionMode};
 
 use super::super::config::ProviderWorkerConfig;
-use super::super::policy;
 use super::start_retry::{acp_failure, is_fatal_connection_error};
 use super::state::failure;
 use super::{
@@ -150,15 +149,26 @@ pub(super) fn can_open_new_after_load_error(error: &AcpError) -> bool {
     )
 }
 
-pub(super) fn load_error_log_text(error: &AcpError, agent_text: Option<&str>) -> String {
-    match agent_text {
-        Some(text) => {
-            let home = home_folder_from_env(|name| std::env::var_os(name)).ok();
-            let home_text = home.as_deref().and_then(|path| path.to_str());
-            // Slice 1 has no session tool credential value to remove yet.
-            policy::clean_load_error_log(text, home_text, &[])
-        }
-        None => policy::clean_error_message(&error.message()),
+const LOAD_ERR_SESSION_LOAD_TIMEOUT: &str = "agent did not answer session load in time";
+const LOAD_ERR_SESSION_RESUME_TIMEOUT: &str = "agent did not answer session resume in time";
+const LOAD_ERR_SIGN_IN_REQUIRED: &str = "agent requires sign-in";
+const LOAD_ERR_REACTIVATION_UNSUPPORTED: &str =
+    "agent supports neither session load nor session resume";
+const LOAD_ERR_REJECTED: &str = "agent rejected the request";
+const LOAD_ERR_MALFORMED_FRAME: &str = "agent sent a malformed frame";
+const LOAD_ERR_TRANSPORT_CLOSED: &str = "agent connection closed";
+const LOAD_ERR_FALLBACK: &str = "conversation load failed";
+
+pub(super) fn load_error_log_text(error: &AcpError) -> &'static str {
+    match error {
+        AcpError::SessionLoadTimeout => LOAD_ERR_SESSION_LOAD_TIMEOUT,
+        AcpError::SessionResumeTimeout => LOAD_ERR_SESSION_RESUME_TIMEOUT,
+        AcpError::SignInRequired { .. } => LOAD_ERR_SIGN_IN_REQUIRED,
+        AcpError::ReactivationUnsupported => LOAD_ERR_REACTIVATION_UNSUPPORTED,
+        AcpError::RejectedRequest | AcpError::ProtocolError => LOAD_ERR_REJECTED,
+        AcpError::MalformedFrame => LOAD_ERR_MALFORMED_FRAME,
+        AcpError::TransportClosed => LOAD_ERR_TRANSPORT_CLOSED,
+        _ => LOAD_ERR_FALLBACK,
     }
 }
 
@@ -203,5 +213,25 @@ mod tests {
         assert_eq!(item.tag, "conversation-open-failed");
         assert!(item.message.contains("open a conversation"));
         assert_eq!(item.code.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn load_error_log_text_returns_fixed_words_for_each_error_kind() {
+        assert_eq!(
+            load_error_log_text(&AcpError::RejectedRequest),
+            LOAD_ERR_REJECTED
+        );
+        assert_eq!(
+            load_error_log_text(&AcpError::SessionLoadTimeout),
+            LOAD_ERR_SESSION_LOAD_TIMEOUT
+        );
+        assert_eq!(
+            load_error_log_text(&AcpError::SessionResumeTimeout),
+            LOAD_ERR_SESSION_RESUME_TIMEOUT
+        );
+        assert_eq!(
+            load_error_log_text(&AcpError::TransportClosed),
+            LOAD_ERR_TRANSPORT_CLOSED
+        );
     }
 }

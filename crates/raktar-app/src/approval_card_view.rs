@@ -671,7 +671,7 @@ fn render_plain_row(
 
 fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
     let kind = ApprovalKind::from_wire(&approval.kind);
-    let status = status_text(&approval.status);
+    let status = approval_status_text(approval);
     let request_id = approval.request_id.clone();
     div()
         .flex()
@@ -688,6 +688,13 @@ fn plain_row_header(approval: &ApprovalRow, context: &RenderContext) -> Div {
                 .text_color(rgb(context.theme.palette.muted_foreground))
                 .child(text)
         }))
+}
+
+fn approval_status_text(approval: &ApprovalRow) -> Option<&'static str> {
+    if approval.is_declined() {
+        return Some(crate::tool_row_texts::STATE_DECLINED);
+    }
+    status_text(&approval.status)
 }
 
 fn status_text(status: &str) -> Option<&'static str> {

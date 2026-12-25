@@ -382,7 +382,10 @@ pub(super) fn build_group_fold(
         } else {
             format!("{}, {summary}", display.label)
         };
-        let aria_label = with_end_state(name, group);
+        let aria_label = match display.state_mark {
+            Some(mark) => format!("{name}, {}", mark.word()),
+            None => with_end_state(name, group),
+        };
         return (
             FoldRow {
                 item_id: key.to_string(),
@@ -412,11 +415,12 @@ pub(super) fn build_group_fold(
     )
 }
 
-// The screen shows no mark, so the name alone tells how the last call ended.
+// The screen shows no mark, so the name alone tells how the last row ended.
 fn with_end_state(name: String, group: &[GroupMember<'_>]) -> String {
-    let word = match group.iter().rev().find_map(GroupMember::as_tool) {
-        Some(tool) if tool_failed(tool) => texts::STATE_FAILED,
-        Some(tool) if tool_declined(tool) => texts::STATE_DECLINED,
+    let word = match group.last() {
+        Some(GroupMember::Tool(tool)) if tool_failed(tool) => texts::STATE_FAILED,
+        Some(GroupMember::Tool(tool)) if tool_declined(tool) => texts::STATE_DECLINED,
+        Some(GroupMember::Approval(approval)) if approval.is_declined() => texts::STATE_DECLINED,
         _ => return name,
     };
     format!("{name}, {word}")

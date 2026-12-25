@@ -96,6 +96,7 @@ struct RowIndex<'a> {
     rows_by_run: HashMap<&'a str, Vec<(usize, &'a TimelineRow)>>,
     final_index_by_run: HashMap<&'a str, usize>,
     row_ids: HashSet<&'a str>,
+    tool_row_ids: HashSet<&'a str>,
 }
 
 impl<'a> RowIndex<'a> {
@@ -105,9 +106,13 @@ impl<'a> RowIndex<'a> {
             rows_by_run: HashMap::new(),
             final_index_by_run: HashMap::new(),
             row_ids: HashSet::new(),
+            tool_row_ids: HashSet::new(),
         };
         for (position, row) in base_rows.iter().enumerate() {
             index.row_ids.insert(row.item_id());
+            if let TimelineRow::Tool(tool) = row {
+                index.tool_row_ids.insert(tool.item_id.as_str());
+            }
             let Some(run_id) = row_run_id(row) else {
                 continue;
             };
@@ -328,6 +333,7 @@ fn ended_plans_with_cut(
                 final_index: index.final_index_by_run.get(info.run_id.as_str()).copied(),
                 first_row: index.first_row_by_run.get(info.run_id.as_str()).copied(),
                 row_ids: &index.row_ids,
+                tool_row_ids: &index.tool_row_ids,
                 open_folds,
                 presented_stop,
                 cut_members,
@@ -379,6 +385,7 @@ fn ended_row_visibility(
     index: usize,
     final_index: Option<usize>,
     cut_members: &HashSet<String>,
+    tool_row_ids: &HashSet<&str>,
 ) -> EndedVisibility {
     if cut_members.contains(row.item_id()) {
         return HIDE_VISIBILITY;
@@ -391,12 +398,27 @@ fn ended_row_visibility(
         TimelineRow::Assistant(_) if final_index == Some(index) => KEEP_VISIBILITY,
         TimelineRow::Assistant(_) => HIDE_VISIBILITY,
         TimelineRow::Approval(approval) if approval.shows_card() => KEEP_VISIBILITY,
-        TimelineRow::Approval(approval) if below_final && approval.status == STATUS_FAILED => {
+        TimelineRow::Approval(approval)
+            if below_final
+                && (approval.status == STATUS_FAILED
+                    || (approval.is_declined()
+                        && !approval_has_call_row(approval, tool_row_ids))) =>
+        {
             STANDALONE_VISIBILITY
         }
         TimelineRow::Approval(_) => HIDE_VISIBILITY,
         TimelineRow::Tool(tool) => ended_tool_visibility(tool, below_final),
     }
+}
+
+fn approval_has_call_row(
+    approval: &crate::approval_card::ApprovalRow,
+    tool_row_ids: &HashSet<&str>,
+) -> bool {
+    approval
+        .tool_item_id
+        .as_deref()
+        .is_some_and(|id| tool_row_ids.contains(id))
 }
 
 fn ended_tool_visibility(tool: &ToolRow, below_final: bool) -> EndedVisibility {

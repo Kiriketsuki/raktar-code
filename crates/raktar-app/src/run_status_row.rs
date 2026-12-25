@@ -684,10 +684,13 @@ mod tests {
     #[test]
     fn b76_b78_append_thinking_row_allows_declined_completed_or_declined_call() {
         let working = run("r1", 1, "running", "t");
-        for status in ["completed", "declined"] {
+        let cases = [
+            ("completed", HashSet::from(["i1".to_string()])),
+            ("declined", HashSet::new()),
+        ];
+        for (status, declined) in cases {
             let item = thinking_item("command", status, json!({"title": "cmd"}));
             let refs = [&item];
-            let declined = HashSet::from(["i1".to_string()]);
             let mut rows = Vec::new();
             append_thinking_row(
                 &mut rows,

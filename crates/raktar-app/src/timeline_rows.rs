@@ -50,6 +50,8 @@ const DETAIL_FIELD: &str = "detail";
 const PATHS_UNKNOWN_FIELD: &str = "paths_unknown";
 const REASON_FIELD: &str = "reason";
 const ANSWER_STATE_FIELD: &str = "answer_state";
+const APPROVAL_DECISION_FIELD: &str = "approval_decision";
+const TOOL_ITEM_ID_FIELD: &str = "tool_item_id";
 
 const ACTIVE_RUN_STATUSES: [&str; 4] = [
     RUN_STATUS_QUEUED,
@@ -663,6 +665,12 @@ fn approval_row(
         status: text_field(item, STATUS_FIELD)
             .unwrap_or_default()
             .to_string(),
+        approval_decision: text_field(body, APPROVAL_DECISION_FIELD)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+        tool_item_id: text_field(body, TOOL_ITEM_ID_FIELD)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
         pending,
     })
 }

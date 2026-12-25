@@ -65,7 +65,12 @@ fn seed_provider(handle: &ShellHandle, fake_agent_bin: &Path) -> Result<(), Stri
         enabled: true,
         display_name: Some(AGENT_NAME.to_string()),
         executable: fake_agent_bin.to_string_lossy().to_string(),
-        arguments: vec!["--turn-script".to_string(), "full".to_string()],
+        arguments: vec![
+            "--turn-script".to_string(),
+            "full".to_string(),
+            "--models".to_string(),
+            "model-a=Alpha".to_string(),
+        ],
         environment_variables: Vec::new(),
     };
     handle

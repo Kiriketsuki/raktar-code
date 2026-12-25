@@ -54,6 +54,10 @@ run_x11_held_key_proof() {
         >"$LOG_DIR/x11-held-key-proof.log" 2>&1 || rc=$?
 
     cleanup_all
+    if [ -d "$proof_work/xdg/raktar-code/logs" ]; then
+        mkdir -p "$LOG_DIR/x11-held-key-server"
+        cp -f "$proof_work/xdg/raktar-code/logs/"* "$LOG_DIR/x11-held-key-server/" 2>/dev/null || true
+    fi
     if [ "$rc" -ne 0 ]; then
         failure_add "X11 held-key proof exited with code $rc."
         return 1

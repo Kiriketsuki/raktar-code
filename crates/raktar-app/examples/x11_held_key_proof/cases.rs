@@ -92,7 +92,11 @@ pub(crate) fn trigger_approval_turn(
         thread::sleep(Duration::from_millis(POLL_MS));
     }
     if !pending_seen {
-        return Err(format!("timed out waiting for pending approval on {word}"));
+        let snap = store.snapshot().unwrap_or_default();
+        return Err(format!(
+            "timed out waiting for pending approval on {word} (pending={}, ended={}, runs={})",
+            snap.approvals_pending, snap.approvals_ended, snap.runs_created
+        ));
     }
     thread::sleep(Duration::from_millis(APPROVAL_HOLDBACK_CLEAR_MS));
     let tag_deadline = Instant::now() + Duration::from_secs(APPROVAL_WAIT_SECONDS);

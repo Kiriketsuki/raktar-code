@@ -389,7 +389,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
         "status": "completed",
         "body": {
             "title": "Run checks",
-            "command": "cargo test",
+            "input": "cargo test",
             "output": "long command output text"
         },
         "updated_at": "2026-12-25T07:00:02Z"
@@ -440,7 +440,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
         "status": "completed",
         "body": {
             "title": "Run checks",
-            "command": "cargo test",
+            "input": "cargo test",
             "output": "ok"
         },
         "updated_at": "2026-12-25T07:00:02Z"
@@ -459,7 +459,10 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
         false,
         None,
     );
-    let _ = model.apply_thread_data(Some(&data_shrunk_tool));
+    assert!(
+        !model.apply_thread_data(Some(&data_shrunk_tool)),
+        "detail-only output shrink must keep ToolRow equal"
+    );
     assert!(
         !model.has_selection(),
         "detail-only snapshot shrink must clamp and clear selection"
@@ -483,7 +486,7 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
             "status": "completed",
             "body": {
                 "title": "Run checks",
-                "command": "cargo test"
+                "input": "cargo test"
             },
             "updated_at": "2026-12-25T07:00:02Z"
         }),
@@ -491,7 +494,10 @@ fn b62_a14_11_a14_07_model_reconciles_open_tool_detail_only_and_open_reasoning_s
     let mut data_override_drop = tool_restored.clone();
     data_override_drop.revision = 4;
     data_override_drop.item_overrides = Some(Arc::new(tool_drop_overrides.clone()));
-    let _ = model.apply_thread_data(Some(&data_override_drop));
+    assert!(
+        !model.apply_thread_data(Some(&data_override_drop)),
+        "detail-only override drop with input kept must keep ToolRow equal"
+    );
     assert!(
         !model.has_selection() && !model.is_selecting(),
         "detail-only override dropping output block must clear selection and stop drag"

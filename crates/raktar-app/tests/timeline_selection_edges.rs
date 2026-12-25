@@ -502,7 +502,7 @@ fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
         "status": "completed",
         "body": {
             "title": "Run checks",
-            "command": "cargo test",
+            "input": "cargo test",
             "output": "long command output text"
         },
         "updated_at": "2026-12-25T07:00:02Z"
@@ -535,7 +535,10 @@ fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
         view.timeline_has_selection(cx) && view.timeline_is_dragging(cx)
     }));
 
-    // Detail-only update drops output while header/command stay the same: view syncs and clears.
+    // Detail-only update drops output while input stays: ToolRow stays equal and view syncs.
+    let renders_before = with_main_view(&mut visual, window, |view, _, cx| {
+        view.timeline_render_count(cx)
+    });
     let tool_no_output = json!({
         "item_id": "tool-1",
         "thread_id": "t1",
@@ -545,7 +548,7 @@ fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
         "status": "completed",
         "body": {
             "title": "Run checks",
-            "command": "cargo test"
+            "input": "cargo test"
         },
         "updated_at": "2026-12-25T07:00:02Z"
     });
@@ -564,10 +567,33 @@ fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
     });
     support::draw(&mut visual);
     assert!(with_main_view(&mut visual, window, |view, _, cx| {
-        !view.timeline_has_selection(cx) && !view.timeline_is_dragging(cx)
+        !view.timeline_has_selection(cx)
+            && !view.timeline_is_dragging(cx)
+            && view.timeline_render_count(cx) > renders_before
     }));
+    visual.simulate_mouse_move(
+        point(a1.right() - px(INSET_X), a1.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    support::draw(&mut visual);
+    assert!(
+        with_main_view(&mut visual, window, |view, _, cx| {
+            !view.timeline_has_selection(cx) && !view.timeline_is_dragging(cx)
+        }),
+        "left-pressed mouse move after detail-only clear must not revive drag"
+    );
+    visual.simulate_mouse_up(
+        point(a1.right() - px(INSET_X), a1.center().y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
 
     // Capture-phase MouseUpEvent finishes drag without swallowing mouse-up for controls below.
+    assert!(
+        support::bounds_of(&mut visual, "timeline-tool-detail-tool-1").is_some(),
+        "tool detail with input must stay open before capture mouse-up check"
+    );
     let header_again =
         support::bounds_of(&mut visual, "timeline-tool-header-tool-1").expect("header again");
     visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
@@ -581,6 +607,10 @@ fn b62_a14_11_a14_07_detail_only_tool_shrink_and_capture_mouse_up_passthrough(
     assert!(with_main_view(&mut visual, window, |view, _, cx| {
         !view.timeline_is_dragging(cx)
     }));
+    assert!(
+        support::bounds_of(&mut visual, "timeline-tool-detail-tool-1").is_some(),
+        "tool detail must still be open before header click"
+    );
     visual.simulate_click(header_again.center(), Modifiers::none());
     support::draw(&mut visual);
     assert!(

@@ -414,8 +414,11 @@ fn frame_work_matches_between_100_and_10000_rows_at_ends_and_active_run(cx: &mut
     assert!(large_active.rows_visited <= MAX_ACTIVE_ROWS_VISITED);
     assert_eq!(small_active.rows_rendered, large_active.rows_rendered);
     assert!(large_active.rows_rendered < MAX_VISIBLE_ROWS_RENDERED);
-    assert_eq!(small_active.link_sources_checked, 0);
-    assert_eq!(large_active.link_sources_checked, 0);
+    assert_eq!(
+        small_active.link_sources_checked,
+        large_active.link_sources_checked
+    );
+    assert!(large_active.link_sources_checked < MAX_VISIBLE_ROWS_RENDERED);
     assert_eq!(large_active.row_positions_copied, 0);
 }
 

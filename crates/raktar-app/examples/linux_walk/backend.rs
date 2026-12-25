@@ -72,7 +72,6 @@ pub enum Key {
     CtrlA,
     CtrlC,
     CtrlV,
-    AltF4,
 }
 
 pub struct DisplayBackend {
@@ -495,7 +494,6 @@ impl DisplayBackend {
             Key::CtrlA => "ctrl+a",
             Key::CtrlC => "ctrl+c",
             Key::CtrlV => "ctrl+v",
-            Key::AltF4 => "Alt+F4",
         };
         let status = self
             .tool_cmd("xdotool")
@@ -538,9 +536,6 @@ impl DisplayBackend {
             }
             Key::CtrlV => {
                 cmd.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
-            }
-            Key::AltF4 => {
-                cmd.args(["-M", "alt", "-k", "F4", "-m", "alt"]);
             }
         }
         cmd.args(["-s", WTYPE_POST_MS]);

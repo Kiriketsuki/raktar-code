@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Background, Bounds, Context, Modifiers, Pixels, Quad,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, rgb,
+    AnyWindowHandle, App, Background, Bounds, Context, Modifiers, Pixels, Quad, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, point, rgb,
 };
 use raktar_app::add_step_model::{
     AddStepModel, AddStepRefusal, ProjectCreateCall, ProjectCreateRequest,

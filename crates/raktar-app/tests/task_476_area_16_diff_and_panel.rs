@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, AppContext, Background, Bounds, Hsla, Modifiers, MouseButton, Pixels, Quad,
+    AnyWindowHandle, Background, Bounds, Hsla, Modifiers, MouseButton, Pixels, Quad,
     TestAppContext, VisualTestContext, point, px, rgb,
 };
 use raktar_app::code_tokenizer::{CodeLanguage, TokenKind};

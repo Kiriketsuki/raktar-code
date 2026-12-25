@@ -23,6 +23,7 @@ use serde_json::Value;
 use support::file_preview::*;
 
 const WORK_FOLDER: &str = "/work";
+const FIRST_TAB_ID: &str = "work-panel-tab-0";
 const LONG_LINE_COUNT: usize = 120;
 const TRUNCATED_LINE_COUNT: usize = 80;
 const SHORT_TEXT_WIDTH: usize = 16;
@@ -75,7 +76,7 @@ fn first_visible_line_number(tree: &str, prefix: &str) -> Option<usize> {
         .min()
 }
 
-fn click_tab_title(visual: &mut VisualTestContext, selector: &str) {
+fn click_tab_title(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual.debug_bounds(selector).expect("tab bounds");
     let x = bounds.origin.x.as_f32() + TAB_TITLE_CLICK_OFFSET_X;
     let y = bounds.origin.y.as_f32() + bounds.size.height.as_f32() / 2.0;
@@ -351,8 +352,8 @@ fn task_476_16_a29_02_switch_back_keeps_last_text_until_reply_arrives(cx: &mut T
     assert!(tree_b.contains("beta-text"));
     assert!(!tree_b.contains("alpha-old-text"));
 
-    let tab_a_id = work_panel_tab_id(0);
-    click_tab_title(&mut visual, &tab_a_id);
+    assert_eq!(work_panel_tab_id(0), FIRST_TAB_ID);
+    click_tab_title(&mut visual, FIRST_TAB_ID);
     let read_a2 = preview_read_number(&mut visual, window, "a.txt");
     assert!(read_a2 > read_b);
     assert!(visual.debug_bounds(FILE_PREVIEW_LINES_ID).is_some());

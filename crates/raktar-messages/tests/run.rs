@@ -1,7 +1,8 @@
 use raktar_messages::{
-    ApprovalRequestEnd, ApprovalRequestOutcome, AttemptRecord, ErrorKind, FromValue, MessageError,
-    PendingRequestSummary, QueuedMessage, RunRecord, ToValue, VALUE_VERSION, Value, from_text,
-    record_field, to_text, write,
+    APPROVAL_ANSWER_STATE_LIVE, APPROVAL_REQUEST_STATE_PENDING, ApprovalRequestEnd,
+    ApprovalRequestOutcome, ApprovalRequestRecord, AttemptRecord, ErrorKind, FromValue,
+    MessageError, PendingRequestSummary, QueuedMessage, REQUEST_KIND_COMMAND, RunRecord, ToValue,
+    VALUE_VERSION, Value, from_text, record_field, to_text, write,
 };
 
 const TIME_1: &str = "2026-12-21T16:00:00Z";
@@ -184,4 +185,37 @@ fn b21_run_record_round_trips_steer_when_running() {
     let decoded: RunRecord =
         from_text(&legacy_text).expect("decode run without steer_when_running");
     assert!(!decoded.steer_when_running);
+}
+
+fn sample_approval_request(reason: Option<&str>) -> ApprovalRequestRecord {
+    ApprovalRequestRecord {
+        request_id: "request-1".to_string(),
+        kind: REQUEST_KIND_COMMAND.to_string(),
+        state: APPROVAL_REQUEST_STATE_PENDING.to_string(),
+        approval_decision: None,
+        answer_state: APPROVAL_ANSWER_STATE_LIVE.to_string(),
+        reason: reason.map(str::to_string),
+        created_at: TIME_1.to_string(),
+        resolved_at: None,
+    }
+}
+
+#[test]
+// Spec 12 B1, B4, B19 and B21: approval request record codec round trip for reason.
+fn spec12_b1_b4_approval_request_record_round_trips_reason_and_omits_when_none() {
+    let with_reason = sample_approval_request(Some("Need to run tests."));
+    assert_round_trip(&with_reason);
+    assert_eq!(
+        record_field(&with_reason.to_value(), "reason"),
+        Ok(&Value::Text("Need to run tests.".to_string()))
+    );
+
+    let without_reason = sample_approval_request(None);
+    assert_round_trip(&without_reason);
+    assert!(record_field(&without_reason.to_value(), "reason").is_err());
+
+    let legacy_text = remove_field(&with_reason, "reason");
+    let decoded: ApprovalRequestRecord =
+        from_text(&legacy_text).expect("decode approval request without reason");
+    assert_eq!(decoded, without_reason);
 }

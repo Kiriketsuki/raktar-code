@@ -12,6 +12,7 @@ pub const SEND_DISABLED_BLANK: &str = "Disabled. Enter a message to send.";
 pub const SEND_DISABLED_CONNECTION: &str = "Disabled. The local connection is not ready.";
 pub const SEND_DISABLED_PROVIDER: &str = "Disabled. No agent is available.";
 pub const SEND_DISABLED_SCOPE: &str = "Disabled. This connection cannot change threads.";
+pub const SEND_NO_OPERATE_REASON: &str = "the session lacks permission to change threads";
 pub const SEND_DISABLED_PROJECT: &str = "The project is not available.";
 pub const SEND_DISABLED_MODE_PENDING: &str = "Disabled. The app changes the permission mode first.";
 pub const SEND_DISABLED_THREAD_LOADING: &str = "Disabled. The thread data is not ready.";

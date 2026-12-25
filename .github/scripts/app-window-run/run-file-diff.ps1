@@ -15,6 +15,8 @@ $FileDiffToolHeaderPrefix = 'timeline-tool-header-'
 $FileDiffOpenButtonPrefix = 'timeline-tool-diff-'
 $FileDiffLinesId = 'file-diff-lines'
 $FileDiffLayoutId = 'file-diff-layout'
+$FileDiffSplitLabel = 'Split'
+$FileDiffNodeProbeTimeoutSeconds = 0.5
 $FileDiffOneColumnStem = 'file-diff-one-column'
 $FileDiffTwoColumnsStem = 'file-diff-two-columns'
 $FileDiffFoldTimeoutSeconds = 15
@@ -211,6 +213,43 @@ function Save-FileDiffPicture {
     }
 }
 
+function Test-LayoutNodeIsSplit {
+    param($Node)
+    if ($null -eq $Node) {
+        return $false
+    }
+    try {
+        $pattern = $null
+        if ($Node.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+            if ($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+                return $true
+            }
+        }
+        $name = [string]$Node.Current.Name
+        if ($name -and $name.IndexOf($FileDiffSplitLabel, [System.StringComparison]::Ordinal) -ge 0) {
+            return $true
+        }
+    } catch {
+        # Retry when the node updates between reads.
+    }
+    return $false
+}
+
+function Wait-FileDiffSplitLayout {
+    param([IntPtr]$Handle, [double]$TimeoutSeconds)
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $node = Get-AppAccessibilityNode -Handle $Handle -AutomationId $FileDiffLayoutId -TimeoutSeconds $FileDiffNodeProbeTimeoutSeconds
+        if (Test-LayoutNodeIsSplit -Node $node) {
+            return $true
+        }
+        Start-Sleep -Milliseconds $FileDiffPollMilliseconds
+    }
+    return $false
+}
+
 function Capture-FileDiffViews {
     param([IntPtr]$Handle, [string]$ArtifactRoot)
     if (-not (Open-FileDiffFromTimeline -Handle $Handle)) {
@@ -222,7 +261,10 @@ function Capture-FileDiffViews {
     if (-not (Send-NodeClick -Handle $Handle -Node $layoutButton -Label "$FileDiffStepLabel layout toggle")) {
         return
     }
-    Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+    if (-not (Wait-FileDiffSplitLayout -Handle $Handle -TimeoutSeconds $FileDiffControlTimeoutSeconds)) {
+        Add-Failure "${FileDiffStepLabel}: layout toggle $FileDiffLayoutId did not enter $FileDiffSplitLabel state."
+        return
+    }
     $linesAfter = Get-AppAccessibilityNode -Handle $Handle -AutomationId $FileDiffLinesId -TimeoutSeconds $FileDiffControlTimeoutSeconds
     if ($null -eq $linesAfter) {
         Add-Failure "${FileDiffStepLabel}: diff lines node $FileDiffLinesId disappeared after layout toggle."

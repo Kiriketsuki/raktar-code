@@ -318,28 +318,11 @@ impl MainWindow {
             view.restore_focus_after_loss(window, cx);
         });
         self._subscriptions.push(focus_lost);
-        let timeline = self.timeline.clone();
-        let timeline_answer = cx.subscribe(
-            &timeline,
-            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
-                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
-            },
-        );
-        self._subscriptions.push(timeline_answer);
+        self.install_timeline_events(window, cx);
         self.install_drafts(window, cx);
         self.install_chooser_events(cx);
         self.install_add_step_events(window, cx);
         self.install_providers_events(window, cx);
-        let timeline_events = cx.subscribe_in(
-            &self.timeline,
-            window,
-            |this, _timeline, event: &TimelineEvent, window, cx| match event {
-                TimelineEvent::OpenDiffFile(path) => {
-                    this.open_work_panel_diff_file(path, window, cx);
-                }
-            },
-        );
-        self._subscriptions.push(timeline_events);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             view.on_window_activation(window, cx);
         });
@@ -357,6 +340,27 @@ impl MainWindow {
         self.apply_window_title(window);
         // Window shortcuts dispatch from the focused node, so start at the root.
         window.focus(&self.root_focus, cx);
+    }
+
+    fn install_timeline_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let timeline = self.timeline.clone();
+        let timeline_answer = cx.subscribe(
+            &timeline,
+            |view, _timeline, event: &crate::approval_view::ApprovalAnswerStarted, cx| {
+                view.on_other_approval_answer_started(&event.thread_id, &event.request_id, cx);
+            },
+        );
+        self._subscriptions.push(timeline_answer);
+        let timeline_events = cx.subscribe_in(
+            &self.timeline,
+            window,
+            |this, _timeline, event: &TimelineEvent, window, cx| match event {
+                TimelineEvent::OpenDiffFile(path) => {
+                    this.open_work_panel_diff_file(path, window, cx);
+                }
+            },
+        );
+        self._subscriptions.push(timeline_events);
     }
 
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

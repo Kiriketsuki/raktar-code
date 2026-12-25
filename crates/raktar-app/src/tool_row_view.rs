@@ -11,7 +11,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, px, rgb,
 };
 
-use crate::approval_card_view::ApprovalDisplay;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::message_text_view::MessageTextView;
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
@@ -27,7 +26,7 @@ use crate::timeline_view::TimelineView;
 use crate::timeline_view_parts::ensure_focus_in;
 use crate::tool_row_detail::detail_height;
 use crate::tool_row_diff_controls::{
-    build_diff_displays, changed_files_block_height, detail_body, has_file_change_diffs,
+    DiffControlsCache, cached_diff_controls, detail_body, has_file_change_diffs,
 };
 use crate::tool_row_texts as texts;
 use crate::tool_rows::{ToolDetail, ToolRow, ToolRowKind, ToolStateMark};
@@ -43,6 +42,7 @@ pub(crate) struct ToolViewState {
     pub(crate) reasoning_overflow: Rc<RefCell<HashMap<String, bool>>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
     pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
+    pub(crate) diff_controls: Rc<RefCell<DiffControlsCache>>,
     pub(crate) timer: Option<Task<()>>,
     pub(crate) timer_active: bool,
     pub(crate) timer_generation: u64,
@@ -57,6 +57,7 @@ impl ToolViewState {
             reasoning_overflow: Rc::new(RefCell::new(HashMap::new())),
             scroll: Rc::new(RefCell::new(HashMap::new())),
             scroll_bars: Rc::new(RefCell::new(HashMap::new())),
+            diff_controls: Rc::new(RefCell::new(DiffControlsCache::new())),
             timer: None,
             timer_active: false,
             timer_generation: 0,
@@ -70,6 +71,7 @@ impl ToolViewState {
         self.reasoning_overflow.borrow_mut().clear();
         self.scroll.borrow_mut().clear();
         self.scroll_bars.borrow_mut().clear();
+        self.diff_controls.borrow_mut().clear();
         self.timer = None;
         self.timer_active = false;
         self.timer_generation = self.timer_generation.wrapping_add(1);
@@ -81,6 +83,7 @@ impl ToolViewState {
         self.scroll_bars
             .borrow_mut()
             .retain(|id, _| open_rows.contains(id));
+        self.diff_controls.borrow_mut().retain_open(open_rows);
         let details = open_rows
             .iter()
             .filter_map(|id| model.tool_detail(id).map(|text| (id.clone(), text)))
@@ -99,6 +102,7 @@ impl ToolViewState {
             reasoning_overflow: self.reasoning_overflow.clone(),
             scroll: self.scroll.clone(),
             scroll_bars: self.scroll_bars.clone(),
+            diff_controls: self.diff_controls.clone(),
         }
     }
 }
@@ -112,6 +116,7 @@ pub(crate) struct ToolRenderState {
     pub(crate) reasoning_overflow: Rc<RefCell<HashMap<String, bool>>>,
     pub(crate) scroll: Rc<RefCell<HashMap<String, ScrollHandle>>>,
     pub(crate) scroll_bars: Rc<RefCell<HashMap<String, Entity<ScrollBarView>>>>,
+    pub(crate) diff_controls: Rc<RefCell<DiffControlsCache>>,
 }
 
 pub(crate) fn render_tool_row(
@@ -588,14 +593,11 @@ fn planned_or_plain_detail(
     let id = row.item_id.as_str();
     let handle = scroll_handle(context, id);
     let width = detail_content_width(context);
-    let diff_items = if has_file_change_diffs(row) {
-        build_diff_displays(&row.changed_files, &context.theme)
-    } else {
-        Vec::new()
-    };
+    let (diff_items, diff_h) = cached_diff_controls(row, context, window, width);
     let has_diff_controls = !diff_items.is_empty();
-    let overflows = detail_overflows(context, window, id, detail, &diff_items, width);
-    let body = detail_body(id, detail, diff_items, context, cx);
+    let diff_height = has_diff_controls.then_some(diff_h);
+    let overflows = detail_overflows(context, window, id, detail, diff_height, width);
+    let body = detail_body(id, detail, &diff_items, context, cx);
     let focus_key = format!("tool-detail:{id}");
     let spec = ScrollBoxSpec {
         id,
@@ -613,19 +615,18 @@ fn detail_overflows(
     window: &Window,
     id: &str,
     detail: Option<&ToolDetail>,
-    diff_items: &[(String, ApprovalDisplay)],
+    diff_h: Option<f32>,
     width: f32,
 ) -> bool {
     let detail_h = detail.map_or(0.0, |content| {
         cached_detail_height(context, window, id, content, width)
     });
-    let diff_h = changed_files_block_height(window, diff_items, width);
-    let gap = if detail.is_some() && !diff_items.is_empty() {
+    let gap = if detail.is_some() && diff_h.is_some() {
         TIMELINE_TEXT_LINE_HEIGHT
     } else {
         0.0
     };
-    detail_h + gap + diff_h > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
+    detail_h + gap + diff_h.unwrap_or(0.0) > TIMELINE_TOOL_DETAIL_MAX_HEIGHT
 }
 
 // Counts the same texts, fonts and gaps as `detail_section` draws.

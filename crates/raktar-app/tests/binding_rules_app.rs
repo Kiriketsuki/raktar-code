@@ -1,5 +1,9 @@
 //! Integration tests for app keyboard binding rules of spec 15.
 
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
 use raktar_app::binding_condition::{
     BindingConditionContext, CONDITION_MAX_BRACKET_DEPTH, CONDITION_MAX_NOT_RUN,
     condition_is_readable, conditions_equal, evaluate_condition,
@@ -14,16 +18,11 @@ use raktar_app::binding_problem_notice::{
 };
 use raktar_app::environment_bindings::{
     CLOSE_PANEL_TAB_ACTION, DEFAULT_BINDING_DEFS, KeyboardBindingProblem, KeyboardBindingRule,
-    KeyboardBindings, NEW_THREAD_ACTION, SIDEBAR_SHOW_HIDE_ACTION, STOP_WORK_ACTION,
-    WORK_PANEL_SHOW_HIDE_ACTION, parse_chord,
+    KeyboardBindings, NEW_THREAD_ACTION, SIDEBAR_SHOW_HIDE_ACTION, SLICE_ONE_EDITABLE_ACTIONS,
+    STOP_WORK_ACTION, WORK_PANEL_SHOW_HIDE_ACTION, parse_chord,
 };
 use raktar_app::notices::NoticeKind;
 use raktar_app::shortcuts::Platform;
-use raktar_core::binding_rules::{
-    BindingPlatform, BindingRule, binding_for_chord as core_binding_for_chord,
-    default_bindings as core_default_bindings, evaluate_condition as core_evaluate_condition,
-    reset_default_binding as core_reset_default_binding,
-};
 
 fn app_rule(action: &str, chord: &str, condition: Option<&str>) -> KeyboardBindingRule {
     KeyboardBindingRule {
@@ -33,20 +32,91 @@ fn app_rule(action: &str, chord: &str, condition: Option<&str>) -> KeyboardBindi
     }
 }
 
-fn core_rule(rule: &KeyboardBindingRule) -> BindingRule {
-    BindingRule {
-        action: rule.action.clone(),
-        chord: rule.chord.clone(),
-        condition: rule.condition.clone(),
-    }
+fn core_binding_rules_source() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../raktar-core/src/binding_rules.rs");
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
-fn to_app_rule(rule: &BindingRule) -> KeyboardBindingRule {
-    KeyboardBindingRule {
-        action: rule.action.clone(),
-        chord: rule.chord.clone(),
-        condition: rule.condition.clone(),
+fn parse_core_str_consts(source: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("pub const ") else {
+            continue;
+        };
+        let Some((name, tail)) = rest.split_once(": &str = \"") else {
+            continue;
+        };
+        if let Some((value, _)) = tail.split_once("\";") {
+            map.insert(name.trim().to_string(), value.to_string());
+        }
     }
+    map
+}
+
+fn resolve_core_str(token: &str, consts: &HashMap<String, String>) -> String {
+    let trimmed = token.trim();
+    if let Some(lit) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return lit.to_string();
+    }
+    consts
+        .get(trimmed)
+        .cloned()
+        .unwrap_or_else(|| panic!("unknown core string token {trimmed:?}"))
+}
+
+fn parse_core_default_bindings(source: &str) -> Vec<KeyboardBindingRule> {
+    let consts = parse_core_str_consts(source);
+    let start = source
+        .find("pub const BINDING_ACTIONS:")
+        .expect("BINDING_ACTIONS start");
+    let block = &source[start..];
+    let end = block.find("];").expect("BINDING_ACTIONS end");
+    let body = &block[..end];
+    let mut out = Vec::new();
+    for section in body.split("BindingAction {").skip(1) {
+        let name_after = section.split_once("name:").expect("action name").1;
+        let name_tok = name_after.split_once(',').expect("name comma").0;
+        let action = resolve_core_str(name_tok, &consts);
+        for call in section.split("binding(").skip(1) {
+            let args = take_balanced_args(call);
+            let (chord_tok, cond_tok) = args.split_once(',').expect("chord and condition");
+            let chord = resolve_core_str(chord_tok, &consts);
+            let cond_trimmed = cond_tok.trim().trim_end_matches(',').trim();
+            let condition = if cond_trimmed == "None" {
+                None
+            } else {
+                let inner = cond_trimmed
+                    .strip_prefix("Some(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .expect("Some condition");
+                Some(resolve_core_str(inner, &consts))
+            };
+            out.push(KeyboardBindingRule {
+                action: action.clone(),
+                chord,
+                condition,
+            });
+        }
+    }
+    out
+}
+
+fn take_balanced_args(call: &str) -> &str {
+    let mut depth = 1_usize;
+    for (idx, ch) in call.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &call[..idx];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed binding(...) call")
 }
 
 fn problem(place: usize, message: &str) -> KeyboardBindingProblem {
@@ -73,14 +143,20 @@ fn mac_cmd_modifiers() -> KeyModifiers {
 
 #[test]
 fn default_binding_defs_match_core_defaults() {
+    let source = core_binding_rules_source();
     let app_defaults = default_binding_rules();
-    let core_defaults = core_default_bindings();
+    let core_defaults = parse_core_default_bindings(&source);
 
     assert_eq!(DEFAULT_BINDING_DEFS.len(), core_defaults.len());
-    assert_eq!(app_defaults.len(), core_defaults.len());
-
-    let core_as_app: Vec<KeyboardBindingRule> = core_defaults.iter().map(to_app_rule).collect();
-    assert_eq!(app_defaults, core_as_app);
+    assert_eq!(app_defaults, core_defaults);
+    assert!(source.contains(&format!(
+        "CONDITION_MAX_BRACKET_DEPTH: usize = {CONDITION_MAX_BRACKET_DEPTH};"
+    )));
+    assert!(source.contains(&format!(
+        "CONDITION_MAX_NOT_RUN: usize = {CONDITION_MAX_NOT_RUN};"
+    )));
+    assert_eq!(SLICE_ONE_EDITABLE_ACTIONS, &[NEW_THREAD_ACTION]);
+    assert!(source.contains("SLICE_ONE_EDITABLE_ACTIONS: &[&str] = &[NEW_THREAD_ACTION];"));
 
     for def in DEFAULT_BINDING_DEFS {
         let action = ShortcutAction::from_name(def.action);
@@ -146,18 +222,11 @@ fn assert_chord_matches_core(
     assert_eq!(parse_chord(input).is_some(), other_expected.is_some());
 
     let probe_app = [app_rule(NEW_THREAD_ACTION, input, None)];
-    let probe_core = [BindingRule {
-        action: NEW_THREAD_ACTION.to_string(),
-        chord: input.to_string(),
-        condition: None,
-    }];
     let app_other = binding_for_chord(&probe_app, input, Platform::Other, |_| true);
-    let core_other = core_binding_for_chord(&probe_core, input, BindingPlatform::Other, |_| true);
-    assert_eq!(app_other.is_some(), core_other.is_some());
+    assert_eq!(app_other.is_some(), other_expected.is_some());
 
     let app_mac = binding_for_chord(&probe_app, input, Platform::MacOs, |_| true);
-    let core_mac = core_binding_for_chord(&probe_core, input, BindingPlatform::MacOs, |_| true);
-    assert_eq!(app_mac.is_some(), core_mac.is_some());
+    assert_eq!(app_mac.is_some(), mac_expected.is_some());
 }
 
 #[test]
@@ -356,7 +425,11 @@ fn b152_a42_condition_parsing_and_context_evaluation() {
         assert!(condition_is_readable(expr), "expected readable: {expr}");
         assert_eq!(
             evaluate_condition(expr, |name| terminal.name_is_true(name)),
-            core_evaluate_condition(expr, |name| terminal.name_is_true(name))
+            Some(expected_terminal)
+        );
+        assert_eq!(
+            evaluate_condition(expr, |name| idle.name_is_true(name)),
+            Some(expected_idle)
         );
         assert_eq!(terminal.evaluate_optional(Some(expr)), expected_terminal);
         assert_eq!(idle.evaluate_optional(Some(expr)), expected_idle);
@@ -429,18 +502,18 @@ fn b145_a41_reset_default_binding_matches_core_for_zero_to_three_rules() {
     let extra = app_rule(NEW_THREAD_ACTION, "primary+j", Some("terminal_not_focused"));
 
     let states = vec![
-        vec![],
-        vec![d0.clone()],
-        vec![d1.clone()],
-        vec![d0.clone(), d1.clone()],
-        vec![d0.clone(), d1.clone(), extra],
+        (vec![], d0.clone()),
+        (vec![d0.clone()], d1.clone()),
+        (vec![d1.clone()], d0.clone()),
+        (vec![d0.clone(), d1.clone()], d0.clone()),
+        (vec![d0.clone(), d1.clone(), extra], d0.clone()),
     ];
 
-    for state in states {
-        let core_state: Vec<BindingRule> = state.iter().map(core_rule).collect();
-        let app_reset = reset_default_binding(NEW_THREAD_ACTION, &state);
-        let core_reset = core_reset_default_binding(NEW_THREAD_ACTION, &core_state);
-        assert_eq!(app_reset.as_ref().map(core_rule), core_reset);
+    for (state, expected) in states {
+        assert_eq!(
+            reset_default_binding(NEW_THREAD_ACTION, &state),
+            Some(expected)
+        );
     }
 
     assert!(reset_default_binding("unknown_action", &[]).is_none());

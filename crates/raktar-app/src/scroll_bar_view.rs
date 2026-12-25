@@ -255,6 +255,7 @@ pub struct ScrollBarView {
     source: ScrollSource,
     id: String,
     on_change: Option<ScrollBarCallback>,
+    on_drag_start: Option<ScrollBarCallback>,
     drag: Option<ScrollBarDrag>,
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     _activation: Option<Subscription>,
@@ -270,10 +271,15 @@ impl ScrollBarView {
             source,
             id: id.into(),
             on_change,
+            on_drag_start: None,
             drag: None,
             bounds: Rc::new(RefCell::new(None)),
             _activation: None,
         }
+    }
+
+    pub fn set_on_drag_start(&mut self, callback: ScrollBarCallback) {
+        self.on_drag_start = Some(callback);
     }
 
     pub fn for_owner(source: ScrollSource, id: impl Into<String>, owner: EntityId) -> Self {
@@ -365,6 +371,13 @@ impl ScrollBarView {
         self.start_model_drag(metrics, thumb, y, window, cx);
     }
 
+    fn notify_drag_start(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(callback) = self.on_drag_start.clone() {
+            let app: &mut App = cx;
+            callback(window, app);
+        }
+    }
+
     fn start_custom_drag(
         &mut self,
         target: &Rc<dyn ScrollTarget>,
@@ -381,6 +394,7 @@ impl ScrollBarView {
         };
         if started.is_some() {
             cx.stop_propagation();
+            self.notify_drag_start(window, cx);
             self.notify_change(window, cx);
         }
     }
@@ -413,6 +427,7 @@ impl ScrollBarView {
         }
         self.drag = Some(drag);
         cx.stop_propagation();
+        self.notify_drag_start(window, cx);
         self.notify_change(window, cx);
     }
 

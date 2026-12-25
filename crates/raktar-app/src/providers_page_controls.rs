@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Role, ScrollHandle, Stateful,
-    Toggled, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, Role,
+    ScrollHandle, Stateful, Toggled, Window, div, px, rgb,
 };
 use raktar_client::{CheckRequestInput, ClientError, ProviderRecord};
 
@@ -17,10 +17,15 @@ use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::main_window::{MainWindow, heading_text};
 use crate::providers_form_model::{ProviderAction, ProvidersEvent};
+use crate::providers_form_rows::{RowId, VariableRow};
 use crate::providers_texts as texts;
+use crate::scroll_bar_view::ScrollBarView;
 use crate::settings_controls::render_page_heading;
+use crate::settings_model::SettingsPageId;
 use crate::settings_reset_model::SettingsProblemBanner;
 use crate::settings_reset_texts::{RESET_CONTROL_ARIA_LABEL, RESET_CONTROL_LABEL};
+use crate::settings_scroll::{self, PendingRowScroll};
+use crate::settings_search_model::SettingEntry;
 use crate::settings_texts;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::text_field::TextFieldView;
@@ -33,6 +38,51 @@ const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
 pub const PROVIDERS_RESET_BANNER_ID: &str = "providers-settings-reset-banner";
 pub const PROVIDERS_RESET_TEXT_ID: &str = "providers-settings-reset-text";
 pub const PROVIDERS_RESET_BUTTON_ID: &str = "providers-settings-reset-button";
+pub const ROW_ENABLED_ID: &str = "settings-row-providers-enabled";
+pub const ROW_DISPLAY_NAME_ID: &str = "settings-row-providers-display-name";
+pub const ROW_EXECUTABLE_ID: &str = "settings-row-providers-executable";
+pub const ROW_ARGUMENTS_ID: &str = "settings-row-providers-arguments";
+pub const ROW_VARIABLES_ID: &str = "settings-row-providers-variables";
+
+pub const ENABLED_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_ENABLED_ID,
+    name: texts::ENABLED_LABEL,
+    description: texts::ENABLED_DESCRIPTION,
+};
+pub const DISPLAY_NAME_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_DISPLAY_NAME_ID,
+    name: texts::DISPLAY_NAME_LABEL,
+    description: texts::DISPLAY_NAME_DESCRIPTION,
+};
+pub const EXECUTABLE_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_EXECUTABLE_ID,
+    name: texts::EXECUTABLE_LABEL,
+    description: texts::EXECUTABLE_DESCRIPTION,
+};
+pub const ARGUMENTS_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_ARGUMENTS_ID,
+    name: texts::ARGUMENTS_LABEL,
+    description: texts::ARGUMENTS_DESCRIPTION,
+};
+pub const VARIABLES_ENTRY: SettingEntry = SettingEntry {
+    row_id: ROW_VARIABLES_ID,
+    name: texts::VARIABLES_LABEL,
+    description: texts::VARIABLES_DESCRIPTION,
+};
+
+pub const SEARCH_ENTRIES: &[SettingEntry] = &[
+    ENABLED_ENTRY,
+    DISPLAY_NAME_ENTRY,
+    EXECUTABLE_ENTRY,
+    ARGUMENTS_ENTRY,
+    VARIABLES_ENTRY,
+];
+
+pub(crate) struct RowScrollTarget<'a> {
+    pub(crate) scroll: &'a ScrollHandle,
+    pub(crate) bar: &'a Entity<ScrollBarView>,
+    pub(crate) pending: &'a PendingRowScroll,
+}
 
 pub(crate) fn providers_scroll_box(scroll: &ScrollHandle, theme: &Theme) -> Stateful<Div> {
     div()
@@ -135,15 +185,244 @@ pub(crate) fn section_heading(theme: &Theme, title: &'static str) -> Stateful<Di
 
 pub(crate) fn labeled_field(
     theme: &Theme,
-    label: &'static str,
+    entry: SettingEntry,
+    target: RowScrollTarget<'_>,
     field: Entity<TextFieldView>,
-) -> Div {
-    div()
+) -> AnyElement {
+    let row = setting_row_shell(
+        entry,
+        target,
+        theme.palette,
+        label_element(theme.palette, entry.name),
+        Some(field.into_any_element()),
+    );
+    div().min_w(px(0.0)).flex_1().child(row).into_any_element()
+}
+
+pub(crate) fn switch_setting_row(
+    theme: &Theme,
+    entry: SettingEntry,
+    target: RowScrollTarget<'_>,
+    toggle: impl IntoElement,
+) -> AnyElement {
+    let line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .child(label_element(theme.palette, entry.name))
+        .child(toggle);
+    setting_row_shell(entry, target, theme.palette, line, None)
+}
+
+pub(crate) fn section_setting_row(
+    theme: &Theme,
+    entry: SettingEntry,
+    target: RowScrollTarget<'_>,
+    body: AnyElement,
+) -> AnyElement {
+    setting_row_shell(
+        entry,
+        target,
+        theme.palette,
+        section_heading(theme, entry.name),
+        Some(body),
+    )
+}
+
+fn description_element(
+    palette: crate::theme::Palette,
+    row_id: &'static str,
+    text: &'static str,
+) -> Stateful<Div> {
+    as_accessible_label(div().id(format!("settings-description-{row_id}")), text)
+        .text_size(px(TEXT_SIZE_BODY))
+        .text_color(rgb(palette.muted_foreground))
+        .child(text)
+}
+
+fn setting_row_shell(
+    entry: SettingEntry,
+    target: RowScrollTarget<'_>,
+    palette: crate::theme::Palette,
+    header: impl IntoElement,
+    body: Option<AnyElement>,
+) -> AnyElement {
+    let row_id = entry.row_id;
+    let mut row = div()
+        .id(row_id)
+        .debug_selector(move || row_id.to_string())
+        .relative()
         .flex()
         .flex_col()
         .gap(px(CONTENT_GAP))
-        .child(label_element(theme.palette, label))
-        .child(field)
+        .child(header)
+        .child(description_element(palette, row_id, entry.description));
+    if let Some(body) = body {
+        row = row.child(body);
+    }
+    row.child(settings_scroll::row_scroll_probe(
+        SettingsPageId::Providers,
+        row_id,
+        target.scroll.clone(),
+        target.bar.clone(),
+        target.pending.clone(),
+    ))
+    .into_any_element()
+}
+
+pub(crate) fn add_control(
+    palette: crate::theme::Palette,
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    focus: &FocusHandle,
+    origin: FocusOrigin,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    plain_control(
+        palette,
+        id.to_string(),
+        label.to_string(),
+        label.to_string(),
+        enabled,
+        focus,
+        origin,
+        click,
+    )
+}
+
+pub(crate) fn optional_note(
+    column: Div,
+    palette: crate::theme::Palette,
+    id: &'static str,
+    note: Option<&str>,
+) -> Div {
+    match note {
+        Some(text) => column.child(note_element(palette, id, text.to_string(), true)),
+        None => column,
+    }
+}
+
+pub(crate) fn variable_row_marks(
+    mut column: Div,
+    palette: crate::theme::Palette,
+    row: &VariableRow,
+) -> Div {
+    if row.redacted && row.value.is_empty() {
+        column = column.child(note_element(
+            palette,
+            format!("providers-redacted-mark-{}", row.id),
+            texts::REDACTED_MARK.to_string(),
+            false,
+        ));
+    }
+    if let Some(issue) = row.name_mark {
+        column = column.child(note_element(
+            palette,
+            format!("providers-name-mark-{}", row.id),
+            texts::variable_name_mark_text(issue).to_string(),
+            true,
+        ));
+    }
+    column
+}
+
+pub(crate) fn argument_row_view(
+    palette: crate::theme::Palette,
+    id: RowId,
+    field: Option<Entity<TextFieldView>>,
+    editable: bool,
+    focus: &FocusHandle,
+    origin: FocusOrigin,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let remove = plain_control(
+        palette,
+        format!("providers-remove-argument-{id}"),
+        texts::REMOVE_LABEL.to_string(),
+        texts::REMOVE_ARGUMENT_LABEL.to_string(),
+        editable,
+        focus,
+        origin,
+        click,
+    );
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .children(field)
+        .child(remove)
+        .into_any_element()
+}
+
+pub(crate) fn providers_header_row(
+    palette: crate::theme::Palette,
+    button: Stateful<Div>,
+    checked_text: String,
+) -> AnyElement {
+    let time = note_element(palette, "providers-note-check-time", checked_text, false);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .child(button)
+        .child(time)
+        .into_any_element()
+}
+
+pub(crate) fn providers_body_layout(
+    form: AnyElement,
+    record: AnyElement,
+    stacked: bool,
+) -> AnyElement {
+    let body = div().flex().gap(px(CONTENT_GAP));
+    let body = if stacked {
+        body.flex_col()
+    } else {
+        body.flex_row().items_start()
+    };
+    body.child(form).child(record).into_any_element()
+}
+
+pub(crate) fn variable_controls_line(
+    name: Option<Entity<TextFieldView>>,
+    value: Option<Entity<TextFieldView>>,
+    sensitive: AnyElement,
+    remove: Stateful<Div>,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(CONTENT_GAP))
+        .children(name)
+        .children(value)
+        .child(sensitive)
+        .child(remove)
+}
+
+pub(crate) fn providers_page_shell(
+    page_id: &'static str,
+    content: AnyElement,
+    bar: Entity<ScrollBarView>,
+    on_key: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(page_id)
+        .debug_selector(move || page_id.to_string())
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .on_key_down(on_key)
+        .child(content)
+        .child(bar)
+        .into_any_element()
 }
 
 pub(crate) fn record_field(theme: &Theme, label: &str, value: &str) -> Stateful<Div> {

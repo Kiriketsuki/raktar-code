@@ -4,14 +4,14 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
-    KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
+    KeyDownEvent, Pixels, ShapedLine, SharedString, Subscription, Window, WindowTextSystem, px,
 };
 
 use super::focus_state::{install_text_field_focus, set_composition_state};
 use super::layout::{FieldLayout, LayoutConfig, TextMetrics, VisibleRow};
 use super::model::{FieldMode, ShownRow, TextConfig, TextModel};
 use super::mouse::key_event;
-use super::moves::{KeyModifiers as MoveModifiers, MoveCommand, command_for_key};
+use super::moves::{MoveCommand, command_for_key};
 use super::scroll_bar::{
     cancel_field_scroll_bar, notify_field_scroll_bar, register_focus_subscriptions,
     spawn_field_scroll_bar,
@@ -57,6 +57,7 @@ pub enum TextEvent {
 #[derive(Clone)]
 pub struct TextFieldProps {
     pub label: String,
+    pub placeholder: Option<SharedString>,
     pub width: f32,
     pub max_height: f32,
     pub invalid: bool,
@@ -68,12 +69,18 @@ impl TextFieldProps {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            placeholder: None,
             width: theme::TEXT_FIELD_DEFAULT_WIDTH,
             max_height: theme::TEXT_FIELD_MAX_HEIGHT,
             invalid: false,
             composer_mode: false,
             free_focus: None,
         }
+    }
+
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(text.into());
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -303,6 +310,10 @@ impl TextFieldView {
 
     pub fn value(&self) -> String {
         self.model.borrow().value()
+    }
+
+    pub fn value_equals(&self, other: &str) -> bool {
+        self.model.borrow().value_equals(other)
     }
 
     pub fn cursor(&self) -> Position {
@@ -644,8 +655,9 @@ impl TextFieldView {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let shift = modifiers.shift;
-        let alt = modifiers.alt;
-        let primary = modifiers.secondary(cx);
+        let key_modifiers = super::composer::composer_modifiers(modifiers);
+        let platform = crate::shortcuts::Platform::current();
+        let primary = crate::composer_model::primary_down(key_modifiers, platform);
         if self.props.composer_mode && self.composer_scroll_key(key, modifiers, event.is_held, cx) {
             cx.stop_propagation();
             return;
@@ -663,12 +675,6 @@ impl TextFieldView {
             cx.stop_propagation();
             return;
         }
-        let key_modifiers = MoveModifiers {
-            shift,
-            alt,
-            primary,
-        };
-        let platform = crate::shortcuts::Platform::current();
         let Some(command) = command_for_key(key, key_modifiers, platform) else {
             return;
         };

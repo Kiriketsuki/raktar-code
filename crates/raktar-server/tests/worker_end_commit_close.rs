@@ -32,7 +32,10 @@ const MODELS_TWO: &str = "a=Alpha,b=Beta";
 const MODEL_B: &str = "b";
 const OLD_SESSION_ID: &str = "old-session";
 const DEAD_SESSION_ID: &str = "dead-session";
-const UNEXPECTED_SESSION_ID: &str = "unexpected-session";
+const RUN_COUNTER_FILE: &str = "b208-runs.txt";
+const FALLBACK_FAIL_RUNS: usize = 5;
+const FALLBACK_FAIL_RUNS_ARG: &str = "5";
+const EXPECTED_TOTAL_RUNS: usize = FALLBACK_FAIL_RUNS + 1;
 const LOAD_OLD_SESSION_LINE: &str = "session/load id=old-session";
 const SESSION_NEW_LINE: &str = "session/new";
 const PROMPT_LINE: &str = "session/prompt";
@@ -175,13 +178,23 @@ async fn save_load_session_agent(
     save_logged_agent(rig, command_id, &flags).await;
 }
 
+fn thread_worker_id(rig: &WorkerRig) -> String {
+    rig.workers
+        .snapshot()
+        .conversations
+        .iter()
+        .find(|conversation| conversation.thread_id == THREAD_ID)
+        .and_then(|conversation| conversation.worker_id.clone())
+        .expect("thread worker id")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-// Spec 05 B208 and B210. Fallback then transport close clears pending open before reactivation.
+// Spec 05 B208 and B210. Fallback then transport close clears pending open on the same worker.
 async fn spec05_b208_b210_fallback_then_transport_close_reactivates_old_conversation_cleanly() {
     let rig = start_rig("worker-end-b208-stale-pending", fast_config()).await;
     let log1 = turn_support::request_log(&rig, "req-1.txt");
     let log2 = turn_support::request_log(&rig, "req-2.txt");
-    let log3 = turn_support::request_log(&rig, "req-3.txt");
+    let runs = turn_support::log_path(&rig.home, RUN_COUNTER_FILE);
     save_load_session_agent(&rig, "cmd-agent-1", OLD_SESSION_ID, &log1, &[]).await;
     turn_support::seed_ready_with_model(&rig, PROJECT_ID, THREAD_ID, MODEL_B).await;
     let run1 = send_turn(&rig, 1).await;
@@ -192,18 +205,31 @@ async fn spec05_b208_b210_fallback_then_transport_close_reactivates_old_conversa
         "cmd-agent-2",
         DEAD_SESSION_ID,
         &log2,
-        &["--fail-load", "--exit-on-set-config", "1"],
+        &[
+            "--run-counter",
+            &runs,
+            "--fail-load-runs",
+            FALLBACK_FAIL_RUNS_ARG,
+            "--exit-on-set-config-runs",
+            FALLBACK_FAIL_RUNS_ARG,
+        ],
     )
     .await;
     let run2 = send_turn(&rig, 2).await;
     turn_support::wait_run_status(&rig, THREAD_ID, &run2, THREAD_STATUS_FAILED).await;
+    let worker_id_after_run2 = thread_worker_id(&rig);
+    assert_eq!(turn_support::counter_lines(&runs), FALLBACK_FAIL_RUNS);
     assert_old_session_kept(&rig).await;
-    save_load_session_agent(&rig, "cmd-agent-3", UNEXPECTED_SESSION_ID, &log3, &[]).await;
     let run3 = send_turn(&rig, 3).await;
     let projection =
         turn_support::wait_run_status(&rig, THREAD_ID, &run3, THREAD_STATUS_COMPLETED).await;
-    assert_eq!(count_log_line(&log3, LOAD_OLD_SESSION_LINE), 1);
-    assert_eq!(count_log_line(&log3, SESSION_NEW_LINE), 0);
+    assert_eq!(thread_worker_id(&rig), worker_id_after_run2);
+    assert_eq!(turn_support::counter_lines(&runs), EXPECTED_TOTAL_RUNS);
+    assert_eq!(
+        count_log_line(&log2, LOAD_OLD_SESSION_LINE),
+        EXPECTED_TOTAL_RUNS
+    );
+    assert_eq!(count_log_line(&log2, SESSION_NEW_LINE), FALLBACK_FAIL_RUNS);
     assert_old_session_kept(&rig).await;
     assert!(
         projection
@@ -222,10 +248,6 @@ async fn assert_old_session_kept(rig: &WorkerRig) {
     assert!(
         !record.contains(DEAD_SESSION_ID),
         "stored dead id: {record}"
-    );
-    assert!(
-        !record.contains(UNEXPECTED_SESSION_ID),
-        "stored unexpected id: {record}"
     );
 }
 

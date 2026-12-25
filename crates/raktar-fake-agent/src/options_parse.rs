@@ -28,6 +28,7 @@ const CLOSE_SESSION_FLAG: &str = "--close-session";
 const CLOSE_SESSION_DELAY_FLAG: &str = "--close-session-delay-ms";
 const REQUEST_LOG_FLAG: &str = "--request-log";
 const FAIL_LOAD_FLAG: &str = "--fail-load";
+const FAIL_LOAD_RUNS_FLAG: &str = "--fail-load-runs";
 const LOAD_ERROR_MESSAGE_FLAG: &str = "--load-error-message";
 const EXIT_ON_LOAD_FLAG: &str = "--exit-on-load";
 const SESSION_ID_FLAG: &str = "--session-id";
@@ -146,6 +147,9 @@ fn apply_session_flag(
         FAIL_SESSION_FLAG => options.fail_session = true,
         RESUME_SESSION_FLAG => options.resume_session = true,
         FAIL_LOAD_FLAG => options.fail_load = true,
+        FAIL_LOAD_RUNS_FLAG => {
+            options.fail_load_runs = Some(parse_count_arg(FAIL_LOAD_RUNS_FLAG, args.next())?);
+        }
         LOAD_ERROR_MESSAGE_FLAG => {
             options.load_error_message =
                 Some(parse_text_arg(LOAD_ERROR_MESSAGE_FLAG, args.next())?);

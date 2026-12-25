@@ -100,6 +100,7 @@ pub struct ScriptOptions {
     pub close_session_delay: Option<Duration>,
     pub request_log: Option<String>,
     pub fail_load: bool,
+    pub fail_load_runs: Option<usize>,
     pub load_error_message: Option<String>,
     pub exit_on_load: bool,
     pub session_id: Option<String>,

@@ -47,13 +47,25 @@ impl WorkerActor {
             remove_environment: Vec::new(),
             working_folder: folder.to_string(),
         };
-        let mut process =
+        let process =
             match HostProcess::start(&self.links, request, self.config.stop_grace_ms).await {
                 Ok(process) => process,
                 Err(message) => {
                     return Err(self.fail_worker(failure(TAG_AGENT_START_FAILED, &message)));
                 }
             };
+        let runtime = self.open_agent_connection(process, program).await?;
+        // Store the runtime before initialize so a cancel or close stops the process cleanly.
+        self.pending_conversation_open = None;
+        self.agent = Some(runtime);
+        self.initialize_agent().await
+    }
+
+    async fn open_agent_connection(
+        &mut self,
+        mut process: HostProcess,
+        program: String,
+    ) -> Result<AgentRuntime, FailureItem> {
         let Some((writer, reader)) = process.take_io() else {
             process.stop().await;
             return Err(self.fail_worker(failure(
@@ -74,15 +86,12 @@ impl WorkerActor {
                 )));
             }
         };
-        // Store the runtime before initialize so a cancel or close stops the process cleanly.
-        self.pending_conversation_open = None;
-        self.agent = Some(AgentRuntime {
+        Ok(AgentRuntime {
             process,
             connection,
             initialized: false,
             loaded_conversation: false,
-        });
-        self.initialize_agent().await
+        })
     }
 
     async fn initialize_agent(&mut self) -> Result<(), FailureItem> {

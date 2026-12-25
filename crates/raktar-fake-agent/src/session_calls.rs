@@ -166,7 +166,11 @@ pub(crate) async fn handle_load_session(
     if !options.load_session && options.by_hand.is_none() {
         return responder.respond_with_error(Error::method_not_found());
     }
-    if options.fail_load {
+    if options.fail_load
+        || options
+            .fail_load_runs
+            .is_some_and(|limit| run_counter_count(options) <= limit)
+    {
         let message = options
             .load_error_message
             .as_deref()
@@ -203,7 +207,11 @@ pub(crate) async fn handle_resume_session(
     if !options.resume_session {
         return responder.respond_with_error(Error::method_not_found());
     }
-    if options.fail_load {
+    if options.fail_load
+        || options
+            .fail_load_runs
+            .is_some_and(|limit| run_counter_count(options) <= limit)
+    {
         let message = options
             .load_error_message
             .as_deref()

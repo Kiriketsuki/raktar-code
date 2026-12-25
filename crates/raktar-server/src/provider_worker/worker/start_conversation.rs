@@ -75,6 +75,7 @@ impl WorkerActor {
             }
         };
         // Store the runtime before initialize so a cancel or close stops the process cleanly.
+        self.pending_conversation_open = None;
         self.agent = Some(AgentRuntime {
             process,
             connection,
@@ -214,7 +215,7 @@ impl WorkerActor {
         &mut self,
         run_id: &str,
     ) -> Result<(), FailureItem> {
-        let Some(pending) = self.pending_conversation_open.take() else {
+        let Some(pending) = self.pending_conversation_open.clone() else {
             return Ok(());
         };
         let reply = self
@@ -229,6 +230,7 @@ impl WorkerActor {
                 CONVERSATION_RECORD_MAX_ATTEMPTS,
             )
             .await;
+        self.pending_conversation_open = None;
         if reply != ProviderInputReply::Accepted {
             if let Some(agent) = self.agent.as_mut() {
                 agent.loaded_conversation = false;
@@ -268,6 +270,7 @@ impl WorkerActor {
     }
 
     fn apply_session_ready(&mut self, start: SessionStart, native: String) {
+        self.pending_conversation_open = None;
         self.conversation.native_conversation_id = Some(native);
         self.apply_pending_session_ready(start);
     }

@@ -155,6 +155,7 @@ struct PendingEntry {
     driver_request_id: String,
 }
 
+#[derive(Clone)]
 pub(super) struct PendingConversationOpen {
     pub(super) native_conversation_id: String,
     pub(super) capability_report: Option<raktar_messages::CapabilityReport>,

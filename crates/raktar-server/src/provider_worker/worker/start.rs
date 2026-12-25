@@ -9,7 +9,7 @@ use super::super::data::{
     ConversationStatus, ProviderEvent, ProviderInput, ProviderTurnStatus, TurnContext, TurnRecord,
 };
 use super::model_error::model_error_failure;
-use super::start_retry::{max_start_tries, should_retry_start, start_result_outcome};
+use super::start_retry::{acp_failure, max_start_tries, should_retry_start, start_result_outcome};
 use super::start_support::{check_folder, map_permission_mode, map_work_style};
 use super::state::{failure, next_turn_ordinal, timestamp, upsert_turn};
 use super::{
@@ -94,16 +94,10 @@ impl WorkerActor {
         let max_tries = max_start_tries(self.has_live_worker());
         let turn_request = build_turn_request(request);
         for attempt in 1..=max_tries {
-            let agent_call = wait_start_call(self.ensure_agent(&request.folder), inbox).await;
-            if let Err(prepared) = self.finish_start_call(agent_call).await {
-                return prepared;
-            }
-            let conversation_call = wait_start_call(
-                self.ensure_conversation(&request.folder, initial_native.is_some()),
-                inbox,
-            )
-            .await;
-            if let Err(prepared) = self.finish_start_call(conversation_call).await {
+            if let Err(prepared) = self
+                .prepare_agent_and_conversation(&request.folder, initial_native.is_some(), inbox)
+                .await
+            {
                 return prepared;
             }
             match self
@@ -112,7 +106,7 @@ impl WorkerActor {
             {
                 DriverStartOutcome::Started => {
                     return self
-                        .commit_and_send_prompt(request, turn_request.message)
+                        .commit_and_send_prompt(request, turn_request.message, inbox)
                         .await;
                 }
                 DriverStartOutcome::Interrupted => {
@@ -133,13 +127,32 @@ impl WorkerActor {
         StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED))
     }
 
+    async fn prepare_agent_and_conversation(
+        &mut self,
+        folder: &str,
+        replace_existing: bool,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> Result<(), StartPrepared> {
+        let agent_call = wait_start_call(self.ensure_agent(folder), inbox).await;
+        self.finish_start_call(agent_call).await?;
+        let conversation_call =
+            wait_start_call(self.ensure_conversation(folder, replace_existing), inbox).await;
+        self.finish_start_call(conversation_call).await
+    }
+
     async fn commit_and_send_prompt(
         &mut self,
         request: &TurnStartRequest,
         message: String,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
     ) -> StartPrepared {
-        if let Err(error) = self.commit_pending_conversation(&request.run_id).await {
-            return self.finish_failed_start(error).await;
+        let commit_call =
+            wait_start_call(self.commit_pending_conversation(&request.run_id), inbox).await;
+        if let Some(early) = self.finish_commit_call(commit_call, inbox).await {
+            return early;
+        }
+        if let Some(early) = self.check_pre_prompt_commands(inbox).await {
+            return early;
         }
         let send_result = match self.agent.as_mut() {
             Some(agent) => agent.connection.send_prepared_prompt(message),
@@ -149,14 +162,78 @@ impl WorkerActor {
                     .await;
             }
         };
-        match start_result_outcome(send_result) {
-            DriverStartOutcome::Started => self.accept_started_turn(request).await,
-            DriverStartOutcome::Failed { error, .. } => self.finish_failed_start(error).await,
-            DriverStartOutcome::Interrupted => {
-                StartPrepared::Failed(failure(TAG_INTERRUPTED, MSG_INTERRUPTED))
+        match send_result {
+            Ok(()) => self.accept_started_turn(request).await,
+            Err(error) => self.finish_failed_start(acp_failure(&error)).await,
+        }
+    }
+
+    async fn finish_commit_call(
+        &mut self,
+        call: StartCall<Result<(), FailureItem>>,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> Option<StartPrepared> {
+        match call {
+            StartCall::Done(Ok(())) => None,
+            StartCall::Done(Err(_)) if self.is_closing() => {
+                Some(self.wait_for_close_command(inbox).await)
             }
-            DriverStartOutcome::CloseRequested { reply, reason } => {
-                StartPrepared::Closed { reply, reason }
+            StartCall::Done(Err(error)) => Some(self.finish_failed_start(error).await),
+            StartCall::Interrupted => Some(StartPrepared::Failed(failure(
+                TAG_INTERRUPTED,
+                MSG_INTERRUPTED,
+            ))),
+            StartCall::Close { reply, reason } => Some(StartPrepared::Closed { reply, reason }),
+        }
+    }
+
+    async fn check_pre_prompt_commands(
+        &mut self,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> Option<StartPrepared> {
+        if self.is_closing() {
+            return Some(self.wait_for_close_command(inbox).await);
+        }
+        loop {
+            match inbox.try_recv() {
+                Ok(command) => match start_command_outcome(Some(command)) {
+                    StartCommandOutcome::Continue => {}
+                    StartCommandOutcome::Interrupted => {
+                        return Some(StartPrepared::Failed(failure(
+                            TAG_INTERRUPTED,
+                            MSG_INTERRUPTED,
+                        )));
+                    }
+                    StartCommandOutcome::Close { reply, reason } => {
+                        return Some(StartPrepared::Closed { reply, reason });
+                    }
+                },
+                Err(mpsc::error::TryRecvError::Empty) => return None,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Some(StartPrepared::Failed(failure(
+                        TAG_WORKER_CLOSED,
+                        MSG_WORKER_CLOSED,
+                    )));
+                }
+            }
+        }
+    }
+
+    async fn wait_for_close_command(
+        &self,
+        inbox: &mut mpsc::Receiver<WorkerCommand>,
+    ) -> StartPrepared {
+        loop {
+            match inbox.recv().await {
+                Some(WorkerCommand::Close { reply, reason }) => {
+                    return StartPrepared::Closed { reply, reason };
+                }
+                Some(command) => {
+                    let _ = start_command_outcome(Some(command));
+                }
+                None => {
+                    return StartPrepared::Failed(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED));
+                }
             }
         }
     }

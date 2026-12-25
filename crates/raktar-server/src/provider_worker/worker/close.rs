@@ -60,6 +60,7 @@ impl WorkerActor {
     }
 
     pub(super) async fn close_runtime_idle(&mut self, runtime: AgentRuntime) {
+        self.pending_conversation_open = None;
         let AgentRuntime {
             process,
             connection,
@@ -79,6 +80,7 @@ impl WorkerActor {
     }
 
     pub(super) async fn close_runtime(&mut self, runtime: AgentRuntime) {
+        self.pending_conversation_open = None;
         let AgentRuntime {
             process,
             connection,

@@ -229,7 +229,6 @@ impl TimelineView {
 
     #[cfg(test)]
     pub(crate) fn apply_thread_data(&mut self, data: Option<ThreadData>, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
         let note_changed = self.note != next_note;
@@ -272,7 +271,6 @@ impl TimelineView {
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
         if early.is_some() {
             self.scroll
                 .go_to_start
@@ -321,7 +319,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_expanded(item_id);
@@ -445,7 +443,7 @@ impl TimelineView {
         previous: CapturedPlace,
         cx: &mut Context<Self>,
     ) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         #[cfg(test)]
         {
             self.full_sync_count = self.full_sync_count.saturating_add(1);
@@ -543,6 +541,7 @@ impl TimelineView {
         let Some(next_row) = self.model.rows().get(index).cloned() else {
             return;
         };
+        self.clear_pending_follow();
         {
             let mut rows = self.rows.borrow_mut();
             if let Some(slot) = rows.get_mut(index) {
@@ -583,7 +582,13 @@ impl TimelineView {
         }
     }
 
+    pub(super) fn remeasure_header(&self) {
+        self.bar_target.clear_pending_correction();
+        self.list.remeasure_items(0..1);
+    }
+
     pub(super) fn remeasure_entries(&self, range: Range<usize>) {
+        self.bar_target.clear_pending_correction();
         #[cfg(test)]
         {
             self.remeasure_log

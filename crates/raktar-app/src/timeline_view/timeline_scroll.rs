@@ -42,6 +42,12 @@ impl TimelineView {
         self.scroll.pending_scroll = None;
     }
 
+    pub(super) fn clear_pending_follow(&mut self) {
+        if let Some(pending) = self.scroll.pending_scroll.as_mut() {
+            pending.decide_follow = false;
+        }
+    }
+
     pub(super) fn scroll_metrics(&self) -> ScrollMetrics {
         self.bar_target.metrics()
     }
@@ -147,7 +153,7 @@ impl TimelineView {
     }
 
     pub(crate) fn on_viewport_changed(&mut self, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.bar_target.clear_pending_correction();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() && self.list_item_count() > 0 {
@@ -157,7 +163,7 @@ impl TimelineView {
     }
 
     pub(crate) fn adjust_for_notice(&mut self, delta: f32, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.bar_target.clear_pending_correction();
         self.clear_pending_anchor_gap();
         if self.should_hold_end() {

@@ -648,11 +648,7 @@ fn b67_b75_timeline_focus_keys_scroll_load_history_follow_and_accelerate_when_he
     assert_timeline_home_and_end(&mut fix);
 }
 
-#[gpui::test]
-fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers_on_measured_row(
-    cx: &mut TestAppContext,
-) {
-    let mut fix = open_fixture(cx, "composer-scroll-keys");
+fn measured_composer_scroll_items() -> Vec<Value> {
     let mut items: Vec<Value> = (1..=COMPOSER_PREFIX_MESSAGES)
         .map(|n| message_item(n, SHORT_MESSAGE_LINES))
         .collect();
@@ -666,8 +662,42 @@ fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers_on_measured_row
         "body": {"role": "assistant", "maker": "agent", "text": long_body, "created_at": "2027-01-15T08:00:00Z"},
         "updated_at": "2027-01-15T08:00:00Z"
     }));
-    open_thread(&mut fix, thread_snapshot(items, Vec::new()));
+    items
+}
 
+fn assert_measured_pageup_share_and_hold(fix: &mut Fixture) {
+    press_and_settle(&mut fix.visual, "end");
+    let bar = support::bounds_of(&mut fix.visual, TIMELINE_BAR_ID).expect("bar");
+    let thumb = support::bounds_of(&mut fix.visual, TIMELINE_THUMB_ID).expect("thumb");
+    let travel = (bar.size.height.as_f32() - thumb.size.height.as_f32()).max(1.0);
+    let ((first_thumb, held_thumb), (first_rows, held_rows), scrollable_rows) =
+        held_thumb_step_pair(fix, "pageup");
+    let expected_share = first_rows / scrollable_rows.max(1.0) * travel;
+    assert!(
+        (first_thumb - expected_share).abs() <= PAGE_THUMB_SHARE_TOLERANCE,
+        "first pageup thumb off row share: first_thumb={first_thumb}, share={expected_share}"
+    );
+    assert!(first_rows > 0.0, "expected pageup row scroll: {first_rows}");
+    assert!(
+        held_rows > first_rows,
+        "expected held pageup row acceleration: first={first_rows}, held={held_rows}"
+    );
+    assert!(
+        held_thumb > first_thumb,
+        "expected held pageup thumb acceleration: first={first_thumb}, held={held_thumb}"
+    );
+    assert!(fix.port.requests().is_empty());
+}
+
+#[gpui::test]
+fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers_on_measured_row(
+    cx: &mut TestAppContext,
+) {
+    let mut fix = open_fixture(cx, "composer-scroll-keys");
+    open_thread(
+        &mut fix,
+        thread_snapshot(measured_composer_scroll_items(), Vec::new()),
+    );
     with_main(&mut fix.visual, fix.window, |view, window, cx| {
         view.composer_view()
             .expect("composer")
@@ -679,44 +709,14 @@ fn b75_a23_composer_scroll_keys_page_home_end_held_and_modifiers_on_measured_row
     press_and_settle(&mut fix.visual, "pageup");
     press_and_settle(&mut fix.visual, "pageup");
     let up_thumb = timeline_thumb_top(&mut fix.visual);
-    assert!(
-        up_thumb < start_thumb,
-        "expected pageup thumb move: start={start_thumb}, up={up_thumb}"
-    );
+    assert!(up_thumb < start_thumb);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
     press_and_settle(&mut fix.visual, "pagedown");
     let down_thumb = timeline_thumb_top(&mut fix.visual);
-    assert!(
-        down_thumb > up_thumb,
-        "expected pagedown thumb move: up={up_thumb}, down={down_thumb}"
-    );
+    assert!(down_thumb > up_thumb);
 
-    press_and_settle(&mut fix.visual, "end");
-    let bar = support::bounds_of(&mut fix.visual, TIMELINE_BAR_ID).expect("bar");
-    let thumb = support::bounds_of(&mut fix.visual, TIMELINE_THUMB_ID).expect("thumb");
-    let travel = (bar.size.height.as_f32() - thumb.size.height.as_f32()).max(1.0);
-    let ((first_thumb, held_thumb), (first_rows, held_rows), scrollable_rows) =
-        held_thumb_step_pair(&mut fix, "pageup");
-    let expected_share = first_rows / scrollable_rows.max(1.0) * travel;
-    assert!(
-        (first_thumb - expected_share).abs() <= PAGE_THUMB_SHARE_TOLERANCE,
-        "first pageup thumb off row share: first_thumb={first_thumb}, share={expected_share}"
-    );
-    assert!(
-        first_rows > 0.0,
-        "expected pageup row scroll: first_rows={first_rows}"
-    );
-    assert!(
-        held_rows > first_rows,
-        "expected held pageup row acceleration: first_rows={first_rows}, held_rows={held_rows}"
-    );
-    assert!(
-        held_thumb > first_thumb,
-        "expected held pageup thumb acceleration: first={first_thumb}, held={held_thumb}"
-    );
-    assert!(fix.port.requests().is_empty());
-
+    assert_measured_pageup_share_and_hold(&mut fix);
     assert_timeline_home_and_end(&mut fix);
     assert_composer_with_text_keys(&mut fix);
 }

@@ -107,7 +107,9 @@ impl TimelineView {
         if self.text_sources.remove(&id).is_some() {
             self.text_blocks.borrow_mut().remove(&id);
             self.dirty_sources.remove(&id);
-            let _ = self.resync_row_entries(index);
+            if self.resync_row_entries(index) {
+                self.sync_bar_row_ids();
+            }
         }
     }
 
@@ -131,10 +133,12 @@ impl TimelineView {
             self.last_flush_batch = ids.len();
         }
         let mut updated = false;
+        let mut any_spliced = false;
         let mut spliced_before_gap = false;
         for id in ids {
             let (changed, spliced) = self.flush_source(&id, cx);
             updated |= changed;
+            any_spliced |= spliced;
             if spliced && self.is_at_or_before_anchor_gap(&id) {
                 spliced_before_gap = true;
             }
@@ -142,9 +146,11 @@ impl TimelineView {
         if !updated {
             return;
         }
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         if self.on_sources_flushed_for_gap(spliced_before_gap) {
-            self.sync_bar_row_ids();
+            if any_spliced {
+                self.sync_bar_row_ids();
+            }
             return;
         }
         if self.should_hold_end() {
@@ -156,7 +162,9 @@ impl TimelineView {
         } else if let Some(anchor) = anchor {
             let _ = self.restore_scroll_anchor(&anchor);
         }
-        self.sync_bar_row_ids();
+        if any_spliced {
+            self.sync_bar_row_ids();
+        }
     }
 
     fn flush_source(&mut self, id: &str, cx: &mut Context<Self>) -> (bool, bool) {

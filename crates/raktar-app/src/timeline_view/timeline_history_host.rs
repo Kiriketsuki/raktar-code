@@ -209,6 +209,7 @@ impl TimelineView {
         match action {
             AnchorGapAction::ScrollBy(delta) => {
                 self.list.scroll_by(px(delta));
+                self.bar_target.reanchor_drag();
                 cx.notify();
             }
             AnchorGapAction::ScrollToPreviousOffset(offset) => {
@@ -217,6 +218,7 @@ impl TimelineView {
                         item_ix: list_ix - 1,
                         offset_in_item: px(offset),
                     });
+                    self.bar_target.reanchor_drag();
                     cx.notify();
                 } else {
                     self.history.pending_anchor_gap = None;
@@ -228,6 +230,7 @@ impl TimelineView {
                     offset_in_item: px(0.0),
                 });
                 self.list.scroll_by(px(-back_by));
+                self.bar_target.reanchor_drag();
                 cx.notify();
             }
             AnchorGapAction::WaitForParse => {}
@@ -266,7 +269,7 @@ impl TimelineView {
             }
             (_, _) => {
                 if next_header {
-                    self.list.remeasure_items(0..1);
+                    self.remeasure_header();
                 }
                 if entry_count > 0 {
                     self.remeasure_entries(0..entry_count);
@@ -405,11 +408,11 @@ impl TimelineView {
     }
 
     pub(super) fn sync_history_header_slot(&mut self) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         let want = self.model.history_phase().is_visible();
         if want == self.history.header {
             if want {
-                self.list.remeasure_items(0..1);
+                self.remeasure_header();
                 if self.should_hold_end() && self.list_item_count() > 0 {
                     self.list.scroll_to_end();
                 }

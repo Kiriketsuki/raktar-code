@@ -18,7 +18,6 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) {
         let previous = self.capture_place();
-        self.clear_pending_person_scroll();
         let old_tail = self.queue_tail.entry_count();
         let old_runs = self.queue_tail.row_ids();
         let tail_grew = tail
@@ -97,7 +96,7 @@ impl TimelineView {
         if !changed && old_tail == new_tail {
             return;
         }
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         if tail_grew {
             self.model.note_tail_grew();
         }
@@ -132,6 +131,7 @@ impl TimelineView {
         if old_tail == 0 && new_tail == 0 {
             return;
         }
+        self.clear_pending_follow();
         let base_count = self.entries.borrow().len();
         let new_entries = base_count.saturating_add(new_tail);
         let new_total = new_entries.saturating_add(self.header_offset());
@@ -167,7 +167,7 @@ impl TimelineView {
         if (column.width - self.last_column_width).abs() > f32::EPSILON {
             self.last_column_width = column.width;
             if self.history.header {
-                self.list.remeasure_items(0..1);
+                self.remeasure_header();
             }
             if self.entry_count > 0 {
                 self.remeasure_entries(0..self.entry_count);

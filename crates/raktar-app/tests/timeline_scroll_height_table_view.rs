@@ -201,12 +201,10 @@ fn thread_data(
     }
 }
 
-fn open_fixture(
+fn init_window(
     cx: &mut TestAppContext,
     name: &str,
-    initial: ThreadData,
-    port: Option<RecordingPort>,
-) -> Fixture {
+) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     let placement = Placement {
         x: 0,
@@ -219,11 +217,10 @@ fn open_fixture(
         app.set_global(DevicePreferences::defaults());
         app.set_global(Theme::light());
         install_focus_origin(app);
-        let store = Some(FileStateStore::new(dir.path()));
         let runtime = AppRuntime::new(
             None::<ShellHandle>,
             PlacementTracker::new(placement),
-            store,
+            Some(FileStateStore::new(dir.path())),
             Instant::now(),
         );
         app.set_global(runtime);
@@ -233,6 +230,16 @@ fn open_fixture(
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
+    (dir, window, visual)
+}
+
+fn open_fixture(
+    cx: &mut TestAppContext,
+    name: &str,
+    initial: ThreadData,
+    port: Option<RecordingPort>,
+) -> Fixture {
+    let (dir, window, mut visual) = init_window(cx, name);
     let route = Route::Thread {
         environment_id: ENVIRONMENT_ID.to_string(),
         thread_id: THREAD_ONE.to_string(),
@@ -420,6 +427,55 @@ fn stream_override(base: &ThreadData, revision: u64, text: &str) -> ThreadData {
     next
 }
 
+fn deliver_mid_drag_stream_row_and_older(
+    fix: &mut Fixture,
+    base: &ThreadData,
+    items: &mut Vec<Value>,
+    runs: Vec<Value>,
+    req_id: u64,
+    steady: (&str, f32, f32, f32),
+) {
+    let (anchor_id, anchor_y, held_y, held_h) = steady;
+    let grown = (1..=12)
+        .map(|n| format!("Streaming paragraph {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.apply_thread_data(Some(stream_override(base, 2, &grown)), cx);
+    });
+    fix.visual.run_until_parked();
+    fix.visual.executor().advance_clock(PARSE_MIN_INTERVAL);
+    settle(&mut fix.visual);
+    assert_steady(&mut fix.visual, anchor_id, anchor_y, held_y, held_h);
+
+    items.push(user_item(51, 2));
+    with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        v.apply_thread_data(
+            Some(thread_data(3, items.clone(), runs, true, Some("p1"))),
+            cx,
+        );
+    });
+    settle(&mut fix.visual);
+    assert_steady(&mut fix.visual, anchor_id, anchor_y, held_y, held_h);
+
+    let older: Vec<Value> = (1..=20).map(|n| user_item(n, 2)).collect();
+    with_main(&mut fix.visual, fix.window, |v, _, cx| {
+        assert!(v.finish_timeline_history_load(
+            req_id,
+            THREAD_ONE,
+            "p1",
+            Ok(HistoryPageOutcome {
+                items: older,
+                has_older_items: true,
+                next_cursor: Some("p2".to_string()),
+            }),
+            cx,
+        ));
+    });
+    settle(&mut fix.visual);
+    assert_steady(&mut fix.visual, anchor_id, anchor_y, held_y, held_h);
+}
+
 #[gpui::test]
 fn b66_drag_with_new_text_new_row_and_older_page_in_middle(cx: &mut TestAppContext) {
     let port = RecordingPort::default();
@@ -444,46 +500,21 @@ fn b66_drag_with_new_text_new_row_and_older_page_in_middle(cx: &mut TestAppConte
     drag_to(&mut fix.visual, thumb.center().x, mid_y);
 
     let (anchor_id, anchor_y) = top_visible_message(&mut fix.visual, 21, 49);
-    let (_, held_thumb) = bar_and_thumb(&mut fix.visual);
-    let held_y = held_thumb.origin.y.as_f32();
-    let held_h = held_thumb.size.height.as_f32();
-
-    let grown = (1..=12)
-        .map(|n| format!("Streaming paragraph {n}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        v.apply_thread_data(Some(stream_override(&base, 2, &grown)), cx);
-    });
-    fix.visual.run_until_parked();
-    fix.visual.executor().advance_clock(PARSE_MIN_INTERVAL);
-    settle(&mut fix.visual);
-    assert_steady(&mut fix.visual, &anchor_id, anchor_y, held_y, held_h);
-
-    items.push(user_item(51, 2));
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        v.apply_thread_data(Some(thread_data(3, items, runs, true, Some("p1"))), cx);
-    });
-    settle(&mut fix.visual);
-    assert_steady(&mut fix.visual, &anchor_id, anchor_y, held_y, held_h);
-
-    let older_items: Vec<Value> = (1..=20).map(|n| user_item(n, 2)).collect();
+    let (_, held) = bar_and_thumb(&mut fix.visual);
     let req_id = port.requests()[0].request_id;
-    with_main(&mut fix.visual, fix.window, |v, _, cx| {
-        assert!(v.finish_timeline_history_load(
-            req_id,
-            THREAD_ONE,
-            "p1",
-            Ok(HistoryPageOutcome {
-                items: older_items,
-                has_older_items: true,
-                next_cursor: Some("p2".to_string()),
-            }),
-            cx,
-        ));
-    });
-    settle(&mut fix.visual);
-    assert_steady(&mut fix.visual, &anchor_id, anchor_y, held_y, held_h);
+    deliver_mid_drag_stream_row_and_older(
+        &mut fix,
+        &base,
+        &mut items,
+        runs,
+        req_id,
+        (
+            &anchor_id,
+            anchor_y,
+            held.origin.y.as_f32(),
+            held.size.height.as_f32(),
+        ),
+    );
     fix.visual.simulate_mouse_up(
         point(thumb.center().x, mid_y),
         MouseButton::Left,
@@ -556,42 +587,7 @@ fn resume_follow_without_end_sentinel(visual: &mut VisualTestContext) {
     assert!(support::bounds_of(visual, SCROLL_TO_END_ID).is_none());
 }
 
-// Removing `should_follow_end()` or `clear_pending_person_scroll()` in
-// `timeline_view/tool_row_host.rs::toggle_tool_row` makes this test fail.
-#[gpui::test]
-fn b28_tool_toggle_during_drag_and_before_layout_follow_guards(cx: &mut TestAppContext) {
-    let mut items: Vec<Value> = (1..=24).map(|n| user_item(n, 3)).collect();
-    items.push(command_item("c25", 25, 16));
-    let runs = vec![json!({"run_id": "r-tool", "ordinal": 25_u64, "status": "running"})];
-    let data = thread_data(1, items, runs, false, None);
-    let mut fix = open_fixture(cx, "tool-toggle-guards", data, None);
-
-    // Part A: Following == true with item_ix < count; opening c25 during drag must not jump.
-    resume_follow_without_end_sentinel(&mut fix.visual);
-    focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
-    let (_, thumb) = bar_and_thumb(&mut fix.visual);
-    fix.visual
-        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    let header_before = support::bounds_of(&mut fix.visual, TOOL_HEADER_ID)
-        .expect("tool header")
-        .origin
-        .y
-        .as_f32();
-    support::press(&mut fix.visual, "enter");
-    settle(&mut fix.visual);
-    assert!(support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_some());
-    let header_after = support::bounds_of(&mut fix.visual, TOOL_HEADER_ID)
-        .expect("tool header after open")
-        .origin
-        .y
-        .as_f32();
-    assert!((header_after - header_before).abs() <= PIXEL_TOLERANCE);
-    fix.visual
-        .simulate_mouse_up(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-
-    // Part B: collapsing open c25 before layout must drop pending follow check.
+fn assert_collapse_drops_pending_follow(fix: &mut Fixture) {
     with_main(&mut fix.visual, fix.window, |view, window, cx| {
         view.composer_view()
             .expect("composer")
@@ -634,4 +630,41 @@ fn b28_tool_toggle_during_drag_and_before_layout_follow_guards(cx: &mut TestAppC
     settle(&mut fix.visual);
     assert!(support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_none());
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
+}
+
+// Removing `should_follow_end()` or `clear_pending_follow()` in
+// `timeline_view/tool_row_host.rs::toggle_tool_row` makes this test fail.
+#[gpui::test]
+fn b28_tool_toggle_during_drag_and_before_layout_follow_guards(cx: &mut TestAppContext) {
+    let mut items: Vec<Value> = (1..=24).map(|n| user_item(n, 3)).collect();
+    items.push(command_item("c25", 25, 16));
+    let runs = vec![json!({"run_id": "r-tool", "ordinal": 25_u64, "status": "running"})];
+    let data = thread_data(1, items, runs, false, None);
+    let mut fix = open_fixture(cx, "tool-toggle-guards", data, None);
+
+    resume_follow_without_end_sentinel(&mut fix.visual);
+    focus_element_by_tab(&mut fix.visual, TOOL_HEADER_ID);
+    let (_, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    let header_before = support::bounds_of(&mut fix.visual, TOOL_HEADER_ID)
+        .expect("tool header")
+        .origin
+        .y
+        .as_f32();
+    support::press(&mut fix.visual, "enter");
+    settle(&mut fix.visual);
+    assert!(support::bounds_of(&mut fix.visual, TOOL_DETAIL_ID).is_some());
+    let header_after = support::bounds_of(&mut fix.visual, TOOL_HEADER_ID)
+        .expect("tool header after open")
+        .origin
+        .y
+        .as_f32();
+    assert!((header_after - header_before).abs() <= PIXEL_TOLERANCE);
+    fix.visual
+        .simulate_mouse_up(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    assert_collapse_drops_pending_follow(&mut fix);
 }

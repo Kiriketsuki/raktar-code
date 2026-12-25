@@ -381,19 +381,20 @@ impl TimelineDragModel {
         let moved_down = next_top > self.thumb_top;
         self.thumb_top = next_top;
         self.pending_correction = None;
-        let target = self.target_for_thumb_top(next_top, live_table);
+        let target = self.target_for_thumb_top(next_top, moved_down, live_table);
         Some((target, moved_down))
     }
 
     fn target_for_thumb_top(
         &mut self,
         thumb_top: f32,
+        moved_down: bool,
         live_table: &RowHeightTable,
     ) -> TimelineDragTarget {
-        if thumb_top <= TIMELINE_DRAG_END_EPSILON {
+        if !moved_down && thumb_top <= TIMELINE_DRAG_END_EPSILON {
             return TimelineDragTarget::Start;
         }
-        if self.travel > 0.0 && thumb_top >= self.travel - TIMELINE_DRAG_END_EPSILON {
+        if moved_down && self.travel > 0.0 && thumb_top >= self.travel - TIMELINE_DRAG_END_EPSILON {
             return TimelineDragTarget::End;
         }
         let n = self.prefix.len().saturating_sub(1);

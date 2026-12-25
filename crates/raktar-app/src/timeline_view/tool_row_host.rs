@@ -72,7 +72,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_tool_row(&mut self, item_id: &str, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         self.model.toggle_open_row(item_id);
@@ -88,7 +88,7 @@ impl TimelineView {
     }
 
     pub(crate) fn toggle_fold_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         let changed = self.model.toggle_fold_key(key);
@@ -110,7 +110,7 @@ impl TimelineView {
     }
 
     pub fn open_tool_rows(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        self.clear_pending_person_scroll();
+        self.clear_pending_follow();
         self.pinned_to_end = false;
         self.clear_pending_anchor_gap();
         for id in ids {
@@ -156,7 +156,7 @@ impl TimelineView {
                 cx.new(|cx| MessageTextView::new(text.to_string(), false, cx).without_own_hint());
             let observe_id = id.clone();
             let subscription = cx.observe(&entity, move |view: &mut TimelineView, _entity, cx| {
-                view.clear_pending_person_scroll();
+                view.clear_pending_follow();
                 if let Some(&index) = view.row_positions.get(&observe_id) {
                     view.remeasure_row(index);
                 }

@@ -253,6 +253,23 @@ fn b66_window_resize_during_timeline_drag_cancels_drag_and_keeps_thumb_in_track(
     );
 }
 
+fn drag_thumb_to(visual: &mut VisualTestContext, x: Pixels, y: Pixels) {
+    visual.simulate_mouse_move(point(x, y), Some(MouseButton::Left), Modifiers::none());
+    settle(visual);
+}
+
+fn drag_thumb_and_release(visual: &mut VisualTestContext, start: Bounds<Pixels>, target_y: Pixels) {
+    visual.simulate_mouse_down(start.center(), MouseButton::Left, Modifiers::none());
+    settle(visual);
+    drag_thumb_to(visual, start.center().x, target_y);
+    visual.simulate_mouse_up(
+        point(start.center().x, target_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    settle(visual);
+}
+
 #[gpui::test]
 fn b28_pagedown_and_drag_near_tall_last_row_resume_follow_after_layout(cx: &mut TestAppContext) {
     let mut fix = open_fixture(cx, "timeline-follow-after-layout");
@@ -263,64 +280,31 @@ fn b28_pagedown_and_drag_near_tall_last_row_resume_follow_after_layout(cx: &mut 
     });
     settle(&mut fix.visual);
 
-    // Move up slightly so the tall last row stays partially visible while follow is off.
     let (bar, thumb) = bar_and_thumb(&mut fix.visual);
-    fix.visual
-        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
     let slightly_up = thumb.center().y - px(SMALL_UP_STEPS as f32 * 8.0);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, slightly_up),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_up(
-        point(thumb.center().x, slightly_up),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_and_release(&mut fix.visual, thumb, slightly_up);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
-    // Page Down reaches the live end; post-layout follow check must hide Scroll to end.
     support::press(&mut fix.visual, "pagedown");
     settle(&mut fix.visual);
-    assert!(
-        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
-        "expected PageDown past tall last row to resume follow"
-    );
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none());
 
-    // Repeat with thumb drag down to just inside the end band.
     let (_, end_thumb) = bar_and_thumb(&mut fix.visual);
     fix.visual
         .simulate_mouse_down(end_thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(end_thumb.center().x, slightly_up),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_to(&mut fix.visual, end_thumb.center().x, slightly_up);
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
     let near_bottom = bar.bottom() - px(end_thumb.size.height.as_f32() / 2.0 + 1.5);
-    fix.visual.simulate_mouse_move(
-        point(end_thumb.center().x, near_bottom),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_to(&mut fix.visual, end_thumb.center().x, near_bottom);
     fix.visual.simulate_mouse_up(
         point(end_thumb.center().x, near_bottom),
         MouseButton::Left,
         Modifiers::none(),
     );
     settle(&mut fix.visual);
-    assert!(
-        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none(),
-        "expected thumb drag near end of tall last row to resume follow"
-    );
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_none());
 }
 
 fn assistant_long_item(ordinal: usize, line_count: usize) -> Value {
@@ -397,43 +381,58 @@ fn b66_three_rows_with_twenty_screen_row_moves_thumb_by_first_row_part(cx: &mut 
     support::press(&mut fix.visual, "home");
     settle(&mut fix.visual);
     let (bar, thumb_top) = bar_and_thumb(&mut fix.visual);
-    assert!(
-        (thumb_top.origin.y.as_f32() - bar.origin.y.as_f32()).abs() <= PIXEL_TOLERANCE,
-        "expected thumb at top: bar={bar:?}, thumb={thumb_top:?}"
-    );
+    assert!((thumb_top.origin.y.as_f32() - bar.origin.y.as_f32()).abs() <= PIXEL_TOLERANCE);
 
     let mut previous_y = thumb_top.origin.y.as_f32();
-    for step in 0..4 {
+    for _ in 0..4 {
         support::press(&mut fix.visual, "pagedown");
         settle(&mut fix.visual);
         let (_, next_thumb) = bar_and_thumb(&mut fix.visual);
-        assert!(
-            next_thumb.origin.y.as_f32() > previous_y,
-            "step {step}: expected thumb to advance inside 20-screen row: prev={previous_y}, next={}",
-            next_thumb.origin.y.as_f32()
-        );
+        assert!(next_thumb.origin.y.as_f32() > previous_y);
         previous_y = next_thumb.origin.y.as_f32();
     }
 
     let (_, cur_thumb) = bar_and_thumb(&mut fix.visual);
     let mid_y = bar.origin.y + px(bar.size.height.as_f32() * 0.6);
-    fix.visual
-        .simulate_mouse_down(cur_thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(cur_thumb.center().x, mid_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_and_release(&mut fix.visual, cur_thumb, mid_y);
     let (_, dragged) = bar_and_thumb(&mut fix.visual);
     assert!(dragged.origin.y.as_f32() > previous_y);
-    fix.visual.simulate_mouse_up(
-        point(cur_thumb.center().x, mid_y),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
+}
+
+fn assert_fold_open_keeps_pageup_share(fix: &mut Fixture) {
+    support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
+    let fold_bounds = support::bounds_of(
+        &mut fix.visual,
+        &format!("timeline-fold-m{REGULAR_ROW_COUNT}"),
+    )
+    .expect("fold button");
+    fix.visual
+        .simulate_mouse_down(fold_bounds.center(), MouseButton::Left, Modifiers::none());
+    fix.visual
+        .simulate_mouse_up(fold_bounds.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+    with_main(&mut fix.visual, fix.window, |view, window, cx| {
+        view.composer_view()
+            .expect("composer")
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    });
+    settle(&mut fix.visual);
+
+    let (bar, thumb_before) = bar_and_thumb(&mut fix.visual);
+    let (rows_before, scrollable) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    support::press(&mut fix.visual, "pageup");
+    settle(&mut fix.visual);
+    let (_, thumb_after) = bar_and_thumb(&mut fix.visual);
+    let (rows_after, _) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
+        view.timeline_scroll_row_position(cx)
+    });
+    let travel = (bar.size.height.as_f32() - thumb_before.size.height.as_f32()).max(1.0);
+    let expected = (rows_before - rows_after).max(0.0) / scrollable.max(1.0) * travel;
+    let actual = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
+    assert!((actual - expected).abs() <= PAGE_THUMB_SHARE_TOLERANCE);
 }
 
 #[gpui::test]
@@ -461,25 +460,8 @@ fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_shar
     });
     settle(&mut fix.visual);
 
-    // Drag slightly off end (inside measured rows, past 48 px band) so Page Down would reach
-    // the end band, press Page Down without settling, then deliver a new message before layout.
     let (_, thumb) = bar_and_thumb(&mut fix.visual);
-    let slightly_up = thumb.center().y - px(24.0);
-    fix.visual
-        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, slightly_up),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_up(
-        point(thumb.center().x, slightly_up),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_and_release(&mut fix.visual, thumb, thumb.center().y - px(24.0));
     assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
     support::press(&mut fix.visual, "pagedown");
     items.push(message_item(REGULAR_ROW_COUNT + 1, 2));
@@ -487,49 +469,13 @@ fn b28_new_message_before_layout_drops_pending_follow_and_fold_keeps_pageup_shar
         view.apply_thread_data(Some(thread_data_with(3, items, false, None)), cx);
     });
     settle(&mut fix.visual);
-    assert!(
-        support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some(),
-        "new message before layout must drop pending follow check"
-    );
+    assert!(support::bounds_of(&mut fix.visual, SCROLL_TO_END_ID).is_some());
 
-    // Toggle a folded row open, jump to End, and verify Page Up still tracks its row share.
-    support::press(&mut fix.visual, "end");
-    settle(&mut fix.visual);
-    let fold_selector = format!("timeline-fold-m{REGULAR_ROW_COUNT}");
-    let fold_bounds = support::bounds_of(&mut fix.visual, &fold_selector).expect("fold button");
-    fix.visual
-        .simulate_mouse_down(fold_bounds.center(), MouseButton::Left, Modifiers::none());
-    fix.visual
-        .simulate_mouse_up(fold_bounds.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-    with_main(&mut fix.visual, fix.window, |view, window, cx| {
-        view.composer_view()
-            .expect("composer")
-            .update(cx, |composer, cx| composer.focus(window, cx));
-    });
-    settle(&mut fix.visual);
-
-    let (bar, thumb_before) = bar_and_thumb(&mut fix.visual);
-    let (rows_before, scrollable) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
-        view.timeline_scroll_row_position(cx)
-    });
-    support::press(&mut fix.visual, "pageup");
-    settle(&mut fix.visual);
-    let (_, thumb_after) = bar_and_thumb(&mut fix.visual);
-    let (rows_after, _) = with_main(&mut fix.visual, fix.window, |view, _, cx| {
-        view.timeline_scroll_row_position(cx)
-    });
-    let travel = (bar.size.height.as_f32() - thumb_before.size.height.as_f32()).max(1.0);
-    let expected = (rows_before - rows_after).max(0.0) / scrollable.max(1.0) * travel;
-    let actual = thumb_before.origin.y.as_f32() - thumb_after.origin.y.as_f32();
-    assert!(
-        (actual - expected).abs() <= PAGE_THUMB_SHARE_TOLERANCE,
-        "after opening fold, thumb jumped off share: actual={actual}, expected={expected}"
-    );
+    assert_fold_open_keeps_pageup_share(&mut fix);
 }
 
 // Removing the `self.bar_target.should_auto_load_at(distance)` guard in
-// `crates/raktar-app/src/timeline_view/timeline_history_host.rs` (`maybe_auto_load_older`)
+// `crates/raktar-app/src/timeline_view/timeline_history_host.rs` (`maybe_auto_load_older_at`)
 // makes this test fail when dragging slightly inside the 96 px top band after a 0-row page.
 #[gpui::test]
 fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext) {
@@ -547,12 +493,7 @@ fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext
     fix.visual
         .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
+    drag_thumb_to(&mut fix.visual, thumb.center().x, bar.origin.y);
     assert_eq!(port.requests().len(), 1);
     let req_id = port.requests()[0].request_id;
     with_main(&mut fix.visual, fix.window, |view, _, cx| {
@@ -570,51 +511,39 @@ fn b66_b31_upper_band_drag_loads_once_until_leaving_band(cx: &mut TestAppContext
     });
     settle(&mut fix.visual);
 
-    // Move past grab while staying inside the 96 px top band, then back to top.
     let inside_band_y = bar.origin.y + px(thumb.size.height.as_f32() / 2.0 + TOP_BAND_NUDGE_PX);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, inside_band_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    assert_eq!(
-        port.requests().len(),
-        1,
-        "dragging inside the 96 px top band must not fire a second load"
-    );
+    drag_thumb_to(&mut fix.visual, thumb.center().x, inside_band_y);
+    drag_thumb_to(&mut fix.visual, thumb.center().x, bar.origin.y);
+    assert_eq!(port.requests().len(), 1);
 
-    // Leave the top band, then return to top: re-arm allows the second load.
     let mid_y = bar.origin.y + px(bar.size.height.as_f32() / 2.0);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, mid_y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    fix.visual.simulate_mouse_move(
-        point(thumb.center().x, bar.origin.y),
-        Some(MouseButton::Left),
-        Modifiers::none(),
-    );
-    settle(&mut fix.visual);
-    assert_eq!(
-        port.requests().len(),
-        2,
-        "leaving the top band and returning must re-arm auto-load"
-    );
+    drag_thumb_to(&mut fix.visual, thumb.center().x, mid_y);
+    drag_thumb_to(&mut fix.visual, thumb.center().x, bar.origin.y);
+    assert_eq!(port.requests().len(), 2);
     fix.visual.simulate_mouse_up(
         point(thumb.center().x, bar.origin.y),
         MouseButton::Left,
         Modifiers::none(),
     );
     settle(&mut fix.visual);
+}
+
+fn assert_non_left_clicks_keep_focus(fix: &mut Fixture, bar: Bounds<Pixels>) {
+    assert!(support::composer::composer_focused(
+        &mut fix.visual,
+        fix.window
+    ));
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        fix.visual
+            .simulate_mouse_down(bar.center(), button, Modifiers::none());
+        fix.visual
+            .simulate_mouse_up(bar.center(), button, Modifiers::none());
+        settle(&mut fix.visual);
+        assert!(support::composer::composer_focused(
+            &mut fix.visual,
+            fix.window
+        ));
+    }
 }
 
 #[gpui::test]
@@ -630,10 +559,7 @@ fn b66_two_fit_rows_hide_bar_single_giant_row_shows_bar_track_pages_and_non_left
             .update(cx, |composer, cx| composer.focus(window, cx));
     });
     settle(&mut fix.visual);
-    assert!(
-        support::bounds_of(&mut fix.visual, TIMELINE_SCROLL_BAR_ID).is_none(),
-        "two short rows that fit must hide the scroll bar"
-    );
+    assert!(support::bounds_of(&mut fix.visual, TIMELINE_SCROLL_BAR_ID).is_none());
 
     let one_giant = thread_data_with(
         3,
@@ -646,29 +572,10 @@ fn b66_two_fit_rows_hide_bar_single_giant_row_shows_bar_track_pages_and_non_left
     });
     settle(&mut fix.visual);
     let (bar, thumb_at_end) = bar_and_thumb(&mut fix.visual);
-    assert!(
-        (thumb_at_end.bottom().as_f32() - bar.bottom().as_f32()).abs() <= PIXEL_TOLERANCE,
-        "single 20-screen row at live end must show thumb at bottom: bar={bar:?}, thumb={thumb_at_end:?}"
-    );
+    assert!((thumb_at_end.bottom().as_f32() - bar.bottom().as_f32()).abs() <= PIXEL_TOLERANCE);
 
-    // Right-click and middle-click on the timeline bar must not steal composer focus (Finding 7).
-    assert!(support::composer::composer_focused(
-        &mut fix.visual,
-        fix.window
-    ));
-    for button in [MouseButton::Right, MouseButton::Middle] {
-        fix.visual
-            .simulate_mouse_down(bar.center(), button, Modifiers::none());
-        fix.visual
-            .simulate_mouse_up(bar.center(), button, Modifiers::none());
-        settle(&mut fix.visual);
-        assert!(
-            support::composer::composer_focused(&mut fix.visual, fix.window),
-            "{button:?} click on timeline bar stole composer focus"
-        );
-    }
+    assert_non_left_clicks_keep_focus(&mut fix, bar);
 
-    // Track press above thumb scrolls up by one page without starting a drag (Part C.5).
     let track_above = point(bar.center().x, bar.origin.y + px(8.0));
     fix.visual
         .simulate_mouse_down(track_above, MouseButton::Left, Modifiers::none());
@@ -679,17 +586,10 @@ fn b66_two_fit_rows_hide_bar_single_giant_row_shows_bar_track_pages_and_non_left
         view.timeline_scroll_bar_dragging(cx)
     }));
     let (_, thumb_after_track) = bar_and_thumb(&mut fix.visual);
-    assert!(
-        thumb_after_track.origin.y < thumb_at_end.origin.y,
-        "track press above thumb must scroll up one page"
-    );
+    assert!(thumb_after_track.origin.y < thumb_at_end.origin.y);
 
-    // Page Up also scrolls the single 20-screen row further up from the live end.
     support::press(&mut fix.visual, "pageup");
     settle(&mut fix.visual);
     let (_, thumb_after_pageup) = bar_and_thumb(&mut fix.visual);
-    assert!(
-        thumb_after_pageup.origin.y < thumb_after_track.origin.y,
-        "pageup must scroll single 20-screen row up"
-    );
+    assert!(thumb_after_pageup.origin.y < thumb_after_track.origin.y);
 }

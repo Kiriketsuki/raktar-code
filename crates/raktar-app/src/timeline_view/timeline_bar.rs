@@ -99,6 +99,10 @@ impl TimelineScrollTarget {
     }
 
     pub(super) fn apply_one_time_correction(&self) -> bool {
+        if !self.is_dragging() {
+            self.pending_correction.set(None);
+            return false;
+        }
         let Some((row, part)) = self.pending_correction.take() else {
             return false;
         };
@@ -248,7 +252,7 @@ impl ScrollTarget for TimelineScrollTarget {
     }
 
     fn end_drag(&self, _window: Option<&mut Window>, _cx: Option<&mut App>) {
-        *self.drag.borrow_mut() = None;
+        self.cancel();
     }
 
     fn is_dragging(&self) -> bool {

@@ -290,3 +290,46 @@ fn reanchor_and_pending_scroll_rules_stay_exact() {
     assert!(!pending_scroll_for_kind(PersonScrollKind::AtEnd, false).check_older_history);
     assert!(!pending_scroll_for_kind(PersonScrollKind::MovedDown, false).check_older_history);
 }
+
+// Removing the directional guard (`!moved_down` / `moved_down`) on `TIMELINE_DRAG_END_EPSILON`
+// in `timeline_scroll_model.rs::target_for_thumb_top` makes this test fail.
+#[test]
+fn reanchor_at_track_ends_does_not_snap_backward_on_small_move() {
+    let mut sim = SimList::new(vec![50.0; 100]);
+    sim.go(0.0);
+    let mut drag =
+        TimelineDragModel::begin_thumb_grab(&sim.table, sim.place(), 10.0).expect("grab at top");
+    sim.go(1_000.0);
+    drag.reanchor(&sim.table, sim.place());
+    let (target_down, moved_down) = drag
+        .move_pointer(10.3, &sim.table)
+        .expect("small move down off w0=0");
+    assert!(moved_down);
+    assert!(
+        matches!(target_down, TimelineDragTarget::Offset { item_ix, .. } if item_ix > 0),
+        "small move down off reanchored w0=0 snapped backward to Start: {target_down:?}"
+    );
+
+    let mut end_sim = SimList::new(vec![50.0; 100]);
+    end_sim.go(end_sim.max_y());
+    let end_place = end_sim.place();
+    let end_thumb = scroll_bar_model::thumb(
+        end_place.part_height,
+        end_place.content_height,
+        end_place.offset,
+    )
+    .expect("end thumb");
+    let grab_y = end_thumb.top + end_thumb.height / 2.0;
+    let mut end_drag =
+        TimelineDragModel::begin_thumb_grab(&end_sim.table, end_place, grab_y).expect("grab");
+    end_sim.go(end_sim.max_y() - 200.0);
+    end_drag.reanchor(&end_sim.table, end_sim.place());
+    let (target_up, moved_down) = end_drag
+        .move_pointer(grab_y - 0.3, &end_sim.table)
+        .expect("small move up off w0=1");
+    assert!(!moved_down);
+    assert!(
+        matches!(target_up, TimelineDragTarget::Offset { .. }),
+        "small move up off reanchored w0=1 snapped forward to End: {target_up:?}"
+    );
+}

@@ -57,7 +57,7 @@ fn agent_environment(status: &str, message: Option<&str>) -> EnvironmentViewData
         "permission_modes": ["ask_first", "accept_edits", "unrestricted"]
     });
     let profile = json!({
-        "environment_identity": ENV_ID,
+        "environment_identity": ENVIRONMENT_ID,
         "display_name": "Workstation",
         "platform": {"os": "windows", "architecture": "x86_64"},
         "server_version": "0.1.0",
@@ -92,7 +92,7 @@ fn failed_connection_snapshot() -> ShellEvent {
             "environment mismatch",
         )),
         retry_delay: None,
-        identity: Some(ENV_ID.to_string()),
+        identity: Some(ENVIRONMENT_ID.to_string()),
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,
@@ -239,8 +239,8 @@ fn g8_a38_main_window_send_failure_filled_vs_empty_composer(cx: &mut TestAppCont
     set_composer_text(&mut visual, window, "original unsent message");
     let send = visual.debug_bounds("composer-send").expect("send button");
     visual.simulate_click(send.center(), Modifiers::none());
-    assert!(wait_send_calls(&mut visual, window, &send_call, 1));
-    let (cmd1, _) = send_call.requests()[0].clone();
+    let requests = wait_send_calls(&mut visual, window, &send_call, 1);
+    let (cmd1, _) = requests[0].clone();
     set_composer_text(&mut visual, window, "new draft typed after send");
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
@@ -274,8 +274,8 @@ fn g8_a38_main_window_send_failure_empty_composer_copies_reason(cx: &mut TestApp
     set_composer_text(&mut visual, window, "message to restore");
     let send = visual.debug_bounds("composer-send").expect("send button");
     visual.simulate_click(send.center(), Modifiers::none());
-    assert!(wait_send_calls(&mut visual, window, &send_call, 1));
-    let (cmd1, _) = send_call.requests()[0].clone();
+    let requests = wait_send_calls(&mut visual, window, &send_call, 1);
+    let (cmd1, _) = requests[0].clone();
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
             ShellEvent::SendMessage {

@@ -182,7 +182,7 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
             cx.notify();
         } else if matches!(key, "enter" | "space" | " ") && !event.keystroke.modifiers.modified() {
             cx.stop_propagation();
-            if !event.is_held
+            if !crate::x11_held_key::key_event_is_held(event, window, cx)
                 && key == "enter"
                 && let Some(index) = self.panel().model.active_index()
             {

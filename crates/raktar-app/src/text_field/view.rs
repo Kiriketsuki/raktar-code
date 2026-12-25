@@ -685,10 +685,12 @@ impl TextFieldView {
         cx: &mut Context<Self>,
     ) {
         let composition_open = self.model.borrow().is_composing();
+        let repeat = crate::x11_held_key::key_event_is_held(event, window, cx);
         cx.emit(TextEvent::Key(key_event(
             TextKey::Tab,
             event,
             primary,
+            repeat,
             composition_open,
         )));
         if composition_open {
@@ -719,10 +721,12 @@ impl TextFieldView {
             let now = self.now_ms(cx);
             self.edit_model(window, cx, |model| model.commit_composition(None, now));
         }
+        let repeat = crate::x11_held_key::key_event_is_held(event, window, cx);
         cx.emit(TextEvent::Key(key_event(
             TextKey::Enter,
             event,
             primary,
+            repeat,
             composition_open,
         )));
         cx.stop_propagation();
@@ -744,10 +748,12 @@ impl TextFieldView {
             cx.stop_propagation();
             return;
         }
+        let repeat = crate::x11_held_key::key_event_is_held(event, window, cx);
         cx.emit(TextEvent::Key(key_event(
             TextKey::Escape,
             event,
             primary,
+            repeat,
             false,
         )));
         if !self.props.composer_mode {

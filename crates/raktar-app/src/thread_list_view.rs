@@ -26,6 +26,7 @@ use crate::route_view::Route;
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::shortcuts::{Platform, effective_new_thread_chords, shortcut_label};
 use crate::sidebar_discard_host::{DiscardControlKind, render_thread_draft_mark};
+use crate::sidebar_scroll::SidebarScrollState;
 use crate::sidebar_view::{SIDEBAR_LIST_ID, SidebarContent};
 use crate::texts;
 use crate::theme::{
@@ -62,6 +63,7 @@ pub(crate) struct ThreadListView {
     pub(crate) row_focus_from_pointer: Option<String>,
     new_thread_focus: FocusHandle,
     pub(crate) scroll_handle: UniformListScrollHandle,
+    pub(crate) scroll: SidebarScrollState,
     timer: Option<Task<()>>,
     timer_kind: ListTimer,
     timer_generation: u64,
@@ -74,6 +76,8 @@ struct RowFocusSubscriptions {
 
 impl ThreadListView {
     pub(crate) fn new(cx: &mut Context<MainWindow>) -> Self {
+        let scroll_handle = UniformListScrollHandle::new();
+        let scroll = SidebarScrollState::new(scroll_handle.clone(), cx);
         Self {
             rows: Arc::new(Vec::new()),
             drafts: DraftRowsView::new(),
@@ -85,7 +89,8 @@ impl ThreadListView {
             row_focus_subscriptions: BTreeMap::new(),
             row_focus_from_pointer: None,
             new_thread_focus: control_focus_handle(cx),
-            scroll_handle: UniformListScrollHandle::new(),
+            scroll_handle,
+            scroll,
             timer: None,
             timer_kind: ListTimer::None,
             timer_generation: 0,
@@ -232,18 +237,23 @@ impl MainWindow {
             .w_full()
             .into_any_element()
         };
-        div()
+        let mut list = div()
             .id(SIDEBAR_LIST_ID)
             .debug_selector(|| SIDEBAR_LIST_ID.to_string())
             .role(Role::List)
             .aria_label(texts::SIDEBAR_LIST_ARIA_LABEL)
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.0))
             .w_full()
-            .child(content)
-            .into_any_element()
+            .on_key_down(cx.listener(MainWindow::on_sidebar_scroll_key_down))
+            .child(content);
+        if row_count > 0 {
+            list = list.child(self.thread_list.scroll.bar.clone());
+        }
+        list.into_any_element()
     }
 
     fn render_thread_rows(
@@ -542,6 +552,22 @@ impl MainWindow {
         }
         let now = crate::system_clock::current_timestamp(cx);
         let list = self.build_list_for(cx, &rows, connection, open_thread, now);
+        self.prune_removed_thread_row_state(&list);
+        let ThreadList {
+            rows: model_rows,
+            tick,
+        } = list;
+        self.thread_list.rows = Arc::new(model_rows);
+        self.thread_list.tick = tick;
+        self.thread_list.list_key = Some(key);
+        if self.sidebar_list_len() == 0 {
+            self.cancel_sidebar_scroll_drag(cx);
+        }
+        self.restore_thread_list_scroll(anchor);
+        tick
+    }
+
+    fn prune_removed_thread_row_state(&mut self, list: &ThreadList) {
         let ids: BTreeSet<String> = list
             .rows
             .iter()
@@ -560,15 +586,6 @@ impl MainWindow {
             .row_focus_subscriptions
             .retain(|id, _| ids.contains(id));
         self.prune_discard_handles(&ids);
-        let ThreadList {
-            rows: model_rows,
-            tick,
-        } = list;
-        self.thread_list.rows = Arc::new(model_rows);
-        self.thread_list.tick = tick;
-        self.thread_list.list_key = Some(key);
-        self.restore_thread_list_scroll(anchor);
-        tick
     }
 
     fn desired_timer(&self) -> ListTimer {

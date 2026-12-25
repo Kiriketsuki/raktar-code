@@ -40,6 +40,7 @@ $modules = @(
     'timeline.ps1',
     'work_panel.ps1',
     'run-file-diff.ps1',
+    'run-scroll-bars.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

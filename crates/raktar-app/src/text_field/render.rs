@@ -151,7 +151,17 @@ fn style_field(
     placeholder: Option<String>,
     look: FieldLook,
 ) -> Stateful<Div> {
-    let mut styled = element
+    let scroll_overlay = view.scroll_bar.clone().map(|bar| {
+        div()
+            .absolute()
+            .right_0()
+            .top(px(theme::TEXT_FIELD_PADDING_Y))
+            .bottom(px(theme::TEXT_FIELD_PADDING_Y))
+            .w(px(theme::SCROLL_BAR_HIT_WIDTH))
+            .child(bar)
+    });
+    let placeholder_child = placeholder.map(|text| placeholder_element(text, look.palette));
+    let styled = element
         .relative()
         .w(px(view.props.width))
         .h(px(total_height))
@@ -162,11 +172,10 @@ fn style_field(
         } else {
             rgb(look.palette.border)
         })
-        .overflow_hidden();
-    if let Some(text) = placeholder {
-        styled = styled.child(placeholder_element(text, look.palette));
-    }
-    let styled = styled.child(field_canvas(shared));
+        .overflow_hidden()
+        .children(placeholder_child)
+        .child(field_canvas(shared))
+        .children(scroll_overlay);
     apply_control_look(
         styled,
         Some(&view.focus_handle),

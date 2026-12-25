@@ -2,6 +2,7 @@ use gpui::{
     Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, px,
 };
 
+use super::scroll_bar::notify_field_scroll_bar;
 use super::text::Position;
 use super::view::{TextFieldView, TextKey, TextKeyEvent};
 use crate::theme;
@@ -86,6 +87,7 @@ impl TextFieldView {
         } else {
             self.scroll_remainder -= rows as f32 * theme::TEXT_FIELD_LINE_HEIGHT;
         }
+        notify_field_scroll_bar(&self.scroll_bar, cx);
         cx.notify();
         cx.stop_propagation();
     }

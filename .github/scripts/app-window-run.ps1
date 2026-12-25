@@ -22,6 +22,7 @@ $modules = @(
     'run-sidebar-discard.ps1',
     'run-welcome-gate.ps1',
     'run-settings-light.ps1',
+    'run-settings-search.ps1',
     'first_send.ps1',
     'run-providers.ps1',
     'run-chooser.ps1',

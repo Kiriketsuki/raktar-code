@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
-    KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
+    KeyDownEvent, Pixels, ShapedLine, SharedString, Subscription, Window, WindowTextSystem, px,
 };
 
 use super::focus_state::{install_text_field_focus, set_composition_state};
@@ -57,6 +57,7 @@ pub enum TextEvent {
 #[derive(Clone)]
 pub struct TextFieldProps {
     pub label: String,
+    pub placeholder: Option<SharedString>,
     pub width: f32,
     pub max_height: f32,
     pub invalid: bool,
@@ -68,12 +69,18 @@ impl TextFieldProps {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            placeholder: None,
             width: theme::TEXT_FIELD_DEFAULT_WIDTH,
             max_height: theme::TEXT_FIELD_MAX_HEIGHT,
             invalid: false,
             composer_mode: false,
             free_focus: None,
         }
+    }
+
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(text.into());
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -303,6 +310,10 @@ impl TextFieldView {
 
     pub fn value(&self) -> String {
         self.model.borrow().value()
+    }
+
+    pub fn value_equals(&self, other: &str) -> bool {
+        self.model.borrow().value_equals(other)
     }
 
     pub fn cursor(&self) -> Position {

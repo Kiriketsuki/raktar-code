@@ -281,6 +281,10 @@ fn wait_for_model(
 }
 
 fn click(visual: &mut VisualTestContext, selector: &str) {
+    if selector.starts_with("providers-") {
+        support::scroll_into_view_and_click(visual, PROVIDERS_PAGE_ID, selector);
+        return;
+    }
     let bounds = support::bounds_of(visual, selector).expect("control bounds");
     visual.simulate_click(bounds.center(), Modifiers::none());
     support::draw(visual);

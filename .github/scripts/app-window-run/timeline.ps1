@@ -1,7 +1,7 @@
 $TimelinePictureRelativePath = 'target\debug\examples\timeline_picture.exe'
 $TimelinePictureDataRelativePath = 'crates\raktar-app\examples\timeline_picture.json'
 $TimelineLabelFailedText = 'Failed'
-$TimelineLabelEmptyNoteText = 'The agent gave no response.'
+$TimelineLabelEmptyNoteText = 'The agent sent no text.'
 $TimelineLabelTimeoutSeconds = 5.0
 $TimelineDarkDataRelativePath = 'crates\raktar-app\examples\timeline_picture_dark.json'
 $TimelineApprovalLightDataRelativePath = 'crates\raktar-app\examples\timeline_approval_light.json'

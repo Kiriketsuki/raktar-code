@@ -259,11 +259,12 @@ fn rich_thread_projection() -> Value {
         "runs": [
             {"run_id": "r1", "ordinal": 1, "status": "failed"},
             {"run_id": "r2", "ordinal": 2, "status": "interrupted", "stopped_by": "person"},
-            {"run_id": "r3", "ordinal": 3, "status": "running"}
+            {"run_id": "r3", "ordinal": 3, "status": "completed"},
+            {"run_id": "r4", "ordinal": 4, "status": "running"}
         ],
         "pending_requests": [{
             "request_id": "req-wait",
-            "run_id": "r3",
+            "run_id": "r4",
             "attempt_id": "a1",
             "kind": "command",
             "status": "pending",
@@ -273,10 +274,10 @@ fn rich_thread_projection() -> Value {
             {"item_id": "m-fail", "thread_id": THREAD_ID, "run_id": "r1", "ordinal": 1, "type": "message", "status": "failed", "body": {"role": "assistant", "maker": "agent", "text": "Build failed.", "created_at": "2027-01-01T00:00:01Z"}, "updated_at": "2027-01-01T00:00:01Z"},
             {"item_id": "e-fail", "thread_id": THREAD_ID, "run_id": "r1", "ordinal": 2, "type": "error", "status": "failed", "body": {"tag": "agent-error", "message": "Missing input"}, "updated_at": "2027-01-01T00:00:02Z"},
             {"item_id": "m-stop", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 3, "type": "message", "status": "interrupted", "body": {"role": "assistant", "maker": "agent", "text": "Stopped part.", "created_at": "2027-01-01T00:00:03Z"}, "updated_at": "2027-01-01T00:00:03Z"},
-            {"item_id": "m-empty", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 4, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2027-01-01T00:00:04Z"}, "updated_at": "2027-01-01T00:00:04Z"},
-            {"item_id": "c-decl", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 5, "type": "command", "status": "declined", "body": {"title": "Run clean", "output": "declined"}, "updated_at": "2027-01-01T00:00:05Z"},
-            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
-            {"item_id": "request:req-wait", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 7, "type": "approval_request", "status": "waiting", "body": {"request_id": "req-wait", "kind": "command", "detail": long_cmd, "reason": "Check build", "paths_unknown": true, "started_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"}
+            {"item_id": "c-decl", "thread_id": THREAD_ID, "run_id": "r2", "ordinal": 4, "type": "command", "status": "declined", "body": {"title": "Run clean", "output": "declined"}, "updated_at": "2027-01-01T00:00:04Z"},
+            {"item_id": "m-empty", "thread_id": THREAD_ID, "run_id": "r3", "ordinal": 5, "type": "message", "status": "completed", "body": {"role": "assistant", "maker": "agent", "text": "", "created_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "request:req-decl", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 6, "type": "approval_request", "status": "cancelled", "body": {"request_id": "req-decl", "kind": "command", "detail": "rm -rf tmp", "started_at": "2027-01-01T00:00:05Z"}, "updated_at": "2027-01-01T00:00:05Z"},
+            {"item_id": "request:req-wait", "thread_id": THREAD_ID, "run_id": "r4", "ordinal": 7, "type": "approval_request", "status": "waiting", "body": {"request_id": "req-wait", "kind": "command", "detail": long_cmd, "reason": "Check build", "paths_unknown": true, "started_at": "2027-01-01T00:00:06Z"}, "updated_at": "2027-01-01T00:00:06Z"}
         ]
     })
 }

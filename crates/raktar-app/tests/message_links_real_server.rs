@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LINES_ID};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};

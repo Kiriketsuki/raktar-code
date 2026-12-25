@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+    AnyWindowHandle, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
 };
-use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
+use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;

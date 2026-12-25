@@ -16,6 +16,7 @@ use raktar_client::{
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
+use crate::binding_shell_calls::{BindingResetCalls, BindingSaveCalls, poll_binding_calls};
 use crate::command_runner::CommandRunner;
 use crate::shell_connection::LocalConnectionShell;
 use crate::shell_runner::{
@@ -55,6 +56,8 @@ pub(crate) struct ShellCalls {
     pub(crate) settings: SettingsCalls,
     pub(crate) reset_settings: ResetSettingsCalls,
     pub(crate) check: CheckCalls,
+    pub(crate) binding_save: BindingSaveCalls,
+    pub(crate) binding_reset: BindingResetCalls,
     pub(crate) stop: StopCalls,
     pub(crate) rename: RenameCalls,
     pub(crate) delete: DeleteCalls,
@@ -81,6 +84,8 @@ impl ShellCalls {
             settings: CommandRunner::new(),
             reset_settings: CommandRunner::new(),
             check: CommandRunner::new(),
+            binding_save: CommandRunner::new(),
+            binding_reset: CommandRunner::new(),
             stop: CommandRunner::new(),
             rename: CommandRunner::new(),
             delete: CommandRunner::new(),
@@ -106,6 +111,8 @@ impl ShellCalls {
         self.settings.clear();
         self.reset_settings.clear();
         self.check.clear();
+        self.binding_save.clear();
+        self.binding_reset.clear();
         self.stop.clear();
         self.rename.clear();
         self.delete.clear();
@@ -123,6 +130,7 @@ pub(crate) fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
     poll_command_calls(calls, events);
     poll_read_calls(calls, events);
     poll_mode_and_queue_calls(calls, events);
+    poll_binding_calls(&mut calls.binding_save, &mut calls.binding_reset, events);
 }
 
 fn poll_command_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {

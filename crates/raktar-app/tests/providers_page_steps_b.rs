@@ -665,7 +665,8 @@ fn refuse_argument_and_variable(
         aria_str(&tree, ROLE_TEXT_INPUT, VAR_NAME_TWO, "value").as_deref(),
         Some("EXTRA")
     );
-    assert_eq!(tree.matches(LIST_REFUSAL_PREFIX).count(), 2);
+    let value_prefix = format!("\"value\": \"{LIST_REFUSAL_PREFIX}");
+    assert_eq!(tree.matches(&value_prefix).count(), 2);
 }
 
 // Set up the agent. Check button state and screen reader label while check runs. 15 A61, B211, 08 B70.

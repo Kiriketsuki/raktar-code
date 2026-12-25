@@ -1,13 +1,214 @@
-//! Shell event routing for catalog and thread updates on `MainWindow`.
+//! Shell event routing and identity-change root replacement for `MainWindow`.
 
-use gpui::Context;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
 
-use crate::main_window::MainWindow;
+use gpui::{App, Context, Task, Window};
+
+use crate::app_lifecycle::{
+    last_environment_identity, local_state, set_drafts, set_last_environment_identity,
+    set_thread_texts, take_send_save_outcomes, write_thread_texts_now,
+};
+use crate::composer_model::changed_environment_identity;
+use crate::error_notice::ErrorOrigin;
+use crate::main_window::{MainWindow, QueuedReplacementEvents, open_error_window};
+use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::CatalogData;
-use crate::shell_runner::ShellEvent;
-use crate::thread_data::thread_data_fits_identity;
+use crate::saved_text::delete_environment_saved_data;
+use crate::shell_runner::{ShellEvent, ShellSnapshot};
+use crate::thread_data::{non_empty_identity, thread_data_fits_identity};
 
 impl MainWindow {
+    pub fn connection_identity(&self) -> Option<&str> {
+        self.state.connection.identity.as_deref()
+    }
+
+    pub fn environment_identity(&self) -> Option<&str> {
+        self.environment.environment_identity()
+    }
+
+    pub fn apply_shell_event(
+        &mut self,
+        event: ShellEvent,
+        now: Duration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(queue) = self.internals.replaced_events.as_ref() {
+            queue.borrow_mut().push((event, now));
+            return false;
+        }
+        match event {
+            ShellEvent::Migration(report) => {
+                self.state.apply_migration(report, now);
+                true
+            }
+            ShellEvent::ProcessEnded => {
+                self.state.process_ended();
+                self.timeline_connection_lost(cx);
+                true
+            }
+            ShellEvent::Effects(effects) => {
+                self.state.apply_effects(&effects);
+                if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
+                    open_error_window(cx, ErrorOrigin::Startup, message);
+                }
+                true
+            }
+            ShellEvent::Snapshot(snapshot) => self.handle_snapshot_event(snapshot, now, cx),
+            ShellEvent::Catalog {
+                environment_id,
+                data,
+            } => self.apply_catalog_shell_event(environment_id, data, cx),
+            ShellEvent::Thread(data) => {
+                self.apply_thread_data(data, cx);
+                true
+            }
+            ShellEvent::Environment(data) => {
+                self.apply_environment_data(data, cx);
+                true
+            }
+            event => self.apply_workspace_or_thread_event(event, cx),
+        }
+    }
+
+    fn apply_workspace_or_thread_event(
+        &mut self,
+        event: ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
+            ShellEvent::Error(error) => {
+                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
+                false
+            }
+            ShellEvent::RetryStarted => {
+                self.welcome_gate.end_reload_wait();
+                false
+            }
+            ShellEvent::ProjectCreate { command_id, result } => {
+                self.add_step
+                    .update(cx, |s, cx| s.apply_project_result(&command_id, result, cx));
+                true
+            }
+            ShellEvent::FileContent { read_id, result } => {
+                self.apply_file_content_event(read_id, result, cx);
+                true
+            }
+            ShellEvent::FileDiff { read_id, result } => {
+                self.apply_file_diff_event(read_id, result, cx);
+                true
+            }
+            event => self.apply_settings_or_thread_event(event, cx),
+        }
+    }
+
+    fn apply_settings_or_thread_event(
+        &mut self,
+        event: ShellEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match event {
+            ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
+                    cx,
+                );
+                true
+            }
+            ShellEvent::ServerSettingsReset { command_id, result } => {
+                self.apply_settings_reset_reply(command_id, result.map(|_| ()), cx);
+                true
+            }
+            ShellEvent::CheckRequest { command_id, result } => {
+                self.observe_notice_check_result(&command_id, &result, cx);
+                self.apply_providers_event(
+                    crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
+                    cx,
+                );
+                true
+            }
+            ShellEvent::KeyboardBindingSave { command_id, result } => {
+                self.on_keyboard_binding_save_reply(command_id, result, cx);
+                true
+            }
+            ShellEvent::KeyboardBindingReset { command_id, result } => {
+                self.on_keyboard_binding_reset_reply(command_id, result, cx);
+                true
+            }
+            event => self.apply_thread_shell_event(event, cx),
+        }
+    }
+
+    pub(crate) fn handle_snapshot_event(
+        &mut self,
+        snapshot: ShellSnapshot,
+        now: Duration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let old_identity = self.last_known_environment_identity(cx);
+        let new_identity =
+            non_empty_identity(snapshot.view.identity.as_deref()).map(str::to_string);
+        if let Some(old_id) =
+            changed_environment_identity(old_identity.as_deref(), new_identity.as_deref())
+                .map(str::to_string)
+        {
+            self.replace_window_for_identity_change(&old_id, new_identity, snapshot, now, cx);
+            return true;
+        }
+        if let Some(current) = new_identity {
+            self.drafts.last_environment_identity = Some(current.clone());
+            set_last_environment_identity(cx, current);
+        }
+        self.apply_snapshot_event(snapshot, cx)
+    }
+
+    fn last_known_environment_identity(&self, cx: &Context<Self>) -> Option<String> {
+        self.drafts
+            .last_environment_identity
+            .clone()
+            .or_else(|| last_environment_identity(cx))
+            .or_else(|| self.state.connection.identity.clone())
+    }
+
+    fn replace_window_for_identity_change(
+        &mut self,
+        old_identity: &str,
+        new_identity: Option<String>,
+        snapshot: ShellSnapshot,
+        now: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let had_pending_save = !self.composer.pending_saves.is_empty();
+        self.composer.pending_saves.clear();
+        self.composer.machines.clear();
+        let _ = take_send_save_outcomes(cx);
+        if let Some(next) =
+            local_state(cx).map(|state| delete_environment_saved_data(state, old_identity))
+        {
+            set_drafts(cx, next.drafts);
+            set_thread_texts(cx, next.thread_texts);
+        }
+        if had_pending_save {
+            write_thread_texts_now(cx);
+        }
+        if let Some(current) = new_identity {
+            set_last_environment_identity(cx, current);
+        }
+        self.internals._poll_task = Task::ready(());
+        let queue: QueuedReplacementEvents = Rc::new(RefCell::new(Vec::new()));
+        self.internals.replaced_events = Some(queue.clone());
+        let Some(handle) = self.internals.window_handle else {
+            return;
+        };
+        cx.defer(move |cx| {
+            // If the window already closed before replacement ran, nothing remains to update.
+            let _ = handle.update(cx, |_old, window, cx| {
+                install_replacement_main_window(window, snapshot, now, queue, cx);
+            });
+        });
+    }
+
     pub(crate) fn apply_catalog_shell_event(
         &mut self,
         environment_id: Option<String>,
@@ -65,7 +266,7 @@ impl MainWindow {
         &mut self,
         environment_id: Option<String>,
         thread_id: &str,
-        answer: crate::promoting_draft_recovery::PromotingAnswer,
+        answer: PromotingAnswer,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.event_fits_identity(environment_id.as_deref()) {
@@ -125,4 +326,28 @@ impl MainWindow {
     fn event_fits_identity(&self, environment_id: Option<&str>) -> bool {
         thread_data_fits_identity(self.state.connection.identity.as_deref(), environment_id)
     }
+}
+
+fn install_replacement_main_window(
+    window: &mut Window,
+    snapshot: ShellSnapshot,
+    now: Duration,
+    queued: QueuedReplacementEvents,
+    cx: &mut App,
+) {
+    crate::control_hint::dismiss_window_hints(window, cx);
+    crate::control_look::update_window_composer_focus(window, None, cx);
+    window.replace_root(cx, |window, cx| {
+        let mut next = MainWindow::new(cx);
+        next.install_window(window, cx);
+        next.apply_shell_event(ShellEvent::Snapshot(snapshot), now, cx);
+        for (event, event_now) in queued.borrow_mut().drain(..) {
+            next.apply_shell_event(event, event_now, cx);
+        }
+        if next.state.app_ready() && !next.app_shown {
+            next.set_app_shown();
+        }
+        next.refresh_connection_notice(now, cx);
+        next
+    });
 }

@@ -1,277 +1,21 @@
-#![allow(dead_code)]
-//! Real-server and real-stream-controller harness for identity change tests.
+//! Minimal `ConnectionClient` + `StreamController` bridge for Case (e): same identity at a new address.
 
-use std::future::Future;
-use std::io::BufReader;
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-use std::path::Path;
 use std::pin::pin;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{
-    Mutex, MutexGuard,
-    mpsc::{self, Receiver},
-};
+use std::sync::mpsc::Receiver;
 use std::task::{Context, Poll, Waker};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Instant;
 
 use raktar_app::local_connection::LocalConnectionView;
-use raktar_app::local_state::Draft;
-use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_runner::{ShellEvent, ShellSnapshot};
-use raktar_app::startup_secret::{StartupSecret, current_window_number};
+use raktar_app::startup_secret::StartupSecret;
 use raktar_app::stream_controller::{StreamAction, StreamController};
 use raktar_client::{
-    CatalogPhase, CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig,
-    ConnectionState, ConnectionUpdate, CreateProjectInput, CreateThreadInput, CreateThreadMessage,
-    DeleteThreadInput, KeepAliveTiming, PermissionMode, Subscription, ThreadStreamEvent, WorkStyle,
+    CatalogPhase, CatalogStreamEvent, ConnectionClient, ConnectionState, ConnectionUpdate,
+    Subscription, ThreadStreamEvent,
 };
-use raktar_launch::{
-    LaunchMessage, ServerReport, read_server_report, write_launch_message, write_stop_request,
-};
-use raktar_wire::StartupToken;
 
-pub const WAIT_LIMIT: Duration = Duration::from_secs(60);
-pub const STOP_WAIT_LIMIT: Duration = Duration::from_secs(5);
-pub const POLL_STEP: Duration = Duration::from_millis(25);
-const EXIT_POLL_STEP: Duration = Duration::from_millis(10);
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub const PROJECT_ID: &str = "p1";
-pub const PROJECT_TITLE: &str = "Harbor Notes";
-pub const THREAD_ID: &str = "t1";
-const PROVIDER_ID: &str = "local-acp";
-const DEFAULT_MODEL: &str = "default";
-const DRAFT_CREATED_AT_MS: i64 = 1;
-const CLOCK_ERROR: &str = "the startup token clock is not valid";
-const TOKEN_ERROR: &str = "the startup token could not be derived";
-
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn lock_tests() -> MutexGuard<'static, ()> {
-    TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-}
-
-pub fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
-    listener.local_addr().expect("local addr").port()
-}
-
-pub fn distinct_port(avoid: u16) -> u16 {
-    std::iter::repeat_with(free_port)
-        .find(|&port| port != avoid)
-        .expect("distinct port")
-}
-
-pub struct RealServer {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    port: u16,
-}
-
-impl RealServer {
-    pub fn start(home: &Path, port: u16, secret: &StartupSecret) -> Self {
-        let mut command = Command::new(find_server_binary().expect("find server binary"));
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        let mut child = command.spawn().expect("spawn real server");
-        let (mut stdin, stdout) = (
-            child.stdin.take().expect("server stdin"),
-            child.stdout.take().expect("server stdout"),
-        );
-        let window = current_window_number(SystemTime::now()).expect("startup window");
-        let launch = LaunchMessage {
-            home_path: std::path::absolute(home).expect("abs home"),
-            bind_host: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            port,
-            startup_secret: secret.as_str().into(),
-            startup_token: secret.startup_token(window).expect("startup token"),
-        };
-        write_launch_message(&mut stdin, &launch).expect("write launch");
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while let Ok(Some(report)) = read_server_report(&mut reader) {
-                if tx.send(report).is_err() {
-                    break;
-                }
-            }
-        });
-        wait_server_ready(&rx);
-        Self {
-            child: Some(child),
-            stdin: Some(stdin),
-            port,
-        }
-    }
-
-    pub fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-}
-
-impl Drop for RealServer {
-    fn drop(&mut self) {
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = write_stop_request(&mut stdin);
-        }
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if !wait_child_exit(&mut child, STOP_WAIT_LIMIT) {
-            let _ = child.kill();
-            let _ = wait_child_exit(&mut child, STOP_WAIT_LIMIT);
-        }
-    }
-}
-
-fn wait_server_ready(reports: &Receiver<ServerReport>) {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        match reports.recv_timeout(POLL_STEP) {
-            Ok(ServerReport::Readiness(_)) => return,
-            Ok(_) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                assert!(Instant::now() < deadline, "server did not report ready");
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("server closed before ready"),
-        }
-    }
-}
-
-fn wait_child_exit(child: &mut Child, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return true;
-        }
-        thread::sleep(EXIT_POLL_STEP);
-    }
-    !matches!(child.try_wait(), Ok(None))
-}
-
-pub fn run_future<T>(future: impl Future<Output = T>, label: &str) -> T {
-    let (mut fut, mut cx) = (pin!(future), Context::from_waker(Waker::noop()));
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
-        thread::sleep(POLL_STEP);
-    }
-}
-
-pub fn start_raw_client(
-    base_url: &str,
-    secret: StartupSecret,
-) -> (ConnectionClient, Receiver<ConnectionUpdate>) {
-    let source = Box::new(move || {
-        let window = current_window_number(SystemTime::now())
-            .map_err(|_| ClientError::input(CLOCK_ERROR))?;
-        secret
-            .startup_token(window)
-            .map(StartupToken::new)
-            .map_err(|_| ClientError::input(TOKEN_ERROR))
-    });
-    let config = ConnectionConfig {
-        base_url: base_url.to_string(),
-        startup_token_source: source,
-        keep_alive: KeepAliveTiming::default(),
-        expected_environment_identity: None,
-    };
-    let (client, updates) = ConnectionClient::start(config).expect("start client");
-    client.set_server_ready_at(base_url).expect("mark ready");
-    (client, updates)
-}
-
-pub fn wait_client_identity(updates: &Receiver<ConnectionUpdate>) -> String {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        match updates.recv_timeout(POLL_STEP) {
-            Ok(update)
-                if update.state == ConnectionState::Connected && update.identity.is_some() =>
-            {
-                return update.identity.expect("identity");
-            }
-            Ok(_) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                assert!(Instant::now() < deadline, "client did not connect");
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("updates closed"),
-        }
-    }
-}
-
-pub fn seed_server_thread(
-    base_url: &str,
-    secret: StartupSecret,
-    workspace: &Path,
-    cmd_project: &str,
-    cmd_thread: &str,
-    title: &str,
-    message: Option<(&str, &str)>,
-) -> String {
-    let (client, updates) = start_raw_client(base_url, secret);
-    let identity = wait_client_identity(&updates);
-    let project = CreateProjectInput {
-        project_id: PROJECT_ID.to_string(),
-        title: PROJECT_TITLE.to_string(),
-        workspace_root: workspace.to_string_lossy().into_owned(),
-        create_folder: true,
-    };
-    let thread = CreateThreadInput {
-        thread_id: Some(THREAD_ID.to_string()),
-        project_id: PROJECT_ID.to_string(),
-        title: title.to_string(),
-        provider_id: PROVIDER_ID.to_string(),
-        model: DEFAULT_MODEL.to_string(),
-        permission_mode: PermissionMode::Unrestricted,
-        work_style: WorkStyle::NormalWork,
-        first_message: message.map(|(id, text)| CreateThreadMessage {
-            message_id: Some(id.to_string()),
-            text: text.to_string(),
-        }),
-    };
-    run_future(client.create_project(cmd_project, project), "project").expect("create project");
-    run_future(client.create_thread(cmd_thread, thread), "thread").expect("create thread");
-    client.shutdown().expect("shutdown helper client");
-    identity
-}
-
-pub fn delete_thread_on_server(base_url: &str, secret: StartupSecret, cmd_id: &str) {
-    let (client, updates) = start_raw_client(base_url, secret);
-    let _ = wait_client_identity(&updates);
-    let input = DeleteThreadInput {
-        thread_id: THREAD_ID.to_string(),
-    };
-    run_future(client.delete_thread(cmd_id, input), "delete thread").expect("delete thread");
-    client.shutdown().expect("shutdown delete client");
-}
-
-pub fn make_draft(draft_id: &str, env_id: &str, text: &str) -> Draft {
-    Draft {
-        draft_id: draft_id.to_string(),
-        environment_id: env_id.to_string(),
-        project_id: PROJECT_ID.to_string(),
-        created_at_ms: DRAFT_CREATED_AT_MS,
-        text: text.to_string(),
-        configured_provider: None,
-        model: None,
-        permission_mode: None,
-        promotion_target: None,
-        first_message_id: None,
-        promotion_started_this_run: false,
-    }
-}
+use super::identity_relay::{POLL_STEP, THREAD_ID, WAIT_LIMIT, start_raw_client};
 
 fn drain_sub<E>(slot: &mut Option<Subscription<E>>, is_term: fn(&E) -> bool, closed: E) -> Vec<E> {
     let (mut out, mut done) = (Vec::new(), false);
@@ -333,10 +77,6 @@ impl StreamBridge {
         let actions = bridge.streams.start(Instant::now());
         bridge.run_actions(actions);
         bridge
-    }
-
-    pub fn client(&self) -> &ConnectionClient {
-        self.client.as_ref().expect("client running")
     }
 
     pub fn snapshot(&self) -> ShellSnapshot {
@@ -519,7 +259,9 @@ impl StreamBridge {
 
     pub fn switch_to(&mut self, base_url: &str, expected_identity: &str) -> Vec<ShellEvent> {
         self.seen_updates.clear();
-        self.client()
+        self.client
+            .as_ref()
+            .expect("client running")
             .set_server_address(base_url)
             .expect("set server address");
         let deadline = Instant::now() + WAIT_LIMIT;

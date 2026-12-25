@@ -587,6 +587,15 @@ fn b161_b166_changed_environment_identity_detects_only_real_change() {
     assert_eq!(changed_environment_identity(None, None), None);
     assert_eq!(changed_environment_identity(None, Some("env-1")), None);
     assert_eq!(changed_environment_identity(Some("env-1"), None), None);
+    assert_eq!(changed_environment_identity(Some(""), Some("env-1")), None);
+    assert_eq!(
+        changed_environment_identity(Some("env-1"), Some("   ")),
+        None
+    );
+    assert_eq!(
+        changed_environment_identity(Some(" env-1 "), Some("env-1")),
+        None
+    );
     assert_eq!(
         changed_environment_identity(Some("env-1"), Some("env-1")),
         None

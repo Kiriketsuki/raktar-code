@@ -198,11 +198,6 @@ impl RouteView {
         self.settle()
     }
 
-    pub fn clear_thread(mut self) -> Self {
-        self.thread = None;
-        self
-    }
-
     pub fn apply_thread(mut self, thread: Option<ThreadData>) -> Self {
         match thread {
             Some(data) => {

@@ -96,8 +96,13 @@ impl EnvironmentLink {
 
     /// Drop the active subscription and cached environment data on identity change.
     pub fn reset_for_identity_change(&mut self) {
-        if let Some((_, subscription)) = self.subscription.take() {
-            let _ = subscription.unsubscribe();
+        if let Some((_, subscription)) = self.subscription.take()
+            && let Err(error) = subscription.unsubscribe()
+        {
+            crate::app_log_writer::log_event(
+                "stream_unsubscribe_failed",
+                &[("stream", "environment"), ("tag", error.tag())],
+            );
         }
         self.controller.reset_for_identity_change();
     }

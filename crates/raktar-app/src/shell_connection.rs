@@ -28,6 +28,7 @@ use helpers::{
 };
 
 const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a running call";
+const UNSUBSCRIBE_FAILED_LOG_EVENT: &str = "stream_unsubscribe_failed";
 
 /// One plain update of the catalog or thread stream for the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +106,7 @@ pub struct LocalConnectionShell {
     stream_notices: Vec<StreamNotice>,
     environment: Option<EnvironmentLink>,
     last_profile_generation: u64,
+    identity_changed: bool,
 }
 
 impl LocalConnectionShell {
@@ -129,6 +131,7 @@ impl LocalConnectionShell {
             stream_notices: Vec::new(),
             environment: Some(EnvironmentLink::new()),
             last_profile_generation: 0,
+            identity_changed: false,
         }
     }
 
@@ -217,6 +220,11 @@ impl LocalConnectionShell {
         self.last_profile_generation = 0;
         self.view = self.view.clone().apply_effects(&effects);
         Ok(effects)
+    }
+
+    /// Take the signal that the server identity changed since the previous check.
+    pub fn take_identity_changed(&mut self) -> bool {
+        std::mem::take(&mut self.identity_changed)
     }
 
     /// Take the migration reports received since the previous call.
@@ -323,14 +331,21 @@ impl LocalConnectionShell {
     }
 
     fn reset_streams_for_identity_change(&mut self) {
-        if let Some(subscription) = self.catalog_subscription.take() {
-            let _ = subscription.unsubscribe();
+        self.identity_changed = true;
+        if let Some(subscription) = self.catalog_subscription.take()
+            && let Err(error) = subscription.unsubscribe()
+        {
+            log_unsubscribe_error("catalog", &error);
         }
-        if let Some(subscription) = self.thread_subscription.take() {
-            let _ = subscription.unsubscribe();
+        if let Some(subscription) = self.thread_subscription.take()
+            && let Err(error) = subscription.unsubscribe()
+        {
+            log_unsubscribe_error("thread", &error);
         }
         for (_, lookup) in std::mem::take(&mut self.thread_lookups) {
-            let _ = lookup.subscription.unsubscribe();
+            if let Err(error) = lookup.subscription.unsubscribe() {
+                log_unsubscribe_error("thread_lookup", &error);
+            }
         }
         self.last_catalog = None;
         self.last_catalog_revision = None;
@@ -470,7 +485,9 @@ impl LocalConnectionShell {
                         .remove(&thread_id)
                         .map(|lookup| {
                             let env = lookup.environment_id;
-                            let _ = lookup.subscription.unsubscribe();
+                            if let Err(error) = lookup.subscription.unsubscribe() {
+                                log_unsubscribe_error("thread_lookup", &error);
+                            }
                             env
                         })
                         .unwrap_or_else(|| self.view.identity.clone());
@@ -481,8 +498,10 @@ impl LocalConnectionShell {
                     });
                 }
                 LookupOutcome::Drop => {
-                    if let Some(lookup) = self.thread_lookups.remove(&thread_id) {
-                        let _ = lookup.subscription.unsubscribe();
+                    if let Some(lookup) = self.thread_lookups.remove(&thread_id)
+                        && let Err(error) = lookup.subscription.unsubscribe()
+                    {
+                        log_unsubscribe_error("thread_lookup", &error);
                     }
                 }
             }
@@ -742,3 +761,10 @@ impl LocalConnectionShell {
 #[cfg(test)]
 #[path = "shell_connection_tests.rs"]
 mod tests;
+
+fn log_unsubscribe_error(stream: &str, error: &ClientError) {
+    crate::app_log_writer::log_event(
+        UNSUBSCRIBE_FAILED_LOG_EVENT,
+        &[("stream", stream), ("tag", error.tag())],
+    );
+}

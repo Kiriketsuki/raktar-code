@@ -90,8 +90,18 @@ pub(crate) fn emit_step_outcome(
     if !effects.is_empty() {
         emit(events, ShellEvent::Effects(effects));
     }
+    emit_snapshot_and_notices(shell, last_snapshot, false, events);
+}
+
+/// Emit the connection snapshot before any stream notices in one shared order.
+pub(crate) fn emit_snapshot_and_notices(
+    shell: &mut LocalConnectionShell,
+    last_snapshot: &mut ShellSnapshot,
+    force_snapshot: bool,
+    events: &Sender<ShellEvent>,
+) {
     let next = snapshot(shell);
-    if next != *last_snapshot {
+    if force_snapshot || next != *last_snapshot {
         emit(events, ShellEvent::Snapshot(next.clone()));
         *last_snapshot = next;
     }

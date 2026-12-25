@@ -1,13 +1,15 @@
 //! GPUI views and app wiring for the main window of spec 08.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformDisplay, Render,
-    Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, div, point, px, rgb, size,
+    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    PlatformDisplay, Render, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, div, point, px, rgb, size,
 };
 
 use crate::add_step_view::AddStepView;
@@ -147,6 +149,12 @@ pub fn open_main_window(cx: &mut App) {
     let options = main_window_options(placement, title);
     let opened = cx.open_window(options, |window, cx| {
         install_appearance_observer(window, cx);
+        window.on_window_should_close(cx, |window, cx| {
+            remove_window_focus_state(window.window_handle(), cx);
+            save_placement_on_close(window, cx);
+            flush_state_on_close(cx);
+            true
+        });
         let view = cx.new(MainWindow::new);
         view.update(cx, |this, cx| this.install_window(window, cx));
         view
@@ -201,10 +209,14 @@ fn reveal_main_window(cx: &mut App, opened: Task<gpui::Result<WindowHandle<MainW
     .detach();
 }
 
-struct MainWindowInternals {
+pub(crate) type QueuedReplacementEvents = Rc<RefCell<Vec<(ShellEvent, Duration)>>>;
+
+pub(crate) struct MainWindowInternals {
     applied_title: Option<String>,
     retry_focus: FocusHandle,
-    _poll_task: Task<()>,
+    pub(crate) window_handle: Option<AnyWindowHandle>,
+    pub(crate) replaced_events: Option<QueuedReplacementEvents>,
+    pub(crate) _poll_task: Task<()>,
 }
 
 impl MainWindowInternals {
@@ -212,6 +224,8 @@ impl MainWindowInternals {
         Self {
             applied_title: None,
             retry_focus: control_focus_handle(cx),
+            window_handle: None,
+            replaced_events: None,
             _poll_task: shell_poll_task(cx),
         }
     }
@@ -253,7 +267,7 @@ pub struct MainWindow {
     pub(crate) applied_shortcuts: AppliedShortcuts,
     pub(crate) binding_call:
         Option<std::sync::Arc<dyn crate::keyboard_bindings_wiring::BindingCall>>,
-    internals: MainWindowInternals,
+    pub(crate) internals: MainWindowInternals,
     pub(crate) minimize_focus: FocusHandle,
     pub(crate) maximize_focus: FocusHandle,
     pub(crate) close_focus: FocusHandle,
@@ -325,6 +339,7 @@ impl MainWindow {
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.internals.window_handle = Some(window.window_handle());
         self.frame = self.frame.clone().resized(viewport_width(window));
         self.notice_layer.install(window, cx);
         self.install_welcome_gate(window, cx);
@@ -354,12 +369,6 @@ impl MainWindow {
             view.on_window_activation(window, cx);
         });
         self._subscriptions.push(activation);
-        window.on_window_should_close(cx, |window, cx| {
-            remove_window_focus_state(window.window_handle(), cx);
-            save_placement_on_close(window, cx);
-            flush_state_on_close(cx);
-            true
-        });
         if let Some(message) = snapshot_error(cx) {
             open_error_window(cx, ErrorOrigin::Running, message);
         }
@@ -413,6 +422,9 @@ impl MainWindow {
         for event in events {
             changed |= self.apply_shell_event(event, now, cx);
         }
+        if self.internals.replaced_events.is_some() {
+            return;
+        }
         self.sync_add_step_environment(cx);
         self.sync_providers_page(cx);
         self.sync_keyboard_bindings_page(cx);
@@ -450,8 +462,12 @@ impl MainWindow {
         }
     }
 
-    fn apply_snapshot_event(&mut self, snapshot: ShellSnapshot, cx: &mut Context<Self>) -> bool {
-        self.apply_snapshot_with_draft_cleanup(snapshot, cx);
+    pub(crate) fn apply_snapshot_event(
+        &mut self,
+        snapshot: ShellSnapshot,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.state.apply_snapshot(snapshot);
         self.sync_timeline_connection(cx);
         self.fail_mode_commands_on_connection_loss(cx);
         self.apply_saved_text_recovery(cx);
@@ -463,114 +479,6 @@ impl MainWindow {
         self.sync_pending_thread_visits(cx);
         self.sync_keyboard_bindings_page(cx);
         true
-    }
-
-    pub fn apply_shell_event(
-        &mut self,
-        event: ShellEvent,
-        now: Duration,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::Migration(report) => {
-                self.state.apply_migration(report, now);
-                true
-            }
-            ShellEvent::ProcessEnded => {
-                self.state.process_ended();
-                self.timeline_connection_lost(cx);
-                true
-            }
-            ShellEvent::Effects(effects) => {
-                self.state.apply_effects(&effects);
-                if let Some(message) = crate::second_start::fatal_effect_message(&effects) {
-                    open_error_window(cx, ErrorOrigin::Startup, message);
-                }
-                true
-            }
-            ShellEvent::Snapshot(snapshot) => self.apply_snapshot_event(snapshot, cx),
-            ShellEvent::Catalog {
-                environment_id,
-                data,
-            } => self.apply_catalog_shell_event(environment_id, data, cx),
-            ShellEvent::Thread(data) => {
-                self.apply_thread_data(data, cx);
-                true
-            }
-            ShellEvent::Environment(data) => {
-                self.apply_environment_data(data, cx);
-                true
-            }
-            ShellEvent::Error(error) => {
-                open_error_window(cx, ErrorOrigin::Running, error.message().to_string());
-                false
-            }
-            ShellEvent::RetryStarted => {
-                self.welcome_gate.end_reload_wait();
-                false
-            }
-            event => self.apply_workspace_or_thread_event(event, cx),
-        }
-    }
-
-    fn apply_workspace_or_thread_event(
-        &mut self,
-        event: ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::ProjectCreate { command_id, result } => {
-                self.add_step
-                    .update(cx, |s, cx| s.apply_project_result(&command_id, result, cx));
-                true
-            }
-            ShellEvent::FileContent { read_id, result } => {
-                self.apply_file_content_event(read_id, result, cx);
-                true
-            }
-            ShellEvent::FileDiff { read_id, result } => {
-                self.apply_file_diff_event(read_id, result, cx);
-                true
-            }
-            event => self.apply_settings_or_thread_event(event, cx),
-        }
-    }
-
-    fn apply_settings_or_thread_event(
-        &mut self,
-        event: ShellEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match event {
-            ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
-                self.apply_providers_event(
-                    crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
-                    cx,
-                );
-                true
-            }
-            ShellEvent::ServerSettingsReset { command_id, result } => {
-                self.apply_settings_reset_reply(command_id, result.map(|_| ()), cx);
-                true
-            }
-            ShellEvent::CheckRequest { command_id, result } => {
-                self.observe_notice_check_result(&command_id, &result, cx);
-                self.apply_providers_event(
-                    crate::providers_form_model::ProvidersEvent::CheckReply { command_id, result },
-                    cx,
-                );
-                true
-            }
-            ShellEvent::KeyboardBindingSave { command_id, result } => {
-                self.on_keyboard_binding_save_reply(command_id, result, cx);
-                true
-            }
-            ShellEvent::KeyboardBindingReset { command_id, result } => {
-                self.on_keyboard_binding_reset_reply(command_id, result, cx);
-                true
-            }
-            event => self.apply_thread_shell_event(event, cx),
-        }
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

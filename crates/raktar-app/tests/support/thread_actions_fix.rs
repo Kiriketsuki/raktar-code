@@ -139,7 +139,16 @@ impl Fix {
         });
     }
     pub fn switch_env(&mut self, env: &str) {
+        let same = self.with(|v, _, _| v.connection_identity() == Some(env));
         self.reconnect(env);
+        if !same {
+            let calls = self.calls.clone();
+            self.with(|v, _, cx| {
+                v.welcome_start_without_agent(cx);
+                v.set_rename_call(calls.clone());
+                v.set_delete_call(calls);
+            });
+        }
         self.cat(base_rows());
     }
     pub fn start_ren(&mut self, id: &str, target: RenameTarget) {

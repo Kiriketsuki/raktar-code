@@ -130,6 +130,13 @@ impl ShellCalls {
         self.edit_queue.clear();
         self.remove_queue.clear();
     }
+
+    pub(crate) fn clear_for_identity_change(&mut self) {
+        self.clear();
+        self.pending_file_reads.clear();
+        self.pending_file_diff_reads.clear();
+        self.pending_history_reads.clear();
+    }
 }
 
 pub(crate) fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {

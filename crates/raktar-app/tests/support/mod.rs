@@ -3,7 +3,6 @@
 pub mod agent;
 pub mod composer;
 pub mod file_preview;
-pub mod identity_switch;
 pub mod queue;
 pub mod real_server;
 pub mod state_wait;

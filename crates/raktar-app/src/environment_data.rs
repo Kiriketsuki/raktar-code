@@ -374,7 +374,7 @@ mod identity_tests {
                 "capabilities": {}
             }),
             server_settings: json!({}),
-            keyboard_bindings: json!({"overrides": []}),
+            keyboard_bindings: json!({"effective": [], "problems": []}),
             provider_records: json!([]),
             local_agent_settings: json!([]),
             startup_report: None,

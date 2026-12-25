@@ -36,7 +36,7 @@ use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
 pub use crate::shell_types::{
     FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
 };
-use crate::shell_types::{emit, emit_step_outcome, emit_stream_notices, snapshot};
+use crate::shell_types::{emit, emit_snapshot_and_notices, emit_step_outcome, snapshot};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -515,7 +515,13 @@ fn run_worker(
     loop {
         match commands.recv_timeout(SHELL_POLL_INTERVAL) {
             Ok(command) => {
-                let keep = handle_shell_command(&mut shell, command, &mut calls, &events);
+                let keep = handle_shell_command(
+                    &mut shell,
+                    command,
+                    &mut last_snapshot,
+                    &mut calls,
+                    &events,
+                );
                 if !keep {
                     break;
                 }
@@ -526,6 +532,9 @@ fn run_worker(
         poll_calls(&mut calls, &events);
         match shell.step(origin.elapsed()) {
             Ok(effects) => {
+                if shell.take_identity_changed() {
+                    calls.clear_for_identity_change();
+                }
                 let process_ended = shell.take_process_ended();
                 emit_step_outcome(
                     &mut shell,
@@ -541,11 +550,20 @@ fn run_worker(
             }
         }
     }
+    finish_worker(&mut shell, &mut calls, origin, &events);
+}
+
+fn finish_worker(
+    shell: &mut LocalConnectionShell,
+    calls: &mut ShellCalls,
+    origin: Instant,
+    events: &Sender<ShellEvent>,
+) {
     calls.clear();
-    fail_pending_file_reads(&mut calls.pending_file_reads, &events);
-    fail_pending_file_diff_reads(&mut calls.pending_file_diff_reads, &events);
-    fail_pending_history_reads(&mut calls.pending_history_reads, &events);
-    quit_shell(&mut shell, origin, &events);
+    fail_pending_file_reads(&mut calls.pending_file_reads, events);
+    fail_pending_file_diff_reads(&mut calls.pending_file_diff_reads, events);
+    fail_pending_history_reads(&mut calls.pending_history_reads, events);
+    quit_shell(shell, origin, events);
 }
 
 fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender<ShellEvent>) {
@@ -559,21 +577,24 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
 fn handle_shell_command(
     shell: &mut LocalConnectionShell,
     command: ShellCommand,
+    last_snapshot: &mut ShellSnapshot,
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) -> bool {
     match command {
         ShellCommand::Quit => return false,
         ShellCommand::Sync => {
-            emit(events, ShellEvent::Snapshot(snapshot(shell)));
             shell.resend_notices();
-            emit_stream_notices(shell, events);
+            emit_snapshot_and_notices(shell, last_snapshot, true, events);
         }
         ShellCommand::Retry => {
             if let Err(error) = shell.retry() {
                 emit(events, ShellEvent::Error(error));
             }
-            emit_stream_notices(shell, events);
+            if shell.take_identity_changed() {
+                calls.clear_for_identity_change();
+            }
+            emit_snapshot_and_notices(shell, last_snapshot, false, events);
             emit(events, ShellEvent::RetryStarted);
         }
         ShellCommand::SetThread(thread_id) => shell.set_thread(thread_id),

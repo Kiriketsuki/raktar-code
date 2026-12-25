@@ -139,19 +139,6 @@ impl MainWindow {
         self.thread_delete._dialog_sub = Some(subscription);
     }
 
-    /// Reset menu, rename and delete state on a new environment identity (14 B161).
-    pub(crate) fn on_thread_actions_environment_changed(&mut self, cx: &mut Context<Self>) {
-        self.close_row_menu_for_environment(cx);
-        self.reset_rename_for_environment(cx);
-        self.thread_delete.pending_focus_plans.clear();
-        self.thread_delete.pending_focus_apply = None;
-        let model = std::mem::take(&mut self.thread_delete.model);
-        let (next, effects) = model.on_environment_changed();
-        self.thread_delete.model = next;
-        let _ = self.apply_delete_effects(effects, None, cx);
-        cx.notify();
-    }
-
     /// Request deletion of one thread (defaults to keyboard focus origin for direct callers).
     pub fn request_thread_delete(
         &mut self,

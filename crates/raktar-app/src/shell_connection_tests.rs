@@ -85,6 +85,8 @@ fn b161_identity_change_drops_last_thread_last_catalog_and_queued_notices() {
     .expect("send identity change");
     shell.poll_updates();
 
+    assert!(shell.take_identity_changed());
+    assert!(!shell.take_identity_changed());
     assert!(shell.last_thread.is_none());
     assert!(shell.catalog_stamp().is_none());
     assert!(shell.desired_thread_id.is_none());
@@ -136,6 +138,7 @@ fn b160_b161_same_identity_keeps_last_thread_and_last_catalog() {
     .expect("send same identity");
     shell.poll_updates();
 
+    assert!(!shell.take_identity_changed());
     let kept = shell.last_thread.as_ref().expect("kept thread");
     assert_eq!(kept.environment_id.as_deref(), Some("env-a"));
     assert_eq!(kept.phase, ThreadPhase::Live);

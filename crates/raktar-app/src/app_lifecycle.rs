@@ -485,11 +485,6 @@ pub(crate) fn thread_texts_revision(cx: &App) -> u64 {
         .map_or(0, |runtime| runtime.state_writer.thread_texts_revision())
 }
 
-pub(crate) fn state_writes_pending(cx: &App) -> bool {
-    cx.try_global::<AppRuntime>()
-        .is_some_and(|runtime| runtime.state_writer.has_pending_writes())
-}
-
 pub(crate) fn with_thread_texts<R>(
     cx: &App,
     read: impl FnOnce(&SavedThreadTexts) -> R,

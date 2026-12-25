@@ -22,6 +22,7 @@ A path in the log can hold the name of a person.
 
 ## Linux system libraries
 
+The Linux x64 release package needs glibc 2.35 or newer.
 Building the desktop app on Debian or Ubuntu needs `pkg-config`, `libfontconfig-dev`, `libfreetype-dev`, `libxcb1-dev`, `libxkbcommon-dev` and `libxkbcommon-x11-dev`.
 Running the desktop app on Linux needs `libxcb1`, `libxcb-xkb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
 Wayland sessions also need `libwayland-client0` and `libwayland-egl1`.

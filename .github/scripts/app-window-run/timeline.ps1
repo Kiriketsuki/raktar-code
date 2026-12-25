@@ -17,6 +17,7 @@ $TimelineSplitFoldsLightDataRelativePath = 'crates\raktar-app\examples\timeline_
 $TimelineCutWorkClosedDataRelativePath = 'crates\raktar-app\examples\timeline_cut_work_closed.json'
 $TimelineCutWorkOpenDataRelativePath = 'crates\raktar-app\examples\timeline_cut_work_open.json'
 $TimelineFailedRunLightDataRelativePath = 'crates\raktar-app\examples\timeline_failed_run_light.json'
+$TimelineLinksLightDataRelativePath = 'crates\raktar-app\examples\timeline_links_light.json'
 $TimelineQueueListDataRelativePath = 'crates\raktar-app\examples\timeline_queue_list.json'
 $TimelineQueueEditDataRelativePath = 'crates\raktar-app\examples\timeline_queue_edit.json'
 $TimelineQueueNoticeDataRelativePath = 'crates\raktar-app\examples\timeline_queue_notice.json'
@@ -77,7 +78,77 @@ function Invoke-PictureRun {
     if ($Tag -eq 'timeline-approval-light') {
         Test-RealWindowTabFocus -Handle $run.Handle -ProcessId $run.Process.Id -Label 'thread-approval-card' -PressCount 20 -MinDistinct 3 -RequiredPatterns @('Approve', 'Decline') -ArtifactRoot $ArtifactRoot -WindowImageName 'timeline-approval-tab-focus.png' -ScreenImageName 'screen-timeline-approval-tab-focus.png'
     }
+    if ($Tag -eq 'timeline-links-light') {
+        Invoke-TimelineLinksPictures -Handle $run.Handle -ProcessId $run.Process.Id -ArtifactRoot $ArtifactRoot
+    }
     [void](Invoke-CloseAndReport -Run $run -Label "Timeline picture $Tag")
+}
+
+function Invoke-TimelineLinksPictures {
+    param([IntPtr]$Handle, [int]$ProcessId, [string]$ArtifactRoot)
+    Initialize-UiAutomationApi
+    try {
+        [void][AppWindowRunNative]::SetForegroundWindow($Handle)
+        Start-Sleep -Milliseconds 250
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+        if ($null -ne $root) {
+            [void]$root.Current.Name
+        }
+        Start-Sleep -Milliseconds 350
+    } catch {
+        Add-Failure "Timeline links pictures: could not attach UI Automation: $($_.Exception.Message)"
+        return
+    }
+    $steps = @(
+        @{ Key = 'hint'; Pattern = '*safe.example.com*'; Activate = $false; Window = 'timeline-links-hint.png'; Screen = 'screen-timeline-links-hint.png'; Note = 'saved timeline-links-hint.png with web link focused and real address hint.' },
+        @{ Key = 'preview'; Pattern = '*main.rs:12*'; Activate = $true; Window = 'timeline-links-preview.png'; Screen = 'screen-timeline-links-preview.png'; Note = 'saved timeline-links-preview.png after activating path reference src/main.rs:12.' },
+        @{ Key = 'clamp'; Pattern = '*main.rs:999*'; Activate = $true; Window = 'timeline-links-clamp.png'; Screen = 'screen-timeline-links-clamp.png'; Note = 'saved timeline-links-clamp.png after activating path reference src/main.rs:999 past end.' },
+        @{ Key = 'empty'; Pattern = '*empty.txt*'; Activate = $true; Window = 'timeline-links-empty.png'; Screen = 'screen-timeline-links-empty.png'; Note = 'saved timeline-links-empty.png after activating empty file src/empty.txt.' },
+        @{ Key = 'missing'; Pattern = '*missing.rs*'; Activate = $true; Window = 'timeline-links-missing.png'; Screen = 'screen-timeline-links-missing.png'; Note = 'saved timeline-links-missing.png after activating missing file src/missing.rs.' },
+        @{ Key = 'folder'; Pattern = '*subdir*'; Activate = $true; Window = 'timeline-links-folder.png'; Screen = 'screen-timeline-links-folder.png'; Note = 'saved timeline-links-folder.png after activating folder ./subdir.' }
+    )
+    $stageIndex = 0
+    $seen = New-Object 'System.Collections.Generic.List[string]'
+    for ($step = 1; $step -le 180; $step++) {
+        if ($stageIndex -ge $steps.Count) {
+            break
+        }
+        if (-not (Send-Keys -Handle $Handle -Keys '{TAB}')) {
+            Add-Failure "Timeline links pictures: step $step did not send Tab."
+            break
+        }
+        Start-Sleep -Milliseconds 140
+        $focused = Get-RealFocusedElement -ProcessId $ProcessId
+        if ($null -eq $focused) {
+            continue
+        }
+        $seen.Add("$($focused.Role): $($focused.Name)")
+        $isLink = ($focused.Role -like '*Hyperlink*') -or ($focused.Role -like '*Link*')
+        if (-not $isLink) {
+            continue
+        }
+        $target = $steps[$stageIndex]
+        if ($focused.Name -like $target.Pattern) {
+            if ($target.Activate) {
+                Start-Sleep -Milliseconds 180
+                if (-not (Send-Keys -Handle $Handle -Keys '{ENTER}')) {
+                    Add-Failure "Timeline links pictures: could not press Enter for $($target.Key)."
+                    break
+                }
+                Start-Sleep -Milliseconds 900
+            } else {
+                Start-Sleep -Milliseconds 300
+            }
+            Save-Screenshots -WindowHandle $Handle -OutputDir $ArtifactRoot -ScreenName $target.Screen -WindowName $target.Window
+            Add-SummaryLine "- Timeline picture (timeline-links-light): $($target.Note)"
+            $stageIndex++
+        }
+    }
+    $joined = if ($seen.Count -gt 0) { ($seen | Select-Object -Unique) -join ', ' } else { 'none' }
+    for ($missingIdx = $stageIndex; $missingIdx -lt $steps.Count; $missingIdx++) {
+        $missed = $steps[$missingIdx]
+        Add-Failure "Timeline links pictures: did not capture $($missed.Window) for $($missed.Pattern) (saw: $joined)."
+    }
 }
 
 function Test-TimelinePictureLabelNames {
@@ -151,6 +222,7 @@ function Invoke-TimelinePictures {
     Invoke-PictureRun -Palette 'light' -Tag 'timeline-cut-work-open-light' -WindowName 'timeline-cut-work-open-light.png' -ScreenName 'timeline-cut-work-open-screen-light.png' -DataRelativePath $TimelineCutWorkOpenDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'timeline-cut-work-open-dark' -WindowName 'timeline-cut-work-open-dark.png' -ScreenName 'timeline-cut-work-open-screen-dark.png' -DataRelativePath $TimelineCutWorkOpenDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'failed-run-light' -WindowName 'failed-run-notice-light.png' -ScreenName 'failed-run-notice-screen-light.png' -DataRelativePath $TimelineFailedRunLightDataRelativePath -ArtifactRoot $ArtifactRoot
+    Invoke-PictureRun -Palette 'light' -Tag 'timeline-links-light' -WindowName 'timeline-links-light.png' -ScreenName 'timeline-links-screen-light.png' -DataRelativePath $TimelineLinksLightDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'queue-list-light' -WindowName 'queue-list-light.png' -ScreenName 'queue-list-screen-light.png' -DataRelativePath $TimelineQueueListDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'dark' -Tag 'queue-list-dark' -WindowName 'queue-list-dark.png' -ScreenName 'queue-list-screen-dark.png' -DataRelativePath $TimelineQueueListDataRelativePath -ArtifactRoot $ArtifactRoot
     Invoke-PictureRun -Palette 'light' -Tag 'queue-edit-light' -WindowName 'queue-edit-light.png' -ScreenName 'queue-edit-screen-light.png' -DataRelativePath $TimelineQueueEditDataRelativePath -ArtifactRoot $ArtifactRoot

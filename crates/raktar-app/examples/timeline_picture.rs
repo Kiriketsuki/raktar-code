@@ -1,5 +1,6 @@
 //! Opens the real main window on one thread from a local JSON file.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,9 +25,11 @@ use raktar_app::text_field::{TextConfig, TextModel};
 use raktar_app::timeline_history::{HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome};
 use raktar_app::timeline_rows::EarlyMessage;
 use raktar_app::window_placement::{Placement, PlacementTracker};
+use raktar_app::work_panel_model::WorkPanelTab;
 use raktar_client::{
     CatalogPhase, ClientError, ConnectionState, ConnectionUpdate, EditQueuedMessageInput,
-    EmergencyStopInput, FailureReason, RemoveQueuedMessageInput, StopThreadInput, ThreadPhase,
+    EmergencyStopInput, FailureReason, FileContentResult, RemoveQueuedMessageInput,
+    StopThreadInput, ThreadPhase,
 };
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde::{Deserialize, Serialize};
@@ -34,11 +37,14 @@ use serde_json::{Value, json};
 
 const WINDOW_POLL_ATTEMPTS: usize = 200;
 const WINDOW_POLL_DELAY: Duration = Duration::from_millis(25);
+const PREVIEW_POLL_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Deserialize)]
 struct ProjectFile {
     project_id: String,
     title: String,
+    #[serde(default)]
+    workspace_root: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -97,6 +103,10 @@ struct PictureFile {
     #[serde(default)]
     draft: Option<DraftFile>,
     #[serde(default)]
+    preview_files: BTreeMap<String, String>,
+    #[serde(default)]
+    preview_errors: BTreeMap<String, String>,
+    #[serde(default)]
     edit_queue_run_id: Option<String>,
     #[serde(default)]
     edit_queue_text: Option<String>,
@@ -126,6 +136,8 @@ struct PictureData {
     open_rows: Vec<String>,
     open_folds: Vec<String>,
     draft: Option<DraftFile>,
+    preview_files: BTreeMap<String, String>,
+    preview_errors: BTreeMap<String, String>,
     edit_queue_run_id: Option<String>,
     edit_queue_text: Option<String>,
     edit_queue_refusal: Option<String>,
@@ -206,6 +218,8 @@ impl PictureData {
             open_rows: file.open_rows,
             open_folds: file.open_folds,
             draft: file.draft,
+            preview_files: file.preview_files,
+            preview_errors: file.preview_errors,
             edit_queue_run_id: file.edit_queue_run_id,
             edit_queue_text: file.edit_queue_text,
             edit_queue_refusal: file.edit_queue_refusal,
@@ -220,7 +234,7 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
         projects: vec![ProjectRow {
             project_id: file.project.project_id.clone(),
             title: file.project.title.clone(),
-            workspace_root: String::new(),
+            workspace_root: file.project.workspace_root.clone(),
             updated_at: None,
         }]
         .into(),
@@ -330,6 +344,9 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
                     .is_ok()
             });
             if injected {
+                if !data.preview_files.is_empty() || !data.preview_errors.is_empty() {
+                    serve_preview_files(cx, data.preview_files, data.preview_errors).await;
+                }
                 return;
             }
             cx.background_executor().timer(WINDOW_POLL_DELAY).await;
@@ -338,6 +355,106 @@ fn start_picture(cx: &mut App, data: PictureData, palette: AppearanceMode) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+enum PreviewReply {
+    File(String),
+    Error(String),
+}
+
+async fn serve_preview_files(
+    cx: &mut gpui::AsyncApp,
+    files: BTreeMap<String, String>,
+    errors: BTreeMap<String, String>,
+) {
+    let mut applied = HashSet::<u64>::new();
+    loop {
+        let alive = cx.update(|cx| {
+            let Some(handle) = cx
+                .windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MainWindow>())
+            else {
+                return false;
+            };
+            handle
+                .update(cx, |view, _window, cx| {
+                    apply_pending_previews(view, &files, &errors, &mut applied, cx);
+                })
+                .is_ok()
+        });
+        if !alive {
+            break;
+        }
+        cx.background_executor().timer(PREVIEW_POLL_DELAY).await;
+    }
+}
+
+fn apply_pending_previews(
+    view: &mut MainWindow,
+    files: &BTreeMap<String, String>,
+    errors: &BTreeMap<String, String>,
+    applied: &mut HashSet<u64>,
+    cx: &mut Context<MainWindow>,
+) {
+    let state = view.current_work_panel_state();
+    let pending: Vec<(u64, String, PreviewReply)> = state
+        .tabs()
+        .iter()
+        .filter_map(|tab| match tab {
+            WorkPanelTab::Preview {
+                file_path, preview, ..
+            } if !applied.contains(&preview.read_number) => {
+                if let Some(contents) = files.get(file_path) {
+                    Some((
+                        preview.read_number,
+                        file_path.clone(),
+                        PreviewReply::File(contents.clone()),
+                    ))
+                } else {
+                    errors.get(file_path).map(|reason| {
+                        (
+                            preview.read_number,
+                            file_path.clone(),
+                            PreviewReply::Error(reason.clone()),
+                        )
+                    })
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    for (read_number, file_path, reply) in pending {
+        applied.insert(read_number);
+        let outcome = preview_reply_outcome(file_path, reply);
+        view.apply_work_panel_preview_result(read_number, outcome, cx);
+    }
+}
+
+fn preview_reply_outcome(
+    file_path: String,
+    reply: PreviewReply,
+) -> Result<FileContentResult, ClientError> {
+    match reply {
+        PreviewReply::File(contents) => {
+            let size = contents.len() as u64;
+            Ok(FileContentResult {
+                file_path,
+                contents,
+                size_in_bytes: size,
+                is_truncated: false,
+                is_read_only: None,
+            })
+        }
+        PreviewReply::Error(reason) => {
+            let mut details = serde_json::Map::new();
+            details.insert("reason".to_string(), json!(reason));
+            Err(ClientError::server(
+                ErrorPayload::new(ErrorTag::InvalidRequest, "the file could not be read")
+                    .with_details(details),
+            ))
+        }
+    }
 }
 
 fn picture_placement() -> Placement {

@@ -3,22 +3,23 @@
 use std::collections::HashSet;
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, RUN_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED,
-    read_run_record, recovery_notice_item_id,
+    ACTIVITY_ITEM_RECORD_KIND, APPROVAL_REQUEST_RECORD_KIND, RUN_RECORD_KIND,
+    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, read_run_record, recovery_notice_item_id,
 };
 use raktar_messages::{ActivityItemRecord, from_text};
 use raktar_store::ReadModelRow;
 
 use crate::store_task::StoreHandle;
-use crate::thread_parts::pair_cut::{PAIR_LOOKAHEAD_ITEMS, PairLink, trim_cut_pairs};
+use crate::thread_parts::pair_cut::{
+    CutRunLookup, MAX_PAIR_LOOKUP_READS_U32, log_pair_lookup_failure, resolve_cut_run_links,
+    run_ordinal_base, trim_cut_pairs,
+};
 use crate::thread_parts::{
     HISTORY_PAGE_MAX_BYTES_B200, HISTORY_PAGE_MAX_ITEMS_B198,
     HISTORY_PAGE_MAX_ITEMS_WITHOUT_PERSON_MESSAGE_B202, HISTORY_PAGE_MAX_PERSON_RUNS_B198,
     HISTORY_PAGE_MAX_RUNS_B198, HistoryPage, PageToken, THREAD_ROW_READ_BATCH, ThreadPartsError,
     is_person_message, serialized_size,
 };
-
-const MAX_SEEN_LINKS: usize = HISTORY_PAGE_MAX_ITEMS_B198 + PAIR_LOOKAHEAD_ITEMS;
 
 struct KeptItem {
     item: ActivityItemRecord,
@@ -27,7 +28,7 @@ struct KeptItem {
 
 struct PageBuilder {
     kept: Vec<KeptItem>,
-    seen_links: Vec<PairLink>,
+    first_after_kept_run: Option<String>,
     bytes: usize,
     collecting: bool,
     person_start_found: bool,
@@ -44,7 +45,7 @@ impl PageBuilder {
     fn new() -> Self {
         Self {
             kept: Vec::new(),
-            seen_links: Vec::new(),
+            first_after_kept_run: None,
             bytes: 0,
             collecting: true,
             person_start_found: false,
@@ -61,9 +62,6 @@ impl PageBuilder {
     fn push(&mut self, item: ActivityItemRecord) -> Result<(), ThreadPartsError> {
         let index = self.read_count;
         self.track_run(index, &item);
-        if self.seen_links.len() < MAX_SEEN_LINKS {
-            self.seen_links.push(PairLink::from_item(&item));
-        }
         if self.collecting {
             self.collect(item)?;
         }
@@ -116,6 +114,7 @@ impl PageBuilder {
         if len >= self.kept.len() {
             return;
         }
+        self.first_after_kept_run = self.kept.get(len).and_then(|kept| kept.item.run_id.clone());
         self.kept.truncate(len);
         let mut bytes = 0_usize;
         for kept in &self.kept {
@@ -130,6 +129,9 @@ impl PageBuilder {
             self.kept.is_empty() || self.bytes.saturating_add(size) <= HISTORY_PAGE_MAX_BYTES_B200;
         if !fits || self.kept.len() >= HISTORY_PAGE_MAX_ITEMS_B198 {
             self.collecting = false;
+            if self.first_after_kept_run.is_none() {
+                self.first_after_kept_run = item.run_id;
+            }
             return Ok(());
         }
         self.kept.push(KeptItem { item, size });
@@ -182,22 +184,11 @@ impl PageBuilder {
         self.read_count > len
     }
 
-    fn remaining_older_links(&self) -> usize {
-        let Some(len) = self.page_len() else {
-            return 0;
-        };
-        len.saturating_add(PAIR_LOOKAHEAD_ITEMS)
-            .saturating_sub(self.seen_links.len())
-    }
-
-    fn needs_more_older_links(&self) -> bool {
-        self.remaining_older_links() > 0
-    }
-
-    fn push_lookahead(&mut self, item: &ActivityItemRecord) {
-        if self.needs_more_older_links() {
-            self.seen_links.push(PairLink::from_item(item));
+    fn cut_run_continues(&self, len: usize, cut_run_id: &str) -> bool {
+        if let Some(after) = self.kept.get(len) {
+            return after.item.run_id.as_deref() == Some(cut_run_id);
         }
+        self.first_after_kept_run.as_deref() == Some(cut_run_id)
     }
 
     fn build_page(&self) -> Result<HistoryPage, ThreadPartsError> {
@@ -209,19 +200,14 @@ impl PageBuilder {
         for kept in self.kept.iter().take(len) {
             items.push(kept.item.clone());
         }
-        items.reverse();
-        let older_end = len
-            .saturating_add(PAIR_LOOKAHEAD_ITEMS)
-            .min(self.seen_links.len());
-        let older_links = self.seen_links.get(len..older_end).unwrap_or_default();
-        let items = trim_cut_pairs(items, older_links);
         let next_cursor = if has_older_items {
             items
-                .first()
+                .last()
                 .map(|item| PageToken::from_ordinal(item.ordinal))
         } else {
             None
         };
+        items.reverse();
         Ok(HistoryPage {
             items,
             has_older_items,
@@ -234,53 +220,24 @@ fn decode_item(row: &ReadModelRow) -> Result<ActivityItemRecord, ThreadPartsErro
     from_text(&row.record_text).map_err(|_| ThreadPartsError::Decode)
 }
 
-fn next_batch_limit(builder: &PageBuilder) -> Result<u32, ThreadPartsError> {
-    if !builder.is_complete() {
-        return Ok(THREAD_ROW_READ_BATCH);
-    }
-    let remaining = builder.remaining_older_links();
-    let batch_max = usize::try_from(THREAD_ROW_READ_BATCH).map_err(|_| ThreadPartsError::Decode)?;
-    let capped = remaining.min(batch_max);
-    let limit = if capped == 0 { 1 } else { capped };
-    u32::try_from(limit).map_err(|_| ThreadPartsError::Decode)
-}
-
-fn is_hidden_item(item: &ActivityItemRecord, hidden: &HashSet<String>) -> bool {
-    item.run_id
-        .as_deref()
-        .is_some_and(|run_id| hidden.contains(run_id))
-}
-
-fn push_and_check_done(
-    builder: &mut PageBuilder,
-    item: ActivityItemRecord,
-) -> Result<bool, ThreadPartsError> {
-    if builder.is_complete() {
-        builder.push_lookahead(&item);
-    } else {
-        builder.push(item)?;
-    }
-    Ok(builder.is_complete() && !builder.needs_more_older_links())
-}
-
 pub(crate) async fn read_history_page(
     store: &StoreHandle,
     thread_id: &str,
     cursor: u64,
 ) -> Result<HistoryPage, ThreadPartsError> {
     let hidden = hidden_item_runs(store, thread_id).await?;
+    let batch = THREAD_ROW_READ_BATCH;
+    let batch_len = usize::try_from(batch).map_err(|_| ThreadPartsError::Decode)?;
     let mut below_place =
         Some(i64::try_from(cursor).map_err(|_| ThreadPartsError::InvalidPageToken)?);
     let mut builder = PageBuilder::new();
     loop {
-        let limit = next_batch_limit(&builder)?;
-        let limit_len = usize::try_from(limit).map_err(|_| ThreadPartsError::Decode)?;
         let snapshot = store
             .read_model_thread_rows_snapshot(
                 ACTIVITY_ITEM_RECORD_KIND,
                 thread_id,
                 below_place,
-                limit,
+                batch,
             )
             .await
             .map_err(ThreadPartsError::Store)?;
@@ -289,24 +246,105 @@ pub(crate) async fn read_history_page(
         for row in snapshot.rows {
             last_place = row.place;
             let item = decode_item(&row)?;
-            if is_hidden_item(&item, &hidden) {
+            if item
+                .run_id
+                .as_deref()
+                .is_some_and(|run_id| hidden.contains(run_id))
+            {
                 continue;
             }
-            if push_and_check_done(&mut builder, item)? {
-                return builder.build_page();
+            builder.push(item)?;
+            if builder.is_complete() {
+                return finish_history_page(store, thread_id, &builder).await;
             }
         }
-        if row_count < limit_len {
-            if !builder.is_complete() {
-                builder.finish_thread();
-            }
-            return builder.build_page();
+        if row_count < batch_len {
+            builder.finish_thread();
+            return finish_history_page(store, thread_id, &builder).await;
         }
         let Some(place) = last_place else {
             return Err(ThreadPartsError::Decode);
         };
         below_place = Some(place);
     }
+}
+
+async fn finish_history_page(
+    store: &StoreHandle,
+    thread_id: &str,
+    builder: &PageBuilder,
+) -> Result<HistoryPage, ThreadPartsError> {
+    let mut page = builder.build_page()?;
+    if !page.has_older_items {
+        return Ok(page);
+    }
+    let Some(oldest) = page.items.first() else {
+        return Ok(page);
+    };
+    let Some(cut_run_id) = oldest.run_id.as_deref() else {
+        return Ok(page);
+    };
+    if !builder.cut_run_continues(page.items.len(), cut_run_id) {
+        return Ok(page);
+    }
+    let oldest_ordinal = oldest.ordinal;
+    let cut_run_id = cut_run_id.to_string();
+    let Some(approval_places) = read_older_approval_places(store, thread_id, oldest_ordinal).await
+    else {
+        return Ok(page);
+    };
+    let lookup = CutRunLookup {
+        thread_id,
+        cut_run_id: &cut_run_id,
+        oldest_ordinal,
+        page_items: &page.items,
+        loaded_older: &[],
+        approval_places: &approval_places,
+    };
+    let Some(older_links) = resolve_cut_run_links(store, &lookup).await else {
+        return Ok(page);
+    };
+    page.items = trim_cut_pairs(page.items, &older_links);
+    page.next_cursor = page
+        .items
+        .first()
+        .map(|item| PageToken::from_ordinal(item.ordinal));
+    Ok(page)
+}
+
+async fn read_older_approval_places(
+    store: &StoreHandle,
+    thread_id: &str,
+    oldest_ordinal: u64,
+) -> Option<Vec<(String, i64)>> {
+    let oldest_place = i64::try_from(oldest_ordinal).ok()?;
+    let run_base = i64::try_from(run_ordinal_base(oldest_ordinal)).ok()?;
+    let snapshot = match store
+        .read_model_thread_rows_snapshot(
+            APPROVAL_REQUEST_RECORD_KIND,
+            thread_id,
+            Some(oldest_place),
+            MAX_PAIR_LOOKUP_READS_U32,
+        )
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log_pair_lookup_failure(thread_id, error.tag());
+            return None;
+        }
+    };
+    let mut places = Vec::new();
+    for row in snapshot.rows {
+        let Some(place) = row.place else {
+            continue;
+        };
+        if place < run_base {
+            break;
+        }
+        places.push((row.key, place));
+    }
+    Some(places)
 }
 
 async fn hidden_item_runs(

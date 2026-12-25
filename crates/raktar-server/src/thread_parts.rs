@@ -23,7 +23,7 @@ use crate::store_task::{StoreHandle, StoreTaskError};
 
 pub(crate) mod pair_cut;
 
-use pair_cut::{PAIR_LOOKAHEAD_ITEMS, PairLink, trim_cut_pairs};
+use pair_cut::{CutRunLookup, older_cut_run_links, resolve_cut_run_links, trim_cut_pairs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadPartsError {
@@ -271,8 +271,7 @@ pub fn fill_first_page(
     projection.items.sort_by_key(|item| item.ordinal);
     let kept = select_first_page_items(&projection.items, &projection.runs)?;
     let older_count = projection.items.len().saturating_sub(kept.len());
-    let older_links = older_links_from_slice(&projection.items, older_count);
-    let final_items = trim_cut_pairs(kept, &older_links);
+    let final_items = trim_in_memory_cut_pairs(kept, &projection.items, older_count);
     let has_older_items = final_items.len() < projection.items.len();
     projection.has_older_items = has_older_items;
     projection.older_page_token = older_page_token(&final_items, has_older_items);
@@ -317,14 +316,19 @@ fn select_first_page_items(
     Ok(kept)
 }
 
-fn older_links_from_slice(items: &[ActivityItemRecord], older_count: usize) -> Vec<PairLink> {
-    let lookahead_start = older_count.saturating_sub(PAIR_LOOKAHEAD_ITEMS);
-    items
-        .get(lookahead_start..older_count)
-        .unwrap_or_default()
-        .iter()
-        .map(PairLink::from_item)
-        .collect()
+fn trim_in_memory_cut_pairs(
+    kept: Vec<ActivityItemRecord>,
+    all_items: &[ActivityItemRecord],
+    older_count: usize,
+) -> Vec<ActivityItemRecord> {
+    if older_count == 0 {
+        return kept;
+    }
+    let Some(cut_run_id) = kept.first().and_then(|item| item.run_id.as_deref()) else {
+        return kept;
+    };
+    let older_links = older_cut_run_links(all_items, older_count, cut_run_id);
+    trim_cut_pairs(kept, &older_links)
 }
 
 fn older_page_token(items: &[ActivityItemRecord], has_older_items: bool) -> Option<PageToken> {
@@ -417,8 +421,7 @@ fn fill_older_page(
     }
     kept.reverse();
     let older_count = items.len().saturating_sub(kept.len());
-    let older_links = older_links_from_slice(&items, older_count);
-    let kept = trim_cut_pairs(kept, &older_links);
+    let kept = trim_in_memory_cut_pairs(kept, &items, older_count);
     let has_older_items = kept.len() < items.len();
     let next_cursor = older_page_token(&kept, has_older_items);
     Ok(HistoryPage {
@@ -480,186 +483,94 @@ pub async fn thread_projection(
         .map(Some)
 }
 
-struct ActivityReadSpan {
-    raw_count: usize,
-    oldest_place: Option<i64>,
+struct SnapshotPartsMeta {
+    approval_places: Vec<(String, i64)>,
 }
 
 async fn finalize_first_page(
     store: &StoreHandle,
     thread_id: &str,
     mut projection: ThreadProjection,
-    span: ActivityReadSpan,
+    meta: SnapshotPartsMeta,
 ) -> Result<ThreadProjection, ThreadPartsError> {
     projection.items.sort_by_key(|item| item.ordinal);
+    let total_visible = projection.items.len();
     let kept = select_first_page_items(&projection.items, &projection.runs)?;
-    let older_count = projection.items.len().saturating_sub(kept.len());
-    let mut older_links = older_links_from_slice(&projection.items, older_count);
-    let raw_limit =
-        usize::try_from(FIRST_PAGE_ROW_READ_LIMIT).map_err(|_| ThreadPartsError::Decode)?;
-    let needs_more_links =
-        !kept.is_empty() && span.raw_count >= raw_limit && older_links.len() < PAIR_LOOKAHEAD_ITEMS;
-    if let Some(oldest_place) = span.oldest_place.filter(|_| needs_more_links) {
-        let extra = load_older_pair_links(
+    let older_count = total_visible.saturating_sub(kept.len());
+    let has_older_items = kept.len() < total_visible;
+    let final_items = if has_older_items {
+        trim_first_page_pairs(
             store,
             thread_id,
+            kept,
             &projection.runs,
-            &projection.items,
-            oldest_place,
-            PAIR_LOOKAHEAD_ITEMS.saturating_sub(older_links.len()),
+            projection.items.get(..older_count).unwrap_or_default(),
+            &meta.approval_places,
         )
-        .await?;
-        older_links.extend(extra);
-    }
-    let has_older_items = !older_links.is_empty();
-    let final_items = trim_cut_pairs(kept, &older_links);
+        .await
+    } else {
+        kept
+    };
     projection.has_older_items = has_older_items;
     projection.older_page_token = older_page_token(&final_items, has_older_items);
     projection.items = final_items;
     Ok(projection)
 }
 
-struct LookaheadVisibility<'a> {
-    runs_by_id: HashMap<&'a str, &'a RunRecord>,
-    loaded_notice_runs: HashSet<&'a str>,
-    hidden_cache: HashMap<String, bool>,
-}
-
-impl<'a> LookaheadVisibility<'a> {
-    fn new(runs: &'a [RunRecord], loaded_items: &'a [ActivityItemRecord]) -> Self {
-        let runs_by_id = runs.iter().map(|run| (run.run_id.as_str(), run)).collect();
-        let loaded_notice_runs = loaded_items
-            .iter()
-            .filter(|item| item.item_type == ACTIVITY_ITEM_TYPE_NOTICE)
-            .filter_map(|item| item.run_id.as_deref())
-            .collect();
-        Self {
-            runs_by_id,
-            loaded_notice_runs,
-            hidden_cache: HashMap::new(),
-        }
-    }
-
-    async fn is_item_hidden(
-        &mut self,
-        store: &StoreHandle,
-        item: &ActivityItemRecord,
-    ) -> Result<bool, ThreadPartsError> {
-        let Some(run_id) = item.run_id.as_deref() else {
-            return Ok(false);
-        };
-        let Some(run) = self.runs_by_id.get(run_id).copied() else {
-            return Ok(false);
-        };
-        if run.status == THREAD_STATUS_QUEUED {
-            return Ok(true);
-        }
-        if run.status != THREAD_STATUS_CANCELLED || run.started_at.is_some() {
-            return Ok(false);
-        }
-        if self.loaded_notice_runs.contains(run_id) {
-            return Ok(false);
-        }
-        if let Some(&hidden) = self.hidden_cache.get(run_id) {
-            return Ok(hidden);
-        }
-        let notice_id = recovery_notice_item_id(run_id);
-        let notice = store
-            .read_model_row(ACTIVITY_ITEM_RECORD_KIND, &notice_id)
-            .await
-            .map_err(ThreadPartsError::Store)?;
-        let hidden = notice.is_none();
-        self.hidden_cache.insert(run_id.to_string(), hidden);
-        Ok(hidden)
-    }
-}
-
-async fn collect_older_links(
-    store: &StoreHandle,
-    visibility: &mut LookaheadVisibility<'_>,
-    rows: Vec<ReadModelRow>,
-    extra: &mut Vec<PairLink>,
-    max_links: usize,
-) -> Result<Option<i64>, ThreadPartsError> {
-    let mut last_place = None;
-    for row in rows {
-        last_place = row.place;
-        let item =
-            read_activity_item_record(&row.record_text).map_err(|_| ThreadPartsError::Decode)?;
-        if visibility.is_item_hidden(store, &item).await? {
-            continue;
-        }
-        extra.push(PairLink::from_item(&item));
-        if extra.len() >= max_links {
-            break;
-        }
-    }
-    Ok(last_place)
-}
-
-async fn load_older_pair_links(
+async fn trim_first_page_pairs(
     store: &StoreHandle,
     thread_id: &str,
+    kept: Vec<ActivityItemRecord>,
     runs: &[RunRecord],
-    loaded_items: &[ActivityItemRecord],
-    oldest_place: i64,
-    max_links: usize,
-) -> Result<Vec<PairLink>, ThreadPartsError> {
-    if max_links == 0 {
-        return Ok(Vec::new());
+    loaded_older: &[ActivityItemRecord],
+    approval_places: &[(String, i64)],
+) -> Vec<ActivityItemRecord> {
+    let Some(oldest) = kept.first() else {
+        return kept;
+    };
+    let Some(cut_run_id) = oldest.run_id.as_deref() else {
+        return kept;
+    };
+    if is_run_start_item(runs, cut_run_id, &oldest.item_id) {
+        return kept;
     }
-    let batch_cap = usize::try_from(THREAD_ROW_READ_BATCH).map_err(|_| ThreadPartsError::Decode)?;
-    let mut visibility = LookaheadVisibility::new(runs, loaded_items);
-    let mut extra = Vec::with_capacity(max_links);
-    let mut below_place = oldest_place;
-    while extra.len() < max_links {
-        let limit_len = max_links.saturating_sub(extra.len()).min(batch_cap);
-        let limit = u32::try_from(limit_len).map_err(|_| ThreadPartsError::Decode)?;
-        let snapshot = store
-            .read_model_thread_rows_snapshot(
-                ACTIVITY_ITEM_RECORD_KIND,
-                thread_id,
-                Some(below_place),
-                limit,
-            )
-            .await
-            .map_err(ThreadPartsError::Store)?;
-        let row_count = snapshot.rows.len();
-        let last_place =
-            collect_older_links(store, &mut visibility, snapshot.rows, &mut extra, max_links)
-                .await?;
-        if row_count < limit_len || extra.len() >= max_links {
-            break;
-        }
-        below_place = last_place.ok_or(ThreadPartsError::Decode)?;
+    let lookup = CutRunLookup {
+        thread_id,
+        cut_run_id,
+        oldest_ordinal: oldest.ordinal,
+        page_items: &kept,
+        loaded_older,
+        approval_places,
+    };
+    match resolve_cut_run_links(store, &lookup).await {
+        Some(older_links) => trim_cut_pairs(kept, &older_links),
+        None => kept,
     }
-    Ok(extra)
+}
+
+fn is_run_start_item(runs: &[RunRecord], run_id: &str, item_id: &str) -> bool {
+    runs.iter()
+        .any(|run| run.run_id == run_id && run.user_message_id == item_id)
 }
 
 fn fill_projection_parts(
     projection: &mut ThreadProjection,
     parts: Vec<ReadModelRow>,
-) -> Result<ActivityReadSpan, ThreadPartsError> {
-    let mut span = ActivityReadSpan {
-        raw_count: 0,
-        oldest_place: None,
-    };
+) -> Result<SnapshotPartsMeta, ThreadPartsError> {
+    let mut approval_places = Vec::new();
     for row in parts {
-        if row.kind == ACTIVITY_ITEM_RECORD_KIND {
-            span.raw_count = span.raw_count.saturating_add(1);
-            if let Some(place) = row.place {
-                let oldest = span
-                    .oldest_place
-                    .map_or(place, |current| current.min(place));
-                span.oldest_place = Some(oldest);
-            }
+        if row.kind == APPROVAL_REQUEST_RECORD_KIND
+            && let Some(place) = row.place
+        {
+            approval_places.push((row.key.clone(), place));
         }
         apply_projection_row(projection, row)?;
     }
+    approval_places.sort_by(|left, right| right.1.cmp(&left.1));
     sort_projection_parts(projection);
     let items = std::mem::take(&mut projection.items);
     projection.items = visible_items(items, &projection.runs);
-    Ok(span)
+    Ok(SnapshotPartsMeta { approval_places })
 }
 
 fn apply_projection_row(

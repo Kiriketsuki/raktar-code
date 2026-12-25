@@ -1,15 +1,22 @@
 //! Pure trimming rules for approval request and tool call pairs at page boundaries.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use raktar_core::ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST;
+use raktar_core::{
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, RUN_ORDINAL_STRIDE,
+    approval_request_row_id, read_activity_item_record,
+};
 use raktar_messages::{ActivityItemRecord, Value as CoreValue, record_field};
 
-use super::HISTORY_PAGE_MAX_ITEMS_B198;
+use super::ThreadPartsError;
+use crate::logging::COMPONENT;
+use crate::store_task::StoreHandle;
 
 const FIELD_TOOL_ITEM_ID: &str = "tool_item_id";
-/// Older items scanned to catch pairs split across one history page.
-pub(crate) const PAIR_LOOKAHEAD_ITEMS: usize = HISTORY_PAGE_MAX_ITEMS_B198 - 1;
+/// Maximum primary-key item reads per page when resolving split approval pairs.
+pub(crate) const MAX_PAIR_LOOKUP_READS: usize = 64;
+/// Same lookup bound in u32 for store range queries on approval requests.
+pub(crate) const MAX_PAIR_LOOKUP_READS_U32: u32 = 64;
 
 /// Link metadata kept for one older item during pair cut checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +119,52 @@ fn advance_cut(
     next_cut
 }
 
+/// Base ordinal of the run band that contains one item ordinal.
+pub(crate) fn run_ordinal_base(ordinal: u64) -> u64 {
+    ordinal - (ordinal % RUN_ORDINAL_STRIDE)
+}
+
+/// Target tool item ids referenced by on-page requests in `cut_run_id` that are missing from the page.
+/// Ordered newest request first and deduplicated.
+pub(crate) fn missing_on_page_targets<'a>(
+    page_items: &'a [ActivityItemRecord],
+    cut_run_id: &str,
+) -> Vec<&'a str> {
+    let on_page_ids: HashSet<&str> = page_items
+        .iter()
+        .map(|item| item.item_id.as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut missing = Vec::new();
+    for item in page_items.iter().rev() {
+        if item.run_id.as_deref() != Some(cut_run_id) {
+            continue;
+        }
+        if let Some(target) = request_tool_item_id(item)
+            && !on_page_ids.contains(target)
+            && seen.insert(target)
+        {
+            missing.push(target);
+        }
+    }
+    missing
+}
+
+/// Links for older items of `cut_run_id` already present in an in-memory item slice.
+pub(crate) fn older_cut_run_links(
+    items: &[ActivityItemRecord],
+    older_count: usize,
+    cut_run_id: &str,
+) -> Vec<PairLink> {
+    items
+        .get(..older_count)
+        .unwrap_or_default()
+        .iter()
+        .filter(|item| item.run_id.as_deref() == Some(cut_run_id))
+        .map(PairLink::from_item)
+        .collect()
+}
+
 /// Drop the shortest prefix that removes every split approval pair.
 /// Leave the page unchanged when trimming would drop every item.
 pub(crate) fn trim_cut_pairs(
@@ -123,6 +176,153 @@ pub(crate) fn trim_cut_pairs(
         return page_items;
     }
     page_items.split_off(cut)
+}
+
+/// Inputs for bounded primary-key lookups of split approval pairs in one cut run.
+pub(crate) struct CutRunLookup<'a> {
+    pub(crate) thread_id: &'a str,
+    pub(crate) cut_run_id: &'a str,
+    pub(crate) oldest_ordinal: u64,
+    pub(crate) page_items: &'a [ActivityItemRecord],
+    pub(crate) loaded_older: &'a [ActivityItemRecord],
+    pub(crate) approval_places: &'a [(String, i64)],
+}
+
+pub(crate) fn log_pair_lookup_failure(thread_id: &str, error_tag: &'static str) {
+    tracing::warn!(
+        component = COMPONENT,
+        event = "history_pair_lookup_failed",
+        thread_id = thread_id,
+        error_tag = error_tag,
+        message = "pair lookup failed and page stayed untrimmed"
+    );
+}
+
+/// Resolve older pair links for the cut run using bounded primary-key lookups.
+/// Return None on any lookup failure so the caller keeps the untrimmed page.
+pub(crate) async fn resolve_cut_run_links(
+    store: &StoreHandle,
+    input: &CutRunLookup<'_>,
+) -> Option<Vec<PairLink>> {
+    let (mut links, mut known_ids) = seed_known_links(input);
+    let mut remaining = MAX_PAIR_LOOKUP_READS;
+    if !fetch_older_requests(store, input, &mut links, &mut known_ids, &mut remaining).await {
+        return None;
+    }
+    if !fetch_missing_calls(store, input, &mut links, &mut known_ids, &mut remaining).await {
+        return None;
+    }
+    Some(links)
+}
+
+fn seed_known_links(input: &CutRunLookup<'_>) -> (Vec<PairLink>, HashSet<String>) {
+    let mut known_ids: HashSet<String> = input
+        .page_items
+        .iter()
+        .map(|item| item.item_id.clone())
+        .collect();
+    let mut links = Vec::new();
+    for item in input.loaded_older {
+        if item.run_id.as_deref() == Some(input.cut_run_id) {
+            known_ids.insert(item.item_id.clone());
+            links.push(PairLink::from_item(item));
+        }
+    }
+    (links, known_ids)
+}
+
+async fn fetch_older_requests(
+    store: &StoreHandle,
+    input: &CutRunLookup<'_>,
+    links: &mut Vec<PairLink>,
+    known_ids: &mut HashSet<String>,
+    remaining: &mut usize,
+) -> bool {
+    let Ok(run_base) = i64::try_from(run_ordinal_base(input.oldest_ordinal)) else {
+        return false;
+    };
+    let Ok(oldest_place) = i64::try_from(input.oldest_ordinal) else {
+        return false;
+    };
+    for (request_id, place) in input.approval_places {
+        if *place >= oldest_place {
+            continue;
+        }
+        if *place < run_base {
+            break;
+        }
+        let row_key = approval_request_row_id(request_id);
+        if known_ids.contains(&row_key) {
+            continue;
+        }
+        if *remaining == 0 {
+            break;
+        }
+        *remaining = remaining.saturating_sub(1);
+        let Some(found) = read_older_cut_item(store, input, &row_key).await else {
+            return false;
+        };
+        if let Some(item) = found {
+            known_ids.insert(item.item_id.clone());
+            links.push(PairLink::from_item(&item));
+        }
+    }
+    true
+}
+
+async fn fetch_missing_calls(
+    store: &StoreHandle,
+    input: &CutRunLookup<'_>,
+    links: &mut Vec<PairLink>,
+    known_ids: &mut HashSet<String>,
+    remaining: &mut usize,
+) -> bool {
+    let targets = missing_on_page_targets(input.page_items, input.cut_run_id);
+    for target_id in targets {
+        if known_ids.contains(target_id) {
+            continue;
+        }
+        if *remaining == 0 {
+            break;
+        }
+        *remaining = remaining.saturating_sub(1);
+        let Some(found) = read_older_cut_item(store, input, target_id).await else {
+            return false;
+        };
+        if let Some(item) = found {
+            known_ids.insert(item.item_id.clone());
+            links.push(PairLink::from_item(&item));
+        }
+    }
+    true
+}
+
+async fn read_older_cut_item(
+    store: &StoreHandle,
+    input: &CutRunLookup<'_>,
+    key: &str,
+) -> Option<Option<ActivityItemRecord>> {
+    let row_text = match store.read_model_row(ACTIVITY_ITEM_RECORD_KIND, key).await {
+        Ok(text) => text,
+        Err(error) => {
+            log_pair_lookup_failure(input.thread_id, error.tag());
+            return None;
+        }
+    };
+    let Some(text) = row_text else {
+        return Some(None);
+    };
+    let item = match read_activity_item_record(&text) {
+        Ok(item) => item,
+        Err(_) => {
+            log_pair_lookup_failure(input.thread_id, ThreadPartsError::Decode.tag());
+            return None;
+        }
+    };
+    let matches = item.thread_id == input.thread_id
+        && item.run_id.as_deref() == Some(input.cut_run_id)
+        && item.ordinal < input.oldest_ordinal;
+    Some(matches.then_some(item))
 }
 
 #[cfg(test)]

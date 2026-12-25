@@ -54,7 +54,17 @@ impl TimelineView {
     }
 
     pub(super) fn scroll_identity(&self) -> Option<ScrollAnchor> {
-        let top = self.list.logical_scroll_top();
+        let raw_top = self.list.logical_scroll_top();
+        let count = self.list_item_count();
+        let top = if self.is_scrollbar_dragging()
+            && !self.should_follow_end()
+            && raw_top.item_ix >= count
+            && count > 0
+        {
+            self.visible_top_offset_from_end(count).unwrap_or(raw_top)
+        } else {
+            raw_top
+        };
         let header = self.header_offset();
         if top.item_ix < header {
             return Some(ScrollAnchor::Header {
@@ -89,6 +99,27 @@ impl TimelineView {
         };
         entry_identity(&entries, &rows, entry_ix, offset)
             .map(|(row, block, offset)| ScrollAnchor::Item { row, block, offset })
+    }
+
+    fn visible_top_offset_from_end(&self, count: usize) -> Option<ListOffset> {
+        let vp_top = self.list.viewport_bounds().top().as_f32();
+        let mut first_visible: Option<(usize, f32)> = None;
+        for ix in (0..count).rev() {
+            let Some(bounds) = self.list.bounds_for_item(ix) else {
+                break;
+            };
+            if bounds.bottom().as_f32() <= vp_top {
+                break;
+            }
+            first_visible = Some((ix, (vp_top - bounds.top().as_f32()).max(0.0)));
+            if bounds.top().as_f32() <= vp_top {
+                break;
+            }
+        }
+        first_visible.map(|(item_ix, offset)| ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        })
     }
 
     fn first_entry_identity(&self) -> Option<(String, Option<usize>)> {

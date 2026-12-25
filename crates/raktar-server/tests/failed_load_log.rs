@@ -14,20 +14,25 @@ use raktar_core::{
     THREAD_STATUS_COMPLETED,
 };
 use raktar_messages::{PermissionMode, WorkStyle, to_text};
-use raktar_server::provider_worker::{ProviderTurnStatus, SECRET_MARK};
+use raktar_server::provider_worker::ProviderTurnStatus;
 use raktar_server::thread_parts::ThreadProjection;
 use tracing_subscriber::fmt::MakeWriter;
 
 const A82_PROJECT_ID: &str = "project-a82";
 const A82_THREAD_ID: &str = "thread-a82";
+const A82_RARE_WORD: &str = "RARE_LOAD_WORD_527";
 const A82_USER: &str = "alice";
 const A82_PASSWORD: &str = "url-load-secret-527";
 const A82_QUERY_TOKEN: &str = "t527";
 const A82_FRAGMENT: &str = "#frag";
 const A82_QUOTED: &str = "quoted person message 527";
-const A82_CLEAN_URL: &str = "https://example.test/session";
+const A82_URL_HOST: &str = "example.test";
 const LOAD_FAILED_EVENT: &str = "provider_worker_conversation_load_failed";
-const A82_FORBIDDEN_PARTS: [&str; 5] = [
+const LOAD_FAILED_FIXED_TEXT: &str = "agent rejected the request";
+const B212_RARE_MARKER: &str = "UNIQUE_LOAD_ERR_MARKER_503";
+const A82_FORBIDDEN_PARTS: [&str; 7] = [
+    A82_RARE_WORD,
+    A82_URL_HOST,
     A82_USER,
     A82_PASSWORD,
     A82_QUERY_TOKEN,
@@ -88,7 +93,7 @@ fn captured_logs() -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn b212_b118_b120_failed_load_log_cleans_secret_and_quoted_part() {
+async fn b212_failed_load_log_writes_fixed_words_and_no_agent_text() {
     install_log_capture();
     let rig = start_rig("provider-load-log-503", fast_config()).await;
     let binary = fake_agent_path();
@@ -120,7 +125,7 @@ async fn b212_b118_b120_failed_load_log_cleans_secret_and_quoted_part() {
     assert!(rig.workers.close_worker(&worker_id).await);
     let secret = "bearer-load-log-secret-503";
     let quoted = "person message load log 503";
-    let raw = format!("load failed\nBearer {secret} \"{quoted}\"");
+    let raw = format!("{B212_RARE_MARKER}\nBearer {secret} \"{quoted}\"");
     save_agent(
         &rig,
         "cmd-load-log-fail",
@@ -142,31 +147,29 @@ async fn b212_b118_b120_failed_load_log_cleans_secret_and_quoted_part() {
     let (status, error, _) = simple_turn(&rig, request).await;
     assert_eq!(status, ProviderTurnStatus::Completed);
     assert!(error.is_none());
+    assert_b212_logs(secret, quoted);
+    stop_rig(rig).await;
+}
+
+fn assert_b212_logs(secret: &str, quoted: &str) {
     let logs = captured_logs();
     let load_lines: Vec<&str> = logs
         .lines()
-        .filter(|line| line.contains("provider_worker_conversation_load_failed"))
+        .filter(|line| line.contains(LOAD_FAILED_EVENT))
         .collect();
     assert!(
         !load_lines.is_empty(),
         "the log capture holds no load failure line: {logs}"
     );
-    for line in &load_lines {
-        assert!(!line.contains(secret), "load log holds the secret: {line}");
-        assert!(
-            !line.contains(quoted),
-            "load log holds the quoted part: {line}"
-        );
-    }
     assert!(
         load_lines
             .iter()
-            .any(|line| line.contains("load failed Bearer") && line.contains(SECRET_MARK)),
-        "load log lost the cleaned prefix: {load_lines:?}"
+            .any(|line| line.contains(LOAD_FAILED_FIXED_TEXT)),
+        "load log missing fixed error words: {load_lines:?}"
     );
-    assert!(!logs.contains(secret));
-    assert!(!logs.contains(quoted));
-    stop_rig(rig).await;
+    for forbidden in [B212_RARE_MARKER, secret, quoted] {
+        assert!(!logs.contains(forbidden), "log holds {forbidden}: {logs}");
+    }
 }
 
 // Spec 05 A82, B210, B212.
@@ -192,7 +195,7 @@ async fn a82_b212_failed_load_url_password_and_quote_stay_out_of_log_and_timelin
     let worker_id = rig.workers.snapshot().workers[0].id.clone();
     assert!(rig.workers.close_worker(&worker_id).await);
     let raw = format!(
-        "load failed https://{A82_USER}:{A82_PASSWORD}@example.test/session?token={A82_QUERY_TOKEN}{A82_FRAGMENT} \"{A82_QUOTED}\""
+        "{A82_RARE_WORD} https://{A82_USER}:{A82_PASSWORD}@example.test/session?token={A82_QUERY_TOKEN}{A82_FRAGMENT} \"{A82_QUOTED}\""
     );
     let fail_args = args(&[
         "--turn-script",
@@ -271,8 +274,10 @@ fn assert_a82_logs() {
         .filter(|line| line.contains(LOAD_FAILED_EVENT))
         .collect();
     assert!(
-        load_lines.iter().any(|line| line.contains(A82_CLEAN_URL)),
-        "load log lost the cleaned url: {load_lines:?}"
+        load_lines
+            .iter()
+            .any(|line| line.contains(LOAD_FAILED_FIXED_TEXT)),
+        "load log missing fixed error words: {load_lines:?}"
     );
     for line in logs.lines() {
         for forbidden in A82_FORBIDDEN_PARTS {

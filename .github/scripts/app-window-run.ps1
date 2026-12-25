@@ -27,6 +27,7 @@ $modules = @(
     'run-chooser.ps1',
     'run-thread-actions.ps1',
     'short-run-ui.ps1',
+    'run-keyboard-bindings.ps1',
     'short-run-server.ps1',
     'short-run-core.ps1',
     'short-run-part1.ps1',
@@ -38,6 +39,7 @@ $modules = @(
     'timeline.ps1',
     'work_panel.ps1',
     'run-file-diff.ps1',
+    'run-scroll-bars.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

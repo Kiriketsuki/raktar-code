@@ -3,6 +3,7 @@ use gpui::{App, Entity, KeyDownEvent, Window};
 use std::collections::BTreeMap;
 
 const FRAME_OVERLAY_SUFFIX: &str = "-overlay";
+const SETTINGS_SCREEN_PART_ID: &str = "settings-screen";
 
 pub(crate) type CloseHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -52,6 +53,21 @@ impl OpenPartsState {
         self.parts
             .part_ids()
             .any(|part| !part.ends_with(FRAME_OVERLAY_SUFFIX))
+    }
+
+    pub fn only_settings_modal_is_open(&self) -> bool {
+        let mut has_settings = false;
+        for part in self.parts.part_ids() {
+            if part.ends_with(FRAME_OVERLAY_SUFFIX) {
+                continue;
+            }
+            if part == SETTINGS_SCREEN_PART_ID {
+                has_settings = true;
+            } else {
+                return false;
+            }
+        }
+        has_settings
     }
 
     pub fn escape_is_free(&self, is_repeat: bool) -> bool {

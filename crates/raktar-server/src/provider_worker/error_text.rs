@@ -1,4 +1,4 @@
-//! Spec 05 B118, B120, B130, B131 and B212: clean agent error text.
+//! Spec 05 B130 and B131: clean agent error text.
 
 use super::config::{
     PROMPT_ERROR_CODE_MAX_CHARS, PROMPT_ERROR_EMPTY_MESSAGE, PROMPT_ERROR_MESSAGE_MAX_CHARS,
@@ -30,43 +30,6 @@ pub(super) fn clean_error_message(raw_message: &str) -> String {
 pub(super) fn clean_error_code(raw_code: &str) -> String {
     let cleaned = clean_agent_text(raw_code);
     limit_without_ellipsis(&cleaned, PROMPT_ERROR_CODE_MAX_CHARS)
-}
-
-/// Spec 05 B212: failed load log text. Clean B118, B120, B130 and B131.
-/// End at the first quoted part and keep one line.
-pub(super) fn clean_load_error_log(
-    raw_message: &str,
-    home: Option<&str>,
-    exact_values: &[&str],
-) -> String {
-    let removed = remove_exact_values(raw_message, exact_values);
-    let cleaned = clean_agent_text(&removed);
-    let with_home = match home {
-        Some(home) if !home.is_empty() => cleaned.replace(home, "~"),
-        _ => cleaned,
-    };
-    let quoted = truncate_at_quote(&with_home);
-    let one_line = quoted.replace(['\r', '\n'], " ");
-    limit_with_ellipsis(one_line.trim_end(), PROMPT_ERROR_MESSAGE_MAX_CHARS)
-}
-
-fn remove_exact_values(text: &str, values: &[&str]) -> String {
-    let mut current = text.to_string();
-    for value in values {
-        if !value.is_empty() {
-            current = current.replace(value, SECRET_MARK);
-        }
-    }
-    current
-}
-
-fn truncate_at_quote(text: &str) -> &str {
-    let end = text
-        .find([
-            '"', '\'', '`', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}',
-        ])
-        .unwrap_or(text.len());
-    text.get(..end).unwrap_or_default()
 }
 
 /// Spec 05 B130 and B131: clean agent error text.
@@ -522,41 +485,5 @@ mod tests {
         let code = "c".repeat(200);
         let cleaned = clean_error_code(&code);
         assert_eq!(cleaned.encode_utf16().count(), PROMPT_ERROR_CODE_MAX_CHARS);
-    }
-
-    #[test]
-    fn b212_b118_b120_load_log_masks_secrets_home_and_quoted_part() {
-        let raw = [
-            "open https://host.test/join#code=ABCD2345",
-            " Bearer bearer-503",
-            " Authorization: Basic basic-503",
-            " x-api-key: key-503",
-            " ghp_ghp-503 xox-xox-503",
-            " /home/person/work",
-            " \"person text\"",
-        ]
-        .concat();
-        let cleaned = clean_load_error_log(&raw, Some("/home/person"), &[]);
-        for secret in [
-            "ABCD2345",
-            "bearer-503",
-            "basic-503",
-            "key-503",
-            "ghp_ghp-503",
-            "xox-xox-503",
-            "person text",
-        ] {
-            assert!(!cleaned.contains(secret), "load log holds {secret}");
-        }
-        assert!(cleaned.contains("~/work"));
-        assert!(cleaned.contains("Authorization: Basic "));
-        assert!(cleaned.matches(SECRET_MARK).count() >= 6);
-    }
-
-    #[test]
-    fn b212_b118_load_log_masks_exact_value_and_stays_one_line() {
-        let raw = "failed token exact-secret-503\nsecond line \"quoted text\"";
-        let cleaned = clean_load_error_log(raw, None, &["exact-secret-503"]);
-        assert_eq!(cleaned, "failed token [redacted] second line");
     }
 }

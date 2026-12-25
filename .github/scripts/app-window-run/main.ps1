@@ -49,6 +49,7 @@ function Invoke-ExamplePictures {
         return
     }
     Invoke-TimelinePictures -ArtifactRoot $ArtifactRoot
+    Invoke-ScrollBarsPicturesRun -ArtifactRoot $ArtifactRoot
     Invoke-WorkPanelPictures -ArtifactRoot $ArtifactRoot
 }
 
@@ -95,6 +96,7 @@ function Invoke-AppWindowRun {
     Invoke-SidebarDiscardPicturesRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FirstSendRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-SettingsLightRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-KeyboardBindingsPicturesRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersLightRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersDarkEmptyNameRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ProvidersNarrowRun -Successful $successful -ArtifactRoot $ArtifactDir

@@ -216,20 +216,16 @@ mod tests {
 
     #[test]
     fn b21_b34_a19_sidebar_tooltip_names_purpose_and_effective_shortcut() {
+        let chord = crate::shortcuts::effective_sidebar_toggle_chord(None)
+            .expect("default sidebar shortcut");
         let control = sidebar_tooltip_text(
             SIDEBAR_SHOW_LABEL,
-            &crate::shortcuts::shortcut_label(
-                &crate::shortcuts::effective_sidebar_toggle_chord(None),
-                crate::shortcuts::Platform::Other,
-            ),
+            &crate::shortcuts::shortcut_label(&chord, crate::shortcuts::Platform::Other),
         );
         assert_eq!(control, "Show sidebar (Control+B)");
         let mac = sidebar_tooltip_text(
             SIDEBAR_HIDE_LABEL,
-            &crate::shortcuts::shortcut_label(
-                &crate::shortcuts::effective_sidebar_toggle_chord(None),
-                crate::shortcuts::Platform::MacOs,
-            ),
+            &crate::shortcuts::shortcut_label(&chord, crate::shortcuts::Platform::MacOs),
         );
         assert_eq!(mac, "Hide sidebar (Command+B)");
     }

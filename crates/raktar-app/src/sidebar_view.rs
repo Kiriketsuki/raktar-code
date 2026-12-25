@@ -1,8 +1,8 @@
 //! GPUI views for the sidebar frame, overlay and control of spec 08 B21 to B25, B51 to B53.
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, actions, div, px, rgb, rgba,
 };
 
@@ -75,13 +75,13 @@ pub fn render_sidebar_control(
     theme: &Theme,
     view: &SidebarFrameView,
     platform: Platform,
-    chord: &Chord,
+    chord: Option<&Chord>,
     focus: &FocusHandle,
     origin: FocusOrigin,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = sidebar_control_label(view);
-    let shortcut = shortcut_label(chord, platform);
+    let shortcut = chord.map(|chord| shortcut_label(chord, platform));
     let button = with_sign_control_hint(
         div()
             .id(SIDEBAR_TOGGLE_ID)
@@ -98,7 +98,7 @@ pub fn render_sidebar_control(
             .child(texts::SIDEBAR_TOGGLE_SYMBOL),
         SIDEBAR_TOGGLE_ID,
         label,
-        Some(shortcut),
+        shortcut,
         Some(focus),
         true,
     );
@@ -153,7 +153,7 @@ pub fn render_sidebar_panel(
     theme: &Theme,
     content: SidebarContent,
     settings_control: impl IntoElement,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     div()
         .id(SIDEBAR_PANEL_ID)
         .debug_selector(|| SIDEBAR_PANEL_ID.to_string())
@@ -169,7 +169,7 @@ pub fn render_sidebar_overlay(
     content: SidebarContent,
     close_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     settings_control: impl IntoElement,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     div()
         .id("sidebar-overlay")
         .occlude()

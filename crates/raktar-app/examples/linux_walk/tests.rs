@@ -4,7 +4,7 @@ use raktar_app::preferences::ClockFormat;
 use raktar_app::theme::{SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
 use serde_json::json;
 
-use crate::backend::{BackendKind, find_sway_node, parse_proc_sid, parse_xwininfo};
+use crate::backend::{BackendKind, WindowInfo, find_sway_node, parse_proc_sid, parse_xwininfo};
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::picture_checks::{
@@ -21,6 +21,7 @@ use crate::store_probe::{
     check_pending_approval, check_permission_mode, check_project_added, check_run_stopped,
     check_run_waiting, check_url_opener_capture,
 };
+use crate::walk_lifecycle::{GAP_750_CLOSED_MSG, SecondStartVerdict, evaluate_second_start};
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale};
 use crate::window_checks::LIGHT_PANEL;
 
@@ -399,4 +400,107 @@ fn backend_parsers_handle_valid_and_wrong_outputs() {
         Some(100)
     );
     assert_eq!(parse_proc_sid("malformed"), None);
+}
+
+#[test]
+fn second_start_verdict_covers_x11_strict_and_wayland_gap_750_outcomes() {
+    let rect = WindowRect {
+        x: 90,
+        y: 20,
+        width: 1100,
+        height: 780,
+    };
+    let front = WindowInfo {
+        id: "w1".to_string(),
+        rect,
+        focused: true,
+        urgent: false,
+        minimized: false,
+    };
+    let minimized = WindowInfo {
+        id: "w1".to_string(),
+        rect: WindowRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        },
+        focused: false,
+        urgent: false,
+        minimized: true,
+    };
+    let unfocused_visible = WindowInfo {
+        id: "w1".to_string(),
+        rect,
+        focused: false,
+        urgent: false,
+        minimized: false,
+    };
+    let focused_minimized = WindowInfo {
+        id: "w1".to_string(),
+        rect,
+        focused: true,
+        urgent: false,
+        minimized: true,
+    };
+
+    // X11 stays strict: passes only when restored to front, alive, and second start exited 0.
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, true, true, Some(&front)),
+        SecondStartVerdict::Passed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, true, true, Some(&minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, true, true, Some(&unfocused_visible)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, true, true, None),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, false, true, Some(&front)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::X11, true, false, Some(&front)),
+        SecondStartVerdict::Failed(_)
+    ));
+
+    // Wayland known gap #750: passes only when exit 0, first alive, and window still minimized.
+    match evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)) {
+        SecondStartVerdict::KnownGap750(msg) => {
+            assert!(msg.contains("#750"), "summary must name #750: {msg}");
+        }
+        other => panic!("expected KnownGap750, got {other:?}"),
+    }
+    // Wayland window coming to front MUST fail with exact reminder to remove gap #750.
+    assert_eq!(
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&front)),
+        SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string())
+    );
+    // Any other Wayland wrong state fails.
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&unfocused_visible)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&focused_minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, true, None),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, false, true, Some(&minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, false, Some(&minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
 }

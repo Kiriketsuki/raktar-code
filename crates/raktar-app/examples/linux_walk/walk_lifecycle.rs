@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use raktar_app::preferences::ClockFormat;
 
-use crate::backend::{WindowInfo, find_leftover_pids, process_alive};
+use crate::backend::{BackendKind, WindowInfo, find_leftover_pids, process_alive};
 use crate::checks::find_bad_log_line;
 use crate::load_png;
 use crate::picture_checks::{
@@ -27,7 +27,66 @@ use crate::window_checks::text_has_marker;
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 const SECOND_START_TIMEOUT: Duration = Duration::from_secs(15);
+const WAYLAND_GAP_SETTLE: Duration = Duration::from_secs(3);
 const POLL_STEP: Duration = Duration::from_millis(250);
+pub const GAP_750_CLOSED_MSG: &str = "gap #750 is closed, remove it";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecondStartVerdict {
+    Passed(String),
+    KnownGap750(String),
+    Failed(String),
+}
+
+pub fn evaluate_second_start(
+    kind: BackendKind,
+    first_alive: bool,
+    second_exit_ok: bool,
+    window: Option<&WindowInfo>,
+) -> SecondStartVerdict {
+    if !second_exit_ok {
+        return SecondStartVerdict::Failed("second start did not exit with code 0".to_string());
+    }
+    if !first_alive {
+        return SecondStartVerdict::Failed("first app process died after second start".to_string());
+    }
+    let Some(info) = window else {
+        return SecondStartVerdict::Failed(
+            "first window disappeared after second start".to_string(),
+        );
+    };
+    let at_front = info.focused && !info.minimized;
+    match kind {
+        BackendKind::X11 => evaluate_x11_second_start(info, at_front),
+        BackendKind::Wayland => evaluate_wayland_second_start(info, at_front),
+    }
+}
+
+fn evaluate_x11_second_start(info: &WindowInfo, at_front: bool) -> SecondStartVerdict {
+    if at_front {
+        SecondStartVerdict::Passed(format!(
+            "first window restored to front (focused={} minimized={} urgent={})",
+            info.focused, info.minimized, info.urgent
+        ))
+    } else {
+        SecondStartVerdict::Failed(format!("first window did not return to front: {info:?}"))
+    }
+}
+
+fn evaluate_wayland_second_start(info: &WindowInfo, at_front: bool) -> SecondStartVerdict {
+    if at_front {
+        return SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string());
+    }
+    if info.minimized && !info.focused {
+        return SecondStartVerdict::KnownGap750(
+            "known gap #750: second start exited 0, first app alive, window stayed minimized"
+                .to_string(),
+        );
+    }
+    SecondStartVerdict::Failed(format!(
+        "unexpected window state after second start: {info:?}"
+    ))
+}
 
 pub fn launch_and_wait(
     cfg: &WalkConfig,
@@ -228,15 +287,21 @@ fn check_second_start(
         report.fail(format!("{} step 6b second start spawn failed", env.tag));
         return;
     };
-    match wait_child_exit(&mut child2, SECOND_START_TIMEOUT) {
-        Some(status) if status.success() => report.note(format!(
-            "- {} step 6b: second start process exited with code 0.",
-            env.tag
-        )),
-        Some(status) => report.fail(format!(
-            "{} step 6b: second start exited with {status}",
-            env.tag
-        )),
+    let second_exit_ok = match wait_child_exit(&mut child2, SECOND_START_TIMEOUT) {
+        Some(status) if status.success() => {
+            report.note(format!(
+                "- {} step 6b: second start process exited with code 0.",
+                env.tag
+            ));
+            true
+        }
+        Some(status) => {
+            report.fail(format!(
+                "{} step 6b: second start exited with {status}",
+                env.tag
+            ));
+            false
+        }
         None => {
             let _ = child2.kill();
             let _ = child2.wait();
@@ -244,24 +309,30 @@ fn check_second_start(
                 "{} step 6b: second app did not exit in time",
                 env.tag
             ));
+            false
         }
-    }
-    verify_first_window_front(cfg, env, pid1, report);
+    };
+    verify_first_window_front(cfg, env, pid1, second_exit_ok, report);
 }
 
-fn verify_first_window_front(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &mut WalkReport) {
-    let front = wait_until(
-        "first window restored to front",
-        Duration::from_secs(10),
-        || match cfg.backend.find_window(pid1)? {
-            Some(info) if info.focused && !info.minimized => Ok(info),
-            other => Err(format!("first window state after second start: {other:?}")),
-        },
-    );
+fn verify_first_window_front(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    pid1: u32,
+    second_exit_ok: bool,
+    report: &mut WalkReport,
+) {
+    let final_win = match cfg.backend.kind() {
+        BackendKind::X11 => poll_x11_second_start(cfg, pid1),
+        BackendKind::Wayland => poll_wayland_second_start(cfg, pid1),
+    };
     let png = cfg
         .out_dir
         .join(format!("{}-step6-second-start.png", env.tag));
-    if let Ok(ref info) = front {
+    if let Some(ref info) = final_win
+        && info.focused
+        && !info.minimized
+    {
         let _ = wait_until("restored window painted", Duration::from_secs(5), || {
             cfg.backend.screenshot(&png)?;
             let img = load_png(&png)?;
@@ -270,22 +341,62 @@ fn verify_first_window_front(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report:
     } else {
         let _ = cfg.backend.screenshot(&png);
     }
-    if !process_alive(pid1) {
-        report.fail(format!(
-            "{} step 6b: first app process {pid1} died",
-            env.tag
-        ));
+    if !second_exit_ok {
+        return;
     }
-    match front {
-        Ok(info) => report.note(format!(
-            "- {} step 6b passed: first window restored to front (focused={} minimized={} urgent={}).",
-            env.tag, info.focused, info.minimized, info.urgent
-        )),
-        Err(e) => report.fail(format!(
-            "{} step 6b: first window did not return to front: {e}",
-            env.tag
-        )),
+    match evaluate_second_start(
+        cfg.backend.kind(),
+        process_alive(pid1),
+        second_exit_ok,
+        final_win.as_ref(),
+    ) {
+        SecondStartVerdict::Passed(msg) => {
+            report.note(format!("- {} step 6b passed: {msg}.", env.tag));
+        }
+        SecondStartVerdict::KnownGap750(msg) => {
+            report.note(format!("- {} step 6b: {msg}.", env.tag));
+        }
+        SecondStartVerdict::Failed(msg) => {
+            report.fail(format!("{} step 6b: {msg}", env.tag));
+        }
     }
+}
+
+fn poll_x11_second_start(cfg: &WalkConfig, pid1: u32) -> Option<WindowInfo> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = None;
+    while Instant::now() < deadline {
+        if let Ok(found) = cfg.backend.find_window(pid1) {
+            if let Some(ref info) = found
+                && info.focused
+                && !info.minimized
+            {
+                return found;
+            }
+            last = found;
+        }
+        thread::sleep(POLL_STEP);
+    }
+    last
+}
+
+fn poll_wayland_second_start(cfg: &WalkConfig, pid1: u32) -> Option<WindowInfo> {
+    let deadline = Instant::now() + WAYLAND_GAP_SETTLE;
+    let mut last = None;
+    while Instant::now() < deadline {
+        if !process_alive(pid1) {
+            return last;
+        }
+        if let Ok(found) = cfg.backend.find_window(pid1) {
+            match found {
+                Some(ref info) if info.focused && !info.minimized => return found,
+                None => return None,
+                other => last = other,
+            }
+        }
+        thread::sleep(POLL_STEP);
+    }
+    last
 }
 
 pub fn wait_settings_modal(

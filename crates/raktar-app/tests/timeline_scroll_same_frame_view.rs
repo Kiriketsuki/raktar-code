@@ -34,13 +34,13 @@ const PROJECT_ID: &str = "p1";
 const THREAD_ONE: &str = "t-00";
 const TIMELINE_THUMB_ID: &str = "scroll-bar-timeline-thumb";
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
-const LAST_ROW_ID: &str = "timeline-row-m30";
+const STREAM_LAST_ROW_ID: &str = "timeline-row-a30";
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 700;
 const SETTLE_LIMIT: usize = 12;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const TALL_ROW_LINES: usize = 12;
-const GROWN_ROW_LINES: usize = 8;
+const GROWN_STREAM_LINES: usize = 8;
 const SHORT_ROW_LINES: usize = 2;
 const MEDIUM_ROW_LINES: usize = 3;
 const STREAM_PARAGRAPHS: usize = 30;
@@ -536,42 +536,18 @@ fn assert_last_row_grew_at_end(fix: &mut Fixture, initial_height: f32) {
     settle(&mut fix.visual);
     support::press(&mut fix.visual, "end");
     settle(&mut fix.visual);
-    let grown_height = support::bounds_of(&mut fix.visual, LAST_ROW_ID)
-        .expect("grown last row at end")
+    let grown_height = support::bounds_of(&mut fix.visual, STREAM_LAST_ROW_ID)
+        .expect("grown streaming row at end")
         .size
         .height
         .as_f32();
     assert!(
         grown_height > initial_height + PIXEL_TOLERANCE,
-        "same-frame thread update must grow m30: initial={initial_height}, grown={grown_height}"
+        "same-frame streaming update must grow a30: initial={initial_height}, grown={grown_height}"
     );
 }
 
-#[gpui::test]
-fn b66_b75_reanchor_after_scroll_up_same_frame_ignores_stale_end_bounds(cx: &mut TestAppContext) {
-    let mut items: Vec<Value> = (1..=30).map(|n| user_item(n, MEDIUM_ROW_LINES)).collect();
-    let initial = thread_data(1, items.clone(), Vec::new(), false, None);
-    let mut fix = open_fixture(cx, "same-frame-scroll-up-reanchor", initial, None);
-
-    let initial_height = support::bounds_of(&mut fix.visual, LAST_ROW_ID)
-        .expect("initial last row at end")
-        .size
-        .height
-        .as_f32();
-    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
-    fix.visual
-        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    settle(&mut fix.visual);
-
-    items[29] = user_item(30, GROWN_ROW_LINES);
-    let grown = thread_data(2, items, Vec::new(), false, None);
-    let up_pos = point(
-        thumb.center().x,
-        bar.origin.y + px(bar.size.height.as_f32() * UPPER_THIRD_SHARE),
-    );
-    dispatch_drag_and_thread_update(&mut fix, up_pos, grown);
-    settle(&mut fix.visual);
-
+fn assert_nudge_up_stays_above_end(fix: &mut Fixture, up_pos: Point<Pixels>) {
     let (y_before, total) = with_main(&mut fix.visual, fix.window, |v, _, cx| {
         v.timeline_scroll_row_position(cx)
     });
@@ -594,6 +570,43 @@ fn b66_b75_reanchor_after_scroll_up_same_frame_ignores_stale_end_bounds(cx: &mut
         Modifiers::none(),
     );
     settle(&mut fix.visual);
+}
+
+#[gpui::test]
+fn b66_b75_reanchor_after_scroll_up_same_frame_ignores_stale_end_bounds(cx: &mut TestAppContext) {
+    let mut items: Vec<Value> = (1..=29).map(|n| user_item(n, MEDIUM_ROW_LINES)).collect();
+    items.push(assistant_item("a30", 30, "running", "Streaming line 1"));
+    let runs = vec![json!({"run_id": "r30", "ordinal": 30_u64, "status": "running"})];
+    let initial = thread_data(1, items.clone(), runs.clone(), false, None);
+    let mut fix = open_fixture(cx, "same-frame-scroll-up-reanchor", initial, None);
+
+    let initial_height = support::bounds_of(&mut fix.visual, STREAM_LAST_ROW_ID)
+        .expect("initial streaming row at end")
+        .size
+        .height
+        .as_f32();
+    let (bar, thumb) = bar_and_thumb(&mut fix.visual);
+    fix.visual
+        .simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+    settle(&mut fix.visual);
+
+    let grown_text = (1..=GROWN_STREAM_LINES)
+        .map(|line| format!("Streaming line {line}  "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    items[29] = assistant_item("a30", 30, "running", &grown_text);
+    let grown = thread_data(2, items, runs, false, None);
+    let up_pos = point(
+        thumb.center().x,
+        bar.origin.y + px(bar.size.height.as_f32() * UPPER_THIRD_SHARE),
+    );
+    dispatch_drag_and_thread_update(&mut fix, up_pos, grown);
+    fix.visual.run_until_parked();
+    fix.visual.executor().advance_clock(PARSE_MIN_INTERVAL);
+    fix.visual.run_until_parked();
+    settle(&mut fix.visual);
+
+    assert_nudge_up_stays_above_end(&mut fix, up_pos);
     assert_last_row_grew_at_end(&mut fix, initial_height);
 }
 

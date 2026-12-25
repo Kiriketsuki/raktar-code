@@ -64,11 +64,12 @@ const fn borderless_row(selector: &'static str) -> Stop {
     }
 }
 
-const BASIC_DEFAULT_STOPS: [Stop; 10] = [
+const BASIC_DEFAULT_STOPS: [Stop; 11] = [
     bordered_button("settings-close"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
+    borderless_row("settings-nav-keyboard"),
     borderless_row("settings-nav-providers"),
     bordered_button("settings-language-system"),
     bordered_button("settings-language-en"),
@@ -77,11 +78,12 @@ const BASIC_DEFAULT_STOPS: [Stop; 10] = [
     bordered_button("settings-clock-24"),
 ];
 
-const BASIC_DIRTY_STOPS: [Stop; 11] = [
+const BASIC_DIRTY_STOPS: [Stop; 12] = [
     bordered_button("settings-close"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
+    borderless_row("settings-nav-keyboard"),
     borderless_row("settings-nav-providers"),
     bordered_button("settings-language-system"),
     bordered_button("settings-language-en"),
@@ -91,33 +93,36 @@ const BASIC_DIRTY_STOPS: [Stop; 11] = [
     bordered_button("settings-restore-defaults"),
 ];
 
-const LOOK_STOPS: [Stop; 8] = [
+const LOOK_STOPS: [Stop; 9] = [
     bordered_button("settings-close"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
+    borderless_row("settings-nav-keyboard"),
     borderless_row("settings-nav-providers"),
     bordered_button("settings-appearance-system"),
     bordered_button("settings-appearance-light"),
     bordered_button("settings-appearance-dark"),
 ];
 
-const COMPOSER_STOPS: [Stop; 8] = [
+const COMPOSER_STOPS: [Stop; 9] = [
     bordered_button("settings-close"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
+    borderless_row("settings-nav-keyboard"),
     borderless_row("settings-nav-providers"),
     bordered_button("settings-send-enter"),
     bordered_button("settings-send-multiline"),
     bordered_button("settings-send-always"),
 ];
 
-const SETTINGS_NAV_AND_CLOSE: [Stop; 5] = [
+const SETTINGS_NAV_AND_CLOSE: [Stop; 6] = [
     bordered_button("settings-close"),
     borderless_row("settings-nav-basic"),
     borderless_row("settings-nav-look"),
     borderless_row("settings-nav-composer"),
+    borderless_row("settings-nav-keyboard"),
     borderless_row("settings-nav-providers"),
 ];
 

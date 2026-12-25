@@ -1,7 +1,6 @@
 //! Pure row-based timeline scroll bar geometry, drag mapping and key step rules.
 
 use crate::scroll_bar_model::{self, ScrollBarDrag, ScrollThumb};
-use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
 
 /// Minimum pointer delta in logical pixels before a drag step runs.
 pub const TIMELINE_DRAG_POINTER_EPSILON: f32 = 0.001;
@@ -128,114 +127,6 @@ pub enum TimelineDragTarget {
     End,
     /// Target row index and fractional offset within that row in [0, 1).
     Row { item_ix: usize, row_fraction: f32 },
-}
-
-/// Target produced by a keyboard scroll step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum KeyScrollTarget {
-    Offset { item_ix: usize, offset_in_item: f32 },
-    End,
-}
-
-/// Computes the average positive height of currently measured visible rows.
-pub fn average_row_height(measured_visible: &[(usize, f32)]) -> f32 {
-    let mut total = 0.0_f64;
-    let mut count = 0_usize;
-    for &(_, height) in measured_visible {
-        if height.is_finite() && height > 0.0 {
-            total += f64::from(height);
-            count = count.saturating_add(1);
-        }
-    }
-    if count == 0 {
-        TIMELINE_ROW_HEIGHT_HINT
-    } else {
-        (total / count as f64) as f32
-    }
-}
-
-/// Steps upward by pixel distance without relying on unmeasured SumTree heights.
-pub fn step_scroll_up(
-    top_index: usize,
-    top_offset_px: f32,
-    up_px: f32,
-    avg_row_height: f32,
-) -> KeyScrollTarget {
-    let offset = sanitize_non_negative(top_offset_px);
-    let up = sanitize_non_negative(up_px);
-    if offset >= up {
-        return KeyScrollTarget::Offset {
-            item_ix: top_index,
-            offset_in_item: (offset - up).max(0.0),
-        };
-    }
-    if top_index == 0 {
-        return KeyScrollTarget::Offset {
-            item_ix: 0,
-            offset_in_item: 0.0,
-        };
-    }
-    let row_h = if avg_row_height.is_finite() && avg_row_height > 0.0 {
-        avg_row_height
-    } else {
-        TIMELINE_ROW_HEIGHT_HINT
-    };
-    let remaining = up - offset;
-    let target = (top_index as f32 - remaining / row_h).max(0.0);
-    KeyScrollTarget::Offset {
-        item_ix: target.floor() as usize,
-        offset_in_item: 0.0,
-    }
-}
-
-/// Steps downward across measured visible rows, then by average row height.
-pub fn step_scroll_down(
-    row_count: usize,
-    top_index: usize,
-    top_offset_px: f32,
-    down_px: f32,
-    measured_visible: &[(usize, f32)],
-    avg_row_height: f32,
-) -> KeyScrollTarget {
-    if row_count == 0 || top_index >= row_count {
-        return KeyScrollTarget::End;
-    }
-    let mut remaining = sanitize_non_negative(down_px);
-    let offset = sanitize_non_negative(top_offset_px);
-    let mut next_ix = top_index;
-    for &(ix, height) in measured_visible {
-        if ix < top_index || !height.is_finite() || height <= 0.0 {
-            continue;
-        }
-        let start_in_item = if ix == top_index { offset } else { 0.0 };
-        let left = (height - start_in_item).max(0.0);
-        if remaining < left {
-            return KeyScrollTarget::Offset {
-                item_ix: ix,
-                offset_in_item: start_in_item + remaining,
-            };
-        }
-        remaining -= left;
-        next_ix = ix.saturating_add(1);
-    }
-    if next_ix >= row_count {
-        return KeyScrollTarget::End;
-    }
-    let row_h = if avg_row_height.is_finite() && avg_row_height > 0.0 {
-        avg_row_height
-    } else {
-        TIMELINE_ROW_HEIGHT_HINT
-    };
-    let extra_rows = (remaining / row_h).floor().max(0.0) as usize;
-    let target_ix = next_ix.saturating_add(extra_rows);
-    if target_ix >= row_count {
-        KeyScrollTarget::End
-    } else {
-        KeyScrollTarget::Offset {
-            item_ix: target_ix,
-            offset_in_item: 0.0,
-        }
-    }
 }
 
 /// Reason for a scroll update initiated by key or scroll bar.
@@ -556,35 +447,6 @@ mod tests {
         assert!(drag.should_auto_load_at(0.0, 96.0));
         assert!(!drag.should_auto_load_at(f32::INFINITY, 96.0));
         assert!(drag.should_auto_load_at(0.0, 96.0));
-    }
-
-    #[test]
-    fn step_scroll_up_and_down_handle_tall_and_unmeasured_rows() {
-        assert_eq!(
-            step_scroll_up(1, 5_000.0, 480.0, 10_000.0),
-            KeyScrollTarget::Offset {
-                item_ix: 1,
-                offset_in_item: 4_520.0,
-            }
-        );
-        assert_eq!(
-            step_scroll_up(9_993, 20.0, 490.0, 70.0),
-            KeyScrollTarget::Offset {
-                item_ix: 9_986,
-                offset_in_item: 0.0,
-            }
-        );
-        assert_eq!(
-            step_scroll_down(3, 1, 5_000.0, 480.0, &[(1, 10_000.0)], 10_000.0),
-            KeyScrollTarget::Offset {
-                item_ix: 1,
-                offset_in_item: 5_480.0,
-            }
-        );
-        assert_eq!(
-            step_scroll_down(10, 8, 10.0, 480.0, &[(8, 60.0), (9, 60.0)], 60.0),
-            KeyScrollTarget::End
-        );
     }
 
     #[test]

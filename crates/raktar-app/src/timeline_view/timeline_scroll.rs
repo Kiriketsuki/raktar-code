@@ -3,7 +3,7 @@
 use gpui::{App, Context, KeyDownEvent, ListAlignment, ListOffset, ListState, Window, px};
 
 use super::TimelineView;
-use super::timeline_bar::{list_scroll_metrics, visible_measured_rows};
+use super::timeline_bar::list_scroll_metrics;
 use crate::composer_model::{KeyModifiers, ScrollAction};
 use crate::scroll_bar_view::{ScrollMetrics, scroll_focus};
 use crate::scroll_keys_model::{
@@ -12,15 +12,12 @@ use crate::scroll_keys_model::{
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
 use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_scroll_model::{
-    KeyScrollTarget, PersonScrollKind, TimelineFollowUpdate, average_row_height,
-    follow_update_for_scroll, should_auto_load_older, step_scroll_down, step_scroll_up,
+    PersonScrollKind, TimelineFollowUpdate, follow_update_for_scroll, should_auto_load_older,
 };
 use crate::timeline_view_parts::distance_from_end;
 
 // Keeps Home and End valid when the viewport height is not yet measured.
 const FALLBACK_KEY_PART_HEIGHT: f32 = 1.0;
-const SMALL_UP_STEP_MULTIPLIER: f32 = 2.0;
-const EXTRA_JUMP_GUARD_ROWS: usize = 2;
 
 impl TimelineView {
     pub(super) fn new_scroll_list(cx: &mut Context<Self>) -> ListState {
@@ -229,7 +226,7 @@ impl TimelineView {
         match step {
             ScrollKeyStep::Move(delta) => {
                 self.cancel_go_to_start(GoToStartCancelReason::Key);
-                self.move_list_by_key(delta);
+                self.list.scroll_by(px(delta));
                 let kind = if delta < 0.0 {
                     PersonScrollKind::MovedUp
                 } else {
@@ -241,51 +238,6 @@ impl TimelineView {
             ScrollKeyStep::End => {
                 self.cancel_go_to_start(GoToStartCancelReason::End);
                 self.jump_to_end(cx);
-            }
-        }
-    }
-
-    fn move_list_by_key(&mut self, delta: f32) {
-        let count = self.list_item_count();
-        if count == 0 || !delta.is_finite() || delta == 0.0 {
-            return;
-        }
-        let top = self.list.logical_scroll_top();
-        let top_offset = top.offset_in_item.as_f32().max(0.0);
-        let measured = visible_measured_rows(&self.list);
-        let avg_h = average_row_height(&measured);
-        if delta < 0.0 {
-            let up = -delta;
-            let row_target = step_scroll_up(top.item_ix, top_offset, up, avg_h);
-            if top_offset < up && top.item_ix > 0 && up <= avg_h * SMALL_UP_STEP_MULTIPLIER {
-                let max_jump = ((up - top_offset) / avg_h).ceil() as usize + EXTRA_JUMP_GUARD_ROWS;
-                self.list.scroll_by(px(delta));
-                let after = self.list.logical_scroll_top();
-                if top.item_ix.saturating_sub(after.item_ix) <= max_jump {
-                    return;
-                }
-            }
-            self.apply_key_scroll_target(row_target);
-        } else {
-            let target = step_scroll_down(count, top.item_ix, top_offset, delta, &measured, avg_h);
-            self.apply_key_scroll_target(target);
-        }
-    }
-
-    fn apply_key_scroll_target(&mut self, target: KeyScrollTarget) {
-        match target {
-            KeyScrollTarget::End => self.list.scroll_to_end(),
-            KeyScrollTarget::Offset {
-                item_ix,
-                offset_in_item,
-            } => {
-                let count = self.list_item_count();
-                if count > 0 {
-                    self.list.scroll_to(ListOffset {
-                        item_ix: item_ix.min(count.saturating_sub(1)),
-                        offset_in_item: px(offset_in_item.max(0.0)),
-                    });
-                }
             }
         }
     }

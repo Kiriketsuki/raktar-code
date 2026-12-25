@@ -78,26 +78,6 @@ pub(super) fn list_scroll_metrics(list: &ListState) -> ScrollMetrics {
     }
 }
 
-pub(super) fn visible_measured_rows(list: &ListState) -> Vec<(usize, f32)> {
-    let vp_bottom = list.viewport_bounds().bottom().as_f32();
-    let row_count = list.item_count();
-    let top = list.logical_scroll_top();
-    let mut rows = Vec::new();
-    for ix in top.item_ix..row_count {
-        let Some(bounds) = list.bounds_for_item(ix) else {
-            break;
-        };
-        if bounds.top().as_f32() >= vp_bottom {
-            break;
-        }
-        let height = bounds.size.height.as_f32();
-        if height > MIN_OFFSET {
-            rows.push((ix, height));
-        }
-    }
-    rows
-}
-
 pub(super) struct TimelineScrollTarget {
     list: ListState,
     weak: WeakEntity<TimelineView>,

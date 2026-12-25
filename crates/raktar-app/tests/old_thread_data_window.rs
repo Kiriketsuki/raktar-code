@@ -19,7 +19,7 @@ use identity_relay::{
     seed_server_thread, spawn_shell_from_launcher, start_raw_client, wait_client_identity,
 };
 use raktar_app::add_step;
-use raktar_app::add_step_view::{ProjectCreateCall, ProjectCreateRequest};
+use raktar_app::add_step_model::{ProjectCreateCall, ProjectCreateRequest};
 use raktar_app::local_state::SavedThreadTexts;
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::route_view::{Route, RouteResult};

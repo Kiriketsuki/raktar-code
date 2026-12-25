@@ -207,11 +207,11 @@ fn b48_row_with_more_cells_than_header_shows_each_cell() {
             vec!["one", "two", "three", "four"],
         ),
         (
-            "Step | Detail\n--- | ---\n2. run | ok | extra\n",
+            "Step | Detail\n--- | ---\n| 2. run | ok | extra |\n",
             vec!["2. run", "ok", "extra"],
         ),
         (
-            "Step | Detail\n--- | ---\n2) run | ok | extra\n",
+            "Step | Detail\n--- | ---\n| 2) run | ok | extra |\n",
             vec!["2) run", "ok", "extra"],
         ),
         (
@@ -223,8 +223,28 @@ fn b48_row_with_more_cells_than_header_shows_each_cell() {
     for (input, expected) in cases {
         let parsed = parse_message_text(input, false);
         let table = first_table(&parsed.blocks);
-        assert_eq!(table.headers.len(), expected.len());
-        assert_eq!(row_texts(&table.rows[0]), expected);
+        assert_eq!(table.headers.len(), expected.len(), "input: {input:?}");
+        assert_eq!(row_texts(&table.rows[0]), expected, "input: {input:?}");
+    }
+}
+
+#[test]
+fn b48_list_interrupt_after_table_does_not_add_empty_header_column() {
+    for input in [
+        "Step | Detail\n--- | ---\n2. run | ok | extra\n",
+        "Step | Detail\n--- | ---\n2) run | ok | extra\n",
+    ] {
+        assert_eq!(pad(input), input, "input: {input:?}");
+        let parsed = parse_message_text(input, false);
+        assert_eq!(parsed.blocks.len(), 2, "input: {input:?}");
+        let table = first_table(&parsed.blocks);
+        assert_eq!(table.headers.len(), 2, "input: {input:?}");
+        assert!(table.rows.is_empty(), "input: {input:?}");
+        assert!(
+            matches!(parsed.blocks[1], Block::List(_)),
+            "expected list after table for {input:?}: {:?}",
+            parsed.blocks
+        );
     }
 }
 

@@ -65,6 +65,7 @@ const SCROLL_DOWN_DELTA: f32 = -2000.0;
 const SCROLL_UP_DELTA: f32 = 2000.0;
 const OUTSIDE_X: f32 = 720.0;
 const OUTSIDE_Y: f32 = 420.0;
+#[cfg(not(target_os = "macos"))]
 const MENU_ANCHOR_INSET_X: f32 = 16.0;
 const MENU_POS_TOLERANCE_PX: f32 = 1.0;
 const ZERO: Duration = Duration::ZERO;
@@ -451,7 +452,6 @@ fn b73_keyboard_context_menu_and_shift_f10_open_menu(cx: &mut TestAppContext) {
     );
     press_key(&mut fix, "escape");
     assert!(!menu_open(&mut fix));
-
     press_key(&mut fix, "shift-f10");
     assert!(menu_open(&mut fix));
     press_key(&mut fix, "down");

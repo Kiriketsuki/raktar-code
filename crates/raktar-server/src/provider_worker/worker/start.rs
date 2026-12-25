@@ -19,6 +19,7 @@ use super::{
     TAG_WORKER_CLOSED, WorkerActor, WorkerCommand, WorkerStartReply,
 };
 use crate::command_task::ProviderInputReply;
+use crate::host_link::STEP_SETUP;
 
 impl WorkerActor {
     pub(super) async fn run_turn_flow(
@@ -155,7 +156,11 @@ impl WorkerActor {
             return early;
         }
         let send_result = match self.agent.as_mut() {
-            Some(agent) => agent.connection.send_prepared_prompt(message),
+            Some(agent) => {
+                // Disable start failure log before the agent receives a prompt.
+                agent.process.disable_start_failure_log();
+                agent.connection.send_prepared_prompt(message)
+            }
             None => {
                 return self
                     .finish_failed_start(failure(TAG_WORKER_CLOSED, MSG_WORKER_CLOSED))
@@ -240,7 +245,7 @@ impl WorkerActor {
 
     async fn reset_for_start_retry(&mut self, initial_native: Option<String>) {
         if let Some(runtime) = self.agent.take() {
-            self.close_runtime(runtime).await;
+            let _ = self.close_failed_start_runtime(runtime, STEP_SETUP).await;
         }
         self.conversation_open_attempted = false;
         self.pending_conversation_open = None;
@@ -251,7 +256,13 @@ impl WorkerActor {
         if error.tag == TAG_TRANSPORT_CLOSED
             && let Some(runtime) = self.agent.take()
         {
-            self.close_runtime(runtime).await;
+            let _ = self.close_failed_start_runtime(runtime, STEP_SETUP).await;
+        } else if let Some(agent) = self.agent.as_ref() {
+            agent.process.log_start_failure(
+                &self.provider.id,
+                STEP_SETUP,
+                agent.process.exit_code().flatten(),
+            );
         }
         self.record_failed_turn();
         StartPrepared::Failed(error)

@@ -315,7 +315,7 @@ value	hour form
 "ko_KR.UTF-8"	12
 "kok_IN"	12
 "ks_IN"	12
-"ks_IN@devanagari"	12
+"ks_IN@\u0064evanagari"	12
 "ku_TR.UTF-8"	24
 "ku_TR"	24
 "kv_RU"	24
@@ -417,7 +417,7 @@ value	hour form
 "sc_IT"	24
 "scn_IT"	24
 "sd_IN"	12
-"sd_IN@devanagari"	12
+"sd_IN@\u0064evanagari"	12
 "se_NO"	24
 "sgs_LT"	24
 "shn_MM"	24

@@ -92,10 +92,8 @@ impl MainWindow {
         self.schedule_approval_hold_timer(cx);
     }
 
-    pub(crate) fn on_thread_text_changed_for_approvals(
+    pub(crate) fn refresh_approval_hold_for_typing(
         &mut self,
-        key: &ThreadTextKey,
-        raw_text: &str,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,6 +101,16 @@ impl MainWindow {
         let now = self.approval_hold_now(cx);
         self.composer.approval_decline.hold.on_text_changed(now);
         self.schedule_approval_hold_timer(cx);
+    }
+
+    pub(crate) fn on_thread_text_changed_for_approvals(
+        &mut self,
+        key: &ThreadTextKey,
+        raw_text: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_approval_hold_for_typing(window, cx);
         self.dispatch_decline_event(
             key,
             DeclineEvent::TextChanged {
@@ -420,6 +428,7 @@ impl MainWindow {
         let is_active = self.is_thread_declining(key);
         if was_active != is_active {
             self.sync_chooser_popup(cx);
+            self.sync_queue_tail_only(cx);
             cx.notify();
         }
     }

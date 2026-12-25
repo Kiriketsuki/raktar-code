@@ -1,34 +1,35 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
-use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use raktar_client::{
     AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EmergencyStopInput,
-    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate, SendMessageInput,
+    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, EditQueuedMessageInput,
+    EditQueuedMessageReply, EmergencyStopInput, EmergencyStopReply, LocalAgentSettingsReply,
+    LocalAgentSettingsUpdate, RemoveQueuedMessageInput, RemoveQueuedMessageReply, SendMessageInput,
     SendMessageReply, SetThreadPermissionModeInput, SetThreadPermissionModeReply, StopThreadInput,
     StopThreadReply, VisitThreadInput, VisitThreadReply,
 };
 
 use crate::add_step_model::ProjectCreateOutcome;
-use crate::command_runner::CommandRunner;
 use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
 use crate::shell_call_helpers::{
-    AnswerCalls, CheckCalls, CreateCalls, DiffCalls, EmergencyCalls, FileCalls,
-    FileDiffReadRequest, ModeCalls, ProjectCalls, SendCalls, SettingsCalls, StopCalls, VisitCalls,
-    fail_pending_file_diff_reads, fail_pending_file_reads, start_answer_call, start_check_request,
-    start_create_thread_call, start_emergency_call, start_file_call, start_file_diff_call,
-    start_local_agent_settings_update, start_mode_call, start_project_call, start_send_call,
-    start_stop_call, start_visit_call,
+    FileDiffReadRequest, ShellCalls, fail_pending_file_diff_reads, fail_pending_file_reads,
+    fail_pending_history_reads, poll_calls, start_answer_call, start_check_request,
+    start_create_thread_call, start_edit_queued_message_call, start_emergency_call,
+    start_file_call, start_file_diff_call, start_history_page_call,
+    start_local_agent_settings_update, start_mode_call, start_project_call,
+    start_remove_queued_message_call, start_send_call, start_stop_call, start_visit_call,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError, StreamNotice};
-pub use crate::shell_types::{FileContentReply, FileDiffReply, ShellSnapshot, ShellWorkerError};
+pub use crate::shell_types::{
+    FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
+};
 use crate::supervision::SupervisionEffect;
 
 pub const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -96,9 +97,24 @@ pub enum ShellEvent {
         read_id: u64,
         result: FileDiffReply,
     },
+    HistoryPage {
+        request_id: u64,
+        thread_id: String,
+        token: String,
+        result: HistoryPageResult,
+    },
     SetThreadPermissionMode {
         command_id: String,
         result: Result<SetThreadPermissionModeReply, ClientError>,
+    },
+    EditQueuedMessage {
+        command_id: String,
+        attempt_id: u64,
+        result: Result<EditQueuedMessageReply, ClientError>,
+    },
+    RemoveQueuedMessage {
+        command_id: String,
+        result: Result<RemoveQueuedMessageReply, ClientError>,
     },
     RetryStarted,
 }
@@ -160,9 +176,23 @@ enum ShellCommand {
         previous_path: Option<String>,
         ignore_white_space: bool,
     },
+    ReadHistoryPage {
+        request_id: u64,
+        thread_id: String,
+        token: String,
+    },
     SetThreadPermissionMode {
         command_id: String,
         input: SetThreadPermissionModeInput,
+    },
+    EditQueuedMessage {
+        command_id: String,
+        attempt_id: u64,
+        input: EditQueuedMessageInput,
+    },
+    RemoveQueuedMessage {
+        command_id: String,
+        input: RemoveQueuedMessageInput,
     },
 }
 
@@ -289,6 +319,27 @@ impl ShellHandle {
         self.send_command(ShellCommand::SetThreadPermissionMode { command_id, input })
     }
 
+    pub fn start_edit_queued_message(
+        &self,
+        command_id: String,
+        attempt_id: u64,
+        input: EditQueuedMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::EditQueuedMessage {
+            command_id,
+            attempt_id,
+            input,
+        })
+    }
+
+    pub fn start_remove_queued_message(
+        &self,
+        command_id: String,
+        input: RemoveQueuedMessageInput,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::RemoveQueuedMessage { command_id, input })
+    }
+
     pub fn start_stop_thread(
         &self,
         command_id: String,
@@ -334,6 +385,20 @@ impl ShellHandle {
             file_path,
             previous_path,
             ignore_white_space,
+        })
+    }
+
+    /// Start one thread history page read without blocking the worker loop.
+    pub fn start_history_page_read(
+        &self,
+        request_id: u64,
+        thread_id: String,
+        token: String,
+    ) -> Result<(), ShellWorkerError> {
+        self.send_command(ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
         })
     }
 
@@ -411,6 +476,7 @@ fn run_worker(
     calls.clear();
     fail_pending_file_reads(&mut calls.pending_file_reads, &events);
     fail_pending_file_diff_reads(&mut calls.pending_file_diff_reads, &events);
+    fail_pending_history_reads(&mut calls.pending_history_reads, &events);
     quit_shell(&mut shell, origin, &events);
 }
 
@@ -419,59 +485,6 @@ fn quit_shell(shell: &mut LocalConnectionShell, origin: Instant, events: &Sender
         Ok(effects) if !effects.is_empty() => emit(events, ShellEvent::Effects(effects)),
         Ok(_) => {}
         Err(error) => emit(events, ShellEvent::Error(error)),
-    }
-}
-
-struct ShellCalls {
-    project: ProjectCalls,
-    answer: AnswerCalls,
-    send: SendCalls,
-    create: CreateCalls,
-    visit: VisitCalls,
-    settings: SettingsCalls,
-    check: CheckCalls,
-    stop: StopCalls,
-    emergency: EmergencyCalls,
-    file: FileCalls,
-    diff: DiffCalls,
-    mode: ModeCalls,
-    pending_file_reads: BTreeSet<u64>,
-    pending_file_diff_reads: BTreeSet<u64>,
-}
-
-impl ShellCalls {
-    fn new() -> Self {
-        Self {
-            project: CommandRunner::new(),
-            answer: CommandRunner::new(),
-            send: CommandRunner::new(),
-            create: CommandRunner::new(),
-            visit: CommandRunner::new(),
-            settings: CommandRunner::new(),
-            check: CommandRunner::new(),
-            stop: CommandRunner::new(),
-            emergency: CommandRunner::new(),
-            file: CommandRunner::new(),
-            diff: CommandRunner::new(),
-            mode: CommandRunner::new(),
-            pending_file_reads: BTreeSet::new(),
-            pending_file_diff_reads: BTreeSet::new(),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.project.clear();
-        self.answer.clear();
-        self.send.clear();
-        self.create.clear();
-        self.visit.clear();
-        self.settings.clear();
-        self.check.clear();
-        self.stop.clear();
-        self.emergency.clear();
-        self.file.clear();
-        self.diff.clear();
-        self.mode.clear();
     }
 }
 
@@ -569,77 +582,49 @@ fn handle_shell_command(
                 events,
             );
         }
+        ShellCommand::ReadHistoryPage {
+            request_id,
+            thread_id,
+            token,
+        } => {
+            start_history_page_call(
+                shell,
+                request_id,
+                thread_id,
+                token,
+                &mut calls.history,
+                &mut calls.pending_history_reads,
+                events,
+            );
+        }
         ShellCommand::SetThreadPermissionMode { command_id, input } => {
             start_mode_call(&mut calls.mode, shell, events, command_id, input);
         }
-    }
-    true
-}
-
-fn poll_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
-    for (command_id, result) in calls.project.poll_ready() {
-        emit(events, ShellEvent::ProjectCreate { command_id, result });
-    }
-    for (command_id, result) in calls.answer.poll_ready() {
-        emit(events, ShellEvent::ApprovalAnswer { command_id, result });
-    }
-    for (command_id, result) in calls.send.poll_ready() {
-        emit(events, ShellEvent::SendMessage { command_id, result });
-    }
-    for (command_id, result) in calls.create.poll_ready() {
-        emit(events, ShellEvent::CreateThread { command_id, result });
-    }
-    for (command_id, result) in calls.visit.poll_ready() {
-        emit(events, ShellEvent::VisitThread { command_id, result });
-    }
-    for (command_id, result) in calls.settings.poll_ready() {
-        emit(
-            events,
-            ShellEvent::LocalAgentSettingsUpdate { command_id, result },
-        );
-    }
-    for (command_id, result) in calls.check.poll_ready() {
-        emit(events, ShellEvent::CheckRequest { command_id, result });
-    }
-    for (command_id, result) in calls.stop.poll_ready() {
-        emit(events, ShellEvent::StopThread { command_id, result });
-    }
-    for (command_id, (input, result)) in calls.emergency.poll_ready() {
-        emit(
-            events,
-            ShellEvent::EmergencyStop {
+        ShellCommand::EditQueuedMessage {
+            command_id,
+            attempt_id,
+            input,
+        } => {
+            start_edit_queued_message_call(
+                &mut calls.edit_queue,
+                shell,
+                events,
+                command_id,
+                attempt_id,
+                input,
+            );
+        }
+        ShellCommand::RemoveQueuedMessage { command_id, input } => {
+            start_remove_queued_message_call(
+                &mut calls.remove_queue,
+                shell,
+                events,
                 command_id,
                 input,
-                result,
-            },
-        );
+            );
+        }
     }
-    for (_command_id, (read_id, result)) in calls.file.poll_ready() {
-        calls.pending_file_reads.remove(&read_id);
-        emit(
-            events,
-            ShellEvent::FileContent {
-                read_id,
-                result: FileContentReply(result),
-            },
-        );
-    }
-    for (_command_id, (read_id, result)) in calls.diff.poll_ready() {
-        calls.pending_file_diff_reads.remove(&read_id);
-        emit(
-            events,
-            ShellEvent::FileDiff {
-                read_id,
-                result: FileDiffReply(result),
-            },
-        );
-    }
-    for (command_id, result) in calls.mode.poll_ready() {
-        emit(
-            events,
-            ShellEvent::SetThreadPermissionMode { command_id, result },
-        );
-    }
+    true
 }
 
 fn emit_step_outcome(

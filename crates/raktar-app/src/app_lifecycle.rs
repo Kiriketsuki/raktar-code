@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Bounds, Global, Pixels, Window, WindowBounds};
 use raktar_client::{
     AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    EmergencyStopInput, LocalAgentSettingsUpdate, SendMessageInput, SetThreadPermissionModeInput,
-    StopThreadInput, VisitThreadInput,
+    EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate, RemoveQueuedMessageInput,
+    SendMessageInput, SetThreadPermissionModeInput, StopThreadInput, VisitThreadInput,
 };
 
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
@@ -234,6 +234,23 @@ pub(crate) fn start_file_diff_read(
         .is_ok()
 }
 
+pub(crate) fn start_history_page_read(
+    cx: &App,
+    request_id: u64,
+    thread_id: String,
+    token: String,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_history_page_read(request_id, thread_id, token)
+        .is_ok()
+}
+
 pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()
@@ -260,6 +277,37 @@ pub(crate) fn start_set_thread_permission_mode(
         .is_ok()
 }
 
+pub(crate) fn start_edit_queued_message(
+    cx: &App,
+    command_id: String,
+    attempt_id: u64,
+    input: EditQueuedMessageInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell
+        .start_edit_queued_message(command_id, attempt_id, input)
+        .is_ok()
+}
+
+pub(crate) fn start_remove_queued_message(
+    cx: &App,
+    command_id: String,
+    input: RemoveQueuedMessageInput,
+) -> bool {
+    let Some(shell) = cx
+        .try_global::<AppRuntime>()
+        .and_then(|runtime| runtime.shell.as_ref())
+    else {
+        return false;
+    };
+    shell.start_remove_queued_message(command_id, input).is_ok()
+}
+
 pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
     let Some(shell) = cx
         .try_global::<AppRuntime>()
@@ -270,24 +318,23 @@ pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThr
     shell.start_create_thread(command_id, input).is_ok()
 }
 
-pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThreadInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
+fn with_shell(
+    cx: &App,
+    run: impl FnOnce(
+        &crate::shell_runner::ShellHandle,
+    ) -> Result<(), crate::shell_runner::ShellWorkerError>,
+) -> bool {
+    cx.try_global::<AppRuntime>()
         .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_thread_visit(command_id, input).is_ok()
+        .is_some_and(|shell| run(shell).is_ok())
+}
+
+pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThreadInput) -> bool {
+    with_shell(cx, |shell| shell.start_thread_visit(command_id, input))
 }
 
 pub(crate) fn start_stop_thread(cx: &App, command_id: String, input: StopThreadInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_stop_thread(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_stop_thread(command_id, input))
 }
 
 pub(crate) fn start_emergency_stop(
@@ -295,13 +342,7 @@ pub(crate) fn start_emergency_stop(
     command_id: String,
     input: EmergencyStopInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_emergency_stop(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_emergency_stop(command_id, input))
 }
 
 pub(crate) fn link_draft_for_save(
@@ -323,13 +364,7 @@ pub(crate) fn start_thread_lookup(
     thread_id: String,
     first_message_id: Option<String>,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.lookup_thread(thread_id, first_message_id).is_ok()
+    with_shell(cx, |shell| shell.lookup_thread(thread_id, first_message_id))
 }
 
 pub(crate) fn start_approval_answer(
@@ -337,13 +372,7 @@ pub(crate) fn start_approval_answer(
     command_id: String,
     input: AnswerApprovalRequestInput,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.start_approval_answer(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.start_approval_answer(command_id, input))
 }
 
 pub(crate) fn start_local_agent_settings_update(
@@ -351,25 +380,13 @@ pub(crate) fn start_local_agent_settings_update(
     command_id: String,
     input: LocalAgentSettingsUpdate,
 ) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell
-        .start_local_agent_settings_update(command_id, input)
-        .is_ok()
+    with_shell(cx, |shell| {
+        shell.start_local_agent_settings_update(command_id, input)
+    })
 }
 
 pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInput) -> bool {
-    let Some(shell) = cx
-        .try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-    else {
-        return false;
-    };
-    shell.request_check(command_id, input).is_ok()
+    with_shell(cx, |shell| shell.request_check(command_id, input))
 }
 
 pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {
@@ -687,6 +704,11 @@ pub(crate) fn latest_state_write_due_ms(cx: &App) -> Option<i64> {
 pub(crate) fn preference_writes_pending(cx: &App) -> bool {
     cx.try_global::<AppRuntime>()
         .is_some_and(|runtime| runtime.state_writer.has_pending_preferences())
+}
+
+pub(crate) fn state_writes_pending(cx: &App) -> bool {
+    cx.try_global::<AppRuntime>()
+        .is_some_and(|runtime| runtime.state_writer.has_pending_writes())
 }
 
 pub(crate) fn save_preferences_now(

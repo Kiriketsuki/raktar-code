@@ -220,6 +220,7 @@ pub struct MainWindow {
     pub(crate) overlay_focus_return: FocusReturn,
     pub(crate) drafts: crate::draft_host::DraftHost,
     pub(crate) composer: crate::composer_host::ComposerHost,
+    pub(crate) queue: crate::queue_host::QueueHost,
     pub(crate) stop: crate::stop_host::StopHost,
     pub(crate) run_failure: crate::run_failure_host::RunFailureHost,
     pub(crate) work_panel: crate::work_panel_controller::WorkPanelRuntime,
@@ -278,6 +279,7 @@ impl MainWindow {
             overlay_focus_return: FocusReturn::new(),
             drafts: crate::draft_host::DraftHost::new(),
             composer,
+            queue: crate::queue_host::QueueHost::new(cx),
             stop: crate::stop_host::StopHost::new(cx),
             run_failure: crate::run_failure_host::RunFailureHost::new(cx),
             work_panel: crate::work_panel_controller::WorkPanelRuntime::new(cx),
@@ -435,6 +437,7 @@ impl MainWindow {
         self.sync_approval_connection(cx);
         self.on_connection_changed_for_approvals(cx);
         self.sync_stop_connection(cx);
+        self.sync_queue_connection(cx);
         self.sync_pending_thread_visits(cx);
         true
     }
@@ -490,6 +493,12 @@ impl MainWindow {
                 self.apply_file_diff_event(read_id, result, cx);
                 true
             }
+            ShellEvent::HistoryPage {
+                request_id,
+                thread_id,
+                token,
+                result,
+            } => self.apply_history_page_result(request_id, thread_id, token, result, cx),
             ShellEvent::LocalAgentSettingsUpdate { command_id, result } => {
                 self.apply_providers_event(
                     crate::providers_form_model::ProvidersEvent::SaveReply { command_id, result },
@@ -530,7 +539,16 @@ impl MainWindow {
             }
             ShellEvent::SetThreadPermissionMode { command_id, result } => {
                 self.apply_mode_command_result(command_id, result, cx);
+                self.sync_queue_tail_only(cx);
                 true
+            }
+            ShellEvent::EditQueuedMessage {
+                command_id,
+                attempt_id,
+                result,
+            } => self.apply_queue_edit_reply(command_id, attempt_id, result, cx),
+            ShellEvent::RemoveQueuedMessage { command_id, result } => {
+                self.apply_queue_remove_reply(command_id, result, cx)
             }
             ShellEvent::RetryStarted => {
                 self.welcome_gate.end_reload_wait();

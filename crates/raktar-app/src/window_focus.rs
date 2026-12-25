@@ -266,6 +266,8 @@ impl MainWindow {
             || focused == &self.run_failure.copy_focus
             || focused == &self.run_failure.text_focus
             || focused == &self.notice_copy_focus
+            || focused == &self.queue.notice_close_focus
+            || focused == &self.queue.notice_copy_focus
             || focused == &self.stop.emergency_focus
     }
 

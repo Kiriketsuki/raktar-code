@@ -17,6 +17,7 @@ use crate::top_notice_height::TopNoticeHeight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopNoticeSlot {
+    QueueEdit,
     RunFailure,
     Agent,
 }
@@ -34,6 +35,20 @@ pub fn top_notice_order(run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
 
 pub fn top_notice_slots(thread_ready: bool, run_failure: bool, agent: bool) -> Vec<TopNoticeSlot> {
     top_notice_order(thread_ready && run_failure, agent)
+}
+
+pub fn top_notice_slots_with_queue(
+    thread_ready: bool,
+    queue_edit: bool,
+    run_failure: bool,
+    agent: bool,
+) -> Vec<TopNoticeSlot> {
+    let mut slots = Vec::new();
+    if thread_ready && queue_edit {
+        slots.push(TopNoticeSlot::QueueEdit);
+    }
+    slots.extend(top_notice_slots(thread_ready, run_failure, agent));
+    slots
 }
 
 pub struct RunFailureHost {
@@ -193,14 +208,18 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut agent = self.agent_notice_element(theme, window, cx);
-        let slots = top_notice_slots(
+        let slots = top_notice_slots_with_queue(
             self.thread_ready(),
+            self.queue_edit_notice().is_some(),
             self.run_failure.notice.is_some(),
             agent.is_some(),
         );
         let mut column = div().flex().flex_col().flex_none().w_full();
         for slot in slots {
             column = match slot {
+                TopNoticeSlot::QueueEdit => {
+                    column.children(self.queue_edit_notice_element(theme, window, cx))
+                }
                 TopNoticeSlot::RunFailure => {
                     column.children(self.run_failure_element(theme, window, cx))
                 }

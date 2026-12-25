@@ -386,7 +386,7 @@ impl MainWindow {
             providers: providers.view(),
             context: facts.context,
             connected,
-            can_operate: true,
+            can_operate: self.queue.can_operate,
             check_running: self.composer.notice_check.is_some(),
             text,
             has_project: facts.has_project,
@@ -456,6 +456,7 @@ impl MainWindow {
             )),
             stop,
             stop_click,
+            queue_edit: self.composer_queue_edit_button(),
             popup_anchor: self.composer.chooser_anchor,
             focus_origin: window_focus_origin(window, cx),
         };

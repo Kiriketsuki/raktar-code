@@ -107,7 +107,9 @@ impl TimelineView {
         if self.text_sources.remove(&id).is_some() {
             self.text_blocks.borrow_mut().remove(&id);
             self.dirty_sources.remove(&id);
-            let _ = self.resync_row_entries(index);
+            if self.resync_row_entries(index) {
+                self.sync_bar_row_ids();
+            }
         }
     }
 
@@ -115,8 +117,7 @@ impl TimelineView {
         if self.dirty_sources.is_empty() {
             return;
         }
-        let keep_anchor = !self.model.follow().is_following()
-            && !self.pinned_to_end
+        let keep_anchor = !self.should_hold_end()
             && self.pending_place.is_none()
             && !self.has_pending_anchor_gap();
         let anchor = keep_anchor.then(|| self.scroll_identity()).flatten();
@@ -132,18 +133,27 @@ impl TimelineView {
             self.last_flush_batch = ids.len();
         }
         let mut updated = false;
+        let mut any_spliced = false;
         let mut spliced_before_gap = false;
         for id in ids {
             let (changed, spliced) = self.flush_source(&id, cx);
             updated |= changed;
+            any_spliced |= spliced;
             if spliced && self.is_at_or_before_anchor_gap(&id) {
                 spliced_before_gap = true;
             }
         }
-        if !updated || self.on_sources_flushed_for_gap(spliced_before_gap) {
+        if !updated {
             return;
         }
-        if self.model.follow().is_following() || self.pinned_to_end {
+        self.clear_pending_follow();
+        if self.on_sources_flushed_for_gap(spliced_before_gap) {
+            if any_spliced {
+                self.sync_bar_row_ids();
+            }
+            return;
+        }
+        if self.should_hold_end() {
             self.list.scroll_to_end();
         } else if let Some(place) = self.pending_place.clone() {
             if self.try_restore_place(&place) {
@@ -151,6 +161,9 @@ impl TimelineView {
             }
         } else if let Some(anchor) = anchor {
             let _ = self.restore_scroll_anchor(&anchor);
+        }
+        if any_spliced {
+            self.sync_bar_row_ids();
         }
     }
 

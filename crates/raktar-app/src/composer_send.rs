@@ -28,6 +28,7 @@ use crate::send_machine::{
     ComposerNoticeSpec, SendAction, SendEnd, SendEvent, SendMachine, SendOutcome, SendRequest,
     SendState, ThreadSendRequest,
 };
+use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_rows::EarlyMessage;
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
@@ -166,6 +167,9 @@ impl MainWindow {
         if !view.send.enabled {
             return;
         }
+        self.timeline.update(cx, |timeline, _| {
+            timeline.cancel_go_to_start(GoToStartCancelReason::MessageSent);
+        });
         let needs_mode = self.thread_needs_mode_command(&key.thread_id);
         self.begin_thread_decline_send(&key, &text, needs_mode, cx);
         self.sync_chooser_popup(cx);
@@ -196,6 +200,9 @@ impl MainWindow {
         text: &str,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.timeline.update(cx, |timeline, _| {
+            timeline.cancel_go_to_start(GoToStartCancelReason::MessageSent);
+        });
         let Some((message_id, command_id)) = self.new_send_ids(cx) else {
             return;
         };

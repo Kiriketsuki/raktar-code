@@ -13,6 +13,10 @@ impl MainWindow {
         self.timeline.read(cx).history_phase().clone()
     }
 
+    pub fn timeline_is_going_to_start(&self, cx: &App) -> bool {
+        self.timeline.read(cx).is_going_to_start()
+    }
+
     pub fn set_timeline_history_port(
         &mut self,
         port: Box<dyn HistoryLoadPort>,

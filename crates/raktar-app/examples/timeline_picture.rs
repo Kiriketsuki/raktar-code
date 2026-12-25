@@ -77,6 +77,8 @@ struct PictureHistoryPage {
 struct PictureFile {
     project: ProjectFile,
     thread: ThreadFile,
+    #[serde(default)]
+    extra_threads: Vec<ThreadFile>,
     runs: Vec<Value>,
     pending_requests: Vec<Value>,
     items: Vec<Value>,
@@ -229,6 +231,24 @@ impl PictureData {
 }
 
 fn picture_catalog(file: &PictureFile) -> CatalogData {
+    let mut primary = ThreadRow::plain(
+        file.thread.thread_id.clone(),
+        file.project.project_id.clone(),
+        file.thread.title.clone(),
+    );
+    primary.presented_run = file.presented_run.as_ref().map(|run| PresentedRunRow {
+        run_id: run.run_id.clone(),
+        status: run.status.clone(),
+        ..PresentedRunRow::default()
+    });
+    let mut threads = vec![primary];
+    threads.extend(file.extra_threads.iter().map(|extra| {
+        ThreadRow::plain(
+            extra.thread_id.clone(),
+            file.project.project_id.clone(),
+            extra.title.clone(),
+        )
+    }));
     CatalogData {
         phase: CatalogPhase::Live,
         projects: vec![ProjectRow {
@@ -238,20 +258,7 @@ fn picture_catalog(file: &PictureFile) -> CatalogData {
             updated_at: None,
         }]
         .into(),
-        threads: vec![{
-            let mut row = ThreadRow::plain(
-                file.thread.thread_id.clone(),
-                file.project.project_id.clone(),
-                file.thread.title.clone(),
-            );
-            row.presented_run = file.presented_run.as_ref().map(|run| PresentedRunRow {
-                run_id: run.run_id.clone(),
-                status: run.status.clone(),
-                ..PresentedRunRow::default()
-            });
-            row
-        }]
-        .into(),
+        threads: threads.into(),
     }
 }
 

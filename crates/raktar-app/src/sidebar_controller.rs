@@ -121,6 +121,10 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if self.handle_scrolled_out_rename_escape(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if handle_escape_key(&self.open_parts, event, window, cx) {
             cx.stop_propagation();
             return;
@@ -135,6 +139,7 @@ impl MainWindow {
     }
 
     pub(crate) fn on_overlay_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_top_bar_title_press();
         self.close_overlay_for_navigation(window, cx);
     }
 
@@ -199,7 +204,8 @@ impl MainWindow {
         let overlay_open = self.frame.overlay_open();
         let start_move = !overlay_open;
         let top_content = self.top_bar_content(cx);
-        let title_slot = self.render_top_bar_thread_title_slot(theme, &top_content, cx);
+        let title_slot =
+            self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
         render_top_bar(
             theme,
             cfg!(not(target_os = "macos")),
@@ -222,6 +228,7 @@ impl MainWindow {
         &self,
         theme: &Theme,
         content: &crate::route_view::TopBarContent,
+        overlay_open: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(field) = self.render_top_bar_rename_field(cx) {
@@ -230,30 +237,40 @@ impl MainWindow {
         let thread_id = self.current_thread_id()?;
         let title = content.thread_title.as_deref()?;
         let label = title.to_string();
-        Some(
-            div()
-                .id("top-bar-thread-title")
-                .accessibility_id("top-bar-thread-title")
-                .debug_selector(|| "top-bar-thread-title".to_string())
-                .role(Role::Label)
-                .aria_label(label.clone())
-                .aria_value(label.clone())
-                .flex()
-                .items_center()
-                .h_full()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(TOP_BAR_TEXT_SIZE))
-                .text_color(rgb(theme.palette.foreground))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let mut element = div()
+            .id("top-bar-thread-title")
+            .accessibility_id("top-bar-thread-title")
+            .debug_selector(|| "top-bar-thread-title".to_string())
+            .role(Role::Label)
+            .aria_label(label.clone())
+            .aria_value(label.clone())
+            .flex()
+            .items_center()
+            .h_full()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(px(TOP_BAR_TEXT_SIZE))
+            .text_color(rgb(theme.palette.foreground))
+            .child(label);
+        if !overlay_open {
+            element = element
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.arm_top_bar_title_press(event.click_count);
+                        cx.stop_propagation();
+                    }),
+                )
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if !event.is_keyboard() && event.click_count() >= 2 {
+                    if !event.is_keyboard()
+                        && event.click_count() >= 2
+                        && this.take_top_bar_title_double_click()
+                    {
                         this.start_thread_rename(&thread_id, RenameTarget::TopBar, window, cx);
                     }
-                }))
-                .child(label)
-                .into_any_element(),
-        )
+                }));
+        }
+        Some(element.into_any_element())
     }
 
     pub(crate) fn render_frame_content(

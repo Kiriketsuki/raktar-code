@@ -190,7 +190,7 @@ fn row_header(
                 })
                 .on_click(click_listener(id, &context.weak)),
             Some(&handle),
-            ControlLook::row(context.theme.palette, context.focus_origin, true),
+            ControlLook::row(context.theme.palette, context.focus_origin, true).as_button(),
         );
     } else {
         header = header
@@ -361,7 +361,7 @@ fn fold_header(
     apply_control_look(
         header,
         Some(handle),
-        ControlLook::row(context.theme.palette, context.focus_origin, true),
+        ControlLook::row(context.theme.palette, context.focus_origin, true).as_button(),
     )
 }
 

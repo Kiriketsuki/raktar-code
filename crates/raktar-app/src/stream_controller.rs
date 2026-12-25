@@ -13,7 +13,7 @@ use raktar_client::{
 use raktar_wire::{ErrorPayload, ErrorTag};
 use serde_json::Value;
 
-use crate::catalog_adapter::{ID_FIELD, TITLE_FIELD, project_row, thread_row};
+use crate::catalog_adapter::{ID_FIELD, TITLE_FIELD, project_row, removed_thread_ids, thread_row};
 use crate::route_view::{CatalogData, ItemOverride, ThreadData, ThreadFailure};
 use crate::stream_thread_cache::{
     item_from_projection, next_item_overrides, next_projection, same_override,
@@ -128,6 +128,7 @@ pub struct StreamController {
     logged_unknown_events: BTreeSet<(String, String)>,
     closed_threads: ClosedThreadViews,
     identity: Option<String>,
+    deleted_threads: Vec<String>,
 }
 
 impl Default for StreamController {
@@ -150,6 +151,7 @@ impl StreamController {
             logged_unknown_events: BTreeSet::new(),
             closed_threads: ClosedThreadViews::new(),
             identity: None,
+            deleted_threads: Vec::new(),
         }
     }
 
@@ -158,8 +160,13 @@ impl StreamController {
         let next = identity.map(str::to_string);
         if self.identity.is_some() && next.is_some() && self.identity != next {
             self.closed_threads = ClosedThreadViews::new();
+            self.deleted_threads.clear();
         }
         self.identity = next;
+    }
+
+    pub fn take_deleted_threads(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.deleted_threads)
     }
 
     /// Open the catalog view once for the main window. Spec 14 B11.
@@ -205,6 +212,7 @@ impl StreamController {
     }
 
     pub fn catalog_event(&mut self, event: CatalogStreamEvent, now: Instant) -> Vec<StreamAction> {
+        self.deleted_threads.extend(removed_thread_ids(&event));
         let (event, closes, item) = map_catalog_stream_event(event);
         if closes {
             self.catalog_subscription_open = false;

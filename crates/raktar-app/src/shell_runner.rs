@@ -45,6 +45,7 @@ pub enum ShellEvent {
     Effects(Vec<SupervisionEffect>),
     Snapshot(ShellSnapshot),
     Catalog(CatalogData),
+    ThreadsDeleted(Vec<String>),
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
     ProjectCreate {
@@ -765,6 +766,7 @@ fn emit_stream_notices(shell: &mut LocalConnectionShell, events: &Sender<ShellEv
     for notice in shell.take_stream_notices() {
         match notice {
             StreamNotice::Catalog(data) => emit(events, ShellEvent::Catalog(data)),
+            StreamNotice::ThreadsDeleted(ids) => emit(events, ShellEvent::ThreadsDeleted(ids)),
             StreamNotice::Thread(data) => emit(events, ShellEvent::Thread(data)),
             StreamNotice::Environment(data) => emit(events, ShellEvent::Environment(data)),
             StreamNotice::ThreadLookup { thread_id, answer } => {

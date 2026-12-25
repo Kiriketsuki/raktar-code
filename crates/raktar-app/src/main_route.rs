@@ -119,6 +119,9 @@ impl MainWindow {
             return;
         }
         self.maybe_start_home_draft(cx);
+        if before != self.current_thread_id() {
+            self.commit_rename_for_route_change(None, cx);
+        }
         self.sync_thread_visit(None, cx);
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
@@ -142,7 +145,9 @@ impl MainWindow {
         self.sync_rename_for_thread(data.as_ref(), cx);
         self.view = self.view.clone().apply_thread(data);
         if let Some(thread_id) = deleted_thread_id {
-            self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+            let env_id = self.state.connection.identity.clone().unwrap_or_default();
+            let key = crate::local_state::ThreadTextKey::new(env_id, thread_id);
+            self.prune_discard_undo_for_deleted_thread(&key, cx);
         }
         if let Some(route) = delete_route
             && self.apply_delete_replacement_route(route, cx)
@@ -152,6 +157,9 @@ impl MainWindow {
             return;
         }
         self.maybe_start_home_draft(cx);
+        if before != self.current_thread_id() {
+            self.commit_rename_for_route_change(None, cx);
+        }
         self.sync_work_panel_overlay(None, cx);
         self.sync_thread(before, cx);
         self.apply_saved_text_recovery(cx);
@@ -319,6 +327,9 @@ impl MainWindow {
             .view
             .clone()
             .complete_home_draft(request.request_id, result);
+        if before != self.current_thread_id() {
+            self.commit_rename_for_route_change(None, cx);
+        }
         self.sync_thread(before, cx);
         self.sync_composer_for_route(cx);
         cx.notify();

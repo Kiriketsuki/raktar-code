@@ -58,6 +58,10 @@ impl RowMenuHost {
         self.state.is_open()
     }
 
+    pub(crate) fn open_thread_id(&self) -> Option<&str> {
+        self.state.open_menu().map(|open| open.thread_id.as_str())
+    }
+
     pub(crate) fn row_bounds_store(&self) -> Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>> {
         Rc::clone(&self.row_bounds)
     }

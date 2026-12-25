@@ -30,6 +30,7 @@ const CLIENT_STILL_BUSY_MESSAGE: &str = "the connection client still has a runni
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamNotice {
     Catalog(CatalogData),
+    ThreadsDeleted(Vec<String>),
     Thread(Option<ThreadData>),
     Environment(EnvironmentViewData),
     ThreadLookup {
@@ -583,9 +584,14 @@ impl LocalConnectionShell {
     }
 
     fn refresh_stream_notices(&mut self) {
-        let Some(controller) = self.streams.as_ref() else {
+        let Some(controller) = self.streams.as_mut() else {
             return;
         };
+        let deleted = controller.take_deleted_threads();
+        if !deleted.is_empty() {
+            self.stream_notices
+                .push(StreamNotice::ThreadsDeleted(deleted));
+        }
         let revision = controller.catalog_revision();
         let catalog = if self.last_catalog_revision == Some(revision) {
             None

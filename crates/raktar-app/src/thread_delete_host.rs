@@ -1,6 +1,7 @@
 //! GPUI host for thread deletion, confirmation dialog, B27 fallback routing and 14 B166 cleanup.
 //! Covers spec 09 B24 to B30, E6 to E12, E14, spec 08 B37, B38 and spec 14 B161, B166.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -8,7 +9,8 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, ScrollStrategy, Stateful, Subscription, Window, div,
 };
 use raktar_client::{
-    ClientError, ConnectionState, DeleteThreadInput, DeleteThreadReply, ThreadPhase,
+    ClientError, ClientErrorKind, ConnectionState, DeleteThreadInput, DeleteThreadReply,
+    FailureReason, ThreadPhase,
 };
 
 use crate::app_lifecycle::{
@@ -17,16 +19,21 @@ use crate::app_lifecycle::{
 use crate::approval_card::LOCAL_SESSION_CAN_OPERATE;
 use crate::catalog_data::CatalogData;
 use crate::client_ids::{new_command_id, random_id_source};
-use crate::control_look::{cycle_focus_handles, record_keyboard_focus_step, sync_focus_origin};
+use crate::control_look::{
+    cycle_focus_handles, record_keyboard_focus_step, record_pointer_focus_step,
+};
 use crate::dialog::{Dialog, DialogEvent, DialogView};
 use crate::local_state::ThreadTextKey;
 use crate::main_window::MainWindow;
 use crate::notices::{Notice, NoticeKind};
 use crate::open_parts_state::OpenPartsState;
 use crate::route_view::Route;
+use crate::sidebar_frame::SidebarMode;
 use crate::thread_actions_texts::thread_action_error_reason;
 use crate::thread_data::ThreadData;
-use crate::thread_delete_model::{DeleteEffect, ThreadDeleteModel};
+use crate::thread_delete_model::{
+    DeleteCommandOutcome, DeleteEffect, ThreadDeleteKey, ThreadDeleteModel,
+};
 use crate::thread_list_view::thread_row_id;
 
 const SHELL_UNAVAILABLE_MESSAGE: &str = "the shell worker is not running";
@@ -37,7 +44,6 @@ pub trait DeleteThreadCall: Send + Sync + 'static {
 
 #[derive(Clone)]
 struct DeleteFocusPlan {
-    environment_id: String,
     thread_id: String,
     row_index: usize,
     by_keyboard: bool,
@@ -50,7 +56,7 @@ pub(crate) struct ThreadDeleteHost {
     delete_call: Option<Arc<dyn DeleteThreadCall>>,
     confirm_before_delete: bool,
     pending_dialog_close: bool,
-    pending_focus_plan: Option<DeleteFocusPlan>,
+    pending_focus_plans: BTreeMap<ThreadDeleteKey, DeleteFocusPlan>,
     pending_focus_apply: Option<DeleteFocusPlan>,
     navigation_error: Option<String>,
     state_operate_override: Option<bool>,
@@ -66,7 +72,7 @@ impl ThreadDeleteHost {
             delete_call: None,
             confirm_before_delete: true,
             pending_dialog_close: false,
-            pending_focus_plan: None,
+            pending_focus_plans: BTreeMap::new(),
             pending_focus_apply: None,
             navigation_error: None,
             state_operate_override: None,
@@ -140,7 +146,7 @@ impl MainWindow {
     pub(crate) fn on_thread_actions_environment_changed(&mut self, cx: &mut Context<Self>) {
         self.close_row_menu_for_environment(cx);
         self.reset_rename_for_environment(cx);
-        self.thread_delete.pending_focus_plan = None;
+        self.thread_delete.pending_focus_plans.clear();
         self.thread_delete.pending_focus_apply = None;
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_environment_changed();
@@ -189,12 +195,15 @@ impl MainWindow {
                 .model
                 .is_own_delete(&environment_id, &thread_id)
         {
-            self.thread_delete.pending_focus_plan = Some(DeleteFocusPlan {
-                environment_id,
-                thread_id,
-                row_index,
-                by_keyboard,
-            });
+            let key = ThreadDeleteKey::new(environment_id, thread_id.clone());
+            self.thread_delete.pending_focus_plans.insert(
+                key,
+                DeleteFocusPlan {
+                    thread_id,
+                    row_index,
+                    by_keyboard,
+                },
+            );
         }
     }
 
@@ -239,7 +248,11 @@ impl MainWindow {
     fn on_delete_dialog_event(&mut self, event: DialogEvent, cx: &mut Context<Self>) {
         match event {
             DialogEvent::Cancelled => {
-                self.thread_delete.pending_focus_plan = None;
+                if let Some(pending) = self.thread_delete.model.confirming() {
+                    self.thread_delete
+                        .pending_focus_plans
+                        .remove(&pending.key());
+                }
                 let model = std::mem::take(&mut self.thread_delete.model);
                 let (next, effects) = model.cancel_dialog();
                 self.thread_delete.model = next;
@@ -247,7 +260,12 @@ impl MainWindow {
                 cx.notify();
             }
             DialogEvent::Confirmed => {
-                if let Some(plan) = self.thread_delete.pending_focus_plan.as_mut() {
+                if let Some(pending) = self.thread_delete.model.confirming()
+                    && let Some(plan) = self
+                        .thread_delete
+                        .pending_focus_plans
+                        .get_mut(&pending.key())
+                {
                     plan.by_keyboard = self
                         .thread_delete
                         .dialog
@@ -273,27 +291,45 @@ impl MainWindow {
         result: Result<DeleteThreadReply, ClientError>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let outcome = result
-            .map(|reply| reply.cursor)
-            .map_err(|error| thread_action_error_reason(&error, false));
+        let key = self.thread_delete.model.key_for_command(command_id);
+        let outcome = match result {
+            Ok(reply) => DeleteCommandOutcome::Accepted(reply.cursor),
+            Err(error) if is_unknown_delete_outcome(&error) => DeleteCommandOutcome::OutcomeUnknown,
+            Err(error) => DeleteCommandOutcome::Refused(thread_action_error_reason(&error, false)),
+        };
+        let is_refused = matches!(outcome, DeleteCommandOutcome::Refused(_));
         let route = self.view.route().clone();
         let catalog = self.view.catalog().clone();
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_command_finished(command_id, outcome, &route, &catalog);
         self.thread_delete.model = next;
-        if let Some(plan) = self.thread_delete.pending_focus_plan.as_ref()
+        if is_refused
+            && let Some(key) = key
             && !self
                 .thread_delete
                 .model
-                .is_own_delete(&plan.environment_id, &plan.thread_id)
+                .is_own_delete(&key.environment_id, &key.thread_id)
         {
-            self.thread_delete.pending_focus_plan = None;
+            self.thread_delete.pending_focus_plans.remove(&key);
         }
         if let Some(replacement) = self.apply_delete_effects(effects, None, cx) {
             let _ = self.apply_delete_replacement_route(replacement, cx);
         }
         cx.notify();
         true
+    }
+
+    /// Process explicit thread removals from `thread_removed` catalog changes (14 B166, J3).
+    pub fn apply_catalog_threads_deleted(&mut self, thread_ids: &[String], cx: &mut Context<Self>) {
+        if thread_ids.is_empty() {
+            return;
+        }
+        let environment_id = self.state.connection.identity.clone().unwrap_or_default();
+        let model = std::mem::take(&mut self.thread_delete.model);
+        let (next, effects) = model.on_threads_deleted(thread_ids, &environment_id);
+        self.thread_delete.model = next;
+        let _ = self.apply_delete_effects(effects, None, cx);
+        cx.notify();
     }
 
     /// Process a live catalog update before RouteView settles, returning any own-delete route.
@@ -307,12 +343,21 @@ impl MainWindow {
         let model = std::mem::take(&mut self.thread_delete.model);
         let (next, effects) = model.on_catalog_changed(catalog, &route, &environment_id);
         self.thread_delete.model = next;
-        if catalog.phase == raktar_client::CatalogPhase::Live
-            && let Some(plan) = self.thread_delete.pending_focus_plan.as_ref()
-            && plan.environment_id == environment_id
-            && catalog.thread(&plan.thread_id).is_none()
-        {
-            self.thread_delete.pending_focus_apply = self.thread_delete.pending_focus_plan.take();
+        if catalog.phase == raktar_client::CatalogPhase::Live {
+            let gone_keys: Vec<ThreadDeleteKey> = self
+                .thread_delete
+                .pending_focus_plans
+                .keys()
+                .filter(|key| {
+                    key.environment_id == environment_id && catalog.thread(&key.thread_id).is_none()
+                })
+                .cloned()
+                .collect();
+            for key in gone_keys {
+                if let Some(plan) = self.thread_delete.pending_focus_plans.remove(&key) {
+                    self.thread_delete.pending_focus_apply = Some(plan);
+                }
+            }
         }
         self.apply_delete_effects(effects, None, cx)
     }
@@ -353,6 +398,7 @@ impl MainWindow {
             return false;
         }
         let before = self.current_thread_id();
+        self.commit_rename_for_route_change(None, cx);
         self.close_sidebar_overlay_silently(cx);
         self.view = self.view.clone().replace(route);
         self.maybe_start_home_draft(cx);
@@ -391,6 +437,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.frame.view().sidebar == SidebarMode::Nothing {
+            return;
+        }
         if !self.focus_still_on_deleted_thread(&plan, window, cx) {
             return;
         }
@@ -421,7 +470,7 @@ impl MainWindow {
         if plan.by_keyboard {
             record_keyboard_focus_step(window, cx);
         } else {
-            sync_focus_origin(window, cx);
+            record_pointer_focus_step(window, cx);
         }
     }
 
@@ -447,7 +496,7 @@ impl MainWindow {
         if focused == dialog_focus || dialog_focus.contains_focused(window, cx) {
             return true;
         }
-        if self.is_row_menu_open() {
+        if self.row_menu.open_thread_id() == Some(plan.thread_id.as_str()) {
             let menu_focus = self.row_menu.menu().read(cx).focus_handle();
             if focused == menu_focus || menu_focus.contains_focused(window, cx) {
                 return true;
@@ -505,6 +554,10 @@ impl MainWindow {
             }
             ShellEvent::DeleteThread { command_id, result } => {
                 self.apply_delete_result(&command_id, result, cx)
+            }
+            ShellEvent::ThreadsDeleted(ids) => {
+                self.apply_catalog_threads_deleted(&ids, cx);
+                true
             }
             ShellEvent::EmergencyStop {
                 command_id,
@@ -640,9 +693,9 @@ impl MainWindow {
         thread_id: String,
         cx: &mut Context<Self>,
     ) {
-        let key = ThreadTextKey::new(environment_id, thread_id.clone());
+        let key = ThreadTextKey::new(environment_id, thread_id);
         delete_thread_saved_texts(cx, &key);
-        self.prune_discard_undo_for_deleted_thread(&thread_id, cx);
+        self.prune_discard_undo_for_deleted_thread(&key, cx);
         if self.current_thread_key().as_ref() == Some(&key) {
             self.clear_open_thread_composer(cx);
         }
@@ -694,4 +747,17 @@ impl MainWindow {
             self.apply_delete_result(&command_id, Err(error), cx);
         }
     }
+}
+
+fn is_unknown_delete_outcome(error: &ClientError) -> bool {
+    matches!(error.kind(), ClientErrorKind::Transport)
+        || matches!(
+            error.reason(),
+            Some(
+                FailureReason::ConnectionBreak
+                    | FailureReason::TimeLimit
+                    | FailureReason::NetworkFailure
+                    | FailureReason::NoAnswer
+            )
+        )
 }

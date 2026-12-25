@@ -4,7 +4,8 @@ use jiff::Timestamp;
 use raktar_client::CatalogPhase;
 
 use super::{
-    DeleteEffect, ThreadDeleteModel, next_route_after_delete, pick_next_thread_after_delete,
+    DeleteCommandOutcome, DeleteEffect, ThreadDeleteModel, next_route_after_delete,
+    pick_next_thread_after_delete,
 };
 use crate::catalog_data::{CatalogData, ThreadRow};
 use crate::route_view::Route;
@@ -231,7 +232,7 @@ fn b27_catalog_before_reply_and_missing_reply_still_open_next_thread_once() {
     // Late transport error after catalog already proved deletion shows no false error notice.
     let (model, late_err) = model.on_command_finished(
         "cmd-1",
-        Err("connection dropped".to_string()),
+        DeleteCommandOutcome::OutcomeUnknown,
         &thread_route("t2"),
         &after,
     );
@@ -258,7 +259,12 @@ fn b27_non_open_or_navigated_away_delete_changes_no_route() {
         false,
         id_ok("cmd-1"),
     );
-    let (_model, effects) = model.on_command_finished("cmd-1", Ok(10), &thread_route("t2"), &data);
+    let (_model, effects) = model.on_command_finished(
+        "cmd-1",
+        DeleteCommandOutcome::Accepted(10),
+        &thread_route("t2"),
+        &data,
+    );
     assert!(
         !effects
             .iter()
@@ -271,7 +277,7 @@ fn b27_non_open_or_navigated_away_delete_changes_no_route() {
 }
 
 #[test]
-fn b28_b29_14_b166_failed_delete_keeps_row_and_remote_delete_clears_text_only_on_live_or_deleted() {
+fn b28_b29_14_b166_failed_delete_keeps_row_and_archive_keeps_text_while_explicit_delete_clears() {
     let before = catalog(
         CatalogPhase::Live,
         vec![live_row("t1", "p1", "2027-01-01T00:00:00Z", None)],
@@ -284,20 +290,28 @@ fn b28_b29_14_b166_failed_delete_keeps_row_and_remote_delete_clears_text_only_on
     let (model, held_effects) = model.on_catalog_changed(&held_empty, &thread_route("t1"), "env-1");
     assert!(held_effects.is_empty());
 
-    let (model, live_effects) = model.on_catalog_changed(&live_empty, &thread_route("t1"), "env-1");
+    // Absence from a live catalog (for example archiving) must NOT clear saved text (J3).
+    let (model, archived_effects) =
+        model.on_catalog_changed(&live_empty, &thread_route("t1"), "env-1");
+    assert!(archived_effects.is_empty());
+
+    // Explicit thread_removed clears saved text once and changes no route for a remote delete.
+    let (model, deleted_effects) = model.on_threads_deleted(&["t1".to_string()], "env-1");
     assert_eq!(
-        live_effects,
+        deleted_effects,
         vec![DeleteEffect::ClearSavedText {
             environment_id: "env-1".to_string(),
             thread_id: "t1".to_string(),
         }]
     );
-    assert!(!has_replace_route(&live_effects));
+    assert!(!has_replace_route(&deleted_effects));
+    let (model, dup_effects) = model.on_threads_deleted(&["t1".to_string()], "env-1");
+    assert!(dup_effects.is_empty());
 
     let (model, _) = delete_req(model, "t2", true, true, false, "cmd-fail");
     let (model, fail_effects) = model.on_command_finished(
         "cmd-fail",
-        Err("server error".to_string()),
+        DeleteCommandOutcome::Refused("server error".to_string()),
         &thread_route("t2"),
         &before,
     );
@@ -456,4 +470,49 @@ fn d14_b27_missing_times_equal_times_and_own_project_exclusion() {
         ],
     );
     assert_eq!(pick_next_thread_after_delete("t1", "p1", &other), None);
+}
+
+#[test]
+fn j1_transport_and_timeout_errors_keep_in_flight_until_live_catalog() {
+    let t2 = live_row("t2", "p1", "2027-01-01T00:00:00Z", None);
+    let both = catalog(
+        CatalogPhase::Live,
+        vec![
+            live_row("t1", "p1", "2027-01-02T00:00:00Z", None),
+            t2.clone(),
+        ],
+    );
+    let only_t2 = catalog(CatalogPhase::Live, vec![t2]);
+    let route_t1 = thread_route("t1");
+    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&both, &route_t1, "env-1");
+    let (model, _) = delete_req(model, "t1", true, true, false, "cmd-a");
+    let (model, err_effects) = model.on_command_finished(
+        "cmd-a",
+        DeleteCommandOutcome::OutcomeUnknown,
+        &route_t1,
+        &both,
+    );
+    assert!(err_effects.is_empty() && model.is_own_delete("env-1", "t1"));
+    let model = model.on_connection_changed(false);
+    let (model, gone_effects) = model.on_catalog_changed(&only_t2, &route_t1, "env-1");
+    assert_eq!(model.in_flight_count(), 0);
+    assert_eq!(clear_text_count(&gone_effects), 1);
+    assert!(gone_effects.contains(&DeleteEffect::ReplaceRoute(thread_route("t2"))));
+
+    let (model, _) = ThreadDeleteModel::new().on_catalog_changed(&both, &route_t1, "env-1");
+    let (model, _) = delete_req(model, "t1", true, true, false, "cmd-b");
+    let model = model.on_connection_changed(false);
+    let (model, err_effects) = model.on_command_finished(
+        "cmd-b",
+        DeleteCommandOutcome::OutcomeUnknown,
+        &route_t1,
+        &both,
+    );
+    assert!(err_effects.is_empty() && model.is_own_delete("env-1", "t1"));
+    let (model, still_effects) = model.on_catalog_changed(&both, &route_t1, "env-1");
+    assert_eq!(model.in_flight_count(), 0);
+    assert!(matches!(
+        still_effects.as_slice(),
+        [DeleteEffect::ShowError { .. }]
+    ));
 }

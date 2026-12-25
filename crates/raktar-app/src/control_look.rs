@@ -70,63 +70,48 @@ pub struct ControlLook {
     pub origin: FocusOrigin,
     pub enabled: bool,
     pub bordered: bool,
+    pub acts_as_button: bool,
     pub disabled_reason: Option<SharedString>,
 }
 
 impl ControlLook {
-    pub const fn button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
+    const fn make(
+        palette: Palette,
+        kind: ControlKind,
+        origin: FocusOrigin,
+        enabled: bool,
+        bordered: bool,
+        acts_as_button: bool,
+    ) -> Self {
         Self {
             palette,
-            kind: ControlKind::Button,
+            kind,
             origin,
             enabled,
-            bordered: true,
+            bordered,
+            acts_as_button,
             disabled_reason: None,
         }
+    }
+
+    pub const fn button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
+        Self::make(palette, ControlKind::Button, origin, enabled, true, true)
     }
 
     pub const fn borderless_button(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Button,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Button, origin, enabled, false, true)
     }
 
     pub const fn hidden_button(palette: Palette, origin: FocusOrigin) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::HiddenButton,
-            origin,
-            enabled: true,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::HiddenButton, origin, true, true, true)
     }
 
     pub const fn row(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Row,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Row, origin, enabled, false, false)
     }
 
     pub const fn link(palette: Palette, origin: FocusOrigin, enabled: bool) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::Link,
-            origin,
-            enabled,
-            bordered: false,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::Link, origin, enabled, false, false)
     }
 
     pub const fn text_field(
@@ -140,25 +125,16 @@ impl ControlLook {
         } else {
             ControlKind::TextField
         };
-        Self {
-            palette,
-            kind,
-            origin,
-            enabled,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, kind, origin, enabled, true, false)
     }
 
     pub const fn scroll_box(palette: Palette, origin: FocusOrigin) -> Self {
-        Self {
-            palette,
-            kind: ControlKind::ScrollBox,
-            origin,
-            enabled: true,
-            bordered: true,
-            disabled_reason: None,
-        }
+        Self::make(palette, ControlKind::ScrollBox, origin, true, true, false)
+    }
+
+    pub const fn as_button(mut self) -> Self {
+        self.acts_as_button = true;
+        self
     }
 
     pub fn with_disabled_reason(mut self, reason: Option<impl Into<SharedString>>) -> Self {
@@ -379,6 +355,15 @@ pub fn sync_focus_origin(window: &mut Window, cx: &mut App) {
 
 /// Mark the current focused handle of this window as reached by a keyboard navigation step.
 pub fn record_keyboard_focus_step(window: &mut Window, cx: &mut App) {
+    record_focus_step(window, cx, true);
+}
+
+/// Mark the current focused handle of this window as reached by a pointer action (J5).
+pub(crate) fn record_pointer_focus_step(window: &mut Window, cx: &mut App) {
+    record_focus_step(window, cx, false);
+}
+
+fn record_focus_step(window: &mut Window, cx: &mut App, by_keyboard: bool) {
     ensure_focus_global(cx);
     let key = window.window_handle();
     let focused = window.focused(cx);
@@ -392,7 +377,13 @@ pub fn record_keyboard_focus_step(window: &mut Window, cx: &mut App) {
             win.last_handle = focused.clone();
             focused.as_ref().map(|_| win.next_focus_id())
         };
-        win.state = win.state.on_keyboard_step(id);
+        win.state = if by_keyboard {
+            win.state.on_keyboard_step(id)
+        } else {
+            win.state
+                .on_input(FocusInputKind::PointerPress)
+                .on_focus_change(id)
+        };
         win.clear_pending();
         win.state.origin() != before
     };
@@ -558,7 +549,8 @@ pub fn apply_control_look(
             .text_color(rgb(look.palette.muted_foreground));
     }
     let control_handle = focus.cloned();
-    let is_button = matches!(look.kind, ControlKind::Button | ControlKind::HiddenButton);
+    let is_button =
+        look.acts_as_button || matches!(look.kind, ControlKind::Button | ControlKind::HiddenButton);
     if let Some(handle) = focus {
         element = element.track_focus(handle);
         if is_button {

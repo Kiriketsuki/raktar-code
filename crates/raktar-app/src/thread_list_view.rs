@@ -261,7 +261,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(field) = self.render_sidebar_rename_row(&row.thread_id, cx) {
+        if let Some(field) = self.render_sidebar_rename_row(&row.thread_id, window, cx) {
             return div()
                 .id(format!("thread-row-rename:{}", row.thread_id))
                 .flex()

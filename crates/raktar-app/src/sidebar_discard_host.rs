@@ -442,17 +442,13 @@ impl MainWindow {
         self.sync_discard_undo_timer(cx);
     }
 
-    pub(crate) fn prune_discard_undo_for_deleted_thread(
+    pub fn prune_discard_undo_for_deleted_thread(
         &mut self,
-        thread_id: &str,
+        key: &ThreadTextKey,
         cx: &mut Context<Self>,
     ) {
-        let Some(env_id) = self.state.connection.identity.clone() else {
-            return;
-        };
-        let key = ThreadTextKey::new(env_id, thread_id.to_string());
         let undo = std::mem::take(&mut self.sidebar_discard.undo);
-        self.sidebar_discard.undo = prune_deleted_thread(undo, &key);
+        self.sidebar_discard.undo = prune_deleted_thread(undo, key);
         self.sync_discard_undo_timer(cx);
     }
 

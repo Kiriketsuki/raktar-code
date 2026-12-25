@@ -113,10 +113,11 @@ pub(crate) trait PanelHost: Sized + EventEmitter<ListEvent> + 'static {
         }
     }
 
-    fn panel_close_without_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn panel_close_without_restore(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.panel().open {
             self.panel_remove_part(cx);
-            self.panel_finish_close(window, cx, false);
+            self.panel_mut().open = false;
+            cx.notify();
         }
     }
 

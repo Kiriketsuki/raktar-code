@@ -48,6 +48,7 @@ pub(crate) struct ThreadRenameHost {
     pending_action: Option<(String, RowMenuAction, bool)>,
     scrolled_out: bool,
     scrolled_out_anchor_focus: Option<FocusHandle>,
+    title_double_click_armed: bool,
     rename_call: Option<Arc<dyn RenameThreadCall>>,
 }
 
@@ -61,6 +62,7 @@ impl ThreadRenameHost {
             pending_action: None,
             scrolled_out: false,
             scrolled_out_anchor_focus: None,
+            title_double_click_armed: false,
             rename_call: None,
         }
     }
@@ -99,6 +101,20 @@ impl MainWindow {
 
     pub fn thread_rename_field(&self) -> Option<Entity<TextFieldView>> {
         self.thread_rename.field()
+    }
+
+    pub(crate) fn arm_top_bar_title_press(&mut self, click_count: usize) {
+        if click_count == 1 {
+            self.thread_rename.title_double_click_armed = true;
+        }
+    }
+
+    pub(crate) fn clear_top_bar_title_press(&mut self) {
+        self.thread_rename.title_double_click_armed = false;
+    }
+
+    pub(crate) fn take_top_bar_title_double_click(&mut self) -> bool {
+        std::mem::take(&mut self.thread_rename.title_double_click_armed)
     }
 
     pub(crate) fn queue_row_menu_action(
@@ -175,6 +191,7 @@ impl MainWindow {
     pub(crate) fn render_sidebar_rename_row(
         &mut self,
         thread_id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self
@@ -183,12 +200,67 @@ impl MainWindow {
         {
             return None;
         }
-        if self.thread_rename.scrolled_out && self.sidebar_thread_row_visible(thread_id) {
+        let field = self.thread_rename.field()?;
+        if self.thread_rename.scrolled_out
+            && self.sidebar_thread_row_visible(thread_id)
+            && !self.restore_scrolled_back_rename_focus(&field, window, cx)
+        {
+            return None;
+        }
+        Some(self.wrap_rename_field(SIDEBAR_RENAME_FIELD_ID, field, SIDEBAR_RENAME_WIDTH, cx))
+    }
+
+    fn restore_scrolled_back_rename_focus(
+        &mut self,
+        field: &Entity<TextFieldView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let field_handle = field.read(cx).focus_handle().clone();
+        let focused = window.focused(cx);
+        if focused.as_ref() == Some(&field_handle) {
             self.thread_rename.scrolled_out = false;
             self.thread_rename.scrolled_out_anchor_focus = None;
+            return true;
         }
-        let field = self.thread_rename.field()?;
-        Some(self.wrap_rename_field(SIDEBAR_RENAME_FIELD_ID, field, SIDEBAR_RENAME_WIDTH, cx))
+        let still_at_anchor = focused.is_none()
+            || focused == self.thread_rename.scrolled_out_anchor_focus
+            || focused.as_ref() == Some(&self.root_focus);
+        if still_at_anchor {
+            self.thread_rename.scrolled_out = false;
+            self.thread_rename.scrolled_out_anchor_focus = None;
+            window.focus(&field_handle, cx);
+            return true;
+        }
+        self.thread_rename.scrolled_out = false;
+        self.thread_rename.scrolled_out_anchor_focus = None;
+        self.commit_rename_as_blur(RenameBlurCause::Other, Some(window), cx);
+        false
+    }
+
+    /// Close a scrolled-out rename field when Escape reaches the window root (J4).
+    pub(crate) fn handle_scrolled_out_rename_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.thread_rename.is_open()
+            || event.keystroke.key.as_str() != "escape"
+            || event.keystroke.modifiers.modified()
+        {
+            return false;
+        }
+        let composing = self
+            .thread_rename
+            .field
+            .as_ref()
+            .is_some_and(|field| field.read(cx).is_composing());
+        if composing {
+            return false;
+        }
+        self.on_rename_key(RenameKey::Escape, event.is_held, false, window, cx);
+        true
     }
 
     /// Render the inline rename field inside the top bar when the open thread title is editing.

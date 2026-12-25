@@ -193,17 +193,8 @@ impl ThreadRenameModel {
         if self.is_editing(&thread_id, target) {
             return (self, Vec::new());
         }
-        let mut effects = Vec::new();
-        if self.active.is_some() {
-            let (next, mut prior) = self.on_blur(
-                RenameBlurCause::Other,
-                connected,
-                can_operate,
-                new_command_id,
-            );
-            self = next;
-            effects.append(&mut prior);
-        }
+        let (next, mut effects) = self.commit_prior_active(connected, can_operate, new_command_id);
+        self = next;
         if self.in_flight.contains_key(&thread_id) {
             effects.push(RenameEffect::ShowWarning {
                 id: RENAME_IN_FLIGHT_NOTICE_ID.to_string(),
@@ -224,6 +215,27 @@ impl ThreadRenameModel {
             initial_title: title,
         });
         (self, effects)
+    }
+
+    fn commit_prior_active<F>(
+        self,
+        connected: bool,
+        can_operate: bool,
+        new_command_id: F,
+    ) -> (Self, Vec<RenameEffect>)
+    where
+        F: FnOnce() -> Result<String, String>,
+    {
+        if self.active.is_some() {
+            self.on_blur(
+                RenameBlurCause::Other,
+                connected,
+                can_operate,
+                new_command_id,
+            )
+        } else {
+            (self, Vec::new())
+        }
     }
 
     /// Update the draft text as the person edits the rename field.

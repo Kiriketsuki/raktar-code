@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+mod wait_cancel;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -7,18 +9,20 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ContentChunk, InitializeRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOptionKind, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate, TextContent,
-    ToolCall, ToolCallContent, ToolCallUpdate,
+    ContentBlock, ContentChunk, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
+    SessionNotification, SessionUpdate, TextContent, ToolCall, ToolCallContent, ToolCallUpdate,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error};
-use futures::channel::oneshot;
 use serde_json::Value;
+
+// Each integration test binary uses a subset of the shared wait and cancel helpers.
+#[allow(unused_imports)]
+pub use wait_cancel::{LongThenWaitOutcome, WAIT_TOOL_ID, run_long_stop_then_wait, run_wait};
+
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-pub const WAIT_TOOL_ID: &str = "by-hand-wait";
 pub const ASK_TOOL_ID: &str = "by-hand-ask";
 
 pub struct TestFolder {
@@ -234,6 +238,16 @@ pub fn chunk_text(chunk: &ContentChunk) -> Option<String> {
     }
 }
 
+pub fn user_chunks(log: &Log) -> Vec<String> {
+    log.updates
+        .iter()
+        .filter_map(|update| match update {
+            SessionUpdate::UserMessageChunk(chunk) => chunk_text(chunk),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn agent_chunks(log: &Log) -> Vec<String> {
     log.updates
         .iter()
@@ -329,86 +343,39 @@ pub fn files_in(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn handle_wait_update(
-    log: &Arc<Mutex<Log>>,
-    sender: &Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    notification: SessionNotification,
-) {
-    let is_wait = matches!(
-        &notification.update,
-        SessionUpdate::ToolCall(call) if call.tool_call_id.to_string() == WAIT_TOOL_ID
-    );
-    log.lock()
-        .expect("log lock")
-        .updates
-        .push(notification.update);
-    if is_wait && let Some(sender) = sender.lock().expect("signal lock").take() {
-        let _ = sender.send(());
-    }
-}
-
-pub async fn run_wait_session(
-    cx: ConnectionTo<Agent>,
-    log: &Arc<Mutex<Log>>,
-    cwd: PathBuf,
-    seen_rx: oneshot::Receiver<()>,
-) -> Result<(), Error> {
-    let _initialize = cx
-        .send_request(InitializeRequest::new(ProtocolVersion::V1))
-        .block_task()
-        .await?;
-    let session = cx
-        .send_request(NewSessionRequest::new(cwd))
-        .block_task()
-        .await?;
-    let session_id = session.session_id;
-    let prompt_cx = cx.clone();
-    let cancel_cx = cx.clone();
-    let prompt_session = session_id.clone();
-    let prompt = async move {
-        prompt_cx
-            .send_request(PromptRequest::new(
-                prompt_session,
-                vec![ContentBlock::Text(TextContent::new("wait"))],
-            ))
-            .block_task()
-            .await
-    };
-    let cancel = async move {
-        let _ = seen_rx.await;
-        cancel_cx.send_notification(CancelNotification::new(session_id))?;
-        Ok::<(), Error>(())
-    };
-    let (prompt_result, _) = futures::join!(prompt, cancel);
-    log.lock()
-        .expect("log lock")
-        .prompt_results
-        .push(prompt_result);
-    Ok(())
-}
-
-pub async fn run_wait(folder: &TestFolder) -> Log {
+pub async fn run_prompt_after_deleting_session(folder: &TestFolder, prompt: &str) -> Log {
     let log = Arc::new(Mutex::new(Log::default()));
-    let handler_log = Arc::clone(&log);
+    let notification_log = Arc::clone(&log);
     let step_log = Arc::clone(&log);
-    let (sender, receiver) = oneshot::channel::<()>();
-    let sender = Arc::new(Mutex::new(Some(sender)));
+    let cwd = folder.path().to_path_buf();
+    let prompt = prompt.to_owned();
     let config =
         AcpAgentConfig::new(env!("CARGO_BIN_EXE_raktar-fake-agent")).args(folder_args(folder));
     let agent = AcpAgent::new(config);
-    let cwd = folder.path().to_path_buf();
     Client
         .v1()
         .name("raktar-fake-agent-test")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                handle_wait_update(&handler_log, &sender, notification);
+                notification_log
+                    .lock()
+                    .expect("log lock")
+                    .updates
+                    .push(notification.update);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(agent, async move |cx| {
-            run_wait_session(cx, &step_log, cwd, receiver).await
+            let Some(session_id) = open_session(cx.clone(), &step_log, &cwd, Start::New).await?
+            else {
+                return Ok(());
+            };
+            for file in files_in(&cwd) {
+                fs::remove_file(file).expect("delete session file");
+            }
+            prompt_once(&cx, &step_log, &session_id, &prompt).await;
+            Ok(())
         })
         .await
         .expect("agent run");

@@ -18,8 +18,9 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_shell, clear_reason_box,
-    detail_scroll_handle, existing_bar, overflow_text_box, reason_scroll_handle, remove_box_stop,
+    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_shell, clear_card_bars,
+    clear_reason_box, detail_scroll_handle, existing_bar, overflow_text_box, reason_scroll_handle,
+    remove_box_stop,
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
@@ -28,7 +29,8 @@ use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y, Theme, code_font,
+    TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
+    Theme, code_font,
 };
 use crate::timeline_model::{
     APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,

@@ -8,10 +8,9 @@ mod turn_support;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use common::TempHome;
-use common::process::{kill_matching_process, wait_process_gone};
+use common::process::kill_matching_process;
 use provider_worker_support::{
     WorkerRig, agent_settings, fake_agent_path, fast_config, next_event, save_agent,
 };
@@ -55,7 +54,6 @@ const FIXED_TIME: &str = "2027-01-01T00:00:00Z";
 const MONO_START_MS: u64 = 1_000;
 const MONO_AFTER_STEP_MS: u64 = MONO_START_MS + TEXT_STEP_INTERVAL_MS;
 const RUNTIME_THREADS: usize = 2;
-const AGENT_GONE_WAIT: Duration = Duration::from_secs(15);
 
 struct StepClock {
     monotonic_ms: Arc<AtomicU64>,
@@ -98,30 +96,22 @@ impl ProcessCleanupGuard {
         }
     }
 
-    fn kill_and_wait(&mut self) {
+    fn kill_agent(&mut self) {
         if !self.armed {
             return;
         }
         self.armed = false;
         if let Some(pid) = read_pid_if_present(&self.pid_file) {
+            // The forgotten worker runtime does not reap its child on Unix, so
+            // kill without waiting for the zombie pid to vanish.
             kill_matching_process(pid, &self.program_name, &self.home_marker);
-            assert!(
-                wait_process_gone(pid, AGENT_GONE_WAIT),
-                "fake agent process {pid} stayed alive after crash"
-            );
         }
     }
 }
 
 impl Drop for ProcessCleanupGuard {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(pid) = read_pid_if_present(&self.pid_file) {
-            kill_matching_process(pid, &self.program_name, &self.home_marker);
-            let _gone = wait_process_gone(pid, AGENT_GONE_WAIT);
-        }
+        self.kill_agent();
     }
 }
 
@@ -405,7 +395,7 @@ fn spec05_a44_02_committed_text_blocks_survive_mid_turn_kill_without_held_tail()
         runtime.shutdown_background();
         result
     };
-    cleanup.kill_and_wait();
+    cleanup.kill_agent();
 
     let runtime = build_runtime();
     runtime.block_on(async {

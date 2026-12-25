@@ -16,7 +16,7 @@ use crate::timeline_row_view::{
 };
 use crate::timeline_view::FocusMap;
 use crate::timeline_view_parts::{
-    centered_note, centered_row, ensure_focus_in, focus_handle, note_text,
+    centered_note, ensure_focus_in, focus_handle, note_row, note_text,
 };
 /// Event emitted when a person activates a path reference inside a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +101,7 @@ impl TimelineView {
         } else {
             root = root.child(
                 div()
+                    .debug_selector(|| "timeline-body".to_string())
                     .relative()
                     .flex()
                     .flex_col()
@@ -116,7 +117,7 @@ impl TimelineView {
 
     pub(super) fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
         if let Some(text) = self.note.map(note_text) {
-            root = root.child(centered_row(note_line(theme, "timeline-note", text)));
+            root = root.child(note_row(note_line(theme, "timeline-note", text)));
         }
         root
     }

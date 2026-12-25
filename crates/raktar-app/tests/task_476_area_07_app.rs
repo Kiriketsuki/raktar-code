@@ -337,7 +337,7 @@ fn task_476_07_a20_02_server_refusals_show_error_notices_and_keep_step_open(
         ),
         (
             ErrorReason::Other("project-worktree-metadata".to_string()),
-            "this folder holds only worktree metadata",
+            "this folder holds only worktree metadata. Choose a worktree folder instead.",
         ),
     ];
     for (idx, (reason, expected_reason)) in cases.into_iter().enumerate() {

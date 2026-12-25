@@ -26,6 +26,7 @@ impl TimelineView {
             .any(|row| !old_runs.contains(row.run_id.as_str()));
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
+        let note_visibility_changed = self.note.is_some() != next_note.is_some();
         let note_changed = self.note != next_note;
         self.note = next_note;
         let before_history = self.model.history_phase().clone();
@@ -53,10 +54,17 @@ impl TimelineView {
                 cx,
             )
         };
+        self.hold_end_for_note_change(note_visibility_changed);
         self.ensure_run_status_timer(cx);
         if change.rows_changed() || live_changed || note_changed || tail_changed || history_changed
         {
             cx.notify();
+        }
+    }
+
+    pub(super) fn hold_end_for_note_change(&mut self, visibility_changed: bool) {
+        if visibility_changed && self.should_hold_end() && self.list_item_count() > 0 {
+            self.list.scroll_to_end();
         }
     }
 

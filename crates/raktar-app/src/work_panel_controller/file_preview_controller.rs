@@ -90,6 +90,12 @@ impl FilePreviewRuntime {
         self.controls.remove(key);
     }
 
+    pub(super) fn clear_all_drag_pointers(&self) {
+        for lists in self.lists.values() {
+            lists.visible_layouts().borrow_mut().set_drag_pointer(None);
+        }
+    }
+
     pub(super) fn focus_handles_for(
         &self,
         key: &WorkPanelTabKey,
@@ -280,6 +286,7 @@ impl MainWindow {
         {
             return;
         }
+        self.cancel_work_panel_preview_drag(cx);
         if key.is_none() {
             return;
         }
@@ -639,18 +646,15 @@ impl MainWindow {
         }
     }
 
-    fn finish_work_panel_preview_selection(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab_key) = self.active_preview_tab_key()
-            && let Some(lists) = self.work_panel.preview.lists_for(&tab_key)
-        {
-            lists.visible_layouts().borrow_mut().set_drag_pointer(None);
-        }
-        let Some(key) = self.current_work_panel_thread_key() else {
-            return;
-        };
-        if self.work_panel.model.finish_active_preview_selection(&key) {
+    pub(crate) fn cancel_work_panel_preview_drag(&mut self, cx: &mut Context<Self>) {
+        self.work_panel.preview.clear_all_drag_pointers();
+        if self.work_panel.model.finish_all_preview_drags() {
             cx.notify();
         }
+    }
+
+    fn finish_work_panel_preview_selection(&mut self, cx: &mut Context<Self>) {
+        self.cancel_work_panel_preview_drag(cx);
     }
 
     fn copy_work_panel_preview_selection(&self, cx: &mut Context<Self>) -> bool {

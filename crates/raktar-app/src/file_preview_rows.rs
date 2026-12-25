@@ -26,6 +26,8 @@ use crate::theme::{Palette, TEXT_SIZE_BODY, Theme};
 const FILE_PREVIEW_LINE_NUMBER_WIDTH: f32 = 40.0;
 const FILE_PREVIEW_GUTTER_GAP: f32 = 12.0;
 const FILE_PREVIEW_EMPTY_SELECTION_WIDTH: f32 = 6.0;
+const EMPTY_BYTE_OFFSET: usize = 0;
+const ZERO_SIZE: f32 = 0.0;
 
 pub(crate) fn preview_pointer_watcher(handlers: &FilePreviewHandlers) -> AnyElement {
     let clear_layouts = handlers.lists.visible_layouts().clone();
@@ -58,7 +60,7 @@ pub(crate) fn preview_pointer_watcher(handlers: &FilePreviewHandlers) -> AnyElem
         },
     )
     .absolute()
-    .size(px(0.0))
+    .size(px(ZERO_SIZE))
     .into_any_element()
 }
 
@@ -88,14 +90,12 @@ pub(crate) fn render_line_row(ctx: &RowRenderContext<'_>, line: &PreviewLine) ->
     let line_selection = ctx.selection.line_range(line_index, ctx.text);
     let includes_break = ctx.selection.line_includes_break(line_index, ctx.text);
     let (text, highlights) = build_line_highlights(&line.tokens, line_selection, palette);
-    let text_len = text.len();
     let label = SharedString::from(text);
     let styled = StyledText::new(label.clone()).with_highlights(highlights);
     let text_element = build_line_text_element(
         ctx,
         line.number as usize,
         line_index,
-        text_len,
         label,
         styled,
         includes_break,
@@ -155,20 +155,19 @@ fn build_line_text_element(
     ctx: &RowRenderContext<'_>,
     line_id: usize,
     line_index: usize,
-    text_len: usize,
     label: SharedString,
     styled: StyledText,
     includes_break: bool,
 ) -> Stateful<Div> {
+    let text_len = label.len();
     let down_layout = styled.layout().clone();
     let prepaint_layout = styled.layout().clone();
-    let record_visible = ctx.visible.clone();
     let line_down = ctx.on_line_down.clone();
     let base = div()
         .id(("file-preview-line-text", line_id))
         .debug_selector(|| FILE_PREVIEW_LINE_TEXT_ID.to_string());
     let sized = if ctx.wrap_on {
-        base.flex_1().min_w(px(0.0))
+        base.flex_1().min_w(px(ZERO_SIZE))
     } else {
         base.flex_none().whitespace_nowrap()
     };
@@ -176,46 +175,57 @@ fn build_line_text_element(
         MouseButton::Left,
         move |event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
-            let byte = if text_len == 0 {
-                0
-            } else {
-                match down_layout.index_for_position(event.position) {
-                    Ok(index) | Err(index) => index,
-                }
-                .min(text_len)
-            };
-            line_down(
-                PreviewPoint::new(line_index, byte),
-                event.click_count,
-                event.modifiers.shift,
-                window,
-                cx,
-            );
+            let byte = resolve_line_mouse_byte(&down_layout, event.position, text_len);
+            let point = PreviewPoint::new(line_index, byte);
+            line_down(point, event.click_count, event.modifiers.shift, window, cx);
         },
     );
-    let inner = if ctx.wrap_on {
-        div().w_full().min_w(px(0.0))
-    } else {
-        div().flex_none().whitespace_nowrap()
-    }
-    .on_children_prepainted(move |bounds, _window, _cx| {
-        record_prepainted_line(
-            &bounds,
-            &record_visible,
-            line_index,
-            text_len,
-            &prepaint_layout,
-        );
-    });
+    let inner = build_prepaint_text_container(
+        ctx.wrap_on,
+        ctx.visible.clone(),
+        line_index,
+        text_len,
+        prepaint_layout,
+    );
     attach_line_text_child(
         interactive,
         inner,
         label,
         styled,
-        text_len,
         includes_break,
         ctx.theme.palette,
     )
+}
+
+fn resolve_line_mouse_byte(
+    layout: &gpui::TextLayout,
+    position: gpui::Point<gpui::Pixels>,
+    text_len: usize,
+) -> usize {
+    if text_len == EMPTY_BYTE_OFFSET {
+        return EMPTY_BYTE_OFFSET;
+    }
+    match layout.index_for_position(position) {
+        Ok(index) | Err(index) => index,
+    }
+    .min(text_len)
+}
+
+fn build_prepaint_text_container(
+    wrap_on: bool,
+    visible: Rc<RefCell<VisiblePreviewLayouts>>,
+    line_index: usize,
+    text_len: usize,
+    layout: gpui::TextLayout,
+) -> Div {
+    let inner = if wrap_on {
+        div().w_full().min_w(px(ZERO_SIZE))
+    } else {
+        div().flex_none().whitespace_nowrap()
+    };
+    inner.on_children_prepainted(move |bounds, _window, _cx| {
+        record_prepainted_line(&bounds, &visible, line_index, text_len, &layout);
+    })
 }
 
 fn record_prepainted_line(
@@ -243,16 +253,16 @@ fn attach_line_text_child(
     inner: Div,
     label: SharedString,
     styled: StyledText,
-    text_len: usize,
     includes_break: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let element = if label.is_empty() {
+    let is_empty = label.is_empty();
+    let element = if is_empty {
         element
     } else {
         as_accessible_label(element, label)
     };
-    let content = if text_len == 0 && includes_break {
+    let content = if is_empty && includes_break {
         inner.child(
             div().flex().flex_row().child(styled).child(
                 div()

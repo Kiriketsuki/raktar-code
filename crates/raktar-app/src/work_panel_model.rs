@@ -557,6 +557,20 @@ impl WorkPanelModel {
             .is_some_and(FilePreviewTab::finish_selection)
     }
 
+    pub fn finish_all_preview_drags(&mut self) -> bool {
+        let mut changed = false;
+        for state in self.threads.values_mut() {
+            for tab in state.tabs.iter_mut() {
+                if let WorkPanelTab::Preview { preview, .. } = tab
+                    && preview.finish_selection()
+                {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn select_all_active_preview(&mut self, key: &WorkPanelThreadKey) -> bool {
         self.active_preview_mut(key)
             .is_some_and(FilePreviewTab::select_all)

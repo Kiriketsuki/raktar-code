@@ -51,6 +51,8 @@ const FILE_PREVIEW_OVERDRAW: f32 = 80.0;
 const FILE_PREVIEW_TARGET_FRAMES_LIMIT: u8 = 8;
 const FILE_PREVIEW_TARGET_TOLERANCE: f32 = 1.0;
 const FILE_PREVIEW_SCROLL_EPSILON: f32 = 0.5;
+const ZERO_SCROLL_DELTA: f32 = 0.0;
+const ZERO_SCROLL_OFFSET: f32 = 0.0;
 const LIST_VIEWPORT_CHILD_INDEX: usize = 1;
 
 #[derive(Clone, Copy)]
@@ -116,7 +118,7 @@ impl FilePreviewLists {
     }
 
     pub(crate) fn scroll_vertical(&self, wrap_on: bool, delta: f32) -> bool {
-        if !delta.is_finite() || delta == 0.0 {
+        if !delta.is_finite() || delta == ZERO_SCROLL_DELTA {
             return false;
         }
         if wrap_on {
@@ -125,9 +127,9 @@ impl FilePreviewLists {
         } else {
             let base = &self.plain.0.borrow().base_handle;
             let current = base.offset();
-            let max_y = base.max_offset().y.as_f32().max(0.0);
-            let current_offset = (-current.y.as_f32()).clamp(0.0, max_y);
-            let next_offset = (current_offset + delta).clamp(0.0, max_y);
+            let max_y = base.max_offset().y.as_f32().max(ZERO_SCROLL_OFFSET);
+            let current_offset = (-current.y.as_f32()).clamp(ZERO_SCROLL_OFFSET, max_y);
+            let next_offset = (current_offset + delta).clamp(ZERO_SCROLL_OFFSET, max_y);
             if (next_offset - current_offset).abs() <= FILE_PREVIEW_SCROLL_EPSILON {
                 return false;
             }
@@ -237,7 +239,17 @@ fn handle_preview_key_down(
     cx: &mut App,
 ) {
     let modifiers = event.keystroke.modifiers;
-    if !modifiers.secondary(cx) || modifiers.alt || modifiers.shift {
+    let other_primary = if cfg!(target_os = "macos") {
+        modifiers.control
+    } else {
+        modifiers.platform
+    };
+    if !modifiers.secondary(cx)
+        || other_primary
+        || modifiers.alt
+        || modifiers.shift
+        || modifiers.function
+    {
         return;
     }
     if event.keystroke.key.eq_ignore_ascii_case("c") {
@@ -483,29 +495,8 @@ fn wrap_preview_lines_area(
     body: AnyElement,
     handlers: &FilePreviewHandlers,
 ) -> AnyElement {
-    let watcher = preview_pointer_watcher(handlers);
     let area_down = handlers.on_area_mouse_down.clone();
-    let prepaint_layouts = handlers.lists.visible_layouts().clone();
-    let on_prepainted = handlers.on_prepainted.clone();
-    let inner = div()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .w_full()
-        .min_h(px(0.0))
-        .on_children_prepainted(move |bounds, window, cx| {
-            let (active_drag, keep_scrolling) =
-                finish_lines_prepaint(&prepaint_layouts, &bounds, total_lines);
-            if keep_scrolling {
-                window.request_animation_frame();
-            }
-            if active_drag {
-                on_prepainted(window, cx);
-            }
-        })
-        .child(watcher)
-        .child(body);
+    let inner = build_preview_lines_inner(total_lines, body, handlers);
     div()
         .id(FILE_PREVIEW_LINES_ID)
         .debug_selector(|| FILE_PREVIEW_LINES_ID.to_string())
@@ -516,7 +507,7 @@ fn wrap_preview_lines_area(
         .flex_col()
         .flex_1()
         .w_full()
-        .min_h(px(0.0))
+        .min_h(px(ZERO_SCROLL_OFFSET))
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
@@ -532,6 +523,35 @@ fn wrap_preview_lines_area(
         )
         .child(inner)
         .into_any_element()
+}
+
+fn build_preview_lines_inner(
+    total_lines: usize,
+    body: AnyElement,
+    handlers: &FilePreviewHandlers,
+) -> Div {
+    let watcher = preview_pointer_watcher(handlers);
+    let prepaint_layouts = handlers.lists.visible_layouts().clone();
+    let on_prepainted = handlers.on_prepainted.clone();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h(px(ZERO_SCROLL_OFFSET))
+        .on_children_prepainted(move |bounds, window, cx| {
+            let (active_drag, keep_scrolling) =
+                finish_lines_prepaint(&prepaint_layouts, &bounds, total_lines);
+            if keep_scrolling {
+                window.request_animation_frame();
+            }
+            if active_drag {
+                on_prepainted(window, cx);
+            }
+        })
+        .child(watcher)
+        .child(body)
 }
 
 fn finish_lines_prepaint(
@@ -552,7 +572,7 @@ fn finish_lines_prepaint(
                 viewport.origin.y.as_f32(),
                 viewport.bottom().as_f32(),
             );
-            delta != 0.0 && layouts.can_scroll_vertical(delta, total_lines)
+            delta != ZERO_SCROLL_DELTA && layouts.can_scroll_vertical(delta, total_lines)
         })
     });
     (active_drag, keep_scrolling)

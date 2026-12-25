@@ -3,8 +3,8 @@
 mod support;
 
 use gpui::{
-    AnyWindowHandle, Bounds, ClipboardItem, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    AnyWindowHandle, Bounds, ClipboardItem, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
 use raktar_app::file_preview_selection::{FilePreviewSelection, PreviewPoint};
 use raktar_app::file_preview_view::{
@@ -142,11 +142,27 @@ fn b21_a4_16_a4_06_drag_select_across_wrapped_rows_wrap_on_and_wrap_off(cx: &mut
 
     let b0 = line_bounds(&mut visual, window, 0).expect("line 0 bounds");
     let b1 = line_bounds(&mut visual, window, 1).expect("line 1 bounds");
+    let b2 = line_bounds(&mut visual, window, 2).expect("line 2 bounds");
+    let row_height = b2.size.height;
     assert!(
-        b0.size.height.as_f32() > PREVIEW_LINE_HEIGHT * 2.0,
-        "line 0 must wrap into multiple rows, got {:?}",
-        b0.size.height
+        b0.size.height.as_f32() > row_height.as_f32() * 2.0,
+        "line 0 must wrap into multiple rows, got {:?} vs row {:?}",
+        b0.size.height,
+        row_height
     );
+
+    // Measure wrapped row 0 end by dragging right of its last character.
+    drag_between(
+        &mut visual,
+        point(
+            b0.origin.x + px(LINE_INSET_X),
+            b0.origin.y + px(LINE_INSET_Y),
+        ),
+        point(b0.right() + px(40.0), b0.origin.y + px(LINE_INSET_Y)),
+    );
+    let (sel_row0, _) = preview_selection(&mut visual, window);
+    let row0_end_byte = sel_row0.ordered_range().expect("row 0 range").1.byte;
+    assert!(row0_end_byte > 0 && row0_end_byte < line0.len());
 
     // Select across wrapped visual rows inside line 0: no wrap break in copied text.
     let wrap_start = point(
@@ -155,13 +171,18 @@ fn b21_a4_16_a4_06_drag_select_across_wrapped_rows_wrap_on_and_wrap_off(cx: &mut
     );
     let wrap_end = point(
         b0.origin.x + px(80.0),
-        b0.origin.y + px(PREVIEW_LINE_HEIGHT * 2.0 + LINE_INSET_Y),
+        b0.origin.y + row_height * 2.0 + px(LINE_INSET_Y),
     );
     drag_between(&mut visual, wrap_start, wrap_end);
     let (sel_intra, text_intra) = preview_selection(&mut visual, window);
     let intra_range = sel_intra.ordered_range().expect("intra-line selection");
     assert_eq!(intra_range.0.line, 0);
     assert_eq!(intra_range.1.line, 0);
+    assert!(
+        intra_range.1.byte > row0_end_byte,
+        "wrapped row 2 click must land past row 0 end ({row0_end_byte}), got {}",
+        intra_range.1.byte
+    );
     let intra_copied = text_intra.expect("intra-line text");
     assert!(!intra_copied.is_empty() && !intra_copied.contains('\n'));
     support::press(&mut visual, copy_key());
@@ -170,16 +191,33 @@ fn b21_a4_16_a4_06_drag_select_across_wrapped_rows_wrap_on_and_wrap_off(cx: &mut
         Some(intra_copied)
     );
 
-    // Select from wrapped line 0 across into line 1 with CJK, emoji and tabs.
+    // Click right of the last char on short line 2 with wrap on: byte == line2.len().
+    drag_between(
+        &mut visual,
+        point(b2.origin.x + px(LINE_INSET_X), b2.center().y),
+        point(b2.origin.x + px(400.0), b2.center().y),
+    );
+    let (sel_eol_wrap, _) = preview_selection(&mut visual, window);
+    assert_eq!(
+        sel_eol_wrap.ordered_range().expect("wrap eol range").1,
+        PreviewPoint::new(2, line2.len())
+    );
+
+    // Select from wrapped row 1 of line 0 across into line 1 with CJK, emoji and tabs.
     let multi_start = point(
         b0.origin.x + px(40.0),
-        b0.origin.y + px(PREVIEW_LINE_HEIGHT + LINE_INSET_Y),
+        b0.origin.y + row_height + px(LINE_INSET_Y),
     );
     let multi_end = point(b1.origin.x + px(140.0), b1.origin.y + px(LINE_INSET_Y));
     drag_between(&mut visual, multi_start, multi_end);
     let (sel_wrapped, text_wrapped) = preview_selection(&mut visual, window);
     let range_wrapped = sel_wrapped.ordered_range().expect("multi-line selection");
     assert_eq!(range_wrapped.0.line, 0);
+    assert!(
+        range_wrapped.0.byte >= row0_end_byte,
+        "wrapped row 1 click must land at or after row 0 end ({row0_end_byte}), got {}",
+        range_wrapped.0.byte
+    );
     assert_eq!(range_wrapped.1.line, 1);
     let expected_wrapped = expected_slice(&contents, range_wrapped);
     assert_eq!(text_wrapped.as_deref(), Some(expected_wrapped.as_str()));
@@ -213,6 +251,18 @@ fn b21_a4_16_a4_06_drag_select_across_wrapped_rows_wrap_on_and_wrap_off(cx: &mut
         b0_plain.size.height,
         b2_plain.size.height
     );
+    // Click right of the last char on short line 2 with wrap off: byte == line2.len().
+    drag_between(
+        &mut visual,
+        point(b2_plain.origin.x + px(LINE_INSET_X), b2_plain.center().y),
+        point(b2_plain.origin.x + px(400.0), b2_plain.center().y),
+    );
+    let (sel_eol_plain, _) = preview_selection(&mut visual, window);
+    assert_eq!(
+        sel_eol_plain.ordered_range().expect("plain eol range").1,
+        PreviewPoint::new(2, line2.len())
+    );
+
     drag_between(
         &mut visual,
         point(b1_plain.origin.x + px(LINE_INSET_X), b1_plain.center().y),
@@ -448,7 +498,7 @@ fn b21_a4_16_a4_06_copy_shortcut_needs_focus_and_works_when_truncated(cx: &mut T
         Some(SENTINEL_CLIPBOARD.to_string())
     );
 
-    // Refocusing the preview text lets the copy shortcut copy the kept selection.
+    // Refocusing the preview text rejects extra modifiers and copies on plain secondary+C.
     with_main_view(&mut visual, window, |view, window, cx| {
         let preview_focus = view
             .work_panel_preview_text_focus()
@@ -456,11 +506,122 @@ fn b21_a4_16_a4_06_copy_shortcut_needs_focus_and_works_when_truncated(cx: &mut T
         window.focus(&preview_focus, cx);
     });
     support::draw(&mut visual);
+    let extra_primary = Modifiers {
+        control: true,
+        platform: true,
+        ..Modifiers::none()
+    };
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: extra_primary,
+            key: "c".to_string(),
+            key_char: None,
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    let fn_copy = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        function: true,
+        ..Modifiers::none()
+    };
+    visual.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: fn_copy,
+            key: "c".to_string(),
+            key_char: None,
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(SENTINEL_CLIPBOARD.to_string())
+    );
     support::press(&mut visual, copy_key());
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("truncated_first_line".to_string())
     );
+}
+
+#[gpui::test]
+fn b21_b7_b72_a4_16_a4_06_hide_reopen_and_deactivate_cancel_active_drag(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) = open_panel(cx, "sel-cancel-drag", "/work");
+    support::activate(&mut visual);
+    let contents = numbered_file(LONG_FILE_LINES, LONG_FILE_LINE_LEN);
+    let read = open_preview(&mut visual, window, "docs/long_cancel.txt", None);
+    apply_result(
+        &mut visual,
+        window,
+        read,
+        Ok(text_result("docs/long_cancel.txt", &contents, false)),
+    );
+
+    let viewport = visual
+        .debug_bounds(FILE_PREVIEW_LINES_ID)
+        .expect("preview viewport");
+    let line1 = line_bounds(&mut visual, window, 1).expect("line 1");
+    let start = point(
+        line1.origin.x + px(LINE_INSET_X),
+        line1.origin.y + px(LINE_INSET_Y),
+    );
+    let below_bottom = point(
+        line1.origin.x + px(24.0),
+        viewport.bottom() + px(EDGE_DRAG_OVERSHOOT),
+    );
+
+    // Start dragging past the bottom edge, then hide the panel before mouse-up.
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    visual.simulate_mouse_move(below_bottom, Some(MouseButton::Left), Modifiers::none());
+    let (dragging_sel, _) = preview_selection(&mut visual, window);
+    assert!(dragging_sel.is_dragging());
+
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    visual.simulate_mouse_up(below_bottom, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+
+    // Reopening the panel keeps zero active drag and zero requested frames.
+    support::press(&mut visual, toggle_key());
+    support::draw(&mut visual);
+    let reopened_read = preview_read_number(&mut visual, window, "docs/long_cancel.txt");
+    apply_result(
+        &mut visual,
+        window,
+        reopened_read,
+        Ok(text_result("docs/long_cancel.txt", &contents, false)),
+    );
+    let (after_reopen, _) = preview_selection(&mut visual, window);
+    assert!(!after_reopen.is_dragging());
+    assert_no_frame_request(&mut visual);
+    assert!(line_bounds(&mut visual, window, 399).is_none());
+
+    // Starting a drag past the bottom edge and deactivating the window also cancels drag.
+    let visible_line = (0..LONG_FILE_LINES)
+        .find_map(|index| {
+            let bounds = line_bounds(&mut visual, window, index)?;
+            let click_y = bounds.origin.y + px(LINE_INSET_Y);
+            (bounds.origin.y >= viewport.origin.y && click_y < viewport.bottom()).then_some(bounds)
+        })
+        .expect("visible line before deactivate");
+    let second_start = point(
+        visible_line.origin.x + px(LINE_INSET_X),
+        visible_line.origin.y + px(LINE_INSET_Y),
+    );
+    visual.simulate_mouse_down(second_start, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+    visual.simulate_mouse_move(below_bottom, Some(MouseButton::Left), Modifiers::none());
+    let (before_deactivate, _) = preview_selection(&mut visual, window);
+    assert!(before_deactivate.is_dragging());
+
+    visual.deactivate_window();
+    support::draw(&mut visual);
+    let (after_deactivate, _) = preview_selection(&mut visual, window);
+    assert!(!after_deactivate.is_dragging());
+    assert_no_frame_request(&mut visual);
 }
 
 fn triple_click_and_copy(

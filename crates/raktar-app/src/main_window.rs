@@ -357,6 +357,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.cancel_work_panel_preview_drag(cx);
             self.sync_composer_focus_for_approvals(window, cx);
             return;
         }

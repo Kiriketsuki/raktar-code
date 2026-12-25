@@ -199,6 +199,7 @@ impl FilePreviewTab {
         self.read_number = read_number;
         self.read_folder = None;
         self.copied = false;
+        self.selection.finish_drag();
     }
 
     pub fn apply_reply(&mut self, read_number: u64, outcome: FilePreviewOutcome) -> bool {
@@ -754,5 +755,34 @@ mod tests {
             .expect("preview")
             .read_number;
         assert!(next > third);
+    }
+
+    #[test]
+    fn b21_b72_a4_16_a4_06_apply_reply_handles_unchanged_changed_and_error_reloads() {
+        let mut tab = FilePreviewTab::new(1, false);
+        let original = FilePreviewText::new("alpha\nbeta".into(), 10, false);
+        assert!(tab.apply_reply(1, FilePreviewOutcome::Text(original.clone())));
+        assert!(tab.begin_selection(PreviewPoint::new(0, 1), 1, false));
+        assert!(tab.drag_selection(PreviewPoint::new(1, 2)));
+        assert!(tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        tab.begin_read(2);
+        assert!(!tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        assert!(tab.apply_reply(2, FilePreviewOutcome::Text(original)));
+        assert!(!tab.selection.is_dragging());
+        assert_eq!(tab.selected_text().as_deref(), Some("lpha\nbe"));
+        tab.begin_read(3);
+        let changed = FilePreviewText::new("different\ntext".into(), 14, false);
+        assert!(tab.apply_reply(3, FilePreviewOutcome::Text(changed)));
+        assert!(!tab.has_selection());
+        assert_eq!(tab.selected_text(), None);
+        assert!(tab.set_selection_range(PreviewPoint::new(0, 0), PreviewPoint::new(0, 4)));
+        assert_eq!(tab.selected_text().as_deref(), Some("diff"));
+        tab.begin_read(4);
+        let err = FilePreviewError::new(REASON_FILE_ACCESS_FAILED, "a.txt", "/work", None);
+        assert!(tab.apply_reply(4, FilePreviewOutcome::Error(err)));
+        assert!(!tab.has_selection());
+        assert_eq!(tab.selected_text(), None);
     }
 }

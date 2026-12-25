@@ -213,6 +213,7 @@ impl FilePreviewSelection {
             *self = Self::new();
             return;
         }
+        self.dragging = false;
         self.anchor = self.anchor.map(|point| snap_point(text, point));
         self.head = self.head.map(|point| snap_point(text, point));
         self.anchor_span = self
@@ -686,5 +687,17 @@ mod tests {
         let debug = format!("{selection:?}");
         assert!(!debug.contains("super-secret-token-value"));
         assert!(!debug.contains("secret"));
+    }
+
+    #[test]
+    fn b21_b72_a4_16_a4_06_clamp_to_ends_active_drag_and_keeps_range() {
+        let text = preview("alpha\nbeta\ngamma");
+        let mut selection = FilePreviewSelection::new();
+        assert!(selection.begin_click(PreviewPoint::new(0, 1), 1, false, &text));
+        assert!(selection.drag_to(PreviewPoint::new(1, 3), &text));
+        assert!(selection.is_dragging());
+        selection.clamp_to(&text);
+        assert!(!selection.is_dragging());
+        assert_eq!(selection.selected_text(&text).as_deref(), Some("lpha\nbet"));
     }
 }

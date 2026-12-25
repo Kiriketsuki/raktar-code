@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Font, Hsla,
-    KeyDownEvent, Pixels, ShapedLine, Subscription, Window, WindowTextSystem, px,
+    KeyDownEvent, Pixels, ShapedLine, SharedString, Subscription, Window, WindowTextSystem, px,
 };
 
 use super::focus_state::{install_text_field_focus, set_composition_state};
@@ -57,7 +57,7 @@ pub enum TextEvent {
 #[derive(Clone)]
 pub struct TextFieldProps {
     pub label: String,
-    pub placeholder: Option<String>,
+    pub placeholder: Option<SharedString>,
     pub width: f32,
     pub max_height: f32,
     pub invalid: bool,
@@ -78,7 +78,7 @@ impl TextFieldProps {
         }
     }
 
-    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
         self.placeholder = Some(text.into());
         self
     }

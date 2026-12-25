@@ -312,6 +312,10 @@ impl TextFieldView {
         self.model.borrow().value()
     }
 
+    pub fn value_equals(&self, other: &str) -> bool {
+        self.model.borrow().value_equals(other)
+    }
+
     pub fn cursor(&self) -> Position {
         self.model.borrow().cursor()
     }

@@ -30,6 +30,9 @@ unicode-width = "0.2.3"
 raktar-win32 = { path = "../raktar-win32" }
 windows-registry = "0.6.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = "1.7.1"
+
 [build-dependencies]
 embed-resource = "3.0.12"
 

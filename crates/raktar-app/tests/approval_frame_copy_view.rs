@@ -123,9 +123,13 @@ fn push_revision_one_frame(
     assert!(after > before, "expected revision frame to render timeline");
 }
 
-fn copied_bytes(visual: &mut VisualTestContext, window: AnyWindowHandle) -> usize {
+fn copied_bytes(visual: &mut VisualTestContext, window: AnyWindowHandle) -> (usize, usize) {
     with_main_view(visual, window, |view, _window, cx| {
-        view.timeline_frame_work(cx).approval_text_bytes_copied
+        let work = view.timeline_frame_work(cx);
+        (
+            work.approval_text_bytes_copied,
+            work.total_approval_text_bytes_copied,
+        )
     })
 }
 
@@ -233,14 +237,41 @@ fn b29_b30_b31_b34_steady_state_frames_copy_zero_approval_bytes(cx: &mut TestApp
     );
     settle(&mut visual);
 
+    let (_, total_before) = copied_bytes(&mut visual, window);
     for selector in [SELECTOR_CARD, SELECTOR_APPROVE, SELECTOR_DECLINE] {
         move_over_and_draw(&mut visual, window, selector);
+        let (frame_copied, total_after) = copied_bytes(&mut visual, window);
         assert_eq!(
-            copied_bytes(&mut visual, window),
-            0,
+            frame_copied, 0,
             "pointer move over {selector} must copy zero approval bytes"
         );
+        assert_eq!(
+            total_after, total_before,
+            "pointer move over {selector} must add zero cumulative approval bytes"
+        );
     }
+}
+
+fn assert_single_field_copy_then_zero(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    revision: u64,
+    projection: Value,
+    hover_selector: &'static str,
+    label: &str,
+) {
+    let (_, before) = copied_bytes(visual, window);
+    push_revision_one_frame(visual, window, revision, projection);
+    let (_, after) = copied_bytes(visual, window);
+    let copied = after.saturating_sub(before);
+    assert!(
+        copied > 0 && copied < SINGLE_FIELD_COPY_CEILING,
+        "{label} copied {copied} bytes"
+    );
+    move_over_and_draw(visual, window, hover_selector);
+    let (frame_after, total_after_hover) = copied_bytes(visual, window);
+    assert_eq!(frame_after, 0, "next frame after {label} must copy zero");
+    assert_eq!(total_after_hover, after);
 }
 
 #[gpui::test]
@@ -256,41 +287,23 @@ fn b29_b30_b31_b34_copies_only_changed_field_then_zero_again(cx: &mut TestAppCon
     settle(&mut visual);
 
     let changed_detail = flip_one_byte_deep(&detail);
-    push_revision_one_frame(
+    assert_single_field_copy_then_zero(
         &mut visual,
         window,
         REVISION_TWO,
         approval_projection(&changed_detail, Some(&reason)),
-    );
-    let detail_copied = copied_bytes(&mut visual, window);
-    assert!(
-        detail_copied > 0 && detail_copied < SINGLE_FIELD_COPY_CEILING,
-        "detail-only change copied {detail_copied} bytes"
-    );
-    move_over_and_draw(&mut visual, window, SELECTOR_APPROVE);
-    assert_eq!(
-        copied_bytes(&mut visual, window),
-        0,
-        "next frame after detail change must copy zero approval bytes"
+        SELECTOR_APPROVE,
+        "detail-only change",
     );
 
     let changed_reason = flip_one_byte_deep(&reason);
-    push_revision_one_frame(
+    assert_single_field_copy_then_zero(
         &mut visual,
         window,
         REVISION_THREE,
         approval_projection(&changed_detail, Some(&changed_reason)),
-    );
-    let reason_copied = copied_bytes(&mut visual, window);
-    assert!(
-        reason_copied > 0 && reason_copied < SINGLE_FIELD_COPY_CEILING,
-        "reason-only change copied {reason_copied} bytes"
-    );
-    move_over_and_draw(&mut visual, window, SELECTOR_DECLINE);
-    assert_eq!(
-        copied_bytes(&mut visual, window),
-        0,
-        "next frame after reason change must copy zero approval bytes"
+        SELECTOR_DECLINE,
+        "reason-only change",
     );
 }
 

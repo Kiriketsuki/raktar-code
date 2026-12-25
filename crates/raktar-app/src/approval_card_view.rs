@@ -1,6 +1,5 @@
 //! GPUI rendering of approval cards and ended request rows of spec 12.
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -25,6 +24,7 @@ use crate::approval_scroll::{
 };
 use crate::approval_text::{ApprovalText, ApprovalTextPart};
 use crate::approval_texts;
+use crate::approval_view::ApprovalCopyCounter;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
@@ -81,7 +81,7 @@ struct TextMeasure<'a> {
     font: &'a Font,
     window: &'a Window,
     rows_generation: u64,
-    copied_bytes: &'a Cell<usize>,
+    copied_bytes: &'a ApprovalCopyCounter,
 }
 
 #[derive(Default)]
@@ -126,9 +126,7 @@ impl ApprovalTextCache {
         }
         let value = build_cached_text(source, slot, &measure);
         let added = source.len().saturating_add(value.display.text.len());
-        measure
-            .copied_bytes
-            .set(measure.copied_bytes.get().saturating_add(added));
+        measure.copied_bytes.add(added);
         let entry = CachedSlot {
             rows_generation: measure.rows_generation,
             source: source.to_string(),

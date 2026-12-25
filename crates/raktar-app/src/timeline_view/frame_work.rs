@@ -14,6 +14,7 @@ pub struct TimelineFrameWork {
     pub link_sources_checked: usize,
     pub row_positions_copied: usize,
     pub approval_text_bytes_copied: usize,
+    pub total_approval_text_bytes_copied: usize,
 }
 
 pub(crate) struct FrameWorkCounter {
@@ -68,6 +69,7 @@ impl FrameWorkCounter {
             link_sources_checked: self.link_sources_checked.get(),
             row_positions_copied: self.row_positions_copied.get(),
             approval_text_bytes_copied: 0,
+            total_approval_text_bytes_copied: 0,
         }
     }
 }

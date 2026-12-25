@@ -38,13 +38,43 @@ struct CachedActionStamp {
     stamp: ApprovalActionStamp,
 }
 
+#[derive(Default)]
+pub(crate) struct ApprovalCopyCounter {
+    frame: Cell<usize>,
+    total: Cell<usize>,
+}
+
+impl ApprovalCopyCounter {
+    pub(crate) fn add(&self, bytes: usize) {
+        self.frame.set(self.frame.get().saturating_add(bytes));
+        self.total.set(self.total.get().saturating_add(bytes));
+    }
+
+    pub(crate) fn reset_frame(&self) {
+        self.frame.set(0);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.frame.set(0);
+        self.total.set(0);
+    }
+
+    pub(crate) fn frame(&self) -> usize {
+        self.frame.get()
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.total.get()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ApprovalRenderContext {
     pub answers: ApprovalAnswers,
     pub has_state_operate: bool,
     pub connection_ready: bool,
     pub rows_generation: u64,
-    pub copied_bytes: Rc<Cell<usize>>,
+    pub copied_bytes: Rc<ApprovalCopyCounter>,
     pub scroll: ApprovalScroll,
     pub texts: Rc<RefCell<ApprovalTextCache>>,
 }
@@ -53,7 +83,7 @@ pub(crate) struct ApprovalViewState {
     scroll: ApprovalScroll,
     texts: Rc<RefCell<ApprovalTextCache>>,
     action_stamps: RefCell<HashMap<String, CachedActionStamp>>,
-    copied_bytes: Rc<Cell<usize>>,
+    copied_bytes: Rc<ApprovalCopyCounter>,
     port: Option<Box<dyn ApprovalAnswerPort>>,
 }
 
@@ -69,7 +99,7 @@ impl ApprovalViewState {
             scroll: Rc::new(RefCell::new(HashMap::new())),
             texts: Rc::new(RefCell::new(ApprovalTextCache::new())),
             action_stamps: RefCell::new(HashMap::new()),
-            copied_bytes: Rc::new(Cell::new(0)),
+            copied_bytes: Rc::new(ApprovalCopyCounter::default()),
             port: None,
         }
     }
@@ -78,6 +108,7 @@ impl ApprovalViewState {
         self.scroll.borrow_mut().clear();
         self.texts.borrow_mut().clear();
         self.action_stamps.borrow_mut().clear();
+        self.copied_bytes.clear();
     }
 
     pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
@@ -89,16 +120,19 @@ impl ApprovalViewState {
     }
 
     pub(crate) fn reset_frame_copied_bytes(&self) {
-        self.copied_bytes.set(0);
+        self.copied_bytes.reset_frame();
     }
 
     pub(crate) fn frame_copied_bytes(&self) -> usize {
-        self.copied_bytes.get()
+        self.copied_bytes.frame()
+    }
+
+    pub(crate) fn total_copied_bytes(&self) -> usize {
+        self.copied_bytes.total()
     }
 
     fn note_copied_bytes(&self, bytes: usize) {
-        self.copied_bytes
-            .set(self.copied_bytes.get().saturating_add(bytes));
+        self.copied_bytes.add(bytes);
     }
 
     pub(crate) fn action_stamp_for(

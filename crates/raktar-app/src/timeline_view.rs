@@ -696,6 +696,7 @@ impl TimelineView {
         work.approval_text_bytes_copied = work
             .approval_text_bytes_copied
             .saturating_add(self.approval.frame_copied_bytes());
+        work.total_approval_text_bytes_copied = self.approval.total_copied_bytes();
         work
     }
 }

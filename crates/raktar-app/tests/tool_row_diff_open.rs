@@ -122,9 +122,9 @@ fn catalog_for(root: &str) -> CatalogData {
     }
 }
 
-fn thread_data_with_projection(revision: u64, projection: Value) -> ThreadData {
+fn thread_data_with_projection(env_id: &str, revision: u64, projection: Value) -> ThreadData {
     ThreadData {
-        environment_id: Some(ENVIRONMENT_ID.to_string()),
+        environment_id: Some(env_id.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision,
         phase: ThreadPhase::Live,
@@ -231,50 +231,40 @@ fn open_thread_window(
     projection: Value,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
-    let placement = Placement {
-        x: 0,
-        y: 0,
-        width: WINDOW_WIDTH,
-        height: WINDOW_HEIGHT,
-        maximized: false,
-    };
-    cx.update(|app| {
-        app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
-            PlacementTracker::new(placement),
-            Some(FileStateStore::new(dir.path())),
-            Instant::now(),
-        ));
-        install_quit_observer(app);
-    });
-    cx.update(open_main_window);
-    cx.run_until_parked();
-    let window = cx.windows()[0];
-    let mut visual = VisualTestContext::from_window(window, cx);
-    show_thread(&mut visual, window, root, projection);
+    let (window, mut visual) = open_window_with_handle(cx, dir.path(), None);
+    show_thread(&mut visual, window, ENVIRONMENT_ID, root, projection);
     let worker = support::spawn_unstarted_worker(dir.path());
     support::install_shell_runtime(cx, dir.path(), WINDOW_WIDTH, WINDOW_HEIGHT, worker);
     (dir, window, visual)
 }
 
-fn show_thread(visual: &mut VisualTestContext, window: AnyWindowHandle, root: &str, proj: Value) {
+fn show_thread(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    env_id: &str,
+    root: &str,
+    proj: Value,
+) {
     with_main_view(visual, window, |view, window, cx| {
         view.welcome_start_without_agent(cx);
-        view.apply_shell_event(
-            support::connected_snapshot(ENVIRONMENT_ID),
-            Duration::ZERO,
-            cx,
-        );
+        view.apply_shell_event(support::connected_snapshot(env_id), Duration::ZERO, cx);
         view.open_route(
             Route::Thread {
-                environment_id: ENVIRONMENT_ID.to_string(),
+                environment_id: env_id.to_string(),
                 thread_id: THREAD_ID.to_string(),
             },
             window,
             cx,
         );
-        view.apply_catalog_data(catalog_for(root), cx);
-        view.apply_thread_data(Some(thread_data_with_projection(1, proj)), cx);
+        view.apply_shell_event(
+            ShellEvent::Catalog {
+                environment_id: Some(env_id.to_string()),
+                data: catalog_for(root),
+            },
+            Duration::ZERO,
+            cx,
+        );
+        view.apply_thread_data(Some(thread_data_with_projection(env_id, 1, proj)), cx);
     });
     draw_settled(visual);
 }
@@ -631,15 +621,16 @@ fn start_real_worker(home: &TempDir) -> ShellHandle {
     ShellHandle::spawn(shell, Instant::now()).expect("spawn worker")
 }
 
-fn wait_real_connected(handle: &ShellHandle) {
+fn wait_real_connected(handle: &ShellHandle) -> String {
     let deadline = Instant::now() + REAL_TEST_TIMEOUT;
     while Instant::now() < deadline {
         for event in handle.drain_events() {
             if let ShellEvent::Snapshot(snapshot) = event
                 && snapshot.server_ready
                 && snapshot.view.state == ConnectionState::Connected
+                && let Some(identity) = snapshot.view.identity
             {
-                return;
+                return identity;
             }
         }
         thread::sleep(POLL_STEP);
@@ -737,7 +728,7 @@ fn poll_until_diff_lines(visual: &mut VisualTestContext, window: AnyWindowHandle
 fn open_window_with_handle(
     cx: &mut TestAppContext,
     store_dir: &Path,
-    handle: ShellHandle,
+    handle: Option<ShellHandle>,
 ) -> (AnyWindowHandle, VisualTestContext) {
     let placement = Placement {
         x: 0,
@@ -748,7 +739,7 @@ fn open_window_with_handle(
     };
     cx.update(|app| {
         app.set_global(AppRuntime::new(
-            Some(handle),
+            handle,
             PlacementTracker::new(placement),
             Some(FileStateStore::new(store_dir)),
             Instant::now(),
@@ -769,9 +760,9 @@ fn b65_b66_real_server_window_opens_real_git_diff_from_timeline_row(cx: &mut Tes
     let _target = init_real_repo(&repo);
     let repo_text = repo.to_string_lossy().into_owned();
     let handle = start_real_worker(&home);
-    wait_real_connected(&handle);
+    let env_id = wait_real_connected(&handle);
     register_real_project(&handle, &repo);
-    let (window, mut visual) = open_window_with_handle(cx, home.path(), handle);
+    let (window, mut visual) = open_window_with_handle(cx, home.path(), Some(handle));
     let items = vec![
         user_item("u1", 1, "Update real file"),
         file_change_item(
@@ -783,6 +774,7 @@ fn b65_b66_real_server_window_opens_real_git_diff_from_timeline_row(cx: &mut Tes
     show_thread(
         &mut visual,
         window,
+        &env_id,
         &repo_text,
         run_projection("running", items),
     );

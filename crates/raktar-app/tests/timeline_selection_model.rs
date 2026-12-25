@@ -231,6 +231,7 @@ fn b62_a14_11_a14_07_model_reconciles_closed_tool_answered_approval_and_shrunk_s
 
     // Case 1: closing an open tool row clears selection in its vanished detail block.
     model.toggle_open_row("tool-1");
+    model.refresh_tool_details();
     let tool_blocks = model.row_selectable_blocks(
         model
             .rows()

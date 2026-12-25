@@ -280,11 +280,10 @@ impl TimelineModel {
         if !self.open_rows.remove(row_id) {
             self.open_rows.insert(row_id.to_string());
         }
-        self.refresh_tool_details();
         self.reconcile_selection_for_row(row_id);
     }
 
-    pub(crate) fn refresh_tool_details(&mut self) {
+    pub fn refresh_tool_details(&mut self) {
         let content_tag = self
             .content
             .as_ref()

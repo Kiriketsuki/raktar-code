@@ -505,3 +505,82 @@ fn b58_words_look_like_path_checks() {
         );
     }
 }
+
+#[test]
+fn b50_b52_b55_f1_control_chars_and_obfuscated_schemes() {
+    let options = unix_options();
+    for blocked in [
+        " JavaScript:alert(1)",
+        "java\tscript:alert(1)",
+        "java\nscript:alert(1)",
+        "java script:alert(1)",
+        "\u{0001}javascript:alert(1)",
+        "\u{0001}data:text/html,hi",
+        "da\tta:text/html,hi",
+        "java\tscript:alert(1)//x",
+        "vbscript:msgbox(1)",
+        "https://example.com/a\tb",
+        "https://example.com/a b",
+        "https://example.com/a\"b",
+        "\u{0001}https://example.com/ok",
+    ] {
+        assert_eq!(
+            classify_markdown_link(blocked, options),
+            LinkClassification::PlainText,
+            "expected plain text for {blocked:?}"
+        );
+    }
+    assert_eq!(
+        parse_inline_code_path("java\u{0001}script:foo/bar.rs", options),
+        None
+    );
+    assert_eq!(
+        parse_inline_code_path("src/main\u{0001}.rs:12", options),
+        None
+    );
+    assert_eq!(
+        scan_plain_text("See https://example.com/ok\u{0001}tail", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://example.com/ok".to_owned()),
+            PlainTextPiece::Text("\u{0001}tail".to_owned()),
+        ]
+    );
+    assert_eq!(
+        scan_plain_text("See https://example.com/a\"b", options),
+        vec![
+            PlainTextPiece::Text("See ".to_owned()),
+            PlainTextPiece::WebLink("https://example.com/a".to_owned()),
+            PlainTextPiece::Text("\"b".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn b52_b54_f5_known_file_names_case_sensitive() {
+    let options = unix_options();
+    assert_eq!(
+        classify_markdown_link("news:123", options),
+        LinkClassification::PlainText
+    );
+    for rejected in ["todo:1", "version:2", "build:42", "news:123"] {
+        assert_eq!(
+            parse_inline_code_path(rejected, options),
+            None,
+            "expected None for {rejected}"
+        );
+    }
+    let sentence = "Open /app/build now.";
+    assert_eq!(
+        scan_plain_text(sentence, options),
+        vec![PlainTextPiece::Text(sentence.to_owned())]
+    );
+    assert_eq!(
+        parse_inline_code_path("BUILD:42", options),
+        Some(expected_path("BUILD", Some(42), ":42"))
+    );
+    assert_eq!(
+        parse_inline_code_path("makefile:3", options),
+        Some(expected_path("makefile", Some(3), ":3"))
+    );
+}

@@ -467,3 +467,31 @@ fn b53_b54_b55_b56_b57_b58_a16_parser_extracts_paths_and_labels_across_message()
     let prepared = prepare_text(&parsed);
     assert_eq!(prepared.link_ids().len(), 7);
 }
+
+#[test]
+fn b50_b52_f1_parser_blocks_entity_obfuscated_and_control_schemes() {
+    let text = "[x1](java&#9;script:alert(1)) \
+                [x2](&#1;javascript:alert(1)) \
+                [x3](&#1;data:text/html,hi) \
+                [x4](da&#9;ta:text/html,hi) \
+                [x5](java&#9;script:alert(1)//x) \
+                [x6](vbscript:msgbox(1)) \
+                [x7](< JavaScript:alert(1)>) \
+                [x8](https://example.com/a&#9;b) \
+                [x9](<https://example.com/a b>) \
+                [x10](news:123)";
+    let parsed = parse_message_text(text, false);
+    let mut spans = Vec::new();
+    collect_all_spans(&parsed.blocks, &mut spans);
+    assert!(
+        spans.iter().all(|span| span.target.is_none()),
+        "obfuscated or control-char destinations must never become links or paths: {spans:?}"
+    );
+    let rendered = paragraph_text(&parsed);
+    for label in ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10"] {
+        assert!(
+            rendered.contains(label),
+            "expected plain text words {label} in {rendered:?}"
+        );
+    }
+}

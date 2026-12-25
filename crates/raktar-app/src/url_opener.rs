@@ -11,6 +11,7 @@ use crate::app_log_writer::log_event;
 
 const HTTP_PREFIX: &str = "http:";
 const HTTPS_PREFIX: &str = "https:";
+const ENCODED_DOUBLE_QUOTE: &str = "%22";
 const INVALID_URL_REASON: &str = "the address is not an allowed web link";
 const SPAWN_FAILED_REASON: &str = "could not start the system browser";
 const URL_OPEN_FAILED_EVENT: &str = "url_open_failed";
@@ -74,13 +75,16 @@ impl AppUrlOpener {
     }
 }
 
-/// Check that one address uses `http:` or `https:` with no control character or white space.
+/// Check that one address uses `http:` or `https:` with no control character, white space or quote.
 pub fn is_allowed_web_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.len() != url.len() {
         return false;
     }
-    if url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+    if url
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '"')
+    {
         return false;
     }
     starts_with_ascii_case(url, HTTP_PREFIX) || starts_with_ascii_case(url, HTTPS_PREFIX)
@@ -104,12 +108,13 @@ fn starts_with_ascii_case(text: &str, prefix: &str) -> bool {
 }
 
 fn build_system_command(url: &str) -> Command {
+    let safe_url = url.replace('"', ENCODED_DOUBLE_QUOTE);
     #[cfg(target_os = "windows")]
     {
         let mut command = Command::new(WINDOWS_OPENER_BIN);
         command
             .arg(WINDOWS_OPENER_ENTRY)
-            .arg(url)
+            .arg(&safe_url)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -120,7 +125,7 @@ fn build_system_command(url: &str) -> Command {
     {
         let mut command = Command::new(MACOS_OPENER_BIN);
         command
-            .arg(url)
+            .arg(&safe_url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -130,7 +135,7 @@ fn build_system_command(url: &str) -> Command {
     {
         let mut command = Command::new(UNIX_OPENER_BIN);
         command
-            .arg(url)
+            .arg(&safe_url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -168,6 +173,9 @@ mod tests {
         assert!(opener.open_url("file:///tmp/a.txt").is_err());
         assert!(opener.open_url("https://example.com/a\nb").is_err());
         assert!(opener.open_url("https://example.com/a b").is_err());
+        assert!(opener.open_url("https://example.com/a\"b").is_err());
+        assert!(opener.open_url("-https://example.com").is_err());
+        assert!(opener.open_url("-flag").is_err());
         assert!(opener.open_url("").is_err());
 
         let opened = seen.lock().expect("lock").clone();
@@ -181,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn b50_system_command_passes_url_as_direct_argument_without_shell() {
+    fn b50_f2_system_command_handles_ampersand_leading_dash_and_quotes() {
         let url = "https://example.com/a&b=1";
         let command = build_system_command(url);
         let program = command.get_program().to_string_lossy().into_owned();
@@ -194,5 +202,17 @@ mod tests {
         assert!(!program.eq_ignore_ascii_case("sh"));
         assert!(!program.eq_ignore_ascii_case("powershell"));
         assert_eq!(args.last().map(String::as_str), Some(url));
+
+        assert!(!is_allowed_web_url("-https://example.com"));
+        assert!(!is_allowed_web_url("https://example.com/a\"b"));
+        let quoted_command = build_system_command("https://example.com/a\"b");
+        let quoted_args: Vec<String> = quoted_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            quoted_args.last().map(String::as_str),
+            Some("https://example.com/a%22b")
+        );
     }
 }

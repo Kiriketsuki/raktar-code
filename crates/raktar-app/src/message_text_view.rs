@@ -46,6 +46,7 @@ pub struct MessageTextView {
     controls: BTreeMap<usize, BlockControls>,
     link_focuses: BTreeMap<usize, FocusHandle>,
     hovered_link: Option<usize>,
+    renders_own_hint: bool,
     table_scrolls: BTreeMap<usize, ScrollHandle>,
     table_columns: BTreeMap<usize, CachedTableWidths>,
     clock: ElapsedClock,
@@ -70,6 +71,7 @@ impl MessageTextView {
             controls: BTreeMap::new(),
             link_focuses: BTreeMap::new(),
             hovered_link: None,
+            renders_own_hint: true,
             table_scrolls: BTreeMap::new(),
             table_columns: BTreeMap::new(),
             clock,
@@ -83,6 +85,12 @@ impl MessageTextView {
 
     pub fn model(&self) -> &MessageTextModel {
         &self.model
+    }
+
+    /// Delegate link hint rendering to a host view such as TimelineView.
+    pub fn without_own_hint(mut self) -> Self {
+        self.renders_own_hint = false;
+        self
     }
 
     pub fn top_level_block_count(&self) -> usize {
@@ -196,9 +204,9 @@ impl MessageTextView {
             self.table_scrolls.entry(id).or_default();
         }
         self.table_columns.retain(|id, _| table_ids.contains(id));
-        let link_ids: Vec<usize> = self.model.prepared().link_ids().to_vec();
-        self.link_focuses.retain(|id, _| link_ids.contains(id));
-        for id in link_ids {
+        let link_count = self.model.prepared().link_ids().len();
+        self.link_focuses.retain(|&id, _| id < link_count);
+        for id in 0..link_count {
             self.link_focuses
                 .entry(id)
                 .or_insert_with(|| control_focus_handle(cx));
@@ -226,7 +234,9 @@ impl MessageTextView {
         if next != self.hovered_link {
             self.hovered_link = next;
             cx.emit(MessageTextEvent::HoverChanged);
-            cx.notify();
+            if self.renders_own_hint {
+                cx.notify();
+            }
         }
     }
 
@@ -331,6 +341,37 @@ impl MessageTextView {
 
     fn on_pointer_up(&mut self) {
         self.model.finish_selection();
+    }
+
+    pub(crate) fn begin_text_selection(
+        &mut self,
+        block_id: usize,
+        index: usize,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let had_selection = self.model.selection().is_some();
+        self.model.begin_selection(block_id, index, text);
+        if had_selection {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn extend_text_selection(
+        &mut self,
+        block_id: usize,
+        index: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_selecting() {
+            return;
+        }
+        if self.model.extend_selection(block_id, index, text) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn render_block_at(
@@ -479,7 +520,10 @@ impl Render for MessageTextView {
             window,
             &mut children,
         );
-        let hint = self.active_link_hint(window);
+        let hint = self
+            .renders_own_hint
+            .then(|| self.active_link_hint(window))
+            .flatten();
         let mut root = self.view_element(children, palette, cx).relative();
         if let Some(hint) = hint {
             root = root.child(
@@ -690,28 +734,21 @@ pub(crate) fn selectable_text(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                window.focus(&this.focus_handle, cx);
                 let index = match down_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
                 };
-                let had_selection = this.model.selection().is_some();
-                this.model.begin_selection(block_id, index, &down_text);
-                if had_selection {
-                    cx.notify();
-                }
+                this.begin_text_selection(block_id, index, &down_text, window, cx);
             }),
         )
         .on_mouse_move(
             cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button != Some(MouseButton::Left) || !this.model.is_selecting() {
+                if event.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
                 let index = match move_layout.index_for_position(event.position) {
                     Ok(index) | Err(index) => index,
                 };
-                if this.model.extend_selection(block_id, index, &move_text) {
-                    cx.notify();
-                }
+                this.extend_text_selection(block_id, index, &move_text, cx);
             }),
         )
         .child(styled);

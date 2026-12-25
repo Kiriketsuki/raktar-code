@@ -50,6 +50,7 @@ impl PreparedLinkTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreparedPart {
     Text {
+        byte_offset: usize,
         text: Arc<str>,
         runs: Vec<PreparedRun>,
     },
@@ -207,36 +208,25 @@ fn build_inline_parts(spans: &[Span], state: &mut PrepareState) -> Vec<PreparedP
     let mut parts = Vec::new();
     let mut plain_text = String::new();
     let mut plain_runs = Vec::new();
+    let mut leaf_offset = 0usize;
+    let mut plain_start = 0usize;
     let mut index = 0usize;
     while let Some(span) = spans.get(index) {
         if let Some(target) = &span.target {
-            flush_plain_part(&mut plain_text, &mut plain_runs, &mut parts);
-            let group = span.link_group;
-            let mut label = span.text.clone();
-            let style = span_style(span.style);
-            let mut next = index.saturating_add(1);
-            while let Some(other) = spans.get(next) {
-                if group.is_some() && other.link_group == group {
-                    label.push_str(&other.text);
-                    next = next.saturating_add(1);
-                } else {
-                    break;
-                }
-            }
-            let prepared_target = to_prepared_target(target);
-            let link_id = state.take_link_id(prepared_target.hint().clone());
-            parts.push(PreparedPart::Link {
-                link_id,
-                text: Arc::from(label),
-                style,
-                target: prepared_target,
-            });
+            flush_plain_part(plain_start, &mut plain_text, &mut plain_runs, &mut parts);
+            let (part, next, added) = take_link_part(spans, index, target, state);
+            leaf_offset = leaf_offset.saturating_add(added);
+            parts.push(part);
             index = next;
             continue;
+        }
+        if plain_text.is_empty() {
+            plain_start = leaf_offset;
         }
         let start = plain_text.len();
         plain_text.push_str(&span.text);
         let end = plain_text.len();
+        leaf_offset = leaf_offset.saturating_add(span.text.len());
         if start < end {
             plain_runs.push(PreparedRun {
                 range: start..end,
@@ -245,11 +235,63 @@ fn build_inline_parts(spans: &[Span], state: &mut PrepareState) -> Vec<PreparedP
         }
         index = index.saturating_add(1);
     }
-    flush_plain_part(&mut plain_text, &mut plain_runs, &mut parts);
+    flush_plain_part(plain_start, &mut plain_text, &mut plain_runs, &mut parts);
     parts
 }
 
-fn flush_plain_part(text: &mut String, runs: &mut Vec<PreparedRun>, parts: &mut Vec<PreparedPart>) {
+fn take_link_part(
+    spans: &[Span],
+    index: usize,
+    target: &SpanTarget,
+    state: &mut PrepareState,
+) -> (PreparedPart, usize, usize) {
+    let Some(first) = spans.get(index) else {
+        let prepared_target = to_prepared_target(target);
+        let link_id = state.take_link_id(prepared_target.hint().clone());
+        return (
+            PreparedPart::Link {
+                link_id,
+                text: Arc::from(""),
+                style: RunStyle::default(),
+                target: prepared_target,
+            },
+            index.saturating_add(1),
+            0,
+        );
+    };
+    let group = first.link_group;
+    let mut label = first.text.clone();
+    let style = span_style(first.style);
+    let mut next = index.saturating_add(1);
+    while let Some(other) = spans.get(next) {
+        if group.is_some() && other.link_group == group {
+            label.push_str(&other.text);
+            next = next.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+    let len = label.len();
+    let prepared_target = to_prepared_target(target);
+    let link_id = state.take_link_id(prepared_target.hint().clone());
+    (
+        PreparedPart::Link {
+            link_id,
+            text: Arc::from(label),
+            style,
+            target: prepared_target,
+        },
+        next,
+        len,
+    )
+}
+
+fn flush_plain_part(
+    byte_offset: usize,
+    text: &mut String,
+    runs: &mut Vec<PreparedRun>,
+    parts: &mut Vec<PreparedPart>,
+) {
     if text.is_empty() {
         return;
     }
@@ -257,6 +299,7 @@ fn flush_plain_part(text: &mut String, runs: &mut Vec<PreparedRun>, parts: &mut 
     let mut taken_runs = std::mem::take(runs);
     fill_gaps(taken_text.len(), &mut taken_runs);
     parts.push(PreparedPart::Text {
+        byte_offset,
         text: Arc::from(taken_text),
         runs: taken_runs,
     });

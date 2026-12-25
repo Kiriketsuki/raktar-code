@@ -3,6 +3,7 @@
 pub use crate::message_text_link_lists::{
     KNOWN_FILE_ENDINGS, KNOWN_FILE_NAMES, KNOWN_HOST_TLDS, KNOWN_TOP_FOLDERS,
 };
+use crate::message_text_link_lists::{has_known_host_tld, is_known_file_name, is_known_top_folder};
 
 pub const WEB_SCHEMES: &[&str] = &["http:", "https:"];
 pub const INERT_SCHEMES: &[&str] = &["mailto:", "irc:", "ircs:", "xmpp:"];
@@ -86,13 +87,22 @@ pub fn split_line_target(input: &str) -> (&str, Option<u32>, &str) {
 
 /// Classifies a Markdown link destination under B50, B52, B53, B56 and B57.
 pub fn classify_markdown_link(destination: &str, options: LinkParseOptions) -> LinkClassification {
-    let trimmed = destination.trim();
+    if destination.chars().any(char::is_control) {
+        return LinkClassification::PlainText;
+    }
+    let trimmed = destination.trim_matches(|ch: char| ch.is_whitespace() || ch.is_control());
     if trimmed.is_empty() {
         return LinkClassification::Inert {
             address: String::new(),
         };
     }
+    if has_obfuscated_scheme(trimmed) {
+        return LinkClassification::PlainText;
+    }
     if starts_with_any_ci(trimmed, WEB_SCHEMES) {
+        if !is_valid_web_destination(trimmed) {
+            return LinkClassification::PlainText;
+        }
         return LinkClassification::Web {
             url: trimmed.to_owned(),
         };
@@ -119,7 +129,7 @@ pub fn classify_markdown_link(destination: &str, options: LinkParseOptions) -> L
 
 /// Parses inline code as a path target under B53, B54, B55 and B57.
 pub fn parse_inline_code_path(code: &str, options: LinkParseOptions) -> Option<PathTarget> {
-    if code.is_empty() || code.chars().any(char::is_whitespace) {
+    if code.is_empty() || code.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return None;
     }
     if starts_with_host_name(code) || starts_with_env_var(code) {
@@ -184,7 +194,11 @@ pub fn scan_plain_text(text: &str, options: LinkParseOptions) -> Vec<PlainTextPi
 /// Returns true when the visible words of a link look like a path.
 pub fn words_look_like_path(words: &str, options: LinkParseOptions) -> bool {
     let trimmed = words.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return false;
     }
     if parse_inline_code_path(trimmed, options).is_some() {
@@ -300,7 +314,9 @@ fn match_bare_web_url(rest: &str) -> Option<usize> {
         .iter()
         .copied()
         .find(|candidate| starts_with_ci(rest, candidate))?;
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let end = rest
+        .find(|ch: char| ch.is_whitespace() || ch.is_control() || ch == '"')
+        .unwrap_or(rest.len());
     let raw = rest.get(..end)?;
     let trimmed = strip_trailing_punctuation(raw);
     if trimmed.len() <= prefix.len() {
@@ -315,7 +331,9 @@ fn match_plain_text_path(rest: &str, options: LinkParseOptions) -> Option<(PathT
     if !is_win_drive && !is_abs_slash {
         return None;
     }
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let end = rest
+        .find(|ch: char| ch.is_whitespace() || ch.is_control())
+        .unwrap_or(rest.len());
     let raw = rest.get(..end)?;
     let trimmed = strip_trailing_punctuation(raw);
     let (path, line, line_suffix) = split_line_target(trimmed);
@@ -537,6 +555,38 @@ fn starts_with_disallowed_scheme(text: &str) -> bool {
         && is_known_file_name(path))
 }
 
+fn is_valid_web_destination(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"')
+}
+
+fn has_obfuscated_scheme(text: &str) -> bool {
+    let Some((before_colon, _)) = text.split_once(':') else {
+        return false;
+    };
+    if !before_colon
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    let mut cleaned = String::new();
+    for ch in before_colon.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let bytes = cleaned.as_bytes();
+    bytes.len() > 1
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes
+            .iter()
+            .skip(1)
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+}
+
 fn extract_scheme(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let first = bytes.first()?;
@@ -649,29 +699,6 @@ fn is_ipv4(host: &str) -> bool {
     count == IPV4_PART_COUNT
 }
 
-fn has_known_host_tld(host: &str) -> bool {
-    if !host.contains('.') {
-        return false;
-    }
-    let mut last_label = "";
-    for label in host.split('.') {
-        if !is_valid_host_label(label) {
-            return false;
-        }
-        last_label = label;
-    }
-    contains_ci(KNOWN_HOST_TLDS, last_label)
-}
-
-fn is_valid_host_label(label: &str) -> bool {
-    let bytes = label.as_bytes();
-    bytes.first().is_some_and(|&byte| byte != b'-')
-        && bytes.last().is_some_and(|&byte| byte != b'-')
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-}
-
 fn is_version_number(segment: &str) -> bool {
     let trimmed = strip_version_prefix(segment);
     let base = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
@@ -690,30 +717,6 @@ fn strip_version_prefix(segment: &str) -> &str {
         .strip_prefix(['v', 'V'])
         .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
         .unwrap_or(segment)
-}
-
-fn is_known_top_folder(segment: &str) -> bool {
-    contains_ci(KNOWN_TOP_FOLDERS, segment)
-}
-
-fn is_known_file_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    if contains_ci(KNOWN_FILE_NAMES, name) {
-        return true;
-    }
-    let Some(dot_index) = name.rfind('.').filter(|&index| index > 0) else {
-        return false;
-    };
-    let Some(ending) = name.get(dot_index + 1..).filter(|ext| !ext.is_empty()) else {
-        return false;
-    };
-    contains_ci(KNOWN_FILE_ENDINGS, ending)
-}
-
-fn contains_ci(list: &[&str], value: &str) -> bool {
-    list.iter().any(|item| item.eq_ignore_ascii_case(value))
 }
 
 fn has_path_separator(text: &str) -> bool {

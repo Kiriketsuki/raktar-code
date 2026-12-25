@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, FontStyle, FontWeight, HighlightStyle, Role,
-    SharedString, Stateful, StrikethroughStyle, StyledText, div, px, rgb,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, FontStyle, FontWeight, HighlightStyle,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Role, SharedString, Stateful, StrikethroughStyle,
+    StyledText, div, px, rgb,
 };
 
-use crate::control_look::{ControlLook, apply_control_look};
+use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
 use crate::message_text_prepared::{
     PreparedLeaf, PreparedLinkTarget, PreparedPart, PreparedRun, RunStyle,
 };
@@ -31,7 +32,7 @@ pub(crate) fn render_inline_leaf(
         .parts
         .iter()
         .enumerate()
-        .map(|(part_index, part)| render_part(block_id, part_index, part, state, cx))
+        .map(|(part_index, part)| render_part(block_id, part_index, &leaf.text, part, state, cx))
         .collect();
     div()
         .id(("message-text-inline-flow", block_id))
@@ -66,13 +67,26 @@ pub(crate) fn render_link_hint(hint: &str, palette: Palette) -> Stateful<Div> {
 fn render_part(
     block_id: usize,
     part_index: usize,
+    leaf_text: &Arc<str>,
     part: &PreparedPart,
     state: &RenderState,
     cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
     match part {
-        PreparedPart::Text { text, runs } => {
-            render_text_piece(block_id, part_index, text, runs, state.palette)
+        PreparedPart::Text {
+            byte_offset,
+            text,
+            runs,
+        } => {
+            let piece = TextPieceRef {
+                block_id,
+                part_index,
+                byte_offset: *byte_offset,
+                leaf_text,
+                text,
+                runs,
+            };
+            render_text_piece(piece, state, cx)
         }
         PreparedPart::Link {
             link_id,
@@ -83,32 +97,121 @@ fn render_part(
     }
 }
 
-fn render_text_piece(
+struct TextPieceRef<'a> {
     block_id: usize,
     part_index: usize,
-    text: &Arc<str>,
-    runs: &[PreparedRun],
-    palette: Palette,
+    byte_offset: usize,
+    leaf_text: &'a Arc<str>,
+    text: &'a Arc<str>,
+    runs: &'a [PreparedRun],
+}
+
+fn render_text_piece(
+    piece: TextPieceRef<'_>,
+    state: &RenderState,
+    cx: &mut Context<MessageTextView>,
 ) -> AnyElement {
+    let selection = shifted_selection(
+        state.model.selection_range(piece.block_id),
+        piece.byte_offset,
+        piece.text.len(),
+    );
+    let highlights = piece_highlights(piece.runs, selection.as_ref(), state.palette);
+    let label = SharedString::from(piece.text.clone());
+    let styled = StyledText::new(label.clone()).with_highlights(highlights);
+    let layout = styled.layout().clone();
+    let block_id = piece.block_id;
+    let part_index = piece.part_index;
+    let base = div()
+        .id(format!("message-text-part-{block_id}-{part_index}"))
+        .debug_selector(move || format!("message-text-part-{block_id}-{part_index}"))
+        .role(Role::Label)
+        .aria_value(label)
+        .max_w_full()
+        .child(styled);
+    let interactive = attach_piece_selection(
+        base,
+        layout,
+        block_id,
+        piece.byte_offset,
+        piece.leaf_text.clone(),
+        cx,
+    );
+    apply_selectable_text_cursor(interactive).into_any_element()
+}
+
+fn piece_highlights(
+    runs: &[PreparedRun],
+    selection: Option<&Range<usize>>,
+    palette: Palette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut highlights = Vec::new();
     for run in runs {
         push_styled_range(
             &mut highlights,
             run.range.clone(),
             run_highlight(run.style, palette),
-            None,
+            selection,
             palette,
         );
     }
-    let label = SharedString::from(text.clone());
-    let styled = StyledText::new(label.clone()).with_highlights(highlights);
-    div()
-        .id(format!("message-text-part-{block_id}-{part_index}"))
-        .role(Role::Label)
-        .aria_value(label)
-        .max_w_full()
-        .child(styled)
-        .into_any_element()
+    highlights
+}
+
+fn attach_piece_selection(
+    element: Stateful<Div>,
+    layout: gpui::TextLayout,
+    block_id: usize,
+    byte_offset: usize,
+    leaf_text: Arc<str>,
+    cx: &mut Context<MessageTextView>,
+) -> Stateful<Div> {
+    let down_layout = layout.clone();
+    let down_text = leaf_text.clone();
+    element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                let index = match down_layout.index_for_position(event.position) {
+                    Ok(index) | Err(index) => index,
+                };
+                this.begin_text_selection(
+                    block_id,
+                    byte_offset.saturating_add(index),
+                    &down_text,
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let index = match layout.index_for_position(event.position) {
+                    Ok(index) | Err(index) => index,
+                };
+                this.extend_text_selection(
+                    block_id,
+                    byte_offset.saturating_add(index),
+                    &leaf_text,
+                    cx,
+                );
+            }),
+        )
+}
+
+fn shifted_selection(
+    selection: Option<Range<usize>>,
+    byte_offset: usize,
+    len: usize,
+) -> Option<Range<usize>> {
+    let range = selection?;
+    let end = byte_offset.saturating_add(len);
+    let start = range.start.max(byte_offset);
+    let clamped_end = range.end.min(end);
+    (start < clamped_end).then(|| (start - byte_offset)..(clamped_end - byte_offset))
 }
 
 fn render_link_piece(

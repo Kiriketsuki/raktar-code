@@ -216,7 +216,6 @@ pub const TABLE_CELL_PADDING_Y: f32 = 4.0;
 pub const TABLE_CELL_BORDER_WIDTH: f32 = 1.0;
 pub const LIST_MARKER_GAP: f32 = 6.0;
 pub const STRIKETHROUGH_THICKNESS: f32 = 1.0;
-pub const LINK_UNDERLINE_THICKNESS: f32 = 1.0;
 pub const LINK_PILL_PADDING_X: f32 = 4.0;
 pub const LINK_PILL_RADIUS: f32 = 3.0;
 pub const LINK_HINT_MAX_WIDTH: f32 = 560.0;

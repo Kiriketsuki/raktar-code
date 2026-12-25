@@ -10,7 +10,8 @@ pub const KNOWN_TOP_FOLDERS: &[&str] = &[
 
 #[rustfmt::skip]
 pub const KNOWN_FILE_NAMES: &[&str] = &[
-    "Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "Justfile", "Rakefile", "Gemfile",
+    "Makefile", "makefile", "GNUmakefile", "Dockerfile", "dockerfile", "Containerfile",
+    "containerfile", "Justfile", "justfile", "Rakefile", "rakefile", "Gemfile", "gemfile",
     "Procfile", "Vagrantfile", "Brewfile", "Podfile", "Fastfile", "Jenkinsfile", "Tiltfile",
     "Earthfile", "Taskfile", "Caddyfile", "BUILD", "WORKSPACE", "MODULE", "LICENSE", "LICENCE",
     "COPYING", "NOTICE", "AUTHORS", "CONTRIBUTORS", "README", "CHANGELOG", "HISTORY", "NEWS",
@@ -47,3 +48,50 @@ pub const KNOWN_HOST_TLDS: &[&str] = &[
     "biz", "me", "uk", "de", "fr", "jp", "cn", "au", "ca", "nl", "eu", "gg", "xyz", "cloud",
     "local", "localhost", "internal", "arpa",
 ];
+
+pub(crate) fn is_known_top_folder(segment: &str) -> bool {
+    contains_ci(KNOWN_TOP_FOLDERS, segment)
+}
+
+pub(crate) fn is_known_file_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if KNOWN_FILE_NAMES.contains(&name) {
+        return true;
+    }
+    let Some(dot_index) = name.rfind('.').filter(|&index| index > 0) else {
+        return false;
+    };
+    let Some(ending) = name.get(dot_index + 1..).filter(|ext| !ext.is_empty()) else {
+        return false;
+    };
+    contains_ci(KNOWN_FILE_ENDINGS, ending)
+}
+
+pub(crate) fn has_known_host_tld(host: &str) -> bool {
+    if !host.contains('.') {
+        return false;
+    }
+    let mut last_label = "";
+    for label in host.split('.') {
+        if !is_valid_host_label(label) {
+            return false;
+        }
+        last_label = label;
+    }
+    contains_ci(KNOWN_HOST_TLDS, last_label)
+}
+
+fn is_valid_host_label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    bytes.first().is_some_and(|&byte| byte != b'-')
+        && bytes.last().is_some_and(|&byte| byte != b'-')
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+}
+
+fn contains_ci(list: &[&str], value: &str) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(value))
+}

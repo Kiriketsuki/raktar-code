@@ -11,6 +11,7 @@ use gpui::{
     VisualTestContext, point, px,
 };
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
+use raktar_app::message_text_view::{MessageTextEvent, MessageTextView};
 use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadData, ThreadRow};
 use raktar_app::shell_runner::ShellHandle;
 use raktar_app::storage::FileStateStore;
@@ -27,6 +28,18 @@ const MAX_TAB_STEPS: usize = 80;
 const LONG_PARAGRAPH_COUNT: usize = 36;
 const WHEEL_SCROLL_STEP: f32 = 420.0;
 const MAX_WHEEL_STEPS: usize = 80;
+const DRAG_INSET: f32 = 2.0;
+
+fn copy_shortcut() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "cmd-c"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "ctrl-c"
+    }
+}
 
 fn install_recording_opener(cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> {
     let opened = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -274,9 +287,12 @@ fn b50_b51_b52_a15_web_links_hint_hover_focus_click_mailto_and_javascript(cx: &m
         &["https://real.example.org/docs"]
     );
 
-    // Click bare web URL: system opener gets it.
-    let bare = support::bounds_of(&mut visual, "message-text-link-1").expect("bare link");
-    visual.simulate_click(bare.center(), Modifiers::none());
+    // Move keyboard focus with Tab onto the bare web URL and activate with Space.
+    assert!(
+        tab_until_hint(&mut visual, "https://bare.example.net/page"),
+        "Tab must reach the bare web link and show its hint"
+    );
+    support::press(&mut visual, "space");
     support::draw(&mut visual);
     assert_eq!(
         opened.lock().expect("lock").as_slice(),
@@ -286,11 +302,24 @@ fn b50_b51_b52_a15_web_links_hint_hover_focus_click_mailto_and_javascript(cx: &m
         ]
     );
 
+    // Click bare web URL: system opener gets it again.
+    let bare = support::bounds_of(&mut visual, "message-text-link-1").expect("bare link");
+    visual.simulate_click(bare.center(), Modifiers::none());
+    support::draw(&mut visual);
+    assert_eq!(
+        opened.lock().expect("lock").as_slice(),
+        &[
+            "https://real.example.org/docs",
+            "https://bare.example.net/page",
+            "https://bare.example.net/page",
+        ]
+    );
+
     // Click mailto link: opens nothing.
     let mail = support::bounds_of(&mut visual, "message-text-link-2").expect("mail link");
     visual.simulate_click(mail.center(), Modifiers::none());
     support::draw(&mut visual);
-    assert_eq!(opened.lock().expect("lock").len(), 2);
+    assert_eq!(opened.lock().expect("lock").len(), 3);
 }
 
 #[gpui::test]
@@ -405,4 +434,146 @@ fn b51_b58_b59_long_message_below_fold_scroll_tab_hint_and_press(cx: &mut TestAp
     let active = state.active_tab().expect("active preview tab");
     assert_eq!(active.title(), "target.rs");
     assert_eq!(active.preview_line_target(), Some(18));
+}
+
+fn thread_with_reasoning_link(reasoning_text: &str) -> ThreadData {
+    ThreadData {
+        thread_id: "t1".to_string(),
+        revision: 1,
+        phase: ThreadPhase::Live,
+        has_projection: true,
+        failure: None,
+        absent: false,
+        title: Some("Reasoning links".to_string()),
+        note: None,
+        projection: Some(Arc::new(json!({
+            "thread": { "thread_id": "t1", "title": "Reasoning links" },
+            "runs": [
+                { "run_id": "r1", "thread_id": "t1", "ordinal": 1, "status": "completed" }
+            ],
+            "pending_requests": [],
+            "items": [
+                {
+                    "item_id": "reason-1",
+                    "thread_id": "t1",
+                    "run_id": "r1",
+                    "ordinal": 1,
+                    "type": "reasoning",
+                    "status": "completed",
+                    "body": {
+                        "text": reasoning_text,
+                        "created_at": "2026-12-24T10:00:00Z"
+                    },
+                    "updated_at": "2026-12-24T10:00:01Z"
+                }
+            ]
+        }))),
+        item_overrides: None,
+    }
+}
+
+#[gpui::test]
+fn b14_b48_b51_f3_reasoning_row_shows_single_link_hint(cx: &mut TestAppContext) {
+    let _opened = install_recording_opener(cx);
+    let (_dir, window, mut visual) = open_thread_window(cx, "reasoning-hint", "Plain message.");
+    let data = thread_with_reasoning_link(
+        "Check [https://safe.example.com](https://real.example.org/thought) first.",
+    );
+    with_main_view(&mut visual, window, |view, _window, cx| {
+        view.apply_thread_data(Some(data), cx);
+        view.open_timeline_rows(&["reason-1".to_string()], cx);
+    });
+    for _ in 0..4 {
+        support::draw(&mut visual);
+    }
+
+    let link = support::bounds_of(&mut visual, "message-text-link-0").expect("reasoning link");
+    visual.simulate_mouse_move(link.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(&mut visual);
+    let hover_tooltips = a11y_nodes_with_role(&support::a11y_tree(&mut visual), "Tooltip");
+    assert_eq!(hover_tooltips.len(), 1, "expected one tooltip on hover");
+    assert_eq!(hover_tooltips[0].0, "https://real.example.org/thought");
+
+    visual.simulate_mouse_move(
+        point(px(2.0), px(2.0)),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    support::draw(&mut visual);
+    assert!(a11y_nodes_with_role(&support::a11y_tree(&mut visual), "Tooltip").is_empty());
+
+    assert!(
+        tab_until_hint(&mut visual, "https://real.example.org/thought"),
+        "Tab must focus the link inside the open reasoning row"
+    );
+    let focus_tooltips = a11y_nodes_with_role(&support::a11y_tree(&mut visual), "Tooltip");
+    assert_eq!(focus_tooltips.len(), 1, "expected one tooltip on focus");
+    assert_eq!(focus_tooltips[0].0, "https://real.example.org/thought");
+}
+
+#[gpui::test]
+fn b51_f4_hosted_hover_emits_without_notifying_source_observers(cx: &mut TestAppContext) {
+    let observes = Arc::new(Mutex::new(0usize));
+    let hover_events = Arc::new(Mutex::new(0usize));
+    let obs_counter = Arc::clone(&observes);
+    let hover_counter = Arc::clone(&hover_events);
+    let (view, visual) = cx.add_window_view(|_window, cx| {
+        MessageTextView::new(
+            "Visit [docs](https://real.example.org/docs) now.",
+            false,
+            cx,
+        )
+        .without_own_hint()
+    });
+    visual.update(|_window, cx| {
+        cx.observe(&view, move |_entity, _cx| {
+            *obs_counter.lock().expect("observe lock") += 1;
+        })
+        .detach();
+        cx.subscribe(&view, move |_entity, event: &MessageTextEvent, _cx| {
+            if matches!(event, MessageTextEvent::HoverChanged) {
+                *hover_counter.lock().expect("hover lock") += 1;
+            }
+        })
+        .detach();
+    });
+    for _ in 0..4 {
+        support::draw(visual);
+    }
+    *observes.lock().expect("observe lock") = 0;
+
+    let link = support::bounds_of(visual, "message-text-link-0").expect("hosted link");
+    visual.simulate_mouse_move(link.center(), None::<MouseButton>, Modifiers::none());
+    support::draw(visual);
+
+    assert_eq!(*hover_events.lock().expect("hover lock"), 1);
+    assert_eq!(*observes.lock().expect("observe lock"), 0);
+    assert!(a11y_nodes_with_role(&support::a11y_tree(visual), "Tooltip").is_empty());
+}
+
+#[gpui::test]
+fn b62_f6_drag_selection_and_copy_beside_link(cx: &mut TestAppContext) {
+    let _opened = install_recording_opener(cx);
+    let message = "See `src/main.rs:12` for details here.";
+    let (_dir, _window, mut visual) = open_thread_window(cx, "drag-beside-link", message);
+
+    let part = support::bounds_of(&mut visual, "message-text-part-0-2")
+        .expect("plain text piece beside link");
+    let start = point(part.origin.x + px(DRAG_INSET), part.center().y);
+    let end = point(part.right() - px(DRAG_INSET), part.center().y);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    support::draw(&mut visual);
+
+    visual.simulate_keystrokes(copy_shortcut());
+    support::draw(&mut visual);
+    let copied = visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied selection beside link");
+    assert!(
+        copied.contains("details"),
+        "expected copied text beside link to include details, got {copied:?}"
+    );
 }

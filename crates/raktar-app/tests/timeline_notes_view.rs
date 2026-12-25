@@ -608,13 +608,20 @@ fn e10_a11_unknown_item_kind_skips_row_and_keeps_order(cx: &mut TestAppContext) 
     assert!(!tree.contains("secret widget"));
 }
 
+fn long_note_runs() -> Vec<Value> {
+    (1..=(LONG_NOTE_MESSAGE_COUNT / 2))
+        .map(|index| run_value(&format!("r{index}"), index as u64, "completed"))
+        .collect()
+}
+
 fn long_note_items() -> Vec<Value> {
     (1..=LONG_NOTE_MESSAGE_COUNT)
         .map(|index| {
             let role = if index % 2 == 1 { "user" } else { "assistant" };
+            let run_id = format!("r{}", index.div_ceil(2));
             let id = format!("m{index}");
             let text = format!("Long thread message {index}");
-            message(&id, "r1", role, index as u64, "completed", &text)
+            message(&id, &run_id, role, index as u64, "completed", &text)
         })
         .collect()
 }
@@ -670,18 +677,18 @@ fn assert_note_row_layout(visual: &mut VisualTestContext, body_before: Bounds<Pi
 #[gpui::test]
 fn note_row_keeps_list_height_and_last_row_visible(cx: &mut TestAppContext) {
     let (window, mut visual) = open_window(cx);
-    let runs = vec![run_value("r1", 1, "completed")];
+    visual.simulate_resize(size(
+        px(LONG_NOTE_WINDOW_WIDTH),
+        px(LONG_NOTE_WINDOW_HEIGHT),
+    ));
+    draw(&mut visual);
+    let runs = long_note_runs();
     let items = long_note_items();
     open_thread(
         &mut visual,
         window,
         thread_data(1, None, runs.clone(), items.clone()),
     );
-    visual.simulate_resize(size(
-        px(LONG_NOTE_WINDOW_WIDTH),
-        px(LONG_NOTE_WINDOW_HEIGHT),
-    ));
-    draw(&mut visual);
     let body_before = visual
         .debug_bounds(TIMELINE_BODY_SELECTOR)
         .expect("timeline body before note");

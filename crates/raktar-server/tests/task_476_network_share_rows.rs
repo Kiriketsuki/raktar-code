@@ -60,6 +60,8 @@ const SHARE_NOTE_RELATIVE: &str = "notes/a.md";
 #[cfg(windows)]
 const SHARE_NOTE_FULL: &str = r"\\SERVER-476\SHARE-476\PROJECT\sub\..\notes\a.md";
 #[cfg(windows)]
+const SHARE_NOTE_FORWARD_SLASH: &str = "//server-476/share-476/project/notes/a.md";
+#[cfg(windows)]
 const SHARE_NOTE_CANONICAL: &str = r"\\?\unc\server-476\share-476\project\notes\a.md";
 #[cfg(windows)]
 const SHARE_NOTE_TEXT: &str = "share relative text";
@@ -399,6 +401,14 @@ async fn task_476_16_a20_05_windows_network_share_project_reads_relative_and_ful
     );
     assert_share_note_reply(&full, SHARE_NOTE_FULL);
 
+    let forward_slash = post_content(
+        rig.port,
+        SESSION_TOKEN,
+        SHARE_PROJECT_FOLDER,
+        SHARE_NOTE_FORWARD_SLASH,
+    );
+    assert_share_note_reply(&forward_slash, SHARE_NOTE_FORWARD_SLASH);
+
     let large = post_content(
         rig.port,
         SESSION_TOKEN,
@@ -470,6 +480,9 @@ async fn task_476_16_a21_05_a25_04_mapped_network_drive_absolute_path_reads_file
     );
     assert_eq!(response.status, 200);
     let body = response.json();
+    assert_eq!(body["version"], 1);
+    assert_eq!(body["kind"], "reply");
+    assert_eq!(body["name"], FILE_CONTENT_READ);
     let payload = &body["payload"];
     assert_eq!(payload["file_path"], MAPPED_DRIVE_PATH);
     assert_eq!(payload["contents"], MAPPED_TEXT);

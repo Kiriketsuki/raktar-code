@@ -25,6 +25,9 @@ const FIELD_PATHS_UNKNOWN: &str = "paths_unknown";
 const FIELD_REASON: &str = "reason";
 const FIELD_STARTED_AT: &str = "started_at";
 const FIELD_COMPLETED_AT: &str = "completed_at";
+const FIELD_APPROVAL_DECISION: &str = "approval_decision";
+const FIELD_TOOL_ITEM_ID: &str = "tool_item_id";
+const COMPLETED_BODY_EXTRA_FIELDS: usize = 2;
 
 /// Reason that ends one approval request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,7 @@ pub struct ApprovalRequestPending {
     pub detail: String,
     pub paths_unknown: bool,
     pub reason: Option<String>,
+    pub tool_item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +261,15 @@ fn request_row_item(
     if let Some(reason) = &input.reason {
         fields.push((FIELD_REASON.to_string(), Value::Text(reason.clone())));
     }
+    if let Some(tool_item_id) = input.tool_item_id.as_deref() {
+        let trimmed = trim_white_space(tool_item_id);
+        if !trimmed.is_empty() {
+            fields.push((
+                FIELD_TOOL_ITEM_ID.to_string(),
+                Value::Text(stored_activity_item_id(trimmed)),
+            ));
+        }
+    }
     ActivityItemRecord {
         item_id: approval_request_row_id(request_id),
         thread_id: run.thread_id.clone(),
@@ -399,7 +412,7 @@ pub(crate) fn end_pending_request(
         let ordinal = item.ordinal;
         item.status = reason.row_status().to_string();
         item.updated_at = builder.occurred_at.clone();
-        item.body = complete_row_body(&item.body, &builder.occurred_at);
+        item.body = complete_row_body(&item.body, &builder.occurred_at, reason.approval_decision());
         emit_request_row(builder, thread_id, &existing.run_id, item)?;
         if let Some(request) = builder.state.approval_requests.get_mut(request_id) {
             request.place = Some(ordinal);
@@ -411,17 +424,17 @@ pub(crate) fn end_pending_request(
     Ok(())
 }
 
-fn complete_row_body(body: &Value, completed_at: &str) -> Value {
+fn complete_row_body(body: &Value, completed_at: &str, approval_decision: Option<&str>) -> Value {
     let Value::Record(fields) = body else {
         return body.clone();
     };
-    let mut next = Vec::with_capacity(fields.len().saturating_add(1));
+    let mut next = Vec::with_capacity(fields.len().saturating_add(COMPLETED_BODY_EXTRA_FIELDS));
     let mut replaced = false;
     for (name, value) in fields {
         if name == FIELD_COMPLETED_AT {
             next.push((name.clone(), Value::Text(completed_at.to_string())));
             replaced = true;
-        } else {
+        } else if name != FIELD_APPROVAL_DECISION {
             next.push((name.clone(), value.clone()));
         }
     }
@@ -429,6 +442,12 @@ fn complete_row_body(body: &Value, completed_at: &str) -> Value {
         next.push((
             FIELD_COMPLETED_AT.to_string(),
             Value::Text(completed_at.to_string()),
+        ));
+    }
+    if let Some(decision) = approval_decision {
+        next.push((
+            FIELD_APPROVAL_DECISION.to_string(),
+            Value::Text(decision.to_string()),
         ));
     }
     Value::Record(next)

@@ -183,6 +183,7 @@ mod tests {
             against_paths: ChangedPaths::Known(Vec::new()),
             readable_paths: Vec::new(),
             paths_unknown: false,
+            tool_item_id: None,
             status,
         }
     }

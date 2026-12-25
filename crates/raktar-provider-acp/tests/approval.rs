@@ -3,8 +3,8 @@ mod support;
 use std::path::Path;
 
 use agent_client_protocol::v1::schema::{
-    PermissionOptionKind, RequestPermissionOutcome, SessionUpdate, StopReason, ToolCallId,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    PermissionOptionKind, RequestPermissionOutcome, SessionUpdate, StopReason, ToolCall,
+    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use futures::channel::oneshot;
 use raktar_provider_acp::{
@@ -15,7 +15,7 @@ use raktar_provider_acp::{
 
 use support::scripted::{ScriptOptions, run_scripted_scenario_with_limit};
 use support::timeout::{TEST_TIMEOUT, TestTimeout};
-use support::transport::run_raw_scenario;
+use support::transport::{PipeEnd, run_raw_scenario, write_line};
 use support::turn::{
     PermissionScript, TurnScript, permission_option, raw_permission_failure_peer,
     run_turn_scenario, selected_option, text_chunk,
@@ -609,4 +609,191 @@ fn a1_file_change_shows_paths_then_command() {
     });
     let request = approval_request(&events);
     assert_eq!(request.prompt, format!("{inside}\ncreate"));
+}
+
+fn tool_item_ids(events: &[TurnEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::Activity(c) => match &c.body {
+                ActivityBody::Tool { title, .. } => Some((title.clone(), c.item_id.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_shared_item_id(
+    before: Vec<SessionUpdate>,
+    after: Vec<SessionUpdate>,
+    expected_updates: usize,
+) {
+    let allow = permission_option("allow-1", PermissionOptionKind::AllowOnce);
+    let permission = PermissionScript {
+        title: "Run tool".to_owned(),
+        kind: ToolKind::Execute,
+        locations: Vec::new(),
+        diff_paths: Vec::new(),
+        raw_input: None,
+        options: vec![allow],
+    };
+    let turn = TurnScript::Permission {
+        before,
+        permission,
+        after,
+        stop_reason: StopReason::EndTurn,
+    };
+    let script = ScriptOptions {
+        turn,
+        ..Default::default()
+    };
+    let (events, _log) = run_turn_scenario(script, AcpOptions::default(), async |connection, _| {
+        connection.start_turn(normal()).await.expect("start turn");
+        answer_first_request(connection, ApprovalDecision::Approve).await
+    });
+    let ids = tool_item_ids(&events);
+    assert_eq!(ids.len(), expected_updates);
+    let expected = ids[0].1.as_str();
+    assert!(ids.iter().all(|(_, id)| id == expected));
+    assert_eq!(
+        approval_request(&events).tool_item_id.as_deref(),
+        Some(expected)
+    );
+}
+
+fn raw_perm(req_id: &str, call_id: &str, title: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": req_id, "method": "session/request_permission",
+        "params": { "sessionId": "native-perm", "toolCall": { "toolCallId": call_id, "title": title, "kind": "execute", "status": "pending" }, "options": [{ "optionId": "allow-1", "name": "Allow", "kind": "allow_once" }] }
+    }).to_string()
+}
+
+fn raw_call(call_id: &str, title: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": { "sessionId": "native-perm", "update": { "sessionUpdate": "tool_call", "toolCallId": call_id, "title": title, "kind": "execute", "status": "pending" } }
+    }).to_string()
+}
+
+async fn run_raw_permission_peer(mut peer: PipeEnd, messages: Vec<String>, replies: usize) {
+    let init = r#"{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"raw-agent","version":"1.0.0"}}}"#;
+    while let Some(line) = peer.reader.next_line().await {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let (Some(method), Some(id)) = (value["method"].as_str(), value.get("id")) else {
+            continue;
+        };
+        let reply = match method {
+            "initialize" => init.replace("__ID__", &id.to_string()),
+            "session/new" => {
+                format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessionId":"native-perm"}}}}"#)
+            }
+            "session/prompt" => {
+                for message in &messages {
+                    write_line(&mut peer.writer, message).await.expect("write");
+                }
+                let mut seen = 0;
+                while seen < replies {
+                    let Some(next) = peer.reader.next_line().await else {
+                        return;
+                    };
+                    let ok = serde_json::from_str::<serde_json::Value>(&next)
+                        .is_ok_and(|v| v.get("method").is_none());
+                    seen += usize::from(ok);
+                }
+                format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"stopReason":"end_turn"}}}}"#)
+            }
+            _ => continue,
+        };
+        write_line(&mut peer.writer, &reply).await.expect("write");
+    }
+}
+
+fn run_raw_approval_turn(messages: Vec<String>, replies: usize) -> Vec<TurnEvent> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
+    run_raw_scenario(
+        move |peer| run_raw_permission_peer(peer, messages, replies),
+        AcpOptions::default(),
+        async move |connection| {
+            let mut conn = connection.expect("connection");
+            let _init = conn.initialize().await.expect("initialize");
+            let _session = conn.open_session(&folder).await.expect("session");
+            conn.start_turn(normal()).await.expect("start turn");
+            support::timeout::with_timeout(async {
+                let mut events = Vec::new();
+                loop {
+                    let event = conn.next_turn_event().await.expect("turn event");
+                    if let TurnEvent::ApprovalRequest(r) = &event {
+                        conn.answer_approval(&r.request_id, ApprovalDecision::Approve)
+                            .expect("approve");
+                    }
+                    let done = matches!(event, TurnEvent::End(_));
+                    events.push(event);
+                    if done {
+                        return events;
+                    }
+                }
+            })
+            .await
+        },
+    )
+}
+
+#[test]
+fn tool_call_before_permission_shares_item_id() {
+    let call = ToolCall::new("scripted-tool", "Run tool")
+        .kind(ToolKind::Execute)
+        .status(ToolCallStatus::Pending);
+    assert_shared_item_id(vec![SessionUpdate::ToolCall(call)], Vec::new(), 2);
+}
+
+#[test]
+fn permission_before_first_tool_call_and_update_shares_item_id() {
+    let call = ToolCall::new("scripted-tool", "Run tool")
+        .kind(ToolKind::Execute)
+        .status(ToolCallStatus::Completed);
+    let fields = ToolCallUpdateFields::new()
+        .title("Run tool")
+        .kind(ToolKind::Execute)
+        .status(ToolCallStatus::Completed);
+    let update = ToolCallUpdate::new(ToolCallId::new("scripted-tool"), fields);
+    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCall(call)], 1);
+    assert_shared_item_id(Vec::new(), vec![SessionUpdate::ToolCallUpdate(update)], 1);
+}
+
+#[test]
+fn blank_tool_call_id_gives_no_tool_item_id() {
+    for raw_id in ["", "   "] {
+        let events = run_raw_approval_turn(vec![raw_perm("perm-1", raw_id, "Run tool")], 1);
+        assert_eq!(end_status(&events), TurnStatus::Completed);
+        assert_eq!(approval_request(&events).tool_item_id, None);
+    }
+}
+
+#[test]
+fn concurrent_tool_calls_keep_distinct_item_ids() {
+    let msgs = vec![
+        raw_call("tool-a", "First tool"),
+        raw_call("tool-b", "Second tool"),
+        raw_perm("perm-b", "tool-b", "Second tool"),
+        raw_perm("perm-a", "tool-a", "First tool"),
+    ];
+    let events = run_raw_approval_turn(msgs, 2);
+    assert_eq!(end_status(&events), TurnStatus::Completed);
+    let ids = tool_item_ids(&events);
+    let first = &ids.iter().find(|(t, _)| t == "First tool").expect("a").1;
+    let second = &ids.iter().find(|(t, _)| t == "Second tool").expect("b").1;
+    assert_ne!(first, second);
+    let reqs: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::ApprovalRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].tool_item_id.as_deref(), Some(second.as_str()));
+    assert_eq!(reqs[1].tool_item_id.as_deref(), Some(first.as_str()));
 }

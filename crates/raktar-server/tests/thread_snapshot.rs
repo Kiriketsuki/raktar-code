@@ -294,6 +294,7 @@ impl SnapshotHarness {
             detail: "Run the tests".to_string(),
             paths_unknown: false,
             reason: None,
+            tool_item_id: None,
         };
         let decision =
             decide_approval_request_pending(&self.state, &input).expect("request pending");

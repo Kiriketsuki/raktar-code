@@ -583,6 +583,37 @@ fn step3c_stop_run(
     ));
 }
 
+fn open_settings_with_retry(
+    cfg: &WalkConfig,
+    win: &WindowInfo,
+    pid: u32,
+    open_png: &std::path::Path,
+) -> Result<(), String> {
+    let pts = theme_control_points(win.rect);
+    let mut last_err = String::new();
+    for _ in 0..3 {
+        cfg.backend
+            .click(win, pid, pts.sidebar_settings.0, pts.sidebar_settings.1)?;
+        match wait_until("settings modal open", Duration::from_secs(6), || {
+            cfg.backend.screenshot(open_png)?;
+            let img = load_png(open_png)?;
+            let rep = check_settings_open(&img, win.rect)?;
+            if rep.ok {
+                Ok(())
+            } else {
+                Err(format!(
+                    "dim={:.2} panel={:.2}",
+                    rep.dim_ratio, rep.panel_ratio
+                ))
+            }
+        }) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
 fn step4_settings_change(
     cfg: &WalkConfig,
     env: &WalkEnv,
@@ -590,18 +621,10 @@ fn step4_settings_change(
     pid: u32,
     report: &mut WalkReport,
 ) {
-    let pts = theme_control_points(win.rect);
-    if let Err(e) = cfg
-        .backend
-        .click(win, pid, pts.sidebar_settings.0, pts.sidebar_settings.1)
-    {
-        report.fail(format!("{} step 4 click Settings failed: {e}", env.tag));
-        return;
-    }
     let open_png = cfg
         .out_dir
         .join(format!("{}-step4-settings-open.png", env.tag));
-    if let Err(e) = wait_settings_modal(cfg, win, &open_png) {
+    if let Err(e) = open_settings_with_retry(cfg, win, pid, &open_png) {
         report.fail(format!(
             "{} step 4 Settings modal did not open: {e}",
             env.tag

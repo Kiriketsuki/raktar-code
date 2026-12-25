@@ -179,6 +179,8 @@ impl CommandSystem {
         };
         crate::sensitive_migration::migrate_sensitive_values(&mut store, &environment_identity)
             .map_err(CommandSystemError::Store)?;
+        crate::provider_driver_migration::migrate_provider_drivers(&mut store)
+            .map_err(CommandSystemError::Store)?;
         let state = rebuild_decision_state(&store)?;
         crate::catalog_migration::migrate_thread_catalog(&mut store, &state)
             .map_err(CommandSystemError::Store)?;

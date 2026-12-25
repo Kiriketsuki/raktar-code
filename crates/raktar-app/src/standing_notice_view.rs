@@ -12,8 +12,9 @@ use gpui::{
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy::{
-    NoticeCopyControlProps, SelectableNoticeTextActions, SelectableNoticeTextProps,
-    render_notice_copy_control, render_selectable_notice_text, write_clipboard_verified,
+    NOTICE_TEXT_MIN_WIDTH, NoticeCopyControlProps, SelectableNoticeTextActions,
+    SelectableNoticeTextProps, render_notice_copy_control, render_selectable_notice_text,
+    write_clipboard_verified,
 };
 use crate::notice_copy_rule::{
     COPY_REASON_ARIA_LABEL, NOTICE_COPIED_DURATION, NoticeCopyFeedback, NoticeTextSelection,
@@ -174,6 +175,35 @@ impl StandingNoticeView {
             cx.listener(|this, _: &ClickEvent, _window, cx| this.copy_reason(cx)),
         ))
     }
+    fn render_actions(
+        &self,
+        palette: Palette,
+        origin: FocusOrigin,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let copy = self.render_copy_button(palette, origin, cx);
+        let retry = self
+            .retry
+            .as_ref()
+            .map(|retry| render_standing_retry(retry, palette, origin));
+        if copy.is_none() && retry.is_none() {
+            return None;
+        }
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .flex_none()
+            .max_w_full()
+            .gap(px(theme::CONTENT_GAP));
+        if let Some(copy) = copy {
+            actions = actions.child(copy);
+        }
+        if let Some(retry) = retry {
+            actions = actions.child(retry);
+        }
+        Some(actions)
+    }
 }
 
 impl Render for StandingNoticeView {
@@ -195,13 +225,15 @@ impl Render for StandingNoticeView {
                 single_line: false,
             },
             self.text_actions(cx),
-        );
+        )
+        .min_w(px(NOTICE_TEXT_MIN_WIDTH));
         let mut row = div()
             .id("standing-notice")
             .role(notice_role(self.kind))
             .aria_label(self.text.clone())
             .debug_selector(|| "standing-notice".to_string())
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .w_full()
@@ -213,11 +245,8 @@ impl Render for StandingNoticeView {
             .border_color(rgb(palette.border))
             .text_color(rgb(palette.foreground))
             .child(text_el);
-        if let Some(copy) = self.render_copy_button(palette, origin, cx) {
-            row = row.child(copy);
-        }
-        if let Some(retry) = &self.retry {
-            row = row.child(render_standing_retry(retry, palette, origin));
+        if let Some(actions) = self.render_actions(palette, origin, cx) {
+            row = row.child(actions);
         }
         row
     }
@@ -235,6 +264,8 @@ fn render_standing_retry(
         .role(Role::Button)
         .aria_label(retry.aria_label.clone())
         .flex()
+        .flex_none()
+        .whitespace_nowrap()
         .items_center()
         .justify_center()
         .px(px(theme::CONTROL_PADDING_X))

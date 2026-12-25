@@ -13,8 +13,8 @@ use crate::control_look::{ControlLook, apply_control_look};
 use crate::control_look_rule::FocusOrigin;
 use crate::home_view::ClickAction;
 use crate::notice_copy::{
-    NoticeCopyControlProps, SelectableNoticeTextActions, SelectableNoticeTextProps,
-    render_notice_copy_control, render_selectable_notice_text,
+    NOTICE_TEXT_MIN_WIDTH, NoticeCopyControlProps, SelectableNoticeTextActions,
+    SelectableNoticeTextProps, render_notice_copy_control, render_selectable_notice_text,
 };
 use crate::notice_copy_rule::COPY_REASON_ARIA_LABEL;
 use crate::shared_texts::{CLOSE_NOTICE_LABEL, CLOSE_NOTICE_TEXT, DISABLED_DESCRIPTION};
@@ -57,6 +57,8 @@ fn notice_action(
         })
         .role(Role::Button)
         .aria_label(aria)
+        .flex_none()
+        .whitespace_nowrap()
         .px(px(CONTROL_PADDING_X))
         .py(px(CONTROL_PADDING_Y))
         .border_1()
@@ -84,44 +86,15 @@ pub fn render_agent_notice(
     view: &AgentNoticeView,
     actions: AgentNoticeActions<'_>,
 ) -> Stateful<Div> {
-    let AgentNoticeActions {
-        copy_click,
-        check_click,
-        settings_click,
-        close_click,
-        copy_focus,
-        text_focus,
-        check_focus,
-        settings_focus,
-        close_focus,
-        focus_origin,
-        copied,
-        selection,
-        text_actions,
-    } = actions;
-    let body = notice_body(theme, view, text_focus, selection, text_actions);
-    let action_row = notice_actions(
-        theme,
-        view,
-        ActionRowProps {
-            copy_focus,
-            check_focus,
-            settings_focus,
-            close_focus,
-            origin: focus_origin,
-            copied,
-            copy_click,
-            check_click,
-            settings_click,
-            close_click,
-        },
-    );
+    let (body, row_props) = split_agent_notice_parts(theme, view, actions);
+    let action_row = notice_actions(theme, view, row_props);
     div()
         .id(view.notice_id)
         .debug_selector(|| chooser_texts::AGENT_NOTICE_ID.to_string())
         .role(Role::Alert)
         .aria_label(view.aria_label.clone())
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .w_full()
@@ -155,12 +128,13 @@ fn notice_body(
         },
         text_actions,
     )
+    .w_full()
     .text_size(px(TEXT_SIZE_BODY))
     .text_color(rgb(theme.palette.muted_foreground));
     div()
         .flex()
         .flex_col()
-        .min_w(px(0.0))
+        .min_w(px(NOTICE_TEXT_MIN_WIDTH))
         .flex_1()
         .child(
             div()
@@ -183,6 +157,33 @@ struct ActionRowProps<'a> {
     check_click: ClickAction,
     settings_click: ClickAction,
     close_click: ClickAction,
+}
+
+fn split_agent_notice_parts<'a>(
+    theme: &Theme,
+    view: &AgentNoticeView,
+    actions: AgentNoticeActions<'a>,
+) -> (Div, ActionRowProps<'a>) {
+    let body = notice_body(
+        theme,
+        view,
+        actions.text_focus,
+        actions.selection,
+        actions.text_actions,
+    );
+    let props = ActionRowProps {
+        copy_focus: actions.copy_focus,
+        check_focus: actions.check_focus,
+        settings_focus: actions.settings_focus,
+        close_focus: actions.close_focus,
+        origin: actions.focus_origin,
+        copied: actions.copied,
+        copy_click: actions.copy_click,
+        check_click: actions.check_click,
+        settings_click: actions.settings_click,
+        close_click: actions.close_click,
+    };
+    (body, props)
 }
 
 fn agent_copy_button(
@@ -208,7 +209,13 @@ fn agent_copy_button(
 }
 
 fn notice_actions(theme: &Theme, view: &AgentNoticeView, mut props: ActionRowProps<'_>) -> Div {
-    let mut row = div().flex().items_center().gap(px(CONTROL_PADDING_X));
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .flex_none()
+        .max_w_full()
+        .gap(px(CONTROL_PADDING_X));
     if let Some(copy) = agent_copy_button(theme, view, &mut props) {
         row = row.child(copy);
     }

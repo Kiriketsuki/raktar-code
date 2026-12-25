@@ -15,6 +15,8 @@ use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
 use crate::theme::{self, Palette};
 
+pub const NOTICE_TEXT_MIN_WIDTH: f32 = 180.0;
+
 pub struct NoticeCopyControlProps<'a> {
     pub id: String,
     pub debug_id: String,
@@ -51,6 +53,7 @@ pub fn render_notice_copy_control(
         .role(Role::Button)
         .aria_label(aria_label)
         .flex_none()
+        .whitespace_nowrap()
         .on_click(on_click)
         .child(notice_copy_label(props.copied));
     let look = if props.bordered {

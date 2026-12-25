@@ -37,6 +37,12 @@ fn advance(cx: &mut VisualTestContext, duration: Duration) {
     cx.run_until_parked();
 }
 
+/// Read the already-painted a11y tree without forcing a manual draw.
+fn current_a11y_tree(cx: &mut VisualTestContext) -> String {
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .unwrap_or_default()
+}
+
 fn primary_copy_key() -> String {
     match Platform::current() {
         Platform::MacOs => format!("{GPUI_PRIMARY_MACOS}-c"),
@@ -117,7 +123,7 @@ fn a38_b72_error_notice_copies_reason_only_and_reverts_label(cx: &mut TestAppCon
     );
     assert!(support::a11y_tree(cx).contains(COPIED_REASON_LABEL));
     advance(cx, NOTICE_COPIED_DURATION);
-    assert!(!support::a11y_tree(cx).contains(COPIED_REASON_LABEL));
+    assert!(!current_a11y_tree(cx).contains(COPIED_REASON_LABEL));
 }
 
 #[gpui::test]
@@ -292,7 +298,7 @@ fn b47_run_failure_notice_copies_reason_reverts_and_selects_text(cx: &mut TestAp
     );
     assert!(support::a11y_tree(&mut visual).contains(COPIED_REASON_LABEL));
     advance(&mut visual, NOTICE_COPIED_DURATION);
-    assert!(!support::a11y_tree(&mut visual).contains(COPIED_REASON_LABEL));
+    assert!(!current_a11y_tree(&mut visual).contains(COPIED_REASON_LABEL));
     drag_select_middle(&mut visual, rf_texts::TEXT_ID);
     visual.simulate_keystrokes(&primary_copy_key());
     let selected = visual
@@ -338,7 +344,7 @@ fn b72_debug_output_redacts_notice_reason_and_text() {
 }
 
 #[gpui::test]
-fn g6_reused_id_clears_selection_and_outside_release_ends_drag(cx: &mut TestAppContext) {
+fn g6_reused_id_clears_selection(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(NoticeHost::new);
     support::activate(cx);
     push(
@@ -355,7 +361,6 @@ fn g6_reused_id_clears_selection_and_outside_release_ends_drag(cx: &mut TestAppC
         .expect("first selection");
     assert!(!first_copy.is_empty());
 
-    // Re-pushing under the same ID clears the old selection offsets.
     push(
         &host,
         cx,
@@ -370,8 +375,18 @@ fn g6_reused_id_clears_selection_and_outside_release_ends_drag(cx: &mut TestAppC
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("sentinel-before-copy".to_string())
     );
+}
 
-    // Dragging past the edge and releasing outside ends the drag cleanly.
+#[gpui::test]
+fn g6_outside_release_ends_drag(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(NoticeHost::new);
+    support::activate(cx);
+    push(
+        &host,
+        cx,
+        Notice::timed("drag-id", NoticeKind::Error, "One two three four five"),
+    );
+    support::draw(cx);
     let bounds = cx.debug_bounds("notice-text-0").expect("text bounds");
     let start = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
     let mid = point(bounds.origin.x + px(64.0), bounds.origin.y + px(8.0));

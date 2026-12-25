@@ -24,7 +24,7 @@ fn assert_reason_table(cases: &[(&str, Notice, Option<&str>)]) {
 }
 
 #[test]
-fn b72_dialog_approval_chooser_and_new_thread_producers_attach_reason() {
+fn b72_dialog_and_approval_producers_attach_reason() {
     let refusal = local_refusal_notice(&AddStepRefusal::DialogFailed);
     assert!(refusal.copy_reason().is_some());
     assert_reason_table(&[
@@ -57,6 +57,12 @@ fn b72_dialog_approval_chooser_and_new_thread_producers_attach_reason() {
             decline_error_notice(DeclineNotice::RequestEnded),
             None,
         ),
+    ]);
+}
+
+#[test]
+fn b72_chooser_new_thread_and_stop_producers_attach_reason() {
+    assert_reason_table(&[
         (
             "chooser_host::mode_failure",
             mode_failure_notice("mode refused"),
@@ -77,69 +83,6 @@ fn b72_dialog_approval_chooser_and_new_thread_producers_attach_reason() {
             new_thread_failed_notice("state write error"),
             Some("state write error"),
         ),
-    ]);
-}
-
-#[test]
-fn b72_composer_first_send_and_stop_producers_attach_reason() {
-    let filled_spec = ComposerNoticeSpec {
-        id: "s2".to_string(),
-        kind: NoticeKind::Error,
-        cause: NoticeCause::SendRefused {
-            reason: "rate limit".to_string(),
-        },
-        copy: Some(CopyOffer {
-            key: ThreadTextKey::new("env", "t1"),
-            message_id: "m1".to_string(),
-            text: "unsent message".to_string(),
-        }),
-        end: NoticeEnd::UntilRemoved,
-    };
-    let empty_spec = ComposerNoticeSpec {
-        copy: None,
-        end: NoticeEnd::AfterFiveSeconds,
-        ..filled_spec.clone()
-    };
-    assert_reason_table(&[
-        (
-            "composer_send::send_id_failed",
-            send_id_failed_notice("entropy failed"),
-            Some("entropy failed"),
-        ),
-        (
-            "composer_send::empty_composer_refused",
-            composer_notice_from_spec(&empty_spec),
-            Some("rate limit"),
-        ),
-        (
-            "composer_send::filled_composer_b25_no_reason_copy",
-            composer_notice_from_spec(&filled_spec),
-            None,
-        ),
-        (
-            "first_send_host::empty_composer_refused",
-            first_send_error_notice(
-                "m2",
-                "hello",
-                true,
-                NoticeCause::SendRefused {
-                    reason: "quota exceeded".to_string(),
-                },
-            ),
-            Some("quota exceeded"),
-        ),
-        (
-            "first_send_host::filled_composer_b25_no_second_copy",
-            first_send_error_notice(
-                "m3",
-                "hello",
-                false,
-                NoticeCause::SendRefused {
-                    reason: "quota exceeded".to_string(),
-                },
-            ),
-            None,
-        ),
         (
             "stop_host::stop_failure_notice",
             stop_failure_notice("id generation failed"),
@@ -154,6 +97,50 @@ fn b72_composer_first_send_and_stop_producers_attach_reason() {
                 reason: Some("refused".to_string()),
             }),
             Some("refused"),
+        ),
+    ]);
+}
+
+#[test]
+fn b72_composer_and_first_send_producers_attach_reason() {
+    let filled = ComposerNoticeSpec {
+        id: "s2".to_string(),
+        kind: NoticeKind::Error,
+        cause: NoticeCause::SendRefused {
+            reason: "rate limit".to_string(),
+        },
+        copy: Some(CopyOffer {
+            key: ThreadTextKey::new("env", "t1"),
+            message_id: "m1".to_string(),
+            text: "unsent message".to_string(),
+        }),
+        end: NoticeEnd::UntilRemoved,
+    };
+    let empty = ComposerNoticeSpec {
+        copy: None,
+        end: NoticeEnd::AfterFiveSeconds,
+        ..filled.clone()
+    };
+    let quota = NoticeCause::SendRefused {
+        reason: "quota exceeded".to_string(),
+    };
+    assert_reason_table(&[
+        ("send_id", send_id_failed_notice("entropy"), Some("entropy")),
+        (
+            "empty",
+            composer_notice_from_spec(&empty),
+            Some("rate limit"),
+        ),
+        ("filled_b25", composer_notice_from_spec(&filled), None),
+        (
+            "first_empty",
+            first_send_error_notice("m2", "hi", true, quota.clone()),
+            Some("quota exceeded"),
+        ),
+        (
+            "first_filled",
+            first_send_error_notice("m3", "hi", false, quota),
+            None,
         ),
     ]);
 }

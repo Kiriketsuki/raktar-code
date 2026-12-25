@@ -326,12 +326,8 @@ impl ProvidersFormModel {
 
     fn connection_lost(&mut self, actions: &mut Vec<ProviderAction>) {
         if self.in_flight.take().is_some() {
-            let text = texts::SAVE_UNKNOWN_NOTICE;
-            actions.push(ProviderAction::Notice(Notice::timed(
-                texts::SAVE_UNKNOWN_NOTICE_ID,
-                NoticeKind::Error,
-                text,
-            )));
+            let t = texts::SAVE_UNKNOWN_NOTICE.to_string();
+            actions.push(err(texts::SAVE_UNKNOWN_NOTICE_ID, t, ""));
         }
         self.waiting = Waiting::default();
         self.check_request = None;
@@ -664,8 +660,7 @@ impl ProvidersFormModel {
         actions: &mut Vec<ProviderAction>,
     ) {
         let words = texts::local_refusal_words(error);
-        let text = texts::save_refusal_notice(&words);
-        actions.push(error_notice(texts::SAVE_REFUSED_NOTICE_ID, text, &words));
+        actions.push(save_failed(&words));
         if self.open && in_flight.epoch == self.epoch {
             self.revert_refused_single_parts(in_flight);
             if in_flight.parts.contains(PartSet::ARGUMENTS) {
@@ -766,8 +761,7 @@ impl ProvidersFormModel {
             }
             Err(error) => {
                 let words = texts::local_refusal_words(&error);
-                let text = texts::check_failure_notice(&words);
-                actions.push(error_notice(texts::CHECK_FAILED_NOTICE_ID, text, &words));
+                actions.push(check_failed(&words));
             }
         }
     }
@@ -779,13 +773,22 @@ pub fn take_row_id(next_id: &mut RowId) -> RowId {
     id
 }
 
-fn error_notice(id: &'static str, text: String, reason: &str) -> ProviderAction {
+fn err(id: &'static str, text: String, reason: &str) -> ProviderAction {
     ProviderAction::Notice(Notice::timed(id, NoticeKind::Error, text).with_reason(reason))
 }
 
-fn id_failed(msg: &str) -> ProviderAction {
-    let text = texts::id_failure_notice(msg);
-    error_notice(texts::ID_FAILED_NOTICE_ID, text, msg)
+fn id_failed(m: &str) -> ProviderAction {
+    err(texts::ID_FAILED_NOTICE_ID, texts::id_failure_notice(m), m)
+}
+
+fn save_failed(w: &str) -> ProviderAction {
+    let t = texts::save_refusal_notice(w);
+    err(texts::SAVE_REFUSED_NOTICE_ID, t, w)
+}
+
+fn check_failed(w: &str) -> ProviderAction {
+    let t = texts::check_failure_notice(w);
+    err(texts::CHECK_FAILED_NOTICE_ID, t, w)
 }
 
 #[cfg(test)]

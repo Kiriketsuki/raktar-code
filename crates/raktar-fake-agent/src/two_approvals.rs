@@ -72,14 +72,17 @@ fn start_first_prompt(
             SECOND_TOOL_TITLE,
             SECOND_TOOL_COMMAND,
         )?;
-        spawn_permission_ask(
-            second_cx.clone(),
+        // Wait for the second permission outcome before replying Cancelled so
+        // the test proves stop_turn cancels pending requests before turn end.
+        ask_permission_and_log(
+            second_cx,
             second_options,
             SECOND_LOG_ID,
             SECOND_TOOL_ID,
             SECOND_TOOL_TITLE,
             SECOND_TOOL_COMMAND,
-        )?;
+        )
+        .await?;
         wait_until_cancelled().await;
         responder.respond(PromptResponse::new(StopReason::Cancelled))
     })
@@ -94,13 +97,24 @@ fn spawn_permission_ask(
     command: &'static str,
 ) -> Result<()> {
     let task_cx = cx.clone();
-    let permission = build_permission_request(tool_id, title, command);
     cx.spawn(async move {
-        let reply = task_cx.send_request(permission).block_task().await?;
-        let choice = permission_choice(&reply.outcome);
-        log_request(&options, &format!("answer:{log_id}:{choice}"));
-        Ok(())
+        ask_permission_and_log(task_cx, options, log_id, tool_id, title, command).await
     })
+}
+
+async fn ask_permission_and_log(
+    cx: ConnectionTo<Client>,
+    options: ScriptOptions,
+    log_id: &'static str,
+    tool_id: &'static str,
+    title: &'static str,
+    command: &'static str,
+) -> Result<()> {
+    let permission = build_permission_request(tool_id, title, command);
+    let reply = cx.send_request(permission).block_task().await?;
+    let choice = permission_choice(&reply.outcome);
+    log_request(&options, &format!("answer:{log_id}:{choice}"));
+    Ok(())
 }
 
 fn build_permission_request(

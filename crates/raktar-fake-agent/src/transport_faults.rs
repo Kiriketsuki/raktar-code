@@ -49,7 +49,12 @@ fn write_overlong(end_with_newline: bool) {
     if end_with_newline && stdout.write_all(b"\n").is_err() {
         return;
     }
-    let _ = stdout.flush();
+    if let Err(error) = stdout.flush()
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        // The server closes stdout as soon as it rejects the overlong frame.
+        eprintln!("transport fault flush failed: {error}");
+    }
 }
 
 fn hold_turn_open(responder: Responder<PromptResponse>, cx: ConnectionTo<Client>) -> Result<()> {

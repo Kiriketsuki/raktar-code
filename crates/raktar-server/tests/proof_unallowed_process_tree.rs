@@ -208,7 +208,7 @@ mod windows_no_job {
         HostCall, HostConfig, HostEvent, HostEvents, HostReply, OutputStream, ProcessId,
         StartProcess, resolve_executable, spawn_host,
     };
-    use tokio::time::timeout;
+    use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 
     use crate::PROCESS_EXIT_TIMEOUT;
     use crate::common::TempHome;
@@ -220,6 +220,7 @@ mod windows_no_job {
     const PING_COUNT: &str = "60";
     const SLEEP_SECONDS: &str = "60";
     const GRAND_PID_FILE: &str = "grand.pid";
+    const GRAND_PID_TEMP_FILE: &str = "grand.pid.tmp";
     const MIDDLE_SCRIPT_FILE: &str = "mid.ps1";
     const AGENT_SCRIPT_FILE: &str = "agent.ps1";
     const TREE_READY_MARKER: &str = "tree_ready";
@@ -239,6 +240,10 @@ mod windows_no_job {
             Self {
                 pids: pids.to_vec(),
             }
+        }
+
+        fn disarm(&mut self) {
+            self.pids.clear();
         }
     }
 
@@ -282,15 +287,16 @@ mod windows_no_job {
         let powershell_path = resolve_program("powershell.exe");
         let powershell = ps_quote(&powershell_path);
         let grand_file = ps_quote(&folder.join(GRAND_PID_FILE).to_string_lossy());
+        let grand_tmp = ps_quote(&folder.join(GRAND_PID_TEMP_FILE).to_string_lossy());
         let mid_path = folder.join(MIDDLE_SCRIPT_FILE);
         let agent_path = folder.join(AGENT_SCRIPT_FILE);
         let mid_script = format!(
-            "$g = Start-Process -FilePath {ping} -ArgumentList @('-n','{PING_COUNT}','127.0.0.1') -PassThru -NoNewWindow\n$g.Id | Set-Content -Path {grand_file}\nWait-Process -Id $g.Id -ErrorAction SilentlyContinue\n"
+            "$g = Start-Process -FilePath {ping} -ArgumentList @('-n','{PING_COUNT}','127.0.0.1') -PassThru -NoNewWindow\n$g.Id | Set-Content -Path {grand_tmp}\nMove-Item -LiteralPath {grand_tmp} -Destination {grand_file} -Force\nWait-Process -Id $g.Id -ErrorAction SilentlyContinue\n"
         );
         std::fs::write(&mid_path, mid_script).expect("write middle script");
         let mid_quoted = ps_quote(&mid_path.to_string_lossy());
         let agent_script = format!(
-            "$m = Start-Process -FilePath {powershell} -ArgumentList @('-NoProfile','-NonInteractive','-File',{mid_quoted}) -PassThru -NoNewWindow\nwhile (-not (Test-Path -LiteralPath {grand_file})) {{ Start-Sleep -Milliseconds 20 }}\n$grand = [int]((Get-Content -Path {grand_file} -Raw).Trim())\n[Console]::WriteLine(\"pids=$PID,$($m.Id),$grand\")\n[Console]::WriteLine(\"{TREE_READY_MARKER}\")\n[Console]::Out.Flush()\nStart-Sleep -Seconds {SLEEP_SECONDS}\n"
+            "$m = Start-Process -FilePath {powershell} -ArgumentList @('-NoProfile','-NonInteractive','-File',{mid_quoted}) -PassThru -NoNewWindow\n$grand = 0\nwhile ($true) {{\n  if (Test-Path -LiteralPath {grand_file}) {{\n    $raw = Get-Content -Path {grand_file} -Raw -ErrorAction SilentlyContinue\n    if ($null -ne $raw -and [int]::TryParse($raw.Trim(), [ref]$grand) -and $grand -gt 0) {{ break }}\n  }}\n  Start-Sleep -Milliseconds 20\n}}\n[Console]::WriteLine(\"pids=$PID,$($m.Id),$grand\")\n[Console]::WriteLine(\"{TREE_READY_MARKER}\")\n[Console]::Out.Flush()\nStart-Sleep -Seconds {SLEEP_SECONDS}\n"
         );
         std::fs::write(&agent_path, agent_script).expect("write agent script");
         StartProcess {
@@ -330,23 +336,34 @@ mod windows_no_job {
 
     async fn wait_for_tree_pids(events: &mut HostEvents, process_id: ProcessId) -> TreePids {
         let mut buffer = Vec::new();
+        let deadline = TokioInstant::now() + OUTPUT_TIMEOUT;
         loop {
-            let event = timeout(OUTPUT_TIMEOUT, events.recv())
+            let event = timeout_at(deadline, events.recv())
                 .await
                 .expect("tree output arrived")
                 .expect("host event stream open");
-            if let HostEvent::Output {
-                process_id: id,
-                stream: OutputStream::StandardOutput,
-                bytes,
-            } = event
-                && id == process_id
-            {
-                buffer.extend_from_slice(&bytes);
-                let text = String::from_utf8_lossy(&buffer);
-                if let Some(pids) = parse_tree_pids(&text) {
-                    return pids;
+            match event {
+                HostEvent::Output {
+                    process_id: id,
+                    stream: OutputStream::StandardOutput,
+                    bytes,
+                } if id == process_id => {
+                    buffer.extend_from_slice(&bytes);
+                    let text = String::from_utf8_lossy(&buffer);
+                    if let Some(pids) = parse_tree_pids(&text) {
+                        return pids;
+                    }
                 }
+                HostEvent::Exited {
+                    process_id: id,
+                    exit_code,
+                } if id == process_id => {
+                    let text = String::from_utf8_lossy(&buffer);
+                    panic!(
+                        "root process exited before printing tree pids (exit {exit_code:?}): {text}"
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -396,7 +413,7 @@ mod windows_no_job {
             other => panic!("expected process start reply: {other:?}"),
         };
         let pids = wait_for_tree_pids(&mut host.events, process_id).await;
-        let _guard = RawPidGuard::new(&[pids.root, pids.child, pids.grandchild]);
+        let mut guard = RawPidGuard::new(&[pids.root, pids.child, pids.grandchild]);
         assert_tree_before_stop(&pids);
         let stop = timeout(
             CALL_TIMEOUT,
@@ -409,5 +426,6 @@ mod windows_no_job {
         .expect("stop reply");
         assert_eq!(stop, HostReply::ProcessStopped);
         assert_tree_stopped(&pids);
+        guard.disarm();
     }
 }

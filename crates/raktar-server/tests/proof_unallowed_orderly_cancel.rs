@@ -24,7 +24,7 @@ const MESSAGE_ID: &str = "message-1";
 const FIRST_MESSAGE: &str = "Run wait cancel turn";
 const THREAD_TITLE: &str = "Orderly cancel thread";
 const DEFAULT_MODEL: &str = "default";
-const AGENT_MODELS: &str = "a=Alpha";
+const AGENT_MODELS: &str = "default=Default,other=Other";
 const PERMISSION_MODE_ASK_FIRST: &str = "ask_first";
 const WORK_STYLE_NORMAL: &str = "normal_work";
 const DELIVERY_AUTOMATIC: &str = "automatic";

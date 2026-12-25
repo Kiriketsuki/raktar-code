@@ -110,6 +110,7 @@ pub(super) fn apply_arg(
         || apply_close_flag(options, arg, args)?
         || apply_config_flag(options, arg, args)?
         || apply_mode_flag(options, arg, args)?
+        || apply_stream_flag(options, arg, args)?
         || apply_misc_flag(options, arg, args)?;
     if !handled {
         return Err(format!("unknown argument: {arg}"));
@@ -443,6 +444,32 @@ fn apply_mode_flag(
     Ok(true)
 }
 
+fn apply_stream_flag(
+    options: &mut ScriptOptions,
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match arg {
+        STREAM_PARTS_FLAG => {
+            options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
+        }
+        STREAM_PART_BYTES_FLAG => {
+            options.stream_part_bytes = parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
+        }
+        STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
+        STREAM_SECOND_WAIT_FOR_FLAG => {
+            options.stream_second_wait_for =
+                Some(parse_text_arg(STREAM_SECOND_WAIT_FOR_FLAG, args.next())?);
+        }
+        STREAM_END_WAIT_FOR_FLAG => {
+            options.stream_end_wait_for =
+                Some(parse_text_arg(STREAM_END_WAIT_FOR_FLAG, args.next())?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 fn apply_misc_flag(
     options: &mut ScriptOptions,
     arg: &str,
@@ -458,21 +485,6 @@ fn apply_misc_flag(
         }
         LOG_ENV_FILE_FLAG => {
             options.log_env_file = Some(parse_text_arg(LOG_ENV_FILE_FLAG, args.next())?);
-        }
-        STREAM_PARTS_FLAG => {
-            options.stream_parts = parse_count_arg(STREAM_PARTS_FLAG, args.next())?;
-        }
-        STREAM_PART_BYTES_FLAG => {
-            options.stream_part_bytes = parse_count_arg(STREAM_PART_BYTES_FLAG, args.next())?;
-        }
-        STREAM_FIRST_BLOCK_FLAG => options.stream_first_block = true,
-        STREAM_SECOND_WAIT_FOR_FLAG => {
-            options.stream_second_wait_for =
-                Some(parse_text_arg(STREAM_SECOND_WAIT_FOR_FLAG, args.next())?);
-        }
-        STREAM_END_WAIT_FOR_FLAG => {
-            options.stream_end_wait_for =
-                Some(parse_text_arg(STREAM_END_WAIT_FOR_FLAG, args.next())?);
         }
         REMOVE_MODEL_ON_PROMPT_FLAG => {
             parse_models_arg_into(&mut options.remove_model_on_prompt, args.next())?;

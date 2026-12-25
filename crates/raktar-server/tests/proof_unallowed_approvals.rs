@@ -225,11 +225,12 @@ async fn spec05_a69_10_unreadable_project_folder_asks_under_accept_edits() {
     let (turn_id, _) = start_accepted(&rig, &mut events, request).await;
     let mut guard = FolderModeGuard::lock(rig.workspace.clone()).expect("lock project folder");
     if std::fs::read_dir(&rig.workspace).is_ok() {
-        eprintln!("skipping unreadable folder test: folder is still readable");
         guard.restore().expect("restore project folder");
         std::fs::write(&gate, SAMPLE_TEXT).expect("release prompt gate");
         stop_rig(rig).await;
-        return;
+        panic!(
+            "project folder stayed readable after chmod 000 so unreadable folder proof requires a non-root user"
+        );
     }
     std::fs::write(&gate, SAMPLE_TEXT).expect("release prompt gate");
     let record = finish_declined_turn(&rig, &mut events, &turn_id).await;

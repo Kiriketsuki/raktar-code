@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, APPROVAL_REQUEST_RECORD_KIND, RUN_RECORD_KIND,
-    THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, read_run_record, recovery_notice_item_id,
+    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, APPROVAL_REQUEST_RECORD_KIND,
+    RUN_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_QUEUED, read_run_record,
+    recovery_notice_item_id,
 };
 use raktar_messages::{ActivityItemRecord, from_text};
 use raktar_store::ReadModelRow;
@@ -39,6 +40,7 @@ struct PageBuilder {
     run_oldest_index: usize,
     runs_on_page: usize,
     person_runs_on_page: usize,
+    runs_with_approval: HashSet<String>,
 }
 
 impl PageBuilder {
@@ -56,11 +58,17 @@ impl PageBuilder {
             run_oldest_index: 0,
             runs_on_page: 0,
             person_runs_on_page: 0,
+            runs_with_approval: HashSet::new(),
         }
     }
 
     fn push(&mut self, item: ActivityItemRecord) -> Result<(), ThreadPartsError> {
         let index = self.read_count;
+        if item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST
+            && let Some(run_id) = item.run_id.as_deref()
+        {
+            self.runs_with_approval.insert(run_id.to_string());
+        }
         self.track_run(index, &item);
         if self.collecting {
             self.collect(item)?;
@@ -191,6 +199,14 @@ impl PageBuilder {
         self.first_after_kept_run.as_deref() == Some(cut_run_id)
     }
 
+    fn saw_run_start(&self, run_id: &str) -> bool {
+        self.thread_ended || self.current_run.as_deref() != Some(run_id)
+    }
+
+    fn run_has_approval(&self, run_id: &str) -> bool {
+        self.runs_with_approval.contains(run_id)
+    }
+
     fn build_page(&self) -> Result<HistoryPage, ThreadPartsError> {
         let Some(len) = self.page_len() else {
             return Err(ThreadPartsError::Decode);
@@ -287,6 +303,9 @@ async fn finish_history_page(
     if !builder.cut_run_continues(page.items.len(), cut_run_id) {
         return Ok(page);
     }
+    if builder.saw_run_start(cut_run_id) && !builder.run_has_approval(cut_run_id) {
+        return Ok(page);
+    }
     let oldest_ordinal = oldest.ordinal;
     let cut_run_id = cut_run_id.to_string();
     let Some(approval_places) = read_older_approval_places(store, thread_id, oldest_ordinal).await
@@ -320,10 +339,11 @@ async fn read_older_approval_places(
     let oldest_place = i64::try_from(oldest_ordinal).ok()?;
     let run_base = i64::try_from(run_ordinal_base(oldest_ordinal)).ok()?;
     let snapshot = match store
-        .read_model_thread_rows_snapshot(
+        .read_model_thread_rows_in_range_snapshot(
             APPROVAL_REQUEST_RECORD_KIND,
             thread_id,
-            Some(oldest_place),
+            run_base,
+            oldest_place,
             MAX_PAIR_LOOKUP_READS_U32,
         )
         .await
@@ -339,9 +359,6 @@ async fn read_older_approval_places(
         let Some(place) = row.place else {
             continue;
         };
-        if place < run_base {
-            break;
-        }
         places.push((row.key, place));
     }
     Some(places)

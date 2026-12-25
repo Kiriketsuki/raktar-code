@@ -42,12 +42,30 @@ const COMPLETED_ONLY_ITEMS: u64 = 60;
 const BYTE_HIDDEN_RUNS: u64 = 25;
 const BYTE_HIDDEN_ITEMS: u64 = 20;
 const BYTE_BIG_ITEMS: u64 = 3;
-const QUERY_STORM_BOUND: usize = 5;
+const HIDDEN_BOUNDARY_QUERIES: usize = 3;
+const HIDDEN_BOUNDARY_ROWS: usize = 2_100;
+const HIDDEN_INTERLEAVED_QUERIES: usize = 3;
+const HIDDEN_INTERLEAVED_ROWS: usize = 1_600;
+const BYTE_BOUND_QUERIES: usize = 2;
+const BYTE_BOUND_ROWS: usize = 530;
 const PAIR_LOOKUP_BOUND: usize = 64;
 const BOUND_RUN_ITEMS: u64 = 1_200;
 const BOUND_OLDER_REQUESTS: u64 = 80;
 const BOUND_PAIR_CALL_INDEX: u64 = 202;
 const BOUND_FIRST_KEPT_INDEX: u64 = 203;
+const MID_RUN_OLDER_RUN: u64 = 1;
+const MID_RUN_CUT_RUN: u64 = 2;
+const MID_RUN_NEWER_RUN: u64 = 3;
+const MID_RUN_CURSOR_RUN: u64 = 4;
+const MID_RUN_OLDER_APPROVALS: u64 = 64;
+const MID_RUN_CUT_ITEMS: u64 = 900;
+const MID_RUN_NEWER_ITEMS: u64 = 200;
+const MID_RUN_COUNT: usize = 3;
+const MID_RUN_FIRST_BATCH_ROWS: usize = 1_000;
+const MID_RUN_SECOND_BATCH_ROWS: usize = 165;
+const MID_RUN_EXPECTED_QUERIES: usize = 4;
+const MID_RUN_EXPECTED_ROWS: usize =
+    MID_RUN_COUNT + MID_RUN_FIRST_BATCH_ROWS + MID_RUN_SECOND_BATCH_ROWS;
 
 fn ordinal(run: u64, index: u64) -> u64 {
     run * RUN_GAP + index
@@ -421,16 +439,18 @@ async fn check_zero_extra_first_page(
     projection
 }
 
-async fn check_no_query_storm(
+async fn check_exact_read_cost(
     store: &StoreHandle,
     tid: &str,
     visible: &[ActivityItemRecord],
     cursor: &PageToken,
+    expected: (usize, usize),
 ) {
     store.reset_thread_row_read_count();
     let _ = compare_history(store, tid, visible, cursor).await;
     assert_eq!(store.point_row_read_count(), 0);
-    assert!(store.thread_rows_query_count() <= QUERY_STORM_BOUND);
+    assert_eq!(store.thread_rows_query_count(), expected.0);
+    assert_eq!(store.thread_row_read_count(), expected.1);
 }
 
 #[tokio::test]
@@ -443,11 +463,13 @@ async fn no_request_thread_reads_match_main_with_501_rows_and_many_hidden_runs()
     let hidden = build_hidden_runs_thread(hidden_tid);
     seed(&store, hidden_tid, &hidden.items, &hidden.runs).await;
     let first = check_zero_extra_first_page(&store, hidden_tid, &hidden.visible).await;
-    let boundary_cursor = first.older_page_token.expect("older cursor");
-    check_no_query_storm(&store, hidden_tid, &hidden.visible, &boundary_cursor).await;
-    let interleaved_top =
-        PageToken::from_ordinal(ordinal(HIDDEN_LEAD_RUNS + HIDDEN_INTERLEAVED_PAIRS * 2, 0));
-    check_no_query_storm(&store, hidden_tid, &hidden.visible, &interleaved_top).await;
+    let boundary = first.older_page_token.expect("older cursor");
+    let hidden_cost = (HIDDEN_BOUNDARY_QUERIES, HIDDEN_BOUNDARY_ROWS);
+    check_exact_read_cost(&store, hidden_tid, &hidden.visible, &boundary, hidden_cost).await;
+    let top_ord = ordinal(HIDDEN_LEAD_RUNS + HIDDEN_INTERLEAVED_PAIRS * 2, 0);
+    let top = PageToken::from_ordinal(top_ord);
+    let top_cost = (HIDDEN_INTERLEAVED_QUERIES, HIDDEN_INTERLEAVED_ROWS);
+    check_exact_read_cost(&store, hidden_tid, &hidden.visible, &top, top_cost).await;
 
     let completed_tid = "completed-thread";
     new_thread(&handle, completed_tid).await;
@@ -460,8 +482,72 @@ async fn no_request_thread_reads_match_main_with_501_rows_and_many_hidden_runs()
     let byte = build_byte_bound_thread(byte_tid);
     seed(&store, byte_tid, &byte.items, &byte.runs).await;
     let byte_cursor = PageToken::from_ordinal(ordinal(BYTE_HIDDEN_RUNS, BYTE_BIG_ITEMS + 1));
-    check_no_query_storm(&store, byte_tid, &byte.visible, &byte_cursor).await;
+    let byte_cost = (BYTE_BOUND_QUERIES, BYTE_BOUND_ROWS);
+    check_exact_read_cost(&store, byte_tid, &byte.visible, &byte_cursor, byte_cost).await;
 
+    drop(handle);
+    system.shutdown().await;
+}
+
+fn build_mid_run_cut_thread(tid: &str) -> (Vec<ActivityItemRecord>, Vec<RunRecord>) {
+    let mut set = SeedSet::new();
+    let older_run_id = format!("{tid}-run-{MID_RUN_OLDER_RUN}");
+    let older_start_id = format!("{tid}-s-{MID_RUN_OLDER_RUN}");
+    set.push_item(make_item(
+        tid,
+        older_start_id.clone(),
+        ordinal(MID_RUN_OLDER_RUN, 0),
+        Some(&older_run_id),
+        ACTIVITY_ITEM_TYPE_MESSAGE,
+        "user",
+        COST_BYTES,
+    ));
+    for idx in 1..=MID_RUN_OLDER_APPROVALS {
+        let req_id = format!("{tid}-older-req-{idx}");
+        set.push_item(make_req(
+            tid,
+            &req_id,
+            ordinal(MID_RUN_OLDER_RUN, idx),
+            Some(&older_run_id),
+            None,
+            COST_BYTES,
+        ));
+    }
+    set.runs.push(make_run(
+        tid,
+        older_run_id,
+        MID_RUN_OLDER_RUN,
+        older_start_id,
+        THREAD_STATUS_COMPLETED,
+    ));
+    set.push_run(
+        tid,
+        MID_RUN_CUT_RUN,
+        MID_RUN_CUT_ITEMS,
+        "user",
+        THREAD_STATUS_COMPLETED,
+    );
+    set.push_run(
+        tid,
+        MID_RUN_NEWER_RUN,
+        MID_RUN_NEWER_ITEMS,
+        "user",
+        THREAD_STATUS_COMPLETED,
+    );
+    (set.items, set.runs)
+}
+
+#[tokio::test]
+async fn mid_run_cut_without_requests_never_reads_older_run_approvals() {
+    let (_home, mut system, handle, _) = setup_ready("request-page-cut-mid-run").await;
+    let tid = "mid-run-thread";
+    new_thread(&handle, tid).await;
+    let (items, runs) = build_mid_run_cut_thread(tid);
+    let store = system.store_handle();
+    seed(&store, tid, &items, &runs).await;
+    let cursor = PageToken::from_ordinal(ordinal(MID_RUN_CURSOR_RUN, 0));
+    let expected = (MID_RUN_EXPECTED_QUERIES, MID_RUN_EXPECTED_ROWS);
+    check_exact_read_cost(&store, tid, &items, &cursor, expected).await;
     drop(handle);
     system.shutdown().await;
 }
@@ -523,8 +609,7 @@ async fn cut_run_primary_key_lookups_stay_bounded_above_limit() {
     let cursor = PageToken::from_ordinal(ordinal(0, BOUND_RUN_ITEMS));
     let page = read_history(&store, tid, &cursor).await;
     let point_reads = store.point_row_read_count();
-    assert!(point_reads > 0);
-    assert!(point_reads <= PAIR_LOOKUP_BOUND);
+    assert_eq!(point_reads, PAIR_LOOKUP_BOUND);
     assert!(page.has_older_items);
     assert_eq!(
         page.items.first().map(|item| item.ordinal),

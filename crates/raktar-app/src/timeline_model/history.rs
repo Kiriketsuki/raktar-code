@@ -75,6 +75,7 @@ impl TimelineModel {
         match outcome {
             HistoryFinishOutcome::Ignored => HistoryApplyChange::Ignored,
             HistoryFinishOutcome::AppliedNoRows | HistoryFinishOutcome::Failed => {
+                self.empty_note = self.compute_empty_note();
                 HistoryApplyChange::StateOnly
             }
             HistoryFinishOutcome::AppliedItems(page_items) => {

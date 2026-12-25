@@ -108,6 +108,7 @@ enum StoreRequest {
     ReadModelThreadRowsSnapshot {
         kind: String,
         thread_id: String,
+        at_least_place: Option<i64>,
         below_place: Option<i64>,
         limit: u32,
         reply: oneshot::Sender<Result<ReadModelThreadRowsSnapshot, StoreError>>,
@@ -253,10 +254,7 @@ impl StoreHandle {
             .send(StoreRequest::Commit { request, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        let result = match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        };
+        let result = await_reply(reply_rx).await;
         #[cfg(feature = "test-support")]
         self.counters.record_commit_write(&result, write_bytes);
         result
@@ -278,10 +276,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        let result = match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        };
+        let result = await_reply(reply_rx).await;
         #[cfg(feature = "test-support")]
         self.counters.record_commit_write(&result, write_bytes);
         result
@@ -293,10 +288,7 @@ impl StoreHandle {
             .send(StoreRequest::SaveAction { action, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn update_command_reply_text(
@@ -313,10 +305,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_events(
@@ -328,10 +317,7 @@ impl StoreHandle {
             .send(StoreRequest::ReadEvents { filter, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn latest_sequence(&self) -> Result<i64, StoreTaskError> {
@@ -340,10 +326,7 @@ impl StoreHandle {
             .send(StoreRequest::LatestSequence { reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_model_row(
@@ -366,10 +349,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_model_rows(&self, kind: &str) -> Result<Vec<ReadModelRow>, StoreTaskError> {
@@ -381,10 +361,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_model_rows_snapshot(
@@ -397,10 +374,7 @@ impl StoreHandle {
             .send(StoreRequest::ReadModelRowsSnapshot { kinds, reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_command_record(
@@ -415,10 +389,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_command_records(&self) -> Result<Vec<CommandRecord>, StoreTaskError> {
@@ -427,10 +398,7 @@ impl StoreHandle {
             .send(StoreRequest::CommandRecords { reply })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn scrub_with_pending(&self, marker: &str) -> Result<(), StoreTaskError> {
@@ -442,10 +410,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn finish_pending_scrub(&self, marker: &str) -> Result<bool, StoreTaskError> {
@@ -457,10 +422,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_model_row_snapshot(
@@ -477,10 +439,7 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => result.map_err(StoreTaskError::Store),
-            Err(_) => Err(StoreTaskError::Unavailable),
-        }
+        await_reply(reply_rx).await
     }
 
     pub async fn read_model_thread_snapshot(
@@ -505,21 +464,17 @@ impl StoreHandle {
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => {
-                #[cfg(feature = "test-support")]
-                if let Ok(snapshot) = &result {
-                    let count = snapshot
-                        .parts
-                        .iter()
-                        .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
-                        .count();
-                    self.counters.record_snapshot_activity_rows(count);
-                }
-                result.map_err(StoreTaskError::Store)
-            }
-            Err(_) => Err(StoreTaskError::Unavailable),
+        let result = await_reply(reply_rx).await;
+        #[cfg(feature = "test-support")]
+        if let Ok(snapshot) = &result {
+            let count = snapshot
+                .parts
+                .iter()
+                .filter(|row| row.kind == raktar_core::ACTIVITY_ITEM_RECORD_KIND)
+                .count();
+            self.counters.record_snapshot_activity_rows(count);
         }
+        result
     }
 
     pub async fn read_model_thread_rows_snapshot(
@@ -529,27 +484,54 @@ impl StoreHandle {
         below_place: Option<i64>,
         limit: u32,
     ) -> Result<ReadModelThreadRowsSnapshot, StoreTaskError> {
+        self.send_thread_rows_snapshot(kind, thread_id, None, below_place, limit)
+            .await
+    }
+
+    pub async fn read_model_thread_rows_in_range_snapshot(
+        &self,
+        kind: &str,
+        thread_id: &str,
+        at_least_place: i64,
+        below_place: i64,
+        limit: u32,
+    ) -> Result<ReadModelThreadRowsSnapshot, StoreTaskError> {
+        self.send_thread_rows_snapshot(
+            kind,
+            thread_id,
+            Some(at_least_place),
+            Some(below_place),
+            limit,
+        )
+        .await
+    }
+
+    async fn send_thread_rows_snapshot(
+        &self,
+        kind: &str,
+        thread_id: &str,
+        at_least_place: Option<i64>,
+        below_place: Option<i64>,
+        limit: u32,
+    ) -> Result<ReadModelThreadRowsSnapshot, StoreTaskError> {
         let (reply, reply_rx) = oneshot::channel();
         self.requests
             .send(StoreRequest::ReadModelThreadRowsSnapshot {
                 kind: kind.to_string(),
                 thread_id: thread_id.to_string(),
+                at_least_place,
                 below_place,
                 limit,
                 reply,
             })
             .await
             .map_err(|_| StoreTaskError::Unavailable)?;
-        match reply_rx.await {
-            Ok(result) => {
-                #[cfg(feature = "test-support")]
-                if let Ok(snapshot) = &result {
-                    self.counters.record_thread_rows(snapshot.rows.len());
-                }
-                result.map_err(StoreTaskError::Store)
-            }
-            Err(_) => Err(StoreTaskError::Unavailable),
+        let result = await_reply(reply_rx).await;
+        #[cfg(feature = "test-support")]
+        if let Ok(snapshot) = &result {
+            self.counters.record_thread_rows(snapshot.rows.len());
         }
+        result
     }
 
     pub async fn shutdown(&self) {
@@ -560,6 +542,15 @@ impl StoreHandle {
                 message = "store task already stopped"
             );
         }
+    }
+}
+
+async fn await_reply<T>(
+    reply_rx: oneshot::Receiver<Result<T, StoreError>>,
+) -> Result<T, StoreTaskError> {
+    match reply_rx.await {
+        Ok(result) => result.map_err(StoreTaskError::Store),
+        Err(_) => Err(StoreTaskError::Unavailable),
     }
 }
 
@@ -591,64 +582,55 @@ fn handle_store_request(store: &mut Store, request: StoreRequest) -> bool {
 }
 
 fn handle_state_request(store: &mut Store, request: StoreRequest) {
+    use StoreRequest as R;
     match request {
-        StoreRequest::Commit { request, reply } => {
-            send_commit_reply(reply, store.commit(request), "commit");
-        }
-        StoreRequest::CommitWithEdits {
+        R::Commit { request, reply } => send_commit_reply(reply, store.commit(request), "commit"),
+        R::CommitWithEdits {
             request,
             edits,
             reply,
-        } => {
-            send_commit_reply(
-                reply,
-                store.commit_with_stored_edits(request, &edits),
-                "commit with edits",
-            );
+        } => send_commit_reply(
+            reply,
+            store.commit_with_stored_edits(request, &edits),
+            "commit with edits",
+        ),
+        R::SaveAction { action, reply } => {
+            send_store_reply(reply, store.save_action(&action), "save action")
         }
-        StoreRequest::SaveAction { action, reply } => {
-            send_store_reply(reply, store.save_action(&action), "save action");
-        }
-        StoreRequest::UpdateCommandReplyText {
+        R::UpdateCommandReplyText {
             command_id,
             reply_text,
             reply,
-        } => {
-            send_store_reply(
-                reply,
-                store.update_command_reply_text(&command_id, &reply_text),
-                "update command reply",
-            );
+        } => send_store_reply(
+            reply,
+            store.update_command_reply_text(&command_id, &reply_text),
+            "update command reply",
+        ),
+        R::CommandRecords { reply } => {
+            send_store_reply(reply, store.command_records(), "command records")
         }
-        StoreRequest::CommandRecords { reply } => {
-            send_store_reply(reply, store.command_records(), "command records");
-        }
-        StoreRequest::ScrubWithPending { marker, reply } => {
-            send_store_reply(
-                reply,
-                scrub_with_pending(store, &marker),
-                "scrub free space",
-            );
-        }
-        StoreRequest::FinishPendingScrub { marker, reply } => {
-            send_store_reply(
-                reply,
-                store.finish_pending_scrub(&marker),
-                "finish pending scrub",
-            );
-        }
-        StoreRequest::ReadEvents { .. }
-        | StoreRequest::LatestSequence { .. }
-        | StoreRequest::ReadModelRow { .. }
-        | StoreRequest::ReadModelRows { .. }
-        | StoreRequest::ReadModelRowsSnapshot { .. }
-        | StoreRequest::ReadModelRowSnapshot { .. }
-        | StoreRequest::ReadModelThreadSnapshot { .. }
-        | StoreRequest::ReadModelThreadRowsSnapshot { .. }
-        | StoreRequest::CommandRecord { .. }
-        | StoreRequest::Shutdown => {}
+        R::ScrubWithPending { marker, reply } => send_store_reply(
+            reply,
+            scrub_with_pending(store, &marker),
+            "scrub free space",
+        ),
+        R::FinishPendingScrub { marker, reply } => send_store_reply(
+            reply,
+            store.finish_pending_scrub(&marker),
+            "finish pending scrub",
+        ),
+        R::ReadEvents { .. }
+        | R::LatestSequence { .. }
+        | R::ReadModelRow { .. }
+        | R::ReadModelRows { .. }
+        | R::ReadModelRowsSnapshot { .. }
+        | R::ReadModelRowSnapshot { .. }
+        | R::ReadModelThreadSnapshot { .. }
+        | R::ReadModelThreadRowsSnapshot { .. }
+        | R::CommandRecord { .. }
+        | R::Shutdown => {}
         #[cfg(feature = "test-support")]
-        StoreRequest::TestAction(_) => {}
+        R::TestAction(_) => {}
     }
 }
 
@@ -716,15 +698,24 @@ fn handle_thread_read_request(store: &mut Store, request: StoreRequest) {
         StoreRequest::ReadModelThreadRowsSnapshot {
             kind,
             thread_id,
+            at_least_place,
             below_place,
             limit,
             reply,
         } => {
-            send_store_reply(
-                reply,
-                store.read_model_thread_rows_snapshot(&kind, &thread_id, below_place, limit),
-                "read model thread rows snapshot",
-            );
+            let result = match (at_least_place, below_place) {
+                (Some(at_least), Some(below)) => store.read_model_thread_rows_in_range_snapshot(
+                    &kind, &thread_id, at_least, below, limit,
+                ),
+                (None, below) => {
+                    store.read_model_thread_rows_snapshot(&kind, &thread_id, below, limit)
+                }
+                (Some(_), None) => Err(StoreError::new(
+                    StoreErrorKind::CorruptRow,
+                    "lower place bound requires an upper place bound",
+                )),
+            };
+            send_store_reply(reply, result, "read model thread rows snapshot");
         }
         _ => {}
     }

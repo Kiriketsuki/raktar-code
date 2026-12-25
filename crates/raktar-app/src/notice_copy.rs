@@ -11,9 +11,11 @@ use gpui::{
 };
 
 use crate::a11y_label::as_accessible_label;
+use crate::composer_model::{KeyModifiers, primary_only};
 use crate::control_look::{ControlLook, apply_control_look, apply_selectable_text_cursor};
 use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
+use crate::shortcuts::Platform;
 use crate::theme::{self, Palette};
 
 pub const NOTICE_TEXT_MIN_WIDTH: f32 = 180.0;
@@ -123,14 +125,16 @@ pub fn render_selectable_notice_text(
     apply_selectable_text_cursor(element)
 }
 
-pub(crate) fn is_primary_copy_key(event: &KeyDownEvent, cx: &gpui::App) -> bool {
+pub(crate) fn is_primary_copy_key(event: &KeyDownEvent) -> bool {
     let modifiers = event.keystroke.modifiers;
-    event.keystroke.key.eq_ignore_ascii_case("c")
-        && modifiers.secondary(cx)
-        && !modifiers.shift
-        && !modifiers.alt
-        && !modifiers.function
-        && (modifiers.control ^ modifiers.platform)
+    let flags = KeyModifiers {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        control: modifiers.control,
+        platform: modifiers.platform,
+        function: modifiers.function,
+    };
+    event.keystroke.key.eq_ignore_ascii_case("c") && primary_only(flags, Platform::current())
 }
 
 fn attach_text_handlers(
@@ -181,7 +185,7 @@ fn attach_copy_key_handler(
     on_copy: TextUnitAction,
 ) -> Stateful<Div> {
     element.on_key_down(move |event: &KeyDownEvent, window, cx| {
-        if has_selection && is_primary_copy_key(event, cx) {
+        if has_selection && is_primary_copy_key(event) {
             on_copy(window, cx);
             cx.stop_propagation();
         }

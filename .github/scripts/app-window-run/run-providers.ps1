@@ -134,17 +134,52 @@ function Save-ProvidersScreenshots {
     }
 }
 
+function Test-ProvidersElementInView {
+    param([IntPtr]$Handle, $Element)
+    $bounds = Get-ElementBounds -Element $Element
+    if ($null -eq $bounds) { return $false }
+    $metrics = Get-WindowMetrics -Handle $Handle
+    $scale = $metrics.Dpi / 96.0
+    $centerY = ($bounds.Top + $bounds.Bottom) / 2.0
+    $topLimit = $metrics.PhysicalClientY + (96.0 * $scale)
+    $bottomLimit = $metrics.PhysicalClientY + $metrics.ClientHeight - (40.0 * $scale)
+    return ($centerY -ge $topLimit -and $centerY -le $bottomLimit)
+}
+
+function Wait-ProvidersElementInView {
+    param([IntPtr]$Handle, [string]$Name, [string]$ControlTypeName)
+    $element = Wait-WindowElementByName -Handle $Handle -Name $Name -ControlTypeName $ControlTypeName -TimeoutSeconds 10.0
+    if ($null -eq $element) { return $null }
+    if (Test-ProvidersElementInView -Handle $Handle -Element $element) { return $element }
+    for ($tick = 0; $tick -lt 6; $tick++) {
+        $bounds = Get-ElementBounds -Element $element
+        $metrics = Get-WindowMetrics -Handle $Handle
+        $scale = $metrics.Dpi / 96.0
+        $topLimit = $metrics.PhysicalClientY + (96.0 * $scale)
+        $delta = -720
+        if ($null -ne $bounds -and (($bounds.Top + $bounds.Bottom) / 2.0) -lt $topLimit) {
+            $delta = 720
+        }
+        [void](Send-AppMouseWheel -Handle $Handle -LogicalX 550 -LogicalY 400 -Delta $delta)
+        Start-Sleep -Milliseconds 300
+        $element = Find-WindowElementByName -Handle $Handle -Name $Name -ControlTypeName $ControlTypeName
+        if ($null -ne $element -and (Test-ElementHasValidBounds -Element $element) -and (Test-ProvidersElementInView -Handle $Handle -Element $element)) {
+            return $element
+        }
+    }
+    return $element
+}
+
 function Open-ProvidersPage {
     param([IntPtr]$Handle)
-    $height = $ProvidersPlacement.Height
-    $first = Send-LogicalClick -Handle $Handle -LogicalX 40 -LogicalY ($height - 20)
-    if (-not $first) {
+    $settingsButton = Wait-WindowElementByName -Handle $Handle -Name 'Settings' -ControlTypeName 'Button' -TimeoutSeconds 10.0
+    if ($null -eq $settingsButton -or -not (Send-AppElementClick -Handle $Handle -Element $settingsButton)) {
         Add-Failure 'Providers page: the runner did not click the settings control.'
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $second = Send-LogicalClick -Handle $Handle -LogicalX 144 -LogicalY 299
-    if (-not $second) {
+    $providersButton = Wait-WindowElementByName -Handle $Handle -Name 'Providers' -ControlTypeName 'Button' -TimeoutSeconds 10.0
+    if ($null -eq $providersButton -or -not (Send-AppElementClick -Handle $Handle -Element $providersButton)) {
         Add-Failure 'Providers page: the runner did not click the providers entry.'
         return $false
     }
@@ -159,15 +194,14 @@ function Open-ProvidersPageNarrow {
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $height = $ProvidersNarrowPlacement.Height
-    $first = Send-LogicalClick -Handle $Handle -LogicalX 40 -LogicalY ($height - 20)
-    if (-not $first) {
+    $settingsButton = Wait-WindowElementByName -Handle $Handle -Name 'Settings' -ControlTypeName 'Button' -TimeoutSeconds 10.0
+    if ($null -eq $settingsButton -or -not (Send-AppElementClick -Handle $Handle -Element $settingsButton)) {
         Add-Failure 'Providers narrow page: the runner did not click the settings control.'
         return $false
     }
     Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-    $second = Send-LogicalClick -Handle $Handle -LogicalX 52 -LogicalY 264
-    if (-not $second) {
+    $providersButton = Wait-WindowElementByName -Handle $Handle -Name 'Providers' -ControlTypeName 'Button' -TimeoutSeconds 10.0
+    if ($null -eq $providersButton -or -not (Send-AppElementClick -Handle $Handle -Element $providersButton)) {
         Add-Failure 'Providers narrow page: the runner did not click the providers entry.'
         return $false
     }
@@ -229,36 +263,31 @@ function Invoke-ProvidersDarkEmptyNameRun {
         Add-Failure 'Providers dark start: the runner did not leave the welcome gate.'
     }
     if (Open-ProvidersPage -Handle $run.Handle) {
-        $addClicked = Send-LogicalClick -Handle $run.Handle -LogicalX 330 -LogicalY 660
-        if (-not $addClicked) {
+        $addButton = Wait-ProvidersElementInView -Handle $run.Handle -Name 'Add variable' -ControlTypeName 'Button'
+        if ($null -eq $addButton -or -not (Send-AppElementClick -Handle $run.Handle -Element $addButton)) {
             Add-Failure 'Providers dark picture: the runner did not click Add variable.'
-            return
-        }
-        Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-        $valueClicked = Send-LogicalClick -Handle $run.Handle -LogicalX 458 -LogicalY 660
-        if (-not $valueClicked) {
-            Add-Failure 'Providers dark picture: the runner did not click the value field.'
-            return
-        }
-        Start-Sleep -Milliseconds 300
-        if (-not (Send-Keys -Handle $run.Handle -Keys 'value{ENTER}')) {
-            Add-Failure 'Providers dark picture: the runner did not send the value keys.'
-            return
-        }
-        Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-        try {
-            Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-providers-dark-empty-name.png' -WindowName 'providers-dark-empty-name.png'
-            Add-SummaryLine '- Providers pictures: providers-dark-empty-name.png and screen-providers-dark-empty-name.png.'
-        } catch {
-            Add-Failure "Providers dark picture failed: $($_.Exception.Message)"
-        }
-        if (Send-Keys -Handle $run.Handle -Keys '{TAB}') {
+        } else {
             Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
-            try {
-                Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-focus-mark-dark.png' -WindowName 'window-focus-mark-dark.png'
-                Add-SummaryLine '- Focus mark dark pictures: screen-focus-mark-dark.png and window-focus-mark-dark.png.'
-            } catch {
-                Add-Failure "Focus mark dark pictures failed: $($_.Exception.Message)"
+            $valueField = Wait-ProvidersElementInView -Handle $run.Handle -Name 'Variable value 3' -ControlTypeName 'Edit'
+            if ($null -eq $valueField -or -not (Set-AppFieldText -Handle $run.Handle -Element $valueField -Text 'value' -PressEnter)) {
+                Add-Failure 'Providers dark picture: the runner did not set the value field.'
+            } else {
+                Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+                try {
+                    Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-providers-dark-empty-name.png' -WindowName 'providers-dark-empty-name.png'
+                    Add-SummaryLine '- Providers pictures: providers-dark-empty-name.png and screen-providers-dark-empty-name.png.'
+                } catch {
+                    Add-Failure "Providers dark picture failed: $($_.Exception.Message)"
+                }
+                if (Send-Keys -Handle $run.Handle -Keys '{TAB}') {
+                    Start-Sleep -Milliseconds $KeyPressSettleMilliseconds
+                    try {
+                        Save-Screenshots -WindowHandle $run.Handle -OutputDir $ArtifactRoot -ScreenName 'screen-focus-mark-dark.png' -WindowName 'window-focus-mark-dark.png'
+                        Add-SummaryLine '- Focus mark dark pictures: screen-focus-mark-dark.png and window-focus-mark-dark.png.'
+                    } catch {
+                        Add-Failure "Focus mark dark pictures failed: $($_.Exception.Message)"
+                    }
+                }
             }
         }
     }

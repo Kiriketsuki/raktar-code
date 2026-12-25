@@ -220,6 +220,16 @@ impl TextModel {
         out
     }
 
+    pub fn value_equals(&self, other: &str) -> bool {
+        let mut parts = other.split('\n');
+        for line in &self.lines {
+            if parts.next() != Some(line.text.as_ref()) {
+                return false;
+            }
+        }
+        parts.next().is_none()
+    }
+
     pub fn cursor(&self) -> Position {
         self.cursor
     }
@@ -424,4 +434,27 @@ impl TextModel {
 
 fn line_to_utf16(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_equals_matches_empty_single_line_multiline_and_hidden_text() {
+        let empty = TextModel::new(TextConfig::single_line());
+        assert!(empty.value_equals(""));
+        assert!(!empty.value_equals("a"));
+        assert!(!empty.value_equals("\n"));
+
+        let secret = TextModel::new(TextConfig::single_line().hidden()).set_value("token-123", 0);
+        assert!(secret.value_equals("token-123"));
+        assert!(!secret.value_equals("token-124"));
+        assert!(!secret.value_equals("token-123\n"));
+
+        let multi = TextModel::new(TextConfig::multi_line()).set_value("one\ntwo\n", 0);
+        assert!(multi.value_equals("one\ntwo\n"));
+        assert!(!multi.value_equals("one\ntwo"));
+        assert!(!multi.value_equals("one\ntwo\nthree"));
+    }
 }

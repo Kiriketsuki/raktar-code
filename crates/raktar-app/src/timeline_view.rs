@@ -24,6 +24,7 @@ use crate::route_view::ThreadData;
 use crate::scroll_bar_view::{ScrollBarView, ScrollSource};
 use crate::scroll_keys_model::ScrollHoldState;
 use crate::timeline_follow::KeptPlace;
+use crate::timeline_go_to_start::{GoToStartCancelReason, GoToStartState};
 use crate::timeline_model::{COPY_FEEDBACK, TimelineModel};
 use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{EarlyMessage, TimelineRow};
@@ -53,6 +54,7 @@ pub struct TimelineView {
     scroll_bar: Entity<ScrollBarView>,
     bar_target: Rc<TimelineScrollTarget>,
     scroll_hold: ScrollHoldState,
+    pub(super) go_to_start: GoToStartState,
     rows: Rc<RefCell<Vec<TimelineRow>>>,
     entries: Rc<RefCell<Vec<TimelineEntry>>>,
     entry_ranges: Vec<Range<usize>>,
@@ -118,6 +120,7 @@ impl TimelineView {
             scroll_bar,
             bar_target,
             scroll_hold: ScrollHoldState::new(),
+            go_to_start: GoToStartState::new(),
             rows: Rc::new(RefCell::new(Vec::new())),
             entries: Rc::new(RefCell::new(Vec::new())),
             entry_ranges: Vec::new(),
@@ -178,6 +181,8 @@ impl TimelineView {
         self.bar_target.cancel();
         self.scroll_hold.reset();
         self.key_scroll_active = false;
+        self.go_to_start
+            .cancel(GoToStartCancelReason::ThreadChanged);
         let saved = self.model.open_thread(thread_id);
         self.pending_place = saved;
         self.pinned_to_end = false;
@@ -242,10 +247,30 @@ impl TimelineView {
     }
 
     pub fn set_early(&mut self, early: Option<EarlyMessage>, cx: &mut Context<Self>) {
+        if early.is_some() {
+            self.go_to_start.cancel(GoToStartCancelReason::MessageSent);
+        }
         if self.model.set_early(early) {
             self.sync_rows_full(cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn cancel_go_to_start(&mut self, reason: GoToStartCancelReason) -> bool {
+        self.go_to_start.cancel(reason)
+    }
+
+    pub(crate) fn on_connection_lost(&mut self, cx: &mut Context<Self>) {
+        if self
+            .go_to_start
+            .cancel(GoToStartCancelReason::ConnectionLost)
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn is_going_to_start(&self) -> bool {
+        self.go_to_start.is_active()
     }
 
     pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {

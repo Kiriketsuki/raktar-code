@@ -7,6 +7,7 @@ use gpui::{App, Context, ListOffset, ListState, Point, WeakEntity, Window, px};
 use super::TimelineView;
 use crate::scroll_bar_model::ScrollThumb;
 use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
+use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_scroll_model::{
     TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind,
 };
@@ -82,7 +83,10 @@ impl ScrollTarget for TimelineScrollTarget {
         )?;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
-        let _ = self.weak.update(cx, |view, _cx| view.clear_held_place());
+        let _ = self.weak.update(cx, |view, _cx| {
+            view.cancel_go_to_start(GoToStartCancelReason::Thumb);
+            view.clear_held_place();
+        });
         Some(thumb)
     }
 
@@ -102,6 +106,7 @@ impl ScrollTarget for TimelineScrollTarget {
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         let _ = self.weak.update(cx, |view, cx| {
+            view.cancel_go_to_start(GoToStartCancelReason::Track);
             view.apply_bar_drag_target(target, moved_down, cx)
         });
         Some(thumb)
@@ -184,6 +189,7 @@ impl TimelineView {
             }
         }
         let kind = drag_target_scroll_kind(target, moved_down);
+        self.cancel_go_to_start(GoToStartCancelReason::Thumb);
         self.record_person_scroll(kind, false, cx);
     }
 }

@@ -5,6 +5,7 @@ use gpui::{App, Context, IntoElement, ListOffset, ListState, Styled, div, list, 
 use super::TimelineView;
 use crate::control_look_rule::FocusOrigin;
 use crate::theme::TIMELINE_ROW_HEIGHT_HINT;
+use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_history::{
     ANCHOR_GAP_EPSILON, AnchorGapAction, AnchorGapSample, AnchorGapTarget, HistoryLoadPort,
     HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
@@ -339,6 +340,13 @@ impl TimelineView {
         self.maybe_auto_load_older(&list, cx);
     }
 
+    pub(super) fn request_next_history_page_for_home(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.model.request_older_history_near_top(0.0) else {
+            return;
+        };
+        self.dispatch_history_load(request, cx);
+    }
+
     pub fn finish_history_load(
         &mut self,
         request_id: u64,
@@ -347,21 +355,53 @@ impl TimelineView {
         result: Result<HistoryPageOutcome, String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        match self
+        let outcome = self
             .model
-            .finish_older_history(request_id, thread_id, request_token, result)
-        {
-            HistoryApplyChange::Ignored => false,
+            .finish_older_history(request_id, thread_id, request_token, result);
+        match outcome {
+            HistoryApplyChange::Ignored => return false,
             HistoryApplyChange::StateOnly => {
                 self.sync_history_header_slot();
-                cx.notify();
-                true
             }
             HistoryApplyChange::RowsPrepended => {
                 self.sync_rows_preserving_place(cx);
-                cx.notify();
-                true
             }
+        }
+        self.advance_go_to_start_after_page(request_token, outcome, cx);
+        cx.notify();
+        true
+    }
+
+    fn advance_go_to_start_after_page(
+        &mut self,
+        request_token: &str,
+        outcome: HistoryApplyChange,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.go_to_start.is_active() {
+            return;
+        }
+        let phase = self.model.history_phase();
+        if phase.is_failed() {
+            self.go_to_start.cancel(GoToStartCancelReason::PageFailed);
+            self.scroll_to_start_item();
+            return;
+        }
+        let repeated_empty_token =
+            outcome == HistoryApplyChange::StateOnly && phase.token() == Some(request_token);
+        match self.go_to_start.on_page_arrived(
+            phase.is_visible(),
+            phase.is_loading(),
+            repeated_empty_token,
+        ) {
+            GoToStartAction::RequestNextPage => {
+                self.scroll_to_start_item();
+                self.request_next_history_page_for_home(cx);
+            }
+            GoToStartAction::ScrollToFirstItem => {
+                self.scroll_to_start_item();
+            }
+            GoToStartAction::None => {}
         }
     }
 

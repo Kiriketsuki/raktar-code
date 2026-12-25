@@ -10,6 +10,7 @@ use crate::scroll_keys_model::{
     ScrollFocus, ScrollKeyStep, part_scroll_key_step, scale_scroll_step,
 };
 use crate::theme::{TIMELINE_END_BAND, TIMELINE_ROW_HEIGHT_HINT};
+use crate::timeline_go_to_start::{GoToStartAction, GoToStartCancelReason};
 use crate::timeline_scroll_model::{
     PersonScrollKind, TimelineFollowUpdate, distance_from_end_estimate, follow_update_for_scroll,
     should_auto_load_older,
@@ -72,6 +73,7 @@ impl TimelineView {
         notify_bar: bool,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_go_to_start(cancel_reason_for_scroll(kind));
         self.clear_held_place();
         let distance = self.distance_from_end_current();
         match follow_update_for_scroll(kind, distance) {
@@ -84,11 +86,25 @@ impl TimelineView {
             self.maybe_auto_load_older_current(cx);
         }
         if notify_bar {
-            let bar_id = self.scroll_bar.entity_id();
-            let app: &mut App = cx;
-            app.notify(bar_id);
+            self.notify_scroll_bar(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn notify_scroll_bar(&self, cx: &mut Context<Self>) {
+        let bar_id = self.scroll_bar.entity_id();
+        let app: &mut App = cx;
+        app.notify(bar_id);
+    }
+
+    pub(super) fn scroll_to_start_item(&mut self) {
+        self.clear_pending_anchor_gap();
+        if self.list_item_count() > 0 {
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.0),
+            });
+        }
     }
 
     pub(crate) fn has_text_selection(&self, cx: &App) -> bool {
@@ -196,7 +212,7 @@ impl TimelineView {
         }
         match key {
             "home" => self.model.history_phase().is_visible(),
-            "end" => !self.model.follow().is_following(),
+            "end" => !self.model.follow().is_following() || self.go_to_start.is_active(),
             _ => false,
         }
     }
@@ -204,6 +220,7 @@ impl TimelineView {
     fn apply_scroll_step(&mut self, step: ScrollKeyStep, cx: &mut Context<Self>) {
         match step {
             ScrollKeyStep::Move(delta) => {
+                self.cancel_go_to_start(GoToStartCancelReason::Key);
                 self.list.scroll_by(px(delta));
                 let kind = if delta < 0.0 {
                     PersonScrollKind::MovedUp
@@ -212,16 +229,38 @@ impl TimelineView {
                 };
                 self.record_person_scroll(kind, true, cx);
             }
-            ScrollKeyStep::Start => {
-                if self.list_item_count() > 0 {
-                    self.list.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: px(0.0),
-                    });
-                }
-                self.record_person_scroll(PersonScrollKind::AtTop, true, cx);
+            ScrollKeyStep::Start => self.start_go_to_start(cx),
+            ScrollKeyStep::End => {
+                self.cancel_go_to_start(GoToStartCancelReason::End);
+                self.jump_to_end(cx);
             }
-            ScrollKeyStep::End => self.jump_to_end(cx),
+        }
+    }
+
+    fn start_go_to_start(&mut self, cx: &mut Context<Self>) {
+        self.clear_held_place();
+        self.scroll_to_start_item();
+        self.model.person_scrolled(f32::INFINITY);
+        let phase = self.model.history_phase();
+        let action =
+            self.go_to_start
+                .start(phase.is_visible(), phase.is_loading(), phase.is_failed());
+        match action {
+            GoToStartAction::RequestNextPage => self.request_next_history_page_for_home(cx),
+            GoToStartAction::ScrollToFirstItem => self.scroll_to_start_item(),
+            GoToStartAction::None => {}
+        }
+        self.notify_scroll_bar(cx);
+        cx.notify();
+    }
+}
+
+const fn cancel_reason_for_scroll(kind: PersonScrollKind) -> GoToStartCancelReason {
+    match kind {
+        PersonScrollKind::Wheel => GoToStartCancelReason::Wheel,
+        PersonScrollKind::JumpToEnd | PersonScrollKind::AtEnd => GoToStartCancelReason::End,
+        PersonScrollKind::MovedUp | PersonScrollKind::MovedDown | PersonScrollKind::AtTop => {
+            GoToStartCancelReason::Key
         }
     }
 }

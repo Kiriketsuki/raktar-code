@@ -227,6 +227,7 @@ pub mod thread_visit_host;
 pub mod thread_visits;
 pub mod timeline_folds;
 pub mod timeline_follow;
+pub mod timeline_go_to_start;
 pub mod timeline_history;
 pub mod timeline_history_texts;
 mod timeline_history_view;

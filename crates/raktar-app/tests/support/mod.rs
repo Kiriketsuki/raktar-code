@@ -4,6 +4,7 @@ pub mod agent;
 pub mod composer;
 pub mod file_preview;
 pub mod queue;
+pub mod real_server;
 pub mod state_wait;
 pub mod stop;
 pub mod thread_actions_fix;

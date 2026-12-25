@@ -14,8 +14,8 @@ use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::file_preview_model::effective_marked_line;
 use raktar_app::file_preview_texts;
 use raktar_app::file_preview_view::{
-    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LAST_LINE_ID,
-    FILE_PREVIEW_LINES_ID, FILE_PREVIEW_MARKED_LINE_ID,
+    FILE_PREVIEW_COPY_ID, FILE_PREVIEW_EMPTY_ID, FILE_PREVIEW_ERROR_ID, FILE_PREVIEW_LINES_ID,
+    FILE_PREVIEW_MARKED_LINE_ID,
 };
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
@@ -348,7 +348,7 @@ fn assert_16_a3_03_and_06_reuse_and_clamp(
                 .active_tab()
                 .is_some_and(|tab| tab.preview_line_target() == Some(CLAMP_TARGET_LINE))
                 && visual.debug_bounds(FILE_PREVIEW_MARKED_LINE_ID).is_some()
-                && visual.debug_bounds(FILE_PREVIEW_LAST_LINE_ID).is_some()
+                && support::a11y_tree(visual).contains("// line 200: fn step_200() {}")
         },
     );
     settle_draws(visual);

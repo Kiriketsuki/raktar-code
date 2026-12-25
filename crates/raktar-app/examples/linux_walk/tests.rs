@@ -326,7 +326,7 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
     assert_eq!(found_rect.width, 200);
     assert_eq!(found_rect.height, 160);
 
-    // Two blue links on the same row must return the center of the first cluster, not the gap.
+    // Two blue links on the bottom link row below a blue code line must pick the first bottom link.
     let rect_1x = WindowRect {
         x: 0,
         y: 0,
@@ -334,13 +334,13 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
         height: 780,
     };
     let mut two_links = solid_image(1100, 780, LIGHT_BACKGROUND);
+    paint_rect(&mut two_links, 320, 300, 60, 12, LIGHT_ACCENT);
     paint_rect(&mut two_links, 300, 500, 80, 12, LIGHT_ACCENT);
     paint_rect(&mut two_links, 500, 500, 70, 12, LIGHT_ACCENT);
     let link_pt = find_timeline_link_point(&two_links, rect_1x).expect("first link cluster");
     assert!(
-        (300..=380).contains(&link_pt.0),
-        "expected click inside first link cluster 300..=380, got {}",
-        link_pt.0
+        (300..=380).contains(&link_pt.0) && (498..=514).contains(&link_pt.1),
+        "expected click inside bottom first link cluster (300..=380, 498..=514), got {link_pt:?}"
     );
 
     // Workspace painted rejects a solid black image and accepts a painted workspace.

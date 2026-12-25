@@ -13,7 +13,7 @@ use crate::window_checks::LIGHT_PANEL;
 const COLOR_TOLERANCE: u8 = 4;
 const FRACTIONAL_BORDER_TOLERANCE: u8 = 20;
 const NON_BLACK_THRESHOLD: u8 = 12;
-const ACCENT_TOLERANCE: u8 = 16;
+const ACCENT_TOLERANCE: u8 = 28;
 const DANGER_TOLERANCE: u8 = 24;
 const LINK_CLUSTER_GAP: u32 = 16;
 const LINK_LINE_HEIGHT: u32 = 20;
@@ -415,7 +415,7 @@ pub fn check_scaled_sharpness(
     })
 }
 
-/// Find the center of the first contiguous accent-colored link cluster inside the timeline area.
+/// Find the center of the first contiguous accent-colored link cluster on the bottom-most link row.
 pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u32, u32), String> {
     let (crop, left, top) = image.crop_window(rect).map_err(|e| e.to_string())?;
     let x0 = (SIDEBAR_WIDTH as u32 + 24).min(crop.width());
@@ -426,10 +426,10 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
         .saturating_sub(COMPOSER_ROW_HEIGHT as u32 + 80)
         .max(y0);
     let mut points: Vec<(u32, u32)> = Vec::new();
-    let mut first_y = None;
-    for y in y0..y1 {
-        if let Some(fy) = first_y
-            && y > fy + LINK_LINE_HEIGHT
+    let mut last_y: Option<u32> = None;
+    for y in (y0..y1).rev() {
+        if let Some(ly) = last_y
+            && ly.saturating_sub(y) > LINK_LINE_HEIGHT
         {
             break;
         }
@@ -438,8 +438,8 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
                 .pixel(x, y)
                 .is_some_and(|p| p.is_close(LIGHT_ACCENT, ACCENT_TOLERANCE))
             {
-                if first_y.is_none() {
-                    first_y = Some(y);
+                if last_y.is_none() {
+                    last_y = Some(y);
                 }
                 points.push((x, y));
             }

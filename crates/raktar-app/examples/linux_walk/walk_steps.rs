@@ -405,6 +405,9 @@ fn step3_approve_decline_stop(
         .backend
         .click(win, pid, pts.composer_center.0, pts.composer_center.1);
     if send_and_wait_approval(cfg, env, win, pid, 1, "step3a-card", report) {
+        let _ = cfg
+            .backend
+            .click(win, pid, pts.composer_center.0, pts.composer_center.1);
         let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
         let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
         let _ = cfg.backend.send_key(win, pid, Key::Return);
@@ -412,7 +415,10 @@ fn step3_approve_decline_stop(
             &env.state_home,
             "approval approved",
             STATE_TIMEOUT,
-            |snap| check_approval_resolved(snap, "approve", APPROVAL_YES_TEXT, 2),
+            |snap| {
+                check_permission_mode(snap, "ask_first")?;
+                check_approval_resolved(snap, "approve", APPROVAL_YES_TEXT, 2)
+            },
         ) {
             Ok(()) => {
                 let _ = cfg
@@ -426,7 +432,13 @@ fn step3_approve_decline_stop(
             Err(e) => report.fail(format!("{} step 3a approve failed: {e}", env.tag)),
         }
     }
+    let _ = cfg
+        .backend
+        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
     if send_and_wait_approval(cfg, env, win, pid, 2, "step3b-card", report) {
+        let _ = cfg
+            .backend
+            .click(win, pid, pts.composer_center.0, pts.composer_center.1);
         let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
         let _ = cfg.backend.send_key(win, pid, Key::Return);
         match wait_store(
@@ -447,6 +459,9 @@ fn step3_approve_decline_stop(
             Err(e) => report.fail(format!("{} step 3b decline failed: {e}", env.tag)),
         }
     }
+    let _ = cfg
+        .backend
+        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
     step3c_stop_run(cfg, env, win, pid, report);
 }
 
@@ -457,6 +472,13 @@ fn switch_to_ask_first(
     pid: u32,
     report: &mut WalkReport,
 ) -> bool {
+    let before_png = cfg
+        .out_dir
+        .join(format!("{}-step3-mode-before.png", env.tag));
+    let after_png = cfg
+        .out_dir
+        .join(format!("{}-step3-mode-ask-first.png", env.tag));
+    let _ = cfg.backend.screenshot(&before_png);
     let pts = theme_control_points(win.rect);
     let seq = (|| -> Result<(), String> {
         cfg.backend
@@ -473,13 +495,12 @@ fn switch_to_ask_first(
         report.fail(format!("{} switch to Ask first failed: {e}", env.tag));
         return false;
     }
-    if let Err(e) = wait_store(
-        &env.state_home,
-        "permission mode ask_first",
-        STATE_TIMEOUT,
-        |snap| check_permission_mode(snap, "ask_first"),
-    ) {
-        report.fail(format!("{} permission_mode ask_first failed: {e}", env.tag));
+    // Switching mode on a started thread stages Ask first in the composer row until the next send.
+    if let Err(e) = wait_picture_diff(cfg, win, &before_png, &after_png, 0.05) {
+        report.fail(format!(
+            "{} Ask first UI control did not appear: {e}",
+            env.tag
+        ));
         return false;
     }
     true

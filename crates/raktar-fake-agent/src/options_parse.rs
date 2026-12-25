@@ -111,6 +111,8 @@ pub(super) fn apply_arg(
         || apply_config_flag(options, arg, args)?
         || apply_mode_flag(options, arg, args)?
         || apply_stream_flag(options, arg, args)?
+        || crate::options_parse_stderr::apply_stderr_flag(options, arg, args)?
+        || crate::stderr_script::apply_secret_passthrough_flag(arg, args)?
         || apply_misc_flag(options, arg, args)?;
     if !handled {
         return Err(format!("unknown argument: {arg}"));

@@ -75,14 +75,41 @@ pub(crate) fn dispatch_turn_script(
         TurnScript::OpenItems => handle_open_items_prompt(responder, cx),
         TurnScript::FileChange => handle_file_change_prompt(responder, cx, options),
         TurnScript::RealShape => real_shape::unexpected_prompt(responder),
-        TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
-        TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
-        TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
         TurnScript::BreakTransport => {
             crate::transport_faults::handle_break_transport(responder, cx)
         }
         TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
         TurnScript::TwoApprovals => handle_end_turn(responder, cx),
+        plan_script => dispatch_plan_script(plan_script, responder, cx, options),
+    }
+}
+
+fn dispatch_plan_script(
+    script: TurnScript,
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    match script {
+        TurnScript::PlanA84 => plan_scripts::handle_plan_a84_prompt(responder, cx, options),
+        TurnScript::PlanEmpty => plan_scripts::handle_plan_empty_prompt(responder, cx),
+        TurnScript::PlanRemoved => plan_scripts::handle_plan_removed_prompt(responder, cx),
+        TurnScript::PlanFourRemoved => {
+            plan_scripts::handle_plan_four_removed_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenEmpty => {
+            plan_scripts::handle_plan_four_then_empty_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFourThenCancelled => {
+            plan_scripts::handle_plan_four_then_cancelled_prompt(responder, cx, options)
+        }
+        TurnScript::PlanFirstCancelled => {
+            plan_scripts::handle_plan_first_cancelled_prompt(responder, cx)
+        }
+        TurnScript::PlanCompletedThenEmpty => {
+            plan_scripts::handle_plan_completed_then_empty_prompt(responder, cx, options)
+        }
+        _ => Err(Error::invalid_params().data("unexpected turn script")),
     }
 }
 

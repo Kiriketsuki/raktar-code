@@ -1,12 +1,14 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_stderr;
 mod options_parse_values;
 mod permissions;
 mod plan_scripts;
 mod prompt_error;
 mod real_shape;
 mod session_calls;
+mod stderr_script;
 mod transport_faults;
 mod turn_scripts;
 mod two_approvals;
@@ -54,8 +56,8 @@ fn main() -> Result<()> {
     if child_proc::is_sleep_child_mode(&args) {
         return child_proc::run_sleep_child();
     }
-    let options =
-        ScriptOptions::from_args(args).map_err(|message| Error::invalid_params().data(message))?;
+    let options = ScriptOptions::from_args(args.clone())
+        .map_err(|message| Error::invalid_params().data(message))?;
     let _ = SESSION_ID_VALUE.set(
         options
             .session_id
@@ -69,6 +71,8 @@ fn main() -> Result<()> {
     if let Some(path) = &options.pid_file {
         write_pid_file(path).map_err(|_| Error::invalid_params().data("pid file failed"))?;
     }
+    stderr_script::maybe_fail_on_start(&options, &args)?;
+    stderr_script::maybe_flood_stderr(&options)?;
     run_agent(options)
 }
 
@@ -305,6 +309,14 @@ async fn handle_prompt(
     let count = next_prompt_count(options);
     CANCEL_RECEIVED.store(false, Ordering::SeqCst);
     wait_for_prompt(options).await?;
+    if options.exit_on_prompt.is_none() || options.exit_on_prompt == Some(count) {
+        stderr_script::maybe_exit_with_stderr(options, options.stderr_on_prompt.as_deref())?;
+        stderr_script::maybe_exit_with_stderr_file(
+            options,
+            options.stderr_on_prompt_file.as_deref(),
+        )?;
+    }
+    stderr_script::maybe_flood_stderr(options)?;
     if options.exit_on_prompt == Some(count) {
         if options.turn_script == TurnScript::ExitPermission {
             return handle_exit_permission_prompt(responder, cx, options);

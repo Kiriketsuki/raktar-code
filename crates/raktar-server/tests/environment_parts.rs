@@ -8,8 +8,10 @@ use common::rig::{Rig, TestClock, token_for_seconds};
 use raktar_core::binding_rules::{
     BINDING_RULE_KIND, BindingRule as CoreBindingRule, decode_saved_binding_rule,
 };
-use raktar_core::{LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID};
-use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings, to_text};
+use raktar_core::{
+    LOCAL_AGENT_SETTINGS_KIND, LOCAL_PROVIDER_ID, encode_local_agent_settings_record,
+};
+use raktar_messages::{LocalAgentEnvironmentVariable, LocalAgentSettings};
 use raktar_server::environment_parts::{
     KeyboardBindingRuleRecord, KeyboardBindingsRecord, local_agent_settings,
     read_keyboard_bindings, read_server_settings,
@@ -329,7 +331,7 @@ async fn b162_b163_local_agent_settings_read_redacts_sensitive_values() {
             },
         ],
     };
-    let text = to_text(&settings).expect("encode settings");
+    let text = encode_local_agent_settings_record(&settings).expect("encode settings");
     let connection =
         rusqlite::Connection::open(state_home::database_path(&rig.home.path)).expect("raw db");
     connection

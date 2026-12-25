@@ -164,6 +164,7 @@ pub async fn read_environment_profile(
 ) -> Result<EnvironmentProfile, EnvironmentPartsError> {
     let settings = read_server_settings(store).await?;
     Ok(build_profile_from_parts(
+        store.state_home(),
         environment_identity.to_string(),
         Some(settings.display_name.as_str()),
         Some(store.schema_version()),

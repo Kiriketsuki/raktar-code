@@ -1,9 +1,12 @@
+use crate::provider_settings_codec::{
+    decode_provider_settings_value, encode_local_agent_settings_record,
+};
 use crate::settings_file::settings_file_guard;
 use crate::text::{trim_white_space, utf16_length};
-use crate::{CoreError, DecisionState, SettingsFileRejected};
+use crate::{CoreError, DecisionState};
 use raktar_messages::{
-    Event, FromValue, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved,
-    MessageError, ReadModelChange, ToValue, from_text, to_text,
+    Event, LocalAgentEnvironmentVariable, LocalAgentSettings, LocalAgentSettingsSaved,
+    MessageError, ReadModelChange, ToValue, Value, record_field,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,14 +79,6 @@ impl std::fmt::Debug for ValueRecordChange {
     }
 }
 
-/// Spec 06 B40 to B43, B168 and E11: decode one stored local agent settings row.
-pub fn decode_local_agent_settings(
-    record_text: &str,
-) -> Result<LocalAgentSettings, SettingsFileRejected> {
-    let settings: LocalAgentSettings = from_text(record_text).map_err(|_| SettingsFileRejected)?;
-    normalize_local_agent_settings(settings).map_err(|_| SettingsFileRejected)
-}
-
 /// Spec 06 B40 and E11: check and normalize one local agent settings value.
 pub fn normalize_local_agent_settings(
     settings: LocalAgentSettings,
@@ -101,7 +96,9 @@ pub fn normalize_local_agent_settings(
     })
 }
 
-fn normalize_display_name(display_name: Option<String>) -> Result<Option<String>, CoreError> {
+pub(crate) fn normalize_display_name(
+    display_name: Option<String>,
+) -> Result<Option<String>, CoreError> {
     let Some(display_name) = display_name else {
         return Ok(None);
     };
@@ -112,7 +109,7 @@ fn normalize_display_name(display_name: Option<String>) -> Result<Option<String>
     Ok(Some(trimmed.to_string()))
 }
 
-fn normalize_environment_variable(
+pub(crate) fn normalize_environment_variable(
     variable: LocalAgentEnvironmentVariable,
 ) -> Result<LocalAgentEnvironmentVariable, CoreError> {
     let name = normalize_environment_name(&variable.name)?;
@@ -195,8 +192,7 @@ pub(crate) fn decide_save_local_agent_settings(
         turn_step_id: None,
         payload: payload.to_value(),
     };
-    let record_text =
-        to_text(&settings).map_err(|error| CoreError::Message(MessageError::Write(error)))?;
+    let record_text = encode_local_agent_settings_record(&settings)?;
     let read_model_change = ReadModelChange::Put {
         kind: LOCAL_AGENT_SETTINGS_KIND.to_string(),
         key: command.provider_id.clone(),
@@ -363,17 +359,28 @@ pub(crate) fn apply_local_agent_settings_saved(
     state: DecisionState,
     event: &Event,
 ) -> Result<DecisionState, CoreError> {
-    let saved = LocalAgentSettingsSaved::from_value(event.payload.clone())
+    let provider_id = extract_event_provider_id(&event.payload)?;
+    validate_provider_id(&provider_id)?;
+    let settings_value = record_field(&event.payload, "settings")
         .map_err(|error| CoreError::Message(MessageError::Value(error)))?;
-    validate_provider_id(&saved.provider_id)?;
-    let settings = normalize_local_agent_settings(saved.settings)?;
+    let settings = decode_provider_settings_value(settings_value, false)
+        .map_err(|_| CoreError::InvalidLocalAgentSettings)?
+        .into_settings();
     let mut next = state;
     if !next.settings_file_rejected() {
-        next.replace_local_agent_settings(saved.provider_id, settings, event.stream_position);
+        next.replace_local_agent_settings(provider_id, settings, event.stream_position);
     } else {
         next.environment_stream_position = event.stream_position;
     }
     Ok(next)
+}
+
+fn extract_event_provider_id(payload: &Value) -> Result<String, CoreError> {
+    match record_field(payload, "provider_id") {
+        Ok(Value::Text(provider_id)) => Ok(provider_id.clone()),
+        Ok(_) => Err(CoreError::InvalidProviderId),
+        Err(error) => Err(CoreError::Message(MessageError::Value(error))),
+    }
 }
 
 /// Spec 05 B206: true when a setting that affects live workers changes.

@@ -1,20 +1,17 @@
-//! Extra Linux window checks for Step 2: top-bar buttons, borders, add-step controls, notices and logs.
-
-use std::fs;
-use std::path::Path;
+//! Extra Linux window checks for Step 2: top-bar buttons, borders, add-step controls, notices, saved placement and logs.
 
 use raktar_app::theme::{
     ADD_STEP_PANEL_WIDTH, LIGHT_PALETTE, MAIN_CONTENT_PADDING, NOTICE_MAX_WIDTH, NOTICE_RIGHT_GAP,
     NOTICE_TOP, WINDOW_CONTROL_WIDTH,
 };
+use raktar_app::window_placement::SavedPlacement;
 
 use crate::checks::{LIGHT_BORDER, SIDEBAR_WIDTH_PX, TOP_BAR_HEIGHT_PX, measure_sidebar};
 use crate::image::{CheckError, Rgb, RgbImage, WindowRect, measure_window_diff};
-use crate::{EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE_ERROR, exit_for_bool, load_png, parse_rect};
 
 const COLOR_TOLERANCE: u8 = 3;
 const PANEL_TOLERANCE: u8 = 8;
-const BAR_SCAN_MAX_INSET: u32 = 14;
+const BAR_SCAN_MAX_INSET: u32 = 4;
 const SLOT_INSET_X: u32 = 6;
 const SLOT_INSET_Y: u32 = 4;
 const BUTTON_INK_MAX_CHANNEL: u8 = 200;
@@ -62,9 +59,7 @@ impl ButtonsExpectation {
         match text {
             "present" => Ok(Self::Present),
             "absent" => Ok(Self::Absent),
-            other => Err(format!(
-                "invalid button expectation '{other}': expected present or absent"
-            )),
+            other => Err(format!("invalid button expectation '{other}'")),
         }
     }
 
@@ -201,6 +196,50 @@ fn measure_button_slot(crop: &RgbImage, slot_x: u32, bar_top: u32) -> SlotMetric
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarEdgesReport {
+    pub ok: bool,
+    pub top_panel: bool,
+    pub left_panel: bool,
+    pub right_panel: bool,
+}
+
+impl BarEdgesReport {
+    pub fn format_line(self) -> String {
+        format!(
+            "bar_touches_edges_ok={} top={} left={} right={}",
+            bool_label(self.ok),
+            bool_label(self.top_panel),
+            bool_label(self.left_panel),
+            bool_label(self.right_panel)
+        )
+    }
+}
+
+pub fn check_bar_touches_edges(
+    image: &RgbImage,
+    rect: WindowRect,
+) -> Result<BarEdgesReport, CheckError> {
+    let (crop, _, _) = image.crop_window(rect)?;
+    let mid_x = crop.width() / 2;
+    let mid_y = (TOP_BAR_HEIGHT_PX / 2).min(crop.height().saturating_sub(1));
+    let top_panel = crop
+        .pixel(mid_x, 0)
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+    let left_panel = crop
+        .pixel(0, mid_y)
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+    let right_panel = crop
+        .pixel(crop.width().saturating_sub(1), mid_y)
+        .is_some_and(|p| p.is_close(LIGHT_PANEL, PANEL_TOLERANCE));
+    Ok(BarEdgesReport {
+        ok: top_panel && left_panel && right_panel,
+        top_panel,
+        left_panel,
+        right_panel,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlackBorderReport {
     pub ok: bool,
     pub dark_pixels: usize,
@@ -223,15 +262,14 @@ pub fn check_no_black_border(
     rect: WindowRect,
 ) -> Result<BlackBorderReport, CheckError> {
     let (crop, _, _) = image.crop_window(rect)?;
-    let w = crop.width();
-    let h = crop.height();
+    let (w, h) = (crop.width(), crop.height());
     let mut dark_pixels = 0usize;
     let mut checked_pixels = 0usize;
     for y in 0..h {
-        let on_top_or_bottom = y < BORDER_RING_PX || y >= h.saturating_sub(BORDER_RING_PX);
+        let on_tb = y < BORDER_RING_PX || y >= h.saturating_sub(BORDER_RING_PX);
         for x in 0..w {
-            let on_left_or_right = x < BORDER_RING_PX || x >= w.saturating_sub(BORDER_RING_PX);
-            if !on_top_or_bottom && !on_left_or_right {
+            let on_lr = x < BORDER_RING_PX || x >= w.saturating_sub(BORDER_RING_PX);
+            if !on_tb && !on_lr {
                 continue;
             }
             if let Some(pixel) = crop.pixel(x, y) {
@@ -267,28 +305,19 @@ pub fn find_add_project_button(
     rect: WindowRect,
 ) -> Result<ButtonLookupReport, CheckError> {
     let (crop, left, top) = image.crop_window(rect)?;
-    let sidebar = measure_sidebar(&crop);
-    if sidebar.fill_ratio < SIDEBAR_PRESENT_MIN {
+    if measure_sidebar(&crop).fill_ratio < SIDEBAR_PRESENT_MIN {
         return Ok(ButtonLookupReport {
             ok: false,
             box_count: 0,
             center: None,
         });
     }
-    let main_w = crop.width().saturating_sub(SIDEBAR_WIDTH_PX);
-    let cx = SIDEBAR_WIDTH_PX + main_w / 2;
+    let cx = SIDEBAR_WIDTH_PX + crop.width().saturating_sub(SIDEBAR_WIDTH_PX) / 2;
     let y_start = (TOP_BAR_HEIGHT_PX + 10).min(crop.height());
     let y_end = crop.height().saturating_sub(10);
     let mut lines = Vec::new();
     for y in y_start..y_end {
-        if has_centered_border_line(
-            &crop,
-            cx,
-            y,
-            ADD_PROJECT_HALF_SPAN,
-            ADD_PROJECT_STEP,
-            ADD_PROJECT_MIN_HITS,
-        ) {
+        if has_centered_border_line(&crop, cx, y) {
             lines.push(y);
         }
     }
@@ -323,14 +352,7 @@ pub fn find_choose_folder_button(
     let y_end = crop.height().saturating_sub(10);
     let mut lines = Vec::new();
     for y in y_start..y_end {
-        if has_span_border_line(
-            &crop,
-            x_start,
-            x_end,
-            y,
-            CHOOSE_FOLDER_STEP,
-            CHOOSE_FOLDER_MIN_HITS,
-        ) {
+        if has_span_border_line(&crop, x_start, x_end, y) {
             lines.push(y);
         }
     }
@@ -437,6 +459,81 @@ fn measure_notice_pixels(slot: &RgbImage) -> (f64, usize, usize) {
     (ratio(panel_pixels, total), border_pixels, ink_pixels)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedPlacementMode {
+    SizeOnly,
+    WithPos,
+}
+
+impl SavedPlacementMode {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "size-only" => Ok(Self::SizeOnly),
+            "with-pos" => Ok(Self::WithPos),
+            other => Err(format!("invalid placement mode '{other}'")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedPlacementReport {
+    pub ok: bool,
+    pub has_xy: bool,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl SavedPlacementReport {
+    pub fn format_line(self) -> String {
+        format!(
+            "saved_placement_ok={} has_xy={} size={}x{} maximized={}",
+            bool_label(self.ok),
+            bool_label(self.has_xy),
+            self.width,
+            self.height,
+            bool_label(self.maximized)
+        )
+    }
+}
+
+pub fn check_saved_placement_json(
+    raw: &str,
+    mode: SavedPlacementMode,
+    expected_w: i32,
+    expected_h: i32,
+    expected_max: bool,
+    tolerance: i32,
+) -> Result<SavedPlacementReport, CheckError> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|err| CheckError::new(format!("invalid JSON: {err}")))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| CheckError::new("placement JSON must be an object"))?;
+    let has_xy = obj.contains_key("x") || obj.contains_key("y");
+    let record: SavedPlacement = serde_json::from_str(raw)
+        .map_err(|err| CheckError::new(format!("invalid placement fields: {err}")))?;
+    let mode_ok = match mode {
+        SavedPlacementMode::SizeOnly => !has_xy && record.x.is_none() && record.y.is_none(),
+        SavedPlacementMode::WithPos => {
+            obj.contains_key("x")
+                && obj.contains_key("y")
+                && record.x.is_some()
+                && record.y.is_some()
+        }
+    };
+    let size_ok = (record.width - expected_w).abs() <= tolerance
+        && (record.height - expected_h).abs() <= tolerance;
+    let ok = record.is_valid() && mode_ok && size_ok && record.maximized == expected_max;
+    Ok(SavedPlacementReport {
+        ok,
+        has_xy,
+        width: record.width,
+        height: record.height,
+        maximized: record.maximized,
+    })
+}
+
 pub fn text_has_marker(text: &str, marker: &str) -> Option<usize> {
     if marker.is_empty() {
         return None;
@@ -447,218 +544,10 @@ pub fn text_has_marker(text: &str, marker: &str) -> Option<usize> {
         .map(|(idx, _)| idx + 1)
 }
 
-pub fn run_top_bar_buttons(args: &[String]) -> u8 {
-    let [path, expected_arg, rect_args @ ..] = args else {
-        eprintln!(
-            "usage: window_picture_check top-bar-buttons <png> <present|absent> <wx> <wy> <ww> <wh>"
-        );
-        return EXIT_USAGE_ERROR;
-    };
-    let expected = match ButtonsExpectation::parse(expected_arg) {
-        Ok(value) => value,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE_ERROR;
-        }
-    };
-    let rect = match parse_rect(rect_args) {
-        Ok(rect) => rect,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE_ERROR;
-        }
-    };
-    let image = match load_png(Path::new(path)) {
-        Ok(image) => image,
-        Err(message) => {
-            eprintln!("check_error={message}");
-            return EXIT_CHECK_FAILED;
-        }
-    };
-    match check_top_bar_buttons(&image, rect, expected) {
-        Ok(report) => {
-            println!("{}", report.format_line());
-            exit_for_bool(report.ok)
-        }
-        Err(err) => {
-            eprintln!("check_error={err}");
-            EXIT_CHECK_FAILED
-        }
-    }
-}
-
-pub fn run_no_black_border(args: &[String]) -> u8 {
-    let [path, rect_args @ ..] = args else {
-        eprintln!("usage: window_picture_check no-black-border <png> <wx> <wy> <ww> <wh>");
-        return EXIT_USAGE_ERROR;
-    };
-    let rect = match parse_rect(rect_args) {
-        Ok(rect) => rect,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE_ERROR;
-        }
-    };
-    let image = match load_png(Path::new(path)) {
-        Ok(image) => image,
-        Err(message) => {
-            eprintln!("check_error={message}");
-            return EXIT_CHECK_FAILED;
-        }
-    };
-    match check_no_black_border(&image, rect) {
-        Ok(report) => {
-            println!("{}", report.format_line());
-            exit_for_bool(report.ok)
-        }
-        Err(err) => {
-            eprintln!("check_error={err}");
-            EXIT_CHECK_FAILED
-        }
-    }
-}
-
-pub fn run_add_project_button(args: &[String]) -> u8 {
-    run_button_lookup(
-        args,
-        "add-project-button",
-        "add_project",
-        find_add_project_button,
-    )
-}
-
-pub fn run_choose_folder_button(args: &[String]) -> u8 {
-    run_button_lookup(
-        args,
-        "choose-folder-button",
-        "choose_folder",
-        find_choose_folder_button,
-    )
-}
-
-fn run_button_lookup(
-    args: &[String],
-    command: &str,
-    label: &str,
-    finder: fn(&RgbImage, WindowRect) -> Result<ButtonLookupReport, CheckError>,
-) -> u8 {
-    let [path, rect_args @ ..] = args else {
-        eprintln!("usage: window_picture_check {command} <png> <wx> <wy> <ww> <wh>");
-        return EXIT_USAGE_ERROR;
-    };
-    let rect = match parse_rect(rect_args) {
-        Ok(rect) => rect,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE_ERROR;
-        }
-    };
-    let image = match load_png(Path::new(path)) {
-        Ok(image) => image,
-        Err(message) => {
-            eprintln!("check_error={message}");
-            return EXIT_CHECK_FAILED;
-        }
-    };
-    match finder(&image, rect) {
-        Ok(report) => {
-            eprintln!("{}", report.format_status_line(label));
-            if let Some((bx, by)) = report.center {
-                println!("{bx} {by}");
-                EXIT_OK
-            } else {
-                EXIT_CHECK_FAILED
-            }
-        }
-        Err(err) => {
-            eprintln!("check_error={err}");
-            EXIT_CHECK_FAILED
-        }
-    }
-}
-
-pub fn run_notice_present(args: &[String]) -> u8 {
-    let [before_arg, after_arg, rect_args @ ..] = args else {
-        eprintln!(
-            "usage: window_picture_check notice-present <before.png> <after.png> <wx> <wy> <ww> <wh>"
-        );
-        return EXIT_USAGE_ERROR;
-    };
-    let rect = match parse_rect(rect_args) {
-        Ok(rect) => rect,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE_ERROR;
-        }
-    };
-    let before = match load_png(Path::new(before_arg)) {
-        Ok(image) => image,
-        Err(message) => {
-            eprintln!("check_error={message}");
-            return EXIT_CHECK_FAILED;
-        }
-    };
-    let after = match load_png(Path::new(after_arg)) {
-        Ok(image) => image,
-        Err(message) => {
-            eprintln!("check_error={message}");
-            return EXIT_CHECK_FAILED;
-        }
-    };
-    match check_notice_present(&before, &after, rect) {
-        Ok(report) => {
-            println!("{}", report.format_line());
-            exit_for_bool(report.ok)
-        }
-        Err(err) => {
-            eprintln!("check_error={err}");
-            EXIT_CHECK_FAILED
-        }
-    }
-}
-
-pub fn run_log_has_marker(args: &[String]) -> u8 {
-    let Some((marker, paths)) = args.split_first() else {
-        eprintln!("usage: window_picture_check log-has-marker <marker> <file> [...]");
-        return EXIT_USAGE_ERROR;
-    };
-    if marker.is_empty() || paths.is_empty() {
-        eprintln!("usage: window_picture_check log-has-marker <marker> <file> [...]");
-        return EXIT_USAGE_ERROR;
-    }
-    for path in paths {
-        let file_path = Path::new(path);
-        if !file_path.is_file() {
-            continue;
-        }
-        let bytes = match fs::read(file_path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                eprintln!("check_error=could not read {path}: {err}");
-                return EXIT_CHECK_FAILED;
-            }
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        if let Some(line_number) = text_has_marker(&text, marker) {
-            println!("marker_found=True marker={marker} file={path}:{line_number}");
-            return EXIT_OK;
-        }
-    }
-    println!("marker_found=False marker={marker}");
-    EXIT_CHECK_FAILED
-}
-
-fn has_centered_border_line(
-    crop: &RgbImage,
-    cx: u32,
-    y: u32,
-    half_span: i32,
-    step: i32,
-    min_hits: usize,
-) -> bool {
+fn has_centered_border_line(crop: &RgbImage, cx: u32, y: u32) -> bool {
     let mut hits = 0usize;
-    let mut dx = -half_span;
-    while dx <= half_span {
+    let mut dx = -ADD_PROJECT_HALF_SPAN;
+    while dx <= ADD_PROJECT_HALF_SPAN {
         if let Ok(x) = u32::try_from(cx as i32 + dx)
             && crop
                 .pixel(x, y)
@@ -666,19 +555,12 @@ fn has_centered_border_line(
         {
             hits += 1;
         }
-        dx += step;
+        dx += ADD_PROJECT_STEP;
     }
-    hits >= min_hits
+    hits >= ADD_PROJECT_MIN_HITS
 }
 
-fn has_span_border_line(
-    crop: &RgbImage,
-    x_start: u32,
-    x_end: u32,
-    y: u32,
-    step: u32,
-    min_hits: usize,
-) -> bool {
+fn has_span_border_line(crop: &RgbImage, x_start: u32, x_end: u32, y: u32) -> bool {
     let mut hits = 0usize;
     let mut x = x_start;
     while x <= x_end {
@@ -688,9 +570,9 @@ fn has_span_border_line(
         {
             hits += 1;
         }
-        x = x.saturating_add(step);
+        x = x.saturating_add(CHOOSE_FOLDER_STEP);
     }
-    hits >= min_hits
+    hits >= CHOOSE_FOLDER_MIN_HITS
 }
 
 fn pair_box_lines(lines: &[u32]) -> Vec<(u32, u32)> {

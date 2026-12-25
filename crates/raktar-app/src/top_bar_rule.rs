@@ -61,6 +61,46 @@ pub fn exceeds_window_drag_threshold(dx: f32, dy: f32) -> bool {
     dx.abs() >= TOP_BAR_DRAG_THRESHOLD || dy.abs() >= TOP_BAR_DRAG_THRESHOLD
 }
 
+/// Per-window pointer press state for starting Linux top bar moves on drag.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TopBarDragState {
+    press_origin: Option<(f32, f32)>,
+}
+
+impl TopBarDragState {
+    pub const fn new() -> Self {
+        Self { press_origin: None }
+    }
+
+    pub fn clear(&mut self) {
+        self.press_origin = None;
+    }
+
+    pub fn begin(&mut self, x: f32, y: f32) {
+        self.press_origin = Some((x, y));
+    }
+
+    pub const fn is_armed(&self) -> bool {
+        self.press_origin.is_some()
+    }
+
+    pub fn check_move(&mut self, x: f32, y: f32, left_pressed: bool, overlay_open: bool) -> bool {
+        if overlay_open || !left_pressed {
+            self.press_origin = None;
+            return false;
+        }
+        let Some((ox, oy)) = self.press_origin else {
+            return false;
+        };
+        if exceeds_window_drag_threshold(x - ox, y - oy) {
+            self.press_origin = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +168,18 @@ mod tests {
         assert!(!exceeds_window_drag_threshold(1.9, -1.9));
         assert!(exceeds_window_drag_threshold(TOP_BAR_DRAG_THRESHOLD, 0.0));
         assert!(exceeds_window_drag_threshold(0.0, -TOP_BAR_DRAG_THRESHOLD));
+
+        let mut state = TopBarDragState::new();
+        state.begin(100.0, 18.0);
+        assert!(state.is_armed());
+        assert!(!state.check_move(101.0, 18.0, true, false));
+        assert!(state.is_armed());
+        assert!(state.check_move(100.0, 40.0, true, false));
+        assert!(!state.is_armed());
+
+        state.begin(100.0, 18.0);
+        assert!(!state.check_move(120.0, 18.0, true, true));
+        assert!(!state.is_armed());
+        assert!(!state.check_move(140.0, 18.0, true, false));
     }
 }

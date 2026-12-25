@@ -188,16 +188,17 @@ fn restore_position_and_size(
         let placement = record.into_placement();
         return fits_one_display(&placement.rect(), displays).then_some(placement);
     }
-    if !size_fits_one_display(record.width, record.height, displays) {
-        return None;
-    }
-    Some(center_saved_size(
+    let area = free_area
+        .filter(Rect::has_size)
+        .or_else(|| main_display.filter(Rect::has_size))?;
+    let centered = center_saved_size(
         record.width,
         record.height,
         record.maximized,
-        free_area,
+        Some(area),
         main_display,
-    ))
+    );
+    fits_display(&centered.rect(), &area).then_some(centered)
 }
 
 fn center_saved_size(
@@ -276,6 +277,9 @@ fn fits_display(rect: &Rect, display: &Rect) -> bool {
 pub struct PlacementTracker {
     placement: Placement,
     mode: PlacementMode,
+    preserve_normal_bounds: bool,
+    normal_bounds: Rect,
+    previous_normal: Option<(Rect, Duration)>,
     dirty: bool,
     due_at: Option<Duration>,
 }
@@ -289,9 +293,18 @@ impl PlacementTracker {
         Self {
             placement,
             mode,
+            preserve_normal_bounds: false,
+            normal_bounds: placement.rect(),
+            previous_normal: None,
             dirty: false,
             due_at: None,
         }
+    }
+
+    /// Keep the last unmaximized bounds across maximize events on Linux. Spec 08 B7.
+    pub fn with_preserve_normal_bounds(mut self, preserve: bool) -> Self {
+        self.preserve_normal_bounds = preserve;
+        self
     }
 
     pub fn mode(&self) -> PlacementMode {
@@ -312,7 +325,7 @@ impl PlacementTracker {
 
     /// Record new bounds and start the 500 millisecond save delay of B7.
     pub fn bounds_changed(&mut self, bounds: Rect, maximized: bool, now: Duration) {
-        self.placement = placement_from_bounds(bounds, maximized);
+        self.placement = self.resolve_tracked_placement(bounds, maximized, Some(now));
         self.dirty = true;
         self.due_at = Some(now.saturating_add(PLACEMENT_SAVE_DELAY));
     }
@@ -341,7 +354,7 @@ impl PlacementTracker {
 
     /// Record the bounds of a closing window and return the record to write at once.
     pub fn close_record(&mut self, bounds: Rect, maximized: bool) -> Placement {
-        self.placement = placement_from_bounds(bounds, maximized);
+        self.placement = self.resolve_tracked_placement(bounds, maximized, None);
         self.dirty = true;
         self.due_at = None;
         self.placement
@@ -355,6 +368,35 @@ impl PlacementTracker {
         } else {
             None
         }
+    }
+
+    fn resolve_tracked_placement(
+        &mut self,
+        bounds: Rect,
+        maximized: bool,
+        now: Option<Duration>,
+    ) -> Placement {
+        if !self.preserve_normal_bounds {
+            self.normal_bounds = bounds;
+            self.previous_normal = None;
+            return placement_from_bounds(bounds, maximized);
+        }
+        if maximized {
+            if !self.placement.maximized
+                && let Some((previous, changed_at)) = self.previous_normal
+                && bounds == self.normal_bounds
+                && now.is_none_or(|t| t.saturating_sub(changed_at) <= PLACEMENT_SAVE_DELAY)
+            {
+                self.normal_bounds = previous;
+            }
+            self.previous_normal = None;
+            return placement_from_bounds(self.normal_bounds, true);
+        }
+        if bounds != self.normal_bounds {
+            self.previous_normal = Some((self.normal_bounds, now.unwrap_or(Duration::ZERO)));
+            self.normal_bounds = bounds;
+        }
+        placement_from_bounds(bounds, false)
     }
 }
 

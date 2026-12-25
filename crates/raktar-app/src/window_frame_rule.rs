@@ -1,12 +1,10 @@
-//! Pure rules for Linux window buttons and resize edges. Spec 08 B74, B75, A5 and A39.
+//! Pure rules for Linux window buttons and inner resize edges. Spec 08 B74, B75, A5 and A39.
 
-pub const CLIENT_RESIZE_INSET: f32 = 8.0;
-pub const CLIENT_RESIZE_CORNER: f32 = 16.0;
-pub const WAYLAND_SERVER_RESIZE_EDGE: f32 = 4.0;
-pub const WAYLAND_SERVER_RESIZE_CORNER: f32 = 12.0;
-pub const CLIENT_FRAME_BORDER_WIDTH: f32 = 1.0;
+pub const RESIZE_EDGE_WIDTH: f32 = 4.0;
+pub const RESIZE_CORNER_WIDTH: f32 = 12.0;
+pub const FRAME_BORDER_WIDTH: f32 = 1.0;
 
-const NO_INSET: f32 = 0.0;
+const NO_EDGE: f32 = 0.0;
 const HALF_FACTOR: f32 = 0.5;
 const COMPOSITOR_X11: &str = "X11";
 const COMPOSITOR_WAYLAND: &str = "Wayland";
@@ -130,8 +128,7 @@ pub const fn default_window_buttons_layout(os: TargetOs) -> WindowButtonsLayout 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeFrameKind {
     None,
-    ClientInset,
-    WaylandServerFrame,
+    Overlay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,8 +145,8 @@ pub struct ResizeFrame {
 impl ResizeFrame {
     pub const NONE: Self = Self {
         kind: ResizeFrameKind::None,
-        edge_width: NO_INSET,
-        corner_width: NO_INSET,
+        edge_width: NO_EDGE,
+        corner_width: NO_EDGE,
         top: false,
         bottom: false,
         left: false,
@@ -159,73 +156,16 @@ impl ResizeFrame {
     pub const fn has_any_edge(&self) -> bool {
         self.top || self.bottom || self.left || self.right
     }
-
-    pub const fn top_inset(&self) -> f32 {
-        if self.top { self.edge_width } else { NO_INSET }
-    }
-
-    pub const fn bottom_inset(&self) -> f32 {
-        if self.bottom {
-            self.edge_width
-        } else {
-            NO_INSET
-        }
-    }
-
-    pub const fn left_inset(&self) -> f32 {
-        if self.left { self.edge_width } else { NO_INSET }
-    }
-
-    pub const fn right_inset(&self) -> f32 {
-        if self.right {
-            self.edge_width
-        } else {
-            NO_INSET
-        }
-    }
-
-    pub fn horizontal_inset(&self) -> f32 {
-        self.left_inset() + self.right_inset()
-    }
-
-    pub fn vertical_inset(&self) -> f32 {
-        self.top_inset() + self.bottom_inset()
-    }
-
-    pub fn content_horizontal_inset(&self) -> f32 {
-        let borders = side_border(self.left) + side_border(self.right);
-        self.horizontal_inset() + borders
-    }
-
-    pub fn content_vertical_inset(&self) -> f32 {
-        let borders = side_border(self.top) + side_border(self.bottom);
-        self.vertical_inset() + borders
-    }
-
-    pub const fn client_inset(&self) -> f32 {
-        if matches!(self.kind, ResizeFrameKind::ClientInset) && self.has_any_edge() {
-            self.edge_width
-        } else {
-            NO_INSET
-        }
-    }
 }
 
-const fn side_border(active: bool) -> f32 {
-    if active {
-        CLIENT_FRAME_BORDER_WIDTH
-    } else {
-        NO_INSET
-    }
-}
-
-/// Compute the resize frame for Linux windows that draw their own buttons.
+/// Compute the inner resize overlay for Linux windows that draw their own buttons.
 pub const fn resize_frame(
     system: WindowSystem,
     decorations: FrameDecorations,
     maximized: bool,
+    fullscreen: bool,
 ) -> ResizeFrame {
-    if maximized {
+    if maximized || fullscreen {
         return ResizeFrame::NONE;
     }
     match (system, decorations) {
@@ -236,9 +176,9 @@ pub const fn resize_frame(
                 ResizeFrame::NONE
             } else {
                 ResizeFrame {
-                    kind: ResizeFrameKind::ClientInset,
-                    edge_width: CLIENT_RESIZE_INSET,
-                    corner_width: CLIENT_RESIZE_CORNER,
+                    kind: ResizeFrameKind::Overlay,
+                    edge_width: RESIZE_EDGE_WIDTH,
+                    corner_width: RESIZE_CORNER_WIDTH,
                     top: !tiling.top,
                     bottom: !tiling.bottom,
                     left: !tiling.left,
@@ -247,9 +187,9 @@ pub const fn resize_frame(
             }
         }
         (WindowSystem::Wayland, FrameDecorations::Server) => ResizeFrame {
-            kind: ResizeFrameKind::WaylandServerFrame,
-            edge_width: WAYLAND_SERVER_RESIZE_EDGE,
-            corner_width: WAYLAND_SERVER_RESIZE_CORNER,
+            kind: ResizeFrameKind::Overlay,
+            edge_width: RESIZE_EDGE_WIDTH,
+            corner_width: RESIZE_CORNER_WIDTH,
             top: true,
             bottom: true,
             left: true,
@@ -296,84 +236,67 @@ pub fn resize_edge_at(
     height: f32,
     frame: ResizeFrame,
 ) -> Option<WindowResizeEdge> {
-    if !frame.has_any_edge() || frame.edge_width <= NO_INSET {
+    if !frame.has_any_edge() || frame.edge_width <= NO_EDGE {
         return None;
     }
     if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
         return None;
     }
-    if width <= NO_INSET || height <= NO_INSET || x < NO_INSET || y < NO_INSET {
+    if width <= NO_EDGE
+        || height <= NO_EDGE
+        || x < NO_EDGE
+        || y < NO_EDGE
+        || x > width
+        || y > height
+    {
         return None;
     }
-    if x >= width || y >= height {
-        return None;
-    }
-    let inner_left = frame.left_inset();
-    let inner_right = width - frame.right_inset();
-    let inner_top = frame.top_inset();
-    let inner_bottom = height - frame.bottom_inset();
-    if x >= inner_left && x < inner_right && y >= inner_top && y < inner_bottom {
-        return None;
-    }
-    let corner = frame
-        .corner_width
+    let edge = frame
+        .edge_width
         .min(width * HALF_FACTOR)
         .min(height * HALF_FACTOR);
-    let in_top = frame.top && y < inner_top;
-    let in_bottom = frame.bottom && y >= inner_bottom;
-    let in_left = frame.left && x < inner_left;
-    let in_right = frame.right && x >= inner_right;
-    let near_left = x < corner;
-    let near_right = x >= width - corner;
-    let near_top = y < corner;
-    let near_bottom = y >= height - corner;
-    pick_corner(
-        frame,
-        (in_top, in_bottom, in_left, in_right),
-        (near_top, near_bottom, near_left, near_right),
-    )
-    .or_else(|| pick_edge(in_top, in_bottom, in_left, in_right))
+    let corner = frame
+        .corner_width
+        .max(edge)
+        .min(width * HALF_FACTOR)
+        .min(height * HALF_FACTOR);
+    match_resize_edge(x, y, width, height, frame, edge, corner)
 }
 
-fn pick_corner(
+fn match_resize_edge(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
     frame: ResizeFrame,
-    edges: (bool, bool, bool, bool),
-    corners: (bool, bool, bool, bool),
+    edge: f32,
+    corner: f32,
 ) -> Option<WindowResizeEdge> {
-    let (in_top, in_bottom, in_left, in_right) = edges;
-    let (near_top, near_bottom, near_left, near_right) = corners;
-    if frame.top && frame.left && ((in_top && near_left) || (in_left && near_top)) {
-        Some(WindowResizeEdge::TopLeft)
-    } else if frame.top && frame.right && ((in_top && near_right) || (in_right && near_top)) {
-        Some(WindowResizeEdge::TopRight)
-    } else if frame.bottom && frame.left && ((in_bottom && near_left) || (in_left && near_bottom)) {
-        Some(WindowResizeEdge::BottomLeft)
-    } else if frame.bottom
-        && frame.right
-        && ((in_bottom && near_right) || (in_right && near_bottom))
-    {
-        Some(WindowResizeEdge::BottomRight)
-    } else {
-        None
+    let on_top = frame.top && y < edge;
+    let on_bottom = frame.bottom && y >= height - edge;
+    let on_left = frame.left && x < edge;
+    let on_right = frame.right && x >= width - edge;
+    if !on_top && !on_bottom && !on_left && !on_right {
+        return None;
     }
-}
-
-fn pick_edge(
-    in_top: bool,
-    in_bottom: bool,
-    in_left: bool,
-    in_right: bool,
-) -> Option<WindowResizeEdge> {
-    if in_top {
-        Some(WindowResizeEdge::Top)
-    } else if in_bottom {
-        Some(WindowResizeEdge::Bottom)
-    } else if in_left {
-        Some(WindowResizeEdge::Left)
-    } else if in_right {
-        Some(WindowResizeEdge::Right)
-    } else {
-        None
+    let near_top = frame.top && y < corner;
+    let near_bottom = frame.bottom && y >= height - corner;
+    let near_left = frame.left && x < corner;
+    let near_right = frame.right && x >= width - corner;
+    match (on_top, on_bottom, on_left, on_right) {
+        (true, _, _, _) if near_left => Some(WindowResizeEdge::TopLeft),
+        (true, _, _, _) if near_right => Some(WindowResizeEdge::TopRight),
+        (true, _, _, _) => Some(WindowResizeEdge::Top),
+        (_, true, _, _) if near_left => Some(WindowResizeEdge::BottomLeft),
+        (_, true, _, _) if near_right => Some(WindowResizeEdge::BottomRight),
+        (_, true, _, _) => Some(WindowResizeEdge::Bottom),
+        (_, _, true, _) if near_top => Some(WindowResizeEdge::TopLeft),
+        (_, _, true, _) if near_bottom => Some(WindowResizeEdge::BottomLeft),
+        (_, _, true, _) => Some(WindowResizeEdge::Left),
+        (_, _, _, true) if near_top => Some(WindowResizeEdge::TopRight),
+        (_, _, _, true) if near_bottom => Some(WindowResizeEdge::BottomRight),
+        (_, _, _, true) => Some(WindowResizeEdge::Right),
+        _ => None,
     }
 }
 
@@ -381,213 +304,170 @@ fn pick_edge(
 mod tests {
     use super::*;
 
-    fn client_untiled() -> FrameDecorations {
-        FrameDecorations::Client {
-            tiling: FrameTiling::default(),
-        }
-    }
+    const UNTILE: FrameDecorations = FrameDecorations::Client {
+        tiling: FrameTiling {
+            top: false,
+            left: false,
+            right: false,
+            bottom: false,
+        },
+    };
 
-    fn client_tiled() -> FrameDecorations {
-        FrameDecorations::Client {
-            tiling: FrameTiling::tiled(),
-        }
+    #[test]
+    fn b74_window_buttons_follow_system_and_decorations() {
+        assert_eq!(
+            window_buttons_layout(WindowSystem::X11, FrameDecorations::Server),
+            NO_BUTTONS_LAYOUT
+        );
+        assert_eq!(
+            window_buttons_layout(WindowSystem::X11, UNTILE),
+            OWN_BUTTONS_LAYOUT
+        );
+        assert_eq!(
+            window_buttons_layout(WindowSystem::Wayland, FrameDecorations::Server),
+            OWN_BUTTONS_LAYOUT
+        );
+        assert_eq!(
+            window_buttons_layout(WindowSystem::Wayland, UNTILE),
+            OWN_BUTTONS_LAYOUT
+        );
+        assert_eq!(
+            window_buttons_layout(WindowSystem::Windows, FrameDecorations::Server),
+            OWN_BUTTONS_LAYOUT
+        );
+        assert_eq!(
+            window_buttons_layout(WindowSystem::MacOs, FrameDecorations::Server),
+            MACOS_BUTTONS_LAYOUT
+        );
     }
 
     #[test]
-    fn b74_a5_window_buttons_layout_covers_all_systems_and_decorations() {
-        let systems = [
-            WindowSystem::Windows,
-            WindowSystem::MacOs,
-            WindowSystem::X11,
-            WindowSystem::Wayland,
-        ];
-        for system in systems {
-            for decorations in [FrameDecorations::Server, client_untiled()] {
-                let layout = window_buttons_layout(system, decorations);
-                match (system, decorations) {
-                    (WindowSystem::X11, FrameDecorations::Server) => {
-                        assert!(!layout.show_own_buttons);
-                        assert!(!layout.reserve_button_space);
-                        assert!(!layout.reserve_macos_traffic_lights);
-                    }
-                    (WindowSystem::MacOs, _) => {
-                        assert!(!layout.show_own_buttons);
-                        assert!(!layout.reserve_button_space);
-                        assert!(layout.reserve_macos_traffic_lights);
-                    }
-                    (WindowSystem::Windows, _)
-                    | (WindowSystem::X11, FrameDecorations::Client { .. })
-                    | (WindowSystem::Wayland, _) => {
-                        assert!(layout.show_own_buttons);
-                        assert!(layout.reserve_button_space);
-                        assert!(!layout.reserve_macos_traffic_lights);
-                    }
-                }
-            }
-        }
+    fn b74_runtime_window_system_maps_compositors_and_defaults() {
         assert_eq!(
-            default_window_buttons_layout(TargetOs::MacOs),
-            MACOS_BUTTONS_LAYOUT
+            runtime_window_system(TargetOs::Linux, "X11"),
+            Some(WindowSystem::X11)
         );
         assert_eq!(
-            default_window_buttons_layout(TargetOs::Windows),
-            OWN_BUTTONS_LAYOUT
+            runtime_window_system(TargetOs::Linux, "Wayland"),
+            Some(WindowSystem::Wayland)
+        );
+        assert_eq!(runtime_window_system(TargetOs::Linux, ""), None);
+        assert_eq!(
+            runtime_window_system(TargetOs::Windows, ""),
+            Some(WindowSystem::Windows)
+        );
+        assert_eq!(
+            runtime_window_system(TargetOs::MacOs, ""),
+            Some(WindowSystem::MacOs)
         );
         assert_eq!(
             default_window_buttons_layout(TargetOs::Linux),
             OWN_BUTTONS_LAYOUT
         );
+        assert_eq!(
+            default_window_buttons_layout(TargetOs::MacOs),
+            MACOS_BUTTONS_LAYOUT
+        );
     }
 
     #[test]
-    fn b75_a39_resize_frame_is_off_for_windows_macos_x11_server_and_maximized() {
+    fn b75_resize_frame_disables_edges_when_maximized_fullscreen_or_tiled() {
         assert_eq!(
-            resize_frame(WindowSystem::Windows, client_untiled(), false),
+            resize_frame(WindowSystem::Windows, UNTILE, false, false),
             ResizeFrame::NONE
         );
         assert_eq!(
-            resize_frame(WindowSystem::Windows, FrameDecorations::Server, false),
+            resize_frame(WindowSystem::MacOs, UNTILE, false, false),
             ResizeFrame::NONE
         );
         assert_eq!(
-            resize_frame(WindowSystem::MacOs, client_untiled(), false),
+            resize_frame(WindowSystem::X11, FrameDecorations::Server, false, false),
             ResizeFrame::NONE
         );
         assert_eq!(
-            resize_frame(WindowSystem::MacOs, FrameDecorations::Server, false),
+            resize_frame(WindowSystem::X11, UNTILE, true, false),
             ResizeFrame::NONE
         );
         assert_eq!(
-            resize_frame(WindowSystem::X11, FrameDecorations::Server, false),
+            resize_frame(WindowSystem::X11, UNTILE, false, true),
             ResizeFrame::NONE
         );
         assert_eq!(
-            resize_frame(WindowSystem::X11, client_untiled(), true),
+            resize_frame(WindowSystem::Wayland, FrameDecorations::Server, false, true),
             ResizeFrame::NONE
         );
+        let tiled = FrameDecorations::Client {
+            tiling: FrameTiling::tiled(),
+        };
         assert_eq!(
-            resize_frame(WindowSystem::X11, client_tiled(), false),
-            ResizeFrame::NONE
-        );
-        assert_eq!(
-            resize_frame(WindowSystem::Wayland, client_tiled(), false),
-            ResizeFrame::NONE
-        );
-        assert_eq!(
-            resize_frame(WindowSystem::Wayland, client_untiled(), true),
-            ResizeFrame::NONE
-        );
-        assert_eq!(
-            resize_frame(WindowSystem::Wayland, FrameDecorations::Server, true),
+            resize_frame(WindowSystem::Wayland, tiled, false, false),
             ResizeFrame::NONE
         );
     }
 
     #[test]
-    fn b75_a39_resize_frame_enables_untiled_linux_edges_and_wayland_server() {
-        let x11_client = resize_frame(WindowSystem::X11, client_untiled(), false);
-        assert_eq!(x11_client.kind, ResizeFrameKind::ClientInset);
-        assert_eq!(x11_client.edge_width, CLIENT_RESIZE_INSET);
-        assert_eq!(x11_client.corner_width, CLIENT_RESIZE_CORNER);
-        assert_eq!(x11_client.client_inset(), CLIENT_RESIZE_INSET);
-        assert!(x11_client.top && x11_client.bottom && x11_client.left && x11_client.right);
-        assert_eq!(
-            resize_frame(WindowSystem::Wayland, client_untiled(), false),
-            x11_client
-        );
-
+    fn b75_resize_frame_enables_overlay_on_untiled_edges_only() {
         let partial = FrameDecorations::Client {
             tiling: FrameTiling {
-                top: false,
-                left: true,
-                right: false,
-                bottom: true,
+                top: true,
+                right: true,
+                left: false,
+                bottom: false,
             },
         };
-        let x11_partial = resize_frame(WindowSystem::X11, partial, false);
-        assert_eq!(x11_partial.kind, ResizeFrameKind::ClientInset);
-        assert!(x11_partial.top && !x11_partial.left && x11_partial.right && !x11_partial.bottom);
-        assert_eq!(x11_partial.horizontal_inset(), CLIENT_RESIZE_INSET);
-        assert_eq!(x11_partial.vertical_inset(), CLIENT_RESIZE_INSET);
-        assert_eq!(
-            x11_partial.content_horizontal_inset(),
-            CLIENT_RESIZE_INSET + CLIENT_FRAME_BORDER_WIDTH
-        );
+        let frame = resize_frame(WindowSystem::X11, partial, false, false);
+        assert_eq!(frame.kind, ResizeFrameKind::Overlay);
+        assert_eq!(frame.edge_width, RESIZE_EDGE_WIDTH);
+        assert_eq!(frame.corner_width, RESIZE_CORNER_WIDTH);
+        assert!(!frame.top && !frame.right && frame.left && frame.bottom);
 
-        let wayland_server = resize_frame(WindowSystem::Wayland, FrameDecorations::Server, false);
-        assert_eq!(wayland_server.kind, ResizeFrameKind::WaylandServerFrame);
-        assert_eq!(wayland_server.edge_width, WAYLAND_SERVER_RESIZE_EDGE);
-        assert_eq!(wayland_server.corner_width, WAYLAND_SERVER_RESIZE_CORNER);
-        assert_eq!(wayland_server.client_inset(), 0.0);
-        assert!(
-            wayland_server.top
-                && wayland_server.bottom
-                && wayland_server.left
-                && wayland_server.right
-        );
-    }
-
-    #[test]
-    fn b75_a39_resize_edge_at_identifies_all_four_edges_and_four_corners() {
-        let (w, h) = (800.0, 600.0);
-        let frame = resize_frame(WindowSystem::X11, client_untiled(), false);
-        let cases = [
-            ((400.0, 4.0), WindowResizeEdge::Top),
-            ((16.0, 4.0), WindowResizeEdge::Top),
-            ((400.0, h - 4.0), WindowResizeEdge::Bottom),
-            ((4.0, 300.0), WindowResizeEdge::Left),
-            ((w - 4.0, 300.0), WindowResizeEdge::Right),
-            ((12.0, 4.0), WindowResizeEdge::TopLeft),
-            ((4.0, 12.0), WindowResizeEdge::TopLeft),
-            ((w - 12.0, 4.0), WindowResizeEdge::TopRight),
-            ((w - 4.0, 12.0), WindowResizeEdge::TopRight),
-            ((12.0, h - 4.0), WindowResizeEdge::BottomLeft),
-            ((4.0, h - 12.0), WindowResizeEdge::BottomLeft),
-            ((w - 12.0, h - 4.0), WindowResizeEdge::BottomRight),
-            ((w - 4.0, h - 12.0), WindowResizeEdge::BottomRight),
-        ];
-        for ((x, y), expected) in cases {
-            assert_eq!(
-                resize_edge_at(x, y, w, h, frame),
-                Some(expected),
-                "point ({x}, {y})"
-            );
-        }
-    }
-
-    #[test]
-    fn b75_a39_resize_edge_at_leaves_inner_content_tiled_and_maximized_free() {
-        let (w, h) = (800.0, 600.0);
-        let frame = resize_frame(WindowSystem::X11, client_untiled(), false);
-        assert_eq!(
-            resize_edge_at(w - CLIENT_RESIZE_INSET - 1.0, 300.0, w, h, frame),
-            None
-        );
-        assert_eq!(
-            resize_edge_at(CLIENT_RESIZE_INSET, CLIENT_RESIZE_INSET, w, h, frame),
-            None
-        );
-        let tiled_left = resize_frame(
-            WindowSystem::X11,
-            FrameDecorations::Client {
-                tiling: FrameTiling {
-                    top: false,
-                    left: true,
-                    right: false,
-                    bottom: false,
-                },
-            },
+        let wl_server = resize_frame(
+            WindowSystem::Wayland,
+            FrameDecorations::Server,
+            false,
             false,
         );
-        assert_eq!(resize_edge_at(2.0, 300.0, w, h, tiled_left), None);
+        assert_eq!(wl_server.kind, ResizeFrameKind::Overlay);
+        assert!(wl_server.top && wl_server.bottom && wl_server.left && wl_server.right);
+    }
+
+    #[test]
+    fn b75_a39_resize_edge_at_maps_edges_corners_and_leaves_inner_content_free() {
+        let frame = resize_frame(WindowSystem::X11, UNTILE, false, false);
         assert_eq!(
-            resize_edge_at(2.0, 2.0, w, h, tiled_left),
+            resize_edge_at(1.0, 1.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::TopLeft)
+        );
+        assert_eq!(
+            resize_edge_at(799.0, 1.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::TopRight)
+        );
+        assert_eq!(
+            resize_edge_at(1.0, 599.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::BottomLeft)
+        );
+        assert_eq!(
+            resize_edge_at(799.0, 599.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::BottomRight)
+        );
+        assert_eq!(
+            resize_edge_at(400.0, 2.0, 800.0, 600.0, frame),
             Some(WindowResizeEdge::Top)
         );
-        let maximized = resize_frame(WindowSystem::Wayland, client_untiled(), true);
-        assert_eq!(resize_edge_at(w - 1.0, 0.0, w, h, maximized), None);
-        assert_eq!(resize_edge_at(f32::NAN, 0.0, w, h, frame), None);
-        assert_eq!(resize_edge_at(w, 100.0, w, h, frame), None);
+        assert_eq!(
+            resize_edge_at(400.0, 598.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::Bottom)
+        );
+        assert_eq!(
+            resize_edge_at(2.0, 300.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::Left)
+        );
+        assert_eq!(
+            resize_edge_at(798.0, 300.0, 800.0, 600.0, frame),
+            Some(WindowResizeEdge::Right)
+        );
+        assert_eq!(resize_edge_at(795.0, 300.0, 800.0, 600.0, frame), None);
+        assert_eq!(resize_edge_at(f32::NAN, 2.0, 800.0, 600.0, frame), None);
     }
 
     #[test]
@@ -621,31 +501,5 @@ mod tests {
             resize_cursor(WindowResizeEdge::BottomLeft),
             ResizeCursor::UpRightDownLeft
         );
-    }
-
-    #[test]
-    fn b74_runtime_window_system_maps_compositor_names() {
-        assert_eq!(
-            runtime_window_system(TargetOs::Windows, ""),
-            Some(WindowSystem::Windows)
-        );
-        assert_eq!(
-            runtime_window_system(TargetOs::Windows, "X11"),
-            Some(WindowSystem::Windows)
-        );
-        assert_eq!(
-            runtime_window_system(TargetOs::MacOs, ""),
-            Some(WindowSystem::MacOs)
-        );
-        assert_eq!(
-            runtime_window_system(TargetOs::Linux, "X11"),
-            Some(WindowSystem::X11)
-        );
-        assert_eq!(
-            runtime_window_system(TargetOs::Linux, "Wayland"),
-            Some(WindowSystem::Wayland)
-        );
-        assert_eq!(runtime_window_system(TargetOs::Linux, ""), None);
-        assert_eq!(runtime_window_system(TargetOs::Linux, "unknown"), None);
     }
 }

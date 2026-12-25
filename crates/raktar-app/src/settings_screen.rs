@@ -744,7 +744,7 @@ impl Render for SettingsScreen {
             let _ = restore_pending_focus_if_returned(w, cx);
         });
         let (theme, prefs) = (current_theme(cx), current_preferences(cx));
-        let vp = crate::window_frame::content_viewport_size_for_window(window, cx);
+        let vp = window.viewport_size();
         let (w, h) = (vp.width.as_f32(), vp.height.as_f32());
         let frame = SettingsFrame::for_window(w, h);
         let narrow = is_narrow_navigation(w);

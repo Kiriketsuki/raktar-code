@@ -21,13 +21,14 @@ use raktar_app::storage::{FileStateStore, LocalStateStore, WINDOW_PLACEMENT_FILE
 use raktar_app::theme::{TOP_BAR_HEIGHT, Theme};
 use raktar_app::top_bar::{
     TOP_BAR_FREE_DRAG_ID, TopBarActions, TopBarFocus, TopBarMiddle, render_top_bar_for_platform,
+    top_bar_drag_watcher,
 };
-use raktar_app::top_bar_rule::{TopBarDoubleClickAction, TopBarPlatform};
+use raktar_app::top_bar_rule::{TopBarDoubleClickAction, TopBarDragState, TopBarPlatform};
 use raktar_app::window_frame::{
     RESIZE_BOTTOM_LEFT_ID, RESIZE_BOTTOM_RIGHT_ID, RESIZE_RIGHT_ID, RESIZE_TOP_ID,
-    RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OUTER_ID, set_window_system_override,
+    RESIZE_TOP_LEFT_ID, RESIZE_TOP_RIGHT_ID, WINDOW_FRAME_OVERLAY_ID, set_window_system_override,
 };
-use raktar_app::window_frame_rule::WindowSystem;
+use raktar_app::window_frame_rule::{RESIZE_EDGE_WIDTH, WindowSystem};
 use raktar_app::window_placement::{
     Placement, PlacementMode, PlacementTracker, Rect, SavedPlacement, initial_placement,
     initial_placement_for_mode,
@@ -149,7 +150,7 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
         open_window_for_system(cx, "x11-live", WindowSystem::X11, false);
     // Welcome view on X11 with Server decorations: no buttons and no gap.
     assert_buttons_visible(&mut visual, false);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_none());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_none());
     assert_free_drag_reaches_right_edge(&mut visual);
 
     // Narrow settings strip on X11 with Server decorations: no buttons and no gap.
@@ -171,7 +172,7 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
         settings.origin.y
     );
 
-    // Switch to Client decorations while open: buttons and resize frame appear without restart.
+    // Switch to Client decorations while open: buttons and resize overlay appear without restart.
     visual.simulate_window_decorations_change(
         window,
         Decorations::Client {
@@ -180,16 +181,16 @@ fn b74_a5_x11_server_hides_buttons_without_gap_and_updates_live_on_decoration_ch
     );
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, true);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
     for id in ALL_RESIZE_IDS {
         assert!(visual.debug_bounds(id).is_some(), "missing {id}");
     }
 
-    // Switch back to Server decorations while open: buttons and resize frame disappear.
+    // Switch back to Server decorations while open: buttons and resize overlay disappear.
     visual.simulate_window_decorations_change(window, Decorations::Server);
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, false);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_none());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_none());
 }
 
 #[gpui::test]
@@ -199,7 +200,7 @@ fn b74_b75_a5_wayland_always_shows_buttons_and_resize_edges_on_server_and_client
     let (_dir, window, mut visual) =
         open_window_for_system(cx, "wayland-buttons", WindowSystem::Wayland, true);
     assert_buttons_visible(&mut visual, true);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
     assert!(visual.debug_bounds(RESIZE_BOTTOM_RIGHT_ID).is_some());
 
     visual.simulate_window_decorations_change(
@@ -210,12 +211,14 @@ fn b74_b75_a5_wayland_always_shows_buttons_and_resize_edges_on_server_and_client
     );
     support::draw(&mut visual);
     assert_buttons_visible(&mut visual, true);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_some());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
     assert!(visual.debug_bounds(RESIZE_BOTTOM_RIGHT_ID).is_some());
 }
 
 #[gpui::test]
-fn b75_a39_resize_handles_sit_outside_root_and_tiled_edges_remove_handles(cx: &mut TestAppContext) {
+fn b75_a39_inner_resize_overlay_keeps_viewport_size_and_tiled_edges_remove_handles(
+    cx: &mut TestAppContext,
+) {
     let (_dir, window, mut visual) =
         open_window_for_system(cx, "x11-edges", WindowSystem::X11, true);
     visual.simulate_window_decorations_change(
@@ -225,23 +228,31 @@ fn b75_a39_resize_handles_sit_outside_root_and_tiled_edges_remove_handles(cx: &m
         },
     );
     support::draw(&mut visual);
+    let viewport = visual.update(|window, _| window.viewport_size());
     let root = visual
         .debug_bounds("main-window-root")
         .expect("main window root bounds");
+    assert_eq!(root.origin, point(px(0.0), px(0.0)));
+    assert!((root.size.width - viewport.width).as_f32().abs() <= PLACE_TOLERANCE);
+    assert!((root.size.height - viewport.height).as_f32().abs() <= PLACE_TOLERANCE);
+
     let right_edge = visual
         .debug_bounds(RESIZE_RIGHT_ID)
         .expect("right resize handle");
     let corner = visual
         .debug_bounds(RESIZE_BOTTOM_RIGHT_ID)
         .expect("bottom right corner");
-    assert!(
-        right_edge.origin.x >= root.right() - px(PLACE_TOLERANCE),
-        "right handle overlaps root: right_edge={right_edge:?} root={root:?}"
-    );
-    assert!(
-        corner.origin.y >= root.bottom() - px(PLACE_TOLERANCE),
-        "corner handle overlaps root: corner={corner:?} root={root:?}"
-    );
+    assert!((right_edge.size.width.as_f32() - RESIZE_EDGE_WIDTH).abs() <= PLACE_TOLERANCE);
+    assert!((right_edge.right() - root.right()).as_f32().abs() <= PLACE_TOLERANCE);
+    assert!((corner.bottom() - root.bottom()).as_f32().abs() <= PLACE_TOLERANCE);
+
+    // An open dialog must stay below the resize overlay.
+    with_main(&mut visual, window, |view, window, cx| {
+        view.add_step().update(cx, |step, cx| step.open(window, cx));
+    });
+    support::draw(&mut visual);
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
+    assert!(visual.debug_bounds(RESIZE_BOTTOM_RIGHT_ID).is_some());
 
     // Tiling all edges removes every resize edge so the close button reaches the outer corner.
     visual.simulate_window_decorations_change(
@@ -251,7 +262,7 @@ fn b75_a39_resize_handles_sit_outside_root_and_tiled_edges_remove_handles(cx: &m
         },
     );
     support::draw(&mut visual);
-    assert!(visual.debug_bounds(WINDOW_FRAME_OUTER_ID).is_none());
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_none());
     for id in ALL_RESIZE_IDS {
         assert!(visual.debug_bounds(id).is_none(), "tiled kept {id}");
     }
@@ -345,7 +356,8 @@ fn f1_linux_maximized_preserves_normal_bounds_when_resize_precedes_maximize() {
             maximized: false,
         },
         PlacementMode::PositionAndSize,
-    );
+    )
+    .with_preserve_normal_bounds(true);
     // On X11 ConfigureNotify can report the maximized geometry before _NET_WM_STATE updates.
     tracker.bounds_changed(maximized, false, Duration::from_secs(2));
     tracker.bounds_changed(maximized, true, Duration::from_millis(2_020));
@@ -412,6 +424,8 @@ struct TopBarDragProbe {
     minimize: FocusHandle,
     maximize: FocusHandle,
     close: FocusHandle,
+    overlay_open: Rc<Cell<bool>>,
+    drag_state: Rc<Cell<TopBarDragState>>,
     drag_count: Rc<Cell<usize>>,
     double_clicks: Rc<RefCell<Vec<TopBarDoubleClickAction>>>,
 }
@@ -426,9 +440,16 @@ impl Render for TopBarDragProbe {
             origin: FocusOrigin::Pointer,
         };
         let drag_count = Rc::clone(&self.drag_count);
+        let move_count = Rc::clone(&self.drag_count);
         let double_clicks = Rc::clone(&self.double_clicks);
+        let overlay = Rc::clone(&self.overlay_open);
+        let overlay_open = overlay.get();
+        if overlay_open {
+            self.drag_state.set(TopBarDragState::new());
+        }
         let actions = TopBarActions {
-            overlay_open: false,
+            overlay_open,
+            drag_state: Some(Rc::clone(&self.drag_state)),
             drag_press: move |_: &mut Window| drag_count.set(drag_count.get() + 1),
             double_click: move |action, _: &mut Window| double_clicks.borrow_mut().push(action),
         };
@@ -440,6 +461,11 @@ impl Render for TopBarDragProbe {
             .size_full()
             .flex()
             .flex_col()
+            .child(top_bar_drag_watcher(
+                Rc::clone(&self.drag_state),
+                move |_| overlay.get(),
+                move |_: &mut Window| move_count.set(move_count.get() + 1),
+            ))
             .child(render_top_bar_for_platform(
                 TopBarPlatform::Linux,
                 &theme,
@@ -468,15 +494,19 @@ impl Render for TopBarDragProbe {
 }
 
 #[gpui::test]
-fn f2_top_bar_drag_clears_on_content_release_and_handles_fast_downward_drag(
+fn f2_top_bar_drag_clears_on_content_release_dialog_open_and_handles_fast_downward_drag(
     cx: &mut TestAppContext,
 ) {
     let drag_count = Rc::new(Cell::new(0));
     let drag_ref = Rc::clone(&drag_count);
+    let overlay_open = Rc::new(Cell::new(false));
+    let overlay_ref = Rc::clone(&overlay_open);
     let (_view, visual) = cx.add_window_view(move |_w, cx| TopBarDragProbe {
         minimize: cx.focus_handle(),
         maximize: cx.focus_handle(),
         close: cx.focus_handle(),
+        overlay_open: overlay_ref,
+        drag_state: Rc::new(Cell::new(TopBarDragState::new())),
         drag_count: drag_ref,
         double_clicks: Rc::new(RefCell::new(Vec::new())),
     });
@@ -521,4 +551,20 @@ fn f2_top_bar_drag_clears_on_content_release_and_handles_fast_downward_drag(
         Modifiers::none(),
     );
     assert_eq!(drag_count.get(), 1, "fast downward drag must move");
+
+    // A dialog opening during the press cancels it so dragging later does not move.
+    let _ = visual.update(|w, cx| w.dispatch_event(down(bar.center()), cx));
+    overlay_open.set(true);
+    visual.simulate_mouse_move(
+        point(bar.center().x + px(8.0), bar.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    overlay_open.set(false);
+    visual.simulate_mouse_move(
+        point(bar.center().x + px(24.0), bar.center().y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    assert_eq!(drag_count.get(), 1, "dialog during press must cancel drag");
 }

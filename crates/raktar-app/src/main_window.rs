@@ -1,6 +1,8 @@
 //! GPUI views and app wiring for the main window of spec 08.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -57,11 +59,12 @@ use crate::theme::{
     WINDOW_MIN_WIDTH,
 };
 use crate::timeline_view::TimelineView;
+use crate::top_bar::top_bar_drag_watcher;
+use crate::top_bar_rule::TopBarDragState;
 use crate::welcome_gate_host::WelcomeGateHost;
 use crate::window_frame::{
-    bounds_from_placement, content_viewport_size_for_window, placement_mode_for_app,
-    resize_frame_for_window, resolve_initial_placement, start_window_resize, sync_client_inset,
-    wrap_window_frame,
+    bounds_from_placement, placement_mode_for_app, preserves_normal_bounds_on_maximize,
+    resize_frame_for_window, resolve_initial_placement, start_window_resize, with_resize_overlay,
 };
 use crate::window_placement::{Placement, PlacementMode, PlacementTracker};
 use crate::window_title::window_title;
@@ -76,12 +79,9 @@ pub fn start_app(cx: &mut App) {
     let Some((handle, origin)) = start_local_shell(cx, state_home) else {
         return;
     };
-    cx.set_global(AppRuntime::new(
-        Some(handle),
-        PlacementTracker::new_with_mode(placement, mode),
-        Some(store),
-        origin,
-    ));
+    let tracker = PlacementTracker::new_with_mode(placement, mode)
+        .with_preserve_normal_bounds(preserves_normal_bounds_on_maximize(cx));
+    cx.set_global(AppRuntime::new(Some(handle), tracker, Some(store), origin));
     install_quit_observer(cx);
     open_main_window(cx);
 }
@@ -184,19 +184,10 @@ fn main_window_options(placement: Placement, title: String) -> WindowOptions {
             px(WINDOW_MIN_WIDTH as f32),
             px(WINDOW_MIN_HEIGHT as f32),
         )),
-        window_background: main_window_background(),
+        window_background: WindowBackgroundAppearance::Opaque,
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(APP_ID.to_string()),
         ..Default::default()
-    }
-}
-
-const fn main_window_background() -> WindowBackgroundAppearance {
-    if cfg!(target_os = "linux") {
-        // Transparent background lets X11 client inset edges stay invisible around the frame.
-        WindowBackgroundAppearance::Transparent
-    } else {
-        WindowBackgroundAppearance::Opaque
     }
 }
 
@@ -282,6 +273,7 @@ pub struct MainWindow {
     pub(crate) root_focus: FocusHandle,
     pub(crate) last_focus_area: FocusArea,
     pub(crate) last_focused_handle: Option<FocusHandle>,
+    pub(crate) top_bar_drag: Rc<Cell<TopBarDragState>>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -339,12 +331,13 @@ impl MainWindow {
             root_focus: r,
             last_focus_area: FocusArea::Other,
             last_focused_handle: None,
+            top_bar_drag: Rc::new(Cell::new(TopBarDragState::new())),
             _subscriptions: Vec::new(),
         }
     }
 
     pub fn install_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.frame = self.frame.clone().resized(viewport_width(window, cx));
+        self.frame = self.frame.clone().resized(viewport_width(window));
         self.notice_layer.install(window, cx);
         self.install_welcome_gate(window, cx);
         let appearance = cx.observe_window_appearance(window, |_view, window, cx| {
@@ -397,6 +390,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            self.top_bar_drag.set(TopBarDragState::new());
             self.cancel_work_panel_preview_drag(cx);
             self.cancel_keyboard_bindings_recording(cx);
             self.sync_composer_focus_for_approvals(window, cx);
@@ -604,7 +598,7 @@ impl MainWindow {
     }
 
     fn on_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.resize_sidebar_frame(viewport_width(window, cx), window, cx);
+        self.resize_sidebar_frame(viewport_width(window), window, cx);
         self.sync_work_panel_overlay_on_resize(window, cx);
         let (bounds, maximized) = window_bounds_of(window);
         let now = runtime_now(&*cx);
@@ -664,13 +658,15 @@ impl Render for MainWindow {
             self.render_frame_content(&theme, main_area, window, cx)
         };
         let frame = resize_frame_for_window(window, cx);
-        sync_client_inset(window, frame);
+        if self.has_open_overlay(cx) {
+            self.top_bar_drag.set(TopBarDragState::new());
+        }
         let root = root.child(content_row).child(self.add_step.clone());
         let root = self.with_thread_action_layers(root, cx);
         let root = self.settings_ui.with_screen(root);
         let root = self.settings_reset.with_dialog_layer(root, window, cx);
         let layered = self.notice_layer.with_layer(root, window, cx);
-        wrap_window_frame(layered, &theme, frame, start_window_resize)
+        with_resize_overlay(layered, &theme, frame, start_window_resize)
     }
 }
 
@@ -703,7 +699,24 @@ impl MainWindow {
         .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
         .on_key_down(cx.listener(MainWindow::on_root_key_down))
         .child(self.recording_mouse_watcher(cx))
+        .child(self.top_bar_drag_watcher(cx))
         .child(top_bar)
+    }
+
+    fn has_open_overlay(&self, cx: &App) -> bool {
+        self.frame.overlay_open() || !self.open_parts.read(cx).is_empty()
+    }
+
+    fn top_bar_drag_watcher(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let weak = cx.weak_entity();
+        top_bar_drag_watcher(
+            Rc::clone(&self.top_bar_drag),
+            move |cx| {
+                weak.read_with(cx, |view, cx| view.has_open_overlay(cx))
+                    .unwrap_or(true)
+            },
+            |window| window.start_window_move(),
+        )
     }
 
     pub(crate) fn thread_ready(&self) -> bool {
@@ -763,11 +776,8 @@ pub(crate) fn current_theme(cx: &App) -> Theme {
         .unwrap_or_else(Theme::light)
 }
 
-fn viewport_width(window: &Window, cx: &App) -> i32 {
-    content_viewport_size_for_window(window, cx)
-        .width
-        .as_f32()
-        .round() as i32
+fn viewport_width(window: &Window) -> i32 {
+    window.viewport_size().width.as_f32().round() as i32
 }
 
 #[cfg(test)]
@@ -780,7 +790,7 @@ mod tests {
     #[test]
     fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1092.8), px(693.3333)));
-        let rect = free_area_rect_from_bounds(bounds);
+        let rect = free_area_rect_from_bounds(bounds).expect("valid free area");
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, 1092, 693));
         assert!(rect.right() as f32 <= 1092.8);
         assert!(rect.bottom() as f32 <= 693.3333);

@@ -181,7 +181,8 @@ impl MainWindow {
         let top_content = self.top_bar_content(cx);
         let title_slot =
             self.render_top_bar_thread_title_slot(theme, &top_content, overlay_open, cx);
-        let actions = main_window_top_bar_actions(overlay_open);
+        let actions =
+            main_window_top_bar_actions(overlay_open, std::rc::Rc::clone(&self.top_bar_drag));
         render_top_bar_for_platform(
             TopBarPlatform::current(),
             theme,

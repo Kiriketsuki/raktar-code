@@ -1,11 +1,12 @@
 //! Top bar strip of the main window. Spec 08 B9 to B11.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Div, FocusHandle, Global, InteractiveElement, IntoElement,
-    MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Role, StatefulInteractiveElement,
-    Styled, Window, WindowControlArea, div, px, rgb,
+    AnyElement, App, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div, px, rgb,
 };
 
 use crate::a11y_label::as_accessible_label;
@@ -22,8 +23,8 @@ use crate::theme::{
     WINDOW_CONTROL_WIDTH, letter_tile_color,
 };
 use crate::top_bar_rule::{
-    TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarPlatform,
-    exceeds_window_drag_threshold, starts_window_move_on_press, top_bar_double_click_action,
+    TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarDragState, TopBarPlatform,
+    starts_window_move_on_press, top_bar_double_click_action,
 };
 
 pub const TOP_BAR_THREAD_TITLE_ID: &str = "top-bar-thread-title";
@@ -43,11 +44,6 @@ enum WindowControlAction {
     Close,
 }
 
-#[derive(Default)]
-struct TopBarDragPress(Option<(AnyWindowHandle, Point<Pixels>)>);
-
-impl Global for TopBarDragPress {}
-
 /// Focus handles of the three window buttons for keyboard reach.
 pub struct TopBarFocus<'a> {
     pub minimize: &'a FocusHandle,
@@ -65,6 +61,7 @@ pub struct TopBarMiddle<'a> {
 /// Pointer handlers and overlay state for the free space of the top bar.
 pub struct TopBarActions<D, C> {
     pub overlay_open: bool,
+    pub drag_state: Option<Rc<Cell<TopBarDragState>>>,
     pub drag_press: D,
     pub double_click: C,
 }
@@ -81,6 +78,7 @@ pub fn render_top_bar(
 ) -> Div {
     let actions = TopBarActions {
         overlay_open: false,
+        drag_state: None,
         drag_press,
         double_click,
     };
@@ -167,19 +165,21 @@ where
         ));
     }
     if let Some(title) = title_element {
-        strip = strip.child(
-            div()
-                .id(TOP_BAR_TITLE_SLOT_ID)
-                .debug_selector(|| TOP_BAR_TITLE_SLOT_ID.to_string())
-                .flex()
-                .items_center()
-                .min_w(px(0.0))
-                .h_full()
-                .overflow_hidden()
-                .child(title),
-        );
+        strip = strip.child(render_title_slot_box(title));
     }
     strip.child(render_free_drag_area(platform, actions))
+}
+
+fn render_title_slot_box(title: AnyElement) -> Div {
+    div()
+        .id(TOP_BAR_TITLE_SLOT_ID)
+        .debug_selector(|| TOP_BAR_TITLE_SLOT_ID.to_string())
+        .flex()
+        .items_center()
+        .min_w(px(0.0))
+        .h_full()
+        .overflow_hidden()
+        .child(title)
 }
 
 fn render_project_drag_prefix<D, C>(
@@ -206,7 +206,6 @@ where
     if !actions.overlay_open {
         prefix = prefix.window_control_area(WindowControlArea::Drag);
     }
-    let move_actions = Rc::clone(&actions);
     prefix = prefix
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             handle_top_bar_mouse_down(
@@ -217,12 +216,6 @@ where
                 cx,
                 &actions,
             );
-        })
-        .on_mouse_move(move |event, window, cx| {
-            handle_top_bar_mouse_move(event, window, cx, &move_actions);
-        })
-        .on_mouse_up(MouseButton::Left, |_, window, cx| {
-            clear_top_bar_drag_press(window.window_handle(), cx);
         })
         .child(letter_tile_view(&letter_tile(project_title)))
         .child(project_name_text(project_title, theme.palette.foreground));
@@ -252,7 +245,6 @@ where
     if !actions.overlay_open {
         free = free.window_control_area(WindowControlArea::Drag);
     }
-    let move_actions = Rc::clone(&actions);
     free.on_mouse_down(MouseButton::Left, move |event, window, cx| {
         handle_top_bar_mouse_down(
             platform,
@@ -263,17 +255,12 @@ where
             &actions,
         );
     })
-    .on_mouse_move(move |event, window, cx| {
-        handle_top_bar_mouse_move(event, window, cx, &move_actions);
-    })
-    .on_mouse_up(MouseButton::Left, |_, window, cx| {
-        clear_top_bar_drag_press(window.window_handle(), cx);
-    })
 }
 
 /// Build the drag and double click handlers used by the main window top bar.
 pub fn main_window_top_bar_actions(
     overlay_open: bool,
+    drag_state: Rc<Cell<TopBarDragState>>,
 ) -> TopBarActions<
     impl Fn(&mut Window) + 'static,
     impl Fn(TopBarDoubleClickAction, &mut Window) + 'static,
@@ -281,6 +268,7 @@ pub fn main_window_top_bar_actions(
     let start_move = !overlay_open;
     TopBarActions {
         overlay_open,
+        drag_state: Some(drag_state),
         drag_press: move |window: &mut Window| {
             if start_move {
                 window.start_window_move();
@@ -292,6 +280,66 @@ pub fn main_window_top_bar_actions(
             }
         },
     }
+}
+
+/// Root-level watcher that clears top bar press state and starts a move after drag threshold.
+pub fn top_bar_drag_watcher(
+    drag_state: Rc<Cell<TopBarDragState>>,
+    overlay_open: impl Fn(&App) -> bool + 'static,
+    start_move: impl Fn(&mut Window) + 'static,
+) -> AnyElement {
+    let overlay_open = Rc::new(overlay_open);
+    let start_move = Rc::new(start_move);
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            register_top_bar_drag_listeners(
+                window,
+                Rc::clone(&drag_state),
+                Rc::clone(&overlay_open),
+                Rc::clone(&start_move),
+            );
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+    .into_any_element()
+}
+
+fn register_top_bar_drag_listeners(
+    window: &mut Window,
+    drag_state: Rc<Cell<TopBarDragState>>,
+    overlay_open: Rc<dyn Fn(&App) -> bool>,
+    start_move: Rc<dyn Fn(&mut Window)>,
+) {
+    let down_state = Rc::clone(&drag_state);
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, _cx| {
+        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+            down_state.set(TopBarDragState::new());
+        }
+    });
+    let up_state = Rc::clone(&drag_state);
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, _cx| {
+        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+            up_state.set(TopBarDragState::new());
+        }
+    });
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture {
+            return;
+        }
+        let mut state = drag_state.get();
+        let moved = state.check_move(
+            event.position.x.as_f32(),
+            event.position.y.as_f32(),
+            event.pressed_button == Some(MouseButton::Left),
+            overlay_open(cx),
+        );
+        drag_state.set(state);
+        if moved {
+            start_move(window);
+        }
+    });
 }
 
 /// Run the platform action for a double click on free top bar space.
@@ -314,9 +362,8 @@ fn handle_top_bar_mouse_down<D, C>(
     D: Fn(&mut Window) + 'static,
     C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
 {
-    let handle = window.window_handle();
     if click_count == TOP_BAR_DOUBLE_CLICK_COUNT {
-        clear_top_bar_drag_press(handle, cx);
+        clear_drag_state(actions.drag_state.as_ref());
         match top_bar_double_click_action(platform, click_count, true, actions.overlay_open) {
             Some(TopBarDoubleClickAction::SystemHandled) | None => {}
             Some(action) => {
@@ -326,54 +373,25 @@ fn handle_top_bar_mouse_down<D, C>(
         }
     } else if click_count == TOP_BAR_SINGLE_CLICK_COUNT {
         if starts_window_move_on_press(platform) {
-            clear_top_bar_drag_press(handle, cx);
+            clear_drag_state(actions.drag_state.as_ref());
             (actions.drag_press)(window);
         } else if !actions.overlay_open {
-            cx.set_global(TopBarDragPress(Some((handle, position))));
+            if let Some(cell) = actions.drag_state.as_ref() {
+                let mut state = cell.get();
+                state.begin(position.x.as_f32(), position.y.as_f32());
+                cell.set(state);
+            }
         } else {
-            clear_top_bar_drag_press(handle, cx);
+            clear_drag_state(actions.drag_state.as_ref());
         }
     } else {
-        clear_top_bar_drag_press(handle, cx);
+        clear_drag_state(actions.drag_state.as_ref());
     }
 }
 
-fn handle_top_bar_mouse_move<D, C>(
-    event: &MouseMoveEvent,
-    window: &mut Window,
-    cx: &mut App,
-    actions: &TopBarActions<D, C>,
-) where
-    D: Fn(&mut Window) + 'static,
-    C: Fn(TopBarDoubleClickAction, &mut Window) + 'static,
-{
-    let handle = window.window_handle();
-    if actions.overlay_open || event.pressed_button != Some(MouseButton::Left) {
-        clear_top_bar_drag_press(handle, cx);
-        return;
-    }
-    let Some((press_handle, origin)) = cx.try_global::<TopBarDragPress>().and_then(|state| state.0)
-    else {
-        return;
-    };
-    if press_handle != handle {
-        return;
-    }
-    let dx = (event.position.x - origin.x).as_f32();
-    let dy = (event.position.y - origin.y).as_f32();
-    if exceeds_window_drag_threshold(dx, dy) {
-        clear_top_bar_drag_press(handle, cx);
-        (actions.drag_press)(window);
-    }
-}
-
-fn clear_top_bar_drag_press(handle: AnyWindowHandle, cx: &mut App) {
-    let matches_window = cx
-        .try_global::<TopBarDragPress>()
-        .and_then(|state| state.0)
-        .is_some_and(|(press_handle, _)| press_handle == handle);
-    if matches_window {
-        cx.set_global(TopBarDragPress(None));
+fn clear_drag_state(drag_state: Option<&Rc<Cell<TopBarDragState>>>) {
+    if let Some(cell) = drag_state {
+        cell.set(TopBarDragState::new());
     }
 }
 

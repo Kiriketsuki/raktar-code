@@ -8,8 +8,9 @@ use crate::checks::{
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::window_checks::{
     ADD_STEP_PANEL_WIDTH_PX, ButtonsExpectation, LIGHT_PANEL, MAIN_CONTENT_PADDING_PX,
-    NOTICE_MAX_WIDTH_PX, NOTICE_RIGHT_GAP_PX, NOTICE_TOP_PX, WINDOW_CONTROL_WIDTH_PX,
-    check_no_black_border, check_notice_present, check_top_bar_buttons, find_add_project_button,
+    NOTICE_MAX_WIDTH_PX, NOTICE_RIGHT_GAP_PX, NOTICE_TOP_PX, SavedPlacementMode,
+    WINDOW_CONTROL_WIDTH_PX, check_bar_touches_edges, check_no_black_border, check_notice_present,
+    check_saved_placement_json, check_top_bar_buttons, find_add_project_button,
     find_choose_folder_button, text_has_marker,
 };
 use crate::{EXIT_CHECK_FAILED, EXIT_USAGE_ERROR, run_cli};
@@ -160,7 +161,7 @@ fn add_step_with_notice() -> RgbImage {
 #[test]
 fn top_bar_buttons_passes_and_fails_on_wrong_pictures() {
     let mut with_three = TestCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    with_three.draw_top_bar(WIN_RECT, 9, 3);
+    with_three.draw_top_bar(WIN_RECT, 1, 3);
     let with_three_img = with_three.into_image();
     assert!(
         check_top_bar_buttons(&with_three_img, WIN_RECT, ButtonsExpectation::Present)
@@ -174,7 +175,7 @@ fn top_bar_buttons_passes_and_fails_on_wrong_pictures() {
     );
 
     let mut with_two = TestCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
-    with_two.draw_top_bar(WIN_RECT, 5, 2);
+    with_two.draw_top_bar(WIN_RECT, 1, 2);
     assert!(
         !check_top_bar_buttons(
             &with_two.into_image(),
@@ -321,11 +322,78 @@ fn new_cli_subcommands_return_usage_and_failure_codes() {
     );
     assert_eq!(run_cli(&["no-black-border".to_string()]), EXIT_USAGE_ERROR);
     assert_eq!(
+        run_cli(&["bar-touches-edges".to_string()]),
+        EXIT_USAGE_ERROR
+    );
+    assert_eq!(run_cli(&["saved-placement".to_string()]), EXIT_USAGE_ERROR);
+    assert_eq!(
         run_cli(&[
             "log-has-marker".to_string(),
             "event=folder_dialog_failed".to_string(),
             "missing.log".to_string()
         ]),
         EXIT_CHECK_FAILED
+    );
+}
+
+#[test]
+fn bar_touches_edges_passes_flush_bar_and_rejects_bordered_or_inset_bar() {
+    let mut flush = TestCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
+    flush.draw_top_bar(WIN_RECT, 0, 3);
+    assert!(
+        check_bar_touches_edges(&flush.into_image(), WIN_RECT)
+            .expect("flush")
+            .ok
+    );
+
+    let mut inset = TestCanvas::solid(SCREEN_W, SCREEN_H, LIGHT_BACKGROUND);
+    inset.draw_top_bar(WIN_RECT, 1, 3);
+    assert!(
+        !check_bar_touches_edges(&inset.into_image(), WIN_RECT)
+            .expect("inset fails")
+            .ok
+    );
+}
+
+#[test]
+fn saved_placement_json_checks_mode_size_tolerance_and_rejects_bad_records() {
+    let wl = r#"{"width":960,"height":660,"maximized":false}"#;
+    assert!(
+        check_saved_placement_json(wl, SavedPlacementMode::SizeOnly, 960, 660, false, 2)
+            .expect("wl ok")
+            .ok
+    );
+    assert!(
+        !check_saved_placement_json(wl, SavedPlacementMode::WithPos, 960, 660, false, 2)
+            .expect("missing xy fails")
+            .ok
+    );
+    assert!(
+        !check_saved_placement_json(wl, SavedPlacementMode::SizeOnly, 963, 660, false, 2)
+            .expect("outside tol fails")
+            .ok
+    );
+
+    let x11 = r#"{"x":40,"y":20,"width":1000,"height":700,"maximized":true}"#;
+    assert!(
+        check_saved_placement_json(x11, SavedPlacementMode::WithPos, 1000, 700, true, 2)
+            .expect("x11 ok")
+            .ok
+    );
+    assert!(
+        !check_saved_placement_json(x11, SavedPlacementMode::SizeOnly, 1000, 700, true, 2)
+            .expect("xy on wayland fails")
+            .ok
+    );
+    assert!(
+        check_saved_placement_json(
+            r#"{"width":960,"height":660,"maximized":false,"extra":1}"#,
+            SavedPlacementMode::SizeOnly,
+            960,
+            660,
+            false,
+            2,
+        )
+        .is_err()
     );
 }

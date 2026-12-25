@@ -3,7 +3,9 @@ set -euo pipefail
 
 WAYLAND_RESIZE_TARGET_W=960
 WAYLAND_RESIZE_TARGET_H=660
-WAYLAND_SIZE_TOLERANCE=24
+WAYLAND_LARGE_TARGET_W=1260
+WAYLAND_LARGE_TARGET_H=780
+WAYLAND_SIZE_TOLERANCE=2
 
 wayland_find_socket() {
     local runtime_dir="$1"
@@ -67,7 +69,7 @@ wayland_find_window_node() {
             and ((.app_id // "") == $cls)
             and (.type? == "con" or .type? == "floating_con")
         )
-        | "\(.id) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height) \(.border // "none")"
+        | "\(.id) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"
     ' | head -n 1 || true
 }
 
@@ -119,14 +121,14 @@ wayland_size_near() {
 }
 
 wayland_wait_for_welcome_view() {
-    local wl_runtime="$1" cx="$2" cy="$3" cw="$4" ch="$5" app_pid="$6"
+    local wl_runtime="$1" wx="$2" wy="$3" ww="$4" wh="$5" app_pid="$6"
     local elapsed=0 steps=$((WELCOME_VIEW_WAIT_SECONDS * 2)) btn=''
     while [ "$elapsed" -lt "$steps" ]; do
         if ! kill -0 "$app_pid" 2>/dev/null; then
             return 2
         fi
         wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-welcome.png" "$LOG_DIR/wayland-grim.log"
-        if btn="$("$CHECK_VIEWS_BIN" welcome "$OUT_DIR/wayland-welcome.png" "$cx" "$cy" "$cw" "$ch" 2>"$LOG_DIR/wayland-welcome-stats.txt")"; then
+        if btn="$("$CHECK_VIEWS_BIN" welcome "$OUT_DIR/wayland-welcome.png" "$wx" "$wy" "$ww" "$wh" 2>"$LOG_DIR/wayland-welcome-stats.txt")"; then
             printf '%s' "$btn"
             return 0
         fi
@@ -137,14 +139,14 @@ wayland_wait_for_welcome_view() {
 }
 
 wayland_poll_home_view() {
-    local wl_runtime="$1" cx="$2" cy="$3" cw="$4" ch="$5" app_pid="$6" max_secs="$7"
+    local wl_runtime="$1" wx="$2" wy="$3" ww="$4" wh="$5" app_pid="$6" max_secs="$7"
     local elapsed=0 steps=$((max_secs * 2))
     while [ "$elapsed" -lt "$steps" ]; do
         if ! kill -0 "$app_pid" 2>/dev/null; then
             return 2
         fi
         wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-home.png" "$LOG_DIR/wayland-grim-home.log"
-        if "$CHECK_VIEWS_BIN" home "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$cx" "$cy" "$cw" "$ch" >"$LOG_DIR/wayland-home-stats.txt" 2>&1; then
+        if "$CHECK_VIEWS_BIN" home "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-home-stats.txt" 2>&1; then
             return 0
         fi
         sleep 0.5
@@ -154,10 +156,10 @@ wayland_poll_home_view() {
 }
 
 wayland_press_start_without_agent() {
-    local app_pid="$1" wl_runtime="$2" bx="$3" by="$4" cx="$5" cy="$6" cw="$7" ch="$8"
+    local app_pid="$1" wl_runtime="$2" bx="$3" by="$4" wx="$5" wy="$6" ww="$7" wh="$8"
     local attempt=1
     {
-        printf 'content_rect=%s %s %s %s\n' "$cx" "$cy" "$cw" "$ch"
+        printf 'window_rect=%s %s %s %s\n' "$wx" "$wy" "$ww" "$wh"
         printf 'click_target=%s %s\n' "$bx" "$by"
         printf '=== swaymsg seat cursor click ===\n'
         SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor set $bx $by" 2>&1 || true
@@ -165,7 +167,7 @@ wayland_press_start_without_agent() {
         SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "seat - cursor release button1" 2>&1 || true
     } > "$LOG_DIR/wayland-click.log" 2>&1
 
-    if wayland_poll_home_view "$wl_runtime" "$cx" "$cy" "$cw" "$ch" "$app_pid" 3; then
+    if wayland_poll_home_view "$wl_runtime" "$wx" "$wy" "$ww" "$wh" "$app_pid" 3; then
         summary_add "- Wayland pointer click via swaymsg at ($bx, $by) opened home view ($(head -n 1 "$LOG_DIR/wayland-home-stats.txt"))."
         return 0
     fi
@@ -182,7 +184,7 @@ wayland_press_start_without_agent() {
             ) 2>&1 || true
         } >> "$LOG_DIR/wayland-click.log" 2>&1
 
-        if wayland_poll_home_view "$wl_runtime" "$cx" "$cy" "$cw" "$ch" "$app_pid" 4; then
+        if wayland_poll_home_view "$wl_runtime" "$wx" "$wy" "$ww" "$wh" "$app_pid" 4; then
             summary_add "- Wayland keyboard Return via wtype (attempt $attempt) opened home view ($(head -n 1 "$LOG_DIR/wayland-home-stats.txt"))."
             return 0
         fi
@@ -195,30 +197,30 @@ wayland_press_start_without_agent() {
 }
 
 wayland_resize_floating() {
-    local app_pid="$1" wl_runtime="$2"
+    local app_pid="$1" wl_runtime="$2" target_w="$3" target_h="$4" out_png="$5" tag="$6"
     local tries=0 info='' wid=0 wx=0 wy=0 ww=0 wh=0
 
-    SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "[pid=$app_pid] resize set $WAYLAND_RESIZE_TARGET_W $WAYLAND_RESIZE_TARGET_H" >"$LOG_DIR/wayland-resize.log" 2>&1 || true
+    SWAYSOCK="$WAYLAND_SWAY_SOCK" swaymsg "[pid=$app_pid] resize set $target_w $target_h" >"$LOG_DIR/wayland-${tag}-resize.log" 2>&1 || true
     while [ "$tries" -lt 20 ]; do
         info="$(wayland_find_window_node "$WAYLAND_SWAY_SOCK" "$app_pid")"
         if [ -n "$info" ]; then
-            read -r wid wx wy ww wh _ <<< "$info"
-            if wayland_size_near "$ww" "$WAYLAND_RESIZE_TARGET_W" && wayland_size_near "$wh" "$WAYLAND_RESIZE_TARGET_H"; then
-                sleep 1.5
-                wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-resized.png" "$LOG_DIR/wayland-grim-resized.log"
-                if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$OUT_DIR/wayland-resized.png" present "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-buttons-resized.txt" 2>&1; then
-                    failure_add 'Wayland: top-bar buttons missing after compositor resize.'
+            read -r wid wx wy ww wh <<< "$info"
+            if wayland_size_near "$ww" "$target_w" && wayland_size_near "$wh" "$target_h"; then
+                sleep 1.2
+                wayland_take_screenshot "$wl_runtime" "$out_png" "$LOG_DIR/wayland-${tag}-grim.log"
+                if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$out_png" present "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-${tag}-buttons.txt" 2>&1; then
+                    failure_add "Wayland ($tag): top-bar buttons missing after compositor resize."
                     return 1
                 fi
-                summary_add "- Wayland compositor resize updated window to ${ww}x${wh}."
+                summary_add "- Wayland ($tag) compositor resize updated window to ${ww}x${wh}."
                 return 0
             fi
         fi
         sleep "$POLL_INTERVAL"
         tries=$((tries + 1))
     done
-    summary_add "- Wayland compositor resize did not reach ${WAYLAND_RESIZE_TARGET_W}x${WAYLAND_RESIZE_TARGET_H} (got ${ww}x${wh})."
-    failure_add 'Wayland: compositor resize did not resize the floating window.'
+    summary_add "- Wayland ($tag) compositor resize did not reach ${target_w}x${target_h} (got ${ww}x${wh})."
+    failure_add "Wayland ($tag): compositor resize did not resize the floating window."
     return 1
 }
 
@@ -259,68 +261,61 @@ wayland_close_and_wait_server() {
 }
 
 wayland_check_saved_placement() {
-    local wl_data="$1"
+    local wl_data="$1" expected_w="$2" expected_h="$3" expected_max="$4" tag="$5"
     local file="$wl_data/raktar-code/window-placement.json"
-    local has_xy='' saved_w=0 saved_h=0 saved_max=''
+    local out_log="$LOG_DIR/wayland-${tag}-placement-check.txt"
 
     if [ ! -f "$file" ]; then
-        summary_add '- Wayland window-placement.json was not written.'
-        failure_add 'Wayland: window-placement.json missing after resize and close.'
+        summary_add "- Wayland ($tag) window-placement.json was not written."
+        failure_add "Wayland ($tag): window-placement.json missing after close."
         return 1
     fi
-    cp "$file" "$LOG_DIR/wayland-window-placement.json"
-    has_xy="$(jq -r 'has("x") or has("y")' "$file")"
-    saved_w="$(jq -r '.width // 0' "$file")"
-    saved_h="$(jq -r '.height // 0' "$file")"
-    saved_max="$(jq -r '.maximized' "$file")"
-    if [ "$has_xy" != 'false' ]; then
-        summary_add "- Wayland window-placement.json unexpectedly saved x or y."
-        failure_add 'Wayland: window-placement.json must omit x and y on Wayland.'
-        return 1
+    cp "$file" "$LOG_DIR/wayland-${tag}-window-placement.json"
+    if "$CHECK_VIEWS_BIN" saved-placement "$file" size-only "$expected_w" "$expected_h" "$expected_max" "$WAYLAND_SIZE_TOLERANCE" >"$out_log" 2>&1; then
+        summary_add "- Wayland ($tag) saved placement verified ($(head -n 1 "$out_log"))."
+        return 0
     fi
-    if [ "$saved_max" != 'false' ] || ! wayland_size_near "$saved_w" "$WAYLAND_RESIZE_TARGET_W" || ! wayland_size_near "$saved_h" "$WAYLAND_RESIZE_TARGET_H"; then
-        summary_add "- Wayland saved placement mismatch: width=$saved_w height=$saved_h maximized=$saved_max."
-        failure_add "Wayland: saved size ${saved_w}x${saved_h} did not match resized window."
-        return 1
-    fi
-    summary_add "- Wayland saved placement verified: size=${saved_w}x${saved_h} maximized=$saved_max x/y omitted."
-    return 0
+    summary_add "- Wayland ($tag) saved placement failed ($(head -n 1 "$out_log" 2>/dev/null || printf 'no stats'))."
+    failure_add "Wayland ($tag): saved placement did not match size-only ${expected_w}x${expected_h} maximized=${expected_max}."
+    return 1
 }
 
-wayland_verify_restart_size() {
-    local app_bin="$1" wl_data="$2" wl_runtime="$3"
+wayland_run_restart_check() {
+    local app_bin="$1" wl_data="$2" wl_runtime="$3" expected_w="$4" expected_h="$5" tag="$6"
+    local next_w="${7:-0}" next_h="${8:-0}"
     local win_info='' wait_rc=0 wid=0 wx=0 wy=0 ww=0 wh=0 tries=0 ok=0 btn_ok=1
+    local shot="$OUT_DIR/wayland-${tag}.png"
 
     (
         unset DISPLAY DBUS_SESSION_BUS_ADDRESS WLR_BACKENDS WLR_LIBINPUT_NO_DEVICES WLR_RENDERER
         export XDG_DATA_HOME="$wl_data" XDG_RUNTIME_DIR="$wl_runtime"
         export WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" XDG_SESSION_TYPE='wayland'
         exec setsid "$app_bin"
-    ) >"$LOG_DIR/wayland-restart-stdout.log" 2>"$LOG_DIR/wayland-restart-stderr.log" &
+    ) >"$LOG_DIR/wayland-${tag}-stdout.log" 2>"$LOG_DIR/wayland-${tag}-stderr.log" &
     ACTIVE_APP_PID=$!
     ACTIVE_APP_SID="$ACTIVE_APP_PID"
 
     win_info="$(wayland_wait_for_window "$WAYLAND_SWAY_SOCK" "$ACTIVE_APP_PID")" || wait_rc=$?
     if [ "$wait_rc" -ne 0 ] || [ -z "$win_info" ]; then
-        summary_add '- Wayland restarted window did not appear.'
-        failure_add 'Wayland: restarted window did not appear.'
+        summary_add "- Wayland ($tag) window did not appear."
+        failure_add "Wayland ($tag): restarted window did not appear."
         terminate_pid_bounded "$ACTIVE_APP_PID" 3
         ACTIVE_APP_PID=''
         return 1
     fi
-    read -r wid wx wy ww wh _ <<< "$win_info"
-    wayland_capture_windows "$WAYLAND_SWAY_SOCK" "$LOG_DIR/wayland-restart-windows.txt"
-    if wayland_size_near "$ww" "$WAYLAND_RESIZE_TARGET_W" && wayland_size_near "$wh" "$WAYLAND_RESIZE_TARGET_H"; then
-        summary_add "- Wayland restart restored saved size ${ww}x${wh}."
+    read -r wid wx wy ww wh <<< "$win_info"
+    wayland_capture_windows "$WAYLAND_SWAY_SOCK" "$LOG_DIR/wayland-${tag}-windows.txt"
+    if wayland_size_near "$ww" "$expected_w" && wayland_size_near "$wh" "$expected_h"; then
+        summary_add "- Wayland ($tag) restored saved size ${ww}x${wh}."
     else
-        summary_add "- Wayland restart opened at ${ww}x${wh} instead of ~${WAYLAND_RESIZE_TARGET_W}x${WAYLAND_RESIZE_TARGET_H}."
-        failure_add "Wayland: restart did not restore saved size (got ${ww}x${wh})."
+        summary_add "- Wayland ($tag) opened at ${ww}x${wh} instead of ${expected_w}x${expected_h}."
+        failure_add "Wayland ($tag): restart size ${ww}x${wh} drifted past ${WAYLAND_SIZE_TOLERANCE}px from ${expected_w}x${expected_h}."
         ok=1
     fi
 
     while [ "$tries" -lt 20 ]; do
-        wayland_take_screenshot "$wl_runtime" "$OUT_DIR/wayland-restored.png" "$LOG_DIR/wayland-grim-restored.log"
-        if "$CHECK_VIEWS_BIN" top-bar-buttons "$OUT_DIR/wayland-restored.png" present "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-buttons-restored.txt" 2>&1; then
+        wayland_take_screenshot "$wl_runtime" "$shot" "$LOG_DIR/wayland-${tag}-grim.log"
+        if "$CHECK_VIEWS_BIN" top-bar-buttons "$shot" present "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-${tag}-buttons.txt" 2>&1; then
             btn_ok=0
             break
         fi
@@ -328,21 +323,25 @@ wayland_verify_restart_size() {
         tries=$((tries + 1))
     done
     if [ "$btn_ok" -ne 0 ]; then
-        failure_add 'Wayland: top-bar buttons missing after restart.'
+        failure_add "Wayland ($tag): top-bar buttons missing after restart."
         ok=1
     fi
 
-    wayland_close_and_wait_server "$ACTIVE_APP_PID" "$ACTIVE_APP_SID" 'Wayland restart' || ok=1
-    check_app_logs_clean 'Wayland restart' "$wl_data" "$LOG_DIR/wayland-restart-stdout.log" "$LOG_DIR/wayland-restart-stderr.log" || ok=1
+    if [ "$ok" -eq 0 ] && [ "$next_w" -gt 0 ] && [ "$next_h" -gt 0 ]; then
+        wayland_resize_floating "$ACTIVE_APP_PID" "$wl_runtime" "$next_w" "$next_h" "$OUT_DIR/wayland-large.png" 'large' || ok=1
+    fi
+
+    wayland_close_and_wait_server "$ACTIVE_APP_PID" "$ACTIVE_APP_SID" "Wayland $tag" || ok=1
+    check_app_logs_clean "Wayland $tag" "$wl_data" "$LOG_DIR/wayland-${tag}-stdout.log" "$LOG_DIR/wayland-${tag}-stderr.log" || ok=1
     return "$ok"
 }
 
 wayland_verify_first_launch() {
     local win_info="$1" app_pid="$2" wl_data="$3" wl_runtime="$4"
-    local wid=0 wx=0 wy=0 ww=0 wh=0 border='none' inset=5 cx=0 cy=0 cw=0 ch=0 btn='' bx=0 by=0 ok=0
+    local wid=0 wx=0 wy=0 ww=0 wh=0 btn='' bx=0 by=0 ok=0
 
-    read -r wid wx wy ww wh border <<< "$win_info"
-    summary_add "- Window opened on Wayland: id=$wid title='$EXPECTED_TITLE' app_id='$EXPECTED_CLASS' rect=${ww}x${wh} border=$border"
+    read -r wid wx wy ww wh <<< "$win_info"
+    summary_add "- Window opened on Wayland: id=$wid title='$EXPECTED_TITLE' app_id='$EXPECTED_CLASS' rect=${ww}x${wh}"
     if ! "$CHECK_VIEWS_BIN" window-size "$ww" "$wh" >"$LOG_DIR/wayland-size-check.txt" 2>&1; then
         summary_add "- Wayland window size rejected ($(head -n 1 "$LOG_DIR/wayland-size-check.txt"))."
         failure_add "Wayland: window size ${ww}x${wh} looks like an error dialog or undersized window."
@@ -357,14 +356,7 @@ wayland_verify_first_launch() {
         ok=1
     fi
 
-    if [ "$border" = 'csd' ]; then
-        inset=9
-    fi
-    cx=$((wx + inset))
-    cy=$((wy + inset))
-    cw=$((ww - inset * 2))
-    ch=$((wh - inset * 2))
-    if btn="$(wayland_wait_for_welcome_view "$wl_runtime" "$cx" "$cy" "$cw" "$ch" "$app_pid")"; then
+    if btn="$(wayland_wait_for_welcome_view "$wl_runtime" "$wx" "$wy" "$ww" "$wh" "$app_pid")"; then
         read -r bx by <<< "$btn"
         summary_add "- Wayland welcome view ready ($(head -n 1 "$LOG_DIR/wayland-welcome-stats.txt"))."
     else
@@ -383,13 +375,13 @@ wayland_verify_first_launch() {
 
     wayland_capture_windows "$WAYLAND_SWAY_SOCK" "$LOG_DIR/wayland-windows.txt"
     if [ "$ok" -eq 0 ]; then
-        if wayland_press_start_without_agent "$app_pid" "$wl_runtime" "$bx" "$by" "$cx" "$cy" "$cw" "$ch"; then
-            verify_cross_view_rejection 'Wayland' "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$cx" "$cy" "$cw" "$ch" || ok=1
+        if wayland_press_start_without_agent "$app_pid" "$wl_runtime" "$bx" "$by" "$wx" "$wy" "$ww" "$wh"; then
+            verify_cross_view_rejection 'Wayland' "$OUT_DIR/wayland-welcome.png" "$OUT_DIR/wayland-home.png" "$wx" "$wy" "$ww" "$wh" || ok=1
             if ! "$CHECK_VIEWS_BIN" top-bar-buttons "$OUT_DIR/wayland-home.png" present "$wx" "$wy" "$ww" "$wh" >"$LOG_DIR/wayland-buttons-home.txt" 2>&1; then
                 failure_add 'Wayland: top-bar buttons missing on home view.'
                 ok=1
             fi
-            wayland_resize_floating "$app_pid" "$wl_runtime" || ok=1
+            wayland_resize_floating "$app_pid" "$wl_runtime" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" "$OUT_DIR/wayland-resized.png" 'resized' || ok=1
         else
             ok=1
         fi
@@ -466,11 +458,22 @@ run_wayland_session() {
         ok=1
     fi
     if [ "$ok" -eq 0 ]; then
-        if wayland_check_saved_placement "$wl_data"; then
-            wayland_verify_restart_size "$app_bin" "$wl_data" "$wl_runtime" || ok=1
-        else
-            ok=1
-        fi
+        wayland_check_saved_placement "$wl_data" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" false 'launch1' || ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        wayland_run_restart_check "$app_bin" "$wl_data" "$wl_runtime" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" 'restored' || ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        wayland_check_saved_placement "$wl_data" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" false 'restart1' || ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        wayland_run_restart_check "$app_bin" "$wl_data" "$wl_runtime" "$WAYLAND_RESIZE_TARGET_W" "$WAYLAND_RESIZE_TARGET_H" 'restart2' "$WAYLAND_LARGE_TARGET_W" "$WAYLAND_LARGE_TARGET_H" || ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        wayland_check_saved_placement "$wl_data" "$WAYLAND_LARGE_TARGET_W" "$WAYLAND_LARGE_TARGET_H" false 'large' || ok=1
+    fi
+    if [ "$ok" -eq 0 ]; then
+        wayland_run_restart_check "$app_bin" "$wl_data" "$wl_runtime" "$WAYLAND_LARGE_TARGET_W" "$WAYLAND_LARGE_TARGET_H" 'large-restored' || ok=1
     fi
 
     copy_server_logs 'wayland' "$wl_data"

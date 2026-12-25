@@ -244,7 +244,14 @@ x11_check_move_and_maximize() {
     if x11_window_is_maximized "$win_id"; then
         summary_add '- X11 openbox top-bar double click maximized the window.'
         DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$drag_x" "$drag_y" click --repeat 2 --delay 80 1 >>"$LOG_DIR/x11-move-max.log" 2>&1 || true
-        sleep 0.6
+        sleep 0.8
+        if x11_window_is_maximized "$win_id"; then
+            summary_add '- X11 openbox second double click did not clear maximized state.'
+            failure_add 'X11 openbox: second top-bar double click did not clear maximized state.'
+            ok=1
+        else
+            summary_add '- X11 openbox second top-bar double click cleared maximized state.'
+        fi
     else
         summary_add '- X11 openbox top-bar double click did not maximize the window.'
         failure_add 'X11 openbox: top-bar double click did not maximize the window.'

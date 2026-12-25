@@ -5,6 +5,7 @@ mod image;
 #[cfg(test)]
 mod tests;
 mod window_checks;
+mod window_checks_cli;
 #[cfg(test)]
 mod window_checks_tests;
 
@@ -40,12 +41,14 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "logs" => run_logs(rest),
         "welcome" => run_welcome(rest),
         "home" => run_home(rest),
-        "top-bar-buttons" => window_checks::run_top_bar_buttons(rest),
-        "no-black-border" => window_checks::run_no_black_border(rest),
-        "add-project-button" => window_checks::run_add_project_button(rest),
-        "choose-folder-button" => window_checks::run_choose_folder_button(rest),
-        "notice-present" => window_checks::run_notice_present(rest),
-        "log-has-marker" => window_checks::run_log_has_marker(rest),
+        "top-bar-buttons" => window_checks_cli::run_top_bar_buttons(rest),
+        "bar-touches-edges" => window_checks_cli::run_bar_touches_edges(rest),
+        "no-black-border" => window_checks_cli::run_no_black_border(rest),
+        "add-project-button" => window_checks_cli::run_add_project_button(rest),
+        "choose-folder-button" => window_checks_cli::run_choose_folder_button(rest),
+        "notice-present" => window_checks_cli::run_notice_present(rest),
+        "saved-placement" => window_checks_cli::run_saved_placement(rest),
+        "log-has-marker" => window_checks_cli::run_log_has_marker(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             EXIT_USAGE_ERROR

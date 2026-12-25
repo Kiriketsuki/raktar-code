@@ -16,10 +16,10 @@ use raktar_app::theme::Theme;
 use raktar_app::top_bar::{
     TOP_BAR_FREE_DRAG_ID, TOP_BAR_PROJECT_DRAG_ID, TOP_BAR_THREAD_TITLE_ID, TopBarActions,
     TopBarFocus, TopBarMiddle, apply_top_bar_double_click, main_window_top_bar_actions,
-    render_top_bar_content, render_top_bar_for_platform,
+    render_top_bar_content, render_top_bar_for_platform, top_bar_drag_watcher,
 };
 use raktar_app::top_bar_rule::{
-    TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarPlatform,
+    TOP_BAR_DOUBLE_CLICK_COUNT, TopBarDoubleClickAction, TopBarDragState, TopBarPlatform,
 };
 use raktar_client::CatalogPhase;
 use support::composer::*;
@@ -37,6 +37,7 @@ struct Harness {
     minimize: FocusHandle,
     maximize: FocusHandle,
     close: FocusHandle,
+    drag_state: Rc<Cell<TopBarDragState>>,
     drag_count: Rc<Cell<usize>>,
     double_clicks: Rc<RefCell<Vec<TopBarDoubleClickAction>>>,
 }
@@ -62,9 +63,12 @@ impl Render for Harness {
             thread_title: Some("Fix header".to_string()),
         };
         let drag_count = Rc::clone(&self.drag_count);
+        let move_count = Rc::clone(&self.drag_count);
         let double_clicks = Rc::clone(&self.double_clicks);
+        let overlay_open = self.overlay_open;
         let actions = TopBarActions {
-            overlay_open: self.overlay_open,
+            overlay_open,
+            drag_state: Some(Rc::clone(&self.drag_state)),
             drag_press: move |_: &mut Window| drag_count.set(drag_count.get().saturating_add(1)),
             double_click: move |action, _: &mut Window| double_clicks.borrow_mut().push(action),
         };
@@ -72,6 +76,11 @@ impl Render for Harness {
             .size_full()
             .flex()
             .flex_col()
+            .child(top_bar_drag_watcher(
+                Rc::clone(&self.drag_state),
+                move |_| overlay_open,
+                move |_: &mut Window| move_count.set(move_count.get().saturating_add(1)),
+            ))
             .child(render_top_bar_for_platform(
                 self.platform,
                 &theme,
@@ -110,6 +119,7 @@ fn setup(
         minimize,
         maximize,
         close,
+        drag_state: Rc::new(Cell::new(TopBarDragState::new())),
         drag_count: drag_root,
         double_clicks: clicks_root,
     });
@@ -402,7 +412,7 @@ impl Render for MainActionsHarness {
                 content: &content,
                 title_slot: None,
             },
-            main_window_top_bar_actions(false),
+            main_window_top_bar_actions(false, Rc::new(Cell::new(TopBarDragState::new()))),
         ))
     }
 }

@@ -23,7 +23,8 @@ use crate::supervisor::{ConnectionUpdate, KeepAliveTiming, Supervisor};
 use attempt::{AttemptResult, KeptIdentity};
 
 pub use attempt::{
-    ATTEMPT_TIME_LIMIT, FIRST_LIVE_TIME_LIMIT, SESSION_START_RETRY_DELAY, StartupTokenSource,
+    ATTEMPT_TIME_LIMIT, AttemptTiming, FIRST_LIVE_TIME_LIMIT, SESSION_START_RETRY_DELAY,
+    StartupTokenSource,
 };
 
 const CLIENT_THREAD_NAME: &str = "raktar-client";
@@ -84,6 +85,7 @@ struct ConnectionLoop {
     socket: Option<Socket>,
     attempt: Option<JoinHandle<AttemptResult>>,
     timing: KeepAliveTiming,
+    attempt_timing: AttemptTiming,
     subscriptions: Vec<SubscriptionEntry>,
     signal: watch::Sender<ConnectionSignal>,
     alive: bool,
@@ -94,6 +96,14 @@ impl ConnectionClient {
     /// Start the client connection on one background thread.
     pub fn start(
         config: ConnectionConfig,
+    ) -> Result<(Self, Receiver<ConnectionUpdate>), ClientError> {
+        Self::start_with_attempt_timing(config, AttemptTiming::default())
+    }
+
+    /// Start the client connection with given attempt intervals.
+    pub fn start_with_attempt_timing(
+        config: ConnectionConfig,
+        attempt_timing: AttemptTiming,
     ) -> Result<(Self, Receiver<ConnectionUpdate>), ClientError> {
         let http = HttpClient::new(&config.base_url)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -106,8 +116,14 @@ impl ConnectionClient {
         let join = std::thread::Builder::new()
             .name(CLIENT_THREAD_NAME.to_string())
             .spawn(move || {
-                let connection =
-                    ConnectionLoop::new(config, http, update_tx, control_rx, signal_tx);
+                let connection = ConnectionLoop::new(
+                    config,
+                    attempt_timing,
+                    http,
+                    update_tx,
+                    control_rx,
+                    signal_tx,
+                );
                 runtime.block_on(connection.run());
             })
             .map_err(|_| ClientError::runtime("could not start the client thread"))?;

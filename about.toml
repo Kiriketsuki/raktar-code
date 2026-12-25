@@ -1,4 +1,4 @@
-# Licence collection for the Windows package of Raktar Code.
+# Licence collection for the Windows and Linux builds of Raktar Code.
 # A library with an unaccepted or unknown licence stops the build.
 accepted = [
     "MIT",
@@ -16,6 +16,9 @@ accepted = [
     "Zlib",
 ]
 
-targets = ["x86_64-pc-windows-msvc"]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true

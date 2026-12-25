@@ -136,3 +136,64 @@ pub(crate) async fn pause_approval_after_input(thread_id: &str) {
     let _ = gate.entered.send(());
     let _ = gate.release.await;
 }
+
+struct PendingReadyLiveGate {
+    state_home: String,
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+fn ready_live_gates() -> &'static Mutex<Vec<PendingReadyLiveGate>> {
+    static READY_LIVE_GATES: OnceLock<Mutex<Vec<PendingReadyLiveGate>>> = OnceLock::new();
+    READY_LIVE_GATES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Handle of one armed ready task live loop pause.
+pub struct ReadyLivePause {
+    entered: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+
+impl ReadyLivePause {
+    /// Wait until the armed ready task reaches the live loop pause.
+    pub async fn wait_entered(&mut self) -> bool {
+        (&mut self.entered).await.is_ok()
+    }
+
+    /// Let the paused ready task continue.
+    pub fn release(self) {
+        let _ = self.release.send(());
+    }
+}
+
+/// Arm one pause in the ready task loop before waiting for live events.
+pub async fn arm_ready_live_pause(state_home: &str) -> ReadyLivePause {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    if let Ok(mut list) = ready_live_gates().lock() {
+        list.push(PendingReadyLiveGate {
+            state_home: state_home.to_string(),
+            entered: entered_tx,
+            release: release_rx,
+        });
+    }
+    ReadyLivePause {
+        entered: entered_rx,
+        release: release_tx,
+    }
+}
+
+pub(crate) async fn pause_ready_live_loop(state_home: &str) {
+    let gate = match ready_live_gates().lock() {
+        Ok(mut list) => {
+            let index = list.iter().position(|gate| gate.state_home == state_home);
+            index.map(|index| list.remove(index))
+        }
+        Err(_) => None,
+    };
+    let Some(gate) = gate else {
+        return;
+    };
+    let _ = gate.entered.send(());
+    let _ = gate.release.await;
+}

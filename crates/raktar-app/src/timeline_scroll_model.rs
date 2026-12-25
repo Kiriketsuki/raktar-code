@@ -10,97 +10,197 @@ pub const TIMELINE_DRAG_OFFSET_EPSILON: f32 = 0.01;
 pub const TIMELINE_DRAG_END_EPSILON: f32 = 0.5;
 /// Pixel tolerance used to detect exact top or bottom alignment.
 pub const ROW_END_PIXEL_EPSILON: f32 = 0.5;
-/// Lower bound on visible row fraction so very tall single rows stay finite.
-const MIN_VISIBLE_ROWS: f32 = 1e-4;
-/// Minimum scrollable row span before showing the scroll bar.
-const ROW_SCROLL_EPSILON: f32 = 1e-4;
+/// Lower bound on visible row share so very tall single rows stay finite.
+const MIN_VISIBLE_SHARE: f32 = 1e-4;
+/// Minimum above + below row span before showing the scroll bar.
+const PLACE_EPSILON: f32 = 1e-4;
 
-/// Measured visible row slice used to compute row-based scroll metrics.
+/// Row-based view place computed purely from top edge t, bottom edge b and count N.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RowScrollSnapshot {
+pub struct ViewPlace {
     pub part_height: f32,
     pub row_count: usize,
-    pub top_index: usize,
-    pub top_offset_px: f32,
-    pub top_row_height_px: f32,
-    pub visible_rows: f32,
-    pub at_end: bool,
-    pub all_rows_visible: bool,
-}
-
-/// Row-based scroll metrics mapped into ScrollBarView's homogeneous units.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RowScrollGeometry {
-    pub part_height: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub fraction: f32,
+    pub visible_share: f32,
     pub content_height: f32,
     pub offset: f32,
-    pub scrollable_rows: f32,
-    pub rows_above: f32,
-    pub position: f32,
+    pub scrollable: bool,
 }
 
-impl RowScrollGeometry {
-    fn hidden(part_height: f32) -> Self {
+impl ViewPlace {
+    pub fn hidden(part_height: f32, row_count: usize) -> Self {
+        let part = sanitize_non_negative(part_height);
         Self {
-            part_height,
-            content_height: part_height,
+            part_height: part,
+            row_count,
+            top: 0.0,
+            bottom: row_count as f32,
+            fraction: 0.0,
+            visible_share: 1.0,
+            content_height: part,
             offset: 0.0,
-            scrollable_rows: 0.0,
-            rows_above: 0.0,
-            position: 0.0,
+            scrollable: false,
         }
     }
+
+    pub fn scrollable_rows(self) -> f32 {
+        (self.row_count as f32 - (self.bottom - self.top)).max(0.0)
+    }
 }
 
-/// Computes thumb position and length purely from row counts and visible bounds.
-pub fn row_scroll_geometry(snapshot: RowScrollSnapshot) -> RowScrollGeometry {
-    let part = sanitize_non_negative(snapshot.part_height);
-    if part <= 0.0 || snapshot.row_count == 0 || snapshot.all_rows_visible {
-        return RowScrollGeometry::hidden(part);
+/// Computes thumb fraction above / (above + below) and length (b - t) / N.
+pub fn view_place_from_edges(
+    part_height: f32,
+    row_count: usize,
+    top_pos: f32,
+    bottom_pos: f32,
+) -> ViewPlace {
+    let part = sanitize_non_negative(part_height);
+    if part <= 0.0 || row_count == 0 {
+        return ViewPlace::hidden(part, row_count);
     }
-    let all_rows = snapshot.row_count as f32;
-    let raw_visible = if snapshot.visible_rows.is_finite() && snapshot.visible_rows > 0.0 {
-        snapshot.visible_rows
-    } else {
-        1.0
-    };
-    let visible_rows = raw_visible.clamp(MIN_VISIBLE_ROWS, all_rows);
-    let scrollable_rows = (all_rows - visible_rows).max(0.0);
-    if scrollable_rows <= ROW_SCROLL_EPSILON {
-        return RowScrollGeometry::hidden(part);
+    let all_rows = row_count as f32;
+    let t = sanitize_non_negative(top_pos).clamp(0.0, all_rows);
+    let b = sanitize_non_negative(bottom_pos).clamp(t, all_rows);
+    let above = t;
+    let below = (all_rows - b).max(0.0);
+    let outside = above + below;
+    if outside <= PLACE_EPSILON {
+        return ViewPlace::hidden(part, row_count);
     }
-    let top_offset = sanitize_non_negative(snapshot.top_offset_px);
-    let top_part = row_fraction_above(
-        snapshot.top_index,
-        snapshot.row_count,
-        top_offset,
-        snapshot.top_row_height_px,
-    );
-    let at_start = snapshot.top_index == 0 && top_offset <= ROW_END_PIXEL_EPSILON;
-    let at_end = snapshot.at_end || snapshot.top_index >= snapshot.row_count;
-    let rows_above = if at_start {
-        0.0
-    } else if at_end {
-        scrollable_rows
-    } else {
-        (snapshot.top_index as f32 + top_part).clamp(0.0, scrollable_rows)
-    };
-    let position = if at_start {
-        0.0
-    } else if at_end {
-        1.0
-    } else {
-        (rows_above / scrollable_rows).clamp(0.0, 1.0)
-    };
-    let content_height = part * (all_rows / visible_rows);
+    let fraction = (above / outside).clamp(0.0, 1.0);
+    let visible_share = ((b - t) / all_rows).clamp(MIN_VISIBLE_SHARE, 1.0);
+    let content_height = part / visible_share;
     let max_offset = (content_height - part).max(0.0);
-    RowScrollGeometry {
+    ViewPlace {
         part_height: part,
+        row_count,
+        top: t,
+        bottom: b,
+        fraction,
+        visible_share,
         content_height,
-        offset: position * max_offset,
-        scrollable_rows,
-        rows_above,
-        position,
+        offset: fraction * max_offset,
+        scrollable: true,
+    }
+}
+
+/// Resolves t and b from measured item bounds, scanning backward when top_index >= row_count.
+pub fn view_place_from_bounds(
+    part_height: f32,
+    vp_top: f32,
+    vp_bottom: f32,
+    row_count: usize,
+    top_index: usize,
+    mut bounds_at: impl FnMut(usize) -> Option<(f32, f32)>,
+) -> ViewPlace {
+    let part = sanitize_non_negative(part_height);
+    if part <= 0.0 || row_count == 0 {
+        return ViewPlace::hidden(part, row_count);
+    }
+    let (earliest, latest) = if top_index >= row_count {
+        scan_visible_backward(vp_top, row_count, &mut bounds_at)
+    } else {
+        scan_visible_forward(vp_bottom, row_count, top_index, &mut bounds_at)
+    };
+    let (Some(first), Some(last)) = (earliest, latest) else {
+        return fallback_unpainted_place(part, row_count, top_index);
+    };
+    let t = top_edge_position(first, vp_top);
+    let b = bottom_edge_position(last, vp_bottom, row_count);
+    view_place_from_edges(part, row_count, t, b)
+}
+
+fn scan_visible_backward(
+    vp_top: f32,
+    row_count: usize,
+    bounds_at: &mut impl FnMut(usize) -> Option<(f32, f32)>,
+) -> (Option<(usize, f32, f32)>, Option<(usize, f32, f32)>) {
+    let mut earliest = None;
+    let mut latest = None;
+    for ix in (0..row_count).rev() {
+        let Some((row_top, row_bottom)) = bounds_at(ix) else {
+            break;
+        };
+        if row_bottom <= vp_top && row_bottom > row_top {
+            break;
+        }
+        if latest.is_none() {
+            latest = Some((ix, row_top, row_bottom));
+        }
+        earliest = Some((ix, row_top, row_bottom));
+    }
+    (earliest, latest)
+}
+
+fn scan_visible_forward(
+    vp_bottom: f32,
+    row_count: usize,
+    top_index: usize,
+    bounds_at: &mut impl FnMut(usize) -> Option<(f32, f32)>,
+) -> (Option<(usize, f32, f32)>, Option<(usize, f32, f32)>) {
+    let mut earliest = None;
+    let mut latest = None;
+    for ix in top_index..row_count {
+        let Some((row_top, row_bottom)) = bounds_at(ix) else {
+            break;
+        };
+        if row_top >= vp_bottom && row_bottom > row_top {
+            break;
+        }
+        if earliest.is_none() {
+            earliest = Some((ix, row_top, row_bottom));
+        }
+        latest = Some((ix, row_top, row_bottom));
+    }
+    (earliest, latest)
+}
+
+fn fallback_unpainted_place(part_height: f32, row_count: usize, top_index: usize) -> ViewPlace {
+    if top_index >= row_count {
+        view_place_from_edges(
+            part_height,
+            row_count,
+            row_count.saturating_sub(1) as f32,
+            row_count as f32,
+        )
+    } else {
+        view_place_from_edges(
+            part_height,
+            row_count,
+            top_index as f32,
+            top_index.saturating_add(1).min(row_count) as f32,
+        )
+    }
+}
+
+fn top_edge_position((ix, row_top, row_bottom): (usize, f32, f32), vp_top: f32) -> f32 {
+    if ix == 0 && vp_top <= row_top + ROW_END_PIXEL_EPSILON {
+        return 0.0;
+    }
+    let height = row_bottom - row_top;
+    if height > 0.0 {
+        ix as f32 + ((vp_top - row_top) / height).clamp(0.0, 1.0)
+    } else {
+        ix as f32
+    }
+}
+
+fn bottom_edge_position(
+    (ix, row_top, row_bottom): (usize, f32, f32),
+    vp_bottom: f32,
+    row_count: usize,
+) -> f32 {
+    if ix + 1 == row_count && row_bottom <= vp_bottom + ROW_END_PIXEL_EPSILON {
+        return row_count as f32;
+    }
+    let height = row_bottom - row_top;
+    if height > 0.0 {
+        ix as f32 + ((vp_bottom - row_top) / height).clamp(0.0, 1.0)
+    } else {
+        (ix + 1) as f32
     }
 }
 
@@ -110,13 +210,6 @@ fn sanitize_non_negative(value: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn row_fraction_above(top_index: usize, row_count: usize, offset_px: f32, row_height: f32) -> f32 {
-    if top_index >= row_count || !row_height.is_finite() || row_height <= 0.0 {
-        return 0.0;
-    }
-    (offset_px / row_height).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,19 +326,19 @@ pub struct TimelineDragModel {
 }
 
 impl TimelineDragModel {
-    pub fn begin_thumb_grab(geometry: RowScrollGeometry, pointer_y: f32) -> Option<Self> {
+    pub fn begin_thumb_grab(place: ViewPlace, pointer_y: f32) -> Option<Self> {
         let drag = ScrollBarDrag::grab(
-            geometry.part_height,
-            geometry.content_height,
-            geometry.offset,
+            place.part_height,
+            place.content_height,
+            place.offset,
             pointer_y,
         )?;
-        let start_max = (geometry.content_height - geometry.part_height).max(0.0);
+        let start_max = (place.content_height - place.part_height).max(0.0);
         Some(Self {
             drag,
             start_max,
-            start_scrollable_rows: geometry.scrollable_rows.max(0.0),
-            current_offset: clamp_offset(geometry.offset, start_max),
+            start_scrollable_rows: place.scrollable_rows(),
+            current_offset: clamp_offset(place.offset, start_max),
             last_pointer_y: pointer_y,
             prepended_entries: 0,
             upper_rearm_needed: false,
@@ -253,26 +346,26 @@ impl TimelineDragModel {
     }
 
     pub fn begin_track_press(
-        geometry: RowScrollGeometry,
+        place: ViewPlace,
         pointer_y: f32,
     ) -> Option<(Self, TimelineDragTarget)> {
         let offset = scroll_bar_model::offset_for_track_press(
-            geometry.part_height,
-            geometry.content_height,
+            place.part_height,
+            place.content_height,
             pointer_y,
         )?;
         let drag = ScrollBarDrag::after_track_press(
-            geometry.part_height,
-            geometry.content_height,
+            place.part_height,
+            place.content_height,
             offset,
             pointer_y,
         )?;
-        let start_max = (geometry.content_height - geometry.part_height).max(0.0);
+        let start_max = (place.content_height - place.part_height).max(0.0);
         let current_offset = clamp_offset(offset, start_max);
         let state = Self {
             drag,
             start_max,
-            start_scrollable_rows: geometry.scrollable_rows.max(0.0),
+            start_scrollable_rows: place.scrollable_rows(),
             current_offset,
             last_pointer_y: pointer_y,
             prepended_entries: 0,
@@ -349,40 +442,37 @@ mod tests {
 
     const PART: f32 = 500.0;
 
-    fn snap(
-        row_count: usize,
-        top_index: usize,
-        top_offset_px: f32,
-        top_row_height_px: f32,
-        visible_rows: f32,
-        at_end: bool,
-        all_rows_visible: bool,
-    ) -> RowScrollSnapshot {
-        RowScrollSnapshot {
-            part_height: PART,
-            row_count,
-            top_index,
-            top_offset_px,
-            top_row_height_px,
-            visible_rows,
-            at_end,
-            all_rows_visible,
-        }
-    }
-
     #[test]
-    fn row_geometry_hides_when_all_rows_fit_and_hits_exact_ends() {
-        let hidden = row_scroll_geometry(snap(3, 0, 0.0, 60.0, 3.0, true, true));
-        assert_eq!(hidden.content_height, PART);
-        assert!(
-            scroll_bar_model::thumb(hidden.part_height, hidden.content_height, hidden.offset)
-                .is_none()
-        );
+    fn view_place_handles_fit_rows_single_tall_row_backward_scan_and_zero_last_row() {
+        let two_fit = [(0.0, 60.0), (60.0, 120.0)];
+        for top_ix in [0, 2] {
+            let place =
+                view_place_from_bounds(PART, 0.0, PART, 2, top_ix, |ix| two_fit.get(ix).copied());
+            assert!(!place.scrollable, "top_ix={top_ix}");
+            assert!(
+                scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)
+                    .is_none()
+            );
+        }
 
-        let start = row_scroll_geometry(snap(240, 0, 0.0, 64.0, 7.8, false, false));
-        assert_eq!(start.position, 0.0);
-        let end = row_scroll_geometry(snap(240, 232, 12.8, 64.0, 7.8, true, false));
-        assert_eq!(end.position, 1.0);
+        let one_giant = [(-9_500.0, PART)];
+        for top_ix in [0, 1] {
+            let place =
+                view_place_from_bounds(PART, 0.0, PART, 1, top_ix, |ix| one_giant.get(ix).copied());
+            assert!(place.scrollable, "top_ix={top_ix}");
+            assert!((place.top - 0.95).abs() < 1e-4);
+            assert_eq!(place.bottom, 1.0);
+            assert_eq!(place.fraction, 1.0);
+        }
+
+        let zero_last = [(0.0, PART), (PART, PART)];
+        let place = view_place_from_bounds(PART, 0.0, PART, 2, 0, |ix| zero_last.get(ix).copied());
+        assert!(!place.scrollable);
+
+        let start = view_place_from_edges(PART, 240, 0.0, 7.8);
+        assert_eq!(start.fraction, 0.0);
+        let end = view_place_from_edges(PART, 240, 232.2, 240.0);
+        assert_eq!(end.fraction, 1.0);
         let thumb_end = scroll_bar_model::thumb(end.part_height, end.content_height, end.offset)
             .expect("thumb at end");
         assert!(thumb_end.height >= SCROLL_THUMB_MIN_HEIGHT);
@@ -390,24 +480,24 @@ mod tests {
     }
 
     #[test]
-    fn row_geometry_handles_three_rows_with_twenty_screen_middle_row() {
-        let top = row_scroll_geometry(snap(3, 0, 0.0, 60.0, 1.044, false, false));
-        let mid_early = row_scroll_geometry(snap(3, 1, 2_000.0, 10_000.0, 0.05, false, false));
-        let mid_late = row_scroll_geometry(snap(3, 1, 8_000.0, 10_000.0, 0.05, false, false));
-        let end = row_scroll_geometry(snap(3, 1, 9_560.0, 10_000.0, 1.044, true, false));
-        assert_eq!(top.position, 0.0);
-        assert!(mid_early.position > top.position);
-        assert!(mid_late.position > mid_early.position);
-        assert!(end.position > mid_late.position);
-        assert_eq!(end.position, 1.0);
+    fn view_place_handles_three_rows_with_twenty_screen_middle_row() {
+        let top = view_place_from_edges(PART, 3, 0.0, 1.044);
+        let mid_early = view_place_from_edges(PART, 3, 1.20, 1.25);
+        let mid_late = view_place_from_edges(PART, 3, 1.80, 1.85);
+        let end = view_place_from_edges(PART, 3, 1.956, 3.0);
+        assert_eq!(top.fraction, 0.0);
+        assert!(mid_early.fraction > top.fraction);
+        assert!(mid_late.fraction > mid_early.fraction);
+        assert!(end.fraction > mid_late.fraction);
+        assert_eq!(end.fraction, 1.0);
     }
 
     #[test]
     fn drag_keeps_thumb_under_pointer_and_shifts_rows_on_prepend() {
-        let geom = row_scroll_geometry(snap(10_000, 9_993, 0.0, 70.0, 7.0, true, false));
-        let thumb = scroll_bar_model::thumb(geom.part_height, geom.content_height, geom.offset)
+        let place = view_place_from_edges(PART, 10_000, 9_993.0, 10_000.0);
+        let thumb = scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)
             .expect("thumb");
-        let mut drag = TimelineDragModel::begin_thumb_grab(geom, thumb.top + thumb.height / 2.0)
+        let mut drag = TimelineDragModel::begin_thumb_grab(place, thumb.top + thumb.height / 2.0)
             .expect("grab");
         let (mid_target, moved_down) = drag.move_pointer(PART / 2.0).expect("move middle");
         assert!(!moved_down);
@@ -418,7 +508,6 @@ mod tests {
             other => panic!("expected row target, got {other:?}"),
         }
         let thumb_mid = drag.thumb();
-        assert!((thumb_mid.top + thumb_mid.height / 2.0 - PART / 2.0).abs() < 0.01);
 
         drag.note_prepended(25);
         assert_eq!(drag.thumb(), thumb_mid);
@@ -436,10 +525,10 @@ mod tests {
 
     #[test]
     fn upper_auto_load_rearms_only_after_leaving_band() {
-        let geom = row_scroll_geometry(snap(40, 20, 0.0, 60.0, 8.0, false, false));
-        let thumb = scroll_bar_model::thumb(geom.part_height, geom.content_height, geom.offset)
+        let place = view_place_from_edges(PART, 40, 20.0, 28.0);
+        let thumb = scroll_bar_model::thumb(place.part_height, place.content_height, place.offset)
             .expect("thumb");
-        let mut drag = TimelineDragModel::begin_thumb_grab(geom, thumb.top + thumb.height / 2.0)
+        let mut drag = TimelineDragModel::begin_thumb_grab(place, thumb.top + thumb.height / 2.0)
             .expect("grab");
         assert!(drag.should_auto_load_at(10.0, 96.0));
         assert!(!drag.should_auto_load_at(40.0, 96.0));

@@ -10,8 +10,8 @@ use crate::scroll_bar_view::{ScrollMetrics, ScrollTarget};
 use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_history::HISTORY_AUTO_LOAD_BAND;
 use crate::timeline_scroll_model::{
-    ROW_END_PIXEL_EPSILON, RowScrollGeometry, RowScrollSnapshot, TIMELINE_DRAG_END_EPSILON,
-    TimelineDragModel, TimelineDragTarget, drag_target_scroll_kind, row_scroll_geometry,
+    TIMELINE_DRAG_END_EPSILON, TimelineDragModel, TimelineDragTarget, ViewPlace,
+    drag_target_scroll_kind, view_place_from_bounds,
 };
 
 /// Element id and debug selector for the timeline scroll bar.
@@ -19,62 +19,25 @@ pub const TIMELINE_SCROLL_BAR_ID: &str = "scroll-bar-timeline";
 
 const MIN_OFFSET: f32 = 0.0;
 
-pub(super) fn list_row_scroll_geometry(list: &ListState) -> RowScrollGeometry {
+pub(super) fn list_view_place(list: &ListState) -> ViewPlace {
     let viewport = list.viewport_bounds();
     let vp_top = viewport.top().as_f32();
     let vp_bottom = viewport.bottom().as_f32();
     let part_height = viewport.size.height.as_f32();
     let row_count = list.item_count();
-    let top = list.logical_scroll_top();
-    let top_offset_px = top.offset_in_item.as_f32().max(MIN_OFFSET);
-    let mut top_row_height_px = MIN_OFFSET;
-    let mut visible_rows = MIN_OFFSET;
-    let mut last_row_bottom = None;
-    for ix in top.item_ix..row_count {
-        let Some(bounds) = list.bounds_for_item(ix) else {
-            break;
-        };
-        let row_top = bounds.top().as_f32();
-        let row_bottom = bounds.bottom().as_f32();
-        let row_height = bounds.size.height.as_f32();
-        if row_top >= vp_bottom {
-            break;
-        }
-        if ix == top.item_ix {
-            top_row_height_px = row_height;
-        }
-        if row_height > MIN_OFFSET {
-            let overlap = (row_bottom.min(vp_bottom) - row_top.max(vp_top)).max(MIN_OFFSET);
-            visible_rows += (overlap / row_height).clamp(MIN_OFFSET, 1.0);
-        }
-        if ix + 1 == row_count {
-            last_row_bottom = Some(row_bottom);
-        }
-    }
-    let at_end = top.item_ix >= row_count
-        || last_row_bottom.is_some_and(|bottom| bottom <= vp_bottom + ROW_END_PIXEL_EPSILON);
-    let all_rows_visible = row_count == 0
-        || (top.item_ix == 0
-            && top_offset_px <= ROW_END_PIXEL_EPSILON
-            && last_row_bottom.is_some_and(|bottom| bottom <= vp_bottom + ROW_END_PIXEL_EPSILON));
-    row_scroll_geometry(RowScrollSnapshot {
-        part_height,
-        row_count,
-        top_index: top.item_ix,
-        top_offset_px,
-        top_row_height_px,
-        visible_rows,
-        at_end,
-        all_rows_visible,
+    let top_index = list.logical_scroll_top().item_ix;
+    view_place_from_bounds(part_height, vp_top, vp_bottom, row_count, top_index, |ix| {
+        list.bounds_for_item(ix)
+            .map(|bounds| (bounds.top().as_f32(), bounds.bottom().as_f32()))
     })
 }
 
 pub(super) fn list_scroll_metrics(list: &ListState) -> ScrollMetrics {
-    let geometry = list_row_scroll_geometry(list);
+    let place = list_view_place(list);
     ScrollMetrics {
-        part_height: geometry.part_height,
-        content_height: geometry.content_height,
-        offset: geometry.offset,
+        part_height: place.part_height,
+        content_height: place.content_height,
+        offset: place.offset,
     }
 }
 
@@ -152,8 +115,8 @@ impl ScrollTarget for TimelineScrollTarget {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<ScrollThumb> {
-        let geometry = list_row_scroll_geometry(&self.list);
-        let drag = TimelineDragModel::begin_thumb_grab(geometry, pointer_y)?;
+        let place = list_view_place(&self.list);
+        let drag = TimelineDragModel::begin_thumb_grab(place, pointer_y)?;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         *self.start_anchor.borrow_mut() = None;
@@ -166,9 +129,9 @@ impl ScrollTarget for TimelineScrollTarget {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<ScrollThumb> {
-        let geometry = list_row_scroll_geometry(&self.list);
-        let (drag, target) = TimelineDragModel::begin_track_press(geometry, pointer_y)?;
-        let moved_down = drag.current_offset() >= geometry.offset;
+        let place = list_view_place(&self.list);
+        let (drag, target) = TimelineDragModel::begin_track_press(place, pointer_y)?;
+        let moved_down = drag.current_offset() >= place.offset;
         let thumb = drag.thumb();
         *self.drag.borrow_mut() = Some(drag);
         *self.start_anchor.borrow_mut() = None;
@@ -220,8 +183,8 @@ impl TimelineView {
     }
 
     pub fn row_scroll_position(&self) -> (f32, f32) {
-        let geometry = list_row_scroll_geometry(&self.list);
-        (geometry.rows_above, geometry.scrollable_rows)
+        let place = list_view_place(&self.list);
+        (place.top, place.scrollable_rows())
     }
 
     pub(super) fn should_follow_end(&self) -> bool {

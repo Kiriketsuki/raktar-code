@@ -38,6 +38,14 @@ impl Drop for TempFolder {
 }
 
 #[test]
+fn a5_e1_default_file_read_time_limit_is_ten_seconds() {
+    assert_eq!(
+        super::FILE_READ_TIME_LIMIT,
+        std::time::Duration::from_secs(10)
+    );
+}
+
+#[test]
 fn b58_b60_b62_network_path_classes() {
     for text in [
         r"\\server\share\a.md",

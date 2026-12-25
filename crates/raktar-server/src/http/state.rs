@@ -15,6 +15,8 @@ use crate::runtime::RuntimeState;
 use crate::timestamp::Clock;
 
 use super::check_in_flight::InFlightCheckRequests;
+#[cfg(feature = "test-support")]
+use super::file_content::FileContentHook;
 use super::routes;
 use super::session::{SessionHandle, SessionRegistry};
 use super::socket::SocketTiming;
@@ -33,6 +35,8 @@ pub struct HttpState {
     pub(super) check_in_flight: InFlightCheckRequests,
     host: Arc<StdMutex<Option<HostRuntime>>>,
     pub(super) socket_timing: SocketTiming,
+    #[cfg(feature = "test-support")]
+    file_content_hook: Option<FileContentHook>,
 }
 
 struct HostRuntime {
@@ -59,6 +63,8 @@ impl HttpState {
             check_in_flight: InFlightCheckRequests::default(),
             host: Arc::new(StdMutex::new(None)),
             socket_timing: SocketTiming::default(),
+            #[cfg(feature = "test-support")]
+            file_content_hook: None,
         }
     }
 
@@ -125,6 +131,17 @@ impl HttpState {
             finish_limit,
         };
         self
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_file_content_hook(mut self, hook: FileContentHook) -> Self {
+        self.file_content_hook = Some(hook);
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn file_content_hook(&self) -> Option<FileContentHook> {
+        self.file_content_hook.clone()
     }
 
     /// Open the routes once startup and migrations have finished.

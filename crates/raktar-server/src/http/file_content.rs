@@ -27,8 +27,13 @@ use crate::value_records::VALUE_RECORDS_FOLDER;
 use crate::workspace_folders::{PathResolveError, resolve_path_links};
 
 mod rules;
+#[cfg(feature = "test-support")]
+mod test_hook;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "test-support")]
+pub use test_hook::{FileContentBackend, FileContentCounters, FileContentHook, ReadFileFuture};
 
 use rules::{
     CONTENT_LIMIT_BYTES, FileReadFailure, FileReadReason, PathPlan, RelativeResolution, SessionKind,
@@ -75,6 +80,15 @@ struct ResolvedPaths {
     sensitive: PathBuf,
 }
 
+struct PostOpenTarget<'a> {
+    target: &'a Path,
+    folder: &'a Path,
+    is_relative: bool,
+    state_home: &'a Path,
+    first_target: &'a Path,
+    identity: FileIdentity,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ContentReply {
     file_path: String,
@@ -118,7 +132,7 @@ pub(super) async fn file_content_route(
         );
     };
     let read = read_request(&state, &request.folder, &file_path);
-    match tokio::time::timeout(FILE_READ_TIME_LIMIT, read).await {
+    match tokio::time::timeout(file_read_time_limit(&state), read).await {
         Ok(Ok(reply)) => success_response(&state, envelope.id, &envelope.name, reply),
         Ok(Err(failure)) => failure_response(envelope.id, &envelope.name, failure),
         Err(_) => failure_response(
@@ -201,7 +215,7 @@ async fn read_request(
     };
     rules::check_folder(SessionKind::LocalDesktop, Path::new(folder_text), None)?;
     let plan = rules::plan_request_paths(folder_text, file_path, home_folder.as_deref())?;
-    let resolved = resolve_paths(&plan, state.home_path.as_path()).await?;
+    let resolved = resolve_paths_for_state(state, &plan).await?;
     let is_read_only = check_resolved_path(&plan, &resolved)?;
     if rules::is_protected_server_file(
         &resolved.target,
@@ -211,14 +225,8 @@ async fn read_request(
     ) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    let content = read_bytes(&state.host_handle(), &resolved.target).await?;
-    verify_post_open(
-        &plan,
-        state.home_path.as_path(),
-        &resolved,
-        content.identity,
-    )
-    .await?;
+    let content = read_bytes(state, &resolved.target).await?;
+    verify_post_open_for_state(state, &plan, &resolved, content.identity).await?;
     let decoded = rules::decode_text(&content.bytes, content.size_in_bytes, CONTENT_LIMIT_BYTES)?;
     Ok(ContentReply {
         file_path: plan.reply_path,
@@ -227,6 +235,29 @@ async fn read_request(
         is_truncated: decoded.is_truncated,
         is_read_only,
     })
+}
+
+#[cfg(feature = "test-support")]
+fn file_read_time_limit(state: &HttpState) -> Duration {
+    state
+        .file_content_hook()
+        .map_or(FILE_READ_TIME_LIMIT, |hook| hook.time_limit())
+}
+
+#[cfg(not(feature = "test-support"))]
+fn file_read_time_limit(_state: &HttpState) -> Duration {
+    FILE_READ_TIME_LIMIT
+}
+
+async fn resolve_paths_for_state(
+    state: &HttpState,
+    plan: &PathPlan,
+) -> Result<ResolvedPaths, FileReadFailure> {
+    #[cfg(feature = "test-support")]
+    if let Some(hook) = state.file_content_hook() {
+        return resolve_paths_with_hook(plan, state.home_path.as_path(), hook).await;
+    }
+    resolve_paths(plan, state.home_path.as_path()).await
 }
 
 async fn resolve_paths(
@@ -238,27 +269,47 @@ async fn resolve_paths(
     let state_home = state_home_path.to_path_buf();
     let is_relative = plan.is_relative;
     let joined = tokio::task::spawn_blocking(move || {
-        resolve_blocking(&target, &folder, &state_home, is_relative)
+        resolve_blocking_with(&target, &folder, &state_home, is_relative, &resolve_links)
     })
     .await
     .map_err(join_failure)?;
     joined.map_err(resolve_failure)
 }
 
-fn resolve_blocking(
+#[cfg(feature = "test-support")]
+async fn resolve_paths_with_hook(
+    plan: &PathPlan,
+    state_home_path: &Path,
+    hook: FileContentHook,
+) -> Result<ResolvedPaths, FileReadFailure> {
+    let target = plan.target.clone();
+    let folder = plan.folder.clone();
+    let state_home = state_home_path.to_path_buf();
+    let is_relative = plan.is_relative;
+    let joined = tokio::task::spawn_blocking(move || {
+        let resolve = |path: &Path| hook.resolve_links(path);
+        resolve_blocking_with(&target, &folder, &state_home, is_relative, &resolve)
+    })
+    .await
+    .map_err(join_failure)?;
+    joined.map_err(resolve_failure)
+}
+
+fn resolve_blocking_with(
     target: &Path,
     folder: &Path,
     state_home: &Path,
     is_relative: bool,
+    resolve: &impl Fn(&Path) -> Result<PathBuf, PathResolveError>,
 ) -> Result<ResolvedPaths, PathResolveError> {
-    let resolved_target = resolve_links(target)?;
+    let resolved_target = resolve(target)?;
     let resolved_folder = if is_relative {
-        Some(resolve_links(folder)?)
+        Some(resolve(folder)?)
     } else {
         None
     };
-    let resolved_state_home = resolve_links(state_home)?;
-    let resolved_sensitive = resolve_links(&resolved_state_home.join(VALUE_RECORDS_FOLDER))?;
+    let resolved_state_home = resolve(state_home)?;
+    let resolved_sensitive = resolve(&resolved_state_home.join(VALUE_RECORDS_FOLDER))?;
     Ok(ResolvedPaths {
         target: resolved_target,
         folder: resolved_folder,
@@ -282,6 +333,20 @@ fn resolve_failure(error: PathResolveError) -> FileReadFailure {
     FileReadFailure::new(FileReadReason::FileAccessFailed)
 }
 
+async fn verify_post_open_for_state(
+    state: &HttpState,
+    plan: &PathPlan,
+    first: &ResolvedPaths,
+    identity: FileIdentity,
+) -> Result<(), FileReadFailure> {
+    #[cfg(feature = "test-support")]
+    if let Some(hook) = state.file_content_hook() {
+        return verify_post_open_with_hook(plan, state.home_path.as_path(), first, identity, hook)
+            .await;
+    }
+    verify_post_open(plan, state.home_path.as_path(), first, identity).await
+}
+
 async fn verify_post_open(
     plan: &PathPlan,
     state_home_path: &Path,
@@ -294,16 +359,54 @@ async fn verify_post_open(
     let state_home = state_home_path.to_path_buf();
     let first_target = first.target.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        verify_post_open_blocking(
-            &target,
-            &folder,
+        let post = PostOpenTarget {
+            target: &target,
+            folder: &folder,
             is_relative,
-            &state_home,
-            &first_target,
+            state_home: &state_home,
+            first_target: &first_target,
             identity,
-        )
+        };
+        let identity_of = |path: &Path| file_identity(path).map_err(|error| error.tag());
+        verify_post_open_blocking_with(&post, &resolve_links, &identity_of)
     })
     .await;
+    map_post_open_join(joined)
+}
+
+#[cfg(feature = "test-support")]
+async fn verify_post_open_with_hook(
+    plan: &PathPlan,
+    state_home_path: &Path,
+    first: &ResolvedPaths,
+    identity: FileIdentity,
+    hook: FileContentHook,
+) -> Result<(), FileReadFailure> {
+    let target = plan.target.clone();
+    let folder = plan.folder.clone();
+    let is_relative = plan.is_relative;
+    let state_home = state_home_path.to_path_buf();
+    let first_target = first.target.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        let post = PostOpenTarget {
+            target: &target,
+            folder: &folder,
+            is_relative,
+            state_home: &state_home,
+            first_target: &first_target,
+            identity,
+        };
+        let resolve = |path: &Path| hook.resolve_links(path);
+        let identity_of = |path: &Path| hook.file_identity(path);
+        verify_post_open_blocking_with(&post, &resolve, &identity_of)
+    })
+    .await;
+    map_post_open_join(joined)
+}
+
+fn map_post_open_join(
+    joined: Result<Result<(), FileReadFailure>, JoinError>,
+) -> Result<(), FileReadFailure> {
     match joined {
         Ok(result) => result,
         Err(error) => {
@@ -313,33 +416,41 @@ async fn verify_post_open(
     }
 }
 
-fn verify_post_open_blocking(
-    target: &Path,
-    folder: &Path,
-    is_relative: bool,
-    state_home: &Path,
-    first_target: &Path,
-    identity: FileIdentity,
+fn verify_post_open_blocking_with(
+    post: &PostOpenTarget<'_>,
+    resolve: &impl Fn(&Path) -> Result<PathBuf, PathResolveError>,
+    identity_of: &impl Fn(&Path) -> Result<FileIdentity, HostErrorTag>,
 ) -> Result<(), FileReadFailure> {
-    let second = resolve_blocking(target, folder, state_home, is_relative).map_err(|error| {
+    let second = resolve_blocking_with(
+        post.target,
+        post.folder,
+        post.state_home,
+        post.is_relative,
+        resolve,
+    )
+    .map_err(|error| {
         debug_failure(error.tag(), error.message());
         FileReadFailure::new(FileReadReason::PathOutsideFolder)
     })?;
     if rules::is_protected_server_file(
         &second.target,
-        target,
+        post.target,
         &second.state_home,
         &second.sensitive,
     ) {
         debug_failure(POST_OPEN_PROTECTED_TAG, "post-open protected check failed");
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    let second_identity = file_identity(&second.target).map_err(|error| {
-        debug_failure(error.tag().as_str(), "post-open identity read failed");
+    let second_identity = identity_of(&second.target).map_err(|tag| {
+        debug_failure(tag.as_str(), "post-open identity read failed");
         FileReadFailure::new(FileReadReason::PathOutsideFolder)
     })?;
-    let comparison =
-        rules::compare_post_open(first_target, identity, &second.target, second_identity);
+    let comparison = rules::compare_post_open(
+        post.first_target,
+        post.identity,
+        &second.target,
+        second_identity,
+    );
     if comparison == rules::PostOpenComparison::Different {
         debug_failure(POST_OPEN_MISMATCH_TAG, "post-open path or identity changed");
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
@@ -367,7 +478,7 @@ fn check_resolved_path(
     }
 }
 
-async fn read_bytes(host: &HostHandle, path: &Path) -> Result<FileContent, FileReadFailure> {
+async fn read_bytes(state: &HttpState, path: &Path) -> Result<FileContent, FileReadFailure> {
     let Some(path_text) = path.to_str() else {
         debug_failure(PATH_NOT_UTF8_TAG, "the file path is not UTF-8");
         return Err(FileReadFailure::new(FileReadReason::FileAccessFailed));
@@ -376,6 +487,19 @@ async fn read_bytes(host: &HostHandle, path: &Path) -> Result<FileContent, FileR
         path: path_text.to_string(),
         max_bytes: CONTENT_LIMIT_BYTES as u64,
     };
+    #[cfg(feature = "test-support")]
+    if let Some(hook) = state.file_content_hook()
+        && let Some(future) = hook.read_file(request.clone())
+    {
+        return future.await.map_err(host_failure);
+    }
+    read_bytes_from_host(&state.host_handle(), request).await
+}
+
+async fn read_bytes_from_host(
+    host: &HostHandle,
+    request: FileContentRequest,
+) -> Result<FileContent, FileReadFailure> {
     match host.call(HostCall::ReadFileContent(request)).await {
         HostReply::FileContent { content } => Ok(content),
         HostReply::Error { error } => Err(host_failure(error.tag())),

@@ -7,20 +7,18 @@ use gpui::{
     IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use crate::a11y_label::as_accessible_label;
 use crate::add_step;
 use crate::app_lifecycle::{local_state, retry_shell, set_drafts, set_shell_thread};
 use crate::client_ids::{new_draft_id, random_id_source};
 use crate::control_look::{ControlLook, apply_control_look, window_focus_origin};
 use crate::control_look_rule::FocusOrigin;
 use crate::draft_view::{DraftRenderInput, render_draft_view};
-use crate::error_notice::ErrorOrigin;
+use crate::error_notice::{ErrorOrigin, prepare_display_text};
 use crate::home_route::{HomeContent, HomeDraftRequest};
 use crate::home_view::{ClickAction, HomeActions, render_home_content};
 use crate::local_state::open_or_create_project_draft;
-use crate::main_window::{
-    MainWindow, body_text, heading_text, main_content_area, open_error_window,
-};
+use crate::main_window::{MainWindow, main_content_area, open_error_window};
+use crate::main_window_boot::{labeled_body_text, labeled_heading_text};
 use crate::model_choice::{ProviderData, new_draft_choice};
 use crate::notice_view::StandingNoticeView;
 use crate::route_view::{
@@ -32,6 +30,11 @@ use crate::timeline_rows::EarlyMessage;
 use crate::timeline_view::TimelineView;
 
 const RUNTIME_MISSING_MESSAGE: &str = "the app runtime is not available";
+const THREAD_LOAD_FAILED_HEADING_ID: &str = "thread-load-failed-heading";
+const THREAD_LOAD_FAILED_CAUSE_ID: &str = "thread-load-failed-cause";
+const PAGE_NOT_FOUND_HEADING_ID: &str = "page-not-found-heading";
+const PAGE_NOT_FOUND_TEXT_ID: &str = "page-not-found-text";
+const ROUTE_LOADING_LABEL_ID: &str = "route-loading-label";
 
 impl MainWindow {
     pub fn route(&self) -> &Route {
@@ -588,22 +591,18 @@ fn route_with_top_notices(top_notices: Div, body: Div) -> Div {
 }
 
 fn render_thread_failure(theme: &Theme, failure: crate::route_view::ThreadFailure) -> Div {
+    let cause = prepare_display_text(&failure.cause);
     div()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(
-            as_accessible_label(
-                div().id("thread-load-failed-heading"),
-                texts::THREAD_LOAD_FAILED_HEADING,
-            )
-            .child(heading_text(theme, texts::THREAD_LOAD_FAILED_HEADING)),
-        )
-        .child(
-            as_accessible_label(div().id("thread-load-failed-cause"), failure.cause.clone())
-                .child(body_text(theme, failure.cause)),
-        )
+        .child(labeled_heading_text(
+            theme,
+            THREAD_LOAD_FAILED_HEADING_ID,
+            texts::THREAD_LOAD_FAILED_HEADING,
+        ))
+        .child(labeled_body_text(theme, THREAD_LOAD_FAILED_CAUSE_ID, cause))
 }
 
 fn render_not_found(
@@ -617,15 +616,25 @@ fn render_not_found(
         .flex_col()
         .items_center()
         .gap(px(CONTENT_GAP))
-        .child(heading_text(theme, texts::PAGE_NOT_FOUND_HEADING))
-        .child(body_text(theme, texts::PAGE_NOT_FOUND_TEXT))
+        .child(labeled_heading_text(
+            theme,
+            PAGE_NOT_FOUND_HEADING_ID,
+            texts::PAGE_NOT_FOUND_HEADING,
+        ))
+        .child(labeled_body_text(
+            theme,
+            PAGE_NOT_FOUND_TEXT_ID,
+            texts::PAGE_NOT_FOUND_TEXT,
+        ))
         .child(home_button(theme, home_focus, origin, home_click))
 }
 
 fn plain_route_view(theme: &Theme, text: &'static str) -> Div {
-    div().flex().flex_col().items_center().child(
-        as_accessible_label(div().id("route-loading-label"), text).child(body_text(theme, text)),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(labeled_body_text(theme, ROUTE_LOADING_LABEL_ID, text))
 }
 
 fn home_button(

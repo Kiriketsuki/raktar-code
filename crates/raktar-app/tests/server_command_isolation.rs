@@ -32,7 +32,7 @@ use iso_servers::{
     DRAFT_TEXT_A, IsoServers, LEAK_MSG_TEXT, LEAK_TITLE, MSG_ID_A, ROW_TEXT_A, TITLE_A, WIN_H,
     WIN_W, assert_server_b_untouched, expect_mismatch, message_texts, open_live_window_on_a,
     open_thread_a_live, poll_until, read_server_state, seed_pair, send_all_five_for_identity,
-    wait_shell_connected, wait_shell_event, wait_thread_phase,
+    wait_shell_connected, wait_shell_event, wait_thread_phase, wait_window_until,
 };
 use raktar_app::{
     composer_host::CreateThreadCall,
@@ -241,8 +241,10 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     servers.server_a = None;
     wait_client_disconnected(&updates);
     support::press(&mut visual, "enter");
-    composer::with_main_view(&mut visual, window, |v, _, _| {
-        assert!(matches!(v.draft_send_state(DRAFT_ID_A), SendState::Sent(_)));
+    wait_window_until(&mut visual, window, "draft send started", |vis, win| {
+        composer::with_main_view(vis, win, |v, _, _| {
+            matches!(v.draft_send_state(DRAFT_ID_A), SendState::Sent(_))
+        })
     });
     assert!(rx.recv_timeout(WAIT_HOLD_CHECK).is_err());
     client

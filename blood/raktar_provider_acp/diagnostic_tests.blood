@@ -188,7 +188,7 @@ test "an enclosing delimiter ends a URL without taking text after the close" {
     let label = "[https://example.org/path](https://O'Brien:demo@example.net/p?q=private#hidden)"
     expect_message(label, "[https://example.org/path](https://example.net/p)")?
     expect_message("(https://user:pass@example.net/p?q=secret)", "(https://example.net/p)")?
-    expect_message("(https://a:b@example.net/p(x)?v=(demo))next", "(https://example.net/p(x))next")?
+    expect_message("(https://a:b@example.net/p(x)?v=(demo)) next", "(https://example.net/p(x)) next")?
     expect_message("[https://a:b@[::1]/p?q=hidden]next", "[https://[::1]/p]next")?
     expect_message("<https://a:b@example.net/p?x=one>next", "<https://example.net/p>next")?
 }
@@ -325,4 +325,105 @@ test "a support statement belongs to the endpoint that it names" {
     expect_kind("Unknown field mcpServers, supported fields include cwd", .InjectionRefused)?
     expect_kind("session/load is disabled, the client supports mcpServers", .Other)?
     expect_kind("This client does not support mcpServers, session/load is supported", .InjectionRefused)?
+}
+
+test "an apostrophe in a quoted URL cannot end the user name" {
+    let url = "https://O'Brien:demo@example.net/p?q=private#hidden"
+    expect_message("Read '$url' next", "Read 'https://example.net/p' next")?
+    expect_message("[https://example.org/path]($url)", "[https://example.org/path](https://example.net/p)")?
+    expect_message("Read 'https://O'Brien:demo@example.net:bad/p?hidden' next", "Read '[redacted]' next")?
+}
+
+test "parentheses inside a password cannot expose the rest of a link" {
+    let input = "Read (https://u:a)(demo)@example.net/p?q=private#hidden) next"
+    let error = wire_diagnostic(input)?
+    assert error.message == clean_message(input, "")
+    assert error.message == "Read (https://example.net/p) next" || error.message == "Read ([redacted]) next"
+    let broken = "https://u:a)(demo)@example.net:bad/p?q=private#hidden"
+    expect_message("Read ($broken) next", "Read ([redacted]) next")?
+}
+
+test "only a clear closing mark can end a private URL part" {
+    let base = "https://example.net/p"
+    for tail in ["", " next", "\tmore", "\u{00a0}more", ",", ".", "\u{003b}", "!", "?", "]", "}", ">"] {
+        expect_message("'$base?q=one'private'$tail", "'$base'$tail")?
+        expect_message("($base#one)private)$tail", "($base)$tail")?
+    }
+    expect_message("($base?q=one)/private) next", "($base) next")?
+    expect_message("(https://a:b@example.net/p(x)?v=(demo))next", "(https://example.net/p(x)")?
+}
+
+test "escaped space after a field scheme cannot expose a credential" {
+    for input in [
+        r#"Authorization: Bearer\n demo"#,
+        r#"Authorization: Basic\t demo"#,
+        r#"Authorization: Bearer\\n demo"#,
+        r#"Authorization: bAsIc\\r demo"#,
+    ] {
+        expect_message(input, "Authorization: [redacted]")?
+    }
+    expect_message(r#"Bearer\n demo"#, r#"Bearer\n [redacted]"#)?
+    expect_message(r#"Basic\t demo"#, r#"Basic\t [redacted]"#)?
+}
+
+test "field and standalone schemes share all protocol spaces and word boundaries" {
+    for scheme in ["Bearer", "bAsIc"] {
+        for space in [r#"\n "#, r#"\\t"#, r#"\u0020"#, r#"\\u000d "#, r#"\r\n \t"#, "\u{2003}"] {
+            let prefix = "$scheme$space"
+            expect_message("$prefix\"first second\" next", "$prefix[redacted] next")?
+            expect_message("authorization=$prefix\"first second\" next", "authorization=[redacted] next")?
+        }
+    }
+    expect_message("Authorization: BasicValue next", "Authorization: [redacted] next")?
+    expect_message("Authorization: BearerExtra next", "Authorization: [redacted] next")?
+}
+
+test "an endpoint constraint after a contrast inherits its subject" {
+    expect_kind("mcpServers are supported for new sessions but must be omitted on session/load", .InjectionRefused)?
+    for word in ["but", "yet", "however,", "HOWEVER"] {
+        for phrase in [
+            "must be empty", "cannot be supplied", "may not be provided", "should not be set",
+            "is not supported", "are not accepted", "does not support HTTP", "do not support HTTP",
+            "will not be accepted", "will not be supported", "may not be used", "should not be included",
+        ] {
+            expect_kind("MCP servers are supported $word $phrase on session/load", .InjectionRefused)?
+        }
+    }
+}
+
+test "a session lookup failure before endpoint setup still permits a new session" {
+    expect_kind("Cannot find sessionId before mcpServers setup", .Other)?
+    for name in ["MCP servers", "mcp_servers", "params.mcpServers", "raktar-code"] {
+        expect_kind("Cannot find session before $name setup", .Other)?
+        expect_kind("Cannot find sessionId during $name setup", .Other)?
+        expect_kind("Session not found before $name setup", .Other)?
+        expect_kind("Unknown session before $name setup", .Other)?
+        expect_kind("Cannot find sessionId before $name setup but $name is forbidden", .InjectionRefused)?
+    }
+}
+
+test "a new subject or sentence ends an inherited endpoint constraint" {
+    for message in [
+        "mcpServers are supported but session/load is not supported",
+        "MCP servers are allowed yet cannot find sessionId",
+        "MCP servers are allowed. Must be omitted on session/load",
+        "session/load works but must be omitted on resume",
+        "MCP servers are supported but are not the problem",
+        "Cannot find sessionId before mcpServers setup but cannot resume",
+    ] {
+        expect_kind(message, .Other)?
+    }
+    expect_kind("mcpServers are supported but cannot be set on resume", .InjectionRefused)?
+    expect_kind("Cannot find sessionId before setup. Unknown field mcpServers", .InjectionRefused)?
+}
+
+test "a failed session action does not turn endpoint support into a refusal" {
+    for link in ["but", "yet", "however,"] {
+        for operation in ["cannot resume", "cannot resume the session", "cannot load sessionId"] {
+            expect_kind("mcpServers exist $link $operation", .Other)?
+            expect_kind("MCP servers are supported $link $operation", .Other)?
+        }
+        expect_kind("MCP servers are supported $link cannot be supplied on resume", .InjectionRefused)?
+        expect_kind("Cannot resume $link mcpServers are unsupported", .InjectionRefused)?
+    }
 }

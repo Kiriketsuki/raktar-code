@@ -205,13 +205,20 @@ priv fn token_end(text: str, start: u64) -> u64 {
     at
 }
 
-priv fn value_end(text: str, start: u64) -> u64 {
-    let end = token_end(text, start)
-    let first: view str = text[start..end]
-    if first.eq_ignore_ascii_case("bearer") || first.eq_ignore_ascii_case("basic") {
-        return token_end(text, whitespace_end(text, end))
+// A field can contain a scheme followed by literal or escaped whitespace.
+priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
+    let word: view str = text[start..end]
+    if !word.eq_ignore_ascii_case("bearer") && !word.eq_ignore_ascii_case("basic") { return start }
+    let value = whitespace_end(text, end)
+    if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {
+        return whitespace_end(text, value + 1)
     }
-    end
+    if value > end { value } else { start }
+}
+
+priv fn value_end(text: str, start: u64) -> u64 {
+    let end = text.skip_bytes(start) { b => word_byte(b) }
+    token_end(text, credential_start(text, start, end))
 }
 
 priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
@@ -230,17 +237,11 @@ priv fn clean_word(text: str, start: u64, mut out: str) -> u64 {
         return value_end(text, start)
     }
     let end = text.skip_bytes(start) { b => word_byte(b) }
-    let word: view str = text[start..end]
-    if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
-        let value = whitespace_end(text, end)
-        if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {
-            value = whitespace_end(text, value + 1)
-        }
-        if value > end {
-            out.push(text[start..value])
-            out.push(REDACTED)
-            return value_end(text, value)
-        }
+    let value = credential_start(text, start, end)
+    if value > start {
+        out.push(text[start..value])
+        out.push(REDACTED)
+        return value_end(text, value)
     }
     out.push(text[start..end])
     end

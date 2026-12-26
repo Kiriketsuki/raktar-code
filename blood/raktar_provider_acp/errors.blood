@@ -57,10 +57,14 @@ priv fn contrast(message: str, at: u64, end: u64) -> bool {
         word == "while" || word == "whereas" || word == "yet"
 }
 
+@derive(Copy)
+priv enum EntryClause { Other, Endpoint, Refused }
+
 priv fn rejects_entry(message: str) -> bool {
     // A comma can set off a qualifier between an endpoint and its constraint.
     let start: u64 = 0
     let at: u64 = 0
+    let inherited = false
     while at < message.len() {
         let b = message.byte(at)
         let next = at + std.text.scalar_len(b)
@@ -70,12 +74,31 @@ priv fn rejects_entry(message: str) -> bool {
             boundary = contrast(message, at, next)
         }
         if boundary {
-            if refusal_clause(message[start..at]) { return true }
+            let clause = entry_clause(message[start..at], inherited)
+            if clause is .Refused { return true }
+            let link: view str = message[at..next]
+            inherited = clause is .Endpoint && (link == "but" || link == "yet" || link == "however")
             start = next
         }
         at = next
     }
-    refusal_clause(message[start..])
+    entry_clause(message[start..], inherited) is .Refused
+}
+
+// A contrast can omit the subject. A new subject or a sentence boundary ends the connection.
+priv fn subjectless_predicate(clause: str) -> bool {
+    let start = clause.skip_bytes(0) { b => b == ',' || std.text.is_ascii_space(b) }
+    let end = clause.skip_bytes(start) { b => word_byte(b) }
+    let verb: view str = clause[start..end]
+    if verb == "must" { return true }
+    let next = clause.skip_bytes(end) { b => std.text.is_ascii_space(b) }
+    let stop = clause.skip_bytes(next) { b => word_byte(b) }
+    let action: view str = clause[next..stop]
+    // A load or resume failure concerns the session even if the message omits its name.
+    if verb == "cannot" { return action != "resume" && action != "load" }
+    if action != "not" { return false }
+    verb == "may" || verb == "should" || verb == "is" || verb == "are" ||
+        verb == "does" || verb == "do" || verb == "will"
 }
 
 priv fn support_gap(b: u8) -> bool {
@@ -99,30 +122,52 @@ priv fn supported_entry(message: str, start: u64, end: u64) -> bool {
         result == "enabled" || result == "available" || result == "permitted" || result == "works"
 }
 
-priv fn has_entry_subject(message: str) -> bool {
+priv fn session_lookup(message: str) -> bool {
+    message.contains("cannot find session") || message.contains("session not found") ||
+        message.contains("unknown session") || message.contains("invalid sessionid") ||
+        message.contains("invalid session id")
+}
+
+priv fn entry_clause(clause: str, inherited: bool) -> EntryClause {
+    let continued = inherited && subjectless_predicate(clause)
+    if !continued && !clause.contains("mcp") && !clause.contains("tool") && !clause.contains("raktar-code") {
+        return .Other
+    }
+    let message = clause.replace("raktar-code", "mcpservers").replace("-", " ")
+    let lookup = session_lookup(message)
+    let refused = refusal_reason(message)
+    let result = EntryClause.Other
     for name in ["mcpservers", "mcp server", "mcp servers", "mcp injection", "mcp transport", "tool endpoint"] {
         let cursor: u64 = 0
         while message.find_sub_in(cursor, message.len(), name) is .Some(start) {
             cursor = start + name.len()
             if start > 0 && std.text.is_ascii_alnum(message.byte(start - 1)) { continue }
             if cursor < message.len() && std.text.is_ascii_alnum(message.byte(cursor)) { continue }
+            // A failed session lookup can name setup only to say when the lookup failed.
+            if lookup && (message[..start].ends_with("before ") || message[cursor..].starts_with(" setup")) {
+                continue
+            }
             // An explicit statement of support leaves the failure with the other subject.
-            if !supported_entry(message, start, cursor) { return true }
+            if refused && !supported_entry(message, start, cursor) { return .Refused }
+            result = .Endpoint
         }
     }
-    false
+    if continued && !lookup && result is .Other {
+        return if refused { .Refused } else { .Endpoint }
+    }
+    result
 }
 
-priv fn refusal_clause(clause: str) -> bool {
-    if !clause.contains("mcp") && !clause.contains("tool") && !clause.contains("raktar-code") { return false }
-    let message = clause.replace("raktar-code", "mcpservers").replace("-", " ")
-    if !has_entry_subject(message) { return false }
+priv fn refusal_reason(message: str) -> bool {
     // A bad session id permits a new session even when the message also names the endpoint.
     let reason = message.replace("invalid sessionid", "sessionid").replace("invalid session id", "session id")
+        .replace("cannot find session", "session")
     for word in [
-        "refus", "reject", "invalid", "unsupported", "not supported", "disabled", "denied",
-        "not allowed", "disallowed", "forbidden", "not permitted", "cannot", "does not support",
-        "must be empty", "must be omitted", "must not be", "not accepted",
+        "refus", "reject", "invalid", "unsupported", "not support", "disabled", "denied",
+        "not allowed", "disallowed", "forbidden", "not permitted", "cannot", "not accept",
+        "must be empty", "must be omitted", "must not be",
+        "not be accepted", "not be allowed", "not be permitted", "not be supported",
+        "not be set", "not be supplied", "not be provided", "not be included", "not be used",
         "unexpected field", "unknown field", "unknown property", "unrecognized field",
     ] {
         if reason.contains(word) { return true }

@@ -101,7 +101,7 @@ jobs:
           # Check the store, tool keys and ACP packages separately and in the workspace.
           store_tests=58
           tool_key_tests=43
-          acp_tests=110
+          acp_tests=119
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + acp_tests))
           run_tests() {
             local expected=$1
@@ -272,7 +272,7 @@ jobs:
           Test-BloodPackage raktar_tool_keys 43
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 54
-          Test-BloodPackage raktar_provider_acp 110
+          Test-BloodPackage raktar_provider_acp 119
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

@@ -301,24 +301,23 @@ fn app_icon_matches(tree_json: &str) -> bool {
 }
 
 fn icon_quads(visual: &mut VisualTestContext, bg: Background) -> Vec<(f32, f32, f32, f32)> {
+    // GPUI splits a rounded quad into inner and corner strip primitives with identical bounds.
     let (quads, scale) = visual.update(|w, _| (w.painted_quads(), w.scale_factor()));
-    quads
-        .iter()
-        .filter_map(|q| {
-            let (x, y) = (
-                q.bounds.origin.x.as_f32() / scale,
-                q.bounds.origin.y.as_f32() / scale,
-            );
-            let (w, h) = (
-                q.bounds.size.width.as_f32() / scale,
-                q.bounds.size.height.as_f32() / scale,
-            );
-            let sized =
-                (w - APP_ICON_SIZE).abs() <= PIXEL_TOL && (h - APP_ICON_SIZE).abs() <= PIXEL_TOL;
-            let rounded = q.corner_radii.top_left.as_f32() > ZERO_F;
-            (sized && rounded && q.background == bg).then_some((x, y, w, h))
-        })
-        .collect()
+    let mut unique: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for q in &quads {
+        let (o, s) = (q.bounds.origin, q.bounds.size);
+        let (x, y) = (o.x.as_f32() / scale, o.y.as_f32() / scale);
+        let (w, h) = (s.width.as_f32() / scale, s.height.as_f32() / scale);
+        let sized =
+            (w - APP_ICON_SIZE).abs() <= PIXEL_TOL && (h - APP_ICON_SIZE).abs() <= PIXEL_TOL;
+        let seen = unique
+            .iter()
+            .any(|u| (u.0 - x).abs() <= PIXEL_TOL && (u.1 - y).abs() <= PIXEL_TOL);
+        if sized && q.corner_radii.top_left.as_f32() > ZERO_F && q.background == bg && !seen {
+            unique.push((x, y, w, h));
+        }
+    }
+    unique
 }
 
 fn close_all_windows(cx: &mut TestAppContext) {

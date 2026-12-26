@@ -424,14 +424,9 @@ fn assert_draft_top_bar_title(visual: &mut VisualTestContext, tree: &Value) {
         title_bounds.size.width.as_f32(),
         expected_width,
     );
-    let expected_window_title = format!(
-        "{PROJECT_TITLE} {} {}",
-        texts::TOP_BAR_SEPARATOR,
-        texts::DRAFT_NEW_THREAD_TEXT
-    );
     assert_eq!(
         visual.window_title().as_deref(),
-        Some(expected_window_title.as_str())
+        Some(texts::APP_DISPLAY_NAME)
     );
     let project_node =
         find_node_by_id(tree, TOP_BAR_PROJECT_NAME_ID).expect("top bar project name a11y node");

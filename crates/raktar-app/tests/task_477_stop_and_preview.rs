@@ -273,6 +273,8 @@ fn spec16_a3_b18_file_preview_shows_line_numbers_and_distinct_code_colors(cx: &m
 #[gpui::test]
 fn spec13_a14_b46_stop_line_shows_elapsed_time_and_counts_on(cx: &mut TestAppContext) {
     let (_dir, _window, mut visual, _calls) = open_running_thread(cx, "spec13-a14-count");
+    // Advance past MainWindow clock_start so monotonic deltas stay exact to the second.
+    advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
     click_selector(&mut visual, COMPOSER_STOP_SELECTOR);
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
     advance_stop_clock(&mut visual, STOP_STEP_THREE_SECS);
@@ -296,6 +298,8 @@ fn spec13_a20_b20_b46_other_client_stop_shows_line_and_emergency_after_ten_secon
     cx: &mut TestAppContext,
 ) {
     let (_dir, window, mut visual, calls) = open_running_thread(cx, "spec13-a20-other-client");
+    // Advance past MainWindow clock_start so monotonic deltas stay exact to the second.
+    advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
     visual.update(|_window, cx| {
         cx.set_global(AppClock(PresentTime::from_unix_seconds(
             FIXED_NOW_UNIX_SECONDS,

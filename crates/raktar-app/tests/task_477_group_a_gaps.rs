@@ -83,7 +83,10 @@ fn click(v: &mut VisualTestContext, sel: &'static str) {
 }
 
 fn deliver(v: &mut VisualTestContext, w: AnyWindowHandle, ev: ShellEvent) {
-    with_main_view(v, w, |m, _, cx| m.apply_shell_event(ev, Duration::ZERO, cx));
+    with_main_view(v, w, |m, _, cx| {
+        m.apply_shell_event(ev, Duration::ZERO, cx);
+        m.poll_at(Duration::ZERO, cx);
+    });
     draw(v);
 }
 
@@ -119,11 +122,10 @@ fn open_app(
 }
 
 fn approval_proj(ok: bool) -> Value {
-    let (rst, ist, pending) = if ok {
-        ("completed", "completed", json!([]))
+    let (ist, pending) = if ok {
+        ("completed", json!([]))
     } else {
         (
-            "running",
             "waiting",
             json!([{"request_id":"r1","kind":"command","state":"pending","answer_state":"live","created_at":SAMPLE_TIME}]),
         )
@@ -135,7 +137,7 @@ fn approval_proj(ok: bool) -> Value {
         items[0]["body"]["decision"] = json!("approved");
         items.push(json!({"item_id":"a1","thread_id":CMP_THREAD,"run_id":"run-1","ordinal":2,"type":"message","status":"completed","body":{"role":"assistant","maker":"assistant","text":TURN_CONTINUED,"created_at":SAMPLE_TIME},"updated_at":SAMPLE_TIME}));
     }
-    json!({"thread":{"thread_id":CMP_THREAD,"title":"Release plan"},"runs":[{"run_id":"run-1","status":rst}],"pending_requests":pending,"items":items})
+    json!({"thread":{"thread_id":CMP_THREAD,"title":"Release plan"},"runs":[{"run_id":"run-1","status":"running"}],"pending_requests":pending,"items":items})
 }
 
 fn finish_turn(v: &mut VisualTestContext, w: AnyWindowHandle, command_id: String) {
@@ -194,12 +196,20 @@ fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppC
 
 fn rejected_env() -> raktar_app::environment_data::EnvironmentViewData {
     let ss = json!({"display_name":"","problem":{"kind":raktar_wire::SETTINGS_FILE_REJECTED,"message":PROBLEM_TEXT}});
+    let agent = raktar_app::environment_parts::LocalAgentSettings {
+        provider_id: raktar_app::providers_form_model::DEFAULT_PROVIDER_ID.to_string(),
+        enabled: true,
+        display_name: Some("Agent".to_string()),
+        executable: "/bin/agent".to_string(),
+        arguments: Vec::new(),
+        environment_variables: Vec::new(),
+    };
     let parts = raktar_app::environment_parts::EnvironmentParts {
         environment_profile: Arc::new(json!({"display_name": ENV_NAME})),
         server_settings: Arc::new(ss),
         provider_records: Arc::new(json!([])),
         keyboard_bindings: Arc::new(raktar_app::environment_bindings::KeyboardBindings::default()),
-        local_agent_settings: Arc::new(Vec::new()),
+        local_agent_settings: Arc::new(vec![agent]),
         startup_report: Arc::new(None),
     };
     raktar_app::environment_data::EnvironmentViewData::Live(Arc::new(parts))
@@ -240,7 +250,12 @@ fn spec15_a70_b212_disconnected_rejected_providers_shows_only_connection_note(
     ] {
         assert!(!down.contains(t), "form text {t:?} offline");
     }
-    deliver(&mut v, w, connected_snapshot());
+    with_main_view(&mut v, w, |m, _, cx| {
+        m.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
+        m.apply_environment_data(rejected_env(), cx);
+        m.poll_at(Duration::ZERO, cx);
+    });
+    draw(&mut v);
     assert!(!support::a11y_tree(&mut v).contains(&note));
     for sel in [PROV_HIDDEN[0], PROV_HIDDEN[1], PROV_HIDDEN[2]] {
         visible(&mut v, sel);

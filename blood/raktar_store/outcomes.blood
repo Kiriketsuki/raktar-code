@@ -1,0 +1,105 @@
+namespace raktar_store
+
+priv const RETRY_START_MS: i64 = 100
+priv const RETRY_CAP_MS: i64 = 30_000
+priv const ATTEMPT_LIMIT: i64 = 5
+
+priv enum Resolution {
+    Complete,
+    Retry(str),
+    Cancel(str),
+    Unreadable(str),
+}
+
+priv fn retry_delay(attempt: i64) -> i64 {
+    let delay = RETRY_START_MS
+    for _ in 1..attempt {
+        if delay >= RETRY_CAP_MS { break }
+        delay = std.num.min(delay * 2, RETRY_CAP_MS)
+    }
+    delay
+}
+
+priv fn verify_owner(row: Action, owner: Option<str>, resolution: Resolution) fails { Refusal } {
+    if row.status == "running" && owner.is_some() && row.owner == owner { return }
+    if row.status == "pending" && owner.is_none() && (resolution is .Cancel(_) | .Unreadable(_)) { return }
+    fail Refusal { reason: .LostOwnership }
+}
+
+priv fn finish(row: Action, status: str, error: Option<str>, reason: Option<str>, now_ms: i64)
+    needs { sql.Db } fails { sql.Error } {
+    let statement = """
+        UPDATE follow_up_actions
+        SET status=?,owner=NULL,updated_at=?,completed_at=?,last_error=?,cancel_reason=?
+        WHERE action_id=?
+        """
+    let count = sql.exec(statement, [
+        sql.text(status), sql.int(now_ms), sql.int(now_ms), text_param(error),
+        text_param(reason), sql.text(row.action_id),
+    ])?
+    if count != 1 { fail .Transaction }
+}
+
+priv fn retry_or_fail(row: Action, error: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if !row.is_start_run && row.attempt_count >= ATTEMPT_LIMIT {
+        return finish(row, "failed", .Some(error.clone()), .None, now_ms)?
+    }
+    let delay = retry_delay(row.attempt_count)
+    if now_ms > std.i64.MAX - delay { fail .Usage }
+    let statement = """
+        UPDATE follow_up_actions
+        SET status='pending',owner=NULL,updated_at=?,available_at=?,last_error=?
+        WHERE action_id=?
+        """
+    let count = sql.exec(statement, [
+        sql.int(now_ms), sql.int(now_ms + delay), sql.text(error), sql.text(row.action_id),
+    ])?
+    if count != 1 { fail .Transaction }
+}
+
+priv fn resolve(id: str, owner: Option<str>, result: Resolution, now_ms: i64)
+    needs { sql.Db } fails { sql.Error, Refusal } {
+    let .Some(row) = sql.query_opt<Action>(ACTION_LOOKUP, [sql.text(id)])? else {
+        fail Refusal { reason: .LostOwnership }
+    }
+    verify_owner(row, owner, result)?
+    match result {
+        .Complete => finish(row, "succeeded", row.last_error, .None, now_ms)?,
+        .Retry(error) => retry_or_fail(row, error, now_ms)?,
+        .Cancel(reason) => finish(row, "cancelled", row.last_error, .Some(reason.clone()), now_ms)?,
+        .Unreadable(error) => finish(row, "failed", .Some(error.clone()), .None, now_ms)?,
+    }
+}
+
+priv fn record_result(id: str, owner: Option<str>, result: Resolution, now_ms: i64)
+    needs { sql.Db } fails { StoreError } {
+    if blank(id) || (owner is .Some(value) && blank(value)) { fail .InvalidRequest }
+    try {
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } { resolve(id, owner, result, now_ms)? }
+        }?
+    } catch {
+        Refusal { reason } => fail reason,
+        e => fail database_error(e),
+    }
+}
+
+pub fn complete_action(id: str, owner: str, now_ms: i64) needs { sql.Db } fails { StoreError } {
+    record_result(id, .Some(owner.clone()), .Complete, now_ms)?
+}
+
+pub fn fail_action(id: str, owner: str, error: str, now_ms: i64) needs { sql.Db } fails { StoreError } {
+    if blank(error) { fail .InvalidRequest }
+    record_result(id, .Some(owner.clone()), .Retry(error.clone()), now_ms)?
+}
+
+pub fn cancel_action(id: str, owner: Option<str>, reason: str, now_ms: i64) needs { sql.Db } fails { StoreError } {
+    if blank(reason) { fail .InvalidRequest }
+    record_result(id, owner, .Cancel(reason.clone()), now_ms)?
+}
+
+pub fn mark_action_unreadable(id: str, owner: Option<str>, error: str, now_ms: i64)
+    needs { sql.Db } fails { StoreError } {
+    if blank(error) { fail .InvalidRequest }
+    record_result(id, owner, .Unreadable(error.clone()), now_ms)?
+}

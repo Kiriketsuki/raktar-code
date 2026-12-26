@@ -315,7 +315,10 @@ fn spec13_a20_b20_b46_other_client_stop_shows_line_and_emergency_after_ten_secon
     );
     assert!(calls.stops().is_empty());
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
-    advance_stop_clock(&mut visual, STOP_STEP_SIX_SECS);
+    advance_stop_clock(&mut visual, STOP_STEP_SIX_SECS + STOP_STEP_ONE_SEC);
+    assert!(calls.stops().is_empty());
+    assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    advance_stop_clock(&mut visual, STOP_STEP_TWO_SECS);
     assert!(calls.stops().is_empty());
     let width_9s = assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
     advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);

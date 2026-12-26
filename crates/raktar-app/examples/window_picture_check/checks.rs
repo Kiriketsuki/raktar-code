@@ -17,8 +17,8 @@ use crate::image::{
 pub use crate::walk_shared::LIGHT_PANEL;
 
 const COLOR_TOLERANCE: u8 = 3;
-const ERROR_DIALOG_WIDTH_MARGIN: u32 = 40;
-const ERROR_DIALOG_HEIGHT_MARGIN: u32 = 60;
+pub(crate) const ERROR_DIALOG_WIDTH_MARGIN: u32 = 40;
+pub(crate) const ERROR_DIALOG_HEIGHT_MARGIN: u32 = 60;
 const MAIN_AREA_LEFT_GAP: u32 = 24;
 const MAIN_AREA_RIGHT_INSET: u32 = 20;
 const MAIN_AREA_TOP_OFFSET: u32 = 24;

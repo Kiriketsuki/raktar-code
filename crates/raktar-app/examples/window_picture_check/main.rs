@@ -2,6 +2,12 @@
 
 mod checks;
 mod checks_shared;
+mod error_dialog_check;
+#[cfg(test)]
+mod error_dialog_check_tests;
+mod fatal_and_drag_checks;
+#[cfg(test)]
+mod fatal_and_drag_checks_tests;
 mod image;
 #[cfg(test)]
 mod tests;
@@ -33,7 +39,7 @@ fn main() -> ExitCode {
 pub(crate) fn run_cli(args: &[String]) -> u8 {
     let Some((subcommand, rest)) = args.split_first() else {
         eprintln!(
-            "usage: window_picture_check <colors|window-size|logs|welcome|home|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
+            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|error-dialog-message-bounds|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
         );
         return EXIT_USAGE_ERROR;
     };
@@ -43,6 +49,12 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "logs" => run_logs(rest),
         "welcome" => run_welcome(rest),
         "home" => run_home(rest),
+        "error-dialog" => error_dialog_check::run_error_dialog(rest),
+        "error-dialog-size" => error_dialog_check::run_error_dialog_size(rest),
+        "error-dialog-message-bounds" => error_dialog_check::run_error_message_bounds(rest),
+        "fatal-startup-logs" => fatal_and_drag_checks::run_fatal_startup_logs(rest),
+        "drag-points" => fatal_and_drag_checks::run_drag_points(rest),
+        "drag-verdict" => fatal_and_drag_checks::run_drag_verdict(rest),
         "top-bar-buttons" => window_checks_cli::run_top_bar_buttons(rest),
         "bar-touches-edges" => window_checks_cli::run_bar_touches_edges(rest),
         "no-black-border" => window_checks_cli::run_no_black_border(rest),

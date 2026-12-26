@@ -14,6 +14,8 @@ source "$SCRIPT_DIR/run_wayland.sh"
 source "$SCRIPT_DIR/run_wayland_max.sh"
 # shellcheck source=run_walk.sh
 source "$SCRIPT_DIR/run_walk.sh"
+# shellcheck source=run_fatal_startup.sh
+source "$SCRIPT_DIR/run_fatal_startup.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then
@@ -108,6 +110,12 @@ if ! run_linux_scale_sessions "$APP_BIN"; then
 fi
 summary_add ''
 
+fatal_rc=0
+if ! run_fatal_startup_session "$APP_BIN"; then
+    fatal_rc=1
+fi
+summary_add ''
+
 secret_rc=0
 if ! scan_logs_for_secrets; then
     secret_rc=1
@@ -129,6 +137,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

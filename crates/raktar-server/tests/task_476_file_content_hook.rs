@@ -1,0 +1,299 @@
+mod common;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use common::catalog::{BASE_SECONDS, test_clock};
+use common::http::{Response, envelope, request};
+use common::rig::Rig;
+use raktar_host::FileContentRequest;
+use raktar_server::http::{FileContentBackend, FileContentHook, ReadFileFuture};
+use raktar_server::workspace_folders::PathResolveError;
+use raktar_wire::FILE_CONTENT_READ;
+use serde_json::json;
+use tokio::sync::oneshot;
+use tracing_subscriber::fmt::MakeWriter;
+
+const CONTENT_PATH: &str = "/v1/files/content";
+const FILES_SCOPE: &[&str] = &["files-read"];
+const SESSION_TOKEN: &str = "task-476-file-hook-session";
+const SESSION_EXPIRY: i64 = BASE_SECONDS + 10_000;
+const SHORT_READ_TIME_LIMIT: Duration = Duration::from_secs(1);
+const WAIT_BOUND: Duration = Duration::from_secs(10);
+const UNREACHABLE_HOST: &str = "192.0.2.1";
+const STALLED_SENTINEL: &str = "raktar-476-stalled-file-sentinel";
+const CONTROL_TEXT: &str = "raktar-476-control-file-text";
+
+static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
+
+#[derive(Clone, Copy)]
+struct CaptureWriter;
+
+impl<'a> MakeWriter<'a> for CaptureWriter {
+    type Writer = CaptureWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        CaptureWriter
+    }
+}
+
+impl io::Write for CaptureWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(bytes);
+        match CAPTURED_LOGS.lock() {
+            Ok(mut logs) => logs.push_str(&text),
+            Err(poisoned) => poisoned.into_inner().push_str(&text),
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn install_log_capture() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(CaptureWriter)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("install log capture subscriber");
+    });
+}
+
+fn captured_logs() -> String {
+    match CAPTURED_LOGS.lock() {
+        Ok(logs) => logs.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn post_content(port: u16, session: &str, folder: &str, file_path: &str) -> Response {
+    let body = envelope(
+        "command",
+        Some("file-hook-1"),
+        FILE_CONTENT_READ,
+        json!({"folder": folder, "file_path": file_path}),
+    );
+    let authorization = format!("Bearer {session}");
+    request(
+        port,
+        "POST",
+        CONTENT_PATH,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", authorization.as_str()),
+        ],
+        Some(&body),
+    )
+}
+
+fn assert_refusal(response: &Response, expected_reason: &str, leaked: &[&str]) {
+    assert_eq!(response.status, 400);
+    let body = response.json();
+    assert_eq!(body["version"], 1);
+    assert_eq!(body["kind"], "error");
+    assert_eq!(body["name"], FILE_CONTENT_READ);
+    let payload = &body["payload"];
+    assert_eq!(payload["tag"], "invalid-request");
+    assert_eq!(payload["details"]["reason"], expected_reason);
+    assert!(payload["details"].get("resolved_path").is_none());
+    for field in [
+        "file_path",
+        "contents",
+        "size_in_bytes",
+        "is_truncated",
+        "is_read_only",
+    ] {
+        assert!(payload.get(field).is_none(), "error carries {field}");
+    }
+    assert_no_leak(response, leaked);
+}
+
+fn assert_no_leak(response: &Response, leaked: &[&str]) {
+    let raw_body = String::from_utf8_lossy(&response.body);
+    let debug = format!("{response:?}");
+    let logs = captured_logs();
+    for needle in leaked {
+        assert!(!raw_body.contains(needle), "reply leaked {needle}");
+        assert!(!debug.contains(needle), "debug output leaked {needle}");
+        assert!(!logs.contains(needle), "log output leaked {needle}");
+    }
+}
+
+struct StallingReadBackend {
+    entered: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl StallingReadBackend {
+    fn new() -> (Self, oneshot::Receiver<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        (
+            Self {
+                entered: Mutex::new(Some(entered_tx)),
+            },
+            entered_rx,
+        )
+    }
+}
+
+impl FileContentBackend for StallingReadBackend {
+    fn resolve_links(&self, path: &Path) -> Result<PathBuf, PathResolveError> {
+        Ok(path.to_path_buf())
+    }
+
+    fn read_file(&self, _request: FileContentRequest) -> Option<ReadFileFuture> {
+        let sender = match self.entered.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send(());
+        }
+        Some(Box::pin(std::future::pending()))
+    }
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_476_16_a20_03_network_paths_make_zero_file_system_calls() {
+    install_log_capture();
+    let hook = FileContentHook::counting();
+    let counters = hook.counters();
+    let rig = Rig::spawn_with_file_content_hook("task-476-16-a20-03", test_clock(), hook)
+        .await
+        .ready()
+        .await;
+    rig.state
+        .install_test_session(SESSION_TOKEN, FILES_SCOPE, SESSION_EXPIRY)
+        .await;
+    let project = rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    fs::write(project.join("control.txt"), CONTROL_TEXT).expect("write control file");
+    let folder = path_text(&project);
+    let leaked = [UNREACHABLE_HOST, "host-476", "share-476", "secret-476.txt"];
+    let cases = [
+        r"\\host-476\share-476\secret-476.txt".to_string(),
+        "//host-476/share-476/secret-476.txt".to_string(),
+        format!(r"\\{UNREACHABLE_HOST}\share-476\secret-476.txt"),
+        format!("//{UNREACHABLE_HOST}/share-476/secret-476.txt"),
+        r"\\?\C:\share-476\secret-476.txt".to_string(),
+        r"\\.\pipe\share-476".to_string(),
+        r"\\host-476\share-476\project\..\outside\secret-476.txt".to_string(),
+    ];
+    for file_path in &cases {
+        let response = post_content(rig.port, SESSION_TOKEN, &folder, file_path);
+        assert_refusal(&response, "path-outside-folder", &leaked);
+        assert_eq!(counters.resolve_calls(), 0);
+        assert_eq!(counters.read_calls(), 0);
+        assert_eq!(counters.identity_calls(), 0);
+        assert_eq!(counters.total_calls(), 0);
+    }
+    #[cfg(unix)]
+    assert_unix_double_slash_zero_calls(&rig, &folder, &counters);
+    let control = post_content(rig.port, SESSION_TOKEN, &folder, "control.txt");
+    assert_eq!(control.status, 200);
+    assert_eq!(control.json()["payload"]["contents"], CONTROL_TEXT);
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 1);
+    assert_eq!(counters.identity_calls(), 1);
+    rig.shutdown().await;
+}
+
+#[cfg(unix)]
+fn assert_unix_double_slash_zero_calls(
+    rig: &Rig,
+    folder: &str,
+    counters: &raktar_server::http::FileContentCounters,
+) {
+    let outside = rig.home.path.join("outside-476");
+    fs::create_dir_all(&outside).expect("create outside folder");
+    let target = outside.join("unix-secret-476.txt");
+    let sentinel = "raktar-476-unix-double-slash-sentinel";
+    fs::write(&target, sentinel).expect("write outside file");
+    let double_slash = format!("/{}", path_text(&target));
+    assert!(double_slash.starts_with("//"));
+    let response = post_content(rig.port, SESSION_TOKEN, folder, &double_slash);
+    assert_refusal(
+        &response,
+        "path-outside-folder",
+        &[sentinel, "unix-secret-476.txt"],
+    );
+    assert_eq!(counters.total_calls(), 0);
+}
+
+async fn await_stalled_response(
+    entered_rx: oneshot::Receiver<()>,
+    mut request_task: tokio::task::JoinHandle<Response>,
+) -> (Response, bool) {
+    tokio::select! {
+        biased;
+        entered = tokio::time::timeout(WAIT_BOUND, entered_rx) => {
+            entered
+                .expect("stalling reader entered within bound")
+                .expect("entered channel open");
+            let response = tokio::time::timeout(WAIT_BOUND, request_task)
+                .await
+                .expect("time limit refusal arrived within bound")
+                .expect("request task joined");
+            (response, true)
+        }
+        joined = tokio::time::timeout(WAIT_BOUND, &mut request_task) => {
+            let response = joined
+                .expect("time limit refusal arrived within bound")
+                .expect("request task joined");
+            (response, false)
+        }
+    }
+}
+
+// Area 16, A5, E1 (recount row 16-A5-06).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_476_16_a5_06_stalling_file_read_fails_with_time_limit_refusal() {
+    install_log_capture();
+    let (backend, entered_rx) = StallingReadBackend::new();
+    let hook = FileContentHook::counting()
+        .with_time_limit(SHORT_READ_TIME_LIMIT)
+        .with_backend(Arc::new(backend));
+    let counters = hook.counters();
+    let rig = Rig::spawn_with_file_content_hook("task-476-16-a5-06", test_clock(), hook)
+        .await
+        .ready()
+        .await;
+    rig.state
+        .install_test_session(SESSION_TOKEN, FILES_SCOPE, SESSION_EXPIRY)
+        .await;
+    let project = rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    fs::write(project.join("stalled.txt"), STALLED_SENTINEL).expect("write stalled file");
+    let folder = path_text(&project);
+    let port = rig.port;
+    let request_task = tokio::task::spawn_blocking(move || {
+        post_content(port, SESSION_TOKEN, &folder, "stalled.txt")
+    });
+    let (response, entered) = await_stalled_response(entered_rx, request_task).await;
+    assert_refusal(&response, "file-access-failed", &[STALLED_SENTINEL]);
+    if entered {
+        assert_eq!(counters.read_calls(), 1);
+    } else {
+        assert!(counters.read_calls() <= 1);
+    }
+    assert_eq!(counters.identity_calls(), 0);
+    rig.shutdown().await;
+}

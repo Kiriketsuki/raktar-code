@@ -12,9 +12,7 @@ use gpui::{
     AnyWindowHandle, Bounds, Context, Decorations, Modifiers, MouseButton, Pixels, TestAppContext,
     Tiling, VisualTestContext, point, px, size,
 };
-use raktar_app::add_step_model::{
-    FolderProbe, LocalFolderProbe, ProjectCreateCall, ProjectCreateRequest,
-};
+use raktar_app::add_step_model::{ProjectCreateCall, ProjectCreateRequest};
 use raktar_app::add_step_texts::{
     ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, MISSING_FOLDER_NOTE, RELATIVE_PATH_NOTE,
 };
@@ -83,25 +81,6 @@ impl RecordingCreateCall {
 impl ProjectCreateCall for RecordingCreateCall {
     fn start_project_create(&self, request: ProjectCreateRequest) {
         self.0.lock().expect("requests lock").push(request);
-    }
-}
-
-struct CountingLocalProbe(AtomicUsize);
-
-impl CountingLocalProbe {
-    fn new() -> Arc<Self> {
-        Arc::new(Self(AtomicUsize::new(0)))
-    }
-    fn checks(&self) -> usize {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-impl FolderProbe for CountingLocalProbe {
-    fn folder_exists(&self, path: &str) -> bool {
-        let exists = LocalFolderProbe.folder_exists(path);
-        self.0.fetch_add(1, Ordering::Release);
-        exists
     }
 }
 
@@ -279,19 +258,26 @@ fn current_preferences(visual: &mut VisualTestContext) -> DevicePreferences {
     })
 }
 
-fn run_folder_probe(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    probe: &Arc<CountingLocalProbe>,
-    target_checks: usize,
-) {
+fn wait_folder_note(visual: &mut VisualTestContext, window: AnyWindowHandle, expect_missing: bool) {
     assert!(FOLDER_CHECK_ADVANCE > ADD_STEP_CHECK_DELAY);
     visual.executor().advance_clock(FOLDER_CHECK_ADVANCE);
     visual.run_until_parked();
-    let probe = Arc::clone(probe);
-    let done = wait_ui(visual, window, |_view, _cx| probe.checks() >= target_checks);
-    assert!(done, "folder check did not finish");
-    draw_settled(visual);
+    let started = Instant::now();
+    while started.elapsed() < WAIT_LIMIT {
+        visual.run_until_parked();
+        let matched = with_main_view(visual, window, |view, _window, cx| {
+            view.poll_at(POLL_STEP, cx);
+            view.add_step()
+                .read_with(cx, |step, _| step.model().missing_folder_note_visible())
+                == expect_missing
+        });
+        if matched {
+            draw_settled(visual);
+            return;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("folder check did not reach missing_folder_note_visible={expect_missing}");
 }
 
 fn clock_from_pattern(pattern: &str) -> SystemClockFormat {
@@ -329,15 +315,10 @@ fn spec07_a19_add_button_label_switches_between_create_missing_and_existing_fold
     cx: &mut TestAppContext,
 ) {
     let (dir, window, mut visual, _call) = open_add_step(cx, "spec07-a19-missing-existing");
-    let probe = CountingLocalProbe::new();
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.add_step()
-            .update(cx, |step, _| step.set_probe(probe.clone()));
-    });
     let target = dir.path().join(MISSING_FOLDER_NAME);
     let target_text = target.to_string_lossy().into_owned();
     set_add_path(&mut visual, window, &target_text);
-    run_folder_probe(&mut visual, window, &probe, 1);
+    wait_folder_note(&mut visual, window, true);
     let missing_json = support::a11y_tree(&mut visual);
     assert!(missing_json.contains(MISSING_FOLDER_NOTE));
     assert!(missing_json.contains(ADD_PROJECT_CREATE_LABEL));
@@ -350,7 +331,7 @@ fn spec07_a19_add_button_label_switches_between_create_missing_and_existing_fold
 
     fs::create_dir_all(&target).expect("create target folder");
     set_add_path(&mut visual, window, &target_text);
-    run_folder_probe(&mut visual, window, &probe, 2);
+    wait_folder_note(&mut visual, window, false);
     let existing_json = support::a11y_tree(&mut visual);
     assert!(!existing_json.contains(MISSING_FOLDER_NOTE));
     let existing_tree: Value = serde_json::from_str(&existing_json).expect("parse existing tree");

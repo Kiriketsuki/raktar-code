@@ -1,0 +1,166 @@
+namespace raktar_values
+
+priv fn changed(id: str, name: str, value: str) -> Variable fails { ValueError } {
+    Variable { key: value_key(id, name)?, sensitive: true, redacted: false, value: value.clone() }
+}
+
+priv fn kept(id: str, name: str, ignored: str) -> Variable fails { ValueError } {
+    Variable { key: value_key(id, name)?, sensitive: true, redacted: true, value: ignored.clone() }
+}
+
+test "rollback_restores_replacements_and_new_files_and_keeps_pending_removals" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let a = value_key("local", "ONE")?
+        let b = value_key("local", "TWO")?
+        let c = value_key("local", "THREE")?
+        let added = value_key("local", "FOUR")?
+        write_migrated_value(root, a, "first")?
+        write_migrated_value(root, b, "second")?
+        write_migrated_value(root, c, "third")?
+        let plan = prepare_save(root, [changed("local", "ONE", "up")?, changed("local", "FOUR", "new")?,
+            changed("local", "TWO", "down")?])?
+        assert read_value(root, a) is .Present("up")
+        assert read_value(root, b) is .Present("down")
+        assert read_value(root, added) is .Present("new")
+        assert read_value(root, c) is .Present("third")
+        rollback_save(move plan)?
+        assert read_value(root, a) is .Present("first")
+        assert read_value(root, b) is .Present("second")
+        assert read_value(root, c) is .Present("third")
+        assert read_value(root, added) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 3
+    }
+}
+
+priv layer DenyOneWrite: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if bytes == b"refuse-this" {
+            std.sys.Fs.write_all(fd, bytes[0..1])?
+            fail std.sys.io(.Denied, "refuse-this")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "a_partial_write_failure_unwinds_the_entire_prepare" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let first = value_key("local", "ONE")?
+        let last = value_key("local", "LAST")?
+        write_migrated_value(root, first, "initial")?
+        write_migrated_value(root, last, "untouched")?
+        let original = raktar_paths.file_identity_of_path(record_path(root, last)?)?
+        provide { DenyOneWrite } {
+            let result = try prepare_save(root, [changed("local", "ONE", "changed")?,
+                changed("local", "NEW", "new")?, changed("local", "LAST", "refuse-this")?])
+            let .Err(error) = result else {
+                assert false
+                return
+            }
+            assert error.message() == "Cannot write the value of LAST."
+        }
+        assert read_value(root, first) is .Present("initial")
+        assert read_value(root, last) is .Present("untouched")
+        assert raktar_paths.file_identity_of_path(record_path(root, last)?)? == original
+        assert read_value(root, value_key("local", "NEW")?) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 2
+    }
+}
+
+test "a_failed_restore_does_not_skip_other_restores" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let first = value_key("local", "ONE")?
+        let middle = value_key("local", "MIDDLE")?
+        let last = value_key("local", "LAST")?
+        write_migrated_value(root, first, "before")?
+        write_migrated_value(root, middle, "refuse-this")?
+        let plan = prepare_save(root, [changed("local", "ONE", "after")?, changed("local", "MIDDLE", "dummy")?,
+            changed("local", "LAST", "added")?])?
+        provide { DenyOneWrite } {
+            assert (try rollback_save(move plan)) is .Err(.Rollback)
+        }
+        assert read_value(root, first) is .Present("before")
+        assert read_value(root, last) is .Missing
+    }
+}
+
+test "a_redacted_save_ignores_the_supplied_text_and_keeps_the_same_file" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "keep")?
+        let first = raktar_paths.file_identity_of_path(record_path(root, key)?)?
+        let plan = prepare_save(root, [kept("local", "ONE", "ignore")?])?
+        assert finish_save(move plan).is_empty()
+        assert read_value(root, key) is .Present("keep")
+        assert raktar_paths.file_identity_of_path(record_path(root, key)?)? == first
+    }
+}
+
+test "commit_deletes_removed_providers_plain_empty_removed_and_renamed_variables" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let old = [value_key("gone", "ONE")?, value_key("local", "PLAIN")?, value_key("local", "EMPTY")?,
+            value_key("local", "REMOVED")?, value_key("local", "OLD_NAME")?]
+        for key in old { write_migrated_value(root, key, "old")? }
+        let plain = Variable { key: value_key("local", "PLAIN")?, sensitive: false, redacted: true, value: "plain" }
+        let plan = prepare_save(root, [plain, changed("local", "EMPTY", "")?, kept("local", "NEW_NAME", "")?])?
+        for key in old { assert read_value(root, key) is .Present("old") }
+        assert plan.active_keys().len() == 1
+        assert plan.active_keys()[0].variable_name() == "NEW_NAME"
+        let resolved = read_provider(root, "local", plan.active_keys())?
+        assert resolved.len() == 1 && resolved[0].value == ""
+        assert finish_save(move plan).is_empty()
+        for key in old { assert read_value(root, key) is .Missing }
+        assert std.sys.Fs.list(values_directory(root)?)?.is_empty()
+    }
+}
+
+test "duplicate_keys_cannot_leave_a_partial_save" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "original")?
+        let before = raktar_paths.file_identity_of_path(record_path(root, key)?)?
+        let result = try prepare_save(root, [changed("local", "ONE", "overwrite")?, kept("local", " ONE ", "")?])
+        assert result is .Err(.Duplicate { variable: "ONE" })
+        assert raktar_paths.file_identity_of_path(record_path(root, key)?)? == before
+        assert read_value(root, key) is .Present("original")
+    }
+}
+
+test "a_large_value_keeps_whitespace_and_all_bytes_across_a_rollback" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "LARGE")?
+        let original = "  \r\n"
+        for _ in 0..8192 { original.push("one-long-line-of-text-ñ") }
+        original.push("\n  ")
+        write_migrated_value(root, key, original)?
+        let plan = prepare_save(root, [changed("local", "LARGE", "short")?])?
+        assert read_value(root, key) is .Present("short")
+        rollback_save(move plan)?
+        let .Present(text) = read_value(root, key) else {
+            assert false
+            return
+        }
+        assert text == original
+    }
+}

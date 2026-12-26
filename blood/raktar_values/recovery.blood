@@ -1,0 +1,103 @@
+namespace raktar_values
+
+const TEMP_PREFIX: str = ".raktar-value.blood-tmp-"
+
+// Directory listings preserve spelling on Windows even when a lookup ignores case.
+priv fn comparison_name(leaf: str) -> str {
+    if std.os.target() is .Windows { return std.text.ascii_lower_str(leaf) }
+    leaf.clone()
+}
+
+priv fn is_record(leaf: str) -> bool {
+    let parts = leaf.split(".")
+    if parts.len() != 4 || parts[0] != RECORD_TAG { return false }
+    if !valid_name(parts[1], true) || !valid_name(parts[2], false) { return false }
+    let width = (parts[1].len + parts[2].len + BITS_PER_DIGIT - 1) / BITS_PER_DIGIT
+    if parts[3].len != width { return false }
+    for i in 0..width {
+        if !std.text.is_ascii_hexdigit(parts[3].byte(i)) { return false }
+    }
+    true
+}
+
+priv fn decimal(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_partial(leaf: str) -> bool {
+    if !leaf.starts_with(TEMP_PREFIX) { return false }
+    let suffix = leaf[TEMP_PREFIX.len..leaf.len].clone()
+    let parts = suffix.split("-")
+    parts.len() == 2 && decimal(parts[0]) && decimal(parts[1])
+}
+
+priv fn names(keys: [Key]) -> std.Set<str> {
+    let active = std.Set.new<str>()
+    for key in keys { let _ = active.insert(key.leaf.clone()) }
+    active
+}
+
+priv fn obsolete_files(directory: str, keys: [Key]) -> Vec<str>
+    needs { std.os.Libc } fails { ValueError } {
+    let active = names(keys)
+    let obsolete: Vec<str> = []
+    for entry in entries(directory)? {
+        let name = comparison_name(entry.name)
+        if is_record(name) && !active.contains(name) {
+            obsolete.push(entry.name.clone())
+        }
+    }
+    obsolete
+}
+
+priv fn delete_files(directory: str, leaves: [str]) -> Vec<Warning> needs { std.os.Libc } {
+    if leaves.len == 0 { return [] }
+    let .Ok(dir) = try open_directory(directory) else { return [Warning.Directory] }
+    let warnings: Vec<Warning> = []
+    for leaf in leaves {
+        if (try delete_at(dir, leaf)).is_err() { warnings.push(.Delete) }
+    }
+    if (try close_directory(move dir)).is_err() { warnings.push(.Directory) }
+    warnings
+}
+
+priv fn protect_active(dir: std.os.DirFd, directory: str, leaf: str)
+    needs { Storage } fails { ValueError } {
+    if file_at(dir, leaf)?.is_none() { return }
+    try { raktar_paths.enforce_owner_file(std.path.join(directory, leaf))? } catch {
+        _ => fail ValueError.Directory,
+    }
+}
+
+priv fn clean_directory(directory: str, active: std.Set<str>) -> Vec<Warning> needs { Storage } {
+    let .Ok(dir) = try open_directory(directory) else { return [Warning.Directory] }
+    let warnings: Vec<Warning> = []
+    match try dir.list_dir() {
+        .Err(_) => warnings.push(.Directory),
+        .Ok(files) => for file in files {
+            let name = comparison_name(file.name)
+            if active.contains(name) {
+                if (try protect_active(dir, directory, file.name)).is_err() { warnings.push(.Protection) }
+            } else if is_record(name) || is_partial(name) {
+                if (try delete_at(dir, file.name)).is_err() { warnings.push(.Delete) }
+            }
+        },
+    }
+    if (try close_directory(move dir)).is_err() { warnings.push(.Directory) }
+    warnings
+}
+
+pub fn sweep(root: str, active_keys: [Key], settings_rejected: bool) -> Vec<Warning> needs { Storage } {
+    if settings_rejected { return [] }
+    let .Ok(directory) = try private_directory(root) else { return [Warning.Directory] }
+    clean_directory(directory, names(active_keys))
+}
+
+/// Call only after the reset commits.
+pub fn delete_all_for_reset(root: str) -> Vec<Warning> needs { Storage } {
+    sweep(root, [], false)
+}

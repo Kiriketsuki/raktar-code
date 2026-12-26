@@ -1,0 +1,78 @@
+namespace raktar_values
+
+const PROVIDER_LIMIT: u64 = 64
+const VARIABLE_LIMIT: u64 = 128
+const VALUES_FOLDER: str = "values"
+const RECORD_TAG: str = "v1"
+const BITS_PER_DIGIT: u64 = 4
+const SETTINGS_SPACE: str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}"
+
+pub struct Key {
+    priv provider: str,
+    priv variable: str,
+    priv leaf: str,
+}
+
+pub fn Key.provider_id(key: Key) -> str { key.provider.clone() }
+
+pub fn Key.variable_name(key: Key) -> str { key.variable.clone() }
+
+priv fn valid_name(name: str, provider: bool) -> bool {
+    let limit = if provider { PROVIDER_LIMIT } else { VARIABLE_LIMIT }
+    if name.is_empty() || name.len > limit { return false }
+    let first = name.byte(0)
+    if !std.text.is_ascii_alpha(first) && (provider || first != '_') { return false }
+    for i in 1..name.len {
+        let byte = name.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '_' && !(provider && byte == '-') { return false }
+    }
+    true
+}
+
+priv fn provider_name(id: str) -> str fails { ValueError } {
+    let provider = std.text.trim_matches(id, SETTINGS_SPACE)
+    if !valid_name(provider, true) { fail .InvalidProvider }
+    provider
+}
+
+// A case mask keeps both names distinct on Windows. The longest leaf takes 245 bytes.
+priv fn record_name(provider: str, variable: str) -> str {
+    let pair = provider.concat(variable)
+    let name = RECORD_TAG.concat(".")
+    name.push(std.text.ascii_lower_str(provider))
+    name.push(".")
+    name.push(std.text.ascii_lower_str(variable))
+    name.push(".")
+    let bits: u64 = 0
+    for i in 0..pair.len {
+        bits = bits << 1
+        if std.text.is_ascii_upper(pair.byte(i)) { bits += 1 }
+        if (i + 1) % BITS_PER_DIGIT == 0 || i + 1 == pair.len {
+            std.text.push_hex_u64(mut name, bits, 1)
+            bits = 0
+        }
+    }
+    name
+}
+
+pub fn value_key(provider_id: str, variable_name: str) -> Key fails { ValueError } {
+    let provider = provider_name(provider_id)?
+    let variable = std.text.trim_matches(variable_name, SETTINGS_SPACE)
+    if !valid_name(variable, false) { fail .InvalidVariable }
+    let leaf = record_name(provider, variable)
+    Key { provider, variable, leaf }
+}
+
+pub fn values_directory(root: str) -> str fails { ValueError } {
+    if raktar_paths.is_network_path(root) || !raktar_paths.allowed_workspace_root_in(std.os.target(), root) {
+        fail .Directory
+    }
+    for part in root.replace("\\", "/").split("/") {
+        if part == ".." || part == "." { fail .Directory }
+    }
+    std.path.join(root, VALUES_FOLDER)
+}
+
+priv fn record_path(root: str, key: Key) -> str fails { ValueError } {
+    std.path.join(values_directory(root)?, key.leaf)
+}

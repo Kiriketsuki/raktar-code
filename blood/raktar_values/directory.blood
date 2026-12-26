@@ -1,0 +1,68 @@
+namespace raktar_values
+
+priv bundle Storage = { std.sys.Fs, raktar_paths.NativePaths }
+
+priv fn private_directory(root: str) -> str needs { Storage } fails { ValueError } {
+    let directory = values_directory(root)?
+    try { raktar_paths.create_owner_directory(directory)? } catch { _ => fail ValueError.Directory }
+    directory
+}
+
+priv fn close_directory(move dir: std.os.DirFd) needs { std.os.Libc } fails { ValueError } {
+    try { std.os.DirFd.close(move dir)? } catch { _ => fail ValueError.Directory }
+}
+
+priv fn descend(move dir: std.os.DirFd, name: str) -> std.os.DirFd
+    needs { std.os.Libc } fails { ValueError } {
+    let opened = try dir.open_dir_at_nofollow(name)
+    let closed = try close_directory(move dir)
+    let child = match opened {
+        .Ok(fd) => fd,
+        .Err(_) => {
+            closed?
+            fail ValueError.Directory
+        },
+    }
+    if closed is .Err(error) {
+        close_directory(move child)?
+        fail error
+    }
+    child
+}
+
+// Each open is relative to a checked parent. A later link cannot redirect a read or a delete.
+priv fn open_directory(directory: str) -> std.os.DirFd needs { std.os.Libc } fails { ValueError } {
+    let walk = std.path.resolve_start_in(std.path.host_flavor(), "", directory)
+    let root = std.path.resolve_finish(walk)
+    let start = try { std.os.DirFd.open_dir_nofollow(root)? } catch { _ => fail ValueError.Directory }
+    loop (dir: std.os.DirFd = move start) {
+        let name = walk.queue.pop() ?? { break move dir }
+        continue(descend(move dir, name)?)
+    }
+}
+
+priv fn entries(directory: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { ValueError } {
+    let dir = open_directory(directory)?
+    defer close_directory(move dir)?
+    try { dir.list_dir()? } catch { _ => fail ValueError.Directory }
+}
+
+priv fn file_at(dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
+    needs { std.os.Libc } fails { ValueError } {
+    let raw = try { dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)? } catch {
+        e => {
+            if e.code == std.os.ENOENT { return .None }
+            fail ValueError.Directory
+        },
+    }
+    let info = std.sys.stat_meta(raw)
+    if !(info.kind is .File) || info.nlink > 1 { fail .Directory }
+    .Some(info)
+}
+
+priv fn delete_at(dir: std.os.DirFd, leaf: str) needs { std.os.Libc } fails { ValueError } {
+    if file_at(dir, leaf)?.is_none() { return }
+    try { dir.unlink_at(leaf, 0)? } catch {
+        e => if e.code != std.os.ENOENT { fail ValueError.Directory },
+    }
+}

@@ -1,0 +1,110 @@
+namespace raktar_values
+
+pub struct Variable {
+    pub key: Key,
+    pub sensitive: bool,
+    pub redacted: bool,
+    pub value: str,
+}
+
+priv struct Backup {
+    leaf: str,
+    previous: Option<Snapshot>,
+}
+
+pub struct SavePlan {
+    priv directory: str,
+    priv active: Vec<Key>,
+    priv obsolete: Vec<str>,
+    priv backups: Vec<Backup>,
+}
+
+pub fn SavePlan.active_keys(plan: view SavePlan) -> [Key] from { plan } {
+    plan.active.view_of()
+}
+
+priv fn checked_active(variables: [Variable]) -> Vec<Key> fails { ValueError } {
+    let seen = std.Set.new<str>()
+    let active: Vec<Key> = []
+    for item in variables {
+        if !seen.insert(item.key.leaf.clone()) { fail .Duplicate { variable: item.key.variable.clone() } }
+        if item.sensitive && (item.redacted || !item.value.is_empty()) { active.push(item.key.clone()) }
+    }
+    active
+}
+
+priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
+    let dir = open_directory(directory)?
+    defer close_directory(move dir)?
+    let _ = file_at(dir, leaf)?
+    try { raktar_paths.atomic_write_bytes(std.path.join(directory, leaf), bytes)? } catch {
+        _ => fail ValueError.Directory,
+    }
+}
+
+priv fn write_record(directory: str, key: Key, value: str) needs { Storage } fails { ValueError } {
+    try { replace_bytes(directory, key.leaf, value)? } catch {
+        _ => fail ValueError.Write { variable: key.variable.clone() },
+    }
+}
+
+pub fn write_migrated_value(root: str, key: Key, value: str) needs { Storage } fails { ValueError } {
+    if value.is_empty() { return }
+    write_record(private_directory(root)?, key, value)?
+}
+
+priv fn stage(mut plan: SavePlan, item: Variable) needs { Storage } fails { ValueError } {
+    if !item.sensitive || item.redacted || item.value.is_empty() { return }
+    let previous = try { snapshot(plan.directory, item.key)? } catch {
+        _ => fail ValueError.Unreadable { variable: item.key.variable.clone() },
+    }
+    let result = try write_record(plan.directory, item.key, item.value)
+    // A failed close can follow publication. Skip recovery only if the old file still has its name.
+    if result.is_err() && previous is .Some(old) {
+        let path = std.path.join(plan.directory, item.key.leaf)
+        if (try raktar_paths.file_identity_of_path(path)) is .Ok(id) && id == old.identity { return result? }
+    }
+    plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
+    result?
+}
+
+/// Pass all variables from the proposed settings, across all providers.
+pub fn prepare_save(root: str, variables: [Variable]) -> SavePlan needs { Storage } fails { ValueError } {
+    let active = checked_active(variables)?
+    let directory = private_directory(root)?
+    let obsolete = obsolete_files(directory, active)?
+    let plan = SavePlan { directory, active, obsolete, backups: [] }
+    for item in variables {
+        try { stage(mut plan, item)? } catch {
+            error => {
+                rollback_save(move plan)?
+                fail error
+            },
+        }
+    }
+    plan
+}
+
+priv fn restore(directory: str, backup: Backup) needs { Storage } fails { ValueError } {
+    match backup.previous {
+        .Some(old) => replace_bytes(directory, backup.leaf, old.bytes)?,
+        .None => {
+            let dir = open_directory(directory)?
+            defer close_directory(move dir)?
+            delete_at(dir, backup.leaf)?
+        },
+    }
+}
+
+pub fn rollback_save(move plan: SavePlan) needs { Storage } fails { ValueError } {
+    let failed = false
+    for backup in plan.backups {
+        if (try restore(plan.directory, backup)).is_err() { failed = true }
+    }
+    if failed { fail .Rollback }
+}
+
+/// A failed delete cannot reverse a committed change. A later sweep retries it.
+pub fn finish_save(move plan: SavePlan) -> Vec<Warning> needs { std.os.Libc } {
+    delete_files(plan.directory, plan.obsolete)
+}

@@ -1,0 +1,165 @@
+namespace raktar_values
+
+test "a_missing_record_is_an_empty_provider_value" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "OPTIONAL")?
+        assert read_value(root, key) is .Missing
+        let plan = prepare_save(root, [kept("local", "OPTIONAL", "ignored")?])?
+        assert plan.active_keys().len() == 1
+        let values = read_provider(root, "local", plan.active_keys())?
+        assert values.len() == 1 && values[0].name == "OPTIONAL" && values[0].value == ""
+        assert finish_save(move plan).is_empty()
+        assert read_value(root, key) is .Missing
+    }
+}
+
+test "provider_reads_use_only_its_active_keys_and_preserve_the_value" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let first = value_key("local", "ONE")?
+        let second = value_key("local", "TWO")?
+        let other = value_key("other", "ONE")?
+        write_migrated_value(root, first, "  château\n")?
+        write_migrated_value(root, second, "private")?
+        write_migrated_value(root, other, "separate")?
+        let values = read_provider(root, "local", [first, other])?
+        assert values.len() == 1 && values[0].name == "ONE"
+        assert values[0].value == "  château\n"
+        assert (try read_provider(root, "../bad", [])).is_err()
+    }
+}
+
+test "corrupt_bytes_name_the_variable_and_never_reach_a_diagnostic" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "BROKEN")?
+        let ok = value_key("other", "HEALTHY")?
+        write_migrated_value(root, ok, "usable")?
+        let path = record_path(root, key)?
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("private-fragment")
+        bytes.push_byte(255)
+        raktar_paths.atomic_write_bytes(path, bytes)?
+        let .Unreadable(error) = read_value(root, key) else {
+            assert false
+            return
+        }
+        assert error.message() == "Cannot read the value of BROKEN."
+        let keys = [ok, key.clone()]
+        assert (try read_provider(root, "local", keys)) is .Err(.Unreadable { variable: "BROKEN" })
+        let other = read_provider(root, "other", keys)?
+        assert other.len() == 1 && other[0].value == "usable"
+        let plan = prepare_save(root, [changed("local", "BROKEN", "new")?])?
+        assert read_value(root, key) is .Present("new")
+        rollback_save(move plan)?
+        assert std.sys.Fs.read(path)? == bytes.view_of()
+        let repair = prepare_save(root, [changed("local", "BROKEN", "repaired")?])?
+        assert finish_save(move repair).is_empty()
+        assert read_value(root, key) is .Present("repaired")
+    }
+}
+
+priv layer WrongIdentity: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let info = std.sys.Fs.stat_fd(fd)?
+        info.dev = info.dev ^ 1
+        info
+    }
+    ..
+}
+
+test "wrong_identity_and_non_files_are_unreadable" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "PRIVATE")?
+        write_migrated_value(root, key, "original")?
+        provide { WrongIdentity } {
+            assert read_value(root, key) is .Unreadable(.Unreadable { variable: "PRIVATE" })
+        }
+        let path = record_path(root, key)?
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.create_dir(path)?
+        assert read_value(root, key) is .Unreadable(.Unreadable { variable: "PRIVATE" })
+        assert (try write_migrated_value(root, key, "no")).is_err()
+        assert std.sys.Fs.lstat(path)?.kind is .Dir
+    }
+}
+
+test "migration_skips_empty_values_and_replaces_whole_files" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "")?
+        assert read_value(root, key) is .Missing
+        write_migrated_value(root, key, "first")?
+        let path = record_path(root, key)?
+        let prior = raktar_paths.file_identity_of_path(path)?
+        write_migrated_value(root, key, "second")?
+        assert raktar_paths.file_identity_of_path(path)? != prior
+        assert std.sys.Fs.read_text(path)? == "second"
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+priv layer ReadFault(move deny: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if deny { fail std.sys.io(.Denied, "private-fragment") }
+        std.sys.Fs.read_at(fd, at, len / 2, mut into)?
+    }
+    ..
+}
+
+test "a_short_read_or_access_failure_cannot_become_a_partial_value" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "REQUIRED")?
+        write_migrated_value(root, key, "private-fragment")?
+        for deny in [false, true] {
+            provide { ReadFault(deny) } {
+                let .Unreadable(error) = read_value(root, key) else {
+                    assert false
+                    return
+                }
+                assert error.message() == "Cannot read the value of REQUIRED."
+                let result = try prepare_save(root, [changed("local", "NEW", "other")?,
+                    changed("local", "REQUIRED", "replacement")?])
+                assert result is .Err(.Unreadable { variable: "REQUIRED" })
+            }
+        }
+        assert read_value(root, key) is .Present("private-fragment")
+        assert read_value(root, value_key("local", "NEW")?) is .Missing
+    }
+}
+
+test "an_empty_file_is_corrupt_and_a_redacted_save_keeps_it_for_repair" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "EMPTY")?
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let path = record_path(root, key)?
+        raktar_paths.atomic_write_bytes(path, "")?
+        let original = raktar_paths.file_identity_of_path(path)?
+        let plan = prepare_save(root, [kept("local", "EMPTY", "ignore")?])?
+        assert finish_save(move plan).is_empty()
+        assert read_value(root, key) is .Unreadable(_)
+        assert raktar_paths.file_identity_of_path(path)? == original
+        let repair = prepare_save(root, [changed("local", "EMPTY", "repaired")?])?
+        assert finish_save(move repair).is_empty()
+        assert read_value(root, key) is .Present("repaired")
+    }
+}

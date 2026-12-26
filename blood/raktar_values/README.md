@@ -1,0 +1,56 @@
+# Private provider values
+
+The server stores one nonempty sensitive value per file under the state home.
+The package uses only `raktar_paths` and the standard library.
+Provide `raktar_paths.NativePaths` and `std.sys.SystemFs` at the host boundary.
+
+## Keys and reads
+
+Pass the absolute local state home as `root`.
+Use `values_directory(root)` as `ServerFiles.secrets_dir` for client file checks.
+This protects complete files and partial files.
+
+Use `value_key(provider_id, variable_name)` to trim and check each name.
+The file name holds the two lowercase names and a bit for each original letter case.
+The bit pattern keeps case variants distinct on Windows.
+No part of the value enters the file name.
+
+Use `read_value` for one key.
+Use `read_provider` for executable lookup and process startup only.
+Pass the keys of sensitive variables that have the redacted flag.
+A missing file gives an empty string and keeps the flag.
+An unreadable file stops that provider and names the variable.
+It leaves the settings in use.
+Keep values and save plans out of replies, events and logs.
+
+## Save order
+
+The server serializes saves, reads and sweeps.
+Pass the proposed variables for **all providers** to `prepare_save`.
+An omitted key counts as a removal.
+
+1. Call `prepare_save` before the settings commit.
+   A redacted variable keeps its file even when the request includes text.
+   Each replacement uses a complete private file.
+   The plan holds previous bytes in memory.
+2. Use `plan.active_keys()` for the redacted flags.
+   Commit the settings with names and flags only.
+3. If the commit fails, call `rollback_save`.
+   It attempts every restore and reports any failure.
+4. If the commit succeeds, call `finish_save`.
+   Log each returned warning and keep the commit.
+
+Use `write_migrated_value` for each current nonempty sensitive value during migration.
+The caller owns the removal of older copies from persistent settings and history.
+
+## Recovery
+
+Call `sweep` at startup and at a clean stop.
+Use the active keys from the committed settings.
+After a hard stop, a replacement can survive before commit.
+The sweep removes new orphan files, pending removals and partial siblings.
+
+While the server rejects the settings, pass `settings_rejected` as true and skip provider reads.
+Call `delete_all_for_reset` only after a successful reset commit.
+Log each warning from cleanup.
+The next sweep retries failed deletions.

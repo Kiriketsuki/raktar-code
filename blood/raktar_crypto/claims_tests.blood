@@ -8,11 +8,14 @@ priv fn fixture_header() -> str {
 }
 
 // Sign arbitrary JSON so a rejected claim does not also have a bad signature.
-priv fn signed_fixture(header: str, payload: str) -> str fails { ProofError } {
+priv fn signed_fixture(header: str, payload: [u8]) -> str fails { ProofError } {
+    sign_input("${base64url(header)}.${base64url(payload)}")?
+}
+
+priv fn sign_input(input: str) -> str fails { ProofError } {
     let key: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero_slice(mut key)
     key[31] = 1
-    let input = "${base64url(header)}.${base64url(payload)}"
     let der = tls.ecdsa_p256_sign(key, sha256(input))
     let sig = der_to_jose(der.view_of())?
     "${input}.${base64url(sig)}"
@@ -27,6 +30,16 @@ test "signed headers must name ES256 and the exact DPoP type" {
     }
     for typ in ["JWT", "DPOP+JWT", "application/dpop+jwt", ""] {
         let header = "{\"alg\":\"ES256\",\"typ\":\"${typ}\",\"jwk\":${jwk}}"
+        let proof = signed_fixture(header, FIXTURE_PAYLOAD)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "strict header checks reject duplicate names and unsupported JWS extensions" {
+    let jwk = std.json.encode(generator_jwk())
+    for extra in [r#""\u0061lg":"ES256""#, r#""crit":["other"]"#, r#""b64":false"#,
+                  r#""zip":"DEF""#, r#""enc":"A256GCM""#] {
+        let header = "{\"alg\":\"ES256\",\"typ\":\"dpop+jwt\",\"jwk\":${jwk},${extra}}"
         let proof = signed_fixture(header, FIXTURE_PAYLOAD)?
         assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
     }
@@ -55,6 +68,7 @@ test "verification checks the original signature before the time window" {
     let short = "${head}.${base64url(raw.view_of()[0..63])}"
     assert (try verify_proof(changed, start_target(), 0, .Start)) is .Err(.WrongProof)
     assert (try verify_proof(short, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    assert (try verify_proof(changed, start_target(), PROOF_TIME, .Renewal("other"))) is .Err(.WrongProof)
 }
 
 test "the proof accepts extra claims without other time limits" {
@@ -62,6 +76,101 @@ test "the proof accepts extra claims without other time limits" {
     let proof = signed_fixture(fixture_header(), payload)?
     let valid = verify_proof(proof, start_target(), PROOF_TIME, .Start)?
     assert valid.jti == "abc" && valid.ath is .None
+}
+
+priv fn array_claim(name: str, count: u64, protected: bool) -> str {
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("htm", "POST")
+    json.field_str("htu", START_URL)
+    json.field_str("jti", "id")
+    json.field_i64("iat", PROOF_TIME)
+    if protected { json.field_str("ath", sha256_base64url("fixture")) }
+    json.key(name)
+    json.begin_array()
+    for i in 0..count { json.str("audience-${i}") }
+    json.end_array()
+    json.end_object()
+    json.finish()
+}
+
+test "start ignores 64 and 65 distinct entries under extra and aud" {
+    for name in ["extra", "aud"] {
+        for count in [64u64, 65] {
+            let proof = signed_fixture(fixture_header(), array_claim(name, count, false))?
+            let valid = verify_proof(proof, start_target(), PROOF_TIME, .Start)?
+            assert valid.jti == "id" && valid.ath is .None
+        }
+    }
+}
+
+test "protected requests ignore 64 and 65 distinct entries under extra and aud" {
+    let binding = protected_call(jwk_thumbprint(generator_jwk())?, "fixture")
+    for name in ["extra", "aud"] {
+        for count in [64u64, 65] {
+            let proof = signed_fixture(fixture_header(), array_claim(name, count, true))?
+            let valid = verify_proof(proof, start_target(), PROOF_TIME, binding)?
+            assert valid.jti == "id" && valid.ath == .Some(sha256_base64url("fixture"))
+        }
+    }
+}
+
+test "only DPoP claims impose a type on a signed payload" {
+    let payload = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"abc","iat":1750000000,"iss":false,"sub":null,"aud":{},"exp":"soon","nbf":[1,2]}"#
+    let proof = signed_fixture(fixture_header(), payload)?
+    assert verify_proof(proof, start_target(), PROOF_TIME, .Start)?.jti == "abc"
+}
+
+test "unrelated signed fields have no separate count limit" {
+    let extra = ""
+    for i in 0..270 { extra.push("\"extra${i}\":null,") }
+    let payload = "{${extra}\"htm\":\"POST\",\"htu\":\"${START_URL}\",\"jti\":\"abc\",\"iat\":1750000000}"
+    let proof = signed_fixture(fixture_header(), payload)?
+    assert verify_proof(proof, start_target(), PROOF_TIME, .Start)?.jti == "abc"
+}
+
+test "ignoring an extra claim never changes the signed bytes" {
+    let header = fixture_header()
+    let payload = array_claim("extra", 65, false)
+    let proof = signed_fixture(header, payload)?
+    let original: [u8] = proof
+    let first = std.bytes.find_byte(original, 0, original.len, '.')
+    let second = std.bytes.find_byte(original, first + 1, original.len, '.')
+    let suffix = std.bytes.to_str(original[second..original.len])?
+    let changed = "${base64url(header)}.${base64url(array_claim("other", 65, false))}${suffix}"
+    assert (try verify_proof(changed, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+}
+
+test "signed payloads still require strict JSON and unique claim names" {
+    let target = "\"htm\":\"POST\",\"htu\":\"${START_URL}\",\"jti\":\"abc\",\"iat\":1750000000"
+    for extra in [r#""\u006ati":"abc""#, r#""x":1,"x":2"#, r#""x":"\uD800""#, r#""x":01"#] {
+        let proof = signed_fixture(fixture_header(), "{${target},${extra}}")?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+    for payload in ["[${FIXTURE_PAYLOAD}]", "${FIXTURE_PAYLOAD}{}", "${FIXTURE_PAYLOAD}garbage"] {
+        let proof = signed_fixture(fixture_header(), payload)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "invalid UTF-8 in an unrelated claim still invalidates the JSON" {
+    let payload = std.bytes.Bytes.new()
+    payload.push_str("{\"htm\":\"POST\",\"htu\":\"${START_URL}\",\"jti\":\"abc\",\"iat\":1750000000,\"extra\":\"")
+    payload.push_byte(0xff)
+    payload.push_str("\"}")
+    let proof = signed_fixture(fixture_header(), payload.view_of())?
+    assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+}
+
+test "signed segments require strict base64url and exactly three parts" {
+    let header = base64url(fixture_header())
+    let payload = base64url(FIXTURE_PAYLOAD)
+    for input in ["${header}.${payload}=", "${header}=.${payload}", "${header}.${payload}.e30"] {
+        let proof = sign_input(input)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+    let proof = signed_fixture(fixture_header(), FIXTURE_PAYLOAD)?
+    assert (try verify_proof("${proof}=", start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
 }
 
 test "the proof requires a nonempty id and integer time and forbids null ath" {

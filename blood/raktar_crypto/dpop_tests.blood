@@ -37,9 +37,35 @@ test "start and renewal omit ath and renewal checks the possession key" {
         let renew = fresh_proof(key, target, PROOF_TIME, .None)?
         let next = verify_proof(renew, target, PROOF_TIME, .Renewal(jkt.clone()))?
         assert first.jti != next.jti && next.ath is .None
-        assert (try verify_proof(renew, target, PROOF_TIME, .Renewal("wrong"))) is .Err(.WrongProof)
         let bound = protected_call(jkt, "fixture")
         assert (try verify_proof(renew, target, PROOF_TIME, bound)) is .Err(.WrongProof)
+    }
+}
+
+test "only a valid renewal from another key gets a distinct mismatch error" {
+    provide { std.sys.Random.Live } {
+        let owner: [u8; 32] = [0; 32]
+        let other: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut owner)
+        defer std.mem.volatile_zero_slice(mut other)
+        generate_key(mut owner)?
+        generate_key(mut other)?
+        let expected = jwk_thumbprint(public_jwk(owner)?)?
+        let actual = jwk_thumbprint(public_jwk(other)?)?
+        assert expected != actual
+        let target = ProofTarget { htm: "POST", htu: "https://example.test/v1/session/renew" }
+        let binding = ProofBinding.Renewal(expected.clone())
+        let renewal = fresh_proof(other, target, PROOF_TIME, .None)?
+        let protected = fresh_proof(other, target, PROOF_TIME, .Some("fixture"))?
+        let wrong = protected_call(expected, "fixture")
+        assert verify_proof(renewal, target, PROOF_TIME, .Renewal(actual.clone()))?.jkt == actual
+        assert (try verify_proof("malformed", target, PROOF_TIME, binding)) is .Err(.WrongProof)
+        assert (try verify_proof(renewal, start_target(), PROOF_TIME, binding)) is .Err(.WrongProof)
+        assert (try verify_proof(protected, target, PROOF_TIME, binding)) is .Err(.WrongProof)
+        assert (try verify_proof(protected, target, PROOF_TIME, wrong)) is .Err(.WrongProof)
+        let result = try verify_proof(renewal, target, PROOF_TIME, binding)
+        assert result is .Err(.RenewalKeyMismatch)
+        assert (try verify_proof(renewal, target, 0, binding)) is .Err(.ProofTimeWindow)
     }
 }
 

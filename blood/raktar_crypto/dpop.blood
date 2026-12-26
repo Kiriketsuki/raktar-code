@@ -9,7 +9,7 @@ priv const DELETE: u8 = 0x7f
 priv const METHOD_SEPARATORS: str = "()<>@,;:\\\"/[]?={}"
 
 @derive(Copy, Eq)
-pub enum ProofError { WrongProof, ProofTimeWindow }
+pub enum ProofError { WrongProof, ProofTimeWindow, RenewalKeyMismatch }
 
 pub struct ProofTarget {
     htm: str,

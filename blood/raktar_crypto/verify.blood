@@ -1,8 +1,7 @@
 namespace raktar_crypto
 
-// The JWT callback omits the JWK, so read it from the exact signed header.
-priv fn signed_thumbprint(input: [u8], raw: [u8]) -> str fails { ProofError } {
-    let dot = std.bytes.find_byte(input, 0, input.len, '.')
+// The JWT header view omits the JWK. Read it from the original signed bytes.
+priv fn signed_thumbprint(input: [u8], dot: u64, raw: [u8]) -> str fails { ProofError } {
     let .Ok(bytes) = try std.enc.base64_decode_vec(input[0..dot], .UrlNoPad) else { fail .WrongProof }
     let .Ok(header) = try std.json.decode_bytes<ProofHeader>(bytes.view_of()) else { fail .WrongProof }
     if header.alg != ALGORITHM || header.typ != PROOF_TYPE { fail .WrongProof }
@@ -11,48 +10,52 @@ priv fn signed_thumbprint(input: [u8], raw: [u8]) -> str fails { ProofError } {
     thumbprint(header.jwk)
 }
 
-priv fn read_claims(payload: str, jkt: str) -> VerifiedProof fails { std.json.Bad } {
-    let json = std.json.Cursor.new(payload)
-    let ath: Option<str> = if json.get_field("ath")? is .Some(field) {
+priv fn read_claims(json: std.json.DocNode, jkt: str) -> Option<VerifiedProof> {
+    if !json.is_object() { return .None }
+    // Reject duplicate names after JSON unescaping, before looking up any claim.
+    let names = Set.new<str>()
+    let fields = json.fields()
+    while fields.next(json) is .Some(field) {
+        let name = field.key_str()
+        if !names.insert(move name) { return .None }
+    }
+    let ath: Option<str> = if json.get("ath") is .Some(field) {
         .Some(field.as_str()?)
     } else {
         .None
     }
-    VerifiedProof {
+    .Some(VerifiedProof {
         jkt: jkt.clone(),
-        jti: json.field("jti")?.as_str()?,
-        iat: json.field("iat")?.as_i64()?,
-        htm: json.field("htm")?.as_str()?,
-        htu: json.field("htu")?.as_str()?,
+        jti: json.get("jti")?.as_str()?,
+        iat: json.get("iat")?.as_i64()?,
+        htm: json.get("htm")?.as_str()?,
+        htu: json.get("htu")?.as_str()?,
         ath,
-    }
+    })
 }
 
 priv fn signed_claims(compact: str) -> VerifiedProof fails { ProofError } {
-    // DPoP uses only iat. Ignore optional exp and nbf across the signed timestamp range.
-    let policy = jwt.Validation {
-        allowed_algorithms: jwt.AlgorithmSet.empty(),
-        now: 0,
-        leeway: std.u64.MAX,
-        require_exp: false,
-        require_iat: true,
-        require_jti: true,
-        required_typ: .Some(PROOF_TYPE),
-    }
-    let jkt = ""
-    let .Ok(token) = try jwt.verify_with(compact, [ALGORITHM], policy, JOSE_BYTES) { _, input, sig =>
-        let .Ok(verified) = try signed_thumbprint(input, sig) else { return false }
-        jkt = verified
-        true
-    } else { fail .WrongProof }
-    let .Ok(claims) = try read_claims(token.payload_json, jkt) else { fail .WrongProof }
+    // Keep JWT framing and header checks. Its generic payload policy constrains unrelated claims.
+    let .Ok(_) = try jwt.peek_raw_header_with(compact) else { fail .WrongProof }
+    let bytes: [u8] = compact
+    let first = std.bytes.find_byte(bytes, 0, bytes.len, '.')
+    let second = std.bytes.find_byte(bytes, first + 1, bytes.len, '.')
+    let encoded = bytes[second + 1..bytes.len]
+    if encoded.len != JOSE_CHARS { fail .WrongProof }
+    let raw: [u8; 64] = [0; 64]
+    let .Ok(size) = try std.enc.base64_decode_into(encoded, .UrlNoPad, mut raw) else { fail .WrongProof }
+    if size != JOSE_BYTES { fail .WrongProof }
+    let jkt = signed_thumbprint(bytes[0..second], first, raw)?
+    let .Ok(payload) = try std.enc.base64_decode_vec(bytes[first + 1..second], .UrlNoPad) else { fail .WrongProof }
+    let options = std.json.ParseOptions { surrogates: .Reject }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(payload.view_of(), options) else { fail .WrongProof }
+    let .Some(claims) = read_claims(doc.root(), jkt) else { fail .WrongProof }
     claims
 }
 
 priv fn matches_binding(proof: VerifiedProof, binding: ProofBinding) -> bool {
     match binding {
-        .Start => proof.ath is .None,
-        .Renewal(jkt) => proof.ath is .None && ct_eq_fixed(proof.jkt, jkt),
+        .Start | .Renewal(_) => proof.ath is .None,
         .Protected { jkt, credential } => {
             let .Some(ath) = proof.ath else { return false }
             !credential.is_empty() && ct_eq_fixed(proof.jkt, jkt) && ct_eq_fixed(ath, sha256_base64url(credential))
@@ -70,5 +73,7 @@ pub fn verify_proof(
     let earliest = std.i64.saturating_sub(now_secs, PROOF_SKEW)
     let latest = std.i64.saturating_add(now_secs, PROOF_SKEW)
     if proof.iat < earliest || proof.iat > latest { fail .ProofTimeWindow }
+    // Only an otherwise valid renewal can identify a mismatch with the session key.
+    if binding is .Renewal(jkt) && !ct_eq_fixed(proof.jkt, jkt) { fail .RenewalKeyMismatch }
     proof
 }

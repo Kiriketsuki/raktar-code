@@ -5,6 +5,7 @@ priv const UUID_VERSION: u8 = 4
 priv const UUID_VARIANT_MASK: u64 = 0xc000000000000000
 
 pub fn entropy(count: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    if count == 0 { fail std.os.Errno { code: std.os.EINVAL } }
     let draw = std.sys.Random.bytes(count)?
     let size = draw.len()
     if size != count {
@@ -15,7 +16,6 @@ pub fn entropy(count: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Er
 }
 
 pub fn random_token(count: u64 = TOKEN_BYTES) -> str needs { std.sys.Random } fails { std.os.Errno } {
-    if count == 0 { fail std.os.Errno { code: std.os.EINVAL } }
     let draw = entropy(count)?
     defer std.mem.volatile_zero(mut draw[0..count])
     base64url(draw.view_of())

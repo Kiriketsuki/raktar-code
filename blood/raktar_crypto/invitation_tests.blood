@@ -23,6 +23,32 @@ test "invitation input accepts lower case and ignores all ASCII spaces and dashe
     assert normalize_invitation(std.bytes.to_str(spaced)?)? == "ABCD2345WXYZ"
 }
 
+test "each shared white space character can surround and split an invitation" {
+    let spaces: [u32; 25] = [
+        0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680,
+        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+        0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+    ]
+    let stored = invitation_digest("ABCD2345WXYZ")?
+    for scalar in spaces {
+        let space = std.text.from_scalar(scalar)
+        let typed = "${space}abcd-23${space}45-wxyz${space}"
+        assert normalize_invitation(typed)? == "ABCD2345WXYZ"
+        assert verify_invitation(typed, stored)
+    }
+}
+
+test "next line and other excluded Unicode characters stay invalid" {
+    let stored = invitation_digest("ABCD2345WXYZ")?
+    for scalar in [0x0085u32, 0x180e, 0x200b, 0x2060, 0x2010, 0x012d] {
+        let typed = "ABCD${std.text.from_scalar(scalar)}2345WXYZ"
+        assert (try normalize_invitation(typed)) is .Err(.InvalidCode)
+        assert !verify_invitation(typed, stored)
+    }
+    let non_ascii = "${std.text.from_scalar(0x0141)}BCD2345WXYZ"
+    assert !verify_invitation(non_ascii, stored)
+}
+
 test "invitation input rejects a wrong length or an excluded symbol" {
     for invalid in ["", "------------", "23456789ABC", "23456789ABCDE", "23456789ABCI",
                     "23456789ABCo", "23456789ABC0", "23456789ABC1", "23456789ABC_",

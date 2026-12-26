@@ -1,0 +1,32 @@
+namespace raktar_device
+
+test "cache records isolate environment identity and opaque text" {
+    provide { std.sys.MemFs } {
+        let cache = device().cache()
+        assert cache.load("home")? is .None
+        cache.save("home", "one")?
+        cache.save("HOME", "other")?
+        cache.save("../home", "nested")?
+        cache.save("home", "two\nlines")?
+        assert cache.load("home")? == .Some("two\nlines")
+        assert cache.load("HOME")? == .Some("other")
+        assert cache.load("../home")? == .Some("nested")
+        assert std.sys.Fs.list("/state")?.len() == 3
+    }
+}
+
+test "cache removal is repeatable and keeps sidebar visits and other environments" {
+    provide { std.sys.MemFs } {
+        let cache = device().cache()
+        device().save_sidebar(device().load_sidebar().with_visit(thread("one"), 42))?
+        cache.save("one", "first")?
+        cache.save("two", "second")?
+        cache.remove_environment("one")?
+        cache.remove_environment("one")?
+        assert cache.load("one")? is .None
+        assert cache.load("two")? == .Some("second")
+        assert device().load_sidebar().last_visit(thread("one")) == .Some(42)
+        assert (try cache.save("", "missing")) is .Err(.InvalidRecord)
+        assert (try cache.remove_environment(" ")) is .Err(.InvalidRecord)
+    }
+}

@@ -1,0 +1,42 @@
+namespace raktar_device
+
+priv fn check_native_records() needs { std.sys.Fs, std.sys.Env, std.sys.Random, SecureBackend }
+    fails { std.sys.IoError, DeviceError } {
+    let dir = std.test.TempDir.with_prefix("raktar-device")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let state = DeviceStore { directory: dir.path() }
+    state.save_placement(bounds())?
+    assert state.load_placement() == .Saved(bounds())
+    let thumbprint = state.jwk_thumbprint()?
+    let saved = state.load_environments()?.put_entry(entry("test")?)?
+    let changed = saved.set_enabled("test", false)?
+    assert state.load_environments()?.entries == changed.entries
+    let path = dir.join("environments.bin")?
+    let raw = std.sys.Fs.read(path)?
+    assert !std.text.from_utf8_lossy(raw.view_of()).contains("fixture")
+    std.sys.write_text(path, "damage")?
+    let recovery = state.load_environments()?
+    assert recovery.status is .Issue(.Unreadable)
+    let restored = recovery.put_entry(entry("test")?)?
+    assert file_equals(dir.join("environments.bin.bak.1")?, "damage")?
+    let _ = restored.remove_environment("test")?
+    assert state.jwk_thumbprint()? == thumbprint
+}
+
+@target(os: "windows")
+test "Windows reopens protected entries and the possession key on disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, WindowsStorage } {
+        check_native_records()?
+    }
+}
+
+@target(os: "linux")
+test "Linux reopens authenticated entries and the possession key on disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        if std.sys.Env.var("RAKTAR_PRIVATE_TEST_KEYRING") == .Some("1") {
+            provide { std.sys.SystemProcess, LinuxStorage } { check_native_records()? }
+        } else {
+            provide { Keyring.Memory, SecureBackend.Linux } { check_native_records()? }
+        }
+    }
+}

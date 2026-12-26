@@ -1,0 +1,57 @@
+namespace raktar_device
+
+test "a competing draft update cannot overwrite a composer or a promotion" {
+    provide { std.sys.MemFs } {
+        device().save_draft(draft("a"))?
+        device().save_unsent(composer("a", "original"))?
+        let before = device().load_drafts("a")
+        let promoting = draft("a").promote("thread", "command")?
+        let lock = record_lock("/state", environment_file("drafts", "a")?)?
+        let send = try device().prepare_send(thread("a"), "message")
+        let promotion = try device().save_draft(promoting)
+        let other = try device().save_draft(draft("b"))
+        std.sys.Fs.Lock.release(move lock)
+        assert send is .Err(.Conflict) && promotion is .Err(.Conflict)
+        assert other is .Ok(_)
+        assert device().load_drafts("a") == before
+        assert device().load_drafts("b").drafts.len() == 1
+    }
+}
+
+test "a locked destination cannot remove the source of a move" {
+    provide { std.sys.MemFs } {
+        device().save_draft(draft("a"))?
+        let lock = record_lock("/state", environment_file("drafts", "b")?)?
+        let result = try device().move_draft("a", "draft", project("b"))
+        std.sys.Fs.Lock.release(move lock)
+        assert result is .Err(.Conflict)
+        assert device().load_drafts("a").find("draft") == .Some(draft("a"))
+        assert device().load_drafts("b").drafts.is_empty()
+    }
+}
+
+test "a report that loses its tailnet classification cannot keep a secure origin on plain HTTP" {
+    let original = add(empty_entry("one"), "owner", "https://machine.test")?
+    let hint = ReportedAddress { address: "http://100.90.0.1", route_class: .Tailnet }
+    let first = original.apply_reports("owner", .Some([hint]))?
+    let active = first.with_last_used(first.routes[0].route_id)?
+    let next = active.apply_reports("owner", .Some([report("http://100.90.0.1")]))?
+    assert next == original
+}
+
+test "a changed report class preserves its binding when the credential remains allowed" {
+    let original = add(entry("a")?, "second", "https://remote.test")?
+    let hint = ReportedAddress { address: "http://100.90.0.1", route_class: .Tailnet }
+    let first = original.apply_reports("local", .Some([hint]))?
+    let updated = first.apply_reports("second", .Some([report("http://100.90.0.1")]))?
+    assert updated.routes[1].route_class is .Vpn
+    assert updated.routes[1].token_entry_id == .Some("token-local")
+    assert updated.routes[1].route_id == first.routes[1].route_id
+}
+
+test "duplicate entry fields are corrupt even when both values decode" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        damaged_json(r#"{"entries":[],"entries":[]}"#)?
+        assert device().load_environments()?.status is .Issue(.Corrupt)
+    }
+}

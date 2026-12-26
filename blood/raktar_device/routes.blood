@@ -1,0 +1,91 @@
+namespace raktar_device
+
+priv fn place_route(mut routes: Vec<StoredRoute>, move added: StoredRoute) {
+    let class = added.route_class
+    let position = for i in 0..routes.len() {
+        let other = routes[i].route_class
+        if other.rank() > class.rank() || (!added.reported && other == class) { break i }
+    } else {
+        routes.len()
+    }
+    routes.push(move added)
+    let i = routes.len() - 1
+    while i > position {
+        routes.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+priv fn update_credential(mut entry: EnvironmentEntry, index: u64, move token: TokenEntry)
+    fails { DeviceError } {
+    if entry.routes[index].token_entry_id is .Some(id) {
+        let .Some(slot) = token_index(entry, id) else { fail .InvalidRecord }
+        token.token_entry_id = id.clone()
+        entry.token_entries[slot] = move token
+    } else {
+        if token_index(entry, token.token_entry_id).is_some() { fail .InvalidRecord }
+        entry.routes[index].token_entry_id = .Some(token.token_entry_id.clone())
+        entry.token_entries.push(move token)
+    }
+}
+
+pub fn EnvironmentEntry.add_route(entry: EnvironmentEntry, route_id: str, address: str, token: TokenEntry)
+    -> EnvironmentEntry fails { DeviceError } {
+    let parsed = parse_address(address)?
+    if !valid_id(route_id) || !valid_id(token.token_entry_id) || !valid_id(token.token) { fail .InvalidRecord }
+    let next = entry.clone()
+    let origin = TokenOrigin { route_class: parsed.route_class, is_https: parsed.is_https }
+    let incoming = TokenEntry { origin, ..token.clone() }
+    for i in 0..entry.routes.len() {
+        if normalize_address(entry.routes[i].address)? == parsed.canonical {
+            update_credential(mut next, i, move incoming)?
+            if !valid_entry(next) { fail .InvalidRecord }
+            return next
+        }
+    }
+    let route = StoredRoute {
+        route_id: route_id.clone(), address: move parsed.canonical, route_class: parsed.route_class,
+        token_entry_id: .Some(token.token_entry_id.clone()), reported: false,
+    }
+    place_route(mut next.routes, move route)
+    next.token_entries.push(move incoming)
+    if !valid_entry(next) { fail .InvalidRecord }
+    next
+}
+
+pub fn EnvironmentEntry.reorder_routes(entry: EnvironmentEntry, order: [str])
+    -> EnvironmentEntry fails { DeviceError } {
+    if order.len != entry.routes.len() { fail .InvalidRecord }
+    let seen = Set.new<str>()
+    let routes: Vec<StoredRoute> = []
+    for id in order {
+        if !seen.insert(id.clone()) { fail .InvalidRecord }
+        let .Some(index) = route_index(entry, id) else { fail .InvalidRecord }
+        routes.push(entry.routes[index].clone())
+    }
+    EnvironmentEntry { routes, last_used_route: .None, ..entry.clone() }
+}
+
+pub fn EnvironmentEntry.remove_route(entry: EnvironmentEntry, route_id: str)
+    -> Option<EnvironmentEntry> fails { DeviceError } {
+    let .Some(index) = route_index(entry, route_id) else { fail .InvalidRecord }
+    if entry.routes[index].reported { fail .InvalidRecord }
+    let removed = entry.routes[index].token_entry_id.clone()
+    let routes: Vec<StoredRoute> = []
+    let tokens: Vec<TokenEntry> = []
+    let has_stored = false
+    for route in entry.routes {
+        if route.route_id == route_id { continue }
+        if route.reported && removed.is_some() && route.token_entry_id == removed { continue }
+        if !route.reported { has_stored = true }
+        routes.push(route.clone())
+    }
+    if !has_stored { return .None }
+    for token in entry.token_entries {
+        if removed is .Some(id) && id == token.token_entry_id { continue }
+        tokens.push(token.clone())
+    }
+    let next = EnvironmentEntry { routes, token_entries: tokens, ..entry.clone() }
+    clear_missing_last(mut next)
+    .Some(next)
+}

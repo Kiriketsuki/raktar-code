@@ -1,0 +1,102 @@
+namespace raktar_device
+
+priv const ENTRY_FILE: str = "environments.bin"
+priv const BACKUP_LIMIT: u64 = 4096
+
+@derive(Copy, Eq)
+pub enum StoreLoadIssue { Unreadable, Corrupt }
+
+@derive(Copy, Eq)
+pub enum StoreStatus { Empty, Ready, Issue(StoreLoadIssue) }
+
+pub struct EnvironmentStore {
+    pub entries: Vec<EnvironmentEntry>,
+    pub status: StoreStatus,
+    priv directory: str,
+    priv revision: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StoredEnvironments { entries: Vec<EnvironmentEntry> }
+
+priv fn empty_store(directory: str, status: StoreStatus) -> EnvironmentStore {
+    EnvironmentStore { entries: [], status, directory: directory.clone(), revision: .None }
+}
+
+priv fn decode_store(directory: str, data: [u8]) -> EnvironmentStore
+    needs { SecureBackend } fails { DeviceError } {
+    let plain = match try SecureBackend.unprotect(directory, .Environments, data) {
+        .Ok(bytes) => bytes,
+        .Err(.ProtectionFailed) => return empty_store(directory, .Issue(.Unreadable)),
+        .Err(e) => fail e,
+    }
+    defer plain.zeroize()
+    let .Ok(value) = try std.json.decode_bytes<StoredEnvironments>(plain.view_of()) else {
+        return empty_store(directory, .Issue(.Corrupt))
+    }
+    if !valid_entries(value.entries) { return empty_store(directory, .Issue(.Corrupt)) }
+    EnvironmentStore {
+        entries: move value.entries, status: .Ready, directory: directory.clone(),
+        revision: .Some(raktar_crypto.sha256_hex(data)),
+    }
+}
+
+pub fn DeviceStore.load_environments(store: DeviceStore) -> EnvironmentStore
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    store.check_secure_storage()?
+    match try read_record(store.directory, ENTRY_FILE) {
+        .Ok(.None) => empty_store(store.directory, .Empty),
+        .Ok(.Some(data)) => decode_store(store.directory, data.view_of())?,
+        .Err(.Unreadable) => empty_store(store.directory, .Issue(.Unreadable)),
+        .Err(e) => fail e,
+    }
+}
+
+priv fn backup_store(directory: str, data: [u8]) needs { std.sys.Fs } fails { DeviceError } {
+    for number in 1..(BACKUP_LIMIT + 1) {
+        let name = "${ENTRY_FILE}.bak.$number"
+        let path = record_path(directory, name)?
+        match try std.sys.Fs.lstat(path) {
+            .Ok(_) => continue,
+            .Err(e) => if !(e.kind is .NotFound) { fail .BackupFailed },
+        }
+        if (try replace_record(directory, name, data)) is .Err(_) { fail .BackupFailed }
+        return
+    }
+    fail .BackupFailed
+}
+
+priv fn check_previous(store: EnvironmentStore) needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else { fail .BackupFailed }
+    let .Some(data) = previous else {
+        if store.status is .Ready { fail .Conflict }
+        return
+    }
+    if store.status is .Issue(_) { return backup_store(store.directory, data.view_of())? }
+    let current = decode_store(store.directory, data.view_of())?
+    if current.status is .Issue(_) { return backup_store(store.directory, data.view_of())? }
+    if current.revision != store.revision { fail .Conflict }
+}
+
+priv fn encode_store(directory: str, entries: Vec<EnvironmentEntry>) -> std.bytes.Bytes
+    needs { SecureBackend } fails { DeviceError } {
+    let text = std.json.encode(StoredEnvironments { entries: entries.clone() })
+    defer std.text.zeroize(mut text)
+    SecureBackend.protect(directory, .Environments, text)?
+}
+
+pub fn EnvironmentStore.save(store: EnvironmentStore, entries: Vec<EnvironmentEntry>) -> EnvironmentStore
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    SecureBackend.probe(store.directory)?
+    if !valid_entries(entries) { fail .InvalidRecord }
+    let cipher = encode_store(store.directory, entries)?
+    let lock = record_lock(store.directory, ENTRY_FILE)?
+    defer std.sys.Fs.Lock.release(move lock)
+    check_previous(store)?
+    replace_record(store.directory, ENTRY_FILE, cipher.view_of())?
+    EnvironmentStore {
+        entries: entries.clone(), status: .Ready, directory: store.directory.clone(),
+        revision: .Some(raktar_crypto.sha256_hex(cipher.view_of())),
+    }
+}

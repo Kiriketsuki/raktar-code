@@ -1,0 +1,111 @@
+namespace raktar_device
+
+priv const PROOF_TIME: i64 = 1_750_000_000
+
+priv fn proof_target() -> raktar_crypto.ProofTarget {
+    raktar_crypto.ProofTarget { htm: "POST", htu: "https://example.test/v1/session" }
+}
+
+priv layer RefusedEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "the possession key is created once and reopens without a new random draw" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let thumbprint = provide { std.sys.Random.Live } {
+            device().jwk_thumbprint()?
+        }
+        let before = std.sys.Fs.read("/state/possession.bin")?
+        assert !std.sys.Fs.exists(environment_path())?
+        provide { RefusedEntropy } {
+            let public = device().public_jwk()?
+            assert raktar_crypto.jwk_thumbprint(public)? == thumbprint
+            assert device().jwk_thumbprint()? == thumbprint
+            assert (try device().fresh_proof(proof_target(), PROOF_TIME, .None)) is .Err(.EntropyFailed)
+        }
+        assert file_equals("/state/possession.bin", before.view_of())?
+    }
+}
+
+test "proofs bind to the persisted key target and credential" {
+    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+        let target = proof_target()
+        let proof = device().sign_proof(target, "command", PROOF_TIME, .Some("fixture"))?
+        let jkt = device().jwk_thumbprint()?
+        let binding = raktar_crypto.ProofBinding.Protected { jkt: jkt.clone(), credential: "fixture" }
+        let claims = raktar_crypto.verify_proof(proof, target, PROOF_TIME, binding)?
+        assert claims.jti == "command" && claims.jkt == jkt
+        let first = device().fresh_proof(target, PROOF_TIME, .None)?
+        let second = device().fresh_proof(target, PROOF_TIME, .None)?
+        let a = raktar_crypto.verify_proof(first, target, PROOF_TIME, .Start)?
+        let b = raktar_crypto.verify_proof(second, target, PROOF_TIME, .Start)?
+        assert a.jti != b.jti && a.jkt == jkt && b.jkt == jkt
+        assert (try device().sign_proof(target, "", PROOF_TIME, .None)) is .Err(.InvalidProof)
+    }
+}
+
+test "missing entropy and unavailable secure storage cannot create a private key" {
+    provide { std.sys.MemFs } {
+        provide { RefusedEntropy, SecureBackend.Memory } {
+            assert (try device().public_jwk()) is .Err(.EntropyFailed)
+        }
+        provide { std.sys.Random.Live, SecureBackend.Unavailable } {
+            assert (try device().public_jwk()) is .Err(.SecureStorageUnavailable)
+        }
+        provide { std.sys.Random.Live, SecureBackend.Failing } {
+            assert (try device().public_jwk()) is .Err(.ProtectionFailed)
+        }
+        assert !std.sys.Fs.exists("/state/possession.bin")?
+    }
+}
+
+test "a damaged key or invalid scalar cannot silently change the device identity" {
+    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+        let path = "/state/possession.bin"
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text(path, "broken")?
+        assert (try device().public_jwk()) is .Err(.InvalidKey)
+        assert file_equals(path, "broken")?
+        let invalid: [u8; 32] = [0; 32]
+        for size in [1u64, KEY_BYTES] {
+            let saved = SecureBackend.protect("/state", .Possession, invalid[0..size])?
+            replace_record("/state", "possession.bin", saved.view_of())?
+            assert (try device().public_jwk()) is .Err(.InvalidKey)
+            assert file_equals(path, saved.view_of())?
+        }
+    }
+}
+
+test "removing all environments preserves the possession key and its file" {
+    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+        let jkt = device().jwk_thumbprint()?
+        let bytes = std.sys.Fs.read("/state/possession.bin")?
+        let saved = device().load_environments()?.put_entry(entry("a")?)?
+        let _ = saved.remove_environment("a")?
+        assert device().jwk_thumbprint()? == jkt
+        assert file_equals("/state/possession.bin", bytes.view_of())?
+    }
+}
+
+test "a failed atomic key save never returns a transient identity" {
+    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+        provide { FailWrite } {
+            assert (try device().public_jwk()) is .Err(.WriteFailed)
+        }
+        assert !std.sys.Fs.exists("/state/possession.bin")?
+        let public = device().public_jwk()?
+        assert raktar_crypto.jwk_thumbprint(public)? == device().jwk_thumbprint()?
+    }
+}
+
+test "a competing first creator cannot replace a possession key" {
+    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+        let lock = record_lock("/state", "possession.bin")?
+        let result = try device().public_jwk()
+        std.sys.Fs.Lock.release(move lock)
+        assert result is .Err(.Conflict)
+        assert !std.sys.Fs.exists("/state/possession.bin")?
+    }
+}

@@ -1,0 +1,40 @@
+namespace raktar_device
+
+pub layer SecureBackend.Memory: SecureBackend {
+    fn probe(_directory: str) {}
+
+    fn protect(_directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let key: [u8; 32] = [23; 32]
+        let digest = raktar_crypto.hmac_sha256(protected_label(purpose), plain)
+        seal_record(key, digest[0..NONCE_BYTES], purpose, plain)?
+    }
+
+    fn unprotect(_directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let key: [u8; 32] = [23; 32]
+        open_record(key, purpose, sealed)?
+    }
+}
+
+pub layer SecureBackend.Unavailable: SecureBackend {
+    fn probe(_directory: str) fails { DeviceError } { fail .SecureStorageUnavailable }
+
+    fn protect(_directory: str, _purpose: ProtectedRecord, _plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        fail .SecureStorageUnavailable
+    }
+
+    fn unprotect(_directory: str, _purpose: ProtectedRecord, _sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        fail .SecureStorageUnavailable
+    }
+}
+
+pub layer SecureBackend.Failing: SecureBackend {
+    fn probe(_directory: str) {}
+
+    fn protect(_directory: str, _purpose: ProtectedRecord, _plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        fail .ProtectionFailed
+    }
+
+    fn unprotect(_directory: str, _purpose: ProtectedRecord, _sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        fail .ProtectionFailed
+    }
+}

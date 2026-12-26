@@ -1,0 +1,119 @@
+namespace raktar_device
+
+priv fn device() -> DeviceStore { DeviceStore { directory: "/state" } }
+
+test "missing preferences give device defaults and no changes" {
+    provide { std.sys.MemFs } {
+        let prefs = device().load_preferences()?
+        assert prefs.appearance_mode is .System
+        assert prefs.interface_language is .Code("en")
+        assert prefs.clock_format is .SystemDefault
+        assert prefs.send_shortcut is .Enter
+        assert prefs.changed_fields().is_empty()
+        assert !std.sys.Fs.exists("/state")?
+    }
+}
+
+test "device preferences survive a restart and reset lists only changed fields" {
+    provide { std.sys.MemFs } {
+        let prefs = DevicePreferences {
+            appearance_mode: .Dark, interface_language: .SystemDefault,
+            clock_format: .Hour12, send_shortcut: .PrimaryEnterMultiline,
+        }
+        device().save_preferences(prefs)?
+        let restored = device().load_preferences()?
+        assert restored == prefs
+        let fields = restored.changed_fields()
+        assert fields.len() == 4
+        assert fields[0] is .AppearanceMode && fields[1] is .InterfaceLanguage
+        assert fields[2] is .ClockFormat && fields[3] is .SendShortcut
+        device().restore_defaults()?
+        assert device().load_preferences()? == DevicePreferences.defaults()
+    }
+}
+
+test "language codes and alternate keyboard and clock settings round trip" {
+    provide { std.sys.MemFs } {
+        let prefs = DevicePreferences.defaults()
+        prefs.appearance_mode = .Light
+        prefs.clock_format = .Hour24
+        prefs.send_shortcut = .PrimaryEnterAlways
+        assert prefs.changed_fields().len() == 3
+        prefs.interface_language = .Code("fr-CA")
+        device().save_preferences(prefs)?
+        assert device().load_preferences()? == prefs
+        prefs.interface_language = .Code("")
+        assert (try device().save_preferences(prefs)) is .Err(.InvalidRecord)
+        assert device().load_preferences()?.interface_language is .Code("fr-CA")
+    }
+}
+
+test "unreadable preferences report a retryable error without replacement" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/state/device-preferences.json")?
+        assert (try device().load_preferences()) is .Err(.Unreadable)
+        assert std.sys.Fs.list("/state/device-preferences.json")?.is_empty()
+    }
+}
+
+test "corrupt preferences remain untouched until a retry" {
+    provide { std.sys.MemFs } {
+        device().restore_defaults()?
+        let path = "/state/device-preferences.json"
+        for damaged in ["", "{", "{}", r#"{"appearance_mode":"unknown"}"#] {
+            std.sys.write_text(path, damaged)?
+            assert (try device().load_preferences()) is .Err(.Corrupt)
+            assert std.sys.Fs.read_text(path)? == damaged
+        }
+        std.sys.write_text(path, std.json.encode(DevicePreferences.defaults()))?
+        assert device().load_preferences()?.changed_fields().is_empty()
+    }
+}
+
+test "small records have independent defaults" {
+    provide { std.sys.MemFs } {
+        assert !device().load_welcome()?.welcome_completed
+        assert device().load_exposure()? is .Loopback
+        assert device().load_default_link()?.address is .None
+        assert !device().load_local_pin()?.pinned
+        assert device().load_last_choice()? is .None
+    }
+}
+
+test "welcome exposure default link local pin and last choice stay separate" {
+    provide { std.sys.MemFs } {
+        let choice = LastProviderChoice { configured_provider: "local", model: "default" }
+        device().save_welcome(WelcomeState { welcome_completed: true })?
+        device().save_exposure(.Network)?
+        device().save_local_pin(LocalEnvironmentPin { pinned: true })?
+        device().save_last_choice(choice)?
+        for link in [DefaultLinkClass.Loopback, .LocalNetwork, .Tailnet] {
+            device().save_default_link(DefaultLinkAddress { address: .Some(link) })?
+            assert device().load_default_link()?.address == .Some(link)
+        }
+        device().save_default_link(DefaultLinkAddress { address: .None })?
+        device().restore_defaults()?
+        assert device().load_welcome()?.welcome_completed
+        assert device().load_exposure()? is .Network
+        assert device().load_default_link()?.address is .None
+        assert device().load_local_pin()?.pinned
+        assert device().load_last_choice()? == .Some(choice)
+    }
+}
+
+test "failed preference writes revert only the appearance change" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/state", "blocked")?
+        let previous = DevicePreferences.defaults()
+        let next = DevicePreferences.defaults()
+        next.appearance_mode = .Light
+        next.clock_format = .Hour24
+        let failed = device().apply_preferences(previous, next)
+        assert failed.notice && !failed.saved
+        assert failed.current.appearance_mode is .System
+        assert failed.current.clock_format is .Hour24
+        next.appearance_mode = .System
+        let quiet = device().apply_preferences(previous, next)
+        assert !quiet.notice && !quiet.saved && quiet.current == next
+    }
+}

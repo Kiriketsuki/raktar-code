@@ -1,0 +1,108 @@
+namespace raktar_device
+
+priv fn saved_entry(store: EnvironmentStore, environment_id: str) -> EnvironmentEntry fails { DeviceError } {
+    for item in store.entries {
+        if item.environment_id == environment_id { return item.clone() }
+    }
+    fail .InvalidRecord
+}
+
+pub fn EnvironmentStore.put_entry(store: EnvironmentStore, entry: EnvironmentEntry) -> EnvironmentStore
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entries = store.entries.clone()
+    for i in 0..entries.len() {
+        if entries[i].environment_id == entry.environment_id {
+            entries[i] = entry.clone()
+            return store.save(entries)?
+        }
+    }
+    entries.push(entry.clone())
+    store.save(entries)?
+}
+
+pub fn EnvironmentStore.add_route(
+    store: EnvironmentStore, environment_id: str, route_id: str, address: str, token: TokenEntry,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(entry.add_route(route_id, address, token)?)?
+}
+
+pub fn EnvironmentStore.apply_reports(
+    store: EnvironmentStore, environment_id: str, active_route_id: str, reports: Option<Vec<ReportedAddress>>,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(entry.apply_reports(active_route_id, reports)?)?
+}
+
+pub fn EnvironmentStore.reorder_routes(
+    store: EnvironmentStore, environment_id: str, order: [str],
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(entry.reorder_routes(order)?)?
+}
+
+pub fn EnvironmentStore.set_last_used(
+    store: EnvironmentStore, environment_id: str, route_id: str,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(entry.with_last_used(route_id)?)?
+}
+
+pub fn EnvironmentStore.set_enabled(
+    store: EnvironmentStore, environment_id: str, enabled: bool,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(EnvironmentEntry { enabled, ..entry })?
+}
+
+pub fn EnvironmentStore.set_pinned(
+    store: EnvironmentStore, environment_id: str, pinned: bool,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(EnvironmentEntry { pinned, ..entry })?
+}
+
+pub fn EnvironmentStore.set_display_name(
+    store: EnvironmentStore, environment_id: str, display_name: str,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    store.put_entry(EnvironmentEntry { display_name: display_name.clone(), ..entry })?
+}
+
+pub fn EnvironmentStore.remove_route(
+    store: EnvironmentStore, environment_id: str, route_id: str,
+) -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entry = saved_entry(store, environment_id)?
+    match entry.remove_route(route_id)? {
+        .Some(next) => store.put_entry(next)?,
+        .None => store.remove_environment(environment_id)?,
+    }
+}
+
+priv fn clear_local_records(store: DeviceStore, environment_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    store.cache().remove_environment(environment_id)?
+    remove_record(store.directory, environment_file("drafts", environment_id)?)?
+}
+
+pub fn DeviceStore.clear_environment_data(store: DeviceStore, environment_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    let lock = draft_lock(store, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    clear_local_records(store, environment_id)?
+}
+
+pub fn EnvironmentStore.remove_environment(store: EnvironmentStore, environment_id: str)
+    -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let entries: Vec<EnvironmentEntry> = []
+    for entry in store.entries {
+        if entry.environment_id != environment_id { entries.push(entry.clone()) }
+    }
+    if entries.len() == store.entries.len() { fail .InvalidRecord }
+    let device = DeviceStore { directory: store.directory.clone() }
+    let lock = draft_lock(device, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let saved = store.save(entries)?
+    clear_local_records(device, environment_id)?
+    saved
+}

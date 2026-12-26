@@ -1,0 +1,66 @@
+namespace raktar_device
+
+priv const KEYRING_REFERENCE: str = "keyring-id"
+
+priv service Keyring {
+    fn store(id: str, key: [u8]) fails { DeviceError };
+    fn lookup(id: str, mut key: [u8; 32]) fails { DeviceError };
+}
+
+priv fn load_keyring_id(directory: str) -> Option<str> needs { std.sys.Fs } fails { DeviceError } {
+    let .Ok(data) = try read_record(directory, KEYRING_REFERENCE) else { fail .SecureStorageUnavailable }
+    let .Some(bytes) = data else { return .None }
+    let .Ok(id) = try bytes.into_str() else { fail .SecureStorageUnavailable }
+    if !raktar_crypto.valid_uuid_v4(id) { fail .SecureStorageUnavailable }
+    .Some(id)
+}
+
+priv fn create_keyring_key(directory: str, mut key: [u8; 32])
+    needs { std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
+    let .Ok(uuid) = try raktar_crypto.uuid_v4() else { fail .EntropyFailed }
+    let id = uuid.text()
+    let .Ok(draw) = try raktar_crypto.entropy(KEY_BYTES) else { fail .EntropyFailed }
+    defer std.mem.volatile_zero(mut draw[0..KEY_BYTES])
+    Keyring.store(id, draw.view_of())?
+    Keyring.lookup(id, mut key)?
+    if !raktar_crypto.ct_eq_fixed(key, draw.view_of()) { fail .SecureStorageUnavailable }
+    replace_record(directory, KEYRING_REFERENCE, id)?
+}
+
+priv fn keyring_key(directory: str, mut key: [u8; 32])
+    needs { std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
+    errdefer std.mem.volatile_zero_slice(mut key)
+    if load_keyring_id(directory)? is .Some(id) { return Keyring.lookup(id, mut key)? }
+    let lock = try { record_lock(directory, KEYRING_REFERENCE)? } catch {
+        _ => fail .SecureStorageUnavailable,
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    // The first caller can finish between the initial read and the lock.
+    if load_keyring_id(directory)? is .Some(id) { return Keyring.lookup(id, mut key)? }
+    create_keyring_key(directory, mut key)?
+}
+
+pub layer SecureBackend.Linux: SecureBackend needs { std.sys.Fs, std.sys.Random, Keyring } {
+    fn probe(directory: str) fails { DeviceError } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        keyring_key(directory, mut key)?
+    }
+
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        keyring_key(directory, mut key)?
+        let .Ok(nonce) = try raktar_crypto.entropy(NONCE_BYTES) else { fail .EntropyFailed }
+        seal_record(key, nonce.view_of(), purpose, plain)?
+    }
+
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        keyring_key(directory, mut key)?
+        open_record(key, purpose, sealed)?
+    }
+}
+
+pub bundle LinuxStorage = { Keyring.Desktop, SecureBackend.Linux }

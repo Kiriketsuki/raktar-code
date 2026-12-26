@@ -1,0 +1,47 @@
+namespace raktar_device
+
+test "the first reachable saved link class takes priority over the local fallback" {
+    let automatic = DefaultLinkAddress { address: .None }
+    let tailnet = DefaultLinkAddress { address: .Some(.Tailnet) }
+    let local = DefaultLinkAddress { address: .Some(.LocalNetwork) }
+    let links = [DefaultLinkClass.Loopback, .Tailnet, .LocalNetwork, .Tailnet]
+    assert automatic.preferred_index(links) == .Some(2)
+    assert tailnet.preferred_index(links) == .Some(1)
+    assert local.preferred_index([.Loopback, .Tailnet]) == .Some(1)
+    assert tailnet.preferred_index([.Loopback, .LocalNetwork]) == .Some(1)
+    assert automatic.preferred_index([.Loopback]) is .None
+    assert local.preferred_index([]) is .None
+}
+
+test "a narrow window begins closed without erasing the saved wide setting" {
+    let state = SavedSidebarState.defaults().with_open(900, true)
+    assert !state.initially_open(767) && state.initially_open(768)
+    assert !state.with_open(768, false).initially_open(900)
+}
+
+test "the saved project order precedes new projects in their original list order" {
+    let state = SavedSidebarState.defaults()
+    state.project_order = [project("gone"), project("b"), project("a")]
+    let ordered = state.ordered_projects([project("x"), project("a"), project("y"), project("b")])
+    assert ordered == [project("b"), project("a"), project("x"), project("y")]
+}
+
+test "an explicit server visit or absence takes priority over a device time" {
+    let state = SavedSidebarState.defaults().with_visit(thread("a"), 100)
+    assert state.effective_visit(thread("a"), .None) == .Some(100)
+    assert state.effective_visit(thread("a"), .Some(.None)) is .None
+    assert state.effective_visit(thread("a"), .Some(.Some(1))) == .Some(1)
+}
+
+test "card checks keep invitation codes away from local or mismatched environments" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let stored = device().load_environments()?.put_entry(entry("a")?)?
+        assert stored.check_card("home", "home", "http://localhost", .None)? is .LocalEnvironment
+        assert stored.check_card("home", "a", "https://other.lan", .None)? is .AlreadySaved
+        assert stored.check_card("home", "b", "https://other.lan", .Some("a"))? is .DifferentEnvironment
+        assert stored.check_card("home", "b", "https://other.lan", .None)? is .NewEnvironment
+        assert stored.check_card("home", "a", "http://HOME.LAN:80/", .None)? is .ReplaceRoute("local")
+        assert stored.check_card("home", "a", "https://other.lan", .Some("a"))? is .NewRoute
+        assert (try stored.check_card("home", "a", "invalid", .None)) is .Err(.InvalidRecord)
+    }
+}

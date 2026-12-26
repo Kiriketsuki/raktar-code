@@ -1,0 +1,66 @@
+namespace raktar_device
+
+test "an empty promotion persists until reconciliation even before it has a target" {
+    provide { std.sys.MemFs } {
+        let pending = SavedDraft { state: .Promoting, pending_command_id: .Some("command"), ..blank() }
+        device().save_draft(pending)?
+        assert device().load_drafts("a").find("draft") == .Some(pending)
+        device().reconcile_promotion("a", "draft", false)?
+        assert device().load_drafts("a").drafts.is_empty()
+    }
+}
+
+test "a pending draft write prevents partial environment removal" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.put_entry(entry("a")?)?
+        device().save_draft(draft("a"))?
+        device().cache().save("a", "keep")?
+        let lock = draft_lock(device(), "a")?
+        let failed = try initial.remove_environment("a")
+        std.sys.Fs.Lock.release(move lock)
+        assert failed is .Err(.Conflict)
+        assert device().load_environments()?.entries == initial.entries
+        assert device().cache().load("a")? == .Some("keep")
+        assert device().load_drafts("a").drafts.len() == 1
+    }
+}
+
+test "a missing reported credential cannot carry another owner token over plain HTTP" {
+    let env = add(empty_entry("secure"), "source", "https://host.org")?
+    let stored = env.apply_reports("source", .Some([report("http://host.ts.net")]))?
+    let missing = stored.clone()
+    missing.routes[0].token_entry_id = .None
+    assert missing.token_for(missing.routes[0].route_id) is .None
+    assert !valid_entry(missing)
+}
+
+test "a stored route without a credential accepts its first replacement in place" {
+    let original = entry("one")?
+    original.routes[0].token_entry_id = .None
+    original.token_entries = []
+    let added = add(original, "other", "http://HOME.lan:80/")?
+    assert added.routes.len() == 1 && added.routes[0].route_id == "local"
+    assert added.routes[0].token_entry_id == .Some("token-other")
+    assert added.token_entries.len() == 1
+}
+
+test "a failed final replacement preserves the original and its completed backup" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text(environment_path(), "broken")?
+        let failed = device().load_environments()?
+        provide { FailSecondRename } {
+            assert (try failed.put_entry(entry("new")?)) is .Err(.WriteFailed)
+        }
+        assert file_equals(environment_path(), "broken")?
+        assert file_equals("/state/environments.bin.bak.1", "broken")?
+    }
+}
+
+priv layer FailSecondRename: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/state/environments.bin.bak.1")? { fail std.sys.io(.Denied, "rename") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}

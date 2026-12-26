@@ -1,0 +1,109 @@
+namespace raktar_device
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct UnsentThreadText {
+    pub environment_id: str,
+    pub thread_id: str,
+    pub text: str,
+    pub message_id: Option<str>,
+}
+
+pub enum SendRecovery { Missing, Consumed, Restored, Notice(UnsentThreadText) }
+
+@derive(Eq, Hash)
+priv struct TextKey { thread_id: str, message_id: Option<str> }
+
+priv fn valid_unsent(items: [UnsentThreadText], environment_id: str) -> bool {
+    let seen = Set.new<TextKey>()
+    for item in items {
+        if item.environment_id != environment_id || item.text.is_empty() { return false }
+        if !valid_id(item.thread_id) || !valid_optional_id(item.message_id) { return false }
+        let key = TextKey { thread_id: item.thread_id.clone(), message_id: item.message_id.clone() }
+        if !seen.insert(move key) { return false }
+    }
+    true
+}
+
+priv fn text_index(book: DraftBook, thread_id: str, message_id: Option<str>) -> Option<u64> {
+    for i in 0..book.unsent.len() {
+        if book.unsent[i].thread_id == thread_id && book.unsent[i].message_id == message_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn DraftBook.composer_text(book: DraftBook, thread_id: str) -> Option<str> {
+    let index = text_index(book, thread_id, .None)?
+    .Some(book.unsent[index].text.clone())
+}
+
+pub fn DraftBook.send_text(book: DraftBook, thread_id: str, message_id: str) -> Option<str> {
+    let index = text_index(book, thread_id, .Some(message_id.clone()))?
+    .Some(book.unsent[index].text.clone())
+}
+
+pub fn DeviceStore.save_unsent(store: DeviceStore, item: UnsentThreadText)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_id(item.thread_id) || !valid_optional_id(item.message_id) { fail .InvalidRecord }
+    let lock = draft_lock(store, item.environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = read_book(store, item.environment_id)?
+    if text_index(book, item.thread_id, item.message_id) is .Some(index) {
+        if item.message_id.is_some() && book.unsent[index].text != item.text { fail .InvalidRecord }
+        let .Ok(_) = try book.unsent.swap_remove(index) else { fail .InvalidRecord }
+    }
+    if !item.text.is_empty() { book.unsent.push(item.clone()) }
+    write_book(store, item.environment_id, book)?
+}
+
+pub fn DeviceStore.prepare_send(store: DeviceStore, key: ThreadKey, message_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_id(message_id) { fail .InvalidRecord }
+    let lock = draft_lock(store, key.environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = read_book(store, key.environment_id)?
+    let .Some(index) = text_index(book, key.thread_id, .None) else { fail .InvalidRecord }
+    if text_index(book, key.thread_id, .Some(message_id.clone())).is_some() { fail .InvalidRecord }
+    book.unsent[index].message_id = .Some(message_id.clone())
+    write_book(store, key.environment_id, book)?
+}
+
+pub fn DeviceStore.reconcile_send(
+    store: DeviceStore, key: ThreadKey, message_id: str, server_has_message: bool,
+) -> SendRecovery needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_id(key.thread_id) || !valid_id(message_id) { fail .InvalidRecord }
+    let lock = draft_lock(store, key.environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = read_book(store, key.environment_id)?
+    let .Some(index) = text_index(book, key.thread_id, .Some(message_id.clone())) else { return .Missing }
+    if server_has_message {
+        let .Ok(_) = try book.unsent.swap_remove(index) else { fail .InvalidRecord }
+        write_book(store, key.environment_id, book)?
+        return .Consumed
+    }
+    if text_index(book, key.thread_id, .None).is_some() {
+        return .Notice(book.unsent[index].clone())
+    }
+    book.unsent[index].message_id = .None
+    write_book(store, key.environment_id, book)?
+    .Restored
+}
+
+pub fn DeviceStore.dismiss_send(store: DeviceStore, key: ThreadKey, message_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    let _ = store.reconcile_send(key, message_id, true)?
+}
+
+pub fn DeviceStore.remove_thread_text(store: DeviceStore, key: ThreadKey)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_id(key.thread_id) { fail .InvalidRecord }
+    let lock = draft_lock(store, key.environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = read_book(store, key.environment_id)?
+    let unsent: Vec<UnsentThreadText> = []
+    for item in move book.unsent {
+        if item.thread_id != key.thread_id { unsent.push(move item) }
+    }
+    let next = DraftBook { drafts: move book.drafts, unsent }
+    write_book(store, key.environment_id, next)?
+}

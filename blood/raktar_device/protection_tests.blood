@@ -1,0 +1,52 @@
+namespace raktar_device
+
+priv fn check_protection() needs { SecureBackend } fails { DeviceError } {
+    let plain: [u8; 6] = [0, 17, 99, 0, 201, 255]
+    SecureBackend.probe("/state")?
+    let cipher = SecureBackend.protect("/state", .Possession, plain)?
+    assert !raktar_crypto.ct_eq(cipher.view_of(), plain)
+    let decrypted = SecureBackend.unprotect("/state", .Possession, cipher.view_of())?
+    defer decrypted.zeroize()
+    assert raktar_crypto.ct_eq(decrypted.view_of(), plain)
+    assert (try SecureBackend.unprotect("/state", .Environments, cipher.view_of())) is .Err(.ProtectionFailed)
+    assert (try SecureBackend.unprotect("/state", .Possession, "damaged")) is .Err(.ProtectionFailed)
+}
+
+@target(os: "windows")
+test "Windows protects binary data and refuses damaged or misplaced data" {
+    provide { WindowsStorage } {
+        check_protection()?
+    }
+}
+
+@target(os: "windows")
+test "Windows rejects empty input and damaged ciphertext" {
+    provide { WindowsStorage } {
+        assert (try SecureBackend.protect("/state", .Possession, "")) is .Err(.ProtectionFailed)
+        for _ in 0..3 {
+            assert (try SecureBackend.unprotect("/state", .Possession, "bad")) is .Err(.ProtectionFailed)
+        }
+    }
+}
+
+@target(os: "windows")
+test "Windows checks copy, wipe and release failures" {
+    assert std.mem.size_of<DataBlob>() == 16
+    assert (try finish_copy([1, 2], false, true, true)) is .Err(.ProtectionFailed)
+    assert (try finish_copy([1, 2], true, false, true)) is .Err(.ProtectionFailed)
+    assert (try finish_copy([1, 2], true, true, false)) is .Err(.ProtectionFailed)
+}
+
+test "the memory backend authenticates protected records" {
+    provide { SecureBackend.Memory } {
+        check_protection()?
+    }
+}
+
+test "the unavailable backend blocks a probe and both directions" {
+    provide { SecureBackend.Unavailable } {
+        assert (try SecureBackend.probe("/state")) is .Err(.SecureStorageUnavailable)
+        assert (try SecureBackend.protect("/state", .Possession, "a")) is .Err(.SecureStorageUnavailable)
+        assert (try SecureBackend.unprotect("/state", .Possession, "b")) is .Err(.SecureStorageUnavailable)
+    }
+}

@@ -1,0 +1,95 @@
+namespace raktar_device
+
+@repr(C)
+@derive(Copy)
+priv struct DataBlob { size: u32, data: u64 }
+
+@target(os: "windows")
+priv extern service Dpapi {
+    fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+    fn wipe(address: u64, byte: i32, count: u64) -> u64 = "memset";
+    fn free(address: u64) -> u64 = "LocalFree";
+    fn protect(
+        mut input: DataBlob, description: u64, mut entropy: DataBlob, reserved: u64,
+        prompt: u64, flags: u32, mut output: DataBlob,
+    ) -> i32 = "CryptProtectData";
+    fn unprotect(
+        mut input: DataBlob, description: u64, mut entropy: DataBlob, reserved: u64,
+        prompt: u64, flags: u32, mut output: DataBlob,
+    ) -> i32 = "CryptUnprotectData";
+}
+
+priv const UI_FORBIDDEN: u32 = 1
+priv const FIRST_BYTE: u64 = 1
+
+priv fn input_blob(data: [u8]) -> DataBlob needs { Dpapi } fails { DeviceError } {
+    if data.len == 0 || data.len > MAX_RECORD_BYTES { fail .ProtectionFailed }
+    // A one-byte search borrows the first byte address without copying the private input.
+    let address = Dpapi.locate(data, data[0].to_i32(), FIRST_BYTE)
+    if address == 0 { fail .ProtectionFailed }
+    DataBlob { size: data.len.to_u32(), data: address }
+}
+
+priv fn hold_input(_data: [u8]) {}
+
+priv fn take_blob(blob: DataBlob, ok: bool) -> std.bytes.Bytes needs { Dpapi } fails { DeviceError } {
+    if blob.data == 0 { fail .ProtectionFailed }
+    let count = blob.size.to_u64()
+    let valid = ok && count > 0 && count <= MAX_RECORD_BYTES
+    let bytes: Vec<u8> = []
+    let copied = false
+    if valid {
+        bytes.resize_u8(count, 0)
+        copied = Dpapi.copy(mut bytes[0..count], blob.data, count) != 0
+    }
+    let wiped = Dpapi.wipe(blob.data, 0, count) == blob.data
+    let freed = Dpapi.free(blob.data) == 0
+    finish_copy(move bytes, copied, wiped, freed)?
+}
+
+priv fn finish_copy(move bytes: Vec<u8>, copied: bool, wiped: bool, freed: bool)
+    -> std.bytes.Bytes fails { DeviceError } {
+    if !copied || !wiped || !freed {
+        let size = bytes.len()
+        std.mem.volatile_zero(mut bytes[0..size])
+        fail .ProtectionFailed
+    }
+    std.bytes.Bytes.from_vec(move bytes)
+}
+
+priv fn transform(data: [u8], purpose: ProtectedRecord, encrypt: bool)
+    -> std.bytes.Bytes needs { Dpapi } fails { DeviceError } {
+    let label = protected_label(purpose)
+    defer hold_input(label)
+    defer hold_input(data)
+    let input = input_blob(data)?
+    let entropy = input_blob(label)?
+    let output = DataBlob { size: 0, data: 0 }
+    let ok = if encrypt {
+        Dpapi.protect(mut input, 0, mut entropy, 0, 0, UI_FORBIDDEN, mut output)
+    } else {
+        Dpapi.unprotect(mut input, 0, mut entropy, 0, 0, UI_FORBIDDEN, mut output)
+    }
+    take_blob(output, ok != 0)?
+}
+
+priv layer SecureBackend.Windows: SecureBackend needs { Dpapi } {
+    fn probe(_directory: str) fails { DeviceError } {
+        let sample = "availability"
+        let .Ok(cipher) = try transform(sample, .Environments, true) else { fail .SecureStorageUnavailable }
+        let .Ok(plain) = try transform(cipher.view_of(), .Environments, false) else { fail .SecureStorageUnavailable }
+        defer plain.zeroize()
+        if !raktar_crypto.ct_eq(plain.view_of(), sample) { fail .SecureStorageUnavailable }
+    }
+
+    fn protect(_directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        transform(plain, purpose, true)?
+    }
+
+    fn unprotect(_directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        transform(sealed, purpose, false)?
+    }
+}
+
+pub bundle WindowsStorage = { Dpapi, SecureBackend.Windows }

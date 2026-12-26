@@ -1,0 +1,176 @@
+namespace raktar_device
+
+priv fn environment_path() -> str { "/state/environments.bin" }
+
+priv fn file_equals(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let actual = std.sys.Fs.read(path)?
+    raktar_crypto.ct_eq(actual.view_of(), bytes)
+}
+
+priv fn damaged_json(text: str) needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let cipher = SecureBackend.protect("/state", .Environments, text)?
+    replace_record("/state", "environments.bin", cipher.view_of())?
+}
+
+test "no environment file gives an empty store without a write" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let store = device().load_environments()?
+        assert store.status is .Empty && store.entries.is_empty()
+        assert !std.sys.Fs.exists(environment_path())?
+    }
+}
+
+test "secure storage gates every environment read or save without blocking local work" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } {
+            device().load_environments()?.put_entry(entry("one")?)?
+        }
+        let before = std.sys.Fs.read(environment_path())?
+        provide { SecureBackend.Unavailable } {
+            assert (try device().load_environments()) is .Err(.SecureStorageUnavailable)
+            assert (try saved.put_entry(entry("two")?)) is .Err(.SecureStorageUnavailable)
+            device().save_welcome(WelcomeState { welcome_completed: true })?
+            assert device().load_welcome()?.welcome_completed
+        }
+        assert file_equals(environment_path(), before.view_of())?
+    }
+}
+
+test "protected entries survive restart without storing credentials in plain text" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let first = entry("one")?
+        let saved = device().load_environments()?.put_entry(first)?
+        let more = saved.put_entry(entry("two")?)?
+        assert more.status is .Ready && more.entries.len() == 2
+        let restored = device().load_environments()?
+        assert restored.entries == more.entries
+        let data = std.sys.Fs.read(environment_path())?
+        assert !std.text.from_utf8_lossy(data.view_of()).contains(first.token_entries[0].token)
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+    }
+}
+
+test "decryption failure preserves the original and numbers backups before replacement" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.put_entry(entry("one")?)?
+        assert initial.entries.len() == 1
+        for version in ["first", "second"] {
+            std.sys.write_text(environment_path(), version)?
+            let failed = device().load_environments()?
+            assert failed.status is .Issue(.Unreadable) && failed.entries.is_empty()
+            assert file_equals(environment_path(), version)?
+            let recovered = failed.put_entry(entry("replacement")?)?
+            assert recovered.status is .Ready
+        }
+        assert file_equals("/state/environments.bin.bak.1", "first")?
+        assert file_equals("/state/environments.bin.bak.2", "second")?
+        assert device().load_environments()?.entries[0].environment_id == "replacement"
+    }
+}
+
+test "bad JSON and damaged entry graphs are corrupt even when decryption succeeds" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        for json in ["{", "null", "{}", r#"{"entries":[{}]}"#, r#"{"entries":[],"extra":1}"#] {
+            damaged_json(json)?
+            let failed = device().load_environments()?
+            assert failed.status is .Issue(.Corrupt) && failed.entries.is_empty()
+        }
+        let invalid = empty_entry("invalid")
+        damaged_json(std.json.encode(StoredEnvironments { entries: [invalid] }))?
+        let bytes = std.sys.Fs.read(environment_path())?
+        let failed = device().load_environments()?
+        assert failed.status is .Issue(.Corrupt)
+        let _ = failed.put_entry(entry("fresh")?)?
+        assert file_equals("/state/environments.bin.bak.1", bytes.view_of())?
+    }
+}
+
+test "a new failure between load and save also requires a backup" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.put_entry(entry("one")?)?
+        damaged_json("broken")?
+        let before = std.sys.Fs.read(environment_path())?
+        let saved = initial.put_entry(entry("two")?)?
+        assert saved.entries.len() == 2
+        assert file_equals("/state/environments.bin.bak.1", before.view_of())?
+    }
+}
+
+test "a transient decryption failure still requires a backup after recovery" {
+    provide { std.sys.MemFs } {
+        provide { SecureBackend.Memory } {
+            let _ = device().load_environments()?.put_entry(entry("one")?)?
+        }
+        let before = std.sys.Fs.read(environment_path())?
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        assert failed.status is .Issue(.Unreadable)
+        provide { SecureBackend.Memory } {
+            let _ = failed.put_entry(entry("new")?)?
+        }
+        assert file_equals("/state/environments.bin.bak.1", before.view_of())?
+    }
+}
+
+test "an unreadable file fails closed when no backup can be made" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        std.sys.Fs.make_dir_all(environment_path())?
+        let failed = device().load_environments()?
+        assert failed.status is .Issue(.Unreadable) && failed.entries.is_empty()
+        assert (try failed.put_entry(entry("one")?)) is .Err(.BackupFailed)
+        assert std.sys.Fs.list(environment_path())?.is_empty()
+    }
+}
+
+test "a failed backup cannot replace the original" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text(environment_path(), "broken")?
+        let failed = device().load_environments()?
+        provide { FailReplace } {
+            assert (try failed.put_entry(entry("new")?)) is .Err(.BackupFailed)
+        }
+        assert file_equals(environment_path(), "broken")?
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+    }
+}
+
+test "failed protection keeps every previously saved byte" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } {
+            device().load_environments()?.put_entry(entry("one")?)?
+        }
+        let before = std.sys.Fs.read(environment_path())?
+        provide { SecureBackend.Failing } {
+            assert (try saved.put_entry(entry("new")?)) is .Err(.ProtectionFailed)
+        }
+        assert file_equals(environment_path(), before.view_of())?
+    }
+}
+
+test "a stale save cannot clobber a different valid entry change" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?
+        let _ = initial.put_entry(entry("one")?)?
+        assert (try initial.put_entry(entry("other")?)) is .Err(.Conflict)
+        let current = device().load_environments()?
+        assert current.entries.len() == 1 && current.entries[0].environment_id == "one"
+    }
+}
+
+test "invalid entry relationships fail before any replacement" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?
+        let dangling = entry("one")?
+        dangling.routes[0].token_entry_id = .Some("missing")
+        let orphan = entry("two")?
+        orphan.routes[0].token_entry_id = .None
+        let stale = entry("three")?
+        stale.last_used_route = .Some("missing")
+        let forged = entry("four")?
+        forged.routes[0].route_class = .Tailnet
+        for bad in [dangling, orphan, stale, forged] {
+            assert (try initial.put_entry(bad)) is .Err(.InvalidRecord)
+        }
+        assert !std.sys.Fs.exists(environment_path())?
+    }
+}

@@ -1,0 +1,68 @@
+namespace raktar_device
+
+pub layer Keyring.Memory: Keyring {
+    let stored: std.cell.Cell<[u8; 32]> = std.cell.Cell.new([0u8; 32])
+
+    fn store(_id: str, key: [u8]) {
+        let bytes: [u8; 32] = [0; 32]
+        for i in 0..KEY_BYTES { bytes[i] = key[i] }
+        stored.set(bytes)
+    }
+
+    fn lookup(_id: str, mut key: [u8; 32]) {
+        key = stored.get()
+    }
+}
+
+test "the keyring backend protects each file and saves only a lookup identifier" {
+    provide { std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
+        check_protection()?
+        let stored = std.sys.Fs.read_text("/state/keyring-id")?
+        assert raktar_crypto.valid_uuid_v4(stored)
+        let first = SecureBackend.protect("/state", .Environments, "same")?
+        let second = SecureBackend.protect("/state", .Environments, "same")?
+        assert !raktar_crypto.ct_eq(first.view_of(), second.view_of())
+        assert std.sys.Fs.read_text("/state/keyring-id")? == stored
+    }
+}
+
+test "a damaged key reference cannot select or replace a keyring entry" {
+    provide { std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text("/state/keyring-id", "invalid")?
+        assert (try device().check_secure_storage()) is .Err(.SecureStorageUnavailable)
+        assert std.sys.Fs.read_text("/state/keyring-id")? == "invalid"
+    }
+}
+
+@target(os: "linux")
+test "a disconnected Secret Service fails without an interactive prompt" {
+    provide { std.sys.SystemProcess } {
+        let cmd = secret_command("lookup", "missing")
+        cmd.env = .Some(["DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null"])
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        assert (try read_secret(cmd, mut key)) is .Err(.SecureStorageUnavailable)
+    }
+}
+
+@target(os: "linux")
+test "keyring reads and writes bound the wait for a child that never replies" {
+    provide { std.sys.SystemProcess } {
+        let cmd = std.sys.command("/bin/sleep")
+        std.sys.arg(mut cmd, "10")
+        cmd.timeout_ns = 50_000_000
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        assert (try write_secret(cmd, key)) is .Err(.SecureStorageUnavailable)
+        assert (try read_secret(cmd, mut key)) is .Err(.SecureStorageUnavailable)
+    }
+}
+
+@target(os: "linux")
+test "the Linux probe handles a refused child without creating a key reference" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, LinuxStorage } {
+        assert (try device().check_secure_storage()) is .Err(.SecureStorageUnavailable)
+        assert !std.sys.Fs.exists("/state/keyring-id")?
+    }
+}

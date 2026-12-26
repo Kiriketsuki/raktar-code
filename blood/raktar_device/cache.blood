@@ -1,0 +1,35 @@
+namespace raktar_device
+
+pub struct EnvironmentCacheStore { pub directory: str }
+
+pub fn DeviceStore.cache(store: DeviceStore) -> EnvironmentCacheStore {
+    EnvironmentCacheStore { directory: store.directory.clone() }
+}
+
+priv fn valid_id(id: str) -> bool {
+    !id.trim().is_empty() && !id.contains("\0")
+}
+
+// The digest prevents path traversal and preserves case on Windows.
+priv fn environment_file(kind: str, environment_id: str) -> str fails { DeviceError } {
+    if !valid_id(environment_id) { fail .InvalidRecord }
+    "${kind}-${raktar_crypto.sha256_hex(environment_id)}.json"
+}
+
+pub fn EnvironmentCacheStore.load(cache: EnvironmentCacheStore, environment_id: str) -> Option<str>
+    needs { std.sys.Fs } fails { DeviceError } {
+    let name = environment_file("cache", environment_id)?
+    let .Some(data) = read_record(cache.directory, name)? else { return .None }
+    let .Ok(text) = try data.into_str() else { fail .Corrupt }
+    .Some(text)
+}
+
+pub fn EnvironmentCacheStore.save(cache: EnvironmentCacheStore, environment_id: str, payload: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    replace_record(cache.directory, environment_file("cache", environment_id)?, payload)?
+}
+
+pub fn EnvironmentCacheStore.remove_environment(cache: EnvironmentCacheStore, environment_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    remove_record(cache.directory, environment_file("cache", environment_id)?)?
+}

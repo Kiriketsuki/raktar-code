@@ -1,0 +1,77 @@
+# Device state
+
+Create a `DeviceStore` with the device state directory.
+Use one directory per device profile.
+The package imports only `raktar_crypto`.
+
+## Local records
+
+Preferences, the welcome mark, exposure, the default link, the local pin and the last choice each have a file.
+A missing preference file gives defaults.
+On a read error, keep the file and offer a retry.
+Placement and sidebar records have separate files.
+
+Each environment has its own cache and draft files.
+A digest of the environment ID selects each file.
+A draft file holds drafts, composer text and send copies.
+The `prepare_send` method saves a send copy and clears the composer in one write.
+After live data arrives, call `reconcile_send` or `reconcile_promotion`.
+A restore notice keeps the copy until `dismiss_send`.
+
+The caller schedules writes with the delay constants and flushes pending changes on close.
+Keep one `SaveRetryTracker` per pending save.
+If a save fails, keep the change in memory.
+Each write stages a private sibling file and replaces the destination after the write succeeds.
+A record can hold up to 64 MiB.
+
+## Remote entries
+
+Use `WindowsStorage` on Windows or `LinuxStorage` on Linux.
+Call `check_secure_storage` before the first remote card request.
+Use `load_environments` and check its status.
+`Empty` means the file does not exist.
+An `Issue` returns no entries and leaves the file in place.
+Local work can continue without this store.
+
+Use the returned `EnvironmentStore` for each change.
+If the save succeeds, keep the new store.
+On `Conflict`, reload the store before another change.
+A save checks the current file and backs up damaged data as `environments.bin.bak.N` before replacement.
+A backup failure stops the save.
+
+Use `display_order` for rows without credentials.
+On removal, the store also clears the cache and drafts.
+Use `clear_environment_data` for a local identity change or to retry cleanup.
+Removal preserves sidebar visits, work panel state and the separate possession key.
+
+Use `public_jwk`, `jwk_thumbprint`, `sign_proof` and `fresh_proof` on the device store.
+The first call creates a protected P-256 key.
+A damaged key stops the call and stays in place.
+
+## Native storage
+
+Windows uses the current account and forbids prompts.
+The record purpose supplies the extra entropy for each operation.
+The Windows x64 adapter uses these symbols.
+The failure tests are in `protection_tests.blood`.
+
+| Symbol | Purpose | Failure test |
+| --- | --- | --- |
+| `CryptProtectData` | Protect the input for the current account. | Windows rejects empty input and damaged ciphertext. |
+| `CryptUnprotectData` | Recover data for the same record purpose. | Windows protects binary data and refuses damaged or misplaced data. |
+| `memchr` | Borrow the first byte address for the input record. | Windows rejects empty input and damaged ciphertext. |
+| `memcpy` | Copy the bounded output into an owned buffer. | Windows checks copy, wipe and release failures. |
+| `memset` | Clear the native output before release. | Windows checks copy, wipe and release failures. |
+| `LocalFree` | Release the native output and check the result. | Windows checks copy, wipe and release failures. |
+
+Linux uses Secret Service through `/usr/bin/secret-tool`.
+Each child has two seconds to finish.
+A private pipe carries the wrapping key.
+Only its random lookup ID goes into `keyring-id`.
+AES-GCM protects each record with a fresh nonce and its record purpose.
+Without the service, remote storage returns `SecureStorageUnavailable`.
+
+The tests use a memory keyring by default.
+For the live Linux disk test, use a disposable session bus and an unlocked test keyring.
+Give that test process `RAKTAR_PRIVATE_TEST_KEYRING=1`.
+The test creates a key in that keyring.

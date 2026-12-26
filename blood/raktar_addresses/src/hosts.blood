@@ -1,0 +1,127 @@
+namespace raktar_addresses
+
+@derive(Copy, Eq, Show)
+pub enum RouteClass { Loopback, Tailnet, Vpn, LocalNetwork, Public }
+
+@derive(Copy, Eq, Show)
+pub enum ReportedClass { Tailnet, LocalNetwork }
+
+pub fn ReportedClass.label(kind: ReportedClass) -> str {
+    match kind {
+        .Tailnet => "tailnet",
+        .LocalNetwork => "local network",
+    }
+}
+
+pub fn classify_reported_host(host: str, reported: ReportedClass) -> RouteClass {
+    if reported == .Tailnet { .Tailnet } else { classify_host(host) }
+}
+
+pub fn classify_host(host: str) -> RouteClass {
+    let name = without_trailing_dots(host)
+    if parse_ip(name) is .Some(ip) { return classify_ip(ip) }
+    if !valid_name(name) { return .Public }
+    let lower = std.text.ascii_lower_str(name.to_owned())
+    if lower == "localhost" { return .Loopback }
+    if lower.ends_with(".ts.net") { return .Tailnet }
+    if !lower.contains(".") || lower == "home.arpa" || lower.ends_with(".home.arpa")
+        || lower.ends_with(".local") || lower.ends_with(".lan") || lower.ends_with(".localhost") {
+        return .LocalNetwork
+    }
+    .Public
+}
+
+priv fn without_trailing_dots(host: str) -> view str from { host } {
+    let end = host.len()
+    while end > 0 && host.byte(end - 1) == '.' { end = end - 1 }
+    host[0..end]
+}
+
+priv const MAX_NAME: u64 = 253
+priv const MAX_LABEL: u64 = 63
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME { return false }
+    let label_len = 0u64
+    let numeric = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '.' {
+            if label_len == 0 || name.byte(i - 1) == '-' { return false }
+            label_len = 0
+        } else {
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+            if label_len == 0 && c == '-' { return false }
+            if !std.text.is_ascii_digit(c) { numeric = false }
+            label_len = label_len + 1
+            if label_len > MAX_LABEL { return false }
+        }
+    }
+    !numeric && label_len > 0 && !name.ends_with("-")
+}
+
+priv fn parse_ip(host: str) -> Option<std.sys.IpAddr> {
+    if host.starts_with("[") && host.ends_with("]") {
+        let parsed = try std.sys.Ipv6Addr.parse(host[1..host.len() - 1])
+        return match parsed {
+            .Ok(ip) => .Some(.V6(ip)),
+            .Err(_) => .None,
+        }
+    }
+    (try std.sys.IpAddr.parse(host)).ok()
+}
+
+priv fn classify_ip(ip: std.sys.IpAddr) -> RouteClass {
+    match ip {
+        .V4(v4) => classify_v4(v4),
+        .V6(v6) => classify_v6(v6),
+    }
+}
+
+priv const MASK_8: u32 = 0xff00_0000
+priv const MASK_10: u32 = 0xffc0_0000
+priv const MASK_12: u32 = 0xfff0_0000
+priv const MASK_15: u32 = 0xfffe_0000
+priv const MASK_16: u32 = 0xffff_0000
+priv const LOOPBACK: u32 = 0x7f00_0000
+priv const SHARED: u32 = 0x6440_0000
+priv const UNSPECIFIED: u32 = 0x0000_0000
+priv const LINK_LOCAL: u32 = 0xa9fe_0000
+priv const BENCHMARK: u32 = 0xc612_0000
+priv const PRIVATE_10: u32 = 0x0a00_0000
+priv const PRIVATE_172: u32 = 0xac10_0000
+priv const PRIVATE_192: u32 = 0xc0a8_0000
+
+priv fn classify_v4(ip: std.sys.Ipv4Addr) -> RouteClass {
+    let bits = ip.bits()
+    if (bits & MASK_8) == LOOPBACK { return .Loopback }
+    if (bits & MASK_10) == SHARED { return .Vpn }
+    if (bits & MASK_8) == UNSPECIFIED || (bits & MASK_8) == PRIVATE_10
+        || (bits & MASK_16) == LINK_LOCAL || (bits & MASK_12) == PRIVATE_172
+        || (bits & MASK_16) == PRIVATE_192 || (bits & MASK_15) == BENCHMARK {
+        return .LocalNetwork
+    }
+    .Public
+}
+
+priv const TAILNET_PREFIX: u64 = 0xfd7a_115c_a1e0
+priv const MAPPED_PREFIX: u64 = 0xffff
+priv const UNIQUE_LOCAL_MASK: u64 = 0xfe00_0000_0000_0000
+priv const UNIQUE_LOCAL_V6: u64 = 0xfc00_0000_0000_0000
+priv const LINK_LOCAL_MASK: u64 = 0xffc0_0000_0000_0000
+priv const LINK_LOCAL_V6: u64 = 0xfe80_0000_0000_0000
+
+priv fn classify_v6(ip: std.sys.Ipv6Addr) -> RouteClass {
+    if ip == std.sys.Ipv6Addr.LOCALHOST { return .Loopback }
+    if ip.hi >> 16u64 == TAILNET_PREFIX { return .Tailnet }
+    if ip == std.sys.Ipv6Addr.UNSPECIFIED || (ip.hi & UNIQUE_LOCAL_MASK) == UNIQUE_LOCAL_V6
+        || (ip.hi & LINK_LOCAL_MASK) == LINK_LOCAL_V6 {
+        return .LocalNetwork
+    }
+    // Mapped addresses inherit only the public boundary of their IPv4 part.
+    if ip.hi == 0 && ip.lo >> 32u64 == MAPPED_PREFIX {
+        let v4 = std.sys.Ipv4Addr.from_bits(ip.lo.to_u32())
+        if classify_v4(v4) != .Public { return .LocalNetwork }
+    }
+    .Public
+}

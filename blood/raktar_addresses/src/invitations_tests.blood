@@ -1,0 +1,45 @@
+namespace raktar_addresses
+
+test "18 B74 to B78 only the local Network page offers links" {
+    let base = "http://192.168.7.4:28173/"
+    let code = "ABCD2345EFGH"
+    assert invitation_link(.Loopback, true, base, code)?.is_none()
+    assert invitation_link(.Network, false, base, code)?.is_none()
+    let link = invitation_link(.Network, true, base, code)?
+    assert link == .Some("http://192.168.7.4:28173/join#code=ABCD2345EFGH")
+}
+
+test "18 B79 to B81 normalize typed codes and check the full alphabet" {
+    assert normalize_invitation_code(" abcd-2345-efgh\n")? == "ABCD2345EFGH"
+    assert normalize_invitation_code("2\t34 56-789 zYxW")? == "23456789ZYXW"
+    assert normalize_invitation_code("jklm-npqr-stuv")? == "JKLMNPQRSTUV"
+    assert normalize_invitation_code("abcd\u{00a0}2345\u{2009}efgh")? == "ABCD2345EFGH"
+    for invalid in ["", "    --", "ABCD2345EFG", "ABCD2345EFGHI", "ABCD2345EFGI", "ABCD2345EFGo",
+                    "ABCD2345EFG1", "ABCD2345EFG0", "ABCD2345EFG#", "ABCD2345EFGé"] {
+        let code = try normalize_invitation_code(invalid)
+        assert code is .Err(.InvalidCode)
+    }
+}
+
+test "18 B82 extracts both fields and never returns the code in the base" {
+    let link = parse_invitation_link("wss://Host.LAN:8443/join#code=abcd-2345-efgh")?
+    assert link.address.base() == "https://host.lan:8443"
+    assert link.code == "ABCD2345EFGH"
+    let base = "http://[::1]:28173/old?x=1#other"
+    let built = invitation_link(.Network, true, base, "abcd 2345 efgh")?
+    assert built == .Some("http://[::1]:28173/join#code=ABCD2345EFGH")
+}
+
+test "18 B85 and E25 require the join path and a code in the fragment" {
+    for input in ["https://host/join", "https://host/join#", "https://host/join#code=",
+                  "https://host/join?code=ABCD2345EFGH", "https://host/#code=ABCD2345EFGH",
+                  "https://host/other#code=ABCD2345EFGH", "https://host/join#other=ABCD2345EFGH"] {
+        let link = try parse_invitation_link(input)
+        assert link is .Err(.MissingCode)
+        assert parse_environment_address(input)?.base() == "https://host"
+    }
+    let malformed = try parse_invitation_link("http://host/join#code=bad")
+    assert malformed is .Err(.InvalidCode)
+    let bad_code = try invitation_link(.Network, true, "host", "short")
+    assert bad_code is .Err(.InvalidCode)
+}

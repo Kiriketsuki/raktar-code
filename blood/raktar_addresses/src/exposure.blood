@@ -1,0 +1,80 @@
+namespace raktar_addresses
+
+@derive(Copy, Eq, Show)
+pub enum Slice { One, Two }
+
+@derive(Copy, Eq, Show)
+pub enum ExposureMode { Loopback, Network }
+
+@derive(Copy, Eq, Show)
+pub enum BindError { InvalidHost }
+
+@derive(Copy, Eq, Show)
+pub enum ExposureError { NoUsableAddress(u16) }
+
+pub struct Binding {
+    pub saved: ExposureMode,
+    pub running: ExposureMode,
+    pub host: str,
+}
+
+@derive(Copy)
+pub struct ExposureChange {
+    pub saved: ExposureMode,
+    pub relaunch: bool,
+    pub warn_plain_connection: bool,
+}
+
+priv const LOCAL_HOST: str = "127.0.0.1"
+priv const WILDCARD: str = "0.0.0.0"
+
+pub fn resolve_bind_host(slice: Slice, host: str) -> str fails { BindError } {
+    if std.text.eq_ignore_ascii_case(host, "localhost") { return LOCAL_HOST }
+    if slice == .Two && host == WILDCARD { return WILDCARD }
+    match parse_ip(host) {
+        .Some(.V4(ip)) if classify_v4(ip) == .Loopback => host.clone(),
+        // The listener stays IPv4 even when the launch message uses IPv6 loopback.
+        .Some(.V6(ip)) if ip == std.sys.Ipv6Addr.LOCALHOST => LOCAL_HOST,
+        _ => fail .InvalidHost,
+    }
+}
+
+priv fn usable_ipv4(value: Ipv4) -> Option<std.sys.Ipv4Addr> {
+    if value.internal { return .None }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(value.address) else { return .None }
+    let bits = ip.bits()
+    if (bits & MASK_8) == UNSPECIFIED || (bits & MASK_16) == LINK_LOCAL
+        || (bits & MASK_15) == BENCHMARK {
+        return .None
+    }
+    if classify_v4(ip) is .LocalNetwork | .Vpn { return .Some(ip) }
+    .None
+}
+
+pub fn usable_network_address(value: Ipv4) -> bool {
+    usable_ipv4(value).is_some()
+}
+
+priv fn has_network(interfaces: [Interface]) -> bool {
+    for item in interfaces {
+        for ip in item.ipv4 {
+            if usable_network_address(ip) { return true }
+        }
+    }
+    false
+}
+
+pub fn shell_binding(saved: ExposureMode, interfaces: [Interface]) -> Binding {
+    if saved == .Network && has_network(interfaces) {
+        return Binding { saved, running: .Network, host: WILDCARD }
+    }
+    Binding { saved, running: .Loopback, host: LOCAL_HOST }
+}
+
+pub fn select_exposure(current: Binding, selected: ExposureMode, port: Port, interfaces: [Interface])
+    -> ExposureChange fails { ExposureError } {
+    let relaunch = current.saved != selected || current.running != selected
+    let enable = relaunch && selected == .Network
+    if enable && !has_network(interfaces) { fail .NoUsableAddress(port) }
+    ExposureChange { saved: selected, relaunch, warn_plain_connection: enable }
+}

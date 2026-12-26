@@ -1,0 +1,76 @@
+namespace raktar_git
+
+priv const NO_MATCH: u32 = 1
+priv const SHA1_LENGTH: u64 = 40
+priv const SHA256_LENGTH: u64 = 64
+priv const BRANCH_PREFIX: str = "refs/heads/"
+
+priv fn require_success(reply: Reply) fails { ReadError } {
+    if reply.code == 0 { return }
+    if reply.error.contains("index.lock") && (reply.error.contains("File exists") || reply.error.contains("lock file")) {
+        fail .IndexLocked
+    }
+    fail .GitError
+}
+
+priv fn line(reply: Reply) -> str fails { ReadError } {
+    require_success(reply)?
+    let text = reply.output
+    let end = if text.ends_with("\n") { text.len - 1 } else { text.len }
+    if end == 0 || text.contains("\0") { fail .GitError }
+    text[0..end].clone()
+}
+
+priv fn repository_root(git: Git, folder: str) -> Option<str> needs { GitHost } fails { ReadError } {
+    let reply = query(git, folder, ["rev-parse", "--show-toplevel"], .Short)?
+    if reply.code != 0 && (reply.error.starts_with("fatal: not a git repository")
+        || reply.error.starts_with("fatal: this operation must be run in a work tree")
+        || reply.error.starts_with("fatal: cannot use bare repository")) {
+        return .None
+    }
+    let root = line(reply)?
+    if !raktar_paths.contains_path_in(std.os.target(), root, folder) { fail .GitError }
+    let .Ok(real) = try raktar_paths.resolve_path(root, root) else { fail .GitError }
+    if !(real.entry is .Some(st) && st.kind is .Dir) { fail .GitError }
+    .Some(real.path.clone())
+}
+
+priv fn check_index(git: Git, root: str) needs { GitHost } fails { ReadError } {
+    // A linked worktree keeps its index outside the checkout.
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+    let index = line(query(git, root, args, .Short)?)?
+    if !absolute(index) { fail .GitError }
+    let lock = "$index.lock"
+    match try std.sys.Fs.lstat(lock) {
+        .Ok(_) => fail .IndexLocked,
+        .Err(error) => if !(error.kind is .NotFound) { fail .GitError },
+    }
+}
+
+priv fn current_branch(git: Git, root: str) -> Option<str> needs { GitHost } fails { ReadError } {
+    let reply = query(git, root, ["symbolic-ref", "--quiet", "HEAD"], .Short)?
+    if reply.code == NO_MATCH && reply.error.is_empty() { return .None }
+    let branch = line(reply)?
+    if !branch.starts_with(BRANCH_PREFIX) || branch.len == BRANCH_PREFIX.len { fail .GitError }
+    .Some(branch[BRANCH_PREFIX.len..branch.len].clone())
+}
+
+priv fn comparison_base(git: Git, root: str) -> str needs { GitHost } fails { ReadError } {
+    let head = query(git, root, ["rev-parse", "--verify", "--quiet", "HEAD"], .Short)?
+    // Hash empty stdin without writing an object. This also works in SHA-256 repositories.
+    let oid = if head.code == NO_MATCH && head.error.is_empty() {
+        line(query(git, root, ["hash-object", "-t", "tree", "--stdin"], .Short)?)?
+    } else {
+        line(head)?
+    }
+    if oid.len != SHA1_LENGTH && oid.len != SHA256_LENGTH { fail .GitError }
+    for i in 0..oid.len { if !std.text.is_ascii_hexdigit(oid.byte(i)) { fail .GitError } }
+    oid
+}
+
+priv fn untracked_mode(git: Git, root: str) -> str needs { GitHost } fails { ReadError } {
+    let reply = query(git, root, ["config", "--get", "status.showUntrackedFiles"], .Short)?
+    if reply.code == NO_MATCH && reply.error.is_empty() { return "--untracked-files=normal" }
+    require_success(reply)?
+    if std.text.eq_fold(reply.output.trim(), "all") { "--untracked-files=all" } else { "--untracked-files=normal" }
+}

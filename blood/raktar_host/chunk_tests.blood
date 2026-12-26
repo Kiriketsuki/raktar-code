@@ -1,0 +1,71 @@
+namespace raktar_host
+
+priv fn collect_pipe(mut child: Child, stream: PipeStream) -> str
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let out = std.bytes.Bytes.new()
+    out.push_str("prefix:")
+    let limit = Deadline.after(TEST_WAIT_NS)
+    loop {
+        let before = out.len()
+        let .Some(n) = child.read_chunk_within(stream, mut out, limit.remaining_ns())? else {
+            fail std.sys.io(.TimedOut, "test pipe")
+        }
+        assert out.len() == before + n
+        if n == 0 { break }
+    }
+    assert child.read_chunk_within(stream, mut out, 0)? == .Some(0)
+    std.text.from_utf8_slice(out.view_of())?
+}
+
+test "raw pipes keep separate binary data and unterminated tails through EOF" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r"printf 'err\000tail' >&2; printf 'out\000\r\nend'",
+            r"[Console]::Error.Write('err' + [char]0 + 'tail'); [Console]::Write('out' + [char]0 + [char]13 + [char]10 + 'end')",
+        ))?
+        defer child.dispose()?
+        assert collect_pipe(mut child, .Stdout)? == "prefix:out\0\r\nend"
+        assert collect_pipe(mut child, .Stderr)? == "prefix:err\0tail"
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+    }
+}
+
+test "raw polling distinguishes idle pipes from closed pipes" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("read -r line", r"$null = [Console]::ReadLine()"))?
+        defer child.dispose()?
+        let bytes = std.bytes.Bytes.new()
+        assert child.read_chunk_within(.Stdout, mut bytes, 0)? is .None
+        assert child.read_chunk_within(.Stderr, mut bytes, POLL_NS)? is .None
+        assert bytes.len() == 0
+        child.close_stdin()?
+        assert collect_pipe(mut child, .Stderr)? == "prefix:"
+        assert collect_pipe(mut child, .Stdout)? == "prefix:"
+    }
+}
+
+test "raw output includes bytes pending after a framed read" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r"printf 'ready\nlast'",
+            "[Console]::WriteLine('ready'); [Console]::Write('last')",
+        ))?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+        assert collect_pipe(mut child, .Stdout)? == "prefix:last"
+    }
+}
+
+test "a raw read honours the shared pipe drain deadline" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("read -r line", r"$null = [Console]::ReadLine()"))?
+        defer child.dispose()?
+        let bytes = std.bytes.Bytes.new()
+        bound_drain(mut child, Deadline.after(POLL_NS))
+        assert child.read_chunk_within(.Stderr, mut bytes, TEST_WAIT_NS)? == .Some(0)
+        assert child.read_chunk_within(.Stdout, mut bytes, TEST_WAIT_NS)? == .Some(0)
+        assert child.stderr_closed && child.stdout_closed
+    }
+}

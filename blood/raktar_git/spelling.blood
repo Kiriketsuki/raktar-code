@@ -1,0 +1,39 @@
+namespace raktar_git
+
+priv fn deleted_spelling(requested: str, deleted: str) -> str fails { ReadError } {
+    let at = 0u64
+    let found: Option<str> = .None
+    let ambiguous = false
+    while at < deleted.len {
+        let path = field(deleted, mut at, 0)?
+        if requested == path { return path }
+        if !std.text.eq_fold(requested, path) { continue }
+        // Recovery must agree with the comparison used for the workspace grant.
+        if !raktar_paths.same_path_in(.Windows, requested, path) { continue }
+        if found.is_some() { ambiguous = true }
+        found = .Some(path)
+    }
+    if ambiguous { fail .GitError }
+    found ?? requested.clone()
+}
+
+// Missing Windows names have no directory entry to restore their case.
+// Git folds ASCII in pathspecs. Read the bounded deletion list to recover the exact spelling.
+priv fn restore_spelling(git: Git, mut compare: Comparison) needs { GitHost } fails { ReadError } {
+    let old_missing = compare.previous is .Some(old) && old.missing_absolute
+    if !compare.current.missing_absolute && !old_missing { return }
+    let args = [
+        "diff-index", "--name-only", "-z", "--no-renames", "--diff-filter=D",
+        "--no-ext-diff", "--no-textconv", compare.base.clone(), "--",
+    ]
+    let deleted = query(git, compare.root, args, .DiffCounts)?
+    require_success(deleted)?
+    if compare.current.missing_absolute {
+        compare.current.path = deleted_spelling(compare.current.path, deleted.output)?
+    }
+    if compare.previous is .Some(previous) && previous.missing_absolute {
+        let file = previous.clone()
+        file.path = deleted_spelling(previous.path, deleted.output)?
+        compare.previous = .Some(file)
+    }
+}

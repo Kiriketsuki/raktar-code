@@ -22,6 +22,13 @@ Use `defer child.dispose()?` to reap the child and release its pipes on every re
 The caller supplies `ProcessHost`, `std.sys.SystemEnv` and `std.sys.Clock.Live`.
 Consumers must allow the native calls in their dependency declaration.
 
+## Prepared commands
+
+Call `prepare_spawn` before starting a worker that needs the same command on each retry.
+This step validates the command and resolves explicit environment edits.
+The worker calls `PreparedSpawn.spawn` without access to `std.sys.Env`.
+Each launch gets a fresh lifetime limit. The [worker tests](prepared_tests.blood) cover reuse and validation.
+
 ## Pipes and deadlines
 
 Use `send_control` and `read_control_within` on the parent.
@@ -43,15 +50,23 @@ The [write tests](write_tests.blood) check exact delivery after backpressure.
 Read agent output with `read_stdout_within`.
 A line over 16,777,216 bytes fails with `LineTooLong` before the reader needs a line end.
 Read complete lines until `Closed`.
+
 The first observed exit starts one five-second drain.
 An earlier stop deadline still applies when the group is gone and another process holds the pipe open.
 Later data and repeated stops cannot extend the drain.
 The reader drops an incomplete final agent line.
-Reads, waits and `write_until` discard stderr between short polls.
+
+By default, reads, waits and `write_until` discard stderr between short polls.
 This also bounds [stderr buffering after exit](shutdown_tests.blood).
 Call `drain_stderr` when polling separately.
 If `wait_until` reports `WouldBlock`, consume pending stdout before waiting again.
 The host stops reading ahead at 32 MiB of pending output.
+
+The desktop calls `Child.capture_stderr` after spawning its own server, before the first poll.
+It calls `Child.take_stderr` to collect a bounded batch of diagnostic lines.
+The [diagnostic buffer](diagnostics.blood) holds 128 lines and at most 4096 bytes per line.
+It marks truncated lines and counts dropped lines on the next accepted line.
+Keep capture off for agents. The [capture tests](diagnostics_tests.blood) check both paths.
 
 Drive timeouts by reading, writing, waiting or calling `try_wait`.
 The spawn timeout limits the process lifetime.

@@ -1,0 +1,43 @@
+namespace raktar_host
+
+test "stderr capture is opt in and leaves the control stream intact" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let script = script_spec(
+            r#"printf 'first\nsecond\n' >&2; echo '{}'"#,
+            r#"[Console]::Error.WriteLine('first'); [Console]::Error.WriteLine('second'); [Console]::WriteLine('{}')"#,
+        )
+        for enabled in [false, true] {
+            let child = spawn(script)?
+            defer child.dispose()?
+            if enabled { child.capture_stderr() }
+            assert child.read_control_within(TEST_WAIT_NS)? == .Message("{}")
+            assert child.read_control_within(TEST_WAIT_NS)? is .Closed
+            let batch = child.take_stderr()
+            assert child.take_stderr().is_empty()
+            if enabled {
+                assert batch.len() == 2
+                assert batch[0].bytes.to_str()? == "first" && batch[1].bytes.to_str()? == "second"
+            } else {
+                assert batch.is_empty()
+            }
+        }
+    }
+}
+
+test "diagnostics count dropped lines and skip the tail of a long line" {
+    let buffer = Diagnostics {}
+    record_diagnostics(mut buffer, "abc")
+    record_diagnostics(mut buffer, "d\r\n")
+    let first = take_diagnostics(mut buffer)
+    assert first.len() == 1 && first[0].bytes.to_str()? == "abcd"
+    record_diagnostics(mut buffer, "x".repeat(STDERR_LINE_BYTES + 5))
+    record_diagnostics(mut buffer, "tail\n")
+    let long = take_diagnostics(mut buffer)
+    assert long.len() == 1 && long[0].truncated
+    assert long[0].bytes.len() == STDERR_LINE_BYTES
+    record_diagnostics(mut buffer, "x\n".repeat(STDERR_LINE_COUNT + 3))
+    assert take_diagnostics(mut buffer).len() == STDERR_LINE_COUNT
+    record_diagnostics(mut buffer, "later\nnext\n")
+    let rest = take_diagnostics(mut buffer)
+    assert rest.len() == 2 && rest[0].dropped == 3 && rest[1].dropped == 0
+}

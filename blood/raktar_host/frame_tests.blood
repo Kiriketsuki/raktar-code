@@ -1,0 +1,85 @@
+namespace raktar_host
+
+test "control frames require one strict JSON object" {
+    for text in ["", " ", "null", "[]", "42", "{} {}", "{bad}", "{}\n{}", "{}\r", r#"{"k":"\ud800"}"#] {
+        assert (try control_line(text)) is .Err(.MalformedFrame)
+    }
+    assert control_line(r#"{"kind":"ready"}"#)? == "{\"kind\":\"ready\"}\n"
+}
+
+test "control frames preserve split UTF-8 and coalesced messages" {
+    let input = new_lines(CONTROL_LIMIT)
+    input.bytes.push_str("{\"k\":\"")
+    input.bytes.push_byte(0xe6)
+    assert take_line(mut input)? is .None
+    input.bytes.push_byte(0xb0)
+    input.bytes.push_byte(0xb4)
+    input.bytes.push_str("\"}\r\n{\"stop\":true}\n")
+    assert take_line(mut input)? == .Some(r#"{"k":"水"}"#)
+    assert take_line(mut input)? == .Some(r#"{"stop":true}"#)
+    assert take_line(mut input)? is .None
+}
+
+test "malformed UTF-8 and partial private frames fail" {
+    let input = new_lines(CONTROL_LIMIT)
+    input.bytes.push_byte(255)
+    input.bytes.push_byte('\n')
+    assert (try take_line(mut input)) is .Err(.MalformedFrame)
+    let other = new_lines(CONTROL_LIMIT)
+    other.bytes.push_str("{}")
+    assert (try finish_lines(mut other, true)) is .Err(.MalformedFrame)
+    assert finish_lines(mut other, false)? is .Closed
+    assert other.bytes.len() == 0
+}
+
+test "closed launch input carries no stop request" {
+    let input = new_lines(CONTROL_LIMIT)
+    assert finish_lines(mut input, true)? is .Closed
+    assert (try control_line(std.text.repeat(" ", CONTROL_LIMIT + 1))) is .Err(.LineTooLong)
+}
+
+test "a line ends at the exact byte limit including split CRLF" {
+    let input = new_lines(AGENT_LIMIT)
+    input.bytes.push_str(std.text.repeat("a", 16_777_216))
+    assert take_line(mut input)? is .None
+    input.bytes.push_byte('\r')
+    assert take_line(mut input)? is .None
+    input.bytes.push_str("\nx\n")
+    let .Some(line) = take_line(mut input)? else { fail HostError.MalformedFrame }
+    assert line.len() == 16_777_216
+    assert take_line(mut input)? == .Some("x")
+}
+
+test "the first excess byte fails without a newline" {
+    let input = new_lines(AGENT_LIMIT)
+    input.bytes.push_str(std.text.repeat("a", 16_777_216))
+    input.bytes.push_byte('x')
+    assert (try take_line(mut input)) is .Err(.LineTooLong)
+    let small = new_lines(2)
+    small.bytes.push_str("abc\n")
+    assert (try take_line(mut small)) is .Err(.LineTooLong)
+}
+
+test "readiness and progress share the inherited output" {
+    provide { std.sys.Stdio.Capture } {
+        write_control(r#"{"kind":"start"}"#)?
+        write_control(r#"{"kind":"ready"}"#)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"kind\":\"start\"}\n{\"kind\":\"ready\"}\n"
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0
+    }
+}
+
+test "many short lines preserve a split final message" {
+    let input = new_lines(4)
+    input.bytes.push_str(std.text.repeat("aa\nbb\r\n", 16_384))
+    input.bytes.push_str("las")
+    for _ in 0..16_384u64 {
+        assert take_line(mut input)? == .Some("aa")
+        assert take_line(mut input)? == .Some("bb")
+    }
+    assert take_line(mut input)? is .None
+    input.bytes.push_str("t\n")
+    assert take_line(mut input)? == .Some("last")
+    assert take_line(mut input)? is .None
+    assert input.bytes.len() == 0
+}

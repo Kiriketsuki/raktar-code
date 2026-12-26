@@ -1,0 +1,20 @@
+Package {
+    name: "raktar_host"
+    version: "0.1.0"
+    caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler]
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
+            "OpenProcess", "GetProcessTimes", "GetLastError", "CloseHandle",
+            "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess",
+            "ResumeThread", "CreateJobObjectW", "SetInformationJobObject",
+            "AssignProcessToJobObject", "TerminateJobObject", "CreatePipe",
+            "SetHandleInformation", "SetNamedPipeHandleState", "GetStdHandle",
+            "PeekNamedPipe", "ReadFile", "WriteFile", "LocalAlloc", "LocalFree",
+            "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute",
+            "DeleteProcThreadAttributeList", "CreateProcessW", "WaitForDebugEventEx",
+            "ContinueDebugEvent", "DebugSetProcessKillOnExit", "kill", "poll",
+        ]
+    }
+}

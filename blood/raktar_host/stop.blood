@@ -1,0 +1,118 @@
+namespace raktar_host
+
+priv const SIGTERM: i32 = 15
+priv const SIGKILL: i32 = 9
+priv const REAP_NS: u64 = 100_000_000
+
+priv fn signal_group(pgid: i32, signal: i32) -> bool
+    needs { ProcessHost }
+    fails { std.sys.IoError }
+{
+    if pgid <= 1 { fail std.sys.io(.Invalid, "group identifier") }
+    if std.os.target() is .Linux | .MacOs {
+        try {
+            let _ = Posix.signal(-pgid, signal)?
+            true
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.ESRCH { return false }
+                fail std.sys.io_of(code, "process group")
+            },
+        }
+    } else {
+        fail std.sys.io(.Invalid, "process group")
+    }
+}
+
+priv fn send_unix(child: Child, signal: i32) -> bool
+    needs { ProcessHost }
+    fails { std.sys.IoError }
+{
+    if child.own_group { return signal_group(child.id.to_i32(), signal)? }
+    if child.exit.is_some() { return false }
+    try {
+        std.sys.Process.kill(child.id, signal)?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            if code == std.os.ESRCH { return false }
+            fail std.sys.io_of(code, "child process")
+        },
+    }
+}
+
+priv fn start_group_stop(mut child: Child, deadline: Deadline)
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if child.group_done { return }
+    if child.force is .Some(previous) {
+        child.force = .Some(previous.earlier(deadline))
+        return
+    }
+    let force = Deadline.after(STOP_NS).earlier(deadline)
+    child.group_done = !send_unix(child, SIGTERM)?
+    child.force = .Some(force)
+}
+
+// A writer outside the group can keep stdout open past either stop or exit.
+priv fn bound_drain(mut child: Child, deadline: Deadline) {
+    let current = child.drain ?? deadline
+    child.drain = .Some(current.earlier(deadline))
+}
+
+// Separate the signal from the wait so one server can start all stops together.
+pub fn Child.begin_stop(mut child: Child, deadline: Deadline)
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    child.run = .None
+    bound_drain(mut child, deadline)
+    observe_exit(mut child)?
+    if child.group_done { return }
+    request_stop(child.watch)
+    child.close_stdin()?
+    if std.os.target() is .Windows {
+        let limit = deadline.earlier(Deadline.after(STOP_NS))
+        if child.watch.is_none() {
+            stop_windows(child.win, Deadline.from_start(limit.end_ns, REAP_NS))?
+        }
+        child.group_done = true
+    } else {
+        start_group_stop(mut child, deadline)?
+    }
+}
+
+priv fn advance_stop(mut child: Child) needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError } {
+    if child.group_done { return }
+    let .Some(deadline) = child.force else { return }
+    if !send_unix(child, 0)? {
+        child.group_done = true
+    } else if deadline.is_expired() {
+        let _ = send_unix(child, SIGKILL)?
+        child.group_done = true
+    }
+}
+
+pub fn Child.stop_until(mut child: Child, deadline: Deadline)
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    child.begin_stop(deadline)?
+    while !child.group_done {
+        observe_exit(mut child)?
+        advance_stop(mut child)?
+        if child.group_done { break }
+        let limit = child.force ?? deadline
+        sleep_ns(std.num.min(limit.remaining_ns(), POLL_NS))
+    }
+    // A killed leader remains visible to signal zero until its parent reaps it.
+    let limit = (child.force ?? deadline).earlier(deadline)
+    let reap = Deadline.from_start(limit.end_ns, REAP_NS)
+    while child.exit.is_none() {
+        observe_exit(mut child)?
+        if child.exit.is_some() { break }
+        if reap.is_expired() { fail std.sys.io(.TimedOut, "reap child") }
+        sleep_ns(std.num.min(MILLISECOND_NS, reap.remaining_ns()))
+    }
+}

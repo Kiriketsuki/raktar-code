@@ -383,7 +383,7 @@ fn has_strike_underline(visual: &mut VisualTestContext, paragraph: Bounds<Pixels
     underlines.iter().any(|u| {
         let rect = scaled_rect(u.bounds, scale);
         let thickness = u.thickness.as_f32() / scale;
-        !u.wavy
+        u.wavy == false.into()
             && contains_logical(paragraph, rect)
             && rect.2 > 0.0
             && rect.2 < full_width - PIXEL_TOLERANCE
@@ -425,11 +425,8 @@ fn spec11_a5_a14_thought_row_shows_markdown_marks_when_opened(cx: &mut TestAppCo
     open_thread_with_items(&mut visual, window, "running", items);
     click_selector(&mut visual, THOUGHT_HEADER_SELECTOR);
     advance_and_settle(&mut visual);
-    let detail = assert_inside_vertical(
-        &mut visual,
-        THOUGHT_DETAIL_SELECTOR,
-        must_bounds(&mut visual, TIMELINE_BODY_SELECTOR),
-    );
+    let timeline = must_bounds(&mut visual, TIMELINE_BODY_SELECTOR);
+    let detail = assert_inside_vertical(&mut visual, THOUGHT_DETAIL_SELECTOR, timeline);
     let paragraph = assert_inside_vertical(&mut visual, THOUGHT_PARAGRAPH_SELECTOR, detail);
     let tree = support::a11y_tree(&mut visual);
     let nodes = parse_nodes(&tree);
@@ -462,11 +459,8 @@ fn spec11_a6_13_a15_error_item_row_shows_label_icon_and_safe_message(cx: &mut Te
         visual.debug_bounds(run_failure_texts::NOTICE_ID).is_none(),
         "completed run must not show top-bar run failure notice"
     );
-    let row = assert_inside_vertical(
-        &mut visual,
-        ERROR_ROW_SELECTOR,
-        must_bounds(&mut visual, TIMELINE_BODY_SELECTOR),
-    );
+    let timeline = must_bounds(&mut visual, TIMELINE_BODY_SELECTOR);
+    let row = assert_inside_vertical(&mut visual, ERROR_ROW_SELECTOR, timeline);
     assert_inside_vertical(&mut visual, ERROR_ICON_SELECTOR, row);
     assert_inside_vertical(&mut visual, ERROR_TEXT_SELECTOR, row);
     let tree = support::a11y_tree(&mut visual);

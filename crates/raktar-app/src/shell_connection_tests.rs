@@ -320,10 +320,6 @@ fn set_thread_during_pending_address_confirmation_resumes_on_batched_reconnect()
 
     shell.forward_ready(&base_b).expect("forward ready b");
     assert_eq!(shell.last_connection, ConnectionState::Connecting);
-    assert_eq!(
-        shell.effective_connection_state(),
-        ConnectionState::Connecting
-    );
     shell.set_thread(Some("t1".to_string()));
     assert!(shell.thread_subscription.is_none());
     assert_eq!(

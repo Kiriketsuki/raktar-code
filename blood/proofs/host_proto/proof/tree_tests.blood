@@ -1,0 +1,118 @@
+namespace proof
+
+const KILL: i32 = 9
+const REAP_NS: u64 = 3_000_000_000
+const TIMER_SLACK_NS: u64 = 1_000_000_000
+
+priv fn alive(pid: u64) -> bool needs { std.sys.Process } fails { std.os.Errno } {
+    if pid <= 1 { return false }
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { code } => if code == std.os.ESRCH { false } else { fail std.os.Errno { code } },
+    }
+}
+
+priv fn gone(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } fails { std.os.Errno } {
+    let limit = std.sys.Clock.now() + REAP_NS
+    loop {
+        if !alive(pid)? { break true }
+        if std.sys.Clock.now() >= limit { break false }
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS })
+    }
+}
+
+priv fn reported_pid(line: str) -> u64 fails { std.sys.IoError } {
+    let pid = std.num.parse_u64(line.trim()) ?? 0
+    if pid <= 1 { fail std.sys.io(.Invalid, "descendant pid") }
+    pid
+}
+
+priv fn abort_tree() -> (u64, u64)
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let child = start_peer("tree")?
+    defer child.abort()
+    child.close_stdin()
+    let leader = child.pid().to_u64()
+    let pending = std.bytes.Bytes.new()
+    let descendant = reported_pid(next_line(mut child, mut pending)?)?
+    assert leader != descendant && alive(leader)? && alive(descendant)?
+    (leader, descendant)
+}
+
+@timeout(secs: 45)
+test "sys_abort_ends_leader_and_descendant" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let (leader, descendant) = abort_tree()?
+        assert gone(leader)?
+        assert gone(descendant)?
+    }
+}
+
+@timeout(secs: 45)
+test "sys_post_exit_descendant_holds_stdout_for_five_seconds" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemFs } {
+        let options = std.sys.SpawnOptions.piped()
+        // A Windows job closes at observed exit. Exercise the fallback without that ownership.
+        if std.os.target() is .Windows { options.own_group = false }
+        let cmd = std.sys.command(peer_path()?)
+        std.sys.arg(mut cmd, "orphan")
+        std.sys.timeout(mut cmd, CHILD_NS)
+        let child = std.sys.spawn_io(cmd, options)?
+        defer child.abort()
+        child.close_stdin()
+        let leader = child.pid().to_u64()
+        assert await_exit(mut child)? is .Code(7)
+        let start = std.sys.Clock.now()
+        std.sys.write_text(scratch("after-exit")?, "release")?
+        let pending = std.bytes.Bytes.new()
+        let out = drain(mut child, mut pending, start)?
+        assert out.lines.len() > 0
+        let descendant = reported_pid(out.lines[0])?
+        assert descendant != leader && alive(descendant)?
+        std.sys.Process.kill(descendant, KILL)?
+        assert gone(descendant)?
+        assert out.timed_out && out.elapsed_ns >= DRAIN_NS && out.elapsed_ns < DRAIN_NS + TIMER_SLACK_NS
+        assert out.lines.len() == 2 && out.partial == 1
+        check_update(out.lines[1], r#"{"text":"late"}"#)?
+        std.sys.Stdio.eprintln("post_exit_drain_ns=${out.elapsed_ns}")
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 45)
+test "sys_windows_job_ends_descendant_at_observed_exit" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = start_peer("leave")?
+        defer child.abort()
+        child.close_stdin()
+        let pending = std.bytes.Bytes.new()
+        assert await_exit(mut child)? is .Code(7)
+        let out = drain(mut child, mut pending, std.sys.Clock.now())?
+        assert !out.timed_out && out.lines.len() == 1
+        assert gone(reported_pid(out.lines[0])?)?
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 45)
+test "sys_linux_term_reaches_group_after_leader_exit" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.ProcSys } {
+        let child = start_peer("leave")?
+        defer child.abort()
+        child.close_stdin()
+        let leader = child.pid().to_i32()
+        assert await_exit(mut child)? is .Code(7)
+        let start = std.sys.Clock.now()
+        let pending = std.bytes.Bytes.new()
+        let pid = reported_pid(next_line(mut child, mut pending)?)?
+        assert leader > 1 && alive(pid)?
+        let _ = std.sys.ProcSys.send_signal(-leader, 15)?
+        assert gone(pid)?
+        let out = drain(mut child, mut pending, start)?
+        assert !out.timed_out
+    }
+}

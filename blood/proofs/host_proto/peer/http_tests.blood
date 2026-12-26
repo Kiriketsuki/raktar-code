@@ -1,0 +1,124 @@
+namespace peer
+
+const VERSION: str = "2026-07-28"
+const META: str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"probe","version":"1"}}"#
+
+// This test adapter supplies the HTTP transport that the MCP core leaves to its caller.
+priv struct Endpoint {
+    session: mcp.Session,
+    method: str,
+}
+
+priv fn has_header(rx: [u8], head: http.RequestHead, key: str, expected: str) -> bool {
+    let .Ok(field) = try http.header(rx, head, key) else { return false }
+    let offset = field.off.to_u64()
+    rx[offset..offset + field.len.to_u64()].eq(expected)
+}
+
+impl http.Handler for Endpoint {
+    fn check_head(mut h: Self, head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        if head.method is .Post && http.path(rx, head) == "/mcp" &&
+            has_header(rx, head, "Content-Type", "application/json") &&
+            has_header(rx, head, "MCP-Protocol-Version", VERSION) &&
+            has_header(rx, head, "Mcp-Method", h.method) &&
+            (h.method != "tools/call" || has_header(rx, head, "Mcp-Name", "double")) {
+            return true
+        }
+        http.write_bytes_response(mut tx, 400, "text/plain", "Unexpected request", date, true)
+        false
+    }
+
+    fn handle(mut h: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let off = req.body.off.to_u64()
+        let body = rx[off..off + req.body.len.to_u64()]
+        if h.session.feed(body) is .Some(event) {
+            if !((try answer_event(mut h.session, event)) is .Ok(true)) {
+                http.write_bytes_response(mut tx, 500, "text/plain", "Call failed", date, true)
+                return
+            }
+        }
+        let output = h.session.take_outbound()
+        if output.len() != 1 {
+            http.write_bytes_response(mut tx, 500, "text/plain", "Expected one reply", date, true)
+            return
+        }
+        http.write_bytes_response(mut tx, 200, "application/json", output[0].bytes.view_of(), date, close)
+    }
+}
+
+priv fn transfer(sender: std.os.Fd, receiver: std.os.Fd, bytes: [u8]) -> std.bytes.Bytes
+    needs { std.sys.Net }
+    fails { std.sys.IoError }
+{
+    std.sys.Net.send(sender, bytes)?
+    let rx = std.bytes.Bytes.new()
+    while rx.len() < bytes.len() {
+        if std.sys.Net.recv_upto(receiver, mut rx, bytes.len() - rx.len())? == 0 {
+            fail std.sys.io(.UnexpectedEof, "HTTP proof")
+        }
+    }
+    rx
+}
+
+priv fn post(method: str, params: str) -> jsonrpc.Response
+    needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError, jsonrpc.Error, mcp.Error, http.BadReply, http.BodyTooLarge, std.NotFound }
+{
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move client)
+    let server = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    let request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(8), method.clone(), params.clone())?
+    let body = jsonrpc.encode_request(request)?
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n")
+    wire.push_str("Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n")
+    wire.push_str("MCP-Protocol-Version: $VERSION\r\nMcp-Method: $method\r\n")
+    if method == "tools/call" { wire.push_str("Mcp-Name: double\r\n") }
+    wire.push_str("Content-Length: ${body.len()}\r\n\r\n$body")
+    let endpoint = Endpoint { session: open_mcp()?, method: method.clone() }
+    let cfg = http.Config {}
+    let dates = http.DateCache.new()
+    let now = dates.now()
+    let conn = http.Conn.open(cfg, now.ms)
+    conn.rx = transfer(client, server, wire.view_of())?
+    http.received_with(mut conn, mut endpoint, cfg, now)
+    assert endpoint.session.phase() is .Uninitialized
+    assert conn.tx.len() > 0
+    let data = transfer(server, client, conn.tx.view_of())?
+    let reply = http.parse_reply(data.view_of(), false)?
+    assert reply.status == 200
+    assert http.reply_header(reply, "Content-Type")? == "application/json"
+    assert (try http.reply_header(reply, "Mcp-Session-Id")) is .Err(_)
+    jsonrpc.parse_response_bytes(reply.body.view_of())?
+}
+
+test "mcp_http_stateless_discovery_includes_an_extra_version" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let reply = post("server/discover", "{\"_meta\":$META}")?
+        assert reply.id == jsonrpc.Id.int(8)
+        let value = reply.decode_result<std.json.Value>()?
+        assert value.get_view("supportedVersions") is .Some(v) && v.len() == 3
+        if value.get_view("supportedVersions") is .Some(versions) {
+            assert versions.at_view(0) is .Some(x) && x.as_str() == .Some(VERSION)
+            assert versions.at_view(1) is .Some(x) && x.as_str() == .Some("2025-11-25")
+            assert versions.at_view(2) is .Some(x) && x.as_str() == .Some("2025-06-18")
+        }
+    }
+}
+
+test "mcp_http_stateless_call_uses_body_metadata" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let args = r#""name":"double","arguments":{"n":6}"#
+        let reply = post("tools/call", "{$args,\"_meta\":$META}")?
+        let value = reply.decode_result<std.json.Value>()?
+        assert value.get_view("resultType") is .Some(kind) && kind.as_str() == .Some("complete")
+        assert value.get_view("structuredContent") is .Some(sc) &&
+            sc.get_view("answer") is .Some(v) && v.as_i64() == .Some(12)
+        let missing = post("tools/call", "{$args}")?
+        assert missing.is_err()
+    }
+}

@@ -1,0 +1,56 @@
+namespace peer
+
+const LINE_LIMIT: u64 = 4096
+
+// The parent waits for each answer before it writes the next request.
+priv fn read_frame() -> jsonrpc.Message
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError, jsonrpc.Error }
+{
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if buf.len() >= LINE_LIMIT { fail std.sys.io(.Invalid, "frame length") }
+        if std.sys.Stdio.read_in_max(mut buf, LINE_LIMIT - buf.len())? == 0 {
+            fail std.sys.io(.UnexpectedEof, "stdin")
+        }
+        if buf.view_of()[buf.len() - 1] == '\n' { break }
+    }
+    jsonrpc.parse_message_bytes(buf.view_of())?
+}
+
+priv fn emit(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+priv fn update(text: str) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let notification = jsonrpc.Notification.with_params_raw("session/update", "{\"text\":\"$text\"}")?
+    emit(jsonrpc.encode_notification(notification)?)?
+}
+
+priv fn agent() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let .Request { request } = read_frame()? else { return 2 }
+    if request.method != "session/prompt" || request.id != jsonrpc.Id.int(1) { return 3 }
+    if request.params != .Some(r#"{"text":"hello"}"#) { return 4 }
+    update("one")?
+    update("two")?
+    let ask = jsonrpc.Request.with_params_raw(
+        jsonrpc.Id.str("approval"), "session/request_permission", r#"{"action":"read"}"#,
+    )?
+    emit(jsonrpc.encode_request(ask)?)?
+    let .Response { response } = read_frame()? else { return 5 }
+    if response.id != ask.id { return 6 }
+    let .Result { raw } = response.outcome else { return 7 }
+    if raw != r#"{"outcome":"allow"}"# { return 8 }
+    std.sys.Stdio.write_err_bytes("approval received\n")?
+    let done = jsonrpc.Response.ok_raw(request.id.clone(), r#"{"stopReason":"end_turn"}"#)?
+    update("final")?
+    emit(jsonrpc.encode_response(done)?)?
+    0
+}
+
+priv fn final_lines() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    update("one")?
+    update("two")?
+    std.sys.Stdio.write_out("{")?
+    7
+}

@@ -1,0 +1,78 @@
+namespace proof
+
+const INITIALIZE: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"probe","version":"1"},"capabilities":{}}}"#
+const INITIALIZED: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+const LIST: str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
+
+priv fn exchange(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, wire: str) -> jsonrpc.Response
+    needs { std.sys.Clock }
+    fails { std.sys.IoError, jsonrpc.Error }
+{
+    send_line(mut child, wire)?
+    jsonrpc.parse_response(next_line(mut child, mut pending)?)?
+}
+
+priv fn initialize_stdio(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes)
+    needs { std.sys.Clock }
+    fails { std.sys.IoError, jsonrpc.Error }
+{
+    let init = exchange(mut child, mut pending, INITIALIZE)?
+    assert init.id == jsonrpc.Id.int(1)
+    let info = init.decode_result<std.json.Value>()?
+    assert info.get_view("protocolVersion") is .Some(v) && v.as_str() == .Some("2025-06-18")
+    assert info.get_view("capabilities") is .Some(c) && c.get_view("tools") is .Some(_)
+    send_line(mut child, INITIALIZED)?
+}
+
+priv fn call_double(id: i64, arg: str) -> str fails { jsonrpc.Error } {
+    let body = "{\"name\":\"double\",\"arguments\":{\"n\":$arg}}"
+    let request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(id), "tools/call", move body)?
+    jsonrpc.encode_request(request)?
+}
+
+test "mcp_stdio_initialize_list_and_typed_call" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = start_peer("mcp")?
+        defer child.abort()
+        let pending = std.bytes.Bytes.new()
+        initialize_stdio(mut child, mut pending)?
+        let listing = exchange(mut child, mut pending, LIST)?
+        assert listing.id == jsonrpc.Id.int(2)
+        let catalog = listing.decode_result<std.json.Value>()?
+        assert catalog.get_view("tools") is .Some(tools) && tools.len() == 1
+        if catalog.get_view("tools") is .Some(tools) && tools.at_view(0) is .Some(tool) {
+            assert tool.get_view("name") is .Some(n) && n.as_str() == .Some("double")
+            assert tool.get_view("inputSchema") is .Some(s) && s.get_view("properties") is .Some(_)
+        }
+        let reply = exchange(mut child, mut pending, call_double(3, "21")?)?
+        assert reply.id == jsonrpc.Id.int(3)
+        let value = reply.decode_result<std.json.Value>()?
+        assert value.get_view("isError") is .None
+        assert value.get_view("structuredContent") is .Some(sc) &&
+            sc.get_view("answer") is .Some(v) && v.as_i64() == .Some(42)
+        child.close_stdin()
+        assert await_exit(mut child)? is .Code(0)
+    }
+}
+
+test "mcp_stdio_separates_parse_argument_and_tool_errors" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = start_peer("mcp")?
+        defer child.abort()
+        let pending = std.bytes.Bytes.new()
+        let broken = exchange(mut child, mut pending, "{")?
+        assert broken.error() is .Some(e) && e.code == jsonrpc.ERR_PARSE_ERROR
+        initialize_stdio(mut child, mut pending)?
+        let mismatch = exchange(mut child, mut pending, call_double(4, "\"bad\"")?)?
+        assert mismatch.id == jsonrpc.Id.int(4)
+        assert mismatch.error() is .Some(e) && e.code == jsonrpc.ERR_INVALID_PARAMS
+        let failed = exchange(mut child, mut pending, call_double(5, "-1")?)?
+        assert failed.id == jsonrpc.Id.int(5) && failed.is_ok()
+        let value = failed.decode_result<std.json.Value>()?
+        assert value.get_view("isError") is .Some(v) && v.as_bool() == .Some(true)
+        assert value.get_view("content") is .Some(c) && c.at_view(0) is .Some(item) &&
+            item.get_view("text") is .Some(t) && t.as_str() == .Some("Number outside range")
+        child.close_stdin()
+        assert await_exit(mut child)? is .Code(0)
+    }
+}

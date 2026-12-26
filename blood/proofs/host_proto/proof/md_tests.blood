@@ -1,0 +1,100 @@
+namespace proof
+
+test "md_blocks_preserve_list_text_and_fence" {
+    let source = "## Title\n\n- first\n- second\n\n~~~blood\nassert true\n~~~\n"
+    let heading = false
+    let code = false
+    let items: u64 = 0
+    let paragraphs: Vec<str> = []
+    md.parse_events(source, .Gfm) { batch, mut _inlines =>
+        for block in batch.events {
+            match block {
+                .Heading { level, text } => heading = level == 2 && text.slice(batch.text).eq("Title"),
+                .Item { kind: .Bullet, .. } => items += 1,
+                .Para { text, .. } => paragraphs.push(std.text.from_utf8_lossy(text.slice(batch.text))),
+                .Code { info, text } => {
+                    code = info.slice(batch.text).eq("blood") && text.slice(batch.text).eq("assert true\n")
+                },
+                _ => (),
+            }
+        }
+    }
+    assert heading && code
+    assert items == 2 && paragraphs.len() == 2
+    assert paragraphs[0] == "first" && paragraphs[1] == "second"
+}
+
+test "md_inline_runs_preserve_styles_code_and_link" {
+    let source = "**bold** *italic* \u{60}code\u{60} [site](https://example.test)"
+    let runs = std.bytes.Bytes.new()
+    md.parse_events(source, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            if block is .Para { text, .. } {
+                inlines.parse(text.slice(batch.text)) { run =>
+                    match run {
+                        .Open(.Strong) => runs.push_str("<b>"),
+                        .Close(.Strong) => runs.push_str("</b>"),
+                        .Open(.Em) => runs.push_str("<i>"),
+                        .Close(.Em) => runs.push_str("</i>"),
+                        .Code(body) => {
+                            runs.push_str("<code>")
+                            runs.push_bytes(body)
+                            runs.push_str("</code>")
+                        },
+                        .Link { dest, safe: true, .. } => {
+                            runs.push_str("<")
+                            runs.push_bytes(dest)
+                            runs.push_str(">")
+                        },
+                        .EndLink => runs.push_str("</link>"),
+                        .Text(body) => runs.push_bytes(body),
+                        _ => runs.push_str("unexpected"),
+                    }
+                }
+            }
+        }
+    }
+    assert runs.view_of().eq("<b>bold</b> <i>italic</i> <code>code</code> <https://example.test>site</link>")
+}
+
+test "md_escaped_pipe_keeps_two_table_columns" {
+    let source = "| A\\|B | C |\n| --- | --- |\n| x\\|y | \u{60}p\\|q\u{60} |\n"
+    let headers: u64 = 0
+    let fields: u64 = 0
+    let output = std.bytes.Bytes.new()
+    md.parse_events(source, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            if block is .Table { text, layout } {
+                let table = text.slice(batch.text)
+                headers = layout.end - layout.start
+                for index in layout.start..layout.end {
+                    let cell = batch.columns[index].cell.slice(table)
+                    inlines.parse_cell(cell) { run =>
+                        if run is .Text(body) { output.push_bytes(body) }
+                    }
+                    output.push_str("/")
+                }
+                let end = std.bytes.find_byte(table, layout.body, table.len(), '\n')
+                let row = table[layout.body..end]
+                let spans: Vec<md.Span> = []
+                md.split_table_row(row, mut spans)
+                fields = spans.len()
+                for span in spans {
+                    inlines.parse_cell(span.slice(row)) { run =>
+                        match run {
+                            .Text(body) => output.push_bytes(body),
+                            .Code(body) => {
+                                output.push_str("code=")
+                                output.push_bytes(body)
+                            },
+                            _ => output.push_str("unexpected"),
+                        }
+                    }
+                    output.push_str("/")
+                }
+            }
+        }
+    }
+    assert headers == 2 && fields == 2
+    assert output.view_of().eq("A|B/C/x|y/code=p|q/")
+}

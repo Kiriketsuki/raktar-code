@@ -1,0 +1,196 @@
+namespace proof
+
+const COORD_BYTES: u64 = 32
+const JOSE_BYTES: u64 = 64
+const DER_SEQUENCE: u8 = 0x30
+const DER_INTEGER: u8 = 0x02
+const PROOF_TIME: i64 = 1_750_000_000
+
+// The field order is the RFC 7638 order for a public EC key.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PublicKey {
+    crv: str,
+    kty: str,
+    x: str,
+    y: str,
+}
+
+@derive(std.Json)
+priv struct Header {
+    alg: str,
+    typ: str,
+    jwk: PublicKey,
+}
+
+@derive(std.Json)
+priv struct ProofClaims {
+    htm: str,
+    htu: str,
+    jti: str,
+    iat: i64,
+    ath: str,
+}
+
+priv fn base64url(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv fn thumbprint(key: PublicKey) -> str {
+    base64url(std.crypto.sha256(std.json.encode(key)))
+}
+
+priv fn new_key(mut key: [u8; 32]) needs { std.sys.Random } fails { std.os.Errno } {
+    loop {
+        let draw = std.sys.Random.bytes(COORD_BYTES)?
+        for i in 0..COORD_BYTES { key[i] = draw[i] }
+        std.mem.volatile_zero(mut draw[0..COORD_BYTES])
+        if tls.p256_scalar_valid(key) { break }
+    }
+}
+
+priv fn public_part(key: [u8; 32]) -> PublicKey {
+    let point: [u8; 65] = [0; 65]
+    tls.p256_public_into(key, mut point)
+    PublicKey {
+        crv: "P-256",
+        kty: "EC",
+        x: base64url(point[1..33]),
+        y: base64url(point[33..65]),
+    }
+}
+
+// TLS emits a DER sequence. JOSE needs two unsigned, fixed-width integers.
+priv fn jose_signature(der: [u8]) -> [u8; 64] fails { tls.BadDer } {
+    let reader = tls.DerReader.new(der)
+    let sequence = reader.expect(der, DER_SEQUENCE)?
+    reader.finish()?
+    let pair = reader.enter(sequence)?
+    let raw: [u8; 64] = [0; 64]
+    for end in [COORD_BYTES, JOSE_BYTES] {
+        let part = tls.der_uint(der, pair.expect(der, DER_INTEGER)?)?
+        let len = part.len.to_u64()
+        if len > COORD_BYTES { fail tls.BadDer { at: part.off.to_u64() } }
+        for i in 0..len { raw[end - len + i] = der[part.off.to_u64() + i] }
+    }
+    pair.finish()?
+    raw
+}
+
+priv fn append_integer(mut out: std.bytes.Bytes, part: [u8]) requires part.len == COORD_BYTES {
+    let i: u64 = 0
+    while i + 1 < part.len && part[i] == 0 { i += 1 }
+    let pad = part[i] >= 0x80
+    let width = part.len - i
+    out.push_byte(DER_INTEGER)
+    out.push_byte(if pad { (width + 1).to_u8() } else { width.to_u8() })
+    if pad { out.push_byte(0) }
+    out.push_bytes(part[i..part.len])
+}
+
+priv fn verify_es256(point: [u8], input: [u8], raw: [u8]) -> bool {
+    if raw.len != JOSE_BYTES { return false }
+    let body = std.bytes.Bytes.new()
+    append_integer(mut body, raw[0..COORD_BYTES])
+    append_integer(mut body, raw[COORD_BYTES..JOSE_BYTES])
+    let der = std.bytes.Bytes.new()
+    der.push_byte(DER_SEQUENCE)
+    der.push_byte(body.len().to_u8())
+    der.push_bytes(body.view_of())
+    (try tls.ecdsa_verify(.P256, point, std.crypto.sha256(input), der.view_of())) is .Ok(_)
+}
+
+// RawHeader omits the JWK. Read it from the signed header and bind it to the session.
+priv fn signed_key(input: [u8], expected: str, mut point: [u8; 65]) -> bool {
+    let dot = std.bytes.find_byte(input, 0, input.len, '.')
+    let .Ok(bytes) = try std.enc.base64_decode_vec(input[0..dot], .UrlNoPad) else { return false }
+    let .Ok(header) = try std.json.decode_bytes<Header>(bytes.view_of()) else { return false }
+    if header.alg != "ES256" || header.typ != "dpop+jwt" { return false }
+    if header.jwk.crv != "P-256" || header.jwk.kty != "EC" { return false }
+    if thumbprint(header.jwk) != expected { return false }
+    point[0] = 4
+    let .Ok(x) = try std.enc.base64_decode_into(header.jwk.x, .UrlNoPad, mut point[1..33]) else { return false }
+    let .Ok(y) = try std.enc.base64_decode_into(header.jwk.y, .UrlNoPad, mut point[33..65]) else { return false }
+    x == COORD_BYTES && y == COORD_BYTES && tls.ec_point_valid(.P256, point)
+}
+
+priv fn verify_proof(compact: str, expected: str) -> jwt.RawToken fails { jwt.Error } {
+    let policy = jwt.Validation {
+        allowed_algorithms: jwt.AlgorithmSet.empty(),
+        now: PROOF_TIME,
+        require_exp: false,
+        require_iat: true,
+        require_jti: true,
+        required_typ: .Some("dpop+jwt"),
+    }
+    jwt.verify_with(compact, ["ES256"], policy, JOSE_BYTES) { _, input, sig =>
+        let point: [u8; 65] = [0; 65]
+        signed_key(input, expected, mut point) && verify_es256(point, input, sig)
+    }?
+}
+
+test "jwt_builtin_rejects_es256" {
+    assert (try jwt.Algorithm.parse("ES256")) is .Err(.UnsupportedAlgorithm)
+    assert jwt.Algorithm.parse("HS256")? is .HS256
+}
+
+test "jwt_public_jwk_thumbprint_known_answer" {
+    // The public P-256 generator gives a stable input for the independent digest.
+    let jwk = PublicKey {
+        crv: "P-256",
+        kty: "EC",
+        x: "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+        y: "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+    }
+    assert thumbprint(jwk) == "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"
+    let private_field = r#"{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"x"}"#
+    assert (try std.json.decode<PublicKey>(private_field)) is .Err(_)
+}
+
+test "tls_p256_live_key_sign_verify" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        new_key(mut key)?
+        let point: [u8; 65] = [0; 65]
+        tls.p256_public_into(key, mut point)
+        assert tls.ec_point_valid(.P256, point)
+        let digest = std.crypto.sha256("message")
+        let der = tls.ecdsa_p256_sign(key, digest)
+        tls.ecdsa_verify(.P256, point, digest, der.view_of())?
+        let raw = jose_signature(der.view_of())?
+        assert verify_es256(point, "message", raw)
+        assert !verify_es256(point, "changed", raw)
+        assert !verify_es256(point, "message", raw[0..63])
+    }
+}
+
+test "jwt_dpop_compact_es256_with_tls" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        new_key(mut key)?
+        let header = Header { alg: "ES256", typ: "dpop+jwt", jwk: public_part(key) }
+        let expected = thumbprint(header.jwk)
+        let claims = ProofClaims {
+            htm: "POST",
+            htu: "https://example.test/v1/call",
+            jti: std.Uuid.v4()?.text(),
+            iat: PROOF_TIME,
+            ath: base64url(std.crypto.sha256("test input")),
+        }
+        let h = base64url(std.json.encode(header))
+        let p = base64url(std.json.encode(claims))
+        let input = "${h}.${p}"
+        let der = tls.ecdsa_p256_sign(key, std.crypto.sha256(input))
+        let raw = jose_signature(der.view_of())?
+        let compact = "${input}.${base64url(raw)}"
+        let result = verify_proof(compact, expected)?
+        let decoded = std.json.decode<ProofClaims>(result.payload_json)?
+        assert decoded.htm == claims.htm && decoded.htu == claims.htu
+        assert decoded.iat == claims.iat && decoded.jti == claims.jti && decoded.ath == claims.ath
+        assert (try verify_proof(compact, "different session")) is .Err(.InvalidSignature)
+        raw[0] ^= 1
+        assert (try verify_proof("${input}.${base64url(raw)}", expected)) is .Err(.InvalidSignature)
+    }
+}

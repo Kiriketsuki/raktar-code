@@ -1,0 +1,25 @@
+Package {
+    name: "proof"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Clock, .Stdio, .Env, .Process, .Random]
+    ffi: Ffi { symbols: ["kill"] }
+    test_deps: [
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "jwt", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
+        Dep {
+            name: "diff"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: [
+                "blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified",
+                "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified",
+                "blood_edit_find", "blood_edit_replace"
+            ]
+        }
+    ]
+}

@@ -1,0 +1,51 @@
+namespace proof
+
+@derive(std.Json)
+priv struct Envelope {
+    version: u64,
+    kind: str,
+    id: str,
+    name: str,
+    payload: Payload,
+}
+
+@derive(std.Json)
+priv struct Payload {
+    text: str,
+}
+
+test "json_derive_ignores_unknown_fields" {
+    let wire = r#"{"version":1,"kind":"request","id":"7","name":"send","future":[null,1],"payload":{"other":true,"text":"ok"}}"#
+    let frame = std.json.decode<Envelope>(wire)?
+    assert frame.version == 1 && frame.kind == "request"
+    assert frame.id == "7" && frame.name == "send"
+    assert frame.payload.text == "ok"
+    let encoded = std.json.encode(frame)
+    assert !encoded.contains("other") && !encoded.contains("future")
+    let again = std.json.decode<Envelope>(encoded)?
+    assert again.id == "7" && again.payload.text == "ok"
+}
+
+test "json_rejects_bad_syntax_and_wrong_types" {
+    for text in [r#"{"text":"ok""#, r#"{"text":42}"#, "{}", "null", ""] {
+        assert (try std.json.decode<Payload>(text)) is .Err(_)
+    }
+}
+
+test "json_utf8_and_surrogate_pair" {
+    let text = "水𐐷"
+    let escaped = std.json.decode<Payload>(r#"{"text":"\u6c34\ud801\udc37"}"#)?
+    assert escaped.text == text
+    let decoded = std.json.decode<Payload>(std.json.encode(escaped))?
+    assert decoded.text == text
+    let invalid: [u8; 5] = [0x22, 0xed, 0xa0, 0x80, 0x22]
+    assert (try std.json.decode_bytes<str>(invalid)) is .Err(_)
+}
+
+test "json_lone_surrogates_depend_on_policy" {
+    let strict = std.json.ParseOptions { surrogates: .Reject }
+    for wire in [r#"{"text":"\ud800"}"#, r#"{"text":"\udc00"}"#] {
+        assert std.json.decode<Payload>(wire)?.text == "�"
+        assert (try std.json.Doc.parse_with(wire, strict)) is .Err(_)
+    }
+}

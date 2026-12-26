@@ -1,0 +1,41 @@
+namespace peer
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Arguments { n: i64 }
+
+@derive(std.Json, Copy)
+priv struct Answer { answer: i64 }
+
+priv fn open_mcp() -> mcp.Session fails { mcp.Error } {
+    let schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}"#,
+    )?
+    let tool = mcp.Tool.new("double", "Double one small number.", move schema)
+    let catalog = mcp.Catalog.new(tools: [tool])?
+    mcp.Session.new(mcp.Session.Config.new("proof", "1"), move catalog)?
+}
+
+priv fn answer_event(mut session: mcp.Session, event: mcp.Event) -> bool fails { mcp.Error } {
+    let .CallTool { call } = event else { return true }
+    let .Ok(args) = try call.decode<Arguments>() else {
+        let error = jsonrpc.RpcError.invalid_params("Expected an integer")
+        return session.reply_error(call.id, move error) is .Queued
+    }
+    let result = if args.n < 0 || args.n > 1000 {
+        mcp.Tool.Result.error("Number outside range")
+    } else {
+        mcp.Tool.Result.structured(Answer { answer: args.n * 2 })?
+    }
+    session.reply_tool(call.id, move result) is .Queued
+}
+
+priv fn stdio_server() -> u8 needs { std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+    let session = open_mcp()?
+    // Force split input frames even for small requests.
+    let runner = mcp.stdio.Runner.new(mcp.stdio.Config { read_chunk_bytes: 17 })
+    while runner.next(mut session)? is .Some(event) {
+        if !answer_event(mut session, event)? { return 12 }
+    }
+    if runner.stop_reason() is .Eof { 0 } else { 13 }
+}

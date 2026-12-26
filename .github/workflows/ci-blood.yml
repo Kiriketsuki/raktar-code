@@ -29,6 +29,79 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  host-proto:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      BLOOD_THREADS: "2"
+      BLOOD_JOBS: "2"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up MSVC and LLVM
+        if: runner.os == 'Windows'
+        uses: Kiriketsuki/raktar-code/.github/actions/windows-build-toolchain@4cdbcb5f71a99dac3ff8bd5d7ee000faa03fe9fb
+        with:
+          llvm_version: "21.1.8"
+          llvm_archive: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+          llvm_sha256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+      - name: Install Blood 0.0.23 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = '0.0.23'
+          $commit = 'f3fc22cb0beab5bef698feaf274a7d472deb61af'
+          $installerSha = '68054b2c7d02595580bd62ad697130fba586b082cade2b52a941c9aac8bab69a'
+          $archiveSha = '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc'
+          $base = "https://github.com/anomalyco/blood/releases/download/v$version"
+          $installer = Join-Path $env:RUNNER_TEMP 'install-blood.ps1'
+          $root = Join-Path $env:RUNNER_TEMP 'blood'
+          $url = "https://raw.githubusercontent.com/anomalyco/blood/$commit/tools/install/install.ps1"
+          curl.exe -fsSL --proto '=https' --retry 3 $url -o $installer
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $installer).Hash -ne $installerSha) {
+            throw 'Blood installer download or hash check failed'
+          }
+          # The release installer restores the timestamps of the standard library proofs.
+          $install = @{
+            Version = $version
+            ArchiveUrl = "$base/blood-$version-windows-x86_64.zip"
+            ChecksumsUrl = "$base/SHA256SUMS.txt"
+            ExpectedSha256 = $archiveSha
+            InstallRoot = $root
+            NoPathUpdate = $true
+            SkipDoctor = $true
+          }
+          & $installer @install
+          Join-Path $root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install Blood 0.0.23 on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=0.0.23
+          base="https://github.com/anomalyco/blood/releases/download/v$version"
+          archive="blood-$version-linux-x86_64.tar.gz"
+          sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          root="$RUNNER_TEMP/blood"
+          mkdir -p "$root"
+          curl -fsSL --proto '=https' --retry 3 "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "$sha256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$root"
+          test -x "$root/blood"
+          test -s "$root/std-store/sysroot.k2"
+          clang --version
+          echo "$root" >> "$GITHUB_PATH"
+      - name: Run all native host and protocol proofs
+        working-directory: blood/proofs/host_proto
+        shell: pwsh
+        run: ./run.ps1
+
   blood:
     runs-on: ubuntu-latest
     timeout-minutes: 30

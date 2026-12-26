@@ -1,0 +1,55 @@
+namespace proof
+
+test "diff_unified_hunk_and_patch_rows" {
+    let old = "first\nold\nlast\n"
+    let new = "first\nnew\nextra\nlast\n"
+    let changes = diff.diff_lines(old, new)
+    let hunks = diff.group_hunks(changes.view_of(), 1)
+    assert hunks.len() == 1
+    assert hunks[0].a_count == 3 && hunks[0].b_count == 4
+    let patch = diff.format_unified(old, new, "a/note", "b/note", 1)
+    let expected = "--- a/note\n+++ b/note\n@@ -1,3 +1,4 @@\n first\n-old\n+new\n+extra\n last\n"
+    assert patch.view_of().eq(expected)
+    let rows = diff.patch_rows(patch.view_of())
+    assert rows.next() is .Some(.OldFile { .. })
+    assert rows.next() is .Some(.NewFile { .. })
+    assert rows.next() is .Some(.HunkHeader { .. })
+    assert rows.next() is .Some(.Context { old_line: 1, new_line: 1, .. })
+    assert rows.next() is .Some(.Delete { old_line: 2, .. })
+    assert rows.next() is .Some(.Add { new_line: 2, .. })
+    assert rows.next() is .Some(.Add { new_line: 3, .. })
+    assert rows.next() is .Some(.Context { old_line: 3, new_line: 4, .. })
+    assert rows.next() is .None
+    assert diff.apply_unified(old, patch.view_of())?.view_of().eq(new)
+}
+
+test "diff_empty_file_both_directions" {
+    let contents = "hello\n"
+    let added = diff.format_unified("", contents, "a", "b", 3)
+    assert added.view_of().eq("--- a\n+++ b\n@@ -0,0 +1 @@\n+hello\n")
+    assert diff.apply_unified("", added.view_of())?.view_of().eq(contents)
+    let deleted = diff.format_unified(contents, "", "a", "b", 3)
+    assert deleted.view_of().eq("--- a\n+++ b\n@@ -1 +0,0 @@\n-hello\n")
+    assert diff.apply_unified(contents, deleted.view_of())?.len() == 0
+    assert diff.format_unified("", "", "a", "b", 3).len() == 0
+}
+
+test "diff_final_line_ending_changes" {
+    let old = "same\nlast"
+    let new = "same\nlast\n"
+    let added = diff.format_unified(old, new, "a", "b", 0)
+    let deleted = diff.format_unified(new, old, "a", "b", 0)
+    assert added.view_of().eq("--- a\n+++ b\n@@ -2 +2 @@\n-last\n\\ No newline at end of file\n+last\n")
+    assert deleted.view_of().eq("--- a\n+++ b\n@@ -2 +2 @@\n-last\n+last\n\\ No newline at end of file\n")
+    assert diff.apply_unified(old, added.view_of())?.view_of().eq(new)
+    assert diff.apply_unified(new, deleted.view_of())?.view_of().eq(old)
+}
+
+test "diff_context_splits_distant_changes" {
+    let edits = diff.diff_lines("A\n1\n2\n3\nB\n", "a\n1\n2\n3\nb\n")
+    let separate = diff.group_hunks(edits.view_of(), 1)
+    assert separate.len() == 2
+    assert separate[0].a_count == 2 && separate[1].b_count == 2
+    let joined = diff.group_hunks(edits.view_of(), 2)
+    assert joined.len() == 1 && joined[0].a_count == 5
+}

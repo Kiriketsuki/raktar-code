@@ -1,0 +1,10 @@
+namespace proof
+
+const START_NS: u64 = 15_000_000_000
+
+priv fn scratch(leaf: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(root) = std.sys.Env.var_non_empty("HOST_PROTO_DIR") else {
+        fail std.sys.io(.Invalid, "Run the host proof with run.ps1")
+    }
+    std.path.join(root, leaf)
+}

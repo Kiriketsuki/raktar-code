@@ -1,0 +1,49 @@
+namespace proof
+
+const POWERSHELL: str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+priv fn powershell(script: str) -> std.sys.Command {
+    let cmd = std.sys.command(POWERSHELL)
+    for arg in ["-NoProfile", "-NonInteractive", "-Command"] { std.sys.arg(mut cmd, arg) }
+    std.sys.arg(mut cmd, script)
+    std.sys.timeout(mut cmd, CHILD_NS)
+    cmd
+}
+
+priv fn windows_exit(number: i64) -> std.sys.Exit
+    needs { std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let cmd = powershell("[Environment]::Exit($number)")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    child.close_stdin()
+    child.wait()?
+}
+
+@target(os: "windows")
+@timeout(secs: 90)
+test "sys_windows_exit_width_and_control_c" {
+    provide { std.sys.SystemProcess } {
+        assert windows_exit(7)? is .Code(7u8)
+        assert windows_exit(255)? is .Code(255u8)
+        assert windows_exit(256)? is .Code(1u8)
+        assert windows_exit(300)? is .Code(44u8)
+        assert windows_exit(-1073741510)? is .Signal(2u8)
+    }
+}
+
+@target(os: "linux")
+test "sys_linux_exit_width_and_signal" {
+    provide { std.sys.SystemProcess } {
+        for (code, expected) in [(7i32, 7u8), (255i32, 255u8), (256i32, 0u8), (300i32, 44u8)] {
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            std.sys.arg(mut cmd, "exit $code")
+            assert std.sys.Process.run_status(cmd)?.status == std.sys.Exit.Code { code: expected }
+        }
+        let cmd = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, r"kill -TERM $$")
+        assert std.sys.Process.run_status(cmd)?.status is .Signal(15u8)
+    }
+}

@@ -1,0 +1,45 @@
+namespace proof
+
+test "crypto_sha256_known_digest" {
+    assert std.enc.hex_32(std.crypto.sha256("abc")) ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "crypto_hmac_sha256_startup_check" {
+    // RFC 4231 case 1 supplies a tag independent of this implementation.
+    let key: [u8; 20] = [0x0b; 20]
+    let tag = std.crypto.hmac_sha256(key, "Hi There")
+    let expected = std.enc.hex_decode_vec("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")?
+    assert std.crypto.ct_eq_fixed(tag, expected.view_of())
+    assert std.crypto.hmac_sha256_verify(key, "Hi There", tag)
+    assert !std.crypto.hmac_sha256_verify(key, "Hi there", tag)
+    assert !std.crypto.hmac_sha256_verify(key, "Hi There", tag[0..31])
+    tag[31] ^= 1
+    assert !std.crypto.ct_eq_fixed(tag, expected.view_of())
+    assert !std.crypto.hmac_sha256_verify(key, "Hi There", tag)
+}
+
+test "crypto_random_live_crosses_entropy_chunk" {
+    provide { std.sys.Random.Live } {
+        let size: u64 = 512
+        let a = std.sys.Random.bytes(size)?
+        let b = std.sys.Random.bytes(size)?
+        assert a.len() == size && b.len() == size
+        assert !a.view_of().eq(b.view_of())
+        assert !a.view_of()[0..256].eq(a.view_of()[256..512])
+    }
+}
+
+test "uuid_v4_os_random_round_trip" {
+    provide { std.sys.Random.Live } {
+        let id = std.Uuid.v4()?
+        let text = id.text()
+        assert text.len() == 36 && id.version() == 4
+        assert text.byte(14) == '4'
+        let variant = text.byte(19)
+        assert variant == '8' || variant == '9' || variant == 'a' || variant == 'b'
+        assert std.Uuid.parse(text)? == id
+        assert std.Uuid.v4()? != id
+        assert (try std.Uuid.parse("not-a-uuid")) is .Err(_)
+    }
+}

@@ -1,0 +1,147 @@
+namespace proof
+
+const DRAIN_NS: u64 = 5_000_000_000
+const CHILD_NS: u64 = 30_000_000_000
+const POLL_NS: i64 = 10_000_000
+
+priv fn peer_path() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    scratch(if std.os.target() is .Windows { "peer.exe" } else { "peer" })?
+}
+
+priv fn start_peer(mode: str) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let cmd = std.sys.command(peer_path()?)
+    std.sys.arg(mut cmd, mode)
+    std.sys.timeout(mut cmd, CHILD_NS)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+priv fn send_line(mut child: std.sys.IoChild, text: str) fails { std.sys.IoError } {
+    child.write_all("$text\n")?
+}
+
+// Keep the bytes after a newline. A single read may hold several frames.
+priv fn take_line(mut pending: std.bytes.Bytes) -> Option<str> fails { std.sys.IoError } {
+    let end = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
+    if end == pending.len() { return .None }
+    let line = try {
+        std.text.from_utf8_slice(pending.view_of()[0..end])?
+    } catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, "stdout"),
+    }
+    pending.consume(end + 1)
+    .Some(line)
+}
+
+priv fn next_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> str
+    needs { std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let limit = std.sys.Clock.now() + START_NS
+    loop {
+        if take_line(mut pending)? is .Some(line) { break line }
+        let now = std.sys.Clock.now()
+        if now >= limit { fail std.sys.io(.TimedOut, "stdout") }
+        if child.read_stdout_within(mut pending, limit - now)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "stdout")
+        }
+    }
+}
+
+priv struct Drain {
+    lines: Vec<str>,
+    partial: u64,
+    timed_out: bool,
+    elapsed_ns: u64,
+}
+
+// The budget starts at observed exit. New data must never start a new budget.
+priv fn drain(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, start: u64) -> Drain
+    needs { std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let lines: Vec<str> = []
+    let timed_out: bool = loop {
+        while take_line(mut pending)? is .Some(line) { lines.push(line) }
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= DRAIN_NS { break true }
+        match try child.read_stdout_within(mut pending, DRAIN_NS - elapsed) {
+            .Ok(0) => break false,
+            .Ok(_) => (),
+            .Err(e) => if !(e.kind is .TimedOut) { fail e.clone() },
+        }
+    }
+    Drain { lines, partial: pending.len(), timed_out, elapsed_ns: std.sys.Clock.now() - start }
+}
+
+priv fn await_exit(mut child: std.sys.IoChild) -> std.sys.Exit
+    needs { std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let limit = std.sys.Clock.now() + START_NS
+    loop {
+        if child.try_wait()? is .Some(status) { break status }
+        if std.sys.Clock.now() >= limit { fail std.sys.io(.TimedOut, "peer exit") }
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_NS })
+    }
+}
+
+priv fn check_update(line: str, expected: str) fails { jsonrpc.Error } {
+    let message = jsonrpc.parse_message(line)?
+    assert message is .Notification { .. }
+    if message is .Notification { notification } {
+        assert notification.method == "session/update"
+        assert notification.params == .Some(expected.clone())
+    }
+}
+
+@timeout(secs: 45)
+test "sys_jsonrpc_duplex_approval_and_post_exit_reply" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = start_peer("acp")?
+        defer child.abort()
+        let pending = std.bytes.Bytes.new()
+        let prompt = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(1), "session/prompt", r#"{"text":"hello"}"#)?
+        send_line(mut child, jsonrpc.encode_request(prompt)?)?
+        check_update(next_line(mut child, mut pending)?, r#"{"text":"one"}"#)?
+        check_update(next_line(mut child, mut pending)?, r#"{"text":"two"}"#)?
+        let approval = jsonrpc.parse_message(next_line(mut child, mut pending)?)?
+        assert approval is .Request { .. }
+        if approval is .Request { request } {
+            assert request.method == "session/request_permission"
+            assert request.id == jsonrpc.Id.str("approval")
+            assert request.params == .Some(r#"{"action":"read"}"#)
+            let ok = jsonrpc.Response.ok_raw(request.id.clone(), r#"{"outcome":"allow"}"#)?
+            send_line(mut child, jsonrpc.encode_response(ok)?)?
+        }
+        child.close_stdin()
+        assert await_exit(mut child)? is .Code(0)
+        let out = drain(mut child, mut pending, std.sys.Clock.now())?
+        assert !out.timed_out && out.elapsed_ns < DRAIN_NS
+        assert out.lines.len() == 2 && out.partial == 0
+        check_update(out.lines[0], r#"{"text":"final"}"#)?
+        let response = jsonrpc.parse_response(out.lines[1])?
+        assert response.id == jsonrpc.Id.int(1)
+        assert response.outcome is .Result { raw } && raw == r#"{"stopReason":"end_turn"}"#
+        let err = std.bytes.Bytes.new()
+        while child.read_stderr_within(mut err, START_NS)? != 0 {}
+        assert err.view_of().eq("approval received\n")
+    }
+}
+
+test "sys_exit_before_first_read_keeps_only_complete_lines" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = start_peer("last")?
+        defer child.abort()
+        child.close_stdin()
+        let pending = std.bytes.Bytes.new()
+        assert await_exit(mut child)? is .Code(7)
+        let out = drain(mut child, mut pending, std.sys.Clock.now())?
+        assert !out.timed_out && out.elapsed_ns < DRAIN_NS
+        assert out.lines.len() == 2 && out.partial == 1
+        check_update(out.lines[0], r#"{"text":"one"}"#)?
+        check_update(out.lines[1], r#"{"text":"two"}"#)?
+    }
+}

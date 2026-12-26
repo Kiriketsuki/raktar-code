@@ -1,0 +1,71 @@
+namespace proof
+
+@derive(std.Json)
+priv struct Params {
+    name: str,
+    count: u64,
+}
+
+test "jsonrpc_requests_keep_numeric_string_and_null_ids" {
+    let params = Params { name: "text\nline", count: 42 }
+    let ids = [jsonrpc.Id.int(7), jsonrpc.Id.str("7"), jsonrpc.Id.null()]
+    assert ids[0] != ids[1]
+    for id in ids {
+        let request = jsonrpc.Request.with_params(id.clone(), "run", params)?
+        let encoded = jsonrpc.encode_request(request)?
+        assert encoded.contains(r#""jsonrpc":"2.0""#) && !encoded.contains("\n")
+        let message = jsonrpc.parse_message(encoded)?
+        assert message is .Request { .. }
+        if message is .Request { request: received } {
+            assert received.id == id && received.method == "run"
+            let body = received.decode_params<Params>()?
+            assert body.name == params.name && body.count == 42
+        }
+    }
+}
+
+test "jsonrpc_notification_has_no_id" {
+    let body = Params { name: "part", count: 2 }
+    let note = jsonrpc.Notification.with_params("session/update", body)?
+    let encoded = jsonrpc.encode_notification(note)?
+    assert !encoded.contains(r#""id""#)
+    let message = jsonrpc.parse_message(encoded)?
+    assert message is .Notification { .. }
+    if message is .Notification { notification } {
+        assert notification.method == "session/update"
+        assert notification.decode_params<Params>()?.count == 2
+    }
+}
+
+test "jsonrpc_result_and_error_round_trip" {
+    let result = Params { name: "reply", count: 1 }
+    let success = jsonrpc.Response.ok(jsonrpc.Id.int(9), result)
+    let decoded = jsonrpc.parse_response(jsonrpc.encode_response(success)?)?
+    assert decoded.id == jsonrpc.Id.int(9) && decoded.is_ok()
+    assert decoded.decode_result<Params>()?.name == "reply"
+    let bad = jsonrpc.RpcError.with_data(jsonrpc.ERR_INVALID_PARAMS, "bad count", result)
+    let response = jsonrpc.Response.err(jsonrpc.Id.str("9"), move bad)
+    let wire = jsonrpc.encode_response(response)?
+    let error = jsonrpc.parse_response(wire)?
+    assert error.id == jsonrpc.Id.str("9") && error.is_err()
+    assert error.error() is .Some(_)
+    if error.error() is .Some(e) {
+        assert e.code == -32602 && e.message == "bad count"
+        assert e.decode_data<Params>()? is .Some(Params { count: 1, .. })
+    }
+}
+
+test "jsonrpc_refuses_malformed_frames" {
+    for frame in ["{", r#"{"jsonrpc":"2.0","method":"\ud800"}"#, "{}{}"] {
+        assert (try jsonrpc.parse_message(frame)) is .Err(jsonrpc.Error { code: -32700, .. })
+    }
+    for frame in [
+        r#"{"jsonrpc":"1.0","method":"run","id":7}"#,
+        r#"{"jsonrpc":"2.0","method":"run","id":true}"#,
+        r#"{"jsonrpc":"2.0","method":"run","params":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"run"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":true,"error":{"code":1,"message":"bad"}}"#,
+    ] {
+        assert (try jsonrpc.parse_message(frame)) is .Err(jsonrpc.Error { code: -32600, .. })
+    }
+}

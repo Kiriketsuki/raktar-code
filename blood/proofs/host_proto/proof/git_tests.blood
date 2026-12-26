@@ -1,0 +1,132 @@
+namespace proof
+
+const BEFORE: str = "start\nold\nend\n"
+const AFTER: str = "start\nchanged\nend\n"
+
+priv fn git_cli(dir: str, words: [str]) -> str
+    needs { std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, std.sys.Nonzero }
+{
+    let cmd = std.sys.command("git")
+    let path = std.sys.Env.var("PATH") ?? ""
+    let system = std.sys.Env.var("SystemRoot") ?? ""
+    let config = scratch("empty-git-config")?
+    cmd.env = .Some([
+        "PATH=$path", "SystemRoot=$system", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$config",
+    ])
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, START_NS)
+    for arg in ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "core.autocrlf=false"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    for word in words { std.sys.arg(mut cmd, word) }
+    std.sys.Process.run(cmd)?.stdout.trim().clone()
+}
+
+priv fn init_repo(leaf: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, std.sys.Nonzero }
+{
+    let dir = scratch(leaf)?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let _ = git_cli(dir, ["init", "--initial-branch=main", "--object-format=sha1"])?
+    std.sys.write_text(std.path.join(dir, "note.txt"), BEFORE)?
+    std.sys.write_text(std.path.join(dir, ".gitignore"), "*.tmp\n")?
+    let _ = git_cli(dir, ["add", "note.txt", ".gitignore"])?
+    let _ = git_cli(dir, ["commit", "-m", "test: Add the initial note"])?
+    dir
+}
+
+test "git_discovery_refs_and_head" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = init_repo("discovery")?
+        let sub = std.path.join(dir, "nested")
+        std.sys.Fs.make_dir_all(sub)?
+        let repo = git.discover(sub)?
+        assert !repo.bare && repo.prefix == "nested/"
+        assert repo.git_dir == repo.common_dir
+        assert git.refs.head_branch(repo)? == .Some("main")
+        let refs = git.refs.list_refs(repo, "refs/heads/")?
+        assert refs.len() == 1 && refs[0].name == "refs/heads/main"
+        let oid = git.refs.resolve_ref(repo, "HEAD")?
+        assert oid == git.refs.resolve_ref(repo, "refs/heads/main")?
+        assert oid.to_hex() == git_cli(dir, ["rev-parse", "HEAD"])?
+        let store = git.object.Store.open(repo)?
+        assert git.rev.rev_parse(repo, mut store, "HEAD")? == oid
+    }
+}
+
+test "git_modified_untracked_and_ignored_status" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = init_repo("status")?
+        let repo = git.open(dir)?
+        assert git.status.status(repo, git.status.Options.default())?.len() == 0
+        std.sys.write_text(std.path.join(dir, "note.txt"), AFTER)?
+        std.sys.write_text(std.path.join(dir, "draft.txt"), "draft\n")?
+        std.sys.write_text(std.path.join(dir, "hidden.tmp"), "ignored\n")?
+        let entries = git.status.status(repo, git.status.Options.default())?
+        assert entries.len() == 2
+        assert entries[0].path == "note.txt" && entries[0].xy() == " M"
+        assert entries[1].path == "draft.txt" && entries[1].xy() == "??"
+        let all = git.status.status(repo, git.status.Options { include_ignored: true })?
+        assert all.len() == 3 && all[2].path == "hidden.tmp" && all[2].xy() == "!!"
+        let _ = git_cli(dir, ["add", "note.txt"])?
+        let staged = git.status.status(repo, git.status.Options.default())?
+        assert staged[0].path == "note.txt" && staged[0].xy() == "M "
+    }
+}
+
+priv fn check_note(dir: str)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { git.index.Error, git.Error, std.sys.IoError, std.Malformed }
+{
+    let (repo, index) = git.index.open_with(dir, git.index.Options.with_oids())?
+    let files = git.diff.diff_index_to_worktree(repo, index, git.diff.TreeDiffOptions.default())?
+    assert files.len() == 1
+    let file = files[0]
+    assert file.path == "note.txt" && file.kind is .Modified
+    assert file.old_oid is .Some(_)
+    if file.old_oid is .Some(id) {
+        let store = git.object.Store.open(repo)?
+        let old = store.read_blob(id)?
+        let new = std.sys.Fs.read_text(std.path.join(dir, file.path))?
+        assert old.view_of().eq(BEFORE) && new == AFTER
+        let diff_data = git.diff.diff_blobs(old.view_of(), new, 1)
+        assert !diff_data.is_binary && diff_data.hunks.len() == 1
+        assert diff_data.stats.added == 1 && diff_data.stats.deleted == 1 && diff_data.stats.equal == 2
+        let patch = git.diff.format_file_patch(
+            file.path, file.old_mode, file.new_mode, file.old_oid, file.new_oid, old.view_of(), new, 1,
+        )
+        let text = std.text.from_utf8_slice(patch.view_of())?
+        assert text.contains("diff --git a/note.txt b/note.txt")
+        assert text.contains("@@ -1,3 +1,3 @@\n start\n-old\n+changed\n end\n")
+    }
+}
+
+test "git_one_file_worktree_diff" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = init_repo("diff")?
+        std.sys.write_text(std.path.join(dir, "note.txt"), AFTER)?
+        check_note(dir)?
+    }
+}
+
+test "git_linked_worktree_own_index_and_shared_refs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = init_repo("original")?
+        let linked = scratch("linked")?
+        let _ = git_cli(dir, ["worktree", "add", "-b", "trial", linked.clone()])?
+        let main = git.open(dir)?
+        let repo = git.discover(linked)?
+        assert repo.git_dir != repo.common_dir
+        assert repo.index_path() != main.index_path()
+        assert git.refs.head_branch(repo)? == .Some("trial")
+        assert git.refs.head_branch(main)? == .Some("main")
+        assert git.refs.resolve_ref(repo, "HEAD")? == git.refs.resolve_ref(main, "refs/heads/trial")?
+        std.sys.write_text(std.path.join(linked, "note.txt"), AFTER)?
+        let entries = git.status.status(repo, git.status.Options.default())?
+        assert entries.len() == 1 && entries[0].xy() == " M" && entries[0].path == "note.txt"
+        assert git.status.status(main, git.status.Options.default())?.len() == 0
+        check_note(linked)?
+    }
+}

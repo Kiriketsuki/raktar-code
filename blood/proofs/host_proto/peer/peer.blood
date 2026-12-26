@@ -1,0 +1,19 @@
+namespace peer
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    try {
+        if mode == "acp" { return agent()? }
+        if mode == "mcp" { return stdio_server()? }
+        if mode == "last" { return final_lines()? }
+        if mode == "hold" { return hold_pipe()? }
+        if mode == "tree" || mode == "leave" || mode == "orphan" { return leader(mode)? }
+        std.sys.Stdio.eprintln("Unknown peer mode")
+        2
+    } catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failed at $path"); 10 },
+        jsonrpc.Error { message, .. } => { std.sys.Stdio.eprintln(message); 11 },
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 14 },
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 15 },
+    }
+}

@@ -100,3 +100,45 @@ priv layer MoveFolder(folder: str, moved: str): GitProcess
         GitProcess.launch(move spec)?
     }
 }
+
+@target(os: "windows")
+test "missing absolute Windows names match Unicode Git spelling before and after staging" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("école[2].txt")?
+        std.sys.write_text(file, "removed\n")?
+        std.sys.write_text(dir.join("école2.txt")?, "other\n")?
+        commit_all(root)?
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.remove(dir.join("école2.txt")?)?
+        let request = diff(dir.join("ÉCOLE[2].TXT")?)
+        let workspace = remote(root)
+        let first = Git.system().file_diff(workspace, request)?
+        assert first.file_change == .Some(FileChange { path: "école[2].txt", change_kind: .Deleted, removed_lines: 1 })
+        assert first.patch.contains("-removed\n") && !first.patch.contains("other")
+        let _ = fixture(root, ["add", "--all"])?
+        assert Git.system().file_diff(workspace, request)? == first
+    }
+}
+
+@target(os: "windows")
+test "a missing absolute Unicode rename source keeps its original Git spelling" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("école")?, "one\ntwo\nthree\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "école", "new"])?
+        let request = DiffRequest { file_path: "new", previous_path: .Some(dir.join("ÉCOLE")?) }
+        let renamed = Git.system().file_diff(remote(root), request)?
+        assert renamed.file_change == .Some(FileChange {
+            path: "new", previous_path: .Some("école"), change_kind: .Renamed,
+        })
+        assert renamed.patch.contains("rename to new\n")
+    }
+}

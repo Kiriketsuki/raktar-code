@@ -50,7 +50,7 @@ priv struct Name {
     path: str,
     resolved: str,
     entry: Option<std.sys.Stat>,
-    match_case: bool,
+    missing_absolute: bool,
 }
 
 priv fn absolute(path: str) -> bool {
@@ -77,10 +77,14 @@ priv fn full_name(root: str, name: str) -> str fails { ReadError } {
     full
 }
 
-priv fn resolve_name(workspace: Workspace, root: str, name: str) -> raktar_paths.ResolvedPath
+priv fn resolve_name(workspace: Workspace, root: str, name: str, full: str) -> raktar_paths.ResolvedPath
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
 {
     if workspace.session is .Remote {
+        // The committed name can have history outside the project even when a link now points inside.
+        if raktar_paths.contains_path_in(std.os.target(), root, full) && !workspace.permits(full, true) {
+            fail .PathOutsideFolder
+        }
         return try {
             raktar_paths.resolve_confined(workspace.folder, root, name, workspace.roots)?
         } catch {
@@ -89,7 +93,6 @@ priv fn resolve_name(workspace: Workspace, root: str, name: str) -> raktar_paths
             _ => fail ReadError.PathOutsideFolder,
         }
     }
-    let full = full_name(root, name)?
     let .Ok(real) = try raktar_paths.resolve_path(workspace.folder, full) else { fail .PathOutsideRepository }
     if absolute(name) && !raktar_paths.contains_path_in(std.os.target(), root, real.path) {
         fail .PathOutsideRepository
@@ -100,14 +103,18 @@ priv fn resolve_name(workspace: Workspace, root: str, name: str) -> raktar_paths
 priv fn git_name(workspace: Workspace, root: str, input: str) -> Name
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
 {
-    let real = resolve_name(workspace, root, input)?
+    let .Ok(literal) = try full_name(root, input) else {
+        if workspace.session is .Remote { fail .PathOutsideFolder }
+        fail .PathOutsideRepository
+    }
+    let real = resolve_name(workspace, root, input, literal)?
     // Git compares a relative symlink itself. An absolute name identifies its resolved target.
-    let full = if absolute(input) { real.path.clone() } else { full_name(root, input)? }
+    let full = if absolute(input) { real.path.clone() } else { literal }
     let relative = std.path.relative_in(std.path.host_flavor(), root, full)
     let path = if std.os.target() is .Windows { relative.replace("\\", "/") } else { relative }
     let entry = if absolute(input) { real.entry } else { literal_entry(full)? }
     let missing_absolute = std.os.target() is .Windows && absolute(input) && entry.is_none()
-    Name { path, resolved: real.path, entry, match_case: !missing_absolute }
+    Name { path, resolved: real.path, entry, missing_absolute }
 }
 
 priv fn literal_entry(full: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { ReadError } {

@@ -175,3 +175,57 @@ test "only untracked files larger than 256 MiB are skipped" {
         assert large.is_truncated && large.file_change.is_none() && large.patch.is_empty()
     }
 }
+
+test "a file replacing a directory excludes deleted children from its patch" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let names: Vec<str> = ["node", "node[1]"]
+        if !(std.os.target() is .Windows) {
+            for name in ["*", "?", ":name", "x\\y"] { names.push(name.clone()) }
+        }
+        for name in names {
+            std.sys.Fs.create_dir(dir.join(name)?)?
+            std.sys.write_text(dir.join("$name/child")?, "private child\nsecond line\n")?
+        }
+        commit_all(root)?
+        for name in names {
+            std.sys.Fs.remove_tree(dir.join(name)?)?
+            std.sys.write_text(dir.join(name)?, "new file\n")?
+        }
+        let _ = fixture(root, ["add", "--all"])?
+        for name in names {
+            let result = Git.system().file_diff(remote(root), diff(name))?
+            assert result.file_change == .Some(FileChange { path: name.clone(), change_kind: .Added, added_lines: 1 })
+            assert result.patch.contains("+new file\n") && !result.is_truncated
+            assert result.patch.split("diff --git ").len() == 2
+            assert !result.patch.contains("child")
+        }
+    }
+}
+
+test "white space mode ignores inserted and removed blank lines in counts and patches" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "top\nbottom\n\nend\n")?
+        commit_all(root)?
+        let workspace = project(root)
+        let git = Git.system()
+        let ignore = DiffRequest { file_path: "doc", ignore_white_space: true }
+        for content in ["top\n   \nbottom\n\nend\n", "top\n\nbottom\n\nend\n", "top\nbottom\nend\n"] {
+            std.sys.write_text(file, content)?
+            assert git.file_diff(workspace, diff("doc"))?.file_change.is_some()
+            assert_empty(git.file_diff(workspace, ignore)?)
+        }
+        std.sys.write_text(file, "top\n \t\nbottom\n\nend\nextra\n")?
+        let mixed = git.file_diff(workspace, ignore)?
+        assert mixed.file_change == .Some(FileChange { path: "doc", change_kind: .Changed, added_lines: 1 })
+        assert mixed.patch.contains("+extra\n") && !mixed.patch.contains("+ \t\n")
+    }
+}

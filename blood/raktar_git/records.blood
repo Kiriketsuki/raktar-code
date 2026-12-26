@@ -36,10 +36,15 @@ priv fn status_byte(code: u8) -> bool {
     }
 }
 
-priv fn status_files(text: str) -> Vec<ChangedFile> fails { ReadError } {
+priv struct StatusList {
+    files: Vec<ChangedFile> = [],
+    positions: Map<str, u64> = Map.new<str, u64>(),
+    origins: Map<str, u64> = Map.new<str, u64>(),
+}
+
+priv fn status_files(text: str) -> StatusList fails { ReadError } {
     let at = 0u64
-    let files: Vec<ChangedFile> = []
-    let seen: Map<str, bool> = Map.new<str, bool>()
+    let list = StatusList {}
     while at < text.len {
         if text.len - at < 4 || text.byte(at + 2) != ' ' { fail .GitError }
         let index = text.byte(at)
@@ -48,14 +53,16 @@ priv fn status_files(text: str) -> Vec<ChangedFile> fails { ReadError } {
         if !(index == '?' && work == '?') && (!status_byte(index) || !status_byte(work)) { fail .GitError }
         at += 3
         let path = field(text, mut at, 0)?
+        let seen = list.positions.lookup_str(path)
         if index == 'R' || index == 'C' || work == 'R' || work == 'C' {
-            let _ = field(text, mut at, 0)?
+            let old = field(text, mut at, 0)?
+            if index == 'R' || work == 'R' { list.origins.insert(old, seen ?? list.files.len()) }
         }
-        if seen.lookup_str(path).is_some() { continue }
-        seen.insert(path.clone(), true)
-        files.push(ChangedFile { path })
+        if seen.is_some() { continue }
+        list.positions.insert(path.clone(), list.files.len())
+        list.files.push(ChangedFile { path })
     }
-    files
+    list
 }
 
 priv fn total(current: u64, count: u64) -> u64 fails { ReadError } {
@@ -64,16 +71,20 @@ priv fn total(current: u64, count: u64) -> u64 fails { ReadError } {
     next
 }
 
-priv fn apply_counts(mut state: RepositoryState, text: str) fails { ReadError } {
-    let positions: Map<str, u64> = Map.new<str, u64>()
-    for i in 0..state.changed_files.len() { positions.insert(state.changed_files[i].path.clone(), i) }
+priv fn apply_counts(mut state: RepositoryState, move list: StatusList, text: str) fails { ReadError } {
     let at = 0u64
     while at < text.len {
         let stat = next_stat(text, mut at)?
-        let .Some(i) = positions.lookup_str(stat.file.path) else { continue }
-        state.changed_files[i].added_lines = stat.file.added_lines
-        state.changed_files[i].removed_lines = stat.file.removed_lines
+        // A rewrite can split a staged rename into a deletion and an addition in diff-index.
+        let row = list.positions.lookup_str(stat.file.path)
+        if stat.previous.is_none() && list.origins.lookup_str(stat.file.path) is .Some(to) {
+            row = .Some(to)
+        }
+        let .Some(i) = row else { continue }
+        list.files[i].added_lines = total(list.files[i].added_lines, stat.file.added_lines)?
+        list.files[i].removed_lines = total(list.files[i].removed_lines, stat.file.removed_lines)?
     }
+    state.changed_files = move list.files
     for file in state.changed_files {
         state.added_lines = total(state.added_lines, file.added_lines)?
         state.removed_lines = total(state.removed_lines, file.removed_lines)?

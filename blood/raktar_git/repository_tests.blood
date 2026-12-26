@@ -129,3 +129,25 @@ test "a held index lock rejects the entire state read" {
         assert std.sys.Fs.read_text(dir.join(".git/index.lock")?)? == "busy"
     }
 }
+
+test "a staged rename followed by a rewrite counts the old removals once" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("old")?, "one\ntwo\nthree\nfour\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "old", "new"])?
+        std.sys.write_text(dir.join("new")?, "rewrite\n")?
+        let state = Git.system().repository_state(project(root))?
+        assert state.changed_files.len() == 1
+        assert state.changed_files[0] == ChangedFile { path: "new", added_lines: 1, removed_lines: 4 }
+        assert state.added_lines == 1 && state.removed_lines == 4
+        std.sys.write_text(dir.join("old")?, "untracked\n")?
+        let again = Git.system().repository_state(project(root))?
+        assert again.changed_files.len() == 2 && again.changed_files[0] == state.changed_files[0]
+        assert again.changed_files[1] == ChangedFile { path: "old" }
+        assert again.added_lines == 1 && again.removed_lines == 4
+    }
+}

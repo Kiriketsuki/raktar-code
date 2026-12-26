@@ -25,8 +25,8 @@ It supplies a `Workspace` with the absolute request folder, session kind, projec
 Supply `DiffRequest.file_path` as a literal name from the repository root or as an absolute path.
 For a rename, supply `previous_path` too.
 The default comparison includes white space.
-Set `ignore_white_space` to ignore changes in white space.
-A remote read checks both paths against the project roots.
+With `ignore_white_space`, the comparison skips spacing changes and inserted or removed blank lines.
+For both file names, a remote read checks the repository path and its resolved target against the project roots.
 Use `ReadError.reason()` to send a refusal without a path or Git diagnostic.
 
 ## Limits
@@ -36,7 +36,7 @@ Each query has 30 seconds and a separate byte limit for each output stream.
 | Query | Bytes per stream | Result on overflow |
 | --- | ---: | --- |
 | Repository and index paths, branch, commit and settings | 1,000,000 | The read fails. |
-| Status and line counts | 16,777,216 | The read fails. |
+| Status, line counts and deleted names on Windows | 16,777,216 | The read fails. |
 | Untracked files | 16,777,216 | The read keeps only the tracked patch. |
 | Patch | 1,048,576 | The read cuts each stream separately. |
 

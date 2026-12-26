@@ -15,13 +15,11 @@ priv struct Comparison {
     source: Source,
 }
 
-priv fn pathspec(name: Name) -> str {
-    let path = name.path
-    if name.match_case { ":(literal)$path" } else { ":(icase,literal)$path" }
-}
-
-priv fn matches_name(name: Name, path: str) -> bool {
-    name.path == path || (!name.match_case && std.text.eq_fold(name.path, path))
+priv fn select_file(mut args: Vec<str>, path: str) {
+    args.push(":(literal)$path")
+    // A literal Git name also selects descendants. A trailing slash alone can hide a submodule.
+    let escaped = path.replace("\\", "\\\\").replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+    args.push(":(exclude,glob)$escaped/**")
 }
 
 priv fn scan(git: Git, root: str, file: Name) -> Source needs { GitHost } {
@@ -45,7 +43,10 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
         "diff", "--no-ext-diff", "--no-textconv", "--no-color",
         "--src-prefix=a/", "--dst-prefix=b/", "-M",
     ]
-    if compare.ignore_white_space { args.push("-w") }
+    if compare.ignore_white_space {
+        args.push("-w")
+        args.push("--ignore-blank-lines")
+    }
     if kind is .Patch {
         args.push("--patch")
     } else {
@@ -61,8 +62,8 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
     } else {
         args.push(compare.base.clone())
         args.push("--")
-        if compare.previous is .Some(old) { args.push(pathspec(old)) }
-        args.push(pathspec(compare.current))
+        if compare.previous is .Some(old) { select_file(mut args, old.path) }
+        select_file(mut args, compare.current.path)
     }
     args
 }
@@ -84,12 +85,12 @@ priv fn selected_stat(compare: Comparison, text: str) -> Option<StatRecord> fail
         if compare.source is .Untracked && compare.current.path == "-" && record.file.path == "./-" {
             record.file.path = "-"
         }
-        if !matches_name(compare.current, record.file.path) { continue }
+        if compare.current.path != record.file.path { continue }
         if compare.source is .Untracked {
             record.previous = .None
         } else if record.previous is .Some(previous) {
             let .Some(old) = compare.previous else { fail .GitError }
-            if !matches_name(old, previous) { fail .GitError }
+            if old.path != previous { fail .GitError }
         }
         if selected.is_some() { fail .GitError }
         selected = .Some(move record)
@@ -122,16 +123,7 @@ priv fn one_diff(git: Git, move compare: Comparison, counts: Reply) -> FileDiff 
         return FileDiff { is_truncated: partial }
     }
     // A previous name may select a second, unrelated change. Keep it only for a proven rename.
-    compare.current.path = stat.file.path.clone()
-    compare.current.match_case = true
-    if stat.previous is .Some(path) && compare.previous is .Some(old) {
-        let previous = old.clone()
-        previous.path = path.clone()
-        previous.match_case = true
-        compare.previous = .Some(previous)
-    } else {
-        compare.previous = .None
-    }
+    if stat.previous.is_none() { compare.previous = .None }
     let patch = compare_file(git, compare, .Patch)?
     let text = patch_text(compare, move patch.output)
     if partial { return FileDiff { patch: text, is_truncated: true } }
@@ -172,6 +164,7 @@ priv fn read_diff(git: Git, workspace: Workspace, request: DiffRequest) -> FileD
         root: root.clone(), base: comparison_base(program, root)?, current: names.current.clone(), previous,
         ignore_white_space: request.ignore_white_space, source,
     }
+    restore_spelling(program, mut compare)?
     recheck(workspace, root, request, names)?
     let counts = try compare_file(program, compare, .DiffCounts)
     recheck(workspace, root, request, names)?

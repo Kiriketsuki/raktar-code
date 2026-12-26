@@ -160,3 +160,33 @@ test "a broken symlink outside the project hides its target for both names" {
         assert (try Git.system().file_diff(workspace, diff("sub/broken"))) is .Err(.PathOutsideFolder)
     }
 }
+
+test "an inward directory link cannot expose the old tree of a sibling project" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let allowed = dir.join("project")?
+        let sibling = dir.join("sibling")?
+        std.sys.Fs.create_dir(allowed)?
+        std.sys.Fs.create_dir(sibling)?
+        std.sys.write_text(dir.join("project/doc")?, "allowed\n")?
+        std.sys.write_text(dir.join("sibling/doc")?, "outside history\n")?
+        commit_all(root)?
+        std.sys.Fs.remove_tree(sibling)?
+        std.test.make_dir_link(sibling, allowed)?
+        std.sys.write_text(dir.join("project/doc")?, "changed\n")?
+        let workspace = remote(allowed)
+        let git = Git.system()
+        for name in ["sibling/doc", "project/../sibling/doc", dir.join("sibling/doc")?] {
+            assert (try git.file_diff(workspace, diff(name))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "project/doc", previous_path: .Some(name.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+            let original = diff_names(project(root), root, from)?
+            assert (try recheck(workspace, root, from, original)) is .Err(.PathOutsideFolder)
+        }
+        let inside = git.file_diff(workspace, diff("project/doc"))?
+        assert inside.patch.contains("+changed\n") && !inside.patch.contains("outside history")
+    }
+}

@@ -13,15 +13,15 @@ pub fn Git.repository_state(git: Git, workspace: Workspace) -> RepositoryState
     let mode = untracked_mode(program, root)?
     let list = query(program, root, ["status", "--porcelain=v1", "-z", "--renames", mode], .Status)?
     require_success(list)?
+    let changes = status_files(list.output)?
     let state = RepositoryState {
         is_repository: true,
         repository_root: .Some(root.clone()),
         branch_name: branch,
-        changed_files: status_files(list.output)?,
     }
     let args = ["diff-index", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", base, "--"]
     let counts = query(program, root, args, .StateCounts)?
     require_success(counts)?
-    apply_counts(mut state, counts.output)?
+    apply_counts(mut state, move changes, counts.output)?
     state
 }

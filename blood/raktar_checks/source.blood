@@ -30,6 +30,15 @@ priv fn following(tokens: Vec<Token>, i: u64) -> u64 {
     next
 }
 
+priv fn audited_path(code: Code, module: u64) -> bool {
+    if module >= code.tokens.len() { return false }
+    let name = code.tokens[module].text
+    if name != "mem" { return audited(name) }
+    // The core takes an owned value and leaves its default in the same slot.
+    let dot = following(code.tokens, module)
+    at_word(code, dot, ".") && dot + 1 < code.tokens.len() && code.tokens[dot + 1].text == "take"
+}
+
 priv fn keyword(t: Token, word: str) -> bool {
     !t.raw && t.text == word
 }
@@ -65,12 +74,12 @@ priv fn check_pure_token(path: str, code: Code, i: u64) fails { Violation } {
     if at_word(code, i, "provide") { fail Violation.Provide { path: path.clone(), at } }
     let after = following(code.tokens, i)
     if at_word(code, after, ".") && (word == "std" || word == "pkg") {
-        let module = if after + 1 < code.tokens.len() { code.tokens[after + 1].text.clone() } else { "" }
-        if word == "pkg" || !audited(module) {
+        if word == "pkg" || !audited_path(code, after + 1) {
+            let module = if after + 1 < code.tokens.len() { code.tokens[after + 1].text.clone() } else { "" }
             fail Violation.ForbiddenModule { path: path.clone(), at, module: "$word.$module" }
         }
         check_method(path, code, after + 1)?
-        if module == "bytes" {
+        if code.tokens[after + 1].text == "bytes" {
             let dot = following(code.tokens, after + 1)
             if at_word(code, dot, ".") { check_method(path, code, dot + 1)? }
         }

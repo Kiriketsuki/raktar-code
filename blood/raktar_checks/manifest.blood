@@ -1,6 +1,7 @@
 namespace raktar_checks
 
 const TOOLCHAIN: str = "0.0.23"
+const MIN_GRANT_CHAIN: u64 = 2
 
 priv struct Dependency {
     name: str,
@@ -26,6 +27,7 @@ priv fn workspace_members(doc: Document) -> Vec<str> fails { Violation } {
     let record = fields(doc, 0, "Workspace")?
     let pin = if record.contains("toolchain") { text_field(doc, record, "toolchain")? } else { "" }
     if pin != TOOLCHAIN { fail Violation.Toolchain { found: pin } }
+    check_grants(doc, record, "")?
     let members: Vec<str> = []
     for i in elements(doc, required(doc, record, "members")?)? {
         let name = string_at(doc, i)?
@@ -41,6 +43,41 @@ priv fn empty_list(doc: Document, record: Map<str, u64>, key: str) -> bool fails
         return elements(doc, index)?.is_empty()
     }
     false
+}
+
+// A workspace grant starts at the first dependency. A package grant also has a source package.
+priv fn grant_target(doc: Document, grant: Map<str, u64>, source: str) -> str fails { Violation } {
+    let via = elements(doc, required(doc, grant, "via")?)?
+    if via.len() < MIN_GRANT_CHAIN { fail invalid(doc, "via") }
+    let seen: Set<str> = Set.new()
+    let previous = source.clone()
+    for index in via {
+        let member = string_at(doc, index)?
+        if !simple_name(member) || !seen.insert(member.clone()) { fail invalid(doc, "via") }
+        if !previous.is_empty() && (pure(previous) || pure(member)) {
+            fail Violation.Grant { name: previous, target: member }
+        }
+        previous = member
+    }
+    previous
+}
+
+priv fn check_grants(doc: Document, record: Map<str, u64>, source: str) fails { Violation } {
+    let .Some(at) = record.lookup("grants") else { return }
+    let targets: Set<str> = Set.new()
+    for index in elements(doc, at)? {
+        let grant = fields(doc, index, "Grant")?
+        for key in grant.keys() {
+            if !(key is "via" | "caps" | "allow_ffi" | "allow_callbacks") { fail invalid(doc, key) }
+        }
+        let caps = grant.contains("caps") && !empty_list(doc, grant, "caps")?
+        let ffi = grant.contains("allow_ffi") && token(doc, required(doc, grant, "allow_ffi")?) == "true"
+        if !caps && !ffi { fail invalid(doc, "grants") }
+        if !ffi && grant.contains("allow_callbacks") && !empty_list(doc, grant, "allow_callbacks")? {
+            fail invalid(doc, "allow_callbacks")
+        }
+        if !targets.insert(grant_target(doc, grant, source)?) { fail invalid(doc, "grants") }
+    }
 }
 
 priv fn check_pure_manifest(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
@@ -96,6 +133,7 @@ priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Viola
     let name = text_field(doc, record, "name")?
     if name != directory { fail Violation.NameMismatch { name: directory.clone(), found: name } }
     if pure(name) { check_pure_manifest(doc, record, name)? }
+    check_grants(doc, record, name)?
     let deps = dependencies(doc, record, "deps")?
     let test_deps = dependencies(doc, record, "test_deps")?
     PackageInfo { name, deps, test_deps }

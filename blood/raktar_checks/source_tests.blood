@@ -50,6 +50,18 @@ test "audited pure modules and local identifiers stay available" {
     }
 }
 
+test "pure code may take an owned value without access to other memory routines" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", "pub fn drain(mut runs: Vec<u64>) -> Vec<u64> { std.mem.take(mut runs) }")?
+        inspect(FIXTURE)?
+        for path in ["std.mem", "std.mem.volatile_zero_slice", "(std.mem).size_of", "r#std.r#mem.replace"] {
+            source("raktar_core", "pub fn other() { $path }")?
+            assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.mem", .. })
+        }
+    }
+}
+
 test "pure code rejects host modules in production and test files" {
     provide { std.sys.MemFs } {
         fixture(["raktar_messages", "raktar_core"])?

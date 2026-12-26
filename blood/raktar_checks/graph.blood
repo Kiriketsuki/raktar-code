@@ -48,7 +48,7 @@ priv fn check_imports(
     name: str, deps: Vec<Dependency>, tests: bool, allowed: Vec<str>, members: Vec<str>,
 ) fails { Violation } {
     for dep in deps {
-        if pure(name) && dep.grant {
+        if dep.grant && (pure(name) || pure(dep.name)) {
             fail Violation.Grant { name: name.clone(), target: dep.name.clone() }
         }
         if dep.external && !trial(dep.name) && !dep.name.starts_with("raktar_") {

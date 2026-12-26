@@ -105,8 +105,8 @@ jobs:
           tool_key_tests=43
           launch_tests=44
           core_tests=132
-          # Count the 108 workspace guards separately so extra tests cannot hide a missing guard.
-          expected_guards=108
+          # Count the 112 workspace guards separately so extra tests cannot hide a missing guard.
+          expected_guards=112
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + expected_guards))
           run_tests() {
             local expected=$1
@@ -275,7 +275,7 @@ jobs:
               throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 108
+          Test-BloodPackage raktar_checks 112
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

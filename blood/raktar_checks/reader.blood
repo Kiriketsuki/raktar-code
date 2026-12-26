@@ -85,10 +85,9 @@ priv fn validate_type(doc: Document, key: str, at: u64) fails { Violation } {
                 quoted_value(doc, item, key)?
             }
         },
-        "grants" | "batches" => {
-            let kind = if key == "grants" { "Grant" } else { "Batch" }
+        "batches" => {
             for item in elements(doc, at)? {
-                let _ = fields(doc, item, kind)?
+                let _ = fields(doc, item, "Batch")?
             }
         },
         "ffi" => { let _ = fields(doc, at, "Ffi")? },

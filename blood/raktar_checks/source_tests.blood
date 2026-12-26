@@ -1,0 +1,225 @@
+namespace raktar_checks
+
+priv fn source(name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$FIXTURE/$name/nested"
+    std.sys.Fs.make_dir_all(dir)?
+    let file = if name == "raktar_core" { "logic.blood" } else { "logic_tests.blood" }
+    std.sys.write_text("$dir/$file", "namespace $name\n$body")?
+}
+
+test "comments and string contents do not count as code" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        source("raktar_messages", r###"
+            /// std.sys.Clock needs provide @ffi
+            // capture.main() raktar_host.run() "unclosed
+            const QUOTE: u8 = '"'
+            const TEXT: str = "escaped \" std.random and // std.sys"
+            const PATH: str = r"std.ffi \"
+            const RAW: str = r##"extern "std.os" ${std.thread} raktar_core.call()"##
+            const BLOCK: str = """
+                std.net and Random.Live
+                """
+            const BYTES: [u8; 7] = b"std.sys"
+            pub fn nested() -> str { "${std.text.show("std.sys")}" }
+        "###)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "audited pure modules and local identifiers stay available" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", r#"
+            @derive(Copy, Eq, std.Name, std.FromName)
+            pub enum Tag { @std.Name(text: "ok") Success }
+            pub fn parse(s: str) -> Option<Tag> { std.FromName.from_name(s) }
+            pub fn builder(s: std.meta.Schema) -> std.meta.Builder { std.meta.builder(s) }
+            @derive(Copy)
+            pub struct Observation { pub read_at: u64 }
+            pub fn timestamp(fact: Observation) -> u64 { fact.read_at }
+            pub fn capture_id(input: Option<Vec<u8>>) -> std.Result<str, std.Malformed> {
+                let provided = std.bytes.of_str(std.json.encode(input))
+                let random_id = std.num.parse_u64("5") ?? 0u64
+                let needs_input = std.utf16.utf8_to_utf16(std.text.unicode_version())
+                std.Result.Ok(std.text.show(random_id + provided.len() + needs_input.len()))
+            }
+        "#)?
+        assert audited("unicode")
+        inspect(FIXTURE)?
+    }
+}
+
+test "pure code may take an owned value without access to other memory routines" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", "pub fn drain(mut runs: Vec<u64>) -> Vec<u64> { std.mem.take(mut runs) }")?
+        inspect(FIXTURE)?
+        for path in ["std.mem", "std.mem.volatile_zero_slice", "(std.mem).size_of", "r#std.r#mem.replace"] {
+            source("raktar_core", "pub fn other() { $path }")?
+            assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.mem", .. })
+        }
+    }
+}
+
+test "pure code rejects host modules in production and test files" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        let modules: Vec<str> = [
+            "sys", "os", "fs", "io", "net", "time", "clock", "perf", "rand", "random", "sync",
+            "task", "tasks", "thread", "process", "ffi", "crypto", "uuid", "Unsafe", "sim",
+        ]
+        for module in modules {
+            assert !audited(module)
+        }
+        let bodies: Vec<str> = [
+            CLOCK_CALL,
+            "pub fn tick() -> u64 { std.perf.now_ns() }",
+            "pub fn thread() -> u64 { std.perf.thread_id() }",
+            "pub fn target() -> u8 { std.os.target_os() }",
+            "pub fn width() -> u64 { std.tasks.Tasks.width() }",
+        ]
+        for name in ["raktar_messages", "raktar_core"] {
+            for body in bodies {
+                source(name, body)?
+                assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
+            }
+            source(name, "")?
+        }
+    }
+}
+
+test "pure code rejects each implicit prelude effect" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let cases: Vec<(str, str)> = [
+            ("dbg", "pub fn trace(x: u64) -> u64 { dbg(x) }"),
+            ("Mutex", "pub fn locked() -> Mutex<u64> { Mutex.new(1u64) }"),
+            ("Atomic", "pub fn counter() -> Atomic<u64> { Atomic.new(1u64) }"),
+            ("Shared", "pub fn shared() -> Shared<u64> { Shared.new(1u64) }"),
+        ]
+        for (name, body) in cases {
+            source("raktar_core", body)?
+            if (try inspect(FIXTURE)) is .Err(.Effect { word, .. }) {
+                assert word == name
+            } else {
+                std.r#test.fail_msg(body)
+            }
+        }
+    }
+}
+
+test "pure modules cannot supply entropy or read a file descriptor" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        for body in [SECURE_MAP, READ_AT] {
+            source("raktar_core", body)?
+            assert (try inspect(FIXTURE)) is .Err(.Effect { .. })
+        }
+    }
+}
+
+test "pure code rejects native declarations and callbacks" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        for word in ["extern", "ffi", "c_fn", "export", "objc", "indirect", "intrinsic"] {
+            assert native_attribute(word)
+        }
+        let declarations: Vec<str> = [
+            r#"priv extern service Api { fn call() -> i32 = "call"; }"#,
+            r#"@export("hello") pub fn hello() -> i32 { 1 }"#,
+        ]
+        for declaration in declarations {
+            source("raktar_messages", declaration)?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+    }
+}
+
+test "pure code cannot request or supply services" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", CLOCK_NEEDED)?
+        assert (try inspect(FIXTURE)) is .Err(.Needs { .. })
+        source("raktar_core", CLOCK_PROVIDER)?
+        assert (try inspect(FIXTURE)) is .Err(.Provide { .. })
+    }
+}
+
+test "pure code rejects external modules and raw module paths" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        let tokens = lex("path", "pkg.http")?
+        let path = index_code("path", move tokens)?
+        let result = try check_pure_token("path", path, 0)
+        assert result is .Err(.ForbiddenModule { module: "pkg.http", .. })
+        for call in ["r#std.r#sys.Clock.now()", "std // split\n .perf.now_ns()"] {
+            source("raktar_messages", "pub fn tick() -> u64 { $call }")?
+            assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
+        }
+    }
+}
+
+test "string interpolation still executes code" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        source("raktar_messages", r#"priv fn bad() -> str { "now ${std.perf.now_ns()}" }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
+    }
+}
+
+test "direct references must follow the package table" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host", "raktar_core", "raktar_messages"])?
+        for name in ["raktar_messages", "raktar_core"] {
+            source(name, "pub fn fetch() -> u64 { raktar_host.sample() }")?
+            assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_host", .. })
+            source(name, "")?
+        }
+    }
+}
+
+test "source references also require a declared dependency" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        source("raktar_core", "pub fn call() -> u64 { raktar_messages.sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_messages", .. })
+        with_import("raktar_core", "deps", "raktar_messages")?
+        inspect(FIXTURE)?
+    }
+}
+
+test "adapters and pure code cannot call trial packages" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_paths", "raktar_core", "capture", "group_signal", "windows_host"])?
+        for name in ["raktar_paths", "raktar_core"] {
+            for trial in ["capture", "group_signal", "windows_host"] {
+                source(name, "pub fn fetch() -> u64 { $trial.sample() }")?
+                assert (try inspect(FIXTURE)) is .Err(.Trial { .. })
+            }
+            source(name, "")?
+        }
+    }
+}
+
+test "a broken literal or mismatched group fails closed" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        source("raktar_messages", "const VALUE: str = \"broken\nstd.sys.Clock.now()")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        for broken in ["pub fn bad() { ([)] }", "pub fn bad() {", ")", "r#\"unterminated", "r#"] {
+            source("raktar_messages", broken)?
+            assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        }
+    }
+}
+
+test "read errors and invalid source text fail the guard" {
+    provide { std.sys.MemFs } {
+        assert (try inspect(FIXTURE)) is .Err(.Io { .. })
+        fixture(["raktar_messages"])?
+        let path = "$FIXTURE/raktar_messages/bad.blood"
+        std.sys.Fs.write(path, b"\xff")?
+        assert (try inspect(FIXTURE)) is .Err(.Encoding { at: 0, .. })
+    }
+}

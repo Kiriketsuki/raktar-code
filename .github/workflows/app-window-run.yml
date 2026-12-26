@@ -124,6 +124,7 @@ jobs:
             x11-utils \
             x11-xserver-utils \
             xdotool \
+            xclip \
             scrot \
             sway \
             labwc \
@@ -131,6 +132,7 @@ jobs:
             wlrctl \
             grim \
             wtype \
+            wl-clipboard \
             jq
       - name: Install the Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -140,10 +142,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server (debug)
         if: ${{ (inputs.profile || 'debug') == 'debug' }}
-        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example x11_held_key_proof
+        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example linux_walk --example x11_held_key_proof
       - name: Build the app and the server (release)
         if: ${{ inputs.profile == 'release' }}
-        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example x11_held_key_proof
+        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example linux_walk --example x11_held_key_proof
       - name: Run the app in a window on Linux
         shell: bash
         env:

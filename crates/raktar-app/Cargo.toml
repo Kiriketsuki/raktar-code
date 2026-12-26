@@ -52,6 +52,11 @@ path = "examples/linux_package_proof/main.rs"
 test = true
 
 [[example]]
+name = "linux_walk"
+path = "examples/linux_walk/main.rs"
+test = true
+
+[[example]]
 name = "x11_held_key_proof"
 path = "examples/x11_held_key_proof/main.rs"
 test = false

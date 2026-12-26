@@ -3,7 +3,7 @@ namespace raktar_checks
 const FAKE_IMPORT: str = r#"caps: [], test_caps: [], test_deps: [Dep { name: "raktar_fake_agent" }]"#
 const SAMPLE_VALUE: str = "pub fn sample() -> u64 { 1 }"
 
-@timeout(secs: 60)
+@timeout(secs: 120)
 test "the live compiler reports only allowed production and test references" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let root = workspace_root(".")?

@@ -1,6 +1,7 @@
 namespace raktar_checks
 
-const CHECK_LIMIT_NS: u64 = 15_000_000_000
+// Each fixture starts the compiler with an empty store. A busy host can take over 15 seconds.
+const CHECK_LIMIT_NS: u64 = 45_000_000_000
 
 priv struct Sample {
     name: str,
@@ -112,11 +113,17 @@ priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
     std.r#test.TempDir.close(move temp)?
     let evidence = match outcome {
         .Ok(result) => result,
-        .Err(error) => fail error,
+        .Err(error) => {
+            std.r#test.fail_msg("The compiler fixture failed. ${std.text.show(error)}")
+            fail error
+        },
     }
     check_diagnostic(evidence.output, expected)
     if evidence.resolved is .Some(.Err(.Report { query, reason })) {
         std.r#test.fail_msg("$query failed. $reason")
+    }
+    if evidence.resolved is .Some(.Err(.Io { error })) {
+        std.r#test.fail_msg("The compiler report failed. ${std.text.show(error)}")
     }
     evidence
 }

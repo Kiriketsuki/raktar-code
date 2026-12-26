@@ -1,0 +1,129 @@
+namespace raktar_wire
+
+pub const TOO_MANY_PASSES: str = "too-many-passes"
+pub const TOO_MANY_SOCKETS: str = "too-many-sockets"
+pub const WINDOW_FULL: str = "window-full"
+pub const SOCKET_WINDOW_FULL: str = "socket-window-full"
+pub const UNKNOWN_THREAD: str = "unknown-thread"
+pub const INVALID_CURSOR: str = "invalid-cursor"
+pub const PROOF_REQUIRED: str = "proof-required"
+pub const WRONG_PROOF: str = "wrong-proof"
+pub const PROOF_TIME_WINDOW: str = "proof-time-window"
+pub const PROOF_REPLAYED: str = "proof-replayed"
+pub const BAD_SCOPE: str = "bad-scope"
+pub const SCOPE_OUTSIDE_GRANT: str = "scope-outside-grant"
+pub const INVALID_INVITATION: str = "invalid-invitation"
+pub const INVALID_SESSION: str = "invalid-session"
+pub const EXPIRED_SESSION: str = "expired-session"
+pub const REVOKED_ACCESS: str = "revoked-access"
+pub const OWN_SESSION: str = "own-session"
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ErrorTag {
+    Unauthenticated
+    ScopeDenied
+    InvalidRequest
+    NotFound
+    Conflict
+    PayloadTooLarge
+    VersionUnsupported
+    Unavailable
+    InternalError
+}
+
+pub fn ErrorTag.http_status(tag: ErrorTag) -> u64 {
+    match tag {
+        .Unauthenticated => 401
+        .ScopeDenied => 403
+        .InvalidRequest => 400
+        .NotFound => 404
+        .Conflict => 409
+        .PayloadTooLarge => 413
+        .VersionUnsupported => 426
+        .Unavailable => 503
+        .InternalError => 500
+    }
+}
+
+pub fn ErrorTag.retryable(tag: ErrorTag) -> bool {
+    tag is .Unavailable | .InternalError
+}
+
+@derive(std.Json)
+pub struct ErrorDetails {
+    @std.Json(omit_empty: true)
+    pub required_scope: Option<Scope> = .None
+    @std.Json(omit_empty: true)
+    pub reason: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub supported_version: Option<u64> = .None
+}
+
+priv fn check_details(details: std.json.DocNode) fails { ErrorPayload } {
+    if !details.is_object() { fail invalid_request() }
+    if details.get("required_scope") is .Some(scope) && !scope.is_str() { fail invalid_request() }
+    if details.get("reason") is .Some(reason) && !reason.is_str() { fail invalid_request() }
+    if details.get("supported_version") is .Some(version) && version.as_u64() is .None {
+        fail invalid_request()
+    }
+}
+
+pub fn ErrorDetails.encode(details: ErrorDetails) -> str {
+    std.json.encode(details)
+}
+
+pub fn ErrorDetails.decode(text: str) -> ErrorDetails fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    check_details(doc.root())?
+    decode_document<ErrorDetails>(doc)?
+}
+
+pub struct ErrorPayload {
+    pub tag: ErrorTag
+    pub message: str
+    pub details: ErrorDetails = ErrorDetails {}
+}
+
+// Keep retryable out of the public constructor so it cannot disagree with the tag.
+@derive(std.Json)
+priv struct ErrorRecord {
+    tag: ErrorTag
+    message: str
+    retryable: bool
+    @std.Json(omit_empty: true)
+    details: Option<ErrorDetails>
+}
+
+pub fn ErrorPayload.encode(error: ErrorPayload) -> str {
+    let d = error.details
+    let present = d.reason is .Some(_) || d.required_scope is .Some(_) || d.supported_version is .Some(_)
+    std.json.encode(ErrorRecord {
+        tag: error.tag
+        message: error.message.clone()
+        retryable: error.tag.retryable()
+        details: if present { .Some(d.clone()) } else { .None }
+    })
+}
+
+pub fn ErrorPayload.decode(text: str) -> ErrorPayload fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    let root = doc.root()
+    if root.get("tag") is .Some(tag) && !tag.is_str() { fail invalid_request() }
+    if root.get("details") is .Some(details) { check_details(details)? }
+    let record = decode_document<ErrorRecord>(doc)?
+    if record.retryable != record.tag.retryable() { fail invalid_request() }
+    ErrorPayload {
+        tag: record.tag
+        message: record.message
+        details: record.details ?? ErrorDetails {}
+    }
+}
+
+priv fn invalid_request() -> ErrorPayload {
+    ErrorPayload { tag: .InvalidRequest, message: "The request is invalid." }
+}
+
+priv fn invalid_reason(reason: str) -> ErrorPayload {
+    ErrorPayload { details: ErrorDetails { reason: .Some(reason.clone()) }, ..invalid_request() }
+}

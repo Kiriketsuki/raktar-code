@@ -1,0 +1,67 @@
+namespace raktar_wire
+
+test "local and standard scope order" {
+    let names = ["state-read", "state-operate", "settings-update", "providers-configure",
+                 "files-read", "sessions-read", "sessions-manage"]
+    assert SLICE1_SCOPES.len() == 5
+    assert STANDARD_GRANT_SCOPES.len() == names.len()
+    for i in 0u64..names.len() {
+        let scope = STANDARD_GRANT_SCOPES[i]
+        assert scope.name() == names[i]
+        assert Scope.parse(names[i]) is .Some(parsed) && parsed == scope
+        if i < SLICE1_SCOPES.len() { assert SLICE1_SCOPES[i] == scope }
+    }
+    assert Scope.parse("state_read") is .None
+    assert Scope.parse("State-Read") is .None
+}
+
+test "remote start takes the distinct overlap in request order" {
+    let grant = [Scope.StateRead, Scope.FilesRead]
+    let names = ["files-read", "unknown", "files-read", "state-operate", "state-read"]
+    let requested = parse_requested_scopes(names)?
+    assert requested.len() == 3
+    let scopes = intersect_scopes(requested, grant)?
+    assert scopes.len() == 2
+    assert scopes[0] is .FilesRead && scopes[1] is .StateRead
+    assert (try intersect_scopes([Scope.SessionsRead], grant)) is .Err(e) &&
+        e.details.reason is .Some(reason) && reason == SCOPE_OUTSIDE_GRANT
+}
+
+test "omitted remote scopes take the invitation grant" {
+    let grant = [Scope.FilesRead, Scope.StateRead]
+    let granted = remote_scopes(.None, grant)?
+    assert granted.len() == 2 && granted[0] is .FilesRead && granted[1] is .StateRead
+    let names: Vec<str> = ["state-read", "future", "state-read"]
+    let overlap = remote_scopes(.Some(names), grant)?
+    assert overlap.len() == 1 && overlap[0] is .StateRead
+    let empty: Vec<str> = []
+    assert (try remote_scopes(.Some(empty), grant)) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+}
+
+test "empty or wholly unknown remote scope lists fail before overlap" {
+    let empty: Vec<str> = []
+    assert (try parse_requested_scopes(empty)) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+    assert (try parse_requested_scopes(["x"])) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+}
+
+test "invitation checks every name before caller grants" {
+    let held = [Scope.StateRead, Scope.SessionsManage]
+    let empty: Vec<str> = []
+    assert (try invitation_scopes(.Some(empty), held)) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+    let duplicate: Vec<str> = ["files-read", "files-read"]
+    assert (try invitation_scopes(.Some(duplicate), held)) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+    let unknown: Vec<str> = ["files-read", "other"]
+    assert (try invitation_scopes(.Some(unknown), held)) is .Err(e) && e.details.reason == .Some(BAD_SCOPE)
+}
+
+test "invitation reports the first missing grant" {
+    let held = [Scope.StateRead, Scope.SessionsManage]
+    assert (try invitation_scopes(.None, held)) is .Err(e) &&
+        e.tag is .ScopeDenied && e.details.required_scope == .Some(.StateOperate)
+    let names: Vec<str> = ["files-read", "sessions-read"]
+    assert (try invitation_scopes(.Some(names), held)) is .Err(e) &&
+        e.tag is .ScopeDenied && e.details.required_scope == .Some(.FilesRead)
+    assert invitation_scopes(.None, STANDARD_GRANT_SCOPES)?.len() == 7
+    let explicit: Vec<str> = ["state-read"]
+    assert invitation_scopes(.Some(explicit), held)?[0] is .StateRead
+}

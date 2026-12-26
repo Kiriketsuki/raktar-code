@@ -1,0 +1,102 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum CatalogLocation { Active, Retired, Archived }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum AccessUpdateKind { Invitation, Session }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum AccessUpdateType { Added, Changed, Removed }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum EnvironmentUpdatePart {
+    EnvironmentProfile
+    ServerSettings
+    KeyboardBindings
+    ProviderRecords
+    LocalAgentSettings
+    StartupReport
+    ReportedAddresses
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum DeviceKind { Desktop, Mobile, Tablet, Bot, Unknown }
+
+pub fn DeviceKind.parse(name: Option<str>) -> DeviceKind fails { ErrorPayload } {
+    let .Some(value) = name else { return .Unknown }
+    match value {
+        "desktop" => .Desktop
+        "mobile" => .Mobile
+        "tablet" => .Tablet
+        "bot" => .Bot
+        "unknown" => .Unknown
+        _ => fail invalid_request()
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum TextTargetKind { Message, ActivityItem, Plan }
+
+@derive(std.Json)
+pub struct TextChunk {
+    pub target_kind: TextTargetKind
+    pub target_id: str
+    pub offset: u64
+    pub chunk: str
+    pub recorded_at: str
+    @std.Json(rename: "final", omit_empty: true)
+    pub is_final: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub updated_at: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub pair_updated_at: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TextUpdate {
+    pub cursor: Cursor
+    pub text_chunk: TextChunk
+}
+
+// JSON null cannot stand for an absent typed field.
+priv fn check_chunk_fields(chunk: std.json.DocNode) fails { ErrorPayload } {
+    if chunk.get("final") is .Some(flag) && !flag.is_bool() { fail invalid_request() }
+    for key in ["target_kind", "updated_at", "pair_updated_at"] {
+        if chunk.get(key) is .Some(value) && !value.is_str() { fail invalid_request() }
+    }
+}
+
+priv fn check_chunk_times(chunk: TextChunk) fails { ErrorPayload } {
+    if trim_whitespace(chunk.recorded_at).is_empty() { fail invalid_request() }
+    if chunk.updated_at is .Some(time) && trim_whitespace(time).is_empty() { fail invalid_request() }
+    if chunk.pair_updated_at is .Some(time) && trim_whitespace(time).is_empty() { fail invalid_request() }
+}
+
+pub fn TextUpdate.decode(text: str) -> TextUpdate fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    let root = doc.root()
+    check_cursor_field(root)?
+    if root.get("event") is .Some(_) { fail invalid_request() }
+    let .Some(chunk) = root.get("text_chunk") else { fail invalid_request() }
+    check_chunk_fields(chunk)?
+    let update = decode_document<TextUpdate>(doc)?
+    check_chunk_times(update.text_chunk)?
+    let id = validate_id(update.text_chunk.target_id)?
+    update.text_chunk.target_id = id
+    update
+}
+
+pub fn TextUpdate.encode(update: TextUpdate) -> str fails { ErrorPayload } {
+    check_chunk_times(update.text_chunk)?
+    let id = validate_id(update.text_chunk.target_id)?
+    if id == update.text_chunk.target_id { return std.json.encode(update) }
+    let chunk = TextChunk { target_id: id, ..update.text_chunk.clone() }
+    std.json.encode(TextUpdate { cursor: update.cursor, text_chunk: chunk })
+}

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["capture", "group_signal", "windows_host", "raktar_store"]
+    members: ["capture", "group_signal", "windows_host", "raktar_addresses", "raktar_wire", "raktar_store"]
     toolchain: "0.0.23"
 }

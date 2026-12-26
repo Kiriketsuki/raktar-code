@@ -1,0 +1,48 @@
+namespace raktar_core
+
+priv fn caller() -> raktar_messages.ToolCaller {
+    raktar_messages.ToolCaller { thread_id: "t", provider_id: "local", repeat_id: .Some(" key ") }
+}
+
+priv fn create_call(first: Option<str>) -> raktar_messages.CommandBody {
+    .ToolCreateThread {
+        caller: caller(), project_id: .None, title: "  \n  Child \nTitle", provider_id: .None, model: .None,
+        permission_mode: .None, work_style: .None, first_message: first.clone(),
+    }
+}
+
+priv fn named_call(provider: Option<str>, model: Option<str>, permission: Option<raktar_messages.PermissionMode>) -> raktar_messages.CommandBody {
+    .ToolCreateThread {
+        caller: caller(), project_id: .None, title: "Child", provider_id: provider.clone(), model: model.clone(),
+        permission_mode: permission, work_style: .None, first_message: .None,
+    }
+}
+
+priv fn write_call(target: str, text: str, delivery: raktar_messages.DeliveryChoice) -> raktar_messages.CommandBody {
+    .ToolSendMessage { caller: caller(), thread_id: target.clone(), text: text.clone(), delivery }
+}
+
+priv fn stop_call(target: str, reason: Option<str>) -> raktar_messages.CommandBody {
+    .ToolStopThread { caller: caller(), thread_id: target.clone(), reason: reason.clone() }
+}
+
+priv fn admitted(state: CoreState, body: raktar_messages.CommandBody, input: DecisionFacts) -> CallPlan fails { DecisionError } {
+    admit_call(state, raktar_messages.Command { command_id: "call", body: body.clone() }, input)?
+}
+
+priv fn paired() -> CoreState fails { DecisionError } {
+    let created = command(running_state()?, create_input("other", .None), facts(5))?
+    created.state
+}
+
+priv fn caller_send(target: str) -> raktar_messages.CommandBody {
+    write_call(target, "  Text  ", .Automatic)
+}
+
+priv fn higher() -> raktar_messages.CommandBody {
+    .SetThreadPermissionMode { thread_id: "other", permission_mode: .Unrestricted }
+}
+
+priv fn lowered() -> raktar_messages.CommandBody {
+    .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+}

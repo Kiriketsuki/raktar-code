@@ -1,0 +1,140 @@
+namespace raktar_core
+
+priv fn rule(action: str, chord: str, condition: Option<str>) -> raktar_messages.KeyboardBindingRule {
+    raktar_messages.KeyboardBindingRule { action: action.clone(), chord: chord.clone(), condition: condition.clone() }
+}
+
+priv fn key_rule(chord: str) -> raktar_messages.KeyboardBindingRule {
+    rule("new_thread", chord, .Some("!terminal"))
+}
+
+priv fn binding_save(value: raktar_messages.KeyboardBindingRule, replaces: Option<raktar_messages.KeyboardBindingRule>) -> raktar_messages.CommandBody {
+    .SaveKeyboardBinding { rule: value.clone(), replaces: replaces.clone() }
+}
+
+priv fn filled(count: u64) -> CoreState {
+    let state = CoreState {}
+    for i in 0..count { state.bindings.push(rule("stop_work", "F$i", .None)) }
+    state
+}
+
+test "the_six_defaults_cover_five_actions_with_the_expected_conditions" {
+    let list = effective_bindings([])
+    assert list.problems.is_empty() && list.rules.len() == 6
+    assert list.rules[0] == rule("sidebar_show_hide", "Primary+B", .None)
+    assert list.rules[1] == rule("work_panel_show_hide", "Primary+Alt+B", .None)
+    assert list.rules[2] == rule("close_panel_tab", "Primary+W", .Some("!terminal"))
+    assert list.rules[3].action == "stop_work" && list.rules[3].chord == "Escape"
+    assert list.rules[4] == key_rule("Primary+N") && list.rules[5] == key_rule("Primary+Shift+O")
+    assert binding_action(list, "Control+N", [], false) == .Some("new_thread")
+    assert binding_action(list, "Command+N", ["terminal"], true) is .None
+    assert binding_action(list, "Escape", [], false) == .Some("stop_work")
+    for name in ["editable", "work_panel", "terminal"] {
+        assert binding_action(list, "Escape", [name.clone()], false) is .None
+    }
+    assert binding_action(list, "Escape", ["editable", "empty_composer"], false) == .Some("stop_work")
+}
+
+test "effective_bindings_drop_from_the_start_and_resolve_the_last_platform_match" {
+    let list = effective_bindings(filled(253).bindings)
+    assert list.rules.len() == 256
+    assert list.rules[0].chord == "Primary+W" && list.rules[2].chord == "Primary+Shift+O"
+    assert effective_bindings(filled(256).bindings).rules[0].chord == "F0"
+    let overlap = effective_bindings([key_rule("Primary+K"), rule("stop_work", "Control+K", .None)])
+    assert binding_action(overlap, "Control+K", [], false) == .Some("stop_work")
+    assert binding_action(overlap, "Command+K", [], true) == .Some("new_thread")
+}
+
+test "the_first_save_preserves_other_defaults_and_each_reset_moves_one_rule_to_the_end" {
+    let n = key_rule("Primary+N")
+    let o = key_rule("Primary+Shift+O")
+    let k = key_rule("Primary+K")
+    let l = key_rule("Primary+L")
+    let extra = command(CoreState {}, binding_save(k, .None), facts(1))?
+    assert extra.state.bindings == [n.clone(), o.clone(), k.clone()]
+    let first = command(CoreState {}, binding_save(k, .Some(n.clone())), facts(1))?
+    assert first.state.bindings == [o.clone(), k.clone()]
+    let second = command(first.state, binding_save(l, .Some(o.clone())), facts(2))?
+    assert second.state.bindings == [k.clone(), l.clone()]
+    assert reset_rule(second.state.bindings, "new_thread") == .Some(n.clone())
+    let reset = raktar_messages.CommandBody.ResetKeyboardBinding { rule: n.clone(), replaces: k.clone() }
+    let third = command(second.state, reset, facts(3))?
+    assert third.state.bindings == [l.clone(), n.clone()]
+    assert reset_rule(third.state.bindings, "new_thread") == .Some(o.clone())
+    let final_reset = raktar_messages.CommandBody.ResetKeyboardBinding { rule: o.clone(), replaces: l }
+    let fourth = command(third.state, final_reset, facts(4))?
+    assert fourth.state.bindings == [n.clone(), o.clone()]
+    assert reset_rule(fourth.state.bindings, "new_thread") == .Some(n.clone())
+    assert_commit(second.state, third, 3)?
+}
+
+test "equality_ignores_modifier_order_case_and_redundant_brackets_only" {
+    let left = rule("new_thread", "Control+Shift+Ö", .Some("(a && (!b || c))"))
+    let right = rule("new_thread", "shift+control+ö", .Some("((a)) and (not b or (c))"))
+    assert same_binding(left, right)
+    assert !same_binding(left, rule("new_thread", "Control+Shift+Ö", .Some("(!b || c) && a")))
+    assert !same_binding(left, rule("new_thread", "Control+Shift+Ö", .Some("a && !b || c")))
+    let state = CoreState {}
+    state.bindings = [left.clone(), key_rule("F2")]
+    let repeated = command(state, binding_save(right, .None), facts(1))?
+    assert repeated.state.bindings == [key_rule("F2"), right.clone()]
+}
+
+test "the_full_list_refuses_default_insertion_but_otherwise_drops_the_oldest" {
+    let edit = binding_save(key_rule("Primary+K"), .Some(key_rule("Primary+N")))
+    let fits = command(filled(254), edit, facts(1))?
+    assert fits.state.bindings.len() == 256 && fits.state.bindings[0].chord == "Primary+Shift+O"
+    let full = rejection(filled(255), edit, facts(1))?
+    assert full.error.tag == .Conflict && full.error.details.reason == .BindingListFull
+    let dropped = command(filled(256), edit, facts(1))?
+    assert dropped.dropped_bindings == 1 && dropped.state.bindings[0].chord == "F1"
+    assert dropped.state.bindings.len() == 256 && dropped.state.bindings[255].chord == "Primary+K"
+}
+
+test "unreadable_rules_keep_their_places_and_never_replace_a_default" {
+    let bad = key_rule("Control+K+L")
+    let first = command(CoreState {}, binding_save(bad, .None), facts(1))?
+    assert first.state.bindings == [bad.clone()]
+    let again = command(first.state, binding_save(bad, .Some(bad.clone())), facts(2))?
+    assert again.state.bindings.len() == 2
+    let .Some(.KeyboardBindings(list)) = again.reply else { fail raktar_messages.CodecError.InvalidShape }
+    assert list.rules == default_bindings() && list.problems.len() == 2
+    assert list.problems[0].place == 0 && list.problems[1].place == 1
+    assert list.problems[1].message.contains("new_thread") && list.problems[1].message.contains("Control+K+L")
+    assert list.problems[1].message.contains("chord")
+    let unknown = rule("later", "F7", .None)
+    let problem = effective_bindings([unknown]).problems[0].clone()
+    assert problem.message.contains("action")
+    assert_commit(first.state, again, 2)?
+}
+
+test "the_chord_and_condition_grammars_have_separate_bounds" {
+    let all = rule("stop_work", "Primary+Command+Control+Shift+Alt+K", .Some("a or (b and not c)"))
+    assert effective_bindings([all]).problems.is_empty()
+    let open = copies("(", 64)
+    let close = copies(")", 64)
+    let nots = copies("!", 64)
+    for text in ["${open}a$close", "${nots}a"] {
+        assert effective_bindings([rule("stop_work", "K", .Some(text.clone()))]).problems.is_empty()
+    }
+    for text in ["(${open}a$close)", "!${nots}a", "(", "a &&", "a b", "a)", "()", "a || !"] {
+        let result = command(CoreState {}, binding_save(rule("stop_work", "K", .Some(text.clone())), .None), facts(1))?
+        let list = effective_bindings(result.state.bindings)
+        assert list.problems.len() == 1 && list.problems[0].message.contains("condition")
+    }
+    for chord in ["Primary+Alt", "A+B", "Control++K"] {
+        assert effective_bindings([key_rule(chord)]).problems.len() == 1
+    }
+}
+
+test "binding_validation_checks_both_rules_before_capacity_and_keeps_the_action_exact" {
+    let valid = key_rule("Primary+K")
+    for invalid in [key_rule(" "), key_rule(copies("𐐀", 33)), rule("new_thread", "M", .Some(copies("x", 257))),
+        rule("NEW_THREAD", "M", .None), rule(" new_thread", "M", .None)] {
+        assert rejection(filled(255), binding_save(invalid, .None), facts(1))?.error.tag == .InvalidRequest
+        assert rejection(CoreState {}, binding_save(valid, .Some(invalid.clone())), facts(1))?.error.tag == .InvalidRequest
+    }
+    let trimmed = rule("new_thread", "  Primary+K\t", .Some(" !terminal "))
+    let result = command(bad_file()?, binding_save(trimmed, .None), facts(1))?
+    assert result.state.bindings[2] == valid && result.state.rejected
+}

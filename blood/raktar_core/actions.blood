@@ -1,0 +1,59 @@
+namespace raktar_core
+
+priv const FIRST_DELAY_MS: i64 = 100
+priv const MAX_DELAY_MS: i64 = 30_000
+priv const ATTEMPT_LIMIT: u64 = 5
+
+pub fn retry_delay_ms(failures: u64) -> i64 {
+    let delay = FIRST_DELAY_MS
+    let count: u64 = 1
+    while count < failures && delay < MAX_DELAY_MS {
+        delay *= 2
+        count += 1
+    }
+    std.num.min(delay, MAX_DELAY_MS)
+}
+
+pub fn should_retry(kind: raktar_messages.ActionKind, failures: u64) -> bool {
+    kind.is_start_run() || (kind.is_process_bound() && failures < ATTEMPT_LIMIT)
+}
+
+pub fn restart_action(kind: raktar_messages.ActionKind, status: raktar_messages.ActionStatus) -> raktar_messages.ActionStatus {
+    if !(status is .Running | .Pending) { return status }
+    if kind.is_repeatable() { return .Pending }
+    if kind.is_process_bound() { return .Cancelled }
+    .Failed
+}
+
+// A later stop has priority only if it can pass every intervening action.
+pub fn action_eligible(actions: Vec<raktar_messages.FollowUpAction>, index: u64, now: i64) -> bool {
+    if index >= actions.len() { return false }
+    let action = actions[index]
+    if action.status != .Pending || action.available_at > now { return false }
+    let stop = action.request is .StopTurn(_)
+    let can_pass = action.request is .SteerTurn(_)
+    for i in 0..actions.len() {
+        let other = actions[i]
+        if i == index || other.thread_id != action.thread_id { continue }
+        if !(other.status is .Pending | .Running) { continue }
+        if stop && other.request is .SteerTurn(_) { continue }
+        if i < index || other.status == .Running { return false }
+        if can_pass && other.request is .StopTurn(_) { return false }
+        if !(other.request is .SteerTurn(_)) { can_pass = false }
+    }
+    true
+}
+
+pub fn cancels(selection: Cancellation, action: raktar_messages.FollowUpAction) -> bool {
+    if !(action.status is .Pending | .Running) { return false }
+    match selection {
+        .StartAttempt(id) => action.request is .StartTurn(start) && start.attempt_id == id,
+        .ThreadStarts(id) => action.thread_id == id && action.request is .StartTurn(_),
+        .Turn { run_id, turn_id } => match action.request {
+            .SteerTurn(steer) => steer.run_id == run_id && steer.turn_id == turn_id,
+            .StopTurn(stop) => stop.run_id == run_id && stop.turn_id == turn_id,
+            _ => false,
+        },
+        .OldProcess => action.kind().is_process_bound(),
+    }
+}

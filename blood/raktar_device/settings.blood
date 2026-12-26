@@ -1,0 +1,98 @@
+namespace raktar_device
+
+priv const WELCOME_FILE: str = "welcome.json"
+priv const EXPOSURE_FILE: str = "exposure.json"
+priv const DEFAULT_LINK_FILE: str = "default-link.json"
+priv const LOCAL_PIN_FILE: str = "local-pin.json"
+priv const LAST_CHOICE_FILE: str = "last-choice.json"
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct WelcomeState { pub welcome_completed: bool }
+
+@derive(Copy, Eq, std.Json)
+pub enum ExposureMode { Loopback, Network }
+
+@derive(Copy, Eq, std.Json)
+pub enum DefaultLinkClass { Loopback, LocalNetwork, Tailnet }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DefaultLinkAddress { pub address: Option<DefaultLinkClass> }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LocalEnvironmentPin { pub pinned: bool }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LastProviderChoice { pub configured_provider: str, pub model: str }
+
+pub fn DeviceStore.load_welcome(store: DeviceStore) -> WelcomeState
+    needs { std.sys.Fs } fails { DeviceError } {
+    load_record<WelcomeState>(store, WELCOME_FILE)? ?? WelcomeState { welcome_completed: false }
+}
+
+pub fn DeviceStore.save_welcome(store: DeviceStore, state: WelcomeState)
+    needs { std.sys.Fs } fails { DeviceError } {
+    save_record(store, WELCOME_FILE, state)?
+}
+
+pub fn DeviceStore.load_exposure(store: DeviceStore) -> ExposureMode
+    needs { std.sys.Fs } fails { DeviceError } {
+    load_record<ExposureMode>(store, EXPOSURE_FILE)? ?? .Loopback
+}
+
+pub fn DeviceStore.save_exposure(store: DeviceStore, mode: ExposureMode)
+    needs { std.sys.Fs } fails { DeviceError } {
+    save_record(store, EXPOSURE_FILE, mode)?
+}
+
+pub fn DefaultLinkAddress.preferred_index(link: DefaultLinkAddress, reachable: [DefaultLinkClass])
+    -> Option<u64> {
+    let local: Option<u64> = .None
+    let other: Option<u64> = .None
+    for i in 0..reachable.len {
+        if link.address == .Some(reachable[i]) { return .Some(i) }
+        if local.is_none() && reachable[i] == .LocalNetwork { local = .Some(i) }
+        if other.is_none() && reachable[i] != .Loopback { other = .Some(i) }
+    }
+    if local.is_some() { local } else { other }
+}
+
+pub fn DeviceStore.load_default_link(store: DeviceStore) -> DefaultLinkAddress
+    needs { std.sys.Fs } fails { DeviceError } {
+    load_record<DefaultLinkAddress>(store, DEFAULT_LINK_FILE)? ?? DefaultLinkAddress { address: .None }
+}
+
+pub fn DeviceStore.save_default_link(store: DeviceStore, link: DefaultLinkAddress)
+    needs { std.sys.Fs } fails { DeviceError } {
+    save_record(store, DEFAULT_LINK_FILE, link)?
+}
+
+pub fn DeviceStore.load_local_pin(store: DeviceStore) -> LocalEnvironmentPin
+    needs { std.sys.Fs } fails { DeviceError } {
+    load_record<LocalEnvironmentPin>(store, LOCAL_PIN_FILE)? ?? LocalEnvironmentPin { pinned: false }
+}
+
+pub fn DeviceStore.save_local_pin(store: DeviceStore, pin: LocalEnvironmentPin)
+    needs { std.sys.Fs } fails { DeviceError } {
+    save_record(store, LOCAL_PIN_FILE, pin)?
+}
+
+priv fn valid_choice(choice: LastProviderChoice) -> bool {
+    !choice.configured_provider.trim().is_empty() && !choice.model.trim().is_empty()
+}
+
+pub fn DeviceStore.load_last_choice(store: DeviceStore) -> Option<LastProviderChoice>
+    needs { std.sys.Fs } fails { DeviceError } {
+    let value = load_record<LastProviderChoice>(store, LAST_CHOICE_FILE)?
+    if value is .Some(choice) && !valid_choice(choice) { fail .Corrupt }
+    value
+}
+
+pub fn DeviceStore.save_last_choice(store: DeviceStore, choice: LastProviderChoice)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_choice(choice) { fail .InvalidRecord }
+    save_record(store, LAST_CHOICE_FILE, choice)?
+}

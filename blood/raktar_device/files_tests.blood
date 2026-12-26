@@ -1,0 +1,38 @@
+namespace raktar_device
+
+priv layer FailReplace: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "rename")
+    }
+    ..
+}
+
+priv layer FailWrite: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes[0..bytes.len / 2])?
+        fail std.sys.io(.Denied, "write")
+    }
+    ..
+}
+
+test "a partial write removes the temporary file and keeps the old record" {
+    provide { std.sys.MemFs } {
+        device().save_exposure(.Network)?
+        provide { FailWrite } {
+            assert (try device().save_exposure(.Loopback)) is .Err(.WriteFailed)
+        }
+        assert device().load_exposure()? is .Network
+        assert std.sys.Fs.list("/state")?.len() == 1
+    }
+}
+
+test "a failed rename removes the temporary file and keeps the old record" {
+    provide { std.sys.MemFs } {
+        device().save_exposure(.Network)?
+        provide { FailReplace } {
+            assert (try device().save_exposure(.Loopback)) is .Err(.WriteFailed)
+        }
+        assert device().load_exposure()? is .Network
+        assert std.sys.Fs.list("/state")?.len() == 1
+    }
+}

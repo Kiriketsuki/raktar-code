@@ -1,0 +1,66 @@
+namespace raktar_checks
+
+priv fn write_grants(grants: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let members = r#"["raktar_messages", "raktar_core", "raktar_transport"]"#
+    let body = "Workspace { members: $members, toolchain: \"$TOOLCHAIN\", grants: [$grants] }"
+    std.sys.write_text("$FIXTURE/workspace.blood", body)?
+}
+
+test "workspace grants cannot give a pure package access through another dependency" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core", "raktar_transport"])?
+        let clock = r#"Grant { via: ["http", "schedule"], caps: [.Clock] }"#
+        write_grants(clock)?
+        inspect(FIXTURE)?
+        write_grants(r#"Grant { via: ["adapter", "native"], allow_ffi: true, allow_callbacks: ["report"] }"#)?
+        inspect(FIXTURE)?
+        for name in ["raktar_messages", "raktar_core"] {
+            write_grants("$clock, Grant { via: [\"http\", \"$name\"], caps: [.Clock] }")?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { name: "http", .. })
+            write_grants("Grant { via: [\"$name\", \"native\"], allow_ffi: true }")?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "native", .. })
+        }
+        write_grants(r#"Grant { via: ["http", "nested", "raktar_\x63ore"], caps: [.Clock] }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_core", .. })
+        write_grants("")?
+        write_package("raktar_core", "$EMPTY_CAPS, grants: [$clock]")?
+        assert (try inspect(FIXTURE)) is .Err(.Grant { name: "raktar_core", target: "http" })
+    }
+}
+
+test "workspace grants need a path and an explicit permission" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core", "raktar_transport"])?
+        for fields in [
+            "caps: [.Clock]", "via: [], caps: [.Clock]", r#"via: ["http"], caps: [.Clock]"#,
+            r#"via: ["http", false], caps: [.Clock]"#, r#"via: ["http", "schedule"], caps: []"#,
+            r#"via: ["http", "schedule"], allow_ffi: false"#,
+            r#"via: ["http", "schedule"], caps: ["Clock"]"#,
+            r#"via: ["http", ""], caps: [.Clock]"#,
+            r#"via: ["http", "nested", "http"], caps: [.Clock]"#,
+            r#"via: ["http", "schedule"], caps: [.Clock], allow_callbacks: ["report"]"#,
+            r#"via: ["http", "schedule"], caps: [.Clock], unknown: true"#,
+        ] {
+            write_grants("Grant { $fields }")?
+            std.r#test.assert_msg((try inspect(FIXTURE)) is .Err(.Manifest { .. }), fields)
+        }
+        let clock = r#"Grant { via: ["http", "schedule"], caps: [.Clock] }"#
+        write_grants("$clock, $clock")?
+        assert (try inspect(FIXTURE)) is .Err(.Manifest { field: "grants", .. })
+    }
+}
+
+test "adapters cannot give pure dependencies capabilities in production or tests" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_engine", "raktar_messages", "raktar_core"])?
+        for field in ["deps", "test_deps"] {
+            for name in ["raktar_messages", "raktar_core"] {
+                let base = "caps: [.Clock], test_caps: [], $field: [Dep { name: \"$name\", caps:"
+                write_package("raktar_engine", "$base [] }]")?
+                inspect(FIXTURE)?
+                write_package("raktar_engine", "$base [.Clock] }]")?
+                assert (try inspect(FIXTURE)) is .Err(.Grant { name: "raktar_engine", .. })
+            }
+        }
+    }
+}

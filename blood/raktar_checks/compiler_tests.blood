@@ -1,0 +1,147 @@
+namespace raktar_checks
+
+const CLOCK_CALL: str = "pub fn tick() -> u64 { std.sys.Clock.now() }"
+const CLOCK_PROVIDER: str = "pub fn tick() -> u64 { provide { std.sys.Clock.Live } { std.sys.Clock.now() } }"
+const CLOCK_NEEDED: str = "pub fn tick() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }"
+const SECURE_MAP: str = "pub fn parse(s: str) { let _ = try std.json.decode_secure_map<u64>(s) }"
+const READ_AT: str = "pub fn read(mut v: Vec<u8>) { let _ = try Vec.read_at(mut v, 0, 0, 1) }"
+const NO_CLOCK: str = "package does not declare capability `.Clock`"
+const PRIVILEGED_ENTRY: str = r#"
+    entry: "raktar_engine.main", caps: [.Clock], test_caps: []
+    deps: [Dep { name: "raktar_core" }]
+"#
+
+test "the compiler and guard accept a pure codec and its caller" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let messages = Sample {
+            name: "raktar_messages",
+            body: "pub fn encode(id: u64) -> str { std.json.encode(id) }",
+        }
+        let core = Sample {
+            name: "raktar_core",
+            fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_messages" }]"#,
+            body: r#"
+                pub fn size(capture: str) -> u64 { capture.len() }
+                pub fn check(raktar_host: str) -> u64 { raktar_host.len() }
+                pub fn render(r#needs: u64) -> str { raktar_messages.encode(r#needs) }
+            "#,
+        }
+        let result = verify_case([messages, core], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+@timeout(secs: 90)
+test "the compiler reports the missing service for each direct effect" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let cases: Vec<(str, str)> = [
+            ("std.sys.Clock", CLOCK_CALL),
+            ("std.sys.Fs", r#"pub fn read() -> bool fails { std.sys.IoError } { std.sys.Fs.exists("file")? }"#),
+            ("std.sys.Random", "pub fn draw() -> Vec<u8> fails { std.os.Errno } { std.sys.Random.bytes(1)? }"),
+            ("std.sys.Process", "pub fn pid() -> u32 { std.sys.Process.pid() }"),
+            ("std.tasks.Tasks", "pub fn width() -> u64 { std.tasks.Tasks.width() }"),
+            ("std.sys.Net", "pub fn ips() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }"),
+            ("std.sys.Stdio", r#"pub fn write() { std.sys.Stdio.eprintln("message") }"#),
+        ]
+        for (service, body) in cases {
+            let reason = "service_wiring: this call needs `$service`"
+            let core = Sample { name: "raktar_core", body: body.clone() }
+            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
+        }
+    }
+}
+
+test "even audited modules can request a service" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
+            let core = Sample { name: "raktar_core", body: body.clone() }
+            let reason = "service_wiring: this call needs `$service`"
+            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.Effect { .. })
+        }
+    }
+}
+
+test "an indirect host dependency exceeds the capability ceiling" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let host = Sample { name: "raktar_host", fields: "caps: [.Clock], test_caps: []", body: CLOCK_PROVIDER }
+        let core = Sample {
+            name: "raktar_core",
+            fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_host" }]"#,
+            body: "pub fn tick() -> u64 { raktar_host.tick() }",
+        }
+        let reason = "dependency 'raktar_host' requires capability .Clock"
+        let result = verify_case([core, host], .Rejected(reason))?
+        assert result.inspection is .Err(.Import { target: "raktar_host", .. })
+    }
+}
+
+test "a pure package cannot provide a clock in a test" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let sample = Sample {
+            name: "raktar_messages",
+            tests: true,
+            body: r#"test "tick" { provide { std.sys.Clock.Live } { let _ = std.sys.Clock.now() } }"#,
+        }
+        assert verify_case([sample], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
+    }
+}
+
+test "a privileged executable cannot extend the core capability ceiling" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample { name: "raktar_core", body: CLOCK_PROVIDER }
+        let main = Sample {
+            name: "raktar_engine",
+            fields: PRIVILEGED_ENTRY,
+            body: "pub fn main() -> u8 { raktar_core.tick().to_u8() }",
+        }
+        assert verify_case([core, main], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
+    }
+}
+
+test "the guard rejects a clock supplied to the core by its caller" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample { name: "raktar_core", body: CLOCK_NEEDED }
+        let main = Sample {
+            name: "raktar_engine",
+            fields: PRIVILEGED_ENTRY,
+            body: "pub fn main() -> u8 { provide { std.sys.Clock.Live } { raktar_core.tick().to_u8() } }",
+        }
+        let result = verify_case([core, main], .Accepted)?
+        assert result.inspection is .Err(.Needs { .. })
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+@timeout(secs: 60)
+test "clock calls that compile with empty capabilities still fail the guard" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
+            let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
+            let result = verify_case([sample], .Accepted)?
+            assert result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. })
+            assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
+        }
+    }
+}
+
+test "a grouped debug call compiles but has an output effect" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample { name: "raktar_core", body: "pub fn trace() -> u64 { (dbg)(1u64) }" }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.Effect { word: "dbg", .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.dbg", .. }))
+    }
+}
+
+test "an unused foreign service compiles but cannot enter a pure package" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let sample = Sample {
+            name: "raktar_messages",
+            body: r#"priv extern service Host { fn tick() -> i32 = "clock"; }"#,
+        }
+        let result = verify_case([sample], .Accepted)?
+        assert result.inspection is .Err(.Foreign { word: "extern", .. })
+        assert result.resolved is .Some(.Ok(()))
+    }
+}

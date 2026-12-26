@@ -1,0 +1,51 @@
+namespace raktar_device
+
+@derive(Copy, Eq)
+pub enum ProtectedRecord { Environments, Possession }
+
+pub service SecureBackend {
+    fn probe(directory: str) fails { DeviceError };
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError };
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError };
+}
+
+pub fn DeviceStore.check_secure_storage(store: DeviceStore) needs { SecureBackend } fails { DeviceError } {
+    SecureBackend.probe(store.directory)?
+}
+
+priv const NONCE_BYTES: u64 = 12
+priv const TAG_BYTES: u64 = 16
+priv const KEY_BYTES: u64 = 32
+
+priv fn protected_label(purpose: ProtectedRecord) -> str {
+    match purpose {
+        .Possession => "raktar-possession-v1",
+        .Environments => "raktar-environments-v1",
+    }
+}
+
+priv fn seal_record(key: [u8], nonce: [u8], purpose: ProtectedRecord, plain: [u8])
+    -> std.bytes.Bytes fails { DeviceError } {
+    if key.len != KEY_BYTES || nonce.len != NONCE_BYTES || plain.len == 0 { fail .ProtectionFailed }
+    let cipher = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_seal(key, nonce, protected_label(purpose), plain, mut cipher)) is .Err(_) {
+        fail .ProtectionFailed
+    }
+    let envelope = std.bytes.Bytes.new()
+    envelope.push_bytes(nonce)
+    envelope.push_bytes(cipher.view_of())
+    envelope
+}
+
+priv fn open_record(key: [u8], purpose: ProtectedRecord, sealed: [u8])
+    -> std.bytes.Bytes fails { DeviceError } {
+    if key.len != KEY_BYTES || sealed.len <= NONCE_BYTES + TAG_BYTES { fail .ProtectionFailed }
+    let nonce = sealed[0..NONCE_BYTES]
+    let cipher = sealed[NONCE_BYTES..sealed.len]
+    let plain = std.bytes.Bytes.new()
+    errdefer plain.zeroize()
+    if (try std.crypto.aes_gcm_open(key, nonce, protected_label(purpose), cipher, mut plain)) is .Err(_) {
+        fail .ProtectionFailed
+    }
+    plain
+}

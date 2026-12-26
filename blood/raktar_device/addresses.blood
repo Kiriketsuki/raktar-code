@@ -1,0 +1,113 @@
+namespace raktar_device
+
+priv const MAX_HOST_BYTES: u64 = 253
+priv const MAX_LABEL_BYTES: u64 = 63
+priv const MAX_ADDRESS_BYTES: u64 = 2048
+priv const HTTP_PORT: u16 = 80
+priv const HTTPS_PORT: u16 = 443
+
+priv struct ParsedAddress { canonical: str, route_class: RouteClass, is_https: bool }
+
+priv fn parse_address(input: str) -> ParsedAddress fails { DeviceError } {
+    if input.is_empty() || input.len() > MAX_ADDRESS_BYTES || input.contains("@") { fail .InvalidRecord }
+    let text = std.text.ascii_lower_str(input)
+    let .Ok(url) = try std.url.parse_view(text) else { fail .InvalidRecord }
+    if url.scheme != "http" && url.scheme != "https" { fail .InvalidRecord }
+    if !url.userinfo.is_empty() || url.host.is_empty() || url.port == .Some(0) { fail .InvalidRecord }
+    if !url.path.is_empty() && url.path != "/" { fail .InvalidRecord }
+    if url.query.is_some() || url.fragment.is_some() { fail .InvalidRecord }
+    if text.ends_with(":") || text.ends_with(":/") { fail .InvalidRecord }
+    let host = url.host.to_owned()
+    let route_class = host_class(host)?
+    let is_https = url.scheme == "https"
+    let default_port = if is_https { HTTPS_PORT } else { HTTP_PORT }
+    let canonical = "${url.scheme}://$host"
+    if url.port is .Some(port) && port != default_port { canonical.push(":$port") }
+    ParsedAddress { canonical, route_class, is_https }
+}
+
+pub fn normalize_address(input: str) -> str fails { DeviceError } {
+    parse_address(input)?.canonical
+}
+
+pub fn address_class(input: str) -> RouteClass fails { DeviceError } {
+    parse_address(input)?.route_class
+}
+
+priv fn host_class(host: str) -> RouteClass fails { DeviceError } {
+    if host.starts_with("[") && host.ends_with("]") {
+        let .Ok(ip) = try std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) else { fail .InvalidRecord }
+        return ipv6_class(ip)
+    }
+    let end = host.len()
+    while end > 0 && host.byte(end - 1) == '.' { end -= 1 }
+    if end == 0 || end > MAX_HOST_BYTES { fail .InvalidRecord }
+    let name = host[0..end].clone()
+    if (try std.sys.Ipv4Addr.parse(name)) is .Ok(ip) { return ipv4_class(ip) }
+    let numeric = true
+    for part in name.split(".") {
+        if part.is_empty() || part.len() > MAX_LABEL_BYTES { fail .InvalidRecord }
+        if part.starts_with("-") || part.ends_with("-") { fail .InvalidRecord }
+        let bytes: [u8] = part
+        for byte in bytes {
+            if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' { fail .InvalidRecord }
+            if !std.text.is_ascii_digit(byte) { numeric = false }
+        }
+    }
+    if numeric { fail .InvalidRecord }
+    if name == "localhost" { return .Loopback }
+    if name.ends_with(".ts.net") { return .Tailnet }
+    if !name.contains(".") || name == "home.arpa" { return .LocalNetwork }
+    for suffix in [".local", ".lan", ".localhost", ".home.arpa"] {
+        if name.ends_with(suffix) { return .LocalNetwork }
+    }
+    .Public
+}
+
+priv const LOOPBACK_START: u32 = 0x7f00_0000
+priv const LOOPBACK_END: u32 = 0x7fff_ffff
+priv const VPN_START: u32 = 0x6440_0000
+priv const VPN_END: u32 = 0x647f_ffff
+priv const ZERO_END: u32 = 0x00ff_ffff
+priv const PRIVATE_A: u32 = 0x0a00_0000
+priv const PRIVATE_A_END: u32 = 0x0aff_ffff
+priv const PRIVATE_B: u32 = 0xac10_0000
+priv const PRIVATE_B_END: u32 = 0xac1f_ffff
+priv const PRIVATE_C: u32 = 0xc0a8_0000
+priv const PRIVATE_C_END: u32 = 0xc0a8_ffff
+priv const LINK_START: u32 = 0xa9fe_0000
+priv const LINK_END: u32 = 0xa9fe_ffff
+priv const BENCHMARK_START: u32 = 0xc612_0000
+priv const BENCHMARK_END: u32 = 0xc613_ffff
+
+priv fn ipv4_class(ip: std.sys.Ipv4Addr) -> RouteClass {
+    let value = ip.bits()
+    if value >= LOOPBACK_START && value <= LOOPBACK_END { return .Loopback }
+    if value >= VPN_START && value <= VPN_END { return .Vpn }
+    if value <= ZERO_END || (value >= PRIVATE_A && value <= PRIVATE_A_END) ||
+        (value >= PRIVATE_B && value <= PRIVATE_B_END) || (value >= PRIVATE_C && value <= PRIVATE_C_END) ||
+        (value >= LINK_START && value <= LINK_END) || (value >= BENCHMARK_START && value <= BENCHMARK_END) {
+        return .LocalNetwork
+    }
+    .Public
+}
+
+priv const TAILNET_V6: u64 = 0xfd7a_115c_a1e0
+priv const MAPPED_V4: u64 = 0xffff
+priv const UNIQUE_LOCAL_START: u64 = 0xfc00_0000_0000_0000
+priv const UNIQUE_LOCAL_END: u64 = 0xfdff_ffff_ffff_ffff
+priv const LINK_V6_START: u64 = 0xfe80_0000_0000_0000
+priv const LINK_V6_END: u64 = 0xfebf_ffff_ffff_ffff
+
+priv fn ipv6_class(ip: std.sys.Ipv6Addr) -> RouteClass {
+    if ip == std.sys.Ipv6Addr.LOCALHOST { return .Loopback }
+    if ip.hi >> 16u64 == TAILNET_V6 { return .Tailnet }
+    if ip == std.sys.Ipv6Addr.UNSPECIFIED { return .LocalNetwork }
+    if ip.hi >= UNIQUE_LOCAL_START && ip.hi <= UNIQUE_LOCAL_END { return .LocalNetwork }
+    if ip.hi >= LINK_V6_START && ip.hi <= LINK_V6_END { return .LocalNetwork }
+    if ip.hi == 0 && ip.lo >> 32u64 == MAPPED_V4 {
+        let v4 = std.sys.Ipv4Addr.from_bits(ip.lo.to_u32())
+        if ipv4_class(v4) != .Public { return .LocalNetwork }
+    }
+    .Public
+}

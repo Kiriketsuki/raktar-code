@@ -1,0 +1,125 @@
+namespace raktar_checks
+
+priv fn audited(module: str) -> bool {
+    match module {
+        "json" | "Json" | "text" | "bytes" | "num" | "utf16" | "unicode" |
+        "Name" | "FromName" | "meta" |
+        "Result" | "Option" | "Vec" | "Box" | "Set" | "Map" | "OrderedMap" | "Ordering" |
+        "Eq" | "Ord" | "Hash" | "Clone" | "Copy" | "Default" | "Show" | "NotFound" | "Malformed" | "Overflow" |
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => true,
+        _ => false,
+    }
+}
+
+priv fn native_attribute(word: str) -> bool {
+    match word {
+        "ffi" | "extern" | "export" | "c_fn" | "intrinsic" | "indirect" | "ptr" |
+        "objc" | "objc_class" | "objc_super" | "objc_block" => true,
+        _ => false,
+    }
+}
+
+priv fn implicit_effect(word: str) -> bool {
+    word is "dbg" | "Atomic" | "Mutex" | "Shared"
+}
+
+// A path can continue after any number of closing parentheses.
+priv fn following(tokens: Vec<Token>, i: u64) -> u64 {
+    let next = i + 1
+    while next < tokens.len() && tokens[next].text == ")" { next += 1 }
+    next
+}
+
+priv fn audited_path(code: Code, module: u64) -> bool {
+    if module >= code.tokens.len() { return false }
+    let name = code.tokens[module].text
+    if name != "mem" { return audited(name) }
+    // The core takes an owned value and leaves its default in the same slot.
+    let dot = following(code.tokens, module)
+    at_word(code, dot, ".") && dot + 1 < code.tokens.len() && code.tokens[dot + 1].text == "take"
+}
+
+priv fn keyword(t: Token, word: str) -> bool {
+    !t.raw && t.text == word
+}
+
+priv fn field_name(code: Code, i: u64) -> bool {
+    if at_word(code, i + 1, ":") { return true }
+    // The two dots of a range do not select a field.
+    i > 0 && at_word(code, i - 1, ".") && !(i > 1 && at_word(code, i - 2, "."))
+}
+
+// Only these qualified methods in audited modules require Libc or Random.
+priv fn check_method(path: str, code: Code, owner: u64) fails { Violation } {
+    if owner >= code.tokens.len() { return }
+    let dot = following(code.tokens, owner)
+    if !at_word(code, dot, ".") || dot + 1 >= code.tokens.len() { return }
+    let word = code.tokens[dot + 1].text
+    let service = match code.tokens[owner].text {
+        "json" => word is "decode_secure_map" | "decode_secure_map_bytes",
+        "Vec" | "Bytes" => word is "read_from_fd" | "read_from_borrowed_fd" | "read_from_fd_upto" |
+            "read_from_borrowed_fd_upto" | "recv_from_fd" | "read_at",
+        _ => false,
+    }
+    if service { fail Violation.Effect { path: path.clone(), at: code.tokens[dot + 1].at, word: word.clone() } }
+}
+
+priv fn check_pure_token(path: str, code: Code, i: u64) fails { Violation } {
+    let word = code.tokens[i].text
+    let at = code.tokens[i].at
+    if at_word(code, i, "extern") || (i > 0 && at_word(code, i - 1, "@") && native_attribute(word)) {
+        fail Violation.Foreign { path: path.clone(), at, word: word.clone() }
+    }
+    if at_word(code, i, "needs") { fail Violation.Needs { path: path.clone(), at } }
+    if at_word(code, i, "provide") { fail Violation.Provide { path: path.clone(), at } }
+    let after = following(code.tokens, i)
+    if at_word(code, after, ".") && (word == "std" || word == "pkg") {
+        if word == "pkg" || !audited_path(code, after + 1) {
+            let module = if after + 1 < code.tokens.len() { code.tokens[after + 1].text.clone() } else { "" }
+            fail Violation.ForbiddenModule { path: path.clone(), at, module: "$word.$module" }
+        }
+        check_method(path, code, after + 1)?
+        if code.tokens[after + 1].text == "bytes" {
+            let dot = following(code.tokens, after + 1)
+            if at_word(code, dot, ".") { check_method(path, code, dot + 1)? }
+        }
+    }
+    if word == "Vec" { check_method(path, code, i)? }
+    if !implicit_effect(word) { return }
+    if i > 0 && (code.tokens[i - 1].text is "struct" | "enum" | "fn" | "let" | "type") { return }
+    let call = if word == "dbg" { at_word(code, after, "(") } else { at_word(code, after, ".") }
+    if call || at_word(code, after, "<") {
+        fail Violation.Effect { path: path.clone(), at, word: word.clone() }
+    }
+}
+
+priv fn declares(deps: Vec<Dependency>, name: str) -> bool {
+    for dep in deps {
+        if dep.name == name && !dep.external { return true }
+    }
+    false
+}
+
+priv fn check_reference(pkg: PackageInfo, target: str, tests: bool, allowed: Vec<str>) fails { Violation } {
+    let test_dep = tests && declares(pkg.test_deps, target)
+    check_target(pkg.name, target, test_dep, allowed)?
+    if pkg.name.starts_with("raktar_") && !test_dep && !declares(pkg.deps, target) {
+        fail Violation.Import { name: pkg.name.clone(), target: target.clone() }
+    }
+}
+
+priv fn check_source(pkg: PackageInfo, file: Source, names: Declarations) fails { Violation } {
+    let allowed = allowed_imports(pkg.name)?
+    let restricted = pure(pkg.name)
+    let scopes = source_scopes(file.code)
+    for section in file.sections {
+        for i in section.span.begin..section.span.end {
+            if field_name(file.code, i) || locally_defined(file.code, scopes, names, section.space, i) { continue }
+            if restricted { check_pure_token(file.path, file.code, i)? }
+            let word = file.code.tokens[i].text
+            if word == pkg.name || (!trial(word) && !word.starts_with("raktar_")) { continue }
+            if !at_word(file.code, following(file.code.tokens, i), ".") { continue }
+            check_reference(pkg, word, test_context(scopes, i), allowed)?
+        }
+    }
+}

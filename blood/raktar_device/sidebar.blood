@@ -1,0 +1,142 @@
+namespace raktar_device
+
+priv const SIDEBAR_FILE: str = "sidebar.json"
+pub const SIDEBAR_MIN_WIDTH: i32 = 768
+pub const SIDEBAR_SAVE_DELAY_MS: u64 = 500
+
+@derive(Eq, Hash, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ProjectKey { pub environment_id: str, pub project_id: str }
+
+@derive(Eq, Hash, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ThreadKey { pub environment_id: str, pub thread_id: str }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ProjectExpansion { pub project: ProjectKey, pub expanded: bool }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ThreadVisit { pub thread: ThreadKey, pub visited_at: i64 }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SavedSidebarState {
+    pub expanded_projects: Vec<ProjectExpansion>,
+    pub project_order: Vec<ProjectKey>,
+    pub last_visit_times: Vec<ThreadVisit>,
+    pub sidebar_open: Option<bool>,
+}
+
+pub fn SavedSidebarState.defaults() -> SavedSidebarState {
+    SavedSidebarState { expanded_projects: [], project_order: [], last_visit_times: [], sidebar_open: .None }
+}
+
+pub fn SavedSidebarState.is_open(state: SavedSidebarState) -> bool { state.sidebar_open ?? true }
+
+pub fn SavedSidebarState.initially_open(state: SavedSidebarState, width: i32) -> bool {
+    width >= SIDEBAR_MIN_WIDTH && state.is_open()
+}
+
+pub fn SavedSidebarState.ordered_projects(state: SavedSidebarState, projects: [ProjectKey]) -> Vec<ProjectKey> {
+    let remaining = Set.new<ProjectKey>()
+    for key in projects { let _ = remaining.insert(key.clone()) }
+    let result: Vec<ProjectKey> = []
+    for key in state.project_order {
+        if remaining.remove(key) { result.push(key.clone()) }
+    }
+    for key in projects {
+        if remaining.remove(key) { result.push(key.clone()) }
+    }
+    result
+}
+
+// The server can explicitly report that a thread has no visit yet.
+pub fn SavedSidebarState.effective_visit(
+    state: SavedSidebarState, key: ThreadKey, server: Option<Option<i64>>,
+) -> Option<i64> {
+    if server is .Some(visit) { return visit }
+    state.last_visit(key)
+}
+
+pub fn SavedSidebarState.with_open(state: SavedSidebarState, width: i32, open: bool) -> SavedSidebarState {
+    if width < SIDEBAR_MIN_WIDTH { return state.clone() }
+    SavedSidebarState { sidebar_open: .Some(open), ..state.clone() }
+}
+
+pub fn SavedSidebarState.is_expanded(state: SavedSidebarState, key: ProjectKey) -> bool {
+    for item in state.expanded_projects {
+        if item.project == key { return item.expanded }
+    }
+    true
+}
+
+pub fn SavedSidebarState.with_expansion(
+    state: SavedSidebarState, key: ProjectKey, expanded: bool,
+) -> SavedSidebarState {
+    let next = state.clone()
+    for i in 0..next.expanded_projects.len() {
+        if next.expanded_projects[i].project == key {
+            next.expanded_projects[i].expanded = expanded
+            return next
+        }
+    }
+    next.expanded_projects.push(ProjectExpansion { project: key.clone(), expanded })
+    next
+}
+
+pub fn SavedSidebarState.last_visit(state: SavedSidebarState, key: ThreadKey) -> Option<i64> {
+    for item in state.last_visit_times {
+        if item.thread == key { return .Some(item.visited_at) }
+    }
+    .None
+}
+
+pub fn SavedSidebarState.with_visit(
+    state: SavedSidebarState, key: ThreadKey, visited_at: i64,
+) -> SavedSidebarState {
+    let next = state.clone()
+    for i in 0..next.last_visit_times.len() {
+        if next.last_visit_times[i].thread == key {
+            next.last_visit_times[i].visited_at = visited_at
+            return next
+        }
+    }
+    next.last_visit_times.push(ThreadVisit { thread: key.clone(), visited_at })
+    next
+}
+
+priv fn valid_project(key: ProjectKey) -> bool {
+    valid_id(key.environment_id) && valid_id(key.project_id)
+}
+
+priv fn valid_sidebar(state: SavedSidebarState) -> bool {
+    let order = Set.new<ProjectKey>()
+    let expanded = Set.new<ProjectKey>()
+    let visits = Set.new<ThreadKey>()
+    for key in state.project_order {
+        if !valid_project(key) || !order.insert(key.clone()) { return false }
+    }
+    for item in state.expanded_projects {
+        if !valid_project(item.project) || !expanded.insert(item.project.clone()) { return false }
+    }
+    for item in state.last_visit_times {
+        if !valid_id(item.thread.environment_id) || !valid_id(item.thread.thread_id) { return false }
+        if !visits.insert(item.thread.clone()) { return false }
+    }
+    true
+}
+
+pub fn DeviceStore.load_sidebar(store: DeviceStore) -> SavedSidebarState needs { std.sys.Fs } {
+    if (try load_record<SavedSidebarState>(store, SIDEBAR_FILE)) is .Ok(.Some(state)) && valid_sidebar(state) {
+        return state
+    }
+    SavedSidebarState.defaults()
+}
+
+pub fn DeviceStore.save_sidebar(store: DeviceStore, state: SavedSidebarState)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_sidebar(state) { fail .InvalidRecord }
+    save_record(store, SIDEBAR_FILE, state)?
+}

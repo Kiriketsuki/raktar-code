@@ -1,0 +1,51 @@
+namespace raktar_files
+
+priv fn project_target(path: str, create: bool) -> raktar_paths.ResolvedPath
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    try { raktar_paths.resolve_path(path, path)? } catch {
+        e => {
+            if create { fail ProjectError.CreateFailed }
+            if e is .Io { kind: .NotDir } { fail ProjectError.NotDirectory }
+            fail ProjectError.FolderAccessFailed
+        },
+    }
+}
+
+priv fn reject_existing_root(path: str, active_roots: [str])
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    let host = std.os.target()
+    for root in active_roots {
+        if raktar_paths.same_path_in(host, root, path) { fail .DuplicateRoot }
+        if raktar_paths.is_network_path(root) && !raktar_paths.is_network_path(path) { continue }
+        // An unavailable root can still match by name, but has no known alias.
+        let .Ok(resolved) = try raktar_paths.resolve_path(root, root) else { continue }
+        if raktar_paths.same_path_in(host, resolved.path, path) { fail .DuplicateRoot }
+    }
+}
+
+priv fn create_directory(root: str, target: str) -> raktar_paths.ResolvedPath
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    try { std.sys.Fs.make_dir_all(target)? } catch { _ => fail ProjectError.CreateFailed }
+    let created = project_target(root, true)?
+    if !directory(created) || !raktar_paths.same_path_in(std.os.target(), target, created.path) {
+        fail .CreateFailed
+    }
+    created
+}
+
+/// The caller owns the catalog. Keep its original normalized root when the folder is a link.
+pub fn prepare_project(working_dir: str, home_dir: str, request: ProjectRequest, active_roots: [str])
+    -> ProjectFolder needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    let host = std.os.target()
+    let plan = plan_project_in(host, working_dir, home_dir, request)?
+    if active_project_in(host, plan.workspace_root, active_roots).is_some() { fail .DuplicateRoot }
+    let target = project_target(plan.workspace_root, request.create_folder)?
+    reject_existing_root(target.path, active_roots)?
+    if target.entry.is_none() {
+        if !request.create_folder { fail .MissingFolder }
+        target = create_directory(plan.workspace_root, target.path)?
+    }
+    if !directory(target) { fail .NotDirectory }
+    check_worktree(target.path)?
+    plan
+}

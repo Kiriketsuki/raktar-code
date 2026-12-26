@@ -1,0 +1,134 @@
+namespace raktar_checks
+
+const ASCII_LIMIT: u64 = 128
+const DELETE_BYTE: u8 = 0x7f
+
+priv struct Token {
+    text: str,
+    at: u64,
+    raw: bool,
+    line_start: bool,
+}
+
+priv fn byte_at(text: str, at: u64) -> u8 {
+    if at < text.len() { text.byte(at) } else { 0 }
+}
+
+priv fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b.to_u64() >= ASCII_LIMIT
+}
+
+priv fn string_literal(value: str) -> bool {
+    value.starts_with("\"") || (value.starts_with("r") && value.contains("\""))
+}
+
+priv fn raw_end(path: str, text: str, at: u64) -> u64 fails { Violation } {
+    let quote = at + 1
+    while byte_at(text, quote) == '#' { quote += 1 }
+    if byte_at(text, quote) != '"' { return at }
+    let closing = "\"${text[at + 1..quote]}"
+    let end = text.find_from(closing, quote + 1) catch {
+        NotFound { .. } => fail Violation.Syntax { path: path.clone(), at },
+    }
+    end + closing.len()
+}
+
+priv fn triple_quote(text: str, at: u64) -> bool {
+    byte_at(text, at) == '"' && byte_at(text, at + 1) == '"' && byte_at(text, at + 2) == '"'
+}
+
+priv fn quoted_end(
+    path: str, text: str, quote: u64, interpolate: bool, line_start: bool, mut tokens: Vec<Token>,
+) -> u64 fails { Violation } {
+    let delimiter = text.byte(quote)
+    let block = triple_quote(text, quote)
+    let i = if block { quote + 3 } else { quote + 1 }
+    let first = tokens.len()
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == delimiter {
+            if !block { return i + 1 }
+            if triple_quote(text, i) { return i + 3 }
+        }
+        if b == '\\' || (interpolate && b == '$' && byte_at(text, i + 1) == '$') {
+            i += 2
+        } else if interpolate && b == '$' && byte_at(text, i + 1) == '{' {
+            // Interpolations share one initializer, even across multiple lines.
+            let starts_line = first == tokens.len() && line_start
+            tokens.push(Token { text: "(", at: i, raw: false, line_start: starts_line })
+            i = scan_tokens(path, text, i + 2, true, mut tokens)?
+            tokens.push(Token { text: ")", at: i - 1, raw: false, line_start: false })
+        } else {
+            i += 1
+        }
+    }
+    fail Violation.Syntax { path: path.clone(), at: quote }
+}
+
+priv fn next_token(
+    path: str, text: str, at: u64, line_start: bool, mut tokens: Vec<Token>,
+) -> u64 fails { Violation } {
+    let b = text.byte(at)
+    let next = byte_at(text, at + 1)
+    let start = at
+    let end = at + 1
+    if b == 'r' && (next == '#' || next == '"') {
+        end = raw_end(path, text, at)?
+        if end == at {
+            start = at + 2
+            if !word_byte(byte_at(text, start)) { fail Violation.Syntax { path: path.clone(), at } }
+            end = start
+        }
+    } else if b == '"' || b == '\'' {
+        let first = tokens.len()
+        end = quoted_end(path, text, at, b == '"', line_start, mut tokens)?
+        if tokens.len() != first { return end }
+    } else if (b == 'b' || b == 'c') && next == '"' {
+        end = quoted_end(path, text, at + 1, false, line_start, mut tokens)?
+    }
+    if word_byte(b) && (end == start || end == at + 1) {
+        while word_byte(byte_at(text, end)) { end += 1 }
+    }
+    tokens.push(Token { text: text[start..end].clone(), at, raw: start != at, line_start })
+    end
+}
+
+priv fn scan_tokens(
+    path: str, text: str, from: u64, nested: bool, mut tokens: Vec<Token>,
+) -> u64 fails { Violation } {
+    let i = from
+    let depth: u64 = 0
+    let line_start = true
+    while i < text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_space(b) {
+            if b == '\n' { line_start = true }
+            i += 1
+        } else if b == '/' && byte_at(text, i + 1) == '/' {
+            i = std.text.find_byte_in(text, i, text.len(), '\n')
+        } else {
+            if nested && b == '}' {
+                if depth == 0 { return i + 1 }
+                depth -= 1
+            }
+            if nested && b == '{' { depth += 1 }
+            i = next_token(path, text, i, line_start, mut tokens)?
+            line_start = false
+        }
+    }
+    if nested { fail Violation.Syntax { path: path.clone(), at: from } }
+    i
+}
+
+priv fn lex(path: str, text: str) -> Vec<Token> fails { Violation } {
+    // A stray carriage return ends a Blood comment even without a line feed.
+    for at in 0..text.len() {
+        let b = text.byte(at)
+        if b >= ' ' && b != DELETE_BYTE { continue }
+        if b == '\n' || b == '\t' || (b == '\r' && byte_at(text, at + 1) == '\n') { continue }
+        fail Violation.Syntax { path: path.clone(), at }
+    }
+    let tokens: Vec<Token> = []
+    let _ = scan_tokens(path, text, 0, false, mut tokens)?
+    tokens
+}

@@ -1,0 +1,51 @@
+namespace raktar_checks
+
+priv fn pure(name: str) -> bool {
+    name == "raktar_messages" || name == "raktar_core"
+}
+
+priv fn trial(name: str) -> bool {
+    name == "capture" || name == "group_signal" || name == "windows_host"
+}
+
+// The architecture table is the upper bound. A slice can ship with fewer edges.
+priv fn allowed_imports(name: str) -> Vec<str> fails { Violation } {
+    match name {
+        "raktar_messages" | "raktar_wire" | "raktar_crypto" | "raktar_host" | "raktar_paths" |
+        "raktar_addresses" | "raktar_store" | "raktar_provider_acp" | "raktar_fake_agent" | "raktar_checks" => [],
+        "raktar_core" | "raktar_view" => ["raktar_messages"],
+        "raktar_launch" | "raktar_device" | "raktar_tool_keys" => ["raktar_crypto"],
+        "raktar_transport" => ["raktar_addresses"],
+        "raktar_values" | "raktar_files" => ["raktar_paths"],
+        "raktar_git" => ["raktar_paths", "raktar_host"],
+        "raktar_sessions" => ["raktar_crypto", "raktar_wire"],
+        "raktar_queries" => ["raktar_messages", "raktar_store"],
+        "raktar_onboarding" | "raktar_provider" => [
+            "raktar_provider_acp", "raktar_host", "raktar_paths", "raktar_messages",
+        ],
+        "raktar_tool_helper" => ["raktar_transport"],
+        "raktar_runtime" => ["raktar_host", "raktar_launch", "raktar_paths", "raktar_store"],
+        "raktar_engine" => ["raktar_messages", "raktar_core", "raktar_store", "raktar_values", "raktar_sessions"],
+        "raktar_streams" => ["raktar_messages", "raktar_queries", "raktar_wire"],
+        "raktar_client" => [
+            "raktar_messages", "raktar_wire", "raktar_transport", "raktar_addresses", "raktar_crypto", "raktar_device",
+        ],
+        "raktar_shell" => ["raktar_host", "raktar_launch", "raktar_addresses", "raktar_device"],
+        "raktar_ui_base" => ["raktar_view"],
+        "raktar_tools" => ["raktar_tool_keys", "raktar_messages"],
+        "raktar_ui_welcome" | "raktar_ui_settings" | "raktar_ui_requests" | "raktar_ui_operations" |
+        "raktar_ui_sidebar" | "raktar_ui_composer" | "raktar_ui_timeline" | "raktar_ui_files" |
+        "raktar_ui_access" => ["raktar_view", "raktar_ui_base"],
+        "raktar_server" => [
+            "raktar_runtime", "raktar_engine", "raktar_streams", "raktar_queries", "raktar_sessions",
+            "raktar_wire", "raktar_transport", "raktar_messages", "raktar_provider", "raktar_onboarding",
+            "raktar_files", "raktar_git", "raktar_host", "raktar_crypto", "raktar_tool_keys", "raktar_tools",
+        ],
+        "raktar_app" => [
+            "raktar_shell", "raktar_client", "raktar_device", "raktar_view", "raktar_ui_base",
+            "raktar_ui_welcome", "raktar_ui_settings", "raktar_ui_requests", "raktar_ui_operations",
+            "raktar_ui_sidebar", "raktar_ui_composer", "raktar_ui_timeline", "raktar_ui_files", "raktar_ui_access",
+        ],
+        _ => fail Violation.UnknownPackage { name: name.clone() },
+    }
+}

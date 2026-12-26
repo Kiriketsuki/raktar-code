@@ -1,0 +1,63 @@
+namespace raktar_checks
+
+priv struct Declarations {
+    values: Set<str>,
+    types: Set<str>,
+}
+
+priv struct Section {
+    space: str,
+    span: Region,
+}
+
+priv struct Source {
+    path: str,
+    code: Code,
+    sections: Vec<Section>,
+}
+
+priv fn read_namespace(name: str, path: str, code: Code, start: u64) -> (str, u64) fails { Violation } {
+    let found = if start < code.tokens.len() { code.tokens[start].text.clone() } else { "" }
+    if found != name { fail Violation.Namespace { name: name.clone(), path: path.clone(), found } }
+    let i = start + 1
+    while at_word(code, i, ".") && i + 1 < code.tokens.len() {
+        found.push(".")
+        found.push(code.tokens[i + 1].text)
+        i += 2
+    }
+    (found, i)
+}
+
+priv fn declare(code: Code, i: u64, space: str, mut names: Declarations) {
+    // A companion function such as Shared.make does not declare a type named Shared.
+    if code.tokens[i].raw || i + 1 >= code.tokens.len() || at_word(code, i + 2, ".") { return }
+    let word = code.tokens[i + 1].text
+    match code.tokens[i].text {
+        "fn" | "const" => { let _ = names.values.insert("$space.$word") },
+        "struct" | "enum" | "trait" | "type" => { let _ = names.types.insert("$space.$word") },
+        _ => (),
+    }
+}
+
+// Each namespace applies until the next declaration of a namespace in this file.
+priv fn collect_source(name: str, move doc: Document, mut names: Declarations) -> Source fails { Violation } {
+    let code = index_code(doc.path, move doc.tokens)?
+    let sections: Vec<Section> = []
+    let space = name.clone()
+    let begin: u64 = 0
+    let i: u64 = 0
+    while i < code.tokens.len() {
+        if at_word(code, i, "namespace") {
+            if i > begin { sections.push(Section { space: space.clone(), span: Region { begin, end: i } }) }
+            let (next, start) = read_namespace(name, doc.path, code, i + 1)?
+            space = next
+            begin = start
+            i = start
+        } else {
+            declare(code, i, space, mut names)
+            i = code.end[i] + 1
+        }
+    }
+    sections.push(Section { space, span: Region { begin, end: i } })
+    Source { path: move doc.path, code, sections }
+}

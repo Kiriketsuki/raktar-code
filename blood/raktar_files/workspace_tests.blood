@@ -1,0 +1,121 @@
+namespace raktar_files
+
+test "project_roots_never_grant_a_volume_or_share" {
+    let roots = ["C:/", r"\\host\share", "D:/one/..", "C:/project", "c:/PROJECT/", "relative"]
+    let remote = allowed_roots_in(.Windows, .Remote, roots, .Some("D:/"))
+    assert remote.len() == 1 && remote[0] == "C:/project"
+    let local = allowed_roots_in(.Windows, .LocalDesktop, roots, .Some(r"\\host\share"))
+    assert local.len() == 2 && local[1] == r"\\host\share"
+    assert allowed_roots_in(.Linux, .Remote, ["/"], .Some("/")).is_empty()
+    assert allowed_roots_in(.Linux, .LocalDesktop, ["/"], .Some("/")).len() == 1
+}
+
+test "the_server_start_folder_has_no_independent_remote_authority" {
+    let roots = ["/home/project"]
+    let remote = allowed_roots_in(.Linux, .Remote, roots, .Some("/home"))
+    assert remote.len() == 1 && remote[0] == "/home/project"
+    let inside = allowed_roots_in(.Linux, .Remote, roots, .Some("/home/project/src"))
+    assert inside.len() == 1 && inside[0] == "/home/project"
+    let local = allowed_roots_in(.Linux, .LocalDesktop, roots, .Some("/home"))
+    assert local.len() == 2 && local[1] == "/home"
+}
+
+test "allow_project_children_and_limit_writes_to_active_projects" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let project_root = dir.join("project")?
+        let child = dir.join("project/src")?
+        let other = dir.join("project2")?
+        std.sys.Fs.make_dir_all(child)?
+        std.sys.Fs.create_dir(other)?
+        let roots = [project_root.clone()]
+        let start: Option<str> = .Some(dir.path())
+        assert (try check_workspace_folder(child, .Remote, roots, start)).is_ok()
+        assert (try check_workspace_folder(other, .LocalDesktop, roots, start)).is_ok()
+        assert (try check_workspace_folder(other, .Remote, roots, start)) is .Err(.FolderNotAllowed)
+        assert (try check_write_folder(project_root, roots)).is_ok()
+        assert (try check_write_folder(child, roots)).is_ok()
+        assert (try check_write_folder(other, roots)) is .Err(.FolderNotAllowed)
+        assert ProjectError.FolderNotAllowed.reason() == "folder-not-allowed"
+    }
+}
+
+test "a_local_start_volume_is_allowed_but_grants_no_project_writes" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.path()
+        let volume = if std.os.target() is .Windows { path[0..3].clone() } else { "/" }
+        let roots = [volume.clone()]
+        let start: Option<str> = .Some(volume)
+        assert (try check_workspace_folder(path, .LocalDesktop, [], start)).is_ok()
+        assert (try check_workspace_folder(path, .Remote, roots, start)) is .Err(.FolderNotAllowed)
+        assert (try check_write_folder(path, roots)) is .Err(.FolderNotAllowed)
+    }
+}
+
+test "inaccessible_roots_files_and_missing_folders_grant_no_access" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("file")?
+        std.sys.write_text(file, "text")?
+        let missing = dir.join("missing")?
+        for path in [file.clone(), missing.clone(), "relative"] {
+            let result = try check_workspace_folder(path, .Remote, [dir.path()], .None)
+            assert result is .Err(.FolderNotAllowed)
+        }
+        assert (try check_write_folder(dir.path(), [file, missing])) is .Err(.FolderNotAllowed)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a_project_link_to_the_file_system_root_grants_no_access" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let link = dir.join("volume")?
+        std.sys.Fs.symlink("/", link)?
+        let check = try check_workspace_folder(dir.path(), .Remote, [link.clone()], .None)
+        assert check is .Err(.FolderNotAllowed)
+        assert (try check_write_folder(dir.path(), [link])) is .Err(.FolderNotAllowed)
+    }
+}
+
+priv fn directory_link(root: str, name: str, target: str)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.symlink(target, std.path.join(root, name))?
+        return
+    }
+    let cmd = std.sys.command(r"C:\Windows\System32\cmd.exe")
+    for arg in ["/d", "/c", "mklink", "/J", name.clone(), target.clone()] {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, root)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "resolve_project_and_folder_links_before_checking_containment" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let real = dir.join("project")?
+        let alias = dir.join("alias")?
+        let outside = dir.join("other")?
+        std.sys.Fs.create_dir(real)?
+        std.sys.Fs.create_dir(outside)?
+        directory_link(root, "alias", real)?
+        directory_link(real, "link", outside)?
+        let escape = dir.join("project/link")?
+        let roots = [alias.clone()]
+        assert (try check_workspace_folder(real, .Remote, roots, .None)).is_ok()
+        assert (try check_write_folder(alias, [real.clone()])).is_ok()
+        assert (try check_workspace_folder(escape, .Remote, roots, .None)) is .Err(.FolderNotAllowed)
+        assert (try check_write_folder(escape, roots)) is .Err(.FolderNotAllowed)
+        assert (try prepare_project(root, root, project("A", real), roots)) is .Err(.DuplicateRoot)
+        assert (try prepare_project(root, root, project("A", alias), [real])) is .Err(.DuplicateRoot)
+    }
+}

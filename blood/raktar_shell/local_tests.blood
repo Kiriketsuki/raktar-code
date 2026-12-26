@@ -1,0 +1,139 @@
+namespace raktar_shell
+
+priv const PEER_WAIT: u64 = 20_000_000_000
+priv const TEST_PS: str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+priv fn peer(home: str, posix: str, windows: str) -> ServerConfig {
+    let command = if std.os.target() is .Windows {
+        raktar_host.SpawnSpec {
+            program: TEST_PS, working_folder: home.clone(),
+            arguments: ["-NoProfile", "-NonInteractive", "-Command", windows.clone()],
+        }
+    } else {
+        raktar_host.SpawnSpec { program: "/bin/sh", working_folder: home.clone(), arguments: ["-c", posix.clone()] }
+    }
+    ServerConfig { home: home.clone(), command }
+}
+
+priv fn reporting_peer(home: str) -> ServerConfig {
+    peer(home, r#"
+        IFS= read -r launch || exit 20
+        case "$launch" in *local_launch*startup_secret*startup_token*) ;; *) exit 21 ;; esac
+        echo '{"kind":"migration_start_report"}'
+        echo '{"kind":"migration_finish_report"}'
+        echo '{"kind":"readiness_report","protocol_version":1,"state":"ready"}'
+        IFS= read -r stop || exit 22
+        case "$stop" in *stop_request*) echo stopped > stopped.txt ;; *) exit 23 ;; esac
+    "#, r#"
+        $launch = [Console]::ReadLine() | ConvertFrom-Json
+        if ($launch.kind -ne 'local_launch' -or !$launch.startup_secret -or !$launch.startup_token) { exit 21 }
+        [Console]::WriteLine('{"kind":"migration_start_report"}')
+        [Console]::WriteLine('{"kind":"migration_finish_report"}')
+        [Console]::WriteLine('{"kind":"readiness_report","protocol_version":1,"state":"ready"}')
+        $stop = [Console]::ReadLine() | ConvertFrom-Json
+        if ($stop.kind -ne 'stop_request') { exit 23 }
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'stopped.txt'), 'stopped')
+    "#)
+}
+
+priv fn next_event(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    let limit = raktar_host.Deadline.after(PEER_WAIT)
+    while !limit.is_expired() {
+        let event = server.poll(mut writer)?
+        if !(event is .None) { return event }
+        raktar_host.sleep_ns(5_000_000)
+    }
+    fail .PeerTimeout
+}
+
+test "the packaged server is a sibling and development accepts an absolute override" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let command = server_command(.Packaged)?
+        let name = if std.os.target() is .Windows { "raktar-server.exe" } else { "raktar-server" }
+        let flavor = std.path.host_flavor()
+        let folder = std.path.parent_in(flavor, std.sys.Process.self_path()?)?
+        let expected = std.path.join_in(flavor, folder, name)
+        assert command.program == expected && command.arguments.is_empty()
+        assert absolute(command.working_folder)
+        assert development_path(.Some(expected.clone()), "unused")? == expected
+        assert development_path(.None, expected)? == expected
+        assert (try development_path(.Some("relative"), expected)) is .Err(.InvalidPath)
+    }
+}
+
+test "private launch and migration messages precede session access and a graceful stop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-peer")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert server.start([])? is .Launched
+        assert server.session()? is .None
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert server.state.progress.active && server.session()? is .None
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert !server.state.progress.active
+        assert next_event(mut server, mut log.writer)? is .Ready(1)
+        let .Some(session) = server.session()? else { fail ShellError.PeerTimeout }
+        assert session.host == "127.0.0.1" && session.port >= 28173
+        assert raktar_launch.verify_startup_token(server.secret, session.token.expose(), raktar_host.unix_seconds())
+        let .Some(early) = session_at(server, 43_199)? else { fail ShellError.Launch }
+        let .Some(late) = session_at(server, 86_400)? else { fail ShellError.Launch }
+        assert !raktar_launch.verify_startup_token(server.secret, early.token.expose(), 86_400)
+        assert raktar_launch.verify_startup_token(server.secret, late.token.expose(), 86_400)
+        assert early.port == late.port
+        assert server.request_stop(false)? is .SendStop
+        assert next_event(mut server, mut log.writer)? is .Stopped
+        assert server.session()? is .None
+        assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}
+
+test "a crashed peer rescans the port and signs a new launch from the same secret" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-rescan")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let spec = peer(home.path(), "read line; exit 1", "[void][Console]::ReadLine(); exit 1")
+        let server = local_server(spec)?
+        defer server.dispose()?
+        let first_secret = server.secret.clone()
+        assert server.start([])? is .Launched
+        let port = server.port
+        let options = std.sys.ListenOptions { reuse_addr: false }
+        let occupied = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), options)?
+        defer std.sys.Net.close(move occupied)?
+        assert next_event(mut server, mut log.writer)? == .Ended { retry_ms: 500, notify: false }
+        assert next_event(mut server, mut log.writer)? is .Rescan
+        assert server.start([])? is .Launched
+        assert server.port > port && first_secret.expose() == server.secret.expose()
+        assert next_event(mut server, mut log.writer)? == .Ended { retry_ms: 1000, notify: false }
+        assert server.request_stop(false)? is .Stopped
+    }
+}
+
+test "both startup refusals pass through a real process without a restart" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-refuse")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        for code in [10u32, 11] {
+            let config = peer(home.path(), "read line; exit $code", "[void][Console]::ReadLine(); exit $code")
+            let server = local_server(config)?
+            defer server.dispose()?
+            assert server.start([])? is .Launched
+            let event = next_event(mut server, mut log.writer)?
+            assert event == if code == 10 { ShellEvent.Owned } else { ShellEvent.Incompatible }
+            assert server.state.phase is .Refused
+            assert server.poll(mut log.writer)? is .None
+        }
+    }
+}

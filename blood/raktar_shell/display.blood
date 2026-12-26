@@ -1,0 +1,57 @@
+namespace raktar_shell
+
+@repr(C)
+@derive(Copy, Eq)
+priv struct NativeRect {
+    left: i32 = 0,
+    top: i32 = 0,
+    right: i32 = 0,
+    bottom: i32 = 0,
+}
+
+priv const MIN_SCALE: f32 = 0.25
+priv const MAX_SCALE: f32 = 16.0
+
+priv fn checked_pixel(value: f32) -> i32 fails { WindowError } {
+    if !value.is_finite() || value < -BOUND.to_f32() || value > BOUND.to_f32() { fail .Display }
+    value.round().to_i32()
+}
+
+priv fn logical_rect(area: NativeRect, scale: f32) -> raktar_device.WindowPlacement fails { WindowError } {
+    if scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
+    let x = checked_pixel(area.left.to_f32() / scale)?
+    let y = checked_pixel(area.top.to_f32() / scale)?
+    let width = checked_pixel((area.right.to_f32() - area.left.to_f32()) / scale)?
+    let height = checked_pixel((area.bottom.to_f32() - area.top.to_f32()) / scale)?
+    if width <= 0 || height <= 0 { fail .Display }
+    raktar_device.WindowPlacement { x, y, width, height, maximized: false }
+}
+
+priv fn physical_rect(p: raktar_device.WindowPlacement, scale: f32) -> NativeRect fails { WindowError } {
+    if !sane(p) || scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
+    NativeRect {
+        left: checked_pixel(p.x.to_f32() * scale)?,
+        top: checked_pixel(p.y.to_f32() * scale)?,
+        right: checked_pixel((p.x + p.width).to_f32() * scale)?,
+        bottom: checked_pixel((p.y + p.height).to_f32() * scale)?,
+    }
+}
+
+priv fn visible_area(window: ui.Window) -> raktar_device.WindowPlacement
+    needs { ui.WindowHost } fails { WindowError } {
+    let .Some(display) = window.window_display() else { fail .Display }
+    let area = display.visible_rect()
+    if area.w <= 0.0 || area.h <= 0.0 { area = display.frame_rect() }
+    let result = raktar_device.WindowPlacement {
+        x: checked_pixel(area.x)?, y: checked_pixel(area.y)?,
+        width: checked_pixel(area.w)?, height: checked_pixel(area.h)?, maximized: false,
+    }
+    if !sane(result) { fail .Display }
+    result
+}
+
+priv fn backing_scale(window: ui.Window) -> f32 needs { ui.WindowHost } fails { WindowError } {
+    let .Some(display) = window.window_display() else { fail .Display }
+    if !display.scale.is_finite() || display.scale < MIN_SCALE || display.scale > MAX_SCALE { fail .Display }
+    display.scale
+}

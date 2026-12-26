@@ -1,0 +1,153 @@
+namespace raktar_shell
+
+// XCB cookies have one 32 bit sequence number. Each reply belongs to its caller.
+@target(os: "linux")
+priv extern service Xcb {
+    fn connect(name: u64, mut index: i32) -> u64 = "xcb_connect";
+    fn disconnect(display: u64) = "xcb_disconnect";
+    fn error(display: u64) -> i32 = "xcb_connection_has_error";
+    fn setup(display: u64) -> u64 = "xcb_get_setup";
+    fn roots(setup: u64) -> i32 = "xcb_setup_roots_length";
+    fn formats(setup: u64) -> u64 = "xcb_setup_pixmap_formats";
+    fn format_count(setup: u64) -> i32 = "xcb_setup_pixmap_formats_length";
+    fn screen_size(screen: u64) -> i32 = "xcb_screen_sizeof";
+    fn tree(display: u64, window: u32) -> u32 = "xcb_query_tree";
+    fn tree_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_query_tree_reply";
+    fn children(reply: u64) -> u64 = "xcb_query_tree_children";
+    fn count(reply: u64) -> i32 = "xcb_query_tree_children_length";
+    fn atom(display: u64, existed: u8, len: u16, @ptr name: [u8]) -> u32 = "xcb_intern_atom";
+    fn atom_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_intern_atom_reply";
+    fn property(display: u64, remove: u8, window: u32, atom: u32, kind: u32, offset: u32, len: u32) -> u32 = "xcb_get_property";
+    fn property_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_get_property_reply";
+    fn data(reply: u64) -> u64 = "xcb_get_property_value";
+    fn size(reply: u64) -> i32 = "xcb_get_property_value_length";
+    fn replace(display: u64, mode: u8, window: u32, atom: u32, kind: u32, format: u8,
+        count: u32, @ptr words: [u32]) -> u32 = "xcb_change_property_checked";
+    fn map(display: u64, window: u32) -> u32 = "xcb_map_window_checked";
+    fn focus(display: u64, revert: u8, window: u32, time: u32) -> u32 = "xcb_set_input_focus_checked";
+    fn focused(display: u64) -> u32 = "xcb_get_input_focus";
+    fn focused_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_get_input_focus_reply";
+    fn pointer(display: u64, root: u32) -> u32 = "xcb_query_pointer";
+    fn pointer_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_query_pointer_reply";
+    fn ungrab(display: u64, time: u32) -> u32 = "xcb_ungrab_pointer_checked";
+    fn send(display: u64, propagate: u8, window: u32, mask: u32, @ptr event: [u32]) -> u32 = "xcb_send_event_checked";
+    fn check(display: u64, cookie: u32) -> u64 = "xcb_request_check";
+    fn monitors(display: u64, root: u32, active: u8) -> u32 = "xcb_randr_get_monitors";
+    fn monitors_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_randr_get_monitors_reply";
+    fn free(pointer: u64) = "free";
+}
+
+priv const XCB_LIMIT: u64 = 1_048_576
+priv const FORMAT_BYTES: u64 = 8
+priv const WORD_BYTES: u64 = 4
+priv const ATOM_OFFSET: u64 = 8
+priv const NAME_ATOM: u32 = 39
+priv const PROPERTY_WORDS: u32 = 1024
+priv const PROPERTY_BYTES: i32 = 4096
+priv const MAX_CHILDREN: i32 = 65_535
+
+priv fn x_bytes(pointer: u64, count: u64) -> Vec<u8> needs { AdapterLinux } fails { WindowError } {
+    if pointer == 0 || count == 0 || count > XCB_LIMIT { fail .Native }
+    let bytes: Vec<u8> = []
+    bytes.resize_u8(count, 0)
+    if AdapterLinux.copy(mut bytes[0..count], pointer, count) == 0 { fail .Native }
+    bytes
+}
+
+priv fn x_word(pointer: u64) -> u32 needs { AdapterLinux } fails { WindowError } {
+    std.bytes.load_u32_le(x_bytes(pointer, WORD_BYTES)?, 0)
+}
+
+priv fn x_check(display: u64, cookie: u32) needs { Xcb } fails { WindowError } {
+    let error = Xcb.check(display, cookie)
+    if error != 0 {
+        Xcb.free(error)
+        fail .Native
+    }
+    if Xcb.error(display) != 0 { fail .Closed }
+}
+
+// The screen list follows the fixed-width pixmap formats in the X11 setup reply.
+priv fn x_root(display: u64, index: i32) -> u32 needs { Xcb, AdapterLinux } fails { WindowError } {
+    let setup = Xcb.setup(display)
+    if setup == 0 || index < 0 || index >= Xcb.roots(setup) { fail .Display }
+    let formats = Xcb.formats(setup)
+    let count = Xcb.format_count(setup)
+    if formats == 0 || count < 0 { fail .Display }
+    let screen = formats + count.to_u64() * FORMAT_BYTES
+    for _ in 0i32..index {
+        let size = Xcb.screen_size(screen)
+        if size <= 0 { fail .Display }
+        screen += size.to_u64()
+    }
+    x_word(screen)?
+}
+
+priv fn x_atom(display: u64, name: str) -> u32 needs { Xcb, AdapterLinux } fails { WindowError } {
+    let cookie = Xcb.atom(display, 0, name.len().to_u16(), name)
+    let reply = Xcb.atom_reply(display, cookie, 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    let atom = x_word(reply + ATOM_OFFSET)?
+    if atom == 0 { fail .Native }
+    atom
+}
+
+priv fn x_property(display: u64, window: u32, atom: u32) -> Vec<u8>
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let cookie = Xcb.property(display, 0, window, atom, 0, 0, PROPERTY_WORDS)
+    let reply = Xcb.property_reply(display, cookie, 0)
+    // Another client can close its window between the tree and property requests.
+    if reply == 0 {
+        if Xcb.error(display) != 0 { fail .Closed }
+        return []
+    }
+    defer Xcb.free(reply)
+    let count = Xcb.size(reply)
+    if count <= 0 || count > PROPERTY_BYTES { return [] }
+    x_bytes(Xcb.data(reply), count.to_u64())?
+}
+
+priv fn x_words(display: u64, window: u32, name: str) -> Vec<u32>
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let bytes = x_property(display, window, x_atom(display, name)?)?
+    let words: Vec<u32> = []
+    if bytes.len() % WORD_BYTES != 0 { return words }
+    for i in 0u64..(bytes.len() / WORD_BYTES) {
+        words.push(std.bytes.load_u32_le(bytes, i * WORD_BYTES))
+    }
+    words
+}
+
+priv fn x_window(display: u64, root: u32, title: str, pid: u32) -> u32
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let reply = Xcb.tree_reply(display, Xcb.tree(display, root), 0)
+    if reply == 0 { fail .Closed }
+    defer Xcb.free(reply)
+    let count = Xcb.count(reply)
+    if count <= 0 || count > MAX_CHILDREN { fail .Closed }
+    let children = x_bytes(Xcb.children(reply), count.to_u64() * WORD_BYTES)?
+    let owner = x_atom(display, "_NET_WM_PID")?
+    for i in 0u64..count.to_u64() {
+        let window = std.bytes.load_u32_le(children, i * WORD_BYTES)
+        let bytes = x_property(display, window, owner)?
+        if bytes.len() != WORD_BYTES || std.bytes.load_u32_le(bytes, 0) != pid { continue }
+        let name = x_property(display, window, NAME_ATOM)?
+        if (try std.text.from_utf8_slice(name)) is .Ok(text) && text == title { return window }
+    }
+    fail .Closed
+}
+
+priv fn x11_attach(title: str, pid: u32) -> NativeWindow needs { Xcb, AdapterLinux } fails { WindowError } {
+    let index = 0i32
+    let display = Xcb.connect(0, mut index)
+    if display == 0 { fail .Closed }
+    errdefer Xcb.disconnect(display)
+    if Xcb.error(display) != 0 || pid == 0 { fail .Closed }
+    let root = x_root(display, index)?
+    let xid = x_window(display, root, title, pid)?
+    let atom = x_atom(display, "_MOTIF_WM_HINTS")?
+    let hints: [u32; 5] = [2, 0, 0, 0, 0]
+    x_check(display, Xcb.replace(display, 0, xid, atom, atom, 32, 5, hints))?
+    NativeWindow { backend: .X11, display, root, xid }
+}

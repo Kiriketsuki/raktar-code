@@ -1,0 +1,112 @@
+namespace raktar_shell
+
+@derive(Copy, Eq)
+priv enum Other { Raised, Primary, Busy, Failed }
+
+priv struct Startup { home: str, endpoint: str, budget: u64 }
+
+priv fn other_start(move start: Startup) -> Other needs { ActivationHost } {
+    let offered = try claim_channel(start.home, start.endpoint, raktar_host.Deadline.after(start.budget))
+    match move offered {
+        .Ok(.Some(primary)) => if (try primary.close()).is_ok() { .Primary } else { .Failed },
+        .Ok(.None) => .Raised,
+        .Err(.InUse) => .Busy,
+        .Err(_) => .Failed,
+    }
+}
+
+priv fn second_thread(home: str) -> std.sys.Thread<Other>
+    needs { ActivationHost, std.sys.Env, std.sys.Threads } fails { ShellError } {
+    let start = Startup { home: home.clone(), endpoint: endpoint_for(home)?, budget: 5_000_000_000 }
+    match std.sys.Thread.spawn(move start, std.sys.Thread.Options {}, other_start) {
+        .Ok(thread) => thread,
+        .Err(_) => fail .Transport,
+    }
+}
+
+priv fn wait_activation(mut primary: Primary) -> bool needs { ActivationHost } fails { ShellError } {
+    let limit = raktar_host.Deadline.after(5_000_000_000)
+    while !limit.is_expired() {
+        if primary.pending_activation()? { return true }
+        raktar_host.sleep_ns(2_000_000)
+    }
+    false
+}
+
+test "a private same home channel acknowledges focus before the second start exits" {
+    provide { ActivationHost, std.sys.SystemEnv, std.sys.Threads.Live } {
+        let home = std.test.TempDir.with_prefix("shell-activate")?
+        defer home.close_quiet()
+        let .Some(first) = claim_instance(home.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        defer first.close()?
+        assert !first.pending_activation()?
+        for _ in 0u64..2 {
+            let thread = second_thread(home.path())?
+            let received = try wait_activation(mut first)
+            let acknowledged = try first.acknowledge(true)
+            let result = thread.join()
+            assert received is .Ok(true) && acknowledged is .Ok
+            assert result == .Raised
+        }
+    }
+}
+
+test "a blocked startup cannot steal the primary or use the server port" {
+    provide { ActivationHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("shell-blocked")?
+        defer home.close_quiet()
+        let .Some(first) = claim_instance(home.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        defer first.close()?
+        let limit = raktar_host.Deadline.after(25_000_000)
+        let result = other_start(Startup { home: home.path().clone(), endpoint: first.endpoint.clone(), budget: 25_000_000 })
+        assert result == .Busy && limit.is_expired()
+        if std.os.target() is .Windows {
+            assert first.endpoint.starts_with(r"\\.\pipe\raktar-")
+        } else {
+            assert first.endpoint.ends_with(".sock")
+            let stat = std.sys.Fs.lstat(first.endpoint)?
+            assert stat.mode & 0o077 == 0
+        }
+    }
+}
+
+test "a start during shutdown claims the released home without a stale channel" {
+    provide { ActivationHost, std.sys.SystemEnv, std.sys.Threads.Live } {
+        let home = std.test.TempDir.with_prefix("shell-reopen")?
+        defer home.close_quiet()
+        let .Some(first) = claim_instance(home.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        let .Ok(thread) = try second_thread(home.path()) else {
+            first.close()?
+            fail ShellError.Transport
+        }
+        let received = try wait_activation(mut first)
+        let closed = try first.close()
+        let result = thread.join()
+        assert received is .Ok(true) && closed is .Ok
+        assert result == .Primary
+        let .Some(next) = claim_instance(home.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        next.close()?
+    }
+}
+
+test "different homes have independent activation channels and aliases share one" {
+    provide { ActivationHost, std.sys.SystemEnv } {
+        let one = std.test.TempDir.with_prefix("shell-first")?
+        defer one.close_quiet()
+        let two = std.test.TempDir.with_prefix("shell-second")?
+        defer two.close_quiet()
+        let .Some(first) = claim_instance(one.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        defer first.close()?
+        let .Some(second) = claim_instance(two.path(), raktar_host.Deadline.after(ACTIVATION_NS))?
+            else { fail ShellError.InUse }
+        defer second.close()?
+        assert first.endpoint != second.endpoint
+        assert first.endpoint == endpoint_for(std.path.join(one.path(), "."))?
+        assert !first.endpoint.contains(one.path())
+    }
+}

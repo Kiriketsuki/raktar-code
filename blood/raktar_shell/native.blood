@@ -1,0 +1,53 @@
+namespace raktar_shell
+
+pub bundle WindowNative = { WindowWin, Xcb, AdapterLinux }
+
+priv linear struct NativeWindow {
+    priv backend: Backend,
+    priv handle: u64 = 0,
+    priv display: u64 = 0,
+    priv root: u32 = 0,
+    priv xid: u32 = 0,
+}
+
+priv fn attach(window: ui.Window, title: str, pid: u32) -> NativeWindow
+    needs { WindowNative } fails { WindowError } {
+    if !window.is_open() { fail .Closed }
+    if std.os.target() is .Windows {
+        return NativeWindow { backend: .Windows, handle: windows_handle(title, pid)? }
+    }
+    if window.has_cap(ui.CAP_PANEL_ORIGIN) { return x11_attach(title, pid)? }
+    NativeWindow { backend: .Wayland }
+}
+
+priv fn release_native(move native: NativeWindow) needs { WindowNative } {
+    let NativeWindow { display, .. } = move native
+    if std.os.target() is .Linux && display != 0 { Xcb.disconnect(display) }
+}
+
+priv fn perform_native(native: NativeWindow, action: WindowAction) -> WindowResult
+    needs { WindowNative } fails { WindowError } {
+    if action == .None { return .Ignored }
+    if action == .Close { return .CloseRequested }
+    // The toolkit owns the xdg_toplevel, seat and input serial.
+    if native.backend == .Wayland { fail .Unsupported }
+    if std.os.target() is .Windows {
+        windows_action(native.handle, action)?
+    } else {
+        x11_action(native, action)?
+    }
+    .Applied
+}
+
+priv fn screens_for(native: NativeWindow, window: ui.Window) -> Vec<raktar_device.WindowPlacement>
+    needs { WindowNative, ui.WindowHost } fails { WindowError } {
+    if std.os.target() is .Windows { return windows_displays()? }
+    if native.backend == .X11 {
+        match try x11_displays(native, backing_scale(window)?) {
+            .Ok(areas) => return areas.clone(),
+            .Err(.Unsupported) => (),
+            .Err(e) => fail e,
+        }
+    }
+    [visible_area(window)?]
+}

@@ -1,0 +1,131 @@
+namespace raktar_shell
+
+test "failure text ends before quotes and never splits a scalar" {
+    assert safe_failure("Copy failed \"private\" text") == "Copy failed"
+    assert safe_failure("Cannot read 'secret'") == "Cannot read"
+    assert safe_failure("Error `prompt`") == "Error"
+    assert safe_failure("Failure\noutput") == "Failure"
+    assert safe_failure("Error “private”") == "Error"
+    assert safe_failure("token=must-never-appear") == "Failure"
+    let prefix = "x".repeat(MAX_LOG_TEXT - 1)
+    assert safe_failure("${prefix}中") == prefix
+    assert safe_failure("é".repeat(MAX_LOG_TEXT)).len() == MAX_LOG_TEXT
+}
+
+test "only structured server fields and known failure prefixes enter the log" {
+    let message = server_text(r#"{"level":"warn","component":"store","event":"busy","prompt":"private"}"#)
+    assert message == "warn store busy"
+    assert server_text(r#"{"level":"error","component":"x","event":"a\nb"}"#) == "Server diagnostic"
+    for line in ["prompt text", "file contents", "some tool output", "Authorization: Bearer secret"] {
+        assert server_text(line) == "Server diagnostic"
+    }
+    assert server_text("The server could not start the listener.") == "The server could not start the listener."
+    assert server_text("Server failure \"private\"") == "Server failure"
+    let key = "a".repeat(43)
+    let disguised = "{\"level\":\"info\",\"component\":\"worker\",\"event\":\"$key\"}"
+    assert server_text(disguised) == "Server diagnostic"
+    assert server_text(r#"{"level":"info","component":"server","event":"secret_token"}"#) == "Server diagnostic"
+}
+
+test "a bounded queue reports every missing line once" {
+    let channel = std.sync.Channel.new<LogRecord>(1)
+    defer channel.release()
+    let writer = log_writer(channel)
+    defer writer.release()
+    assert writer.note(.Started)
+    assert !writer.note(.ClockFallback)
+    assert !writer.note(.ClockFallback)
+    assert channel.recv()?.missing == 0
+    assert writer.note(.Started)
+    assert channel.recv()?.missing == 2
+    assert writer.note(.Started)
+    assert channel.recv()?.missing == 0
+    channel.close()
+    assert !writer.note(.Started)
+}
+
+test "a second log producer reports drops from a producer that has already closed" {
+    let channel = std.sync.Channel.new<LogRecord>(1)
+    defer channel.release()
+    let writer = log_writer(channel)
+    defer writer.release()
+    let other = writer.share()
+    assert writer.note(.Started)
+    assert !other.note(.ServerEnded)
+    let line = raktar_host.DiagnosticLine { bytes: std.bytes.Bytes.new(), truncated: true, dropped: 3 }
+    assert !other.server(line)
+    other.release()
+    assert channel.recv()?.missing == 0
+    assert writer.note(.Started)
+    assert channel.recv()?.missing == 5
+    assert writer.note(.ServerStarted)
+    assert channel.recv()?.missing == 0
+}
+
+test "rotation keeps the latest files and restarts each with the app and system" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("shell-rotate")?
+        defer home.close_quiet()
+        let files = open_files(home.path(), "0.2.0", 70, 3)?
+        let header = files.header.clone()
+        assert header.contains("0.2.0") && (header.contains("Windows") || header.contains("Linux"))
+        for i in 1u64..6 {
+            append_record(mut files, LogRecord { text: "a long diagnostic number $i", missing: 3 })?
+        }
+        assert std.sys.Fs.list(files.folder)?.len() == 3
+        for i in 0u64..3 {
+            let text = std.sys.Fs.read_text(log_path(files.folder, i))?
+            let number = 5 - i
+            assert text.starts_with(header) && text.contains("number $number")
+            assert text.contains("dropped=3") && text.len() <= 70
+        }
+        let again = open_files(home.path(), "0.2.1", 70, 3)?
+        assert std.sys.Fs.read_text(log_path(again.folder, 0))? == again.header
+        assert std.sys.Fs.read_text(log_path(again.folder, 1))?.contains("number 5")
+    }
+}
+
+test "the disk worker flushes a fatal line and releases the queue" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Threads.Live, std.sys.Clock.Live } {
+        let home = std.test.TempDir.with_prefix("shell-log")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "0.2.0")?
+        assert log.writer.note(.Started)
+        let status = log.fatal("App failure 'not for the log'")
+        let totals = log.close()
+        assert status is .Written | .Timeout
+        assert totals.errors == 0 && totals.written == 2
+        let contents = std.sys.Fs.read_text(log_path(std.path.join(home.path(), "logs"), 0))?
+        assert contents.contains("time=") && contents.contains("App failure") && !contents.contains("not for the log")
+    }
+}
+
+test "the disk worker acknowledges an unwritable log without stopping the app" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Threads.Live, std.sys.Clock.Live } {
+        let home = std.test.TempDir.with_prefix("shell-fault")?
+        defer home.close_quiet()
+        std.sys.write_text(home.join("logs")?, "occupied")?
+        let log = start_log(home.path(), "0.2.0")?
+        assert log.fatal("App failure") is .Failed | .Timeout
+        assert log.writer.note(.ClockFallback)
+        let totals = log.close()
+        assert totals.errors >= 2 && totals.written == 0
+        assert std.sys.Fs.read_text(home.join("logs")?)? == "occupied"
+    }
+}
+
+test "the fatal wait has one quarter second budget even with stale receipts" {
+    provide { std.sys.Clock.Live } {
+        let replies = std.sync.Channel.new<Receipt>(1)
+        defer replies.release()
+        assert replies.try_send(Receipt { id: 1, written: true }) is .Ok
+        let limit = raktar_host.Deadline.after(1_000_000)
+        assert await_receipt(replies, 2, limit) is .Timeout
+        assert limit.is_expired()
+        assert FLUSH_NS == 250_000_000
+        assert replies.try_send(Receipt { id: 2, written: true }) is .Ok
+        assert await_receipt(replies, 2, raktar_host.Deadline.after(FLUSH_NS)) is .Written
+        assert replies.try_send(Receipt { id: 3, written: false }) is .Ok
+        assert await_receipt(replies, 3, raktar_host.Deadline.after(FLUSH_NS)) is .Failed
+    }
+}

@@ -1,0 +1,205 @@
+namespace raktar_shell
+
+priv const LOCAL_HOST: str = "127.0.0.1"
+priv const BIND_FAILURE: str = "The server could not start the listener."
+
+pub struct LocalSession {
+    pub host: str,
+    pub port: u16,
+    pub token: raktar_launch.StartupToken,
+}
+
+pub linear struct LocalServer {
+    pub state: Supervisor = Supervisor {},
+    pub port: u16 = 0,
+    pub binding: raktar_addresses.Binding,
+    priv config: ServerConfig,
+    priv prepared: raktar_host.PreparedSpawn,
+    priv secret: raktar_launch.StartupSecret,
+    priv children: Vec<raktar_host.Child>,
+    priv outgoing: str = "",
+    priv offset: u64 = 0,
+    priv fallback: bool = false,
+}
+
+pub fn local_server(config: ServerConfig) -> LocalServer needs { std.sys.Random, std.sys.Env } fails { ShellError } {
+    if !absolute(config.home) || !absolute(config.command.program) ||
+        !absolute(config.command.working_folder) || !absolute(device_store(config).directory) { fail .InvalidPath }
+    let .Ok(prepared) = try raktar_host.prepare_spawn(config.command) else { fail .Launch }
+    let .Ok(secret) = try raktar_launch.new_startup_secret() else { fail .Launch }
+    LocalServer {
+        config: config.clone(), prepared, secret, children: Vec.new(),
+        binding: raktar_addresses.shell_binding(.Loopback, []),
+    }
+}
+
+priv fn signed_message(server: LocalServer, now: i64) -> raktar_launch.LocalLaunchMessage fails { ShellError } {
+    let .Ok(launch) = try raktar_launch.signed_launch(
+        server.secret, server.config.home, server.binding.host, server.port.to_u64(), now, .Slice2,
+    ) else { fail .Launch }
+    launch
+}
+
+priv fn session_at(server: LocalServer, now: i64) -> Option<LocalSession> fails { ShellError } {
+    if server.state.phase != .Running { return .None }
+    let launch = signed_message(server, now)?
+    .Some(LocalSession { host: LOCAL_HOST, port: server.port, token: launch.startup_token })
+}
+
+// A reconnect can happen many twelve-hour windows after the original launch.
+pub fn LocalServer.session(server: LocalServer) -> Option<LocalSession>
+    needs { std.sys.Clock } fails { ShellError } {
+    session_at(server, raktar_host.unix_seconds())?
+}
+
+priv fn frame(message: raktar_launch.LaunchMessage) -> str fails { ShellError } {
+    let .Ok(text) = try raktar_launch.encode_launch(message, .Slice2) else { fail .Launch }
+    defer std.text.zeroize(mut text)
+    let .Ok(line) = try raktar_host.control_line(text) else { fail .Launch }
+    line
+}
+
+priv fn choose_binding(mut server: LocalServer, interfaces: [raktar_addresses.Interface])
+    needs { std.sys.Fs, std.sys.Net } fails { ShellError } {
+    let store = device_store(server.config)
+    server.port = choose_port(server.config.fixed)?
+    server.binding = load_binding(store, interfaces, server.fallback)?
+    server.fallback = false
+    if server.binding.running != .Network { return }
+    // Check the wildcard without opening a network listener. The child still handles the race.
+    let .Ok(fd) = try std.sys.Net.socket(.V4, .Stream) else { fail .ProbeFailed }
+    let bound = try std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(server.port))
+    if (try std.sys.Net.close(move fd)).is_err() { fail .ProbeFailed }
+    if bound is .Err(_) { server.binding = raktar_addresses.shell_binding(.Network, []) }
+}
+
+pub fn LocalServer.start(mut server: LocalServer, interfaces: [raktar_addresses.Interface]) -> ShellEvent
+    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    if !server.children.is_empty() { fail .InvalidPhase }
+    let state = server.state
+    if !state.started(raktar_host.now_ns()) { fail .InvalidPhase }
+    choose_binding(mut server, interfaces)?
+    let launch = signed_message(server, raktar_host.unix_seconds())?
+    let line = frame(.LocalLaunch(launch))?
+    server.state = state
+    let attempted: Option<raktar_host.Child> = try server.prepared.spawn()
+    let .Some(child) = move attempted else {
+        std.text.zeroize(mut line)
+        return server.state.exited(.Code { value: 1 }, raktar_host.now_ns())
+    }
+    child.capture_stderr()
+    server.children.push(move child)
+    server.outgoing = line
+    server.offset = 0
+    flush_output(mut server)?
+    .Launched
+}
+
+priv fn clear_output(mut server: LocalServer) {
+    std.text.zeroize(mut server.outgoing)
+    server.outgoing = ""
+    server.offset = 0
+}
+
+priv fn flush_output(mut server: LocalServer)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    if server.outgoing.len() == 0 { return }
+    let remaining: [u8] = server.outgoing
+    match try server.children[0].write(remaining[server.offset..]) {
+        .Ok(count) => server.offset += count,
+        .Err(e) if e.kind is .BrokenPipe => {
+            clear_output(mut server)
+            return
+        },
+        .Err(_) => fail .Transport,
+    }
+    if server.offset == server.outgoing.len() { clear_output(mut server) }
+}
+
+priv fn diagnostics(mut server: LocalServer, mut writer: LogSink)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    if (try server.children[0].drain_stderr()).is_err() { fail .Transport }
+    for line in server.children[0].take_stderr() {
+        if server.binding.running == .Network && server.state.phase == .Launching &&
+            !line.truncated && (try line.bytes.to_str()) is .Ok(text) && text == BIND_FAILURE {
+            server.fallback = true
+        }
+        // The sink counts each missed write in its next accepted line.
+        let _ = writer.server(line)
+    }
+}
+
+priv fn finish_child(mut server: LocalServer, status: raktar_host.ExitStatus) -> ShellEvent
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    clear_output(mut server)
+    let .Ok(child) = try server.children.pop() else { fail .InvalidPhase }
+    if (try child.dispose()).is_err() { fail .Transport }
+    server.state.exited(status, raktar_host.now_ns())
+}
+
+priv fn force_stop(mut server: LocalServer) -> ShellEvent
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    if (try server.children[0].stop_until(raktar_host.Deadline.after(0))).is_err() { fail .Transport }
+    let .Ok(.Some(status)) = try server.children[0].try_wait() else { fail .Transport }
+    finish_child(mut server, status)?
+}
+
+// One report per turn keeps quit and exposure requests responsive during a migration.
+pub fn LocalServer.poll(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    if server.children.is_empty() { return server.state.tick(raktar_host.now_ns()) }
+    if server.state.tick_if_stopping(raktar_host.now_ns()) { return force_stop(mut server)? }
+    flush_output(mut server)?
+    let incoming: Option<raktar_host.Frame> = try server.children[0].read_control_within(0)
+    diagnostics(mut server, mut writer)?
+    match incoming {
+        .Some(.Message(line)) => {
+            let .Ok(report) = try raktar_launch.decode_control(line) else { return force_stop(mut server)? }
+            let event = server.state.report(report, raktar_host.now_ns())
+            if !(event is .None) { return event }
+        },
+        .Some(.Closed) | .Some(.Timeout) => (),
+        .None => return force_stop(mut server)?,
+    }
+    let .Ok(status) = try server.children[0].try_wait() else { fail .Transport }
+    if status is .Some(exit) {
+        diagnostics(mut server, mut writer)?
+        return finish_child(mut server, exit)?
+    }
+    let event = server.state.tick(raktar_host.now_ns())
+    if event is .ForceStop { return force_stop(mut server)? }
+    event
+}
+
+priv fn Supervisor.tick_if_stopping(mut state: Supervisor, now: u64) -> bool {
+    state.phase == .Stopping && state.tick(now) is .ForceStop
+}
+
+pub fn LocalServer.request_stop(mut server: LocalServer, relaunch: bool) -> ShellEvent
+    needs { std.sys.Clock } fails { ShellError } {
+    let event = server.state.stop(relaunch, raktar_host.now_ns())
+    if event is .SendStop { server.outgoing.push(frame(.StopRequest)?) }
+    event
+}
+
+pub fn LocalServer.select_mode(mut server: LocalServer, mode: raktar_addresses.ExposureMode,
+    interfaces: [raktar_addresses.Interface], request: ExposureRequest) -> ShellEvent
+    needs { std.sys.Fs, std.sys.Clock } fails { ShellError } {
+    if server.state.phase != .Running { fail .InvalidPhase }
+    let store = device_store(server.config)
+    if !change_exposure(store, server.binding, mode, server.port, interfaces, request)? { return .None }
+    server.request_stop(true)?
+}
+
+// This is the error path. A normal close drives request_stop and poll until Stopped.
+pub fn LocalServer.dispose(move server: LocalServer)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    let LocalServer { children, outgoing, .. } = move server
+    std.text.zeroize(mut outgoing)
+    let failed = false
+    children.drain_with({ move child =>
+        if (try child.close_stdin()).is_err() { failed = true }
+        if (try child.dispose()).is_err() { failed = true }
+    })
+    if failed { fail .Transport }
+}

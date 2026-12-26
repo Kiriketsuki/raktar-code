@@ -1,0 +1,119 @@
+namespace raktar_shell
+
+priv fn next_reply(mut worker: ServerWorker, request: ServerRequest)
+    -> ServerUpdate needs { std.sys.Clock } fails { ShellError } {
+    let key = EventKey { environment: 19, generation: 4, request: 1 }
+    let _ = worker.submit(key, request)?
+    let deadline = raktar_host.Deadline.after(PEER_WAIT)
+    while !deadline.is_expired() {
+        let batch = worker.drain(wanted, 1)
+        if !batch.is_empty() {
+            assert batch[0].key == key
+            match batch[0].value {
+                .Ok(update) => return update.clone(),
+                .Err(error) => fail error,
+            }
+        }
+        raktar_host.sleep_ns(5_000_000)
+    }
+    fail .PeerTimeout
+}
+
+test "one worker owns the child and delivers its launch, progress, session and stop through the inbox" {
+    provide { ShellHost } {
+        let home = std.test.TempDir.with_prefix("shell-worker")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let worker = supervise(reporting_peer(home.path()), log.writer)?
+        defer worker.close()?
+        let first = next_reply(mut worker, .Launch)?
+        assert first.event is .Launched && first.session is .None
+        let releases = 0u64
+        let deadline = raktar_host.Deadline.after(PEER_WAIT)
+        while !deadline.is_expired() {
+            let update = next_reply(mut worker, .Advance)?
+            if update.event is .Migration {
+                releases += 1
+                assert update.progress.active == (releases == 1)
+            }
+            if update.event is .Ready {
+                let .Some(session) = update.session else { fail ShellError.Launch }
+                assert releases == 2 && session.host == "127.0.0.1" && session.port == first.port
+                break
+            }
+            assert update.session is .None
+        }
+        assert !deadline.is_expired()
+        assert next_reply(mut worker, .Session)?.session is .Some
+        assert next_reply(mut worker, .Discover)?.addresses.is_empty()
+        let denied = try next_reply(mut worker, .Select { mode: .Network, request: .Remote })
+        assert denied is .Err(.NotLocal)
+        assert next_reply(mut worker, .Quit)?.event is .Stopped
+        assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}
+
+test "a worker writes placement off the UI thread and reports a startup refusal" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live,
+        raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-worker-refusal")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let config = peer(home.path(), "read line; exit 11", "[void][Console]::ReadLine(); exit 11")
+        let worker = supervise(config, log.writer)?
+        defer worker.close()?
+        let saved = bounds(30, 40, 600, 400)
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        assert next_reply(mut worker, .Save(saved))?.event is .None
+        assert store.load_placement() == .Saved(saved)
+        assert next_reply(mut worker, .Launch)?.event is .Launched
+        let limit = raktar_host.Deadline.after(PEER_WAIT)
+        while !limit.is_expired() {
+            let update = next_reply(mut worker, .Advance)?
+            if update.event is .Incompatible {
+                assert update.notice is .Quit
+                break
+            }
+        }
+        assert !limit.is_expired()
+        assert next_reply(mut worker, .Advance)?.event is .None
+    }
+}
+
+test "a full inbox cannot prevent the last placement from reaching the device on close" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live,
+        raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-worker-placement")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let worker = supervise(reporting_peer(home.path()), log.writer)?
+        let accepted = true
+        for id in 0u64..REQUEST_LIMIT.to_u64() {
+            if (try worker.submit(key_for(id), .Advance)).is_err() { accepted = false }
+        }
+        let full = try worker.submit(key_for(100), .Advance)
+        let saved = bounds(25, 30, 720, 480)
+        worker.close(.Some(saved))?
+        assert accepted && full is .Err(.QueueFull)
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        assert store.load_placement() == .Saved(saved)
+    }
+}
+
+test "closing the inbox asks a live server to stop even without a quit command" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live,
+        raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-worker-close")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = log.close() }
+        let worker = supervise(reporting_peer(home.path()), log.writer)?
+        let launched = try next_reply(mut worker, .Launch)
+        worker.close()?
+        assert launched is .Ok(first) && first.event is .Launched
+        assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}

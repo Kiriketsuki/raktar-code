@@ -1,0 +1,113 @@
+namespace raktar_shell
+
+pub const BUTTON_WIDTH: i32 = 46
+pub const TITLE_HEIGHT: i32 = 36
+priv const BUTTONS: i32 = 3
+priv const RESIZE_EDGE: i32 = 6
+priv const MAX_TITLE: u64 = 255
+
+@derive(Copy, Eq)
+pub enum Backend { Windows, X11, Wayland }
+
+@derive(Copy, Eq)
+pub enum Edge { NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West }
+
+@derive(Copy, Eq)
+pub enum WindowAction { None, Move, Resize(Edge), Toggle, Maximize, Minimize, Close, Raise }
+
+@derive(Copy, Eq)
+pub enum Hit { Content, Drag, Button(WindowAction), EdgeGrip(Edge) }
+
+@derive(Copy, Eq)
+pub struct Chrome {
+    pub backend: Backend,
+    pub manager_frame: bool = false,
+    pub maximized: bool = false,
+    pub dark: bool = false,
+}
+
+pub fn Chrome.button_gap(chrome: Chrome) -> i32 {
+    if chrome.backend == .X11 && chrome.manager_frame { 0 } else { BUTTON_WIDTH * BUTTONS }
+}
+
+pub fn Chrome.light_symbols(chrome: Chrome) -> bool { chrome.dark }
+
+@derive(Copy, Eq)
+pub enum CaptionSymbol { Minimize, Maximize, Restore, Close }
+
+@derive(Copy, Eq)
+pub struct CaptionButton {
+    pub x: i32,
+    pub width: i32 = BUTTON_WIDTH,
+    pub height: i32 = TITLE_HEIGHT,
+    pub action: WindowAction,
+    pub symbol: CaptionSymbol,
+    pub light: bool,
+}
+
+pub fn Chrome.controls(chrome: Chrome, width: i32) -> Vec<CaptionButton> {
+    let gap = chrome.button_gap()
+    if gap == 0 || width < gap { return [] }
+    let light = chrome.light_symbols()
+    let symbol = if chrome.maximized { CaptionSymbol.Restore } else { CaptionSymbol.Maximize }
+    [
+        CaptionButton { x: width - gap, action: .Minimize, symbol: .Minimize, light },
+        CaptionButton { x: width - 2 * BUTTON_WIDTH, action: .Toggle, symbol, light },
+        CaptionButton { x: width - BUTTON_WIDTH, action: .Close, symbol: .Close, light },
+    ]
+}
+
+pub fn Hit.action(hit: Hit, clicks: u32) -> WindowAction {
+    match hit {
+        .Content => .None,
+        .Drag => if clicks == 2 { .Toggle } else { .Move },
+        .Button(action) => action,
+        .EdgeGrip(edge) => .Resize(edge),
+    }
+}
+
+priv fn resize_hit(w: i32, h: i32, x: i32, y: i32) -> Option<Edge> {
+    let top = y < RESIZE_EDGE
+    let bottom = y >= h - RESIZE_EDGE
+    if x < RESIZE_EDGE {
+        if top { return .Some(.NorthWest) }
+        if bottom { return .Some(.SouthWest) }
+        return .Some(.West)
+    }
+    if x >= w - RESIZE_EDGE {
+        if top { return .Some(.NorthEast) }
+        if bottom { return .Some(.SouthEast) }
+        return .Some(.East)
+    }
+    if top { return .Some(.North) }
+    if bottom { return .Some(.South) }
+    .None
+}
+
+pub fn Chrome.hit(chrome: Chrome, w: i32, h: i32, x: i32, y: i32, over_control: bool) -> Hit {
+    if x < 0 || x >= w || y < 0 || y >= h { return .Content }
+    let gap = chrome.button_gap()
+    if !chrome.maximized && gap > 0 && resize_hit(w, h, x, y) is .Some(edge) { return .EdgeGrip(edge) }
+    if y >= TITLE_HEIGHT || over_control { return .Content }
+    if x < w - gap { return .Drag }
+    if x >= w - BUTTON_WIDTH { return .Button(.Close) }
+    if x >= w - 2 * BUTTON_WIDTH { return .Button(.Toggle) }
+    .Button(.Minimize)
+}
+
+// A uniform shadow or resize border is not a second title bar.
+priv fn frame_drawn(extents: [u32]) -> bool {
+    extents.len == 4 && extents[2] > std.num.max(extents[0], std.num.max(extents[1], extents[3]))
+}
+
+pub fn window_title(app: str, project: Option<str>, thread: Option<str>) -> str {
+    let title = app.clone()
+    if thread is .Some(name) && name.len() > 0 {
+        title = name.clone()
+        if project is .Some(prefix) && prefix.len() > 0 { title = "$prefix / $name" }
+    }
+    let clean = title.replace("\0", "").replace("\n", " ").replace("\r", " ")
+    let end = std.num.min(MAX_TITLE, clean.len())
+    while end > 0 && !clean.is_char_boundary(end) { end -= 1 }
+    clean[0..end].clone()
+}

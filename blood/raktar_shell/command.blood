@@ -1,0 +1,47 @@
+namespace raktar_shell
+
+pub enum ServerBuild { Packaged, Development { output: str } }
+
+pub struct ServerConfig {
+    pub home: str,
+    pub command: raktar_host.SpawnSpec,
+    pub fixed: Option<u16> = .None,
+    pub device: Option<raktar_device.DeviceStore> = .None,
+}
+
+priv fn device_store(config: ServerConfig) -> raktar_device.DeviceStore {
+    if config.device is .Some(store) { return store.clone() }
+    raktar_device.DeviceStore { directory: config.home.clone() }
+}
+
+priv fn absolute(path: str) -> bool {
+    if path.contains("\0") { return false }
+    if std.os.target() is .Windows { std.path.is_fully_qualified_win(path) } else { std.path.is_abs(path) }
+}
+
+priv fn development_path(configured: Option<str>, output: str) -> str fails { ShellError } {
+    let program = configured.clone() ?? output.clone()
+    if !absolute(program) { fail .InvalidPath }
+    program
+}
+
+pub fn server_command(build: ServerBuild) -> raktar_host.SpawnSpec
+    needs { std.sys.Env, std.sys.Process } fails { ShellError } {
+    let key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    let .Ok(.Some(folder)) = try std.sys.Env.var_strict(key) else { fail .InvalidPath }
+    if !absolute(folder) { fail .InvalidPath }
+    let program = match build {
+        .Packaged => {
+            let .Ok(app) = try std.sys.Process.self_path() else { fail .InvalidPath }
+            let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), app) else { fail .InvalidPath }
+            let name = if std.os.target() is .Windows { "raktar-server.exe" } else { "raktar-server" }
+            std.path.join_in(std.path.host_flavor(), parent, name)
+        },
+        .Development { output } => {
+            let .Ok(path) = try std.sys.Env.var_strict("RAKTAR_SERVER_BIN") else { fail .InvalidPath }
+            development_path(path, output)?
+        },
+    }
+    // The server must see EOF and stop its agents in order if the desktop process dies.
+    raktar_host.SpawnSpec { program, working_folder: folder, own_group: !(std.os.target() is .Windows) }
+}

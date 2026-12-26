@@ -1,0 +1,95 @@
+namespace raktar_shell
+
+test "the app title follows only the open thread and its project" {
+    assert window_title("Raktar", .None, .None) == "Raktar"
+    assert window_title("Raktar", .Some("Project"), .None) == "Raktar"
+    assert window_title("Raktar", .None, .Some("Thread")) == "Thread"
+    assert window_title("Raktar", .Some("Project"), .Some("Thread")) == "Project / Thread"
+    assert !window_title("Raktar", .None, .Some("Thread\n\0Title")).contains("\0")
+    assert window_title("Raktar", .None, .Some("中".repeat(120))).len() == 255
+}
+
+test "a free title bar drag moves and a double click toggles maximize" {
+    let chrome = Chrome { backend: .Windows }
+    let hit = chrome.hit(800, 600, 100, 24, false)
+    assert hit == .Drag && hit.action(1) == .Move && hit.action(2) == .Toggle
+    assert chrome.hit(800, 600, 100, 24, true) == .Content
+    assert chrome.hit(800, 600, 100, 200, false) == .Content
+    assert chrome.hit(800, 600, 100, -1, false) == .Content
+    assert chrome.hit(800, 600, 780, 20, false).action(1) == .Close
+    assert chrome.hit(800, 600, 730, 20, false).action(1) == .Toggle
+    assert chrome.hit(800, 600, 680, 20, false).action(1) == .Minimize
+    assert !chrome.light_symbols()
+    chrome.dark = true
+    assert chrome.light_symbols()
+}
+
+test "X11 honors a manager title bar and Wayland retains its own controls" {
+    let chrome = Chrome { backend: .X11 }
+    assert chrome.button_gap() > 0
+    chrome.manager_frame = true
+    assert chrome.button_gap() == 0
+    assert chrome.hit(900, 600, 899, 8, false) == .Drag
+    assert chrome.hit(900, 600, 0, 500, false) == .Content
+    chrome.backend = .Wayland
+    assert chrome.button_gap() > 0
+    assert chrome.hit(900, 600, 880, 20, false).action(1) == .Close
+    assert frame_drawn([4, 4, 32, 4])
+    assert !frame_drawn([6, 6, 6, 6]) && !frame_drawn([0, 0, 0, 0])
+    assert !frame_drawn([])
+}
+
+test "all edges resize except when maximized and then the outer corner closes" {
+    let chrome = Chrome { backend: .X11 }
+    let points = [
+        (0i32, 0i32), (450, 0), (899, 0), (899, 300),
+        (899, 599), (450, 599), (0, 599), (0, 300),
+    ]
+    let edges = [Edge.NorthWest, .North, .NorthEast, .East, .SouthEast, .South, .SouthWest, .West]
+    for i in 0u64..points.len() {
+        let (x, y) = points[i]
+        assert chrome.hit(900, 600, x, y, false).action(1) == .Resize(edges[i])
+        assert x11_direction(.Resize(edges[i])) == i.to_u32()
+        assert windows_hit(.Resize(edges[i])) > 0
+    }
+    chrome.maximized = true
+    assert chrome.hit(900, 600, 899, 0, false).action(1) == .Close
+    assert chrome.hit(900, 600, 0, 599, false) == .Content
+    assert chrome.hit(900, 600, 0, 0, true) == .Content
+}
+
+test "Wayland native operations make the unavailable compositor actions explicit" {
+    provide { WindowNative } {
+        let native = NativeWindow { backend: .Wayland }
+        defer release_native(move native)
+        for action in [WindowAction.Move, .Resize(.North), .Toggle, .Maximize, .Minimize, .Raise] {
+            assert (try perform_native(native, action)) is .Err(.Unsupported)
+        }
+        assert perform_native(native, .Close)? == .CloseRequested
+        assert perform_native(native, .None)? == .Ignored
+    }
+}
+
+test "the caption controls share positions with hit tests and switch the restore symbol" {
+    let chrome = Chrome { backend: .Windows, dark: true }
+    let controls = chrome.controls(800)
+    assert controls.len() == 3 && controls[0].symbol == .Minimize
+    assert controls[1].symbol == .Maximize && controls[2].symbol == .Close
+    for button in controls {
+        assert button.light && button.width == BUTTON_WIDTH && button.height == TITLE_HEIGHT
+        let hit = chrome.hit(800, 600, button.x + BUTTON_WIDTH / 2, TITLE_HEIGHT / 2, false)
+        assert hit.action(1) == button.action
+    }
+    chrome.maximized = true
+    assert chrome.controls(800)[1].symbol == .Restore
+    chrome.backend = .X11
+    chrome.manager_frame = true
+    assert chrome.controls(800).is_empty()
+}
+
+test "a boot failure dialog gives the log folder and no quoted data" {
+    let message = startup_message("Server failure 'private'", "/state")
+    assert message.contains("Server failure") && message.contains("logs")
+    assert !message.contains("private")
+    assert startup_message("Server failure", "/state").contains(log_folder("/state"))
+}

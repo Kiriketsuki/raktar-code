@@ -1,0 +1,63 @@
+namespace raktar_shell
+
+priv const MAX_LOG_TEXT: u64 = 1024
+priv const MAX_LOG_LABEL: u64 = 64
+priv const UNKNOWN_SERVER: str = "Server diagnostic"
+
+@derive(std.Json)
+priv struct ServerFields { level: str, component: str, event: str }
+
+priv fn label_ok(word: str) -> bool {
+    if word.len() == 0 || word.len() > MAX_LOG_LABEL { return false }
+    for index in 0u64..word.len() {
+        let b = word.byte(index)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+// Callers supply a fixed failure description. Never accept a command or a payload.
+priv fn safe_failure(text: str) -> str {
+    let end = std.num.min(MAX_LOG_TEXT, text.len())
+    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
+    let prefix = text[0..end]
+    for quote in ["\"", "'", "`", "\r", "\n", "\0", "‘", "’", "“", "”", "«", "»"] {
+        if (try prefix.find(quote)) is .Ok(at) { end = std.num.min(end, at) }
+    }
+    let clean = prefix[0..end].trim()
+    let lower = clean.ascii_lower_str()
+    for marker in ["token", "secret", "password", "authorization", "bearer ", "://", "="] {
+        if lower.contains(marker) { return "Failure" }
+    }
+    if clean.len() == 0 { "Failure" } else { clean }
+}
+
+// A startup secret or token cannot fit in a diagnostic label.
+priv const DIAGNOSTIC_LABEL_BYTES: u64 = 40
+
+priv fn diagnostic_label(word: str) -> bool {
+    if word.len() > DIAGNOSTIC_LABEL_BYTES || !label_ok(word) { return false }
+    let lower = word.ascii_lower_str()
+    for term in ["secret", "token", "password", "bearer", "authorization"] {
+        if lower.contains(term) { return false }
+    }
+    true
+}
+
+priv fn server_text(line: str) -> str {
+    if (try std.json.decode<ServerFields>(line)) is .Ok(fields) {
+        if !diagnostic_label(fields.component) || !diagnostic_label(fields.event) { return UNKNOWN_SERVER }
+        match fields.level {
+            "debug" | "info" | "warn" | "error" | "fatal" => {
+                return "${fields.level} ${fields.component} ${fields.event}"
+            },
+            _ => return UNKNOWN_SERVER,
+        }
+    }
+    let failure = safe_failure(line)
+    match failure {
+        "Server failure" | "The server could not start the listener." |
+        "The state home is in use." | "The server could not start." => failure,
+        _ => UNKNOWN_SERVER,
+    }
+}

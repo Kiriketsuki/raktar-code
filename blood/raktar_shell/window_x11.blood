@@ -1,0 +1,102 @@
+namespace raktar_shell
+
+priv const CLIENT_MESSAGE: u32 = 33
+priv const DATA_FORMAT: u32 = 32
+priv const SUBSTRUCTURE: u32 = 0x180000
+priv const APP_SOURCE: u32 = 1
+priv const ICONIC_STATE: u32 = 3
+priv const ADD_STATE: u32 = 1
+priv const TOGGLE_STATE: u32 = 2
+priv const FOCUS_OFFSET: u64 = 8
+priv const REVERT_TO_POINTER_ROOT: u8 = 1
+priv const ROOT_POINTER: u64 = 16
+priv const LEFT_BUTTON: u32 = 1
+
+priv fn x11_direction(action: WindowAction) -> u32 {
+    match action {
+        .Resize(.NorthWest) => 0,
+        .Resize(.North) => 1,
+        .Resize(.NorthEast) => 2,
+        .Resize(.East) => 3,
+        .Resize(.SouthEast) => 4,
+        .Resize(.South) => 5,
+        .Resize(.SouthWest) => 6,
+        .Resize(.West) => 7,
+        .Move => 8,
+        _ => 11,
+    }
+}
+
+priv fn client_message(xid: u32, atom: u32, data: [u32; 5]) -> [u32; 8] {
+    [CLIENT_MESSAGE | (DATA_FORMAT << 8), xid, atom, data[0], data[1], data[2], data[3], data[4]]
+}
+
+priv fn x_send(native: NativeWindow, name: str, data: [u32; 5])
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let atom = x_atom(native.display, name)?
+    let event = client_message(native.xid, atom, data)
+    x_check(native.display, Xcb.send(native.display, 0, native.root, SUBSTRUCTURE, event))?
+}
+
+priv fn x_drag(native: NativeWindow, action: WindowAction) needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    let reply = Xcb.pointer_reply(display, Xcb.pointer(display, native.root), 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    let point = x_bytes(reply + ROOT_POINTER, WORD_BYTES)?
+    let x = std.bytes.load_i16_le(point, 0).to_i32().to_u32()
+    let y = std.bytes.load_i16_le(point, 2).to_i32().to_u32()
+    x_check(display, Xcb.ungrab(display, 0))?
+    x_send(native, "_NET_WM_MOVERESIZE", [x, y, x11_direction(action), LEFT_BUTTON, APP_SOURCE])?
+}
+
+priv fn maximized_message(action: WindowAction, horizontal: u32, vertical: u32) -> [u32; 5] {
+    let change = if action == .Maximize { ADD_STATE } else { TOGGLE_STATE }
+    [change, horizontal, vertical, APP_SOURCE, 0]
+}
+
+priv fn x11_raise(native: NativeWindow) needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    x_check(display, Xcb.map(display, native.xid))?
+    let manager = x_words(display, native.root, "_NET_SUPPORTING_WM_CHECK")?
+    if manager.is_empty() {
+        x_check(display, Xcb.focus(display, REVERT_TO_POINTER_ROOT, native.xid, 0))?
+        return
+    }
+    x_send(native, "_NET_ACTIVE_WINDOW", [APP_SOURCE, 0, 0, 0, 0])?
+}
+
+priv fn x11_focused(native: NativeWindow) -> bool needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.xid == 0 { fail .Closed }
+    let reply = Xcb.focused_reply(display, Xcb.focused(display), 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    x_word(reply + FOCUS_OFFSET)? == native.xid
+}
+
+priv fn x11_action(native: NativeWindow, action: WindowAction)
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.root == 0 || native.xid == 0 { fail .Closed }
+    match action {
+        .Move | .Resize(_) => x_drag(native, action)?,
+        .Minimize => x_send(native, "WM_CHANGE_STATE", [ICONIC_STATE, 0, 0, 0, 0])?,
+        .Toggle | .Maximize => {
+            let horizontal = x_atom(display, "_NET_WM_STATE_MAXIMIZED_HORZ")?
+            let vertical = x_atom(display, "_NET_WM_STATE_MAXIMIZED_VERT")?
+            x_send(native, "_NET_WM_STATE", maximized_message(action, horizontal, vertical))?
+        },
+        .Raise => x11_raise(native)?,
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn x11_chrome(native: NativeWindow, mut chrome: Chrome) needs { Xcb, AdapterLinux } fails { WindowError } {
+    let extents = x_words(native.display, native.xid, "_NET_FRAME_EXTENTS")?
+    chrome.manager_frame = frame_drawn(extents)
+    let state = x_words(native.display, native.xid, "_NET_WM_STATE")?
+    let horizontal = x_atom(native.display, "_NET_WM_STATE_MAXIMIZED_HORZ")?
+    let vertical = x_atom(native.display, "_NET_WM_STATE_MAXIMIZED_VERT")?
+    chrome.maximized = state.contains(horizontal) && state.contains(vertical)
+}

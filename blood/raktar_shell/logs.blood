@@ -1,0 +1,165 @@
+namespace raktar_shell
+
+priv const LOG_QUEUE_SIZE: u64 = 128
+priv const FLUSH_NS: u64 = 250_000_000
+
+@derive(Copy)
+pub enum LogNote { Started, ClockFallback, ServerStarted, ServerEnded, ExposureFallback, StorageFailure }
+@derive(Copy)
+pub enum Flush { Written, Failed, Timeout }
+
+priv struct LogRecord { text: str, missing: u64 = 0, id: u64 = 0 }
+@derive(Copy)
+priv struct Receipt { id: u64, written: bool }
+
+pub linear struct LogSink {
+    priv sink: std.sync.Sink<LogRecord>,
+    priv missed: std.sync.Shared<std.sync.Mutex<u64>>,
+}
+
+priv fn log_writer(input: std.sync.Channel<LogRecord>) -> LogSink {
+    LogSink { sink: input.sink(), missed: std.sync.Shared.new_mutex<u64>(0) }
+}
+
+pub fn LogSink.share(writer: LogSink) -> LogSink {
+    LogSink { sink: writer.sink.share(), missed: writer.missed.share() }
+}
+
+pub fn LogSink.release(move writer: LogSink) {
+    let LogSink { sink, missed } = move writer
+    sink.release()
+    missed.release_mutex()
+}
+
+// Only producers share this counter. The disk worker never takes their lock.
+priv fn enqueue(mut writer: LogSink, text: str, id: u64, dropped: u64 = 0) -> bool {
+    writer.missed.with_mutex({ mut missing =>
+        missing = missing.saturating_add(dropped)
+        let record = LogRecord { text: text.clone(), missing, id }
+        if writer.sink.try_send(move record) is .Ok {
+            missing = 0
+            true
+        } else {
+            missing = missing.saturating_add(1)
+            false
+        }
+    })
+}
+
+pub fn LogSink.note(mut writer: LogSink, note: LogNote) -> bool {
+    let text = match note {
+        .Started => "App started",
+        .ClockFallback => "Could not read the system clock preference",
+        .ServerStarted => "Server started",
+        .ServerEnded => "Server ended",
+        .ExposureFallback => "The server uses loopback only",
+        .StorageFailure => "Could not save the window placement",
+    }
+    enqueue(mut writer, text, 0)
+}
+
+pub fn LogSink.server(mut writer: LogSink, diagnostic: raktar_host.DiagnosticLine) -> bool {
+    let text = if !diagnostic.truncated && (try diagnostic.bytes.to_str()) is .Ok(line) {
+        server_text(line)
+    } else {
+        UNKNOWN_SERVER.clone()
+    }
+    enqueue(mut writer, text, 0, diagnostic.dropped)
+}
+
+@derive(Copy)
+pub struct LogTotals { pub written: u64 = 0, pub errors: u64 = 0, pub missed_replies: u64 = 0 }
+
+priv linear struct LogTask {
+    home: str,
+    version: str,
+    input: std.sync.Channel<LogRecord>,
+    replies: std.sync.Sink<Receipt>,
+}
+
+pub linear struct ShellLog {
+    pub writer: LogSink,
+    priv replies: std.sync.Channel<Receipt>,
+    priv worker: std.sys.Thread<LogTotals>,
+    priv next: u64 = 0,
+}
+
+priv fn release_task(move task: LogTask) {
+    let LogTask { input, replies, .. } = move task
+    input.close()
+    input.release()
+    replies.close()
+    replies.release()
+}
+
+priv fn write_records(task: LogTask) -> LogTotals needs { std.sys.Fs, std.sys.Clock } {
+    let counts = LogTotals {}
+    let files = try open_files(task.home, task.version, LOG_BYTES, LOG_COUNT)
+    while true {
+        let .Ok(record) = try task.input.recv() else { break }
+        let written = false
+        if files is .Ok(current) {
+            let stamp = raktar_host.unix_seconds()
+            record.text = "time=$stamp ${record.text}"
+            let updated = current.clone()
+            written = (try append_record(mut updated, record)) is .Ok
+            files = .Ok(move updated)
+        }
+        if written { counts.written += 1 } else { counts.errors += 1 }
+        if record.id == 0 { continue }
+        let reply = Receipt { id: record.id, written }
+        if task.replies.try_send(move reply) is .Err(_) { counts.missed_replies += 1 }
+    }
+    counts
+}
+
+priv fn log_entry(move task: LogTask) -> LogTotals needs { std.sys.Fs, std.sys.Clock } {
+    defer release_task(move task)
+    write_records(task)
+}
+
+pub fn start_log(home: str, version: str) -> ShellLog
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let input = std.sync.Channel.new<LogRecord>(LOG_QUEUE_SIZE)
+    let replies = std.sync.Channel.new<Receipt>(LOG_QUEUE_SIZE)
+    errdefer replies.release()
+    let writer = log_writer(input)
+    errdefer writer.release()
+    let task = LogTask { home: home.clone(), version: version.clone(), input: move input, replies: replies.sink() }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, log_entry) {
+        .Ok(worker) => ShellLog { writer: move writer, replies: move replies, worker: move worker },
+        .Err(std.sys.Thread.SpawnError { arg, error }) => {
+            release_task(move arg)
+            fail error
+        },
+    }
+}
+
+priv fn await_receipt(replies: std.sync.Channel<Receipt>, id: u64, limit: raktar_host.Deadline)
+    -> Flush needs { std.sys.Clock } {
+    while !limit.is_expired() {
+        match replies.recv_timeout(limit.remaining_ns()) {
+            .Ok(r) if r.id == id => return if r.written { .Written } else { .Failed },
+            .Ok(_) => continue,
+            .Err(.Closed) => return .Failed,
+            .Err(.Timeout) => return .Timeout,
+        }
+    }
+    .Timeout
+}
+
+pub fn ShellLog.fatal(mut log: ShellLog, description: str) -> Flush needs { std.sys.Clock } {
+    let limit = raktar_host.Deadline.after(FLUSH_NS)
+    log.next += 1
+    if !enqueue(mut log.writer, safe_failure(description), log.next) { return .Failed }
+    await_receipt(log.replies, log.next, limit)
+}
+
+// Join on the shutdown worker after the UI has closed.
+pub fn ShellLog.close(move log: ShellLog) -> LogTotals {
+    let ShellLog { writer, worker, replies, .. } = move log
+    writer.sink.close()
+    writer.release()
+    defer replies.release()
+    worker.join()
+}

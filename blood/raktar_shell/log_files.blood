@@ -1,0 +1,83 @@
+namespace raktar_shell
+
+priv const LOG_BYTES: u64 = 1_048_576
+priv const LOG_COUNT: u64 = 5
+priv const LOG_DIR_MODE: u32 = 0o700
+priv const LOG_FILE_MODE: u32 = 0o600
+
+priv struct LogFiles {
+    folder: str,
+    header: str,
+    size: u64,
+    count: u64,
+    used: u64 = 0,
+    identity: Option<std.sys.FileId> = .None,
+}
+
+pub fn log_folder(home: str) -> str { std.path.join(home, "logs") }
+
+priv fn log_path(folder: str, index: u64) -> str { std.path.join(folder, "shell.$index.log") }
+
+priv fn log_exists(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) if info.kind is .File && info.nlink <= 1 => true,
+        .Err(e) if e.kind is .NotFound => false,
+        .Err(e) => fail e,
+        _ => fail std.sys.io(.Denied, path),
+    }
+}
+
+priv fn rotate(mut files: LogFiles) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(files.folder)?.kind is .Dir) { fail std.sys.io(.NotDir, files.folder) }
+    let index = files.count - 1
+    let last = log_path(files.folder, index)
+    if log_exists(last)? { std.sys.Fs.remove(last)? }
+    while index > 0 {
+        let old = log_path(files.folder, index - 1)
+        if log_exists(old)? { std.sys.Fs.rename(old, log_path(files.folder, index))? }
+        index -= 1
+    }
+    let path = std.path.OsPath.from_str(log_path(files.folder, 0))
+    let file = std.sys.Fs.open_mode_os(path, .CreateNew, LOG_FILE_MODE)?
+    defer std.sys.Fs.close(move file)?
+    files.identity = std.sys.Fs.stat_fd(file)?.file_id()
+    std.sys.Fs.write_all(file, files.header)?
+    files.used = files.header.len()
+}
+
+priv fn open_files(home: str, version: str, size: u64, count: u64) -> LogFiles
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = log_folder(home)
+    if !label_ok(version) || count == 0 { fail std.sys.io(.Invalid, folder) }
+    if (try std.sys.Fs.create_dir_mode(folder, LOG_DIR_MODE)) is .Err(e) {
+        if !(e.kind is .Exists) { fail e }
+    }
+    let system = if std.os.target() is .Windows { "Windows" } else { "Linux" }
+    let header = "Raktar Code $version $system\n"
+    if size <= header.len() { fail std.sys.io(.Invalid, folder) }
+    let files = LogFiles { folder, header, size, count }
+    rotate(mut files)?
+    files
+}
+
+priv fn append_record(mut files: LogFiles, record: LogRecord)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dropped = if record.missing > 0 { "dropped=${record.missing} " } else { "" }
+    let line = "$dropped${record.text}\n"
+    if files.header.len() + line.len() > files.size { fail std.sys.io(.Invalid, files.folder) }
+    if files.used + line.len() > files.size { rotate(mut files)? }
+    let path = log_path(files.folder, 0)
+    let file = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move file)?
+    let info = std.sys.Fs.stat_fd(file)?
+    if !(info.kind is .File) || info.nlink > 1 || info.len != files.used ||
+        info.file_id() != files.identity || files.identity is .None { fail std.sys.io(.Denied, path) }
+    let done = 0u64
+    while done < line.len() {
+        let wrote = std.sys.Fs.write_at(file, files.used, line[done..line.len()])?
+        if wrote == 0 { fail std.sys.io(.BrokenPipe, path) }
+        done += wrote
+        files.used += wrote
+    }
+    if record.id > 0 { std.sys.Fs.sync(file, .Stable)? }
+}

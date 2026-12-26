@@ -1,0 +1,153 @@
+namespace raktar_shell
+
+pub linear struct MainWindow {
+    pub surface: ui.Window,
+    pub placement: Placement,
+    pub chrome: Chrome,
+    pub boot: WindowBoot,
+    priv native: NativeWindow,
+    priv raising: bool = false,
+}
+
+priv fn hidden_window(title: str, dark: bool) -> ui.Window needs { ui.WindowHost } {
+    let w = raktar_device.DEFAULT_WINDOW_WIDTH.to_f32()
+    let h = raktar_device.DEFAULT_WINDOW_HEIGHT.to_f32()
+    let mode = ui.SurfaceMode.Standard {
+        start_hidden: true,
+        min_w_pt: raktar_device.MIN_WINDOW_WIDTH.to_f32(),
+        min_h_pt: raktar_device.MIN_WINDOW_HEIGHT.to_f32(),
+    }
+    if dark { ui.Window.open(w, h, title, .Dark, mode) } else { ui.Window.open(w, h, title, .Light, mode) }
+}
+
+priv fn initial_placement(native: NativeWindow, mut surface: ui.Window, saved: raktar_device.PlacementResult)
+    -> Placement needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    let screens = screens_for(native, surface)?
+    let wayland = native.backend == .Wayland
+    let .Ok(normal) = try restore_placement(saved, screens, wayland) else { fail .Display }
+    if std.os.target() is .Windows {
+        place_windows(native.handle, normal)?
+    } else {
+        surface.set_logical_size(normal.width.to_u32(), normal.height.to_u32())
+        if !wayland && !surface.set_panel_origin(normal.x.to_f32(), normal.y.to_f32()) { fail .Native }
+    }
+    Placement { normal, wayland }
+}
+
+pub fn open_main(boot: WindowBoot, saved: raktar_device.PlacementResult, dark: bool, app: str)
+    -> MainWindow needs { ui.WindowHost, WindowNative, std.sys.Process, std.sys.Clock } fails { WindowError } {
+    let startup = boot
+    startup.created()?
+    let pid = std.sys.Process.pid()
+    let nonce = raktar_host.now_ns()
+    // The toolkit handle is a generation number. Resolve the private title before the first paint.
+    let title = "Raktar-$pid-$nonce"
+    let surface = hidden_window(title, dark)
+    if !surface.is_open() { fail .Closed }
+    errdefer surface.close()
+    let native = attach(surface, title, pid)?
+    errdefer release_native(move native)
+    let placement = initial_placement(native, mut surface, saved)?
+    if !surface.set_title(window_title(app, .None, .None)) { fail .Native }
+    let chrome = Chrome { backend: native.backend, dark }
+    MainWindow { surface, placement, chrome, boot: startup, native: move native }
+}
+
+pub fn MainWindow.act(mut window: MainWindow, action: WindowAction)
+    -> WindowResult needs { WindowNative } fails { WindowError } {
+    if !window.surface.is_open() { fail .Closed }
+    if action is .Resize(_) && window.chrome.maximized { return .Ignored }
+    perform_native(window.native, action)?
+}
+
+// Call only after the app has presented a complete first frame.
+pub fn MainWindow.first_paint(mut window: MainWindow)
+    -> WindowResult needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    if !window.surface.is_open() { fail .Closed }
+    if !window.boot.presented() { return .Ignored }
+    window.surface.set_visible(true)
+    if window.placement.normal.maximized { return window.act(.Maximize)? }
+    .Applied
+}
+
+priv fn focus_reply(focused: bool, expired: bool) -> Option<bool> {
+    if focused || expired { .Some(focused) } else { .None }
+}
+
+priv fn request_focus(mut window: MainWindow) -> bool needs { WindowNative } fails { WindowError } {
+    if !window.raising {
+        if window.act(.Raise)? != .Applied { fail .Native }
+        window.raising = true
+    }
+    if std.os.target() is .Windows { return true }
+    x11_focused(window.native)?
+}
+
+pub fn MainWindow.activate(mut window: MainWindow, mut primary: Primary)
+    -> bool needs { ActivationHost, WindowNative } fails { WindowError, ShellError } {
+    if window.boot.can_paint() || !primary.pending_activation()? { return false }
+    let focused = match try request_focus(mut window) {
+        .Ok(value) => value,
+        .Err(error) => {
+            window.raising = false
+            primary.acknowledge(false)?
+            fail error
+        },
+    }
+    let .Some(reply) = focus_reply(focused, primary.expires.is_expired()) else { return false }
+    window.raising = false
+    primary.acknowledge(reply)?
+    reply
+}
+
+pub fn MainWindow.set_dark(mut window: MainWindow, dark: bool) -> bool needs { ui.WindowHost } {
+    window.chrome.dark = dark
+    if dark { window.surface.set_theme(.Dark) } else { window.surface.set_theme(.Light) }
+}
+
+priv fn linux_observation(mut window: MainWindow, maximized: Option<bool>)
+    -> raktar_device.WindowPlacement needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    let scale = backing_scale(window.surface)?
+    let size = window.surface.pixel_size()
+    let observed = raktar_device.WindowPlacement {
+        x: 0, y: 0, width: checked_pixel(size.w.to_f32() / scale)?,
+        height: checked_pixel(size.h.to_f32() / scale)?, maximized: false,
+    }
+    if window.chrome.backend == .X11 {
+        x11_chrome(window.native, mut window.chrome)?
+        let .Some((x, y)) = window.surface.panel_origin() else { fail .Display }
+        observed.x = checked_pixel(x)?
+        observed.y = checked_pixel(y)?
+    } else if maximized is .Some(value) {
+        window.chrome.maximized = value
+    }
+    observed.maximized = window.chrome.maximized
+    observed
+}
+
+pub fn MainWindow.observe(mut window: MainWindow, now: u64, wayland_maximized: Option<bool> = .None)
+    -> bool needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    if window.boot.can_paint() { return false }
+    let area = if std.os.target() is .Windows {
+        let .Some(rect) = current_windows(window.native.handle)? else { return false }
+        rect
+    } else {
+        linux_observation(mut window, wayland_maximized)?
+    }
+    window.chrome.maximized = area.maximized
+    window.placement.changed(area, now)
+}
+
+pub fn MainWindow.release(move window: MainWindow) needs { ui.WindowHost, WindowNative } {
+    let MainWindow { surface, native, .. } = move window
+    release_native(move native)
+    surface.close()
+}
+
+// Pass the last unsaved bounds to ServerWorker.close. Only the worker writes to disk.
+pub fn MainWindow.close(move window: MainWindow) -> Option<raktar_device.WindowPlacement>
+    needs { ui.WindowHost, WindowNative } {
+    let closing = window.placement.due(std.u64.MAX)
+    window.release()
+    closing
+}

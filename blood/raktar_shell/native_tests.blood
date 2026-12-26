@@ -1,0 +1,71 @@
+namespace raktar_shell
+
+test "scaled displays preserve negative origins and round to the nearest logical pixel" {
+    let area = NativeRect { left: -2160, top: -90, right: 0, bottom: 1260 }
+    assert logical_rect(area, 1.5)? == bounds(-1440, -60, 1440, 900)
+    assert (try logical_rect(area, 0.0)) is .Err(.Display)
+    assert (try logical_rect(NativeRect {}, 1.0)) is .Err(.Display)
+    assert physical_rect(bounds(-1440, -60, 1440, 900), 1.5)? == area
+}
+
+test "invalid window handles cannot move or raise another app" {
+    provide { WindowNative } {
+        let kind = if std.os.target() is .Windows { Backend.Windows } else { Backend.X11 }
+        let missing = NativeWindow { backend: kind }
+        defer release_native(move missing)
+        for action in [WindowAction.Move, .Resize(.North), .Toggle, .Maximize, .Minimize, .Raise] {
+            assert (try perform_native(missing, action)) is .Err(.Closed)
+        }
+    }
+}
+
+test "the shell starts a child before any window and shows the first paint just once" {
+    let boot = WindowBoot.new()
+    assert !boot.can_paint()
+    assert (try boot.created()) is .Err(.Order)
+    assert !boot.presented()
+    boot.observe(.Launched)
+    boot.created()?
+    assert boot.can_paint()
+    assert boot.presented()
+    assert !boot.presented()
+    assert !boot.ready
+    boot.observe(.Ready { version: 1 })
+    assert boot.ready
+    boot.observe(.Ended { retry_ms: 500, notify: false })
+    assert !boot.ready
+    assert (try boot.created()) is .Err(.Order)
+}
+
+test "a closed toolkit window cannot receive clipboard or placement operations" {
+    provide { ui.WindowHost } {
+        let empty = ui.Window.headless(.Light)
+        assert !empty.is_open()
+        assert (try copy_text(empty, "test")) is .Err(.Clipboard)
+        assert paste_text(empty) is .None
+        assert (try visible_area(empty)) is .Err(.Display)
+    }
+}
+
+@target(os: "windows")
+test "Win32 enumerates physical work areas and rejects a missing hidden title" {
+    provide { WindowNative } {
+        let displays = windows_displays()?
+        assert !displays.is_empty()
+        assert displays[0].width > 0 && displays[0].height > 0
+        assert (try windows_handle("raktar-shell-missing-test-window", 0)) is .Err(.Closed)
+    }
+}
+
+@target(os: "linux")
+test "the X11 host rejects an unavailable display without opening a window" {
+    provide { WindowNative } {
+        match try x11_attach("raktar-shell-missing-test-window", 0) {
+            .Ok(native) => {
+                release_native(move native)
+                assert false
+            },
+            .Err(error) => assert error == .Closed,
+        }
+    }
+}

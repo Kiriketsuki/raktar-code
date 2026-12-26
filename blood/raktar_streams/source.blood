@@ -1,0 +1,42 @@
+namespace raktar_streams
+
+// A reader can also serve a pinned view. Keep the store protocol behind the query package.
+pub trait StateSource {
+    fn projections(mut s: Self, thread: Option<str>) -> raktar_queries.Projections fails { raktar_queries.QueryError }
+    fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError }
+    fn latest(mut s: Self, thread: str) -> i64 fails { raktar_queries.QueryError }
+    fn replay(mut s: Self, target: raktar_queries.ReplayTarget, after: i64)
+        -> raktar_queries.Replay fails { raktar_queries.QueryError }
+    fn events(mut s: Self, filter: raktar_queries.EventFilter)
+        -> raktar_queries.EventBatch fails { raktar_queries.QueryError }
+}
+
+@derive(Copy)
+pub struct QuerySource<S> {
+    pub store: S,
+}
+
+impl<S: ?Discard + raktar_queries.StoreReader> StateSource for QuerySource<S> {
+    fn projections(mut s: Self, thread: Option<str>) -> raktar_queries.Projections fails { raktar_queries.QueryError } {
+        if thread is .Some(id) { return raktar_queries.store_thread(mut s.store, id)? }
+        raktar_queries.read_store(mut s.store)?
+    }
+
+    fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {
+        raktar_queries.read_position(mut s.store)? == view.cursor
+    }
+
+    fn latest(mut s: Self, thread: str) -> i64 fails { raktar_queries.QueryError } {
+        raktar_queries.latest_thread_sequence(mut s.store, thread)?
+    }
+
+    fn replay(mut s: Self, target: raktar_queries.ReplayTarget, after: i64)
+        -> raktar_queries.Replay fails { raktar_queries.QueryError } {
+        raktar_queries.read_replay(mut s.store, target, after)?
+    }
+
+    fn events(mut s: Self, filter: raktar_queries.EventFilter)
+        -> raktar_queries.EventBatch fails { raktar_queries.QueryError } {
+        raktar_queries.read_events(mut s.store, filter, .Client)?
+    }
+}

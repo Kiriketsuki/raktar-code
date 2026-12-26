@@ -1,0 +1,121 @@
+namespace raktar_streams
+
+@derive(std.Json)
+priv struct Projection {
+    thread: raktar_messages.ThreadRecord,
+    runs: Vec<raktar_messages.RunRecord>,
+    attempts: Vec<raktar_messages.AttemptRecord>,
+    requests: Vec<raktar_messages.RequestRecord>,
+    plans: Vec<raktar_messages.ActivityItemRecord>,
+    items: Vec<raktar_messages.ActivityItemRecord>,
+}
+
+@derive(std.Json)
+priv struct ThreadFirst {
+    cursor: u64,
+    projection: Projection,
+    @std.Json(omit_empty)
+    older_page_token: Option<str>,
+    has_older_items: bool,
+}
+
+priv struct Target {
+    kind: raktar_wire.TextTargetKind,
+    id: str,
+    key: str,
+}
+
+priv fn text_target(item: raktar_messages.ActivityItemRecord) -> Target {
+    if item.item_type == .Message && item.body.message_id is .Some(id) {
+        return Target { kind: .Message, id: id.clone(), key: "message:$id" }
+    }
+    let id = item.item_id.clone()
+    if item.item_type == .Plan { return Target { kind: .Plan, key: "plan:$id", id } }
+    Target { kind: .ActivityItem, key: "item:$id", id }
+}
+
+priv fn seed_text(mut sub: Subscription, items: Vec<raktar_messages.ActivityItemRecord>) {
+    for item in items {
+        if item.body.text is .Some(text) {
+            let target = text_target(item)
+            sub.texts.insert(move target.key, text.clone())
+        }
+    }
+}
+
+priv fn thread_payload(mut sub: Subscription, view: raktar_queries.Projections)
+    -> str fails { raktar_wire.ErrorPayload } {
+    let .Some(id) = sub.input.thread_id else { fail invalid() }
+    let snapshot = try { raktar_queries.read_thread_snapshot(view, id)? } catch {
+        error => fail query_error(error),
+    }
+    if sub.input.stream_text {
+        seed_text(mut sub, snapshot.plans)
+        seed_text(mut sub, snapshot.items)
+    }
+    let projection = Projection {
+        thread: snapshot.thread, runs: snapshot.runs, attempts: snapshot.attempts,
+        requests: snapshot.requests, plans: snapshot.plans, items: snapshot.items,
+    }
+    std.json.encode(ThreadFirst {
+        cursor: sub.cursor, projection, older_page_token: snapshot.older_page_token,
+        has_older_items: snapshot.has_older_items,
+    })
+}
+
+priv fn text_delta(mut sub: Subscription, item: raktar_messages.ActivityItemRecord,
+    cursor: u64, recorded_at: i64) -> Option<str> fails { raktar_wire.ErrorPayload } {
+    let target = text_target(item)
+    let previous = sub.texts.remove(target.key)
+    let .Some(text) = item.body.text else { return .None }
+    sub.texts.insert(move target.key, text.clone())
+    let .Some(base) = previous else { return .None }
+    if text.len() <= base.len() || !text.starts_with(base) { return .None }
+    let done = if item.body.streaming is .Some(active) { !active } else { item.status == .Completed }
+    let chunk = raktar_wire.TextChunk {
+        target_kind: target.kind, target_id: target.id, offset: raktar_wire.utf16_units(base),
+        chunk: text[base.len()..].clone(), recorded_at: "$recorded_at", is_final: .Some(done),
+        updated_at: .Some("${item.updated_at}"),
+        pair_updated_at: if target.kind == .Message { .Some("${item.updated_at}") } else { .None },
+    }
+    let update = raktar_wire.TextUpdate { cursor: .{ sequence: cursor }, text_chunk: chunk }
+    .Some(update.encode()?)
+}
+
+priv fn thread_update_payload(mut sub: Subscription, event: raktar_messages.EventEnvelope)
+    -> str fails { raktar_wire.ErrorPayload } {
+    if sub.input.stream_text && event.payload is .ActivityItemUpdated(item) {
+        if text_delta(mut sub, item, event.event_sequence, event.occurred_at)? is .Some(delta) {
+            return delta.clone()
+        }
+    }
+    let encoded = try { raktar_messages.encode_event(event)? } catch { _ => fail internal() }
+    "{\"cursor\":${event.event_sequence},\"event\":$encoded}"
+}
+
+priv fn follows(position: Option<u64>, next: u64) -> bool {
+    if next == 0 { return false }
+    if position is .Some(last) { return next - 1 == last }
+    true
+}
+
+pub fn SocketStreams.thread_update(mut socket: SocketStreams, id: str, event: raktar_messages.EventEnvelope)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if socket.streams[i].stream != .Thread { fail invalid() }
+    let .Some(thread) = socket.streams[i].input.thread_id else { fail invalid() }
+    if thread != event.stream || event.event_sequence <= socket.streams[i].cursor { return }
+    if !follows(socket.streams[i].position, event.stream_position) {
+        terminate(mut socket, i, overflow(raktar_wire.WINDOW_FULL))?
+        return
+    }
+    let payload = try { thread_update_payload(mut socket.streams[i], event)? } catch {
+        error => {
+            terminate(mut socket, i, error)?
+            return
+        },
+    }
+    socket.streams[i].cursor = event.event_sequence
+    socket.streams[i].position = .Some(event.stream_position)
+    queue_live(mut socket, i, move payload, .None)?
+}

@@ -103,3 +103,50 @@ test "taking one item releases its exact size and lets the next item fit" {
     assert expect_error(mut socket, "s", "thread", .InternalError)?.reason == .Some("window-full")
     assert !socket.active("s") && socket.waiting_bytes() == 0
 }
+
+test "first frames and live data share exactly 64 mebibytes while a new replay cannot fit" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("s1", "thread", THREAD), READ, "base", mut source)?
+    let fixed = socket.waiting_bytes() - source.rows.threads[0].title.len()
+    socket.unsubscribe("s1")
+    source.rows.threads[0].title = "x".repeat(raktar_wire.MAX_SOCKET_FRAME_BYTES - fixed)
+    let entry = sized_update("s1", raktar_wire.MAX_SUB_QUEUE_BYTES)?
+    for n in 1..=4 {
+        socket.subscribe_state(subscribe("s$n", "thread", THREAD), READ, "transfer$n", mut source)?
+        socket.thread_update("s$n", entry)?
+        let window = socket.window("s$n") ?? fail std.NotFound {}
+        assert window.first_bytes == raktar_wire.MAX_SOCKET_FRAME_BYTES && window.first_items == 1
+        assert window.live_bytes == raktar_wire.MAX_SUB_QUEUE_BYTES && window.live_items == 1
+    }
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES
+    let later = feed(2)
+    let sub = subscribe("other", "catalog", RESUME)
+    socket.subscribe_state(sub, READ, "five", mut later)?
+    assert expect_error(mut socket, "other", "catalog", .InternalError)?.reason == .Some("socket-window-full")
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES && !socket.active("other")
+    for n in 1..=4 { socket.unsubscribe("s$n") }
+    socket.subscribe_state(sub, READ, "six", mut later)?
+    for n in 1..=2 { let _ = expect_update(mut socket, "other", n)? }
+    expect_marker(mut socket, "other", .Some(2))?
+    assert socket.waiting_bytes() == 0
+}
+
+test "a catalog replacement frees a full live byte window before the next limit check" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    let old = row("t")
+    socket.catalog_update("a", 1, .Thread(old.clone()))?
+    let fixed = next_text(mut socket)?.len() - old.thread.title.len()
+    old.thread.title = "y".repeat(raktar_wire.MAX_SUB_QUEUE_BYTES - fixed)
+    socket.catalog_update("a", 2, .Thread(old.clone()))?
+    assert socket.waiting_bytes() == raktar_wire.MAX_SUB_QUEUE_BYTES
+    socket.catalog_update("a", 3, .Thread(row("t")))?
+    let pending = socket.window("a") ?? fail std.NotFound {}
+    assert pending.live_items == 1 && pending.live_bytes == fixed + "Topic t".len()
+    assert socket.waiting_bytes() == pending.live_bytes
+    assert expect_update(mut socket, "a", 3)?.contains("Topic t")
+    assert socket.waiting_bytes() == 0 && socket.take()? is .None
+}

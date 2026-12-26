@@ -1,0 +1,47 @@
+namespace raktar_streams
+
+priv fn invalid() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .InvalidRequest, message: "The request is invalid." }
+}
+
+priv fn internal() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .InternalError, message: "The server could not read the stream." }
+}
+
+priv fn denied(scope: raktar_wire.Scope) -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "The session lacks a required scope.",
+        details: .{ required_scope: .Some(scope) },
+    }
+}
+
+priv fn overflow(reason: str) -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag: .InternalError, message: "The stream cannot keep up.",
+        details: .{ reason: .Some(reason.clone()) },
+    }
+}
+
+priv fn missing_thread() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag: .NotFound, message: "The thread does not exist.",
+        details: .{ reason: .Some(raktar_wire.UNKNOWN_THREAD) },
+    }
+}
+
+priv fn query_error(error: raktar_queries.QueryError) -> raktar_wire.ErrorPayload {
+    match error {
+        .InvalidRequest(reason) => raktar_wire.ErrorPayload {
+            details: .{ reason: .Some(std.Name.name(reason).clone()) }, ..invalid()
+        },
+        .NotFound(.UnknownThread) | .AbsentThread => missing_thread(),
+        .ChangedGeneration | .Store(_) => raktar_wire.ErrorPayload {
+            tag: .Unavailable, message: "The committed view is unavailable.",
+        },
+        _ => internal(),
+    }
+}
+
+priv fn error_frame(id: Option<str>, name: str, error: raktar_wire.ErrorPayload) -> raktar_wire.Envelope {
+    raktar_wire.Envelope { kind: .Error, id: id.clone(), name: name.clone(), payload: error.encode() }
+}

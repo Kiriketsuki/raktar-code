@@ -1,0 +1,94 @@
+namespace raktar_streams
+
+priv fn queue_live(mut socket: SocketStreams, i: u64, move payload: str, move row_key: Option<str>)
+    fails { raktar_wire.ErrorPayload } {
+    let frame = outbound(socket.streams[i], .Update, move payload)
+    let text = try { raktar_wire.encode_envelope(frame, .SocketFrame)? } catch {
+        error => {
+            if error.tag == .PayloadTooLarge {
+                terminate(mut socket, i, overflow(raktar_wire.WINDOW_FULL))?
+            } else { terminate(mut socket, i, internal())? }
+            return
+        },
+    }
+    // Insert a replacement at the tail so other waiting cursors keep their order.
+    if row_key is .Some(key) && socket.streams[i].live.remove(key) is .Some(old) {
+        socket.streams[i].live_bytes -= old.len()
+        socket.bytes -= old.len()
+    }
+    if socket.streams[i].live.len() >= raktar_wire.MAX_SUB_QUEUE_ITEMS ||
+        text.len() > raktar_wire.MAX_SUB_QUEUE_BYTES - socket.streams[i].live_bytes {
+        terminate(mut socket, i, overflow(raktar_wire.WINDOW_FULL))?
+        return
+    }
+    if text.len() > raktar_wire.MAX_SOCKET_QUEUE_BYTES - socket.bytes {
+        terminate(mut socket, i, overflow(raktar_wire.SOCKET_WINDOW_FULL))?
+        return
+    }
+    socket.streams[i].serial += 1
+    let key = row_key ?? "update:${socket.streams[i].serial}"
+    socket.bytes += text.len()
+    socket.streams[i].live_bytes += text.len()
+    socket.streams[i].live.insert(move key, move text)
+}
+
+priv fn advance_transfer(mut first: First) -> Option<str> fails { raktar_wire.ErrorPayload } {
+    let transfer = std.mem.replace(mut first.transfer, .None)
+    let .Some(active) = move transfer else { return .None }
+    let text = active.frames.frame(active.next)?
+    active.next += 1
+    if active.next < active.frames.count() { first.transfer = .Some(move active) }
+    .Some(move text)
+}
+
+priv fn pace(mut socket: SocketStreams, i: u64) fails { raktar_wire.ErrorPayload } {
+    let next = try { advance_transfer(mut socket.streams[i].first)? } catch {
+        _ => {
+            terminate(mut socket, i, internal())?
+            return
+        },
+    }
+    let .Some(text) = move next else { return }
+    if text.len() > raktar_wire.MAX_SOCKET_QUEUE_BYTES - socket.bytes {
+        terminate(mut socket, i, overflow(raktar_wire.SOCKET_WINDOW_FULL))?
+        return
+    }
+    socket.streams[i].first.bytes += text.len()
+    socket.bytes += text.len()
+    socket.streams[i].first.frames.push(move text)
+}
+
+priv fn take_from(mut socket: SocketStreams, i: u64) -> Option<str> fails { raktar_wire.ErrorPayload } {
+    if !socket.streams[i].first.frames.is_empty() {
+        let frame = try { socket.streams[i].first.frames.pop()? } catch { _ => fail internal() }
+        socket.streams[i].first.bytes -= frame.len()
+        socket.bytes -= frame.len()
+        pace(mut socket, i)?
+        return .Some(move frame)
+    }
+    if socket.streams[i].first.marker.is_some() {
+        return std.mem.replace(mut socket.streams[i].first.marker, .None)
+    }
+    let .Some(head) = socket.streams[i].live.key_view_at(0) else { return .None }
+    let key = head.to_owned()
+    let text = socket.streams[i].live.remove(key) ?? fail internal()
+    socket.streams[i].live_bytes -= text.len()
+    socket.bytes -= text.len()
+    .Some(move text)
+}
+
+// Rotate after every frame so one large transfer cannot block unrelated subscriptions.
+pub fn SocketStreams.take(mut socket: SocketStreams) -> Option<str> fails { raktar_wire.ErrorPayload } {
+    if !socket.errors.is_empty() {
+        let error = try { socket.errors.remove(0)? } catch { _ => fail internal() }
+        return .Some(move error)
+    }
+    let count = socket.streams.len()
+    for _ in 0..count {
+        let i = socket.turn % count
+        socket.turn = i + 1
+        let frame = take_from(mut socket, i)?
+        if frame.is_some() { return move frame }
+    }
+    .None
+}

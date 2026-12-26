@@ -1,0 +1,143 @@
+namespace raktar_streams
+
+pub struct SocketStreams {
+    priv streams: Vec<Subscription>,
+    priv errors: Vec<str>,
+    priv bytes: u64,
+    priv turn: u64,
+}
+
+@derive(Copy)
+pub struct Window {
+    pub first_items: u64,
+    pub first_bytes: u64,
+    pub live_items: u64,
+    pub live_bytes: u64,
+}
+
+priv struct Transfer {
+    frames: raktar_wire.SnapshotFrames,
+    next: u64,
+}
+
+priv struct First {
+    frames: Vec<str> = [],
+    bytes: u64 = 0,
+    transfer: Option<Transfer> = .None,
+    marker: Option<str> = .None,
+}
+
+priv struct Subscription {
+    id: str,
+    name: str,
+    stream: raktar_wire.StreamName,
+    input: raktar_wire.SubscribePayload,
+    first: First = First {},
+    live: std.OrderedMap<str, str>,
+    live_bytes: u64 = 0,
+    serial: u64 = 0,
+    cursor: u64 = 0,
+    position: Option<u64> = .None,
+    texts: Map<str, str>,
+    addresses: Option<Vec<ReportedAddress>> = .None,
+    startup_sent: bool = false,
+    display_name: str = "",
+    revision: u64 = 0,
+}
+
+pub fn SocketStreams.new() -> SocketStreams {
+    SocketStreams { streams: [], errors: [], bytes: 0, turn: 0 }
+}
+
+priv fn find_stream(socket: SocketStreams, id: str) -> Option<u64> {
+    for i in 0..socket.streams.len() {
+        if socket.streams[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SocketStreams.active(socket: SocketStreams, id: str) -> bool {
+    find_stream(socket, id).is_some()
+}
+
+pub fn SocketStreams.waiting_bytes(socket: SocketStreams) -> u64 { socket.bytes }
+
+pub fn SocketStreams.window(socket: SocketStreams, id: str) -> Option<Window> {
+    let .Some(i) = find_stream(socket, id) else { return .None }
+    let sub = socket.streams[i]
+    .Some(Window {
+        first_items: sub.first.frames.len(), first_bytes: sub.first.bytes,
+        live_items: sub.live.len(), live_bytes: sub.live_bytes,
+    })
+}
+
+priv fn begin(socket: SocketStreams, frame: raktar_wire.Envelope, scopes: [raktar_wire.Scope])
+    -> Subscription fails { raktar_wire.ErrorPayload } {
+    if frame.kind != .Subscribe || frame.version != raktar_wire.PROTOCOL_VERSION { fail invalid() }
+    let .Some(raw) = frame.id else { fail invalid() }
+    let id = raktar_wire.validate_id(raw)?
+    let stream = raktar_wire.StreamName.parse(frame.name)?
+    let required = stream.required_scope()
+    if !raktar_wire.has_scope(scopes, required) { fail denied(required) }
+    if socket.active(id) { fail invalid() }
+    let input = raktar_wire.SubscribePayload.decode(stream, frame.payload)?
+    Subscription {
+        id, name: frame.name.clone(), stream, input,
+        live: std.OrderedMap.new<str, str>(), texts: Map.new<str, str>(),
+    }
+}
+
+priv fn outbound(sub: Subscription, kind: raktar_wire.EnvelopeKind, move payload: str) -> raktar_wire.Envelope {
+    raktar_wire.Envelope { kind, id: .Some(sub.id.clone()), name: sub.name.clone(), payload }
+}
+
+priv fn reject(mut socket: SocketStreams, id: Option<str>, name: str, error: raktar_wire.ErrorPayload)
+    fails { raktar_wire.ErrorPayload } {
+    socket.errors.push(raktar_wire.encode_envelope(error_frame(id, name, error), .SocketFrame)?)
+}
+
+priv fn install(mut socket: SocketStreams, frame: raktar_wire.Envelope,
+    move result: Result<Subscription, raktar_wire.ErrorPayload>) fails { raktar_wire.ErrorPayload } {
+    match move result {
+        .Err(error) => reject(mut socket, frame.id, frame.name, error)?,
+        .Ok(sub) => {
+            if sub.first.bytes > raktar_wire.MAX_SOCKET_QUEUE_BYTES - socket.bytes {
+                reject(mut socket, frame.id, frame.name, overflow(raktar_wire.SOCKET_WINDOW_FULL))?
+                return
+            }
+            socket.bytes += sub.first.bytes
+            socket.streams.push(move sub)
+        },
+    }
+}
+
+pub fn SocketStreams.unsubscribe(mut socket: SocketStreams, id: str) {
+    let .Some(i) = find_stream(socket, id) else { return }
+    socket.bytes -= socket.streams[i].first.bytes + socket.streams[i].live_bytes
+    socket.streams.retain { sub => sub.id != id }
+    if socket.turn > i { socket.turn -= 1 }
+}
+
+priv fn terminate(mut socket: SocketStreams, index: u64, error: raktar_wire.ErrorPayload)
+    fails { raktar_wire.ErrorPayload } {
+    let id = socket.streams[index].id.clone()
+    let name = socket.streams[index].name.clone()
+    socket.unsubscribe(id)
+    reject(mut socket, .Some(id.clone()), name, error)?
+}
+
+priv fn snapshot(mut sub: Subscription, move payload: str, snapshot_id: str)
+    fails { raktar_wire.ErrorPayload } {
+    let frame = outbound(sub, .Snapshot, move payload)
+    let frames = raktar_wire.SnapshotFrames.new(frame, snapshot_id)?
+    let first = frames.frame(0)?
+    sub.first.bytes = first.len()
+    sub.first.frames.push(move first)
+    if frames.count() > 1 { sub.first.transfer = .Some(Transfer { frames, next: 1 }) }
+}
+
+priv fn marker(mut sub: Subscription, end: Option<raktar_wire.Cursor>) fails { raktar_wire.ErrorPayload } {
+    let .Some(value) = raktar_wire.completion_marker(sub.stream, sub.input.wait_for_marker, end) else { return }
+    let frame = outbound(sub, .Marker, value.encode(sub.stream)?)
+    sub.first.marker = .Some(raktar_wire.encode_envelope(frame, .SocketFrame)?)
+}

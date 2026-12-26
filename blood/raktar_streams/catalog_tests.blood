@@ -119,3 +119,25 @@ test "current catalog rows larger than the replay byte window select a snapshot"
     expect_marker(mut socket, "a", .None)?
     assert socket.active("a") && socket.take()? is .None
 }
+
+test "a retired row outside the snapshot cutoff retains its latest user activity on replay" {
+    let source = feed(1)
+    source.rows.threads[0].retired = true
+    source.rows.threads[0].retired_at = .Some(1)
+    let posted = message("older")
+    posted.body.role = .Some(.User)
+    posted.body.created_at = .Some(3)
+    source.rows.items.push(move posted)
+    for i in 2..=27 {
+        let newer = topic("t$i")
+        newer.retired = true
+        newer.retired_at = .Some(i.to_i64())
+        source.rows.threads.push(move newer)
+    }
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    let payload = expect_update(mut socket, "a", 1)?
+    assert payload.contains(r#""location":"retired""#) && payload.contains("Topic t")
+    assert payload.contains("\"latest_activity_at\":3")
+    expect_marker(mut socket, "a", .Some(1))?
+}

@@ -177,7 +177,7 @@ priv fn checked_suffix(text: str, start: u64, kind: LinkEnd, mut checked: JsonRu
         }
         if (b == ',' || b == '\u{003b}') && following_secret(text, at + 1) is .Some(value) {
             if !(kind is .Quote) { return true }
-            let end = literal_end(text, value)
+            let end = literal_end(text, value, .None)
             return end == text.len() || protocol_space(text.decode_char(end).c) || another_field(text, end)
         }
         if !(kind is .Quote) && (b == ']' || (kind is .Adjacent && (b == ')' || b == '>'))) {
@@ -302,7 +302,7 @@ priv fn field_boundary(text: str, start: u64, at: u64, value: u64, argument_end:
     let b = text.byte(at)
     let container = value < text.len() && (text.byte(value) == '[' || text.byte(value) == '{')
     if b == ',' || b == '\u{003b}' || b == '|' {
-        let end = literal_end(text, value)
+        let end = literal_end(text, value, .None)
         if end == text.len() || protocol_space(text.decode_char(end).c) { return at }
         if another_field(text, end) && closed_enclosure(text, start, at, argument_end) { return at }
         if container { return end }

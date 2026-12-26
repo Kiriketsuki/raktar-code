@@ -239,3 +239,37 @@ test "a pair of quotes without a JSON container cannot release a fragment" {
         check_delimiters("{\"$base?q=x\": \"#keep\"}", "{\"$base\": \"#keep\"}")?
     }
 }
+
+test "escaped closing quotes keep punctuation around a secret value" {
+    for field in ["'secret=demo'", "password=demo", "'Bearer demo'", "(token=demo)", "'secret=demo'.", "'secret=demo':"] {
+        let input = field.clone()
+        let want = field.replace("demo", "[redacted]")
+        for _ in 0..4 {
+            check_delimiters(input, want)?
+            input = std.json.encode(input)
+            want = std.json.encode(want)
+        }
+    }
+}
+
+test "a backslash in a password stays private at each escape level" {
+    let input = "password=demo\\"
+    let want = "password=[redacted]"
+    for _ in 0..4 {
+        check_delimiters(input, want)?
+        input = std.json.encode(input)
+        want = std.json.encode(want)
+    }
+}
+
+test "an escaped quote inside a sensitive field cannot expose a second word" {
+    for secret in ["a\\\"private\\\"last", "a\\\"private second\\\"last", "a\\\"private"] {
+        let input = "See password=$secret now"
+        let want = "See password=[redacted] now"
+        for _ in 0..3 {
+            check_delimiters(input, want)?
+            input = std.json.encode(input)
+            want = std.json.encode(want)
+        }
+    }
+}

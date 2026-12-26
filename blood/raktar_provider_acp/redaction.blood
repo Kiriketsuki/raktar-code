@@ -28,7 +28,10 @@ pub fn clean_message(message: str, credential: str) -> str {
         } else if (b == ':' || b == '=') && secret_field(text, at) {
             let value = whitespace_end(text, at + 1)
             out.push(text[at..value])
-            if value == text.len() && b == ':' { break }
+            if b == ':' && field_absent(text, value, enclosing) {
+                at = value
+                continue
+            }
             out.push(REDACTED)
             at = value_end(text, value, enclosing)
         } else if std.text.is_ascii_alnum(b) {
@@ -227,7 +230,16 @@ priv fn container_end(text: str, start: u64) -> u64 {
     text.len()
 }
 
-priv fn literal_end(text: str, start: u64) -> u64 {
+// A colon at the end of a sentence can follow an already masked assignment.
+priv fn field_absent(text: str, start: u64, enclosing: Option<u64>) -> bool {
+    if start == text.len() { return true }
+    let .Some(level) = enclosing else { return false }
+    let end = text.skip_bytes(start) { b => b == '\\' }
+    if end == text.len() || text.byte(end) != '"' || end - start != level { return false }
+    text.skip_bytes(end + 1) { b => b == '\\' || b == '"' } == text.len()
+}
+
+priv fn literal_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
     if start == text.len() { return start }
     let b = text.byte(start)
     if b == '{' || (b == '[' && !prefix_at(text, start, REDACTED)) { return container_end(text, start) }
@@ -235,7 +247,19 @@ priv fn literal_end(text: str, start: u64) -> u64 {
     let at = start
     while at < text.len() {
         let scalar = text.decode_char(at)
-        if protocol_space(scalar.c) || scalar.c == ',' || scalar.c == '"' { break }
+        if protocol_space(scalar.c) || scalar.c == ',' { break }
+        if scalar.c == '"' {
+            let current = quote_level(text, at)
+            if current == 0 || (enclosing is .Some(level) && current <= level) {
+                // Only the escapes that close the surrounding string belong to the message.
+                at -= current
+                break
+            }
+            if matching_quote(text, at) is .Some(close) {
+                at = close + 1
+                continue
+            }
+        }
         at += scalar.len
     }
     field_edge(text, start, outer_marks(text, start, at, true))
@@ -273,7 +297,7 @@ priv fn value_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
     if opening < text.len() && (text.byte(opening) == '"' || text.byte(opening) == '\'') && web_address(text, opening + 1) {
         return quoted_address_end(text, value, opening)
     }
-    literal_end(text, value)
+    literal_end(text, value, enclosing)
 }
 
 priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {

@@ -1,0 +1,144 @@
+namespace raktar_paths
+
+test "opened_identity_matches_the_inspected_file_and_bounded_read" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let path = dir.join("document")?
+        std.sys.write_text(path, "abcdef")?
+        let file = inspect_file(root, root, "document", .Local, server_files(root))?
+        assert file.size == 6
+        assert file.identity == file_identity_of_path(path)?
+        let fd = open_verified(file)?
+        defer std.sys.Fs.close(move fd)?
+        assert file_identity_of_open_file(fd)? == file.identity
+        assert read_verified(file, 3)?.to_str()? == "abc"
+        assert read_verified(file, 0)?.len() == 0
+        assert read_verified(file, 100)?.to_str()? == "abcdef"
+    }
+}
+
+test "refuse_replacement_between_inspection_and_open" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("file")?
+        let root = dir.path()
+        std.sys.write_text(path, "allow")?
+        let file = inspect_file(root, root, "file", .Local, server_files(root))?
+        let new = dir.join("new")?
+        std.sys.write_text(new, "deny!")?
+        std.sys.Fs.rename(new, path)?
+        assert file_identity_of_path(path)? != file.identity
+        assert (try read_verified(file, 16)) is .Err(.FileChanged)
+        std.sys.Fs.remove(path)?
+        assert (try file_identity_of_path(path)) is .Err(.Io { kind: .NotFound })
+        assert (try read_verified(file, 16)).is_err()
+    }
+}
+
+test "reject_directory_and_missing_file_before_read" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let config = server_files(root)
+        assert (try file_identity_of_path(root)) is .Err(.NotAFile)
+        assert (try inspect_file(root, root, root, .Local, config)) is .Err(.NotAFile)
+        assert (try inspect_file(root, root, "missing", .Local, config)) is .Err(.Io { kind: .NotFound })
+        assert (try file_identity_of_path("")) is .Err(.InvalidPath)
+        assert (try file_identity_of_path("file\0name")) is .Err(.InvalidPath)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "fifo_and_device_return_without_a_writer" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let fifo = dir.join("pipe")?
+        let cmd = std.sys.command("/usr/bin/mkfifo")
+        std.sys.arg(mut cmd, fifo)
+        let _ = std.sys.Process.run(cmd)?
+        let config = server_files(root)
+        assert (try inspect_file(root, root, "pipe", .Local, config)) is .Err(.NotAFile)
+        assert (try file_identity_of_path("/dev/null")) is .Err(.NotAFile)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "opened_parent_cannot_follow_a_swapped_link_even_to_the_same_inode" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let parent = dir.join("parent")?
+        std.sys.Fs.create_dir(parent)?
+        std.sys.write_text(dir.join("parent/doc")?, "data")?
+        let file = inspect_file(root, root, "parent/doc", .Local, server_files(root))?
+        std.sys.Fs.rename(parent, dir.join("moved")?)?
+        std.sys.Fs.symlink("moved", parent)?
+        assert (try read_verified(file, 32)).is_err()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "local_outside_link_is_read_only_and_remote_requires_an_allowed_root" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let project = dir.join("project")?
+        std.sys.Fs.create_dir(project)?
+        std.sys.write_text(dir.join("other")?, "outside")?
+        std.sys.Fs.symlink("../other", dir.join("project/link")?)?
+        let config = server_files(root)
+        let local = inspect_file(project, root, "link", .Local, config)?
+        assert local.read_only
+        assert read_verified(local, 32)?.to_str()? == "outside"
+        let scope = ReadScope.Remote { roots: [project.clone()] }
+        let denied = try inspect_file(project, root, "link", scope, config)
+        assert denied is .Err(.PathResolvesOutsideFolder { target: "" })
+    }
+}
+
+priv layer DifferentVolume: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let actual = std.sys.Fs.stat_fd(fd)?
+        actual.dev = actual.dev ^ 1
+        actual
+    }
+    ..
+}
+
+test "reject_a_handle_on_another_volume_even_when_its_index_matches" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.write_text(dir.join("document")?, "private")?
+        let file = inspect_file(root, root, "document", .Local, server_files(root))?
+        provide { DifferentVolume } {
+            assert (try read_verified(file, 7)) is .Err(.FileChanged)
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "unix_file_reads_keep_a_drive_like_name_literal" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let config = server_files(root)
+        std.sys.write_text(dir.join("C:notes")?, "local")?
+        let remote = ReadScope.Remote { roots: [root.clone()] }
+        let plain = inspect_file(root, root, "C:notes", .Local, config)?
+        let explicit = inspect_file(root, root, "./C:notes", remote, config)?
+        assert plain.identity() == explicit.identity()
+        assert read_verified(plain, 5)?.to_str()? == "local"
+        assert read_verified(explicit, 5)?.to_str()? == "local"
+    }
+}

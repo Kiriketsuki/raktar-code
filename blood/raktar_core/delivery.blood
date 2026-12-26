@@ -1,0 +1,83 @@
+namespace raktar_core
+
+priv fn queue_held(state: CoreState, id: str) -> bool {
+    for slot in state.runs {
+        if slot.record.thread_id != id { continue }
+        if slot.record.status == .Queued && slot.record.on_hold { return true }
+        if in_flight(slot.record.status) && slot.stop is .Some(_) { return true }
+    }
+    false
+}
+
+priv fn no_steer() -> DecisionError {
+    conflict(.SteerUnavailable, "This turn cannot take a steer. Choose automatic or queue.")
+}
+
+priv fn route(
+    active: Option<RunSlot>, delivery: raktar_messages.DeliveryChoice, caller: bool,
+    provider: ProviderFacts, question: bool,
+) -> raktar_messages.DeliveryChoice fails { DecisionError } {
+    let .Some(slot) = active else {
+        if caller && delivery == .Steer { fail no_steer() }
+        return delivery
+    }
+    if delivery == .Queue { return .Queue }
+    let running = slot.record.status == .Running
+    if delivery == .Automatic {
+        if caller || !provider.automatic_steer || !running || slot.stop is .Some(_) ||
+            provider.steering == .None || question { return .Queue }
+        return .Steer
+    }
+    if slot.stop is .Some(_) { fail conflict(.StopRequested, "Stop already reached this run. Choose automatic or queue.") }
+    if question { fail conflict(.PendingQuestion, "Answer the pending question before steering.") }
+    if caller && !running { fail no_steer() }
+    if provider.steering == .None {
+        if running && provider.accepts_queue && !caller { return .Queue }
+        fail no_steer()
+    }
+    .Steer
+}
+
+priv fn send(
+    mut out: DecisionOutcome, id: str, message: raktar_messages.QueuedMessage, delivery: raktar_messages.DeliveryChoice, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let thread = live_thread(out.state, id)?
+    unused_message(out.state, message.message_id)?
+    let active = active_run(out.state, id)
+    let provider = provider_for(input, thread.provider_id)?
+    let caller = message.maker == .Agent
+    let choice = route(active, delivery, caller, provider, input.pending_question)?
+    if thread.retired { emit(mut out, .ThreadReactivated(raktar_messages.ThreadRef { thread_id: id.clone() }), input.now)? }
+    if !caller { holds(mut out, id, .Release, input)? }
+    let run_id = input.run_id.clone()
+    let outcome: raktar_messages.DeliveryOutcome = .Started
+    if active is .Some(slot) {
+        if slot.record.status == .Running && choice == .Steer {
+            let steering = if caller { Steering.Restart } else { provider.steering }
+            join(mut out, slot, message, steering, input)?
+            run_id = slot.record.run_id.clone()
+            outcome = .Steered
+        } else {
+            new_run(mut out, thread, message, choice, .Queued, input)?
+            outcome = .Queued
+        }
+    } else {
+        new_run(mut out, thread, message, choice, .Starting, input)?
+        if active_run(out.state, id) is .None { promote(mut out, id, input)? }
+    }
+    if caller {
+        out.reply = .Some(.ToolSendMessage { message_id: message.message_id.clone(), run_id, outcome })
+    }
+}
+
+pub fn refresh_start(
+    state: CoreState, start: raktar_messages.StartTurn, input: DecisionFacts,
+) -> raktar_messages.StartTurn fails { DecisionError } {
+    let slot = run_for(state, start.run_id)?
+    if slot.record.status != .Starting || current_attempt(slot)?.attempt_id != start.attempt_id { fail stale() }
+    let thread = live_thread(state, slot.record.thread_id)?
+    let provider = provider_for(input, thread.provider_id)?
+    let request = start.clone()
+    request.permission_mode = effective_mode(provider, thread.permission_mode)
+    request
+}

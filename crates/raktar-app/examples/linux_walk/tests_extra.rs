@@ -399,10 +399,10 @@ fn close_timeout_diagnostics_read_active_window_status_and_wchan_without_environ
     );
     assert_eq!(parse_x11_active_window_id(""), "none");
 
-    let sample_status = "Name:\traktar\nState:\tS (sleeping)\nPid:\t42\nThreads:\t3\nUid:\t1000\n";
+    let sample_status = "Name:\traktar\nState:\tS (sleeping)\nPid:\t42\nThreads:\t4\nUid:\t1000\n";
     let (state, threads) = parse_proc_status_state_and_threads(sample_status);
     assert_eq!(state.as_deref(), Some("S (sleeping)"));
-    assert_eq!(threads.as_deref(), Some("3"));
+    assert_eq!(threads.as_deref(), Some("4"));
 
     let root = fresh_temp_dir("proc-diag");
     let pid_dir = root.join("42");
@@ -417,7 +417,7 @@ fn close_timeout_diagnostics_read_active_window_status_and_wchan_without_environ
 
     let diag = read_proc_close_diagnostics_in(&root, 42);
     assert!(diag.contains("State=S (sleeping)"), "missing state: {diag}");
-    assert!(diag.contains("Threads=3"), "missing threads: {diag}");
+    assert!(diag.contains("Threads=4"), "missing threads: {diag}");
     assert!(
         diag.contains("wchan=[42=do_epoll_wait,105=futex_wait_queue]"),
         "missing wchan: {diag}"

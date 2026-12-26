@@ -1,0 +1,144 @@
+namespace raktar_runtime
+
+priv const TEST_HOME: str = "RAKTAR_RUNTIME_TEST_HOME"
+priv const TEST_END: str = "RAKTAR_RUNTIME_TEST_END"
+priv const TEST_WAIT: u64 = 20_000_000_000
+priv const PARENT_WAIT: u64 = 6_000_000_000
+
+priv fn peer(home: str, ending: str) -> raktar_host.SpawnSpec
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    raktar_host.SpawnSpec {
+        program: std.sys.Process.self_path()?, arguments: [selector],
+        working_folder: std.sys.temp_dir(), timeout_ns: .Some(TEST_WAIT),
+        environment: [
+            raktar_host.Variable { name: TEST_HOME, value: home.clone() },
+            raktar_host.Variable { name: TEST_END, value: ending.clone() },
+        ],
+    }
+}
+
+priv fn expect_report(mut child: raktar_host.Child, expected: raktar_launch.ControlReport)
+    needs { raktar_host.ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError } {
+    let .Message(text) = child.read_control_within(TEST_WAIT)? else {
+        fail std.sys.io(.UnexpectedEof, "test stream")
+    }
+    assert raktar_launch.decode_control(text)? == expected
+}
+
+priv fn start_peer(home: str, mut child: raktar_host.Child)
+    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError } {
+    let .Message(text) = local_frame(home, "localhost", 30400)? else {
+        fail std.sys.io(.Invalid, "test launch")
+    }
+    assert child.send_control(text)? == text.len() + 1
+    expect_report(mut child, .MigrationStartReport)?
+    expect_report(mut child, .MigrationFinishReport)?
+    expect_report(mut child, .ReadinessReport { protocol_version: 1, state: "ready" })?
+}
+
+@timeout(secs: 60)
+test "a real inherited stream distinguishes a stop request and parent death from a signal" {
+    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+        if std.sys.Env.var(TEST_HOME) is .Some(home) {
+            let files = state_home(home)?
+            provide { Scripted(.Closed, .Stop, files) } {
+                provide { Control.Inherited, std.sys.Signals.Live } {
+                    let report = run(options_for(home), KnownActions {})?
+                    let expected: StopCause = match std.sys.Env.var(TEST_END) {
+                        .Some("stop") => StopCause.StopRequest,
+                        .Some("signal") => StopCause.Signal,
+                        _ => StopCause.ParentGone,
+                    }
+                    assert !report.forced && report.cause == expected
+                }
+            }
+        } else {
+            let endings: Vec<str> = ["stop", "eof"]
+            if !(std.os.target() is .Windows) { endings.push("signal") }
+            for ending in endings {
+                let dir = std.test.TempDir.new()?
+                defer dir.close()?
+                let files = state_home(dir.path())?
+                let child = raktar_host.spawn(peer(dir.path(), ending)?)?
+                defer child.dispose()?
+                start_peer(dir.path(), mut child)?
+                assert is_locked(dir.path())
+                assert refused(files)? is .OwnedHome(.Some(owner)) && owner.pid == child.pid()
+                let limit = raktar_host.Deadline.after(PARENT_WAIT)
+                if ending == "stop" {
+                    let line = raktar_launch.encode_launch(.StopRequest)?
+                    assert child.send_control(line)? == line.len() + 1
+                } else if ending == "signal" {
+                    std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
+                } else {
+                    child.close_stdin()?
+                }
+                assert child.wait_until(limit)? is .Code(0)
+                check_released(files)?
+            }
+        }
+    }
+}
+
+@timeout(secs: 45)
+test "a blocked cleanup cannot hold the state home past the server deadline" {
+    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+        if std.sys.Env.var(TEST_HOME) is .Some(home) {
+            provide { Scripted(.Closed, .BlockedCleanup, state_home(home)?) } {
+                provide { Control.Inherited, std.sys.Signals.Live, Expiry.Exit } {
+                    let _ = run(options_for(home), KnownActions {})?
+                    assert false
+                }
+            }
+        } else {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let child = raktar_host.spawn(peer(dir.path(), "blocked")?)?
+            defer child.dispose()?
+            start_peer(dir.path(), mut child)?
+            let started = raktar_host.now_ns()
+            let limit = raktar_host.Deadline.from_start(started, PARENT_WAIT)
+            child.close_stdin()?
+            assert child.wait_until(limit)? is .Code(1)
+            assert raktar_host.now_ns() - started >= 5_000_000_000
+            assert !is_locked(dir.path()) && !raktar_host.owner_alive(child.pid())?
+            assert live_owner(state_home(dir.path())?).is_none()
+        }
+    }
+}
+
+@timeout(secs: 30)
+test "a stop in the same pipe write as launch prevents bind and database open" {
+    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+        if std.sys.Env.var(TEST_HOME) is .Some(home) {
+            provide { Scripted(.Closed, .Stop, state_home(home)?) } {
+                provide { Control.Inherited } {
+                    let report = run(options_for(home), KnownActions {})?
+                    assert report.cause == .StopRequest && !report.forced
+                    let t = Evidence.trace()
+                    assert !t.bound && t.phases == [.Starting, .Stopping, .Stopped]
+                    assert t.events == ["stop", "drain"]
+                }
+            }
+        } else {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let child = raktar_host.spawn(peer(dir.path(), "batch")?)?
+            defer child.dispose()?
+            let .Message(start) = local_frame(files.home, "localhost", 30400)? else {
+                fail std.sys.io(.Invalid, "test launch")
+            }
+            let stop = raktar_launch.encode_launch(.StopRequest)?
+            let frame = "$start\n$stop\n"
+            let limit = raktar_host.Deadline.after(TEST_WAIT)
+            assert child.write_until(frame, limit)? == frame.len()
+            assert child.wait_until(limit)? is .Code(0)
+            assert !std.sys.Fs.exists(files.database)?
+            check_released(files)?
+        }
+    }
+}

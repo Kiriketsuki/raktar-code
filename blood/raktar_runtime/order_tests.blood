@@ -1,0 +1,43 @@
+namespace raktar_runtime
+
+priv layer LockFirst: std.sys.Fs needs { std.sys.Fs } {
+    let locked: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        std.sys.Fs.lock(fd, how)?
+        locked.store(1, .Release)
+    }
+    fn temp_seed(leaf: str) -> (i32, u64) {
+        assert locked.load(.Acquire) == 1
+        std.sys.Fs.temp_seed(leaf)
+    }
+    ..
+}
+
+test "the first access probe follows a successful lock even on an existing state home" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { LockFirst } {
+            let lock = acquire(files)?
+            defer lock.release()?
+            provide { LockFirst } {
+                assert refused(files)? is .OwnedHome(.None)
+            }
+        }
+    }
+}
+
+test "startup releases the signal watcher when it cannot start the shutdown timer" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.join("absent")?)?
+        provide { Scripted(.Closed, .Manual, files.clone()), std.sys.Threads.Denied } {
+            assert (try run(options_for(files.home), KnownActions {})) is .Err(.Shutdown)
+            assert Evidence.trace().phases == [.Starting, .Failed(1)]
+            assert std.sys.Signals.Test.open_count() == 0
+            assert !std.sys.Fs.exists(files.home)?
+        }
+    }
+}

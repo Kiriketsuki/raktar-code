@@ -1,0 +1,206 @@
+namespace raktar_runtime
+
+priv bundle HomeTests = {
+    raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess,
+    std.sys.Random.Live, std.sys.Clock.Live,
+}
+
+priv fn refused(files: StateHome) -> Failure
+    needs { HomeTests } fails { std.sys.IoError } {
+    match try acquire(files) {
+        .Err(error) => error,
+        .Ok(lock) => {
+            lock.release()?
+            assert false
+            .Home
+        },
+    }
+}
+
+priv fn sample_owner(pid: u64) -> OwnerRuntimeRecord {
+    OwnerRuntimeRecord {
+        pid, port: 28174, server_version: .Some("0.2.0"), started_at: 1234,
+        service_manager: .Some(true),
+    }
+}
+
+test "state home paths protect the database copies the lock and nested secrets" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        assert files.database == dir.join("raktar.db")?
+        assert files.wal == dir.join("raktar.db-wal")? && files.shm == dir.join("raktar.db-shm")?
+        assert files.lock == dir.join("server.lock")? && files.owner == dir.join("owner.json")?
+        assert files.identity == dir.join("environment-id")?
+        assert files.settings == dir.join("settings.json")? && files.logs == dir.join("logs")?
+        assert files.secrets == dir.join("secrets")?
+        let scope = files.server_files()
+        for path in [files.database.clone(), files.wal.clone(), files.shm.clone(), files.journal.clone(),
+            dir.join("backup.db.copy")?, files.lock.clone(), dir.join("secrets/nested/temp")?] {
+            assert raktar_paths.is_protected_in(std.os.target(), scope, path)?
+        }
+        assert !raktar_paths.is_protected_in(std.os.target(), scope, files.settings)?
+    }
+}
+
+test "invalid state homes cannot change permissions on a root or a network location" {
+    for path in ["", "   ", "home", "/", r"C:\", "//server/share", "/home/\0bad"] {
+        assert (try state_home(path)) is .Err(.Home)
+    }
+}
+
+test "acquisition creates a private directory and only the live lock can refuse another server" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.join("new/state")?)?
+        {
+            let lock = acquire(files)?
+            defer lock.release()?
+            if !(std.os.target() is .Windows) {
+                assert (std.sys.Fs.lstat(files.home)?.mode & 0o777) == 0o700
+            }
+            assert monitor(lock)? is .None
+            let error = refused(files)?
+            assert error is .OwnedHome(.None) && error.exit_code() == EXIT_OWNED_HOME
+            assert error.message().contains("Another server uses the state home")
+            assert !std.sys.Fs.exists(files.identity)? && !std.sys.Fs.exists(files.database)?
+        }
+        let next = acquire(files)?
+        defer next.release()?
+        assert next.status()? is .Held
+    }
+}
+
+test "only the live owner appears in a refusal and optional record fields round trip" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let lock = acquire(files)?
+        defer lock.release()?
+        let pid = std.sys.Process.pid().to_u64()
+        let owner = sample_owner(pid)
+        write_owner(files, owner)?
+        let error = refused(files)?
+        assert error is .OwnedHome(.Some(record)) && record == owner
+        assert error.exit_code() == 10
+        let message = error.message()
+        assert message.contains("$pid") && message.contains("28174")
+        assert message.contains("0.2.0") && message.contains("service manager")
+        assert lock.status()? is .Held
+        std.sys.write_text(files.owner, "{\"pid\":$pid,\"port\":1234,\"started_at\":42}")?
+        assert refused(files)? is .OwnedHome(.Some(other)) && other.server_version.is_none()
+            && other.service_manager.is_none() && other.started_at == 42
+    }
+}
+
+test "dead malformed and missing owner records never name a process or remove the live lock" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let lock = acquire(files)?
+        defer lock.release()?
+        let pid = std.sys.Process.pid().to_u64()
+        for record in ["broken", "{}", std.json.encode(sample_owner(2_147_483_648)),
+            "{\"pid\":$pid,\"port\":65536,\"started_at\":42}"] {
+            std.sys.write_text(files.owner, record)?
+            let error = refused(files)?
+            assert error is .OwnedHome(.None)
+            assert !error.message().contains("28174")
+            assert std.sys.Fs.read_text(files.owner)? == record
+        }
+        std.sys.Fs.remove(files.owner)?
+        assert refused(files)? is .OwnedHome(.None)
+        assert lock.status()? is .Held
+    }
+}
+
+test "lock monitoring distinguishes removal from replacement and warns about sharing" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let lock = acquire(files)?
+        defer lock.release()?
+        std.sys.Fs.remove(files.lock)?
+        assert monitor(lock)? is .Some(event) && event.status is .Missing
+            && event.message.contains("another server may share the state home")
+        std.sys.write_text(files.lock, "")?
+        assert monitor(lock)? is .Some(event) && event.status is .Replaced
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.set_file_mode(fd, mode)?
+}
+
+test "write refusal lists all unwritable files and leaves no lock or probe on first start" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let blocked = [files.database.clone(), files.wal.clone(), files.shm.clone()]
+        for path in blocked {
+            std.sys.write_text(path, "retained")?
+            set_mode(path, 0o400)?
+        }
+        let error = refused(files)?
+        for path in blocked {
+            set_mode(path, 0o600)?
+            assert std.sys.Fs.read_text(path)? == "retained"
+            assert error.message().contains(path)
+        }
+        assert error is .UnwritablePaths(paths) && paths == blocked
+        assert error.exit_code() == 1 && error.message().contains("writable")
+        assert !error.message().contains("delete") && !error.message().contains("remove")
+        assert std.sys.Fs.list(files.home)?.len() == blocked.len()
+        let lock = acquire(files)?
+        defer lock.release()?
+        assert lock.status()? is .Held
+    }
+}
+
+test "each read only side file blocks startup even with a writable database and stale lock" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.database, "saved")?
+        std.sys.write_text(files.lock, "stale")?
+        for path in [files.wal.clone(), files.shm.clone(), files.journal.clone()] {
+            std.sys.write_text(path, "committed")?
+            set_mode(path, 0o400)?
+            let error = refused(files)?
+            set_mode(path, 0o600)?
+            assert error is .UnwritablePaths(paths) && paths == [path.clone()]
+            assert std.sys.Fs.read_text(path)? == "committed"
+            std.sys.Fs.remove(path)?
+        }
+        assert std.sys.Fs.read_text(files.database)? == "saved"
+        assert std.sys.Fs.read_text(files.lock)? == "stale"
+        assert std.sys.Fs.list(files.home)?.len() == 2
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a read only home and database are both reported before permissions can change" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.database, "keep")?
+        set_mode(files.database, 0o400)?
+        set_mode(files.home, 0o500)?
+        let error = refused(files)?
+        let mode = std.sys.Fs.lstat(files.home)?.mode & 0o777
+        set_mode(files.home, 0o700)?
+        assert mode == 0o500
+        assert error is .UnwritablePaths(paths) && paths == [files.home.clone(), files.database.clone()]
+        assert std.sys.Fs.list(files.home)?.len() == 1
+    }
+}

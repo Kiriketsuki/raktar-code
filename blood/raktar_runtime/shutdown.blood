@@ -1,0 +1,81 @@
+namespace raktar_runtime
+
+@derive(Copy)
+pub struct ShutdownReport {
+    pub cause: StopCause,
+    pub limits: raktar_host.Shutdown,
+    pub forced: bool,
+}
+
+pub shareable service Expiry default Expiry.Exit {
+    fn force();
+}
+
+pub layer Expiry.Exit: Expiry needs { std.sys.Process } {
+    fn force() { std.sys.Process.exit(EXIT_STARTUP) }
+}
+
+priv linear struct Alarm {
+    arm: std.sync.Sink<raktar_host.Deadline>,
+    thread: std.sys.Thread<bool>,
+}
+
+@derive(Copy)
+priv struct Stop {
+    report: Option<ShutdownReport> = .None,
+    failed: bool = false,
+}
+
+// A blocked store close or worker hook cannot poll its own deadline.
+priv fn watch(move timer: std.sync.Channel<raktar_host.Deadline>) -> bool
+    needs { std.sys.Clock, Expiry } {
+    defer timer.release()
+    let .Ok(end) = try timer.recv() else { return false }
+    if !end.is_expired() && timer.recv_timeout(end.remaining_ns()) is .Err(.Closed) {
+        return false
+    }
+    Expiry.force()
+    true
+}
+
+priv fn alarm() -> Alarm needs { std.sys.Threads, std.sys.Clock, Expiry } fails { Failure } {
+    let timer = std.sync.Channel.new<raktar_host.Deadline>(1)
+    let arm = timer.sink()
+    match std.sys.Thread.spawn(move timer, std.sys.Thread.Options {}, watch) {
+        .Ok(thread) => Alarm { arm: move arm, thread: move thread },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            arg.release()
+            arm.release()
+            fail Failure.Shutdown
+        },
+    }
+}
+
+priv fn disarm(move guard: Alarm) -> bool {
+    let Alarm { arm, thread } = move guard
+    arm.close()
+    arm.release()
+    thread.join()
+}
+
+priv fn begin_stop(guard: Alarm, cause: StopCause, mut stop: Stop) needs { Server, std.sys.Clock } {
+    if stop.report.is_some() { return }
+    let limits = raktar_host.Shutdown.start()
+    stop.report = .Some(ShutdownReport { cause, limits, forced: false })
+    if guard.arm.try_send(limits.end) is .Err(_) { stop.failed = true }
+    if cause != .Failure { Server.phase(.Stopping) }
+    if (try Server.stop(cause, limits)).is_err() { stop.failed = true }
+}
+
+priv fn drain(mut stop: Stop) needs { Server, std.sys.Clock } {
+    if stop.report is .Some(report) && !report.limits.end.is_expired() {
+        if (try Server.drain(report.limits)).is_err() { stop.failed = true }
+    }
+}
+
+priv fn finish(stop: Stop, forced: bool) -> ShutdownReport needs { std.sys.Clock } fails { Failure } {
+    let .Some(report) = stop.report else { fail .Shutdown }
+    let expired = forced || report.limits.end.is_expired()
+    if stop.failed && !expired { fail .Shutdown }
+    ShutdownReport { cause: report.cause, limits: report.limits, forced: expired }
+}

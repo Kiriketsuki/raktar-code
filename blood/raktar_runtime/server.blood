@@ -1,0 +1,52 @@
+namespace raktar_runtime
+
+/// The server supplies the listener, the command queue and the worker shutdown hooks.
+pub service Server {
+    fn phase(value: Phase);
+    fn bind(launch: Launch, environment_id: str, early: EarlyResponse) fails { Failure };
+    fn publish(snapshot: raktar_store.Snapshot);
+    fn accept(settings: raktar_store.Settings, recovery: raktar_store.Recovery) fails { Failure };
+    fn request() -> Option<raktar_store.Request>;
+    fn reply(move result: Result<raktar_store.Reply, raktar_store.StoreError>);
+    fn warning(event: LockWarning);
+    fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure };
+    fn drain(limits: raktar_host.Shutdown) fails { Failure };
+}
+
+@derive(Copy)
+pub enum StreamProblem { Invalid, Broken }
+
+pub service Control {
+    fn read(wait_ns: u64) -> raktar_host.Frame fails { StreamProblem };
+    fn send(report: raktar_launch.ControlReport) fails { StreamProblem };
+}
+
+pub layer Control.Manual: Control {
+    fn read(_wait_ns: u64) -> raktar_host.Frame { .Closed }
+    fn send(_report: raktar_launch.ControlReport) fails { StreamProblem } { fail .Invalid }
+}
+
+// The first read may already contain bytes from a later stop request.
+pub layer Control.Inherited: Control needs { raktar_host.NativeIO, std.sys.Stdio, std.sys.Clock } {
+    let input: std.sync.Mutex<raktar_host.ControlInput> = std.sync.Mutex.new(raktar_host.ControlInput.new())
+    fn read(wait_ns: u64) -> raktar_host.Frame fails { StreamProblem } {
+        let result: Result<raktar_host.Frame, StreamProblem> = input.with { stream =>
+            try {
+                .Ok(stream.read_within(wait_ns)?)
+            } catch {
+                std.sys.IoError { .. } => .Err(.Broken),
+                _ => .Err(.Invalid),
+            }
+        }
+        result?
+    }
+    fn send(report: raktar_launch.ControlReport) fails { StreamProblem } {
+        let .Ok(line) = try raktar_launch.encode_control(report) else { fail .Invalid }
+        try {
+            raktar_host.write_control(line)?
+        } catch {
+            std.sys.IoError { .. } => fail StreamProblem.Broken,
+            _ => fail StreamProblem.Invalid,
+        }
+    }
+}

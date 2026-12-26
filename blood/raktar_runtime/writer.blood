@@ -1,0 +1,130 @@
+namespace raktar_runtime
+
+priv const EVENT_CAPACITY: u64 = 4
+priv const REQUEST_CAPACITY: u64 = 1
+
+priv enum Notice {
+    Migration(raktar_store.MigrationReport),
+    Publish(raktar_store.Snapshot),
+    Ready { settings: raktar_store.Settings, recovery: raktar_store.Recovery },
+    Reply(Result<raktar_store.Reply, raktar_store.StoreError>),
+}
+
+pub trait ActionCheck {
+    fn validate(check: Self, action: raktar_store.Action) -> Option<str>
+}
+
+priv linear struct Bridge<V> {
+    path: str,
+    now_ms: i64,
+    check: V,
+    events: std.sync.Sink<Notice>,
+    requests: std.sync.Channel<raktar_store.Request>,
+    closed: bool = false,
+}
+
+priv linear struct Writer {
+    events: std.sync.Channel<Notice>,
+    requests: std.sync.Sink<raktar_store.Request>,
+    thread: std.sys.Thread<Result<(), Failure>>,
+}
+
+priv fn release_notice(move event: Notice) {
+    match move event {
+        .Publish(snapshot) => snapshot.release(),
+        .Migration(_) | .Ready { .. } | .Reply(_) => (),
+    }
+}
+
+priv fn notify<V>(mut session: Bridge<V>, move event: Notice) {
+    if session.closed { return release_notice(move event) }
+    if session.events.send(move event) is .Err(error) {
+        let item = match move error {
+            .Closed { item } => move item,
+            .Full { item } => move item,
+        }
+        release_notice(move item)
+        session.closed = true
+    }
+}
+
+impl<V: ActionCheck> raktar_store.Session for Bridge<V> {
+    fn report(mut s: Self, step: raktar_store.MigrationReport) {
+        notify(mut s, .Migration(step.clone()))
+    }
+
+    fn action_error(s: Self, action: raktar_store.Action) -> Option<str> {
+        s.check.validate(action)
+    }
+
+    fn publish(mut s: Self, snapshot: raktar_store.Snapshot) {
+        notify(mut s, .Publish(snapshot.share()))
+    }
+
+    fn ready(mut s: Self, settings: raktar_store.Settings, recovery: raktar_store.Recovery) {
+        notify(mut s, .Ready { settings: settings.clone(), recovery })
+    }
+
+    fn next(mut s: Self) -> Option<raktar_store.Request> {
+        if s.closed { return .None }
+        (try s.requests.recv()).ok()
+    }
+
+    fn reply(mut s: Self, move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
+        notify(mut s, .Reply(move result))
+    }
+}
+
+priv fn release_bridge<V>(move bridge: Bridge<V>) {
+    let Bridge { events, requests, .. } = move bridge
+    events.close()
+    events.release()
+    requests.release()
+}
+
+priv fn store_failure(error: raktar_store.StoreError) -> Failure {
+    match error {
+        .IncompatibleSchema => .IncompatibleDatabase,
+        .UnwritablePaths(problem) => .UnwritablePaths(problem.paths.clone()),
+        _ => .Database,
+    }
+}
+
+priv fn serve_store<V: ActionCheck>(move session: Bridge<V>) -> Result<(), Failure> needs { std.sys.Clock, std.sys.Fs } {
+    defer release_bridge(move session)
+    let path = session.path.clone()
+    match try raktar_store.open(path, session.now_ms, mut session) {
+        .Ok(()) => .Ok(()),
+        .Err(error) => .Err(store_failure(error)),
+    }
+}
+
+// The controller must still observe a dead parent while a migration runs.
+priv fn start_writer<V: ActionCheck + std.Portable + std.Clone>(path: str, check: V) -> Writer
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let events = std.sync.Channel.new<Notice>(EVENT_CAPACITY)
+    let inbox = std.sync.Channel.new<raktar_store.Request>(REQUEST_CAPACITY)
+    let requests = inbox.sink()
+    let session = Bridge {
+        path: path.clone(), now_ms: raktar_host.unix_millis(), check: check.clone(),
+        events: events.sink(), requests: move inbox,
+    }
+    match std.sys.Thread.spawn(move session, std.sys.Thread.Options {}, { move data => serve_store(move data) }) {
+        .Ok(thread) => Writer { events: move events, requests: move requests, thread: move thread },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            release_bridge(move arg)
+            requests.release()
+            events.close_drain(release_notice)
+            fail Failure.Database
+        },
+    }
+}
+
+priv fn close_writer(move writer: Writer) fails { Failure } {
+    let Writer { events, requests, thread } = move writer
+    requests.close()
+    requests.release()
+    events.close_drain(release_notice)
+    let result = thread.join()
+    result?
+}

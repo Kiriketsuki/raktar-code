@@ -1,0 +1,75 @@
+namespace raktar_runtime
+
+test "an expired shutdown reports force once for the whole server" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(dir.path(), "localhost", 31000)?
+        provide { Scripted(frame, .SlowCleanup, files.clone()) } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert report.forced && report.limits.end.is_expired()
+            assert report.cause == .StopRequest
+            let t = Evidence.trace()
+            assert t.deadline is .Some(limits) && limits.end == report.limits.end
+            assert t.events[t.events.len() - 1] == "stop"
+        }
+        check_released(files)?
+    }
+}
+
+test "an earlier stop consumes the same deadline through worker drain and final cleanup" {
+    provide { std.sys.Clock.Test } {
+        let limits = raktar_host.Shutdown.start()
+        raktar_host.sleep_ns(4_600_000_000)
+        assert limits.force.remaining_ns() == 150_000_000
+        assert limits.end.remaining_ns() == 400_000_000
+        raktar_host.sleep_ns(200_000_000)
+        assert limits.force.is_expired() && limits.end.remaining_ns() == 200_000_000
+        raktar_host.sleep_ns(200_000_000)
+        assert limits.end.is_expired()
+    }
+}
+
+test "incompatible history exits eleven after bind without readiness or a leaked owner" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "localhost", 31000)?
+        provide { Scripted(frame.clone(), .Stop, files.clone()) } {
+            let _ = run(options_for(files.home), KnownActions {})?
+        }
+        // Change just the migration name in a closed disposable database.
+        let data = std.sys.Fs.read(files.database)?
+        let at = std.bytes.find(data, 0, data.len(), "pending redaction cleanup")
+        assert at < data.len()
+        data[at] = 'x'
+        std.sys.Fs.write(files.database, data)?
+        provide { Scripted(frame, .Stop, files.clone()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            assert result is .Err(.IncompatibleDatabase)
+            let t = Evidence.trace()
+            assert t.bound && !t.accepted && !t.submitted
+            assert t.phases[t.phases.len() - 1] == .Failed(11)
+            assert t.reports == [.MigrationStartReport]
+        }
+        check_released(files)?
+    }
+}
+
+test "an owner write failure closes the bound listener before SQLite opens" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.Fs.create_dir(files.owner)?
+        provide { Scripted(.Closed, .Manual, files.clone()) } {
+            let failure = try run(options_for(files.home), KnownActions {})
+            assert failure is .Err(.OwnerRecord)
+            assert Evidence.trace().events == ["bind", "stop", "drain"]
+        }
+        assert !std.sys.Fs.exists(files.database)? && !is_locked(files.home)
+        assert std.sys.Fs.lstat(files.owner)?.kind is .Dir
+    }
+}

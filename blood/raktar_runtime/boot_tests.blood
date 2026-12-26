@@ -1,0 +1,234 @@
+namespace raktar_runtime
+
+priv fn check_released(files: StateHome) needs { std.sys.Fs } fails { std.sys.IoError, raktar_host.HostError } {
+    assert !std.sys.Fs.exists(files.owner)?
+    let lock = raktar_host.acquire_home(files.home)?
+    defer lock.release()?
+    assert lock.status()? is .Held
+}
+
+test "shell startup binds under lock before SQLite and reports readiness only after publication" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.join("state")?)?
+        let options = options_for(dir.join("unused")?)
+        let frame = local_frame(files.home, "localhost", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()) } {
+            let report = run(options, KnownActions {})?
+            let t = Evidence.trace()
+            assert report.cause == .StopRequest && !report.forced
+            assert t.fresh && t.host == "127.0.0.1" && t.port == 30001
+            assert t.phases == [.Starting, .Ready, .Stopping, .Stopped]
+            assert t.events == ["bind", "send", "send", "publish", "accept", "send", "reply", "stop", "drain"]
+            assert t.reports == [.MigrationStartReport, .MigrationFinishReport,
+                .ReadinessReport { protocol_version: 1, state: "ready" }]
+            assert t.owner is .Some(owner) && owner.pid == std.sys.Process.pid().to_u64()
+                && owner.port == 30001 && owner.server_version == .Some("0.2.0") && owner.started_at > 0
+            assert std.sys.Fs.read_text(files.identity)?.trim() == t.id
+            assert std.sys.Fs.lstat(files.database)?.len > 0
+            assert !std.sys.Fs.exists(options.default_home)?
+            assert report.limits.end.remaining_ns() > 0
+        }
+        check_released(files)?
+        assert std.sys.Signals.Test.open_count() == 0
+    }
+}
+
+test "restarts keep identity across host and port changes and replace a stale owner" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let options = options_for(files.home)
+        options.policy = .Slice2
+        options.service_manager = .Some(true)
+        let frame = local_frame(files.home, "127.0.0.1", 28173)?
+        let before = provide { Scripted(frame, .Stop, files.clone()) } {
+            let _ = run(options, KnownActions {})?
+            Evidence.trace().id
+        }
+        std.sys.write_text(files.owner, std.json.encode(sample_owner(0)))?
+        let next = local_frame(files.home, "0.0.0.0", 30001)?
+        provide { Scripted(next, .Stop, files.clone()) } {
+            let _ = run(options, KnownActions {})?
+            let t = Evidence.trace()
+            assert t.host == "0.0.0.0" && t.port == 30001 && !t.fresh
+            assert t.id == before && t.owner is .Some(owner) && owner.service_manager == .Some(true)
+            assert t.reports[t.reports.len() - 1] is .ReadinessReport { .. }
+        }
+        check_released(files)?
+    }
+}
+
+test "a manual server sends no reports and a signal closes it under the same budget" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { Scripted(.Closed, .Manual, files.clone()) } {
+            let report = run(options_for(files.home), KnownActions {})?
+            let t = Evidence.trace()
+            assert report.cause == .Signal && !report.forced
+            assert t.answered && t.reports.is_empty() && t.reads == 1
+            assert t.host == "127.0.0.1" && t.port == 28173
+            assert t.phases == [.Starting, .Ready, .Stopping, .Stopped]
+        }
+        check_released(files)?
+    }
+}
+
+test "early parent death and a broken report stream close the writer before readiness" {
+    provide { BootTests } {
+        for scenario in [Scenario.EarlyEof, .BrokenOutput] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let frame = local_frame(dir.path(), "localhost", 31000)?
+            provide { Scripted(frame, scenario, files.clone()) } {
+                let report = run(options_for(files.home), KnownActions {})?
+                let t = Evidence.trace()
+                assert report.cause == .ParentGone && !report.forced
+                assert !t.accepted && !t.submitted && t.phases == [.Starting, .Stopping, .Stopped]
+                assert t.reports.len() <= 1
+            }
+            check_released(files)?
+        }
+    }
+}
+
+test "a running shell server distinguishes OS signals from EOF and a broken launch stream" {
+    provide { BootTests } {
+        for scenario in [Scenario.LateEof, .BrokenInput, .Signal] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let frame = local_frame(dir.path(), "localhost", 31000)?
+            provide { Scripted(frame, scenario, files.clone()) } {
+                let report = run(options_for(files.home), KnownActions {})?
+                if scenario is .Signal {
+                    assert report.cause == .Signal
+                } else {
+                    assert report.cause == .ParentGone
+                }
+                assert !report.forced && Evidence.trace().answered
+            }
+            check_released(files)?
+        }
+    }
+}
+
+test "read failures and bad launches exit one without creating a state home" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let home = dir.join("absent")?
+        for scenario in [Scenario.ReadFailure, .Stop] {
+            provide { Scripted(.Message("{"), scenario, state_home(home)?), std.sys.Threads.Denied } {
+                let result = try run(options_for(home), KnownActions {})
+                assert result is .Err(.Launch)
+                assert Evidence.trace().phases == [.Starting, .Failed(1)]
+                assert !std.sys.Fs.exists(home)?
+            }
+        }
+    }
+}
+
+test "an owned state home exits ten without binding or touching the existing owner" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let lock = acquire(files)?
+        defer lock.release()?
+        let record = sample_owner(std.sys.Process.pid().to_u64())
+        write_owner(files, record)?
+        provide { Scripted(.Closed, .Manual, files.clone()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            assert result is .Err(.OwnedHome(.Some(found))) && found == record
+            assert Evidence.trace().phases == [.Starting, .Failed(10)] && !Evidence.trace().bound
+        }
+        assert lock.status()? is .Held && live_owner(files) == .Some(record)
+        assert !std.sys.Fs.exists(files.database)? && !std.sys.Fs.exists(files.identity)?
+    }
+}
+
+test "preflight refuses startup without a probe identity owner or database write" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.wal, "keep")?
+        set_mode(files.wal, 0o400)?
+        provide { Scripted(.Closed, .Manual, files.clone()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            set_mode(files.wal, 0o600)?
+            assert result is .Err(.UnwritablePaths(paths)) && paths == [files.wal.clone()]
+            assert Evidence.trace().phases == [.Starting, .Failed(1)] && !Evidence.trace().bound
+        }
+        assert std.sys.Fs.list(files.home)?.len() == 1 && std.sys.Fs.read_text(files.wal)? == "keep"
+    }
+}
+
+test "a failed identity never binds and leaves a stale record untouched" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.identity, "  ")?
+        std.sys.write_text(files.owner, "old")?
+        provide { Scripted(.Closed, .Manual, files.clone()) } {
+            assert (try run(options_for(files.home), KnownActions {})) is .Err(.Identity)
+            assert !Evidence.trace().bound && Evidence.trace().phases == [.Starting, .Failed(1)]
+        }
+        assert std.sys.Fs.read_text(files.owner)? == "old" && !is_locked(files.home)
+    }
+}
+
+test "listener and accept failures never send readiness and release the state home" {
+    provide { BootTests } {
+        for scenario in [Scenario.BindFailure, .AcceptFailure] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let frame = local_frame(dir.path(), "localhost", 31000)?
+            provide { Scripted(frame, scenario, files.clone()) } {
+                assert (try run(options_for(files.home), KnownActions {})) is .Err(.Listener)
+                let t = Evidence.trace()
+                assert t.phases[t.phases.len() - 1] == .Failed(1) && !t.accepted
+                assert t.reports.len() <= 2
+                if scenario is .BindFailure { assert !std.sys.Fs.exists(files.database)? }
+            }
+            check_released(files)?
+        }
+    }
+}
+
+test "a replaced lock raises a warning and cleanup preserves the next owner record" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(dir.path(), "localhost", 31000)?
+        provide { Scripted(frame, .SwapLock, files.clone()) } {
+            let _ = run(options_for(files.home), KnownActions {})?
+            assert Evidence.trace().warnings == 1
+        }
+        assert std.sys.Fs.read_text(files.owner)? == "successor"
+        assert std.sys.Fs.read_text(files.lock)? == "other"
+    }
+}
+
+test "a missing lock raises a warning and a clean exit removes the original owner record" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(dir.path(), "localhost", 31000)?
+        provide { Scripted(frame, .DropLock, files.clone()) } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert !report.forced && Evidence.trace().warnings == 1
+        }
+        assert !std.sys.Fs.exists(files.lock)? && !std.sys.Fs.exists(files.owner)?
+    }
+}

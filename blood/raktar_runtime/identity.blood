@@ -1,0 +1,42 @@
+namespace raktar_runtime
+
+priv const IDENTITY_MODE: u32 = 0o600
+
+priv fn read_identity(path: str) -> Option<str> needs { std.sys.Fs } fails { Failure } {
+    let text = try {
+        record_text(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        _ => fail Failure.Identity,
+    }
+    let value = text.trim()
+    if value.is_empty() || value.contains("\0") { fail .Identity }
+    .Some(value)
+}
+
+priv fn fill_candidate(move fd: std.os.Fd, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, value)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+priv fn publish_identity(path: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidate = std.sys.AtomicFile.create(path, IDENTITY_MODE)?
+    let (temp, fd) = candidate.into_parts()
+    defer std.sys.Fs.remove_os(temp)?
+    fill_candidate(move fd, value)?
+    // A hard link publishes complete bytes without replacing a concurrent winner.
+    try {
+        std.sys.Fs.link_os(temp, std.path.OsPath.from_str(path))?
+    } catch {
+        error => if !(error.kind is .Exists) { fail error },
+    }
+}
+
+pub fn environment_id(files: StateHome) -> str
+    needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    if read_identity(files.identity)? is .Some(value) { return value }
+    let .Ok(id) = try std.Uuid.v4() else { fail .Identity }
+    if (try publish_identity(files.identity, id.text())).is_err() { fail .Identity }
+    read_identity(files.identity)? ?? fail Failure.Identity
+}

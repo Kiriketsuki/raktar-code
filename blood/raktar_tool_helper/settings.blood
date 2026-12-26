@@ -1,0 +1,28 @@
+namespace raktar_tool_helper
+
+pub const ENV_ENDPOINT_URL: str = "RAKTAR_TOOL_ENDPOINT_URL"
+pub const ENV_CREDENTIAL: str = "RAKTAR_TOOL_CREDENTIAL"
+priv const ASCII_DELETE: u8 = 0x7f
+
+@derive(Copy, Eq, Show)
+pub enum StartupError { Endpoint, Credential }
+
+pub struct Settings {
+    pub endpoint: LoopbackHttp,
+    priv credential: str,
+}
+
+pub fn settings() -> Settings needs { std.sys.Env } fails { StartupError } {
+    let raw = std.sys.Env.var_strict(ENV_ENDPOINT_URL) ?? fail .Endpoint
+    let .Some(address) = raw else { fail .Endpoint }
+    let endpoint = loopback_http(address)?
+    let value = std.sys.Env.var_strict(ENV_CREDENTIAL) ?? fail .Credential
+    let .Some(credential) = move value else { fail .Credential }
+    errdefer std.text.zeroize(mut credential)
+    if credential.is_empty() { fail .Credential }
+    for i in 0..credential.len() {
+        let byte = credential.byte(i)
+        if byte <= ' ' || byte >= ASCII_DELETE { fail .Credential }
+    }
+    Settings { endpoint, credential }
+}

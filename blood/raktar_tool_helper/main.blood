@@ -1,0 +1,102 @@
+namespace raktar_tool_helper
+
+priv const BAD_SETTINGS: u8 = 2
+priv const IO_FAILED: u8 = 1
+priv const SESSION_ENDED: u16 = 404
+
+priv linear struct Call {
+    bridge: Bridge,
+    endpoint: LoopbackHttp,
+    frame: Frame,
+    body: str,
+    headers: PostHeaders = PostHeaders {},
+    received: Session = Session {},
+    answered: bool = false,
+}
+
+priv fn release_call(move call: Call) {
+    let Call { bridge, headers, .. } = move call
+    bridge.state.with_mutex { mut state => finish_routes(mut state.routing, headers) }
+    release_bridge(move bridge)
+}
+
+priv fn worker(move call: Call) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    defer release_call(move call)
+    match try exchange(mut call) {
+        .Ok(_) => true,
+        .Err(.Output) => false,
+        .Err(problem) => {
+            if problem == .Status(SESSION_ENDED) { expire(call) }
+            report(call.bridge, call.frame.failure(problem))
+        },
+    }
+}
+
+priv fn start(mut jobs: Vec<std.sys.Thread<bool>>, bridge: Bridge, endpoint: LoopbackHttp,
+    move text: str) -> bool needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let .Ok(frame) = try inspect(text) else { return report(bridge, parse_error()) }
+    if !safe_id(bridge, frame) { return report(bridge, parse_error()) }
+    let .Ok(headers) = try prepare(bridge, frame) else { return report(bridge, frame.failure(.Invalid)) }
+    let call = Call { bridge: share_bridge(bridge), endpoint: endpoint.clone(), frame, headers, body: move text }
+    match std.sys.Thread.spawn(move call, std.sys.Thread.Options {}, worker) {
+        .Ok(thread) => {
+            jobs.push_linear(move thread)
+            true
+        },
+        .Err(error) => {
+            let pending = move error.arg
+            defer release_call(move pending)
+            report(bridge, pending.frame.failure(.Connection))
+        },
+    }
+}
+
+// A slow endpoint must not prevent the reader from posting an answer to a server request.
+priv fn collect(move jobs: Vec<std.sys.Thread<bool>>, mut success: bool) -> Vec<std.sys.Thread<bool>> {
+    let live = Vec.new_linear<std.sys.Thread<bool>>()
+    for job in move jobs {
+        if job.is_finished() {
+            if !job.join() { success = false }
+        } else {
+            live.push_linear(move job)
+        }
+    }
+    move live
+}
+
+priv fn run(bridge: Bridge, endpoint: LoopbackHttp) -> bool
+    needs { std.sys.Stdio, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Ok(input) = try Lines.new() else { return false }
+    let jobs = Vec.new_linear<std.sys.Thread<bool>>()
+    let success = true
+    while success {
+        let line = try input.read()
+        jobs = collect(move jobs, mut success)
+        if !success { break }
+        match move line {
+            .Ok(.Line(text)) => success = start(mut jobs, bridge, endpoint, move text),
+            .Ok(.Invalid) => success = report(bridge, parse_error()),
+            .Ok(.End) => break,
+            .Err(_) => success = false,
+        }
+    }
+    for job in move jobs {
+        if !job.join() { success = false }
+    }
+    success
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let config = try settings()
+    let .Ok(options) = move config else {
+        std.sys.Stdio.eprintln("Supply a loopback HTTP endpoint and a valid tool credential.")
+        return BAD_SETTINGS
+    }
+    let bridge = new_bridge(move options.credential)
+    defer release_bridge(move bridge)
+    if run(bridge, options.endpoint) { return 0 }
+    std.sys.Stdio.eprintln("The tool helper could not read or write a standard stream.")
+    IO_FAILED
+}

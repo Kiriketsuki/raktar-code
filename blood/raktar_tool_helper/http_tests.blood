@@ -1,0 +1,115 @@
+namespace raktar_tool_helper
+
+priv const TEST_WAIT_MS: u64 = 10_000
+priv const TEST_BODY_BYTES: u64 = 4096
+priv const HTTP_OK: str = "HTTP/1.1 200 OK\r\n"
+priv const EVENT_HEAD: str = "Content-Type: text/event-stream\r\n"
+priv const JSON_HEAD: str = "Content-Type: application/json\r\n"
+
+priv fn verify_post(mut socket: http.Socket, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let bytes = std.bytes.Bytes.new()
+    let scan = 0u64
+    loop {
+        let count = socket.read(mut bytes, TEST_BODY_BYTES, deadline) ?? fail .Connection
+        if count == 0 { fail .Connection }
+        match http.next_request(bytes.view_of(), mut scan, TEST_BODY_BYTES) {
+            .More => continue,
+            .Refused { .. } => fail .Connection,
+            .Whole { req } => {
+                assert req.head.method is .Post
+                assert http.path(bytes.view_of(), req.head) == "/mcp"
+                assert http.request_header(req, bytes.view_of(), "Accept") == .Some("application/json, text/event-stream")
+                assert http.request_header(req, bytes.view_of(), "Content-Type") == .Some("application/json")
+                assert http.request_header(req, bytes.view_of(), "Authorization") == .Some("Bearer fixture")
+                for key in ["Origin", "Forwarded", "X-Forwarded-For"] {
+                    assert http.request_header(req, bytes.view_of(), key) is .None
+                }
+                assert std.bytes.eq(bytes.view_span(req.body), PING)
+                return
+            },
+        }
+    }
+}
+
+// A short reply fits in the loopback socket. Close it before testing EOF and partial bodies.
+priv fn serve_reply(listener: std.os.Fd, wire: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let peer = std.sys.Net.accept(listener) ?? fail .Connection
+    let socket = http.Socket.from_fd(move peer) ?? fail .Connection
+    defer socket.close()
+    let deadline = http.read_deadline(std.sys.Clock.now(), TEST_WAIT_MS)
+    verify_post(mut socket, deadline)?
+    socket.write_all(wire, deadline) ?? fail .Connection
+}
+
+priv fn loopback_reply(wire: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) ?? fail .Connection
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? fail .Connection
+    let endpoint = loopback_http("http://127.0.0.1:$port/mcp") ?? fail .Connection
+    let socket = endpoint.connect() ?? fail .Connection
+    defer socket.close()
+    let call = Call { endpoint, bridge: new_bridge("fixture"), frame: inspect(PING)?, body: PING }
+    defer release_call(move call)
+    send_head(call, mut socket)?
+    socket.write_all(PING, NO_DEADLINE) ?? fail .Connection
+    serve_reply(listener, wire)?
+    let bytes = std.bytes.Bytes.new()
+    let head = read_head(mut socket, mut bytes)?
+    read_body(mut socket, mut bytes, head, mut call)?
+}
+
+test "05 A17 real HTTP accepts multiple JSON messages and an empty HTTP 202" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "$NOTE\n$OK"
+        let size = body.len()
+        loopback_reply("${HTTP_OK}${JSON_HEAD}Content-Length: $size\r\n\r\n$body")?
+        loopback_reply("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$NOTE\n$OK\n"
+    }
+}
+
+test "05 A17 real SSE dispatches a multi-line event and a final event at EOF" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let data = ": comment\r\ndata: {\rdata: \"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n\ndata: $OK"
+        loopback_reply("$HTTP_OK$EVENT_HEAD\r\n$data")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n$OK\n"
+    }
+}
+
+test "05 A18 real HTTP detects incomplete bodies, broken streams and redirects" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let truncated = "Content-Length: 500\r\n\r\n$OK"
+        assert (try loopback_reply("$HTTP_OK$JSON_HEAD$truncated")) is .Err(.Connection)
+        assert (try loopback_reply("$HTTP_OK$EVENT_HEAD\r\n: quiet\n\n")) is .Err(.Connection)
+        assert (try loopback_reply("HTTP/1.1 302 Found\r\nLocation: /other\r\n\r\n")) is .Err(.Status(302))
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "05 B68 deliver each SSE event after a result in the same sized body" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE\n\ndata: $NOTE\n\n"
+        let size = body.len()
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Content-Length: $size\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n$NOTE\n"
+    }
+}
+
+test "05 B68 deliver an unfinished final event at EOF after a complete answer" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE"
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Connection: close\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n"
+    }
+}
+
+test "05 B69 a broken stream after a complete result cannot fail the same request twice" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE\n\n"
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Content-Length: 1000\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n"
+    }
+}

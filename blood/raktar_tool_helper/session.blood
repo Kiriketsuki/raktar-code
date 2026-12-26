@@ -1,0 +1,107 @@
+namespace raktar_tool_helper
+
+priv const STATELESS: str = "2026-07-28"
+priv const SESSION_HEADER: str = "Mcp-Session-Id"
+priv const VERSION_HEADER: str = "MCP-Protocol-Version"
+priv const TYPE_HEADER: str = "Content-Type"
+priv const JSON_TYPE: str = "Content-Type: application/json\r\n"
+priv const AUTH_PREFIX: str = "Authorization: Bearer "
+
+pub struct Session {
+    pub id: str = "",
+    pub version: str = "",
+}
+
+pub struct PostHeaders {
+    priv sequence: u64 = 0,
+    pub lines: str = "",
+    pub session: str = "",
+}
+
+priv fn header(mut output: str, name: str, value: str) fails { Failure } {
+    if (try http.validate_header_value(name, value)).is_err() { fail .Invalid }
+    output.push(name)
+    output.push(": ")
+    output.push(value)
+    output.push("\r\n")
+}
+
+pub fn Session.headers(state: Session, frame: Frame) -> PostHeaders fails { Failure } {
+    if frame.method == .Some("initialize") { return PostHeaders {} }
+    let fields = PostHeaders {}
+    if frame.version == STATELESS || state.version == STATELESS || frame.method == .Some("server/discover") {
+        header(mut fields.lines, VERSION_HEADER, STATELESS)?
+        if frame.method is .Some(method) {
+            header(mut fields.lines, "Mcp-Method", method)?
+            if frame.target is .Some(name) { header(mut fields.lines, "Mcp-Name", name)? }
+        }
+    } else {
+        if !state.id.is_empty() {
+            fields.session = state.id.clone()
+            header(mut fields.lines, SESSION_HEADER, state.id)?
+        }
+        if !state.version.is_empty() { header(mut fields.lines, VERSION_HEADER, state.version)? }
+    }
+    fields
+}
+
+priv fn single(headers: http.ClientHeaders, key: str) -> Option<str> fails { Failure } {
+    let values = headers.get_all(key)
+    if values.len() > 1 { fail .Invalid }
+    values.get_cloned(0)
+}
+
+priv fn Session.negotiate(mut state: Session, version: str) {
+    if mcp.Version.parse(version).is_none() { return }
+    state.version = version.clone()
+    if version == STATELESS { state.id = "" }
+}
+
+priv fn apply_fields(mut state: Session, session: str, version: str) {
+    state.negotiate(version)
+    if state.version != STATELESS && !session.is_empty() { state.id = session.clone() }
+}
+
+pub fn Session.accept(mut state: Session, fields: http.ClientHeaders) fails { Failure } {
+    let session = single(fields, SESSION_HEADER)? ?? ""
+    let version = single(fields, VERSION_HEADER)? ?? ""
+    apply_fields(mut state, session, version)
+}
+
+pub fn Session.expire(mut state: Session, sent: PostHeaders) {
+    if !sent.session.is_empty() && state.id == sent.session { state = Session {} }
+}
+
+pub fn Session.answer(mut state: Session, call: Frame, reply: Frame) {
+    if reply.success && call.method == .Some("initialize") && reply.answers(call) { state.negotiate(reply.version) }
+}
+
+priv fn post_head(url: http.Url, fields: str, credential: str, size: u64) -> str fails { Failure } {
+    let size_hint = JSON_TYPE.len() + fields.len() + AUTH_PREFIX.len() + credential.len() + 2
+    let lines = std.text.with_capacity(size_hint)
+    defer std.text.zeroize(mut lines)
+    lines.push(JSON_TYPE)
+    lines.push(fields)
+    lines.push(AUTH_PREFIX)
+    lines.push(credential)
+    lines.push("\r\n")
+    http.format_request_head(.Post, url, "application/json, text/event-stream", lines, size, false) ?? fail .Invalid
+}
+
+// A reflected credential can appear in a JSON string with escaped characters.
+priv fn exposes(text: str, credential: str) -> bool {
+    if text.contains(credential) { return true }
+    if !text.contains("\\") || text.len() < credential.len() { return false }
+    let bytes: [u8] = text
+    let at = 0u64
+    while at < bytes.len() {
+        let start = std.bytes.find_byte(bytes, at, bytes.len(), '"')
+        if start == bytes.len() { break }
+        let string = std.json.Pull.with_surrogates(bytes[start..bytes.len()], .Reject)
+        let .Ok(decoded) = try string.read_str() else { return true }
+        defer std.text.zeroize(mut decoded)
+        if decoded.contains(credential) { return true }
+        at = start + string.offset()
+    }
+    false
+}

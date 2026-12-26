@@ -1,0 +1,106 @@
+namespace raktar_tool_helper
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"unknown"}}"#
+priv const HELLO: str = r#"{"jsonrpc":"2.0","id":7,"result":{"protocolVersion":"2025-06-18"}}"#
+
+test "05 B67 and 22 B4 remember mixed case headers and omit the old session on initialize" {
+    let state = Session {}
+    let initial = inspect(INIT)?
+    assert state.headers(initial)?.lines == ""
+    state.accept(http.from_fetch_headers("mCp-SeSSION-iD: abc\r\nmcP-ProTocol-Version: 2025-06-18\r\n")?)?
+    let fields = state.headers(inspect(PING)?)?.lines
+    assert fields.contains("Mcp-Session-Id: abc\r\n")
+    assert fields.contains("MCP-Protocol-Version: 2025-06-18\r\n")
+    assert !fields.contains("Mcp-Method")
+    assert state.headers(initial)?.lines == ""
+    assert state.headers(inspect(OK)?)?.lines == fields
+    state.accept(http.from_fetch_headers("X-Ignored: ignored\r\n")?)?
+    assert state.headers(inspect(NOTE)?)?.lines == fields
+}
+
+test "05 B67 only the matching initialize result can supply the body version" {
+    let state = Session {}
+    let request = inspect(INIT)?
+    state.answer(inspect(PING)?, inspect(HELLO)?)
+    assert state.version == ""
+    state.answer(request, inspect(HELLO.replace("7,", "8,"))?)
+    assert state.version == ""
+    state.answer(request, inspect(HELLO)?)
+    assert state.version == "2025-06-18"
+}
+
+test "22 B6 send stateless method and target headers with no session id" {
+    let state = Session {}
+    state.accept(http.from_fetch_headers("Mcp-Session-Id: old\r\nMCP-Protocol-Version: 2025-06-18\r\n")?)?
+    state.accept(http.from_fetch_headers("MCP-Protocol-Version: 2026-07-28\r\nMcp-Session-Id: unused\r\n")?)?
+    assert state.id == ""
+    let method = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show_threads"}}"#
+    let uri = r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"file:///example"}}"#
+    let ref = r#"{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{"ref":{"name":"prompt"}}}"#
+    for (text, target) in [(method, "show_threads"), (uri, "file:///example"), (ref, "prompt")] {
+        let frame = inspect(text)?
+        let fields = state.headers(frame)?.lines
+        let name = frame.method ?? ""
+        assert fields.contains("MCP-Protocol-Version: 2026-07-28\r\n")
+        assert fields.contains("Mcp-Method: $name\r\n")
+        assert fields.contains("Mcp-Name: $target\r\n")
+        assert !fields.contains("Mcp-Session-Id")
+    }
+    assert !state.headers(inspect(PING)?)?.lines.contains("Mcp-Name")
+    assert !state.headers(inspect(OK)?)?.lines.contains("Mcp-Method")
+}
+
+test "22 B6 the first stateless call can declare its revision in metadata" {
+    let state = Session {}
+    let raw = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+    let fields = state.headers(inspect(raw)?)?.lines
+    assert fields.contains("MCP-Protocol-Version: 2026-07-28")
+    assert fields.contains("Mcp-Method: server/discover")
+}
+
+test "22 B6 refuse header injection through a decoded method or target" {
+    let state = Session { version: "2026-07-28" }
+    for raw in [r#"{"jsonrpc":"2.0","id":1,"method":"ping\r\nOrigin: example"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x\nForwarded: example"}}"#] {
+        assert (try state.headers(inspect(raw)?)) is .Err(_)
+    }
+}
+
+test "05 B68 handle split SSE fields, comments, metadata and any line end" {
+    let sse = Events {}
+    let frames = Vec.new<str>()
+    for chunk in [": ping\r", "\nid: a\nevent: message\rretry: 1000\r\nda", "ta: one\r",
+        "\ndata:two\r\n\r", "\ndata: three\r\r: ignored\n\n", "data: final"] {
+        let at = 0u64
+        while sse.next(chunk, mut at)? is .Some(frame) { frames.push(move frame) }
+    }
+    assert frames.len() == 2 && frames[0] == "one\ntwo" && frames[1] == "three"
+    assert sse.finish()? == .Some("final")
+    assert sse.finish()? is .None
+}
+
+test "05 B68 keep a split UTF-8 character and data above one MiB" {
+    let sse = Events {}
+    let more = "x".repeat(1_048_577)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("data: $more水\n\n")
+    let split = bytes.len() - 4
+    let pos = 0u64
+    assert sse.next(bytes.view_range(0, split), mut pos)? is .None
+    pos = 0
+    assert sse.next(bytes.view_range(split, bytes.len()), mut pos)? == .Some("$more水")
+}
+
+test "05 B68 preserve string escapes and wide numbers on a single output line" {
+    let body = "{\r\n\"jsonrpc\":\"2.0\",\n\"id\":$WIDE,\"result\":\"a\\nb\"}"
+    let text = one_line(body)
+    assert !text.contains("\r") && !text.contains("\n")
+    assert text.contains("a\\nb") && inspect(text)?.id == WIDE
+}
+
+test "05 B57 B69 reject a credential in a request id or an escaped response value" {
+    assert exposes(r#"{"id":"fixture"}"#, "fixture")
+    assert exposes(r#"{"nested":{"name":"f\u0069xture"}}"#, "fixture")
+    assert exposes(r#"{"id":"prefix-fixture-suffix"}"#, "fixture")
+    assert !exposes(r#"{"result":"unrelated"}"#, "fixture")
+}

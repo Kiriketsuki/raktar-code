@@ -1,0 +1,160 @@
+namespace raktar_tool_helper
+
+// The socket API maps this sentinel to an unbounded poll, including between events.
+priv const NO_DEADLINE: u64 = std.u64.MAX
+priv const READ_BYTES: u64 = 16_384
+priv const INTERIM_LIMIT: u64 = 8
+priv const SWITCH_PROTOCOLS: u16 = 101
+priv const FINAL_STATUS: u16 = 200
+priv const ACCEPTED: u16 = 202
+priv const REDIRECT: u16 = 300
+
+priv fn send_head(call: Call, mut socket: http.Socket)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let head = request_head(call)?
+    defer std.text.zeroize(mut head)
+    socket.write_all(head, NO_DEADLINE) ?? fail .Connection
+}
+
+priv fn receive(mut socket: http.Socket, mut bytes: std.bytes.Bytes, room: u64 = READ_BYTES) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    socket.read(mut bytes, std.num.min(room, READ_BYTES), NO_DEADLINE) ?? fail .Connection
+}
+
+priv fn read_head(mut socket: http.Socket, mut bytes: std.bytes.Bytes) -> http.ReplyHead
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let scan = 0u64
+    let interim = 0u64
+    loop {
+        if (try http.scan_head(bytes.view_of(), mut scan)) is .Ok(end) {
+            let head = http.parse_reply_head(bytes.view_of(), false) ?? fail .Connection
+            if head.status == SWITCH_PROTOCOLS || head.status >= REDIRECT { fail .Status(head.status) }
+            bytes.consume(end)
+            if head.status >= FINAL_STATUS { return head }
+            if interim >= INTERIM_LIMIT { fail .Connection }
+            interim += 1
+            scan = 0
+            continue
+        }
+        if bytes.len() >= http.MAX_REPLY_HEAD { fail .Connection }
+        if receive(mut socket, mut bytes, http.MAX_REPLY_HEAD - bytes.len())? == 0 { fail .Connection }
+    }
+}
+
+priv struct Body {
+    stream: bool,
+    accepted: bool,
+    events: Events = Events {},
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn body_for(head: http.ReplyHead, mut call: Call) -> Body fails { Failure } {
+    let headers = http.from_fetch_headers(head.headers) ?? fail .Connection
+    let content = single(headers, TYPE_HEADER)? ?? ""
+    let end = content.find(";") ?? content.len()
+    let media = content[0..end].trim_view()
+    let stream = media.eq_ignore_ascii_case("text/event-stream")
+    let accepted = head.status == ACCEPTED
+    if !accepted && !stream && !media.eq_ignore_ascii_case("application/json") { fail .Connection }
+    call.received.accept(headers)?
+    Body { stream, accepted }
+}
+
+priv fn deliver(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {
+    let text = std.bytes.to_str(bytes) ?? fail .Connection
+    if forward(call, text)? { call.answered = true }
+}
+
+priv fn messages(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {
+    let input = std.json.Pull.with_surrogates(bytes, .Reject)
+    while (input.next_doc() ?? fail .Connection) is .Some(kind) {
+        if kind is .Array {
+            input.enter_array() ?? fail .Connection
+            while (input.next_elem_kind() ?? fail .Connection).is_some() {
+                let raw = input.read_raw() ?? fail .Connection
+                deliver(mut call, raw)?
+            }
+        } else {
+            let raw = input.read_raw() ?? fail .Connection
+            deliver(mut call, raw)?
+        }
+    }
+}
+
+priv fn Body.feed(mut body: Body, mut call: Call, bytes: [u8])
+    needs { std.sys.Stdio } fails { Failure } {
+    if !body.stream {
+        if bytes.len() > raktar_transport.MAX_REPLY_BYTES - body.data.len() { fail .Connection }
+        body.data.push_bytes(bytes)
+        return
+    }
+    let at = 0u64
+    while body.events.next(bytes, mut at)? is .Some(event) {
+        if !event.is_empty() { messages(mut call, event)? }
+    }
+}
+
+priv fn Body.finish(mut body: Body, mut call: Call) needs { std.sys.Stdio } fails { Failure } {
+    if body.stream {
+        if body.events.finish()? is .Some(event) && !event.is_empty() { messages(mut call, event)? }
+    } else {
+        if body.accepted && body.data.is_empty() { return }
+        messages(mut call, body.data.view_of())?
+    }
+    if !body.accepted && call.frame.is_request() && !call.answered { fail .Connection }
+}
+
+priv fn drain_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: http.ReplyHead, mut call: Call)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let body = body_for(head, mut call)?
+    let decoder = http.ChunkedDecoder.new()
+    let decoded = std.bytes.Bytes.new()
+    let left = match head.framing {
+        .Empty => 0u64,
+        .Sized { len } => len,
+        _ => std.u64.MAX,
+    }
+    loop {
+        if head.framing is .Chunked {
+            decoded.clear()
+            let used = decoder.feed(bytes.view_of(), mut decoded) ?? fail .Connection
+            if used != bytes.len() { fail .Connection }
+            body.feed(mut call, decoded.view_of())?
+            if decoder.is_done() { break }
+        } else {
+            if bytes.len() > left { fail .Connection }
+            body.feed(mut call, bytes.view_of())?
+            if !(head.framing is .UntilClose) { left -= bytes.len() }
+            if left == 0 { break }
+        }
+        bytes.clear()
+        if receive(mut socket, mut bytes, left)? == 0 {
+            if !(head.framing is .UntilClose) { fail .Connection }
+            break
+        }
+    }
+    body.finish(mut call)?
+}
+
+// A result ends the request. Later events still belong to the HTTP body.
+priv fn read_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: http.ReplyHead, mut call: Call)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    try { drain_body(mut socket, mut bytes, head, mut call)? } catch {
+        Failure.Output => fail .Output,
+        error => { if !call.answered { fail error } },
+    }
+}
+
+priv fn exchange(mut call: Call)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let socket = call.endpoint.connect() ?? fail .Connection
+    defer socket.close()
+    send_head(call, mut socket)?
+    socket.write_all(call.body, NO_DEADLINE) ?? fail .Connection
+    // Release the input before a long wait or an open stream.
+    call.body = ""
+    let bytes = std.bytes.Bytes.new()
+    defer bytes.zeroize()
+    let head = read_head(mut socket, mut bytes)?
+    read_body(mut socket, mut bytes, head, mut call)?
+}

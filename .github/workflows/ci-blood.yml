@@ -109,7 +109,8 @@ jobs:
           query_tests=77
           tool_tests=91
           file_tests=61
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests))
+          helper_tests=41
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + helper_tests))
           run_tests() {
             local expected=$1
             shift
@@ -139,8 +140,18 @@ jobs:
             run_tests "$query_tests" raktar_queries
             run_tests "$tool_tests" raktar_tools
             run_tests "$file_tests" raktar_files
+            run_tests "$helper_tests" raktar_tool_helper
             run_tests "$expected_tests"
           fi
+      - name: Check the tool helper over pipes and loopback HTTP on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -302,6 +313,14 @@ jobs:
           Test-BloodPackage raktar_queries 77
           Test-BloodPackage raktar_tools 91
           Test-BloodPackage raktar_files 59
+          Test-BloodPackage raktar_tool_helper 41
+      - name: Check the tool helper over pipes and loopback HTTP on Windows
+        working-directory: blood
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

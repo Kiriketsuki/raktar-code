@@ -1,0 +1,79 @@
+namespace raktar_tool_helper
+
+priv const ACTIVE: str = "2025-06-18"
+priv const DISCOVER: str = r#"{"jsonrpc":"2.0","id":7,"method":"server/discover"}"#
+priv const REFUSED: str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Invalid params"}}"#
+
+test "05 B67 initialization order follows requests even when both results supply a version" {
+    let routing = Routing {}
+    let init = inspect(INIT)?
+    let earlier = prepare_headers(mut routing, init)?
+    let later = prepare_headers(mut routing, init)?
+    assert earlier.sequence < later.sequence
+    receive_frame(mut routing, later, init, Session { id: "active" }, inspect(HELLO)?)?
+    let previous = inspect(HELLO.replace(ACTIVE, STATELESS))?
+    receive_frame(mut routing, earlier, init, Session { id: "previous" }, previous)?
+    assert routing.active.id == "active" && routing.active.version == ACTIVE
+}
+
+test "22 B4 a rejected or unrelated reply cannot commit initialization headers" {
+    let routing = Routing { active: Session { id: "active", version: ACTIVE } }
+    let init = inspect(INIT)?
+    let proposed = Session { id: "pending", version: STATELESS }
+    for raw in [REFUSED, HELLO.replace("7,", "8,"), NOTE] {
+        let sent = prepare_headers(mut routing, init)?
+        receive_frame(mut routing, sent, init, proposed, inspect(raw)?)?
+        assert routing.active.id == "active" && routing.active.version == ACTIVE
+    }
+    let ping = inspect(PING)?
+    let sent = prepare_headers(mut routing, ping)?
+    receive_frame(mut routing, sent, ping, proposed, inspect(REFUSED)?)?
+    assert routing.active.id == "active" && routing.active.version == ACTIVE
+}
+
+test "22 B6 discovery can establish the first version but cannot replace an active one" {
+    let routing = Routing {}
+    let discover = inspect(DISCOVER)?
+    let initial = prepare_headers(mut routing, discover)?
+    let fields = Session { version: STATELESS }
+    receive_frame(mut routing, initial, discover, fields, inspect(OK)?)?
+    assert routing.active.version == STATELESS && routing.active.id.is_empty()
+    let init = inspect(INIT)?
+    let next = prepare_headers(mut routing, init)?
+    receive_frame(mut routing, next, init, Session { id: "active" }, inspect(HELLO)?)?
+    let later = prepare_headers(mut routing, discover)?
+    receive_frame(mut routing, later, discover, fields, inspect(OK)?)?
+    assert routing.active.id == "active" && routing.active.version == ACTIVE
+}
+
+test "05 B67 late status and success cannot undo a renewal that reuses the same session id" {
+    let routing = Routing { active: Session { id: "active", version: ACTIVE } }
+    let ping = inspect(PING)?
+    let previous = prepare_headers(mut routing, ping)?
+    let init = inspect(INIT)?
+    let renewed = prepare_headers(mut routing, init)?
+    receive_frame(mut routing, renewed, init, Session { id: "active" }, inspect(HELLO)?)?
+    expire_session(mut routing, previous)
+    receive_frame(mut routing, previous, ping, Session { id: "obsolete" }, inspect(OK)?)?
+    assert routing.active.id == "active" && routing.active.version == ACTIVE
+    let current = prepare_headers(mut routing, ping)?
+    expire_session(mut routing, current)
+    receive_frame(mut routing, renewed, init, Session { id: "active" }, inspect(HELLO)?)?
+    assert routing.active.id.is_empty() && routing.active.version.is_empty()
+}
+
+test "05 B68 only the matching response uses provisional stream headers" {
+    let routing = Routing { active: Session { id: "active", version: ACTIVE } }
+    let init = inspect(INIT)?
+    let sent = prepare_headers(mut routing, init)?
+    let request = inspect(r#"{"jsonrpc":"2.0","id":"\u0037","method":"roots/list"}"#)?
+    let proposed = Session { id: "pending", version: ACTIVE }
+    receive_frame(mut routing, sent, init, proposed, request)?
+    assert prepare_headers(mut routing, inspect(OK)?)?.session == "active"
+    let reply = inspect(r#"{"jsonrpc":"2.0","id":"7","result":{}}"#)?
+    assert prepare_headers(mut routing, reply)?.session == "pending"
+    assert prepare_headers(mut routing, reply)?.session == "active"
+    receive_frame(mut routing, sent, init, proposed, request)?
+    finish_routes(mut routing, sent)
+    assert prepare_headers(mut routing, reply)?.session == "active"
+}

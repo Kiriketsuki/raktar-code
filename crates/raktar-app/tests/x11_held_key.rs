@@ -264,7 +264,7 @@ fn repeat_text_key(visual: &mut VisualTestContext, key: &'static str, ch: &str, 
     support::key_up(visual, key);
 }
 
-fn key_event(key: &str, is_held: bool) -> KeyDownEvent {
+fn key_event(key: &'static str, is_held: bool) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke::parse(key).expect("keystroke"),
         is_held,

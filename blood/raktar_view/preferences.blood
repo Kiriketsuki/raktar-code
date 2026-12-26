@@ -1,0 +1,67 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum Appearance { System, Light, Dark }
+
+@derive(Copy, Eq)
+pub enum ClockFormat { System, TwelveHour, TwentyFourHour }
+
+@derive(Copy, Eq)
+pub enum InterfaceLanguage { System, English }
+
+@derive(Copy, Eq)
+pub enum SendShortcut { Enter, Multiline, Always }
+
+@derive(Copy, Eq)
+pub enum PreferenceKey { Appearance, Language, Clock, SendShortcut, ConfirmDelete }
+
+@derive(Copy, Eq)
+pub struct Preferences {
+    pub appearance: Appearance = .System,
+    pub language: InterfaceLanguage = .English,
+    pub clock: ClockFormat = .System,
+    pub shortcut: SendShortcut = .Enter,
+    pub confirm_delete: bool = true,
+}
+
+pub fn Preferences.resolved(value: Preferences, system: Appearance) -> Appearance {
+    if value.appearance is .System { system } else { value.appearance }
+}
+
+pub fn Preferences.changed(value: Preferences) -> Vec<PreferenceKey> {
+    let defaults = Preferences {}
+    let result: Vec<PreferenceKey> = []
+    if value.appearance != defaults.appearance { result.push(.Appearance) }
+    if value.language != defaults.language { result.push(.Language) }
+    if value.clock != defaults.clock { result.push(.Clock) }
+    if value.shortcut != defaults.shortcut { result.push(.SendShortcut) }
+    if value.confirm_delete != defaults.confirm_delete { result.push(.ConfirmDelete) }
+    result
+}
+
+pub fn Preferences.write_failed(value: Preferences, previous: Preferences) -> Preferences {
+    Preferences { appearance: previous.appearance, ..value }
+}
+
+@derive(Copy, Eq)
+pub struct SendKey {
+    pub focused: bool,
+    pub composing: bool = false,
+    pub repeat: bool = false,
+    pub primary: bool = false,
+    pub shift: bool = false,
+    pub alt: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum SendKeyAction { Ignore, Send, LineBreak }
+
+pub fn send_key(shortcut: SendShortcut, key: SendKey, text: str) -> SendKeyAction {
+    if !key.focused || key.composing || key.repeat { return .Ignore }
+    if key.shift || key.alt { return .LineBreak }
+    let multiline = text.contains("\n") || text.contains("\r")
+    let modifier = shortcut is .Always || (shortcut is .Multiline && multiline)
+    if key.primary == modifier { return .Send }
+    if key.primary { return .Ignore }
+    .LineBreak
+}

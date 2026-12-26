@@ -1,0 +1,44 @@
+namespace raktar_view
+
+pub const SHORT_WINDOW_HEIGHT: u64 = 544
+pub const DRAFT_MIDDLE_OFFSET: u64 = 80
+pub const DRAFT_BOTTOM_OFFSET: u64 = 192
+pub const COMPOSER_MAX_HEIGHT: u64 = 208
+pub const COMPOSER_MIN_LINES: u64 = 2
+
+@derive(Copy, Eq)
+pub enum ComposerPosition { Draft, Promoting, Thread }
+
+@derive(Copy, Eq)
+pub struct ComposerMetrics {
+    pub window_height: u64,
+    pub area_height: u64,
+    pub line_height: u64,
+    pub text_height: u64,
+    pub controls_height: u64,
+    pub banner_height: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct ComposerLayout {
+    pub top: u64,
+    pub text_height: u64,
+    pub scroll: bool,
+    pub banner_below: bool,
+}
+
+pub fn composer_layout(position: ComposerPosition, metrics: ComposerMetrics) -> ComposerLayout {
+    let minimum = metrics.line_height.saturating_mul(COMPOSER_MIN_LINES)
+    let text_height = std.num.min(COMPOSER_MAX_HEIGHT, std.num.max(minimum, metrics.text_height))
+    let available = metrics.area_height.saturating_sub(metrics.controls_height).saturating_sub(text_height)
+    let top = available
+    if position is .Draft {
+        if metrics.window_height <= SHORT_WINDOW_HEIGHT {
+            top = std.num.min(metrics.area_height.saturating_sub(DRAFT_BOTTOM_OFFSET),
+                available.saturating_sub(metrics.banner_height))
+        } else {
+            top = std.num.min((metrics.area_height / 2).saturating_sub(DRAFT_MIDDLE_OFFSET), available)
+        }
+    }
+    ComposerLayout { top, text_height, scroll: metrics.text_height > text_height, banner_below: position is .Draft }
+}

@@ -1,0 +1,64 @@
+namespace raktar_view
+
+test "queued_messages_keep_ordinal_order_and_senders_but_have_no_hold_mark" {
+    let first = test_run(2, .Queued)
+    first.on_hold = true
+    first.queued_message = .Some(raktar_messages.QueuedMessage {
+        message_id: "u2", created_at: 100, text: "from another", maker: .Agent, sending_thread_id: .Some("a"),
+    })
+    let second = test_run(3, .Queued)
+    second.queued_message = .Some(raktar_messages.QueuedMessage { message_id: "u3", created_at: 200, text: "mine" })
+    let other = second.clone()
+    other.thread_id = "b"
+    let rows = queue_rows(test_key("a"), [second, other, first, test_run(1, .Running)],
+        [test_catalog("local")], .Some(queue_edit("")))
+    assert rows.len() == 2 && rows[0].editing && rows[1].message_id == "u3"
+    assert rows[0].agent is .Some(AgentMessage { sender: "Thread a", summary: "from another", .. })
+    assert rows[0].sender_control(false) is .None
+    assert rows[0].sender_control(true) == .Some(test_key("a"))
+    assert rows[1].sender_control(true) is .None
+}
+
+test "tail_groups_separate_stopped_or_declined_work_from_the_activity_note" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "Heading. Other"))
+    input.items.push(test_item(3, .Command, .Cancelled, "stop"))
+    let stopped = timeline(input).visible([])
+    assert stopped[2].kind is .Group(ToolGroup {
+        count: 1, thought: "Heading.", trailing: .Stopped, active_item: .None, ..
+    })
+    assert stopped[3].kind is .Activity(.Working)
+    input.declined = ["i3"]
+    let declined = timeline(input).visible([])
+    assert declined[2].kind is .Group(ToolGroup { trailing: .Declined, .. })
+    assert declined[3].kind is .Activity(.Working)
+}
+
+test "a_group_gives_the_screen_reader_the_last_failure_or_decline" {
+    let group = ToolGroup { count: 2, commands: 1, searches: 1, requests: 2, thoughts: 2, trailing: .Declined }
+    assert group.speech() == "1 command, 1 search, last call declined"
+    group.trailing = .Failed
+    assert group.speech() == "1 command, 1 search, last call failed"
+    let thoughts = ToolGroup { count: 2, thoughts: 2 }
+    assert thoughts.speech() == "2 thoughts"
+    let requests = ToolGroup { count: 1, thoughts: 2, requests: 1 }
+    assert requests.speech() == "1 request"
+}
+
+test "a_superseded_tail_keeps_a_visible_activity_note_for_the_next_attempt" {
+    let input = test_timeline(.Running)
+    input.attempts = [raktar_messages.AttemptRecord {
+        attempt_id: "a1", run_id: "r1", ordinal: 1, status: .Superseded, reason: .Initial,
+        provider_conversation_id: "conversation",
+    }]
+    input.items.push(test_item(2, .Command, .Completed, "old"))
+    let rows = timeline(input).visible([])
+    assert rows[2].kind is .AttemptFold(_) && rows[3].kind is .Activity(.Working)
+}
+
+test "a_thought_without_a_sentence_end_keeps_all_its_text" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "first\nsecond"))
+    let rows = timeline(input).visible([])
+    assert rows[2].kind is .Tool(ToolRow { thought: "first\nsecond", active: true, .. })
+}

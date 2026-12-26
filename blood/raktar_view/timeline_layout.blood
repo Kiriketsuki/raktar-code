@@ -1,0 +1,61 @@
+namespace raktar_view
+
+pub const TIMELINE_MAX_WIDTH: u64 = 736
+pub const TIMELINE_MARGIN: u64 = 48
+pub const TIMELINE_NARROW_MARGIN: u64 = 12
+pub const TIMELINE_NARROW_WIDTH: u64 = 640
+pub const MESSAGE_FOLD_HEIGHT: u64 = 352
+pub const MESSAGE_PREVIEW_HEIGHT: u64 = 176
+priv const USER_WIDTH_PERCENT: u64 = 80
+priv const FAST_SCROLL_MS: u64 = 600
+
+@derive(Copy, Eq)
+pub struct TimelineLayout {
+    pub width: u64,
+    pub left: u64,
+    pub user_width: u64,
+}
+
+pub fn timeline_layout(window_width: u64, chat_width: u64) -> TimelineLayout {
+    let margin = if window_width < TIMELINE_NARROW_WIDTH { TIMELINE_NARROW_MARGIN } else { TIMELINE_MARGIN }
+    let width = std.num.min(TIMELINE_MAX_WIDTH, chat_width.saturating_sub(2 * margin))
+    TimelineLayout { width, left: (chat_width - width) / 2, user_width: width * USER_WIDTH_PERCENT / 100 }
+}
+
+pub fn message_height(full: u64, expanded: bool) -> u64 {
+    if !expanded && full >= MESSAGE_FOLD_HEIGHT { return MESSAGE_PREVIEW_HEIGHT }
+    full
+}
+
+@derive(Copy, Eq)
+pub struct TimelineKeys {
+    pub composer_focused: bool,
+    pub empty: bool,
+    pub can_scroll_up: bool = false,
+    pub can_scroll_down: bool = false,
+    pub modified: bool = false,
+    pub composing: bool = false,
+    pub held_ms: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum ScrollKey { PageUp, PageDown, Home, End }
+
+@derive(Copy, Eq)
+pub enum TimelineScroll { Ignore, Page { up: bool, fast: bool }, Start, End, LoadOlder }
+
+pub fn timeline_scroll(key: ScrollKey, input: TimelineKeys, history: HistoryState) -> TimelineScroll {
+    if !input.composer_focused || input.modified || input.composing { return .Ignore }
+    if key is .PageUp | .PageDown {
+        let up = key == .PageUp
+        if (up && input.can_scroll_up) || (!up && input.can_scroll_down) { return .Ignore }
+        return .Page { up, fast: input.held_ms >= FAST_SCROLL_MS }
+    }
+    if !input.empty { return .Ignore }
+    if key is .End { return .End }
+    match history {
+        .Ready { .. } => .LoadOlder,
+        .Loading { .. } | .Failed { .. } => .Ignore,
+        .Hidden => .Start,
+    }
+}

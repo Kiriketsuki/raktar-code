@@ -1,0 +1,140 @@
+namespace raktar_streams
+
+priv fn provider(id: str) -> raktar_messages.ProviderCheckResult {
+    raktar_messages.ProviderCheckResult {
+        provider_id: id.clone(), status: .Ready, found: true, sign_in_status: .Unknown,
+        checked_at: 20, models: [.{ id: "basic", name: "Basic", is_default: true }],
+    }
+}
+
+priv fn profile(name: str) -> EnvironmentProfile {
+    EnvironmentProfile {
+        environment_id: "home", display_name: name.clone(), platform: .{ os: "linux", architecture: "x64" },
+        server_version: "0.2.0",
+    }
+}
+
+priv fn environment() -> Environment {
+    Environment {
+        environment_profile: profile("Desk"),
+        server_settings: .{ display_name: "Desk" },
+        keyboard_bindings: .{ rules: [], problems: [] },
+        provider_records: [provider("local")],
+        local_agent_settings: .{ provider_id: "local", driver: "acp", variables: [
+            .Sensitive { name: "PRIVATE", redacted: false }, .Plain { name: "VISIBLE", value: "text" },
+        ] },
+        reported_addresses: .Some([]),
+    }
+}
+
+priv fn startup() -> StartupReport {
+    StartupReport { start_folder: "/work", start_folder_name: "work", startup_project: .Some("p") }
+}
+
+priv fn address() -> ReportedAddress {
+    ReportedAddress { address: "http://192.168.1.2:9090/", class: .LocalNetwork }
+}
+
+priv fn check_variables(payload: str) {
+    assert payload.contains(r#"{"name":"PRIVATE","sensitive":true,"redacted":true}"#)
+    assert payload.contains("\"name\":\"VISIBLE\"") && payload.contains("\"value\":\"text\"")
+}
+
+priv fn expect_part(mut socket: SocketStreams, part: str) -> str fails { raktar_wire.ErrorPayload, std.NotFound } {
+    let frame = next_frame(mut socket)?
+    assert frame.kind == .Update && frame.name == "environment"
+    assert frame.payload.contains("\"part\":\"$part\"") && frame.payload.contains("\"value\":")
+    assert !frame.payload.contains("\"cursor\":")
+    frame.payload
+}
+
+test "environment requires state read and rejects cursors and markers" {
+    let socket = SocketStreams.new()
+    let input = environment()
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), MANAGE, "one", input)?
+    let details = expect_error(mut socket, "e", "environment", .ScopeDenied)?
+    assert details.required_scope == .Some(.StateRead)
+    for payload in [WATCH, r#"{"cursor":0}"#] {
+        socket.subscribe_environment(subscribe("e", "environment", payload), READ, "one", input)?
+        let _ = expect_error(mut socket, "e", "environment", .InvalidRequest)?
+    }
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "a fresh environment sends public settings records bindings addresses and the optional report" {
+    let socket = SocketStreams.new()
+    let input = environment()
+    input.startup_report = .Some(startup())
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "one", input)?
+    let first = next_frame(mut socket)?
+    assert first.kind == .Snapshot && first.name == "environment" && !first.payload.contains("cursor")
+    for name in ["environment_profile", "server_settings", "keyboard_bindings", "provider_records",
+        "local_agent_settings", "startup_report", "reported_addresses"] {
+        assert first.payload.contains("\"$name\":")
+    }
+    assert first.payload.contains("\"reported_addresses\":[]")
+    check_variables(first.payload)
+    socket.update_environment("e", .Startup(startup()))?
+    assert socket.take()? is .None
+}
+
+test "all providers and changed agent settings follow the first environment frame" {
+    let socket = SocketStreams.new()
+    let input = environment()
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "one", input)?
+    socket.update_environment("e", .Providers([provider("local"), provider("extra")]))?
+    socket.update_environment("e", .Agent(input.local_agent_settings.clone()))?
+    socket.update_environment("e", .Bindings(.{ rules: [.{ action: "new_thread", chord: "ctrl+n" }], problems: [] }))?
+    socket.update_environment("e", .Startup(startup()))?
+    socket.update_environment("e", .Startup(startup()))?
+    assert !next_frame(mut socket)?.payload.contains("startup_report")
+    let providers = expect_part(mut socket, "provider-records")?
+    assert providers.contains("local") && providers.contains("extra")
+    check_variables(expect_part(mut socket, "local-agent-settings")?)
+    assert expect_part(mut socket, "keyboard-bindings")?.contains("ctrl+n")
+    assert expect_part(mut socket, "startup-report")?.contains("start_folder")
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "a display name change sends settings and the resolved profile in that order" {
+    let socket = SocketStreams.new()
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "one", environment())?
+    let _ = next_frame(mut socket)?
+    socket.update_environment("e", .Settings { settings: .{ display_name: "Office" }, profile: profile("Office") })?
+    assert expect_part(mut socket, "server-settings")?.contains("Office")
+    assert expect_part(mut socket, "environment-profile")?.contains("Office")
+    assert socket.take()? is .None
+}
+
+test "one later address resolution can replace the whole list and a reconnect starts fresh" {
+    let socket = SocketStreams.new()
+    let input = environment()
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "one", input)?
+    socket.resolve_addresses("e", [address()])?
+    socket.resolve_addresses("e", [])?
+    assert next_frame(mut socket)?.payload.contains("\"reported_addresses\":[]")
+    let update = expect_part(mut socket, "reported-addresses")?
+    assert update.contains("local network") && update.contains(address().address)
+    assert socket.take()? is .None
+    socket.unsubscribe("e")
+    input.reported_addresses = .Some([address()])
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "two", input)?
+    assert next_frame(mut socket)?.payload.contains(address().address)
+    socket.resolve_addresses("e", [])?
+    assert expect_part(mut socket, "reported-addresses")?.contains("\"value\":[]")
+}
+
+test "unchanged or omitted addresses consume the resolution without any future update" {
+    let socket = SocketStreams.new()
+    let input = environment()
+    for included in [true, false] {
+        if !included { input.reported_addresses = .None }
+        socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "one", input)?
+        let snapshot = next_frame(mut socket)?
+        assert snapshot.payload.contains("reported_addresses") == included
+        socket.resolve_addresses("e", [])?
+        socket.resolve_addresses("e", [address()])?
+        assert socket.take()? is .None
+        socket.unsubscribe("e")
+    }
+}

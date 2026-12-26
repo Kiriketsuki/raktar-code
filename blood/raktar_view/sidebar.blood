@@ -1,0 +1,127 @@
+namespace raktar_view
+
+pub const SECOND_MS: i64 = 1_000
+pub const MINUTE_MS: i64 = 60_000
+pub const HOUR_MS: i64 = 3_600_000
+pub const DAY_MS: i64 = 86_400_000
+
+pub fn elapsed_work(started: i64, now: i64) -> str {
+    let elapsed = std.num.max(0i64, now.saturating_sub(started))
+    if elapsed < MINUTE_MS { return "${elapsed / SECOND_MS}s" }
+    if elapsed < HOUR_MS { return "${elapsed / MINUTE_MS}m" }
+    "${elapsed / HOUR_MS}h ${elapsed % HOUR_MS / MINUTE_MS}m"
+}
+
+pub fn relative_time(at: i64, now: i64) -> str {
+    let elapsed = now.saturating_sub(at)
+    if elapsed < MINUTE_MS { return "now" }
+    if elapsed < HOUR_MS { return "${elapsed / MINUTE_MS}m" }
+    if elapsed < DAY_MS { return "${elapsed / HOUR_MS}h" }
+    "${elapsed / DAY_MS}d"
+}
+
+pub fn latest_activity(row: CatalogThread) -> i64 {
+    let latest: Option<i64> = .None
+    for time in [row.latest_user_message, row.latest_person_message, row.run_requested, row.run_started, row.run_finished] {
+        if time is .Some(at) {
+            if latest is .Some(old) && old >= at { continue }
+            latest = .Some(at)
+        }
+    }
+    latest ?? row.record.updated_at
+}
+
+@derive(Eq)
+pub struct ThreadRow {
+    pub key: ThreadKey,
+    pub project: str,
+    pub title: str,
+    pub environment_name: str,
+    pub label: str,
+    pub time: str,
+    pub pending: bool,
+    pub draft_mark: bool,
+    pub order_time: i64,
+    pub speech: str,
+}
+
+priv fn status_text(row: CatalogThread, connection: Connection, pending: bool) -> str {
+    if at_work(row.record.status) && connection != .Connected {
+        if connection is .Connecting { return "Connecting" }
+        if connection is .Reconnecting { return "Reconnecting" }
+        return "Offline"
+    }
+    if pending { return "" }
+    if row.record.status is .Preparing { return "Setting up" }
+    if at_work(row.record.status) { return "Working" }
+    match unread(row.record.status, row.run_finished, row.record.last_visit_at) {
+        .FailureUnread => "Failed",
+        .CompletionUnread => "Done",
+        .None => "",
+    }
+}
+
+priv fn row_time(row: CatalogThread, label: str, pending: bool, now: i64) -> str {
+    if pending { return "" }
+    if label == "Setting up" || label == "Working" {
+        if row.work_started is .Some(at) { return elapsed_work(at, now) }
+        if row.run_started is .Some(at) { return elapsed_work(at, now) }
+    }
+    if label.is_empty() { return relative_time(latest_activity(row), now) }
+    ""
+}
+
+priv fn row_draft_mark(key: ThreadKey, open: Option<ThreadKey>, texts: Vec<ThreadText>) -> bool {
+    if open is .Some(current) && current == key { return false }
+    for entry in texts {
+        if entry.key == key && !raktar_messages.trim_text(entry.text).is_empty() { return true }
+    }
+    false
+}
+
+priv fn thread_row(catalog: Catalog, row: CatalogThread, open: Option<ThreadKey>,
+    texts: Vec<ThreadText>, now: i64) -> ThreadRow {
+    let machine = catalog.environment
+    let key = ThreadKey { environment_id: machine.environment_id.clone(), thread_id: row.record.thread_id.clone() }
+    let pending = row.record.pending_request is .Some(_)
+    let label = status_text(row, machine.connection, pending)
+    let time = row_time(row, label, pending, now)
+    let project = catalog.project_title(row.record.project_id)
+    let draft_mark = row_draft_mark(key, open, texts)
+    let spoken: Vec<str> = [row.record.title.clone()]
+    if pending { spoken.push("Approval pending") }
+    if !label.is_empty() { spoken.push(label.clone()) }
+    if draft_mark { spoken.push("Draft") }
+    if !project.is_empty() { spoken.push(project.clone()) }
+    let created = row.record.created_at
+    ThreadRow {
+        key, project, title: row.record.title.clone(), environment_name: machine.display_name.clone(),
+        label, time, pending, draft_mark, order_time: std.num.max(created, row.revived_at ?? created),
+        speech: std.text.join(spoken, ", "),
+    }
+}
+
+priv fn sidebar_order(a: ThreadRow, b: ThreadRow) -> Ordering {
+    if a.order_time != b.order_time { return b.order_time.cmp(a.order_time) }
+    if a.key.thread_id != b.key.thread_id { return std.text.cmp(a.key.thread_id, b.key.thread_id) }
+    std.text.cmp(a.key.environment_id, b.key.environment_id)
+}
+
+pub fn thread_rows(catalogs: Vec<Catalog>, open: Option<ThreadKey>,
+    texts: Vec<ThreadText>, now: i64) -> Vec<ThreadRow> {
+    let rows: Vec<ThreadRow> = []
+    for catalog in catalogs {
+        if catalog.environment.connection is .Off { continue }
+        for row in catalog.threads {
+            if row.active() { rows.push(thread_row(catalog, row, open, texts, now)) }
+        }
+    }
+    rows.sort_by { a, b => sidebar_order(a, b) }
+    rows
+}
+
+pub fn sidebar_empty(rows: Vec<ThreadRow>, projects: Vec<ProjectEntry>) -> str {
+    if !rows.is_empty() { return "" }
+    if projects.is_empty() { return "No projects yet" }
+    "No threads yet"
+}

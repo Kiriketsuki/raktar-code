@@ -1,0 +1,142 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub struct AccessPermissions {
+    pub section: bool,
+    pub lists: bool,
+    pub manage: bool,
+    pub exposure: bool,
+}
+
+pub fn access_permissions(machine: Environment) -> AccessPermissions {
+    let lists = machine.has_scope(SESSIONS_READ)
+    let manage = machine.has_scope(SESSIONS_MANAGE)
+    AccessPermissions { section: lists || manage, lists, manage, exposure: machine.local }
+}
+
+@derive(Eq)
+priv struct HeldCode {
+    id: str,
+    code: str,
+}
+
+@derive(Eq)
+pub struct AccessPage {
+    pub environment_id: str,
+    pub expanded: bool = false,
+    pub sharing: Option<str> = .None,
+    pub selected: Option<ReachableAddress> = .None,
+    priv codes: Vec<HeldCode> = [],
+}
+
+pub fn AccessPage.new(environment_id: str) -> AccessPage {
+    AccessPage { environment_id: environment_id.clone() }
+}
+
+pub fn AccessPage.select(page: AccessPage, id: str, machines: Vec<Environment>) -> AccessPage {
+    let target = ""
+    for machine in machines {
+        if machine.connection is .Off && !machine.local { continue }
+        if machine.local { target = machine.environment_id.clone() }
+        if machine.environment_id == id {
+            target = id.clone()
+            break
+        }
+    }
+    if page.environment_id == target { return page.clone() }
+    AccessPage.new(target)
+}
+
+pub fn AccessPage.created(page: AccessPage, machine: Environment, id: str, code: str,
+    address: Option<ReachableAddress>) -> AccessPage {
+    if page.environment_id != machine.environment_id || !machine.has_scope(SESSIONS_READ) ||
+        !link_code(code) { return page.clone() }
+    let next = page.clone()
+    next.codes.push(HeldCode { id: id.clone(), code: code.clone() })
+    next.sharing = .None
+    next.selected = .None
+    if machine.local && address is .Some(_) {
+        next.sharing = .Some(id.clone())
+        next.selected = address.clone()
+    }
+    next
+}
+
+pub fn AccessPage.code(page: AccessPage, id: str, machine: Environment) -> Option<str> {
+    if page.environment_id != machine.environment_id || !machine.has_scope(SESSIONS_READ) { return .None }
+    for value in page.codes {
+        if value.id == id { return .Some(value.code.clone()) }
+    }
+    .None
+}
+
+pub fn AccessPage.reconcile(page: AccessPage, machine: Environment,
+    records: Vec<InvitationRecord>, now: i64) -> AccessPage {
+    if machine.environment_id != page.environment_id { return page.clone() }
+    let retained = Set.new<str>()
+    if machine.has_scope(SESSIONS_READ) {
+        for record in records {
+            if !record.revoked && !record.spent && record.expires_at > now {
+                let _ = retained.insert(record.id.clone())
+            }
+        }
+    }
+    let next = page.clone()
+    next.codes = []
+    for value in page.codes {
+        if retained.contains(value.id) { next.codes.push(value.clone()) }
+    }
+    if next.sharing is .Some(id) && !retained.contains(id) {
+        next.sharing = .None
+        next.selected = .None
+    }
+    next
+}
+
+pub fn AccessPage.choose_address(page: AccessPage, address: ReachableAddress, machine: Environment,
+    exposure: ExposureState) -> AccessPage {
+    let next = page.clone()
+    if page.sharing is .Some(id) && page.code(id, machine) is .Some(_) && machine.local &&
+        exposure.checked() && exposure.addresses.contains(address) { next.selected = .Some(address.clone()) }
+    next
+}
+
+pub fn AccessPage.link(page: AccessPage, machine: Environment, exposure: ExposureState) -> Option<str> {
+    if !machine.local || !exposure.checked() || exposure.loading { return .None }
+    let .Some(id) = page.sharing else { return .None }
+    let .Some(address) = page.selected else { return .None }
+    if !exposure.addresses.contains(address) { return .None }
+    let .Some(code) = page.code(id, machine) else { return .None }
+    invitation_link(address.address, code)
+}
+
+@derive(Copy, Eq)
+pub struct AccessSnapshot {
+    pub loaded: bool = false,
+    pub session_count: u64 = 0,
+    pub invitation_count: u64 = 0,
+    pub revoking: bool = false,
+}
+
+pub fn AccessSnapshot.revoke_others_enabled(data: AccessSnapshot, machine: Environment) -> bool {
+    machine.has_scope(SESSIONS_MANAGE) && !data.revoking && machine.connection is .Connected &&
+        (!data.loaded || data.session_count > 1)
+}
+
+@derive(Copy, Eq)
+pub enum AccessList {
+    Hidden,
+    CannotRead,
+    Loading,
+    Empty,
+    Rows { sessions: u64, invitations: u64 },
+}
+
+pub fn access_list(machine: Environment, data: AccessSnapshot) -> AccessList {
+    let rights = access_permissions(machine)
+    if !rights.section { return .Hidden }
+    if !rights.lists { return .CannotRead }
+    if !data.loaded { return .Loading }
+    if data.session_count == 0 && data.invitation_count == 0 { return .Empty }
+    .Rows { sessions: data.session_count, invitations: data.invitation_count }
+}

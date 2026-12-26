@@ -1,0 +1,70 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct AddProjectStep {
+    pub choices: Vec<Environment>,
+    pub selected: Option<str> = .None,
+    pub path: str = "~",
+    pub open: bool = true,
+    pub asked: bool = false,
+    pub dialog_open: bool = false,
+}
+
+priv fn add_order(a: Environment, b: Environment) -> Ordering {
+    if a.pinned != b.pinned { return if a.pinned { .Less } else { .Greater } }
+    if a.local != b.local { return if a.local { .Less } else { .Greater } }
+    if a.display_name != b.display_name { return std.text.cmp(a.display_name, b.display_name) }
+    std.text.cmp(a.environment_id, b.environment_id)
+}
+
+pub fn AddProjectStep.new(machines: Vec<Environment>) -> AddProjectStep {
+    let choices: Vec<Environment> = []
+    for machine in machines {
+        if machine.connection is .Connected { choices.push(machine.clone()) }
+    }
+    choices.sort_by { a, b => add_order(a, b) }
+    let step = AddProjectStep { asked: choices.len() > 1, choices }
+    if step.choices.len() == 1 { step.selected = .Some(step.choices[0].environment_id.clone()) }
+    step
+}
+
+pub fn AddProjectStep.retain_connected(step: AddProjectStep, machines: Vec<Environment>) -> AddProjectStep {
+    let next = step.clone()
+    next.choices = []
+    next.selected = .None
+    for old in step.choices {
+        for machine in machines {
+            if old.environment_id != machine.environment_id || machine.connection != .Connected { continue }
+            next.choices.push(machine.clone())
+            if step.selected == .Some(machine.environment_id.clone()) { next.selected = step.selected.clone() }
+            break
+        }
+    }
+    next
+}
+
+pub fn AddProjectStep.choose(step: AddProjectStep, id: str) -> AddProjectStep {
+    let next = step.clone()
+    for machine in step.choices {
+        if machine.environment_id == id {
+            next.selected = .Some(id.clone())
+            next.path = "~"
+        }
+    }
+    next
+}
+
+pub fn AddProjectStep.back(step: AddProjectStep) -> AddProjectStep {
+    let next = step.clone()
+    if step.asked && step.selected is .Some(_) {
+        next.selected = .None
+        next.path = "~"
+    } else {
+        next.open = false
+    }
+    next
+}
+
+pub fn AddProjectStep.open_environments(step: AddProjectStep) -> bool {
+    step.open && step.choices.is_empty()
+}

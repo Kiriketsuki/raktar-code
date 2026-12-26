@@ -392,7 +392,10 @@ fn assert_x11_drag_and_close(
     assert_button_bounds_above_settings(visual);
     drag_free_top_strip(visual);
     assert_eq!(moves.load(Ordering::Acquire), 2);
-    click_id(visual, WINDOW_CLOSE_ID);
+    let close = visual
+        .debug_bounds(WINDOW_CLOSE_ID)
+        .expect("window close button bounds");
+    visual.simulate_click(close.center(), Modifiers::none());
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 }

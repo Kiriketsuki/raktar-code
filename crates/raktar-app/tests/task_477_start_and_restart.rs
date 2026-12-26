@@ -332,9 +332,10 @@ fn is_rounded_icon_quad(quad: &Quad, scale_factor: f32, expected_bg: Background)
 }
 
 fn close_all_windows(cx: &mut TestAppContext) {
-    while let Some(window) = cx.windows().first().copied() {
+    for window in cx.windows() {
         let mut visual = VisualTestContext::from_window(window, cx);
-        assert!(visual.simulate_close(), "window should close");
+        assert!(visual.simulate_close(), "window should allow close");
+        visual.update(|window, _| window.remove_window());
         visual.run_until_parked();
         drop(visual);
     }

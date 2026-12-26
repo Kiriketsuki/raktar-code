@@ -12,6 +12,7 @@ pub struct Frame {
     pub method: Option<str> = .None,
     pub target: Option<str> = .None,
     pub version: str = "",
+    pub success: bool = false,
 }
 
 pub fn Frame.is_request(frame: Frame) -> bool { frame.method.is_some() && !frame.id.is_empty() }
@@ -97,7 +98,7 @@ priv fn describe(move method: str, params: Option<str>) -> Frame fails { Failure
 
 priv fn response(reply: jsonrpc.Response) -> Frame fails { Failure } {
     let .Result(raw) = reply.outcome else { return Frame {} }
-    Frame { version: field(std.json.Cursor.new(raw), "protocolVersion")? ?? "" }
+    Frame { success: true, version: field(std.json.Cursor.new(raw), "protocolVersion")? ?? "" }
 }
 
 pub fn inspect(text: str) -> Frame fails { Failure } {

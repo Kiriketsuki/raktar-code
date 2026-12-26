@@ -38,7 +38,7 @@ priv fn Lines.finish(mut input: Lines) -> Input {
     }
 }
 
-// The MCP framer skips spaces and tabs too. Only a truly empty line can be skipped here.
+// The MCP framer also skips spaces and tabs. The helper skips only empty lines.
 priv fn Lines.segment(mut input: Lines) -> Option<Input> {
     let data = input.bytes.view_of()
     let start = input.offset

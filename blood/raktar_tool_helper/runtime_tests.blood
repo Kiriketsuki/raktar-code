@@ -14,7 +14,7 @@ test "05 B69 E15 finish refused calls and suppress notification and response err
         let listener = raktar_transport.listen(.One, "localhost", 0)?
         let port = listener.local.port()
         listener.close()
-        let location = raktar_transport.loopback_http("http://localhost:$port/mcp")?
+        let location = loopback_http("http://localhost:$port/mcp")?
         for raw in [NOTE, OK, PING] {
             let call = Call {
                 bridge: new_bridge("fixture"), endpoint: location.clone(), frame: inspect(raw)?, body: raw.clone(),
@@ -33,7 +33,7 @@ test "05 B69 only a request needs output when the worker cannot start" {
         std.sys.Clock.Live, std.sys.Threads.Denied } {
         let bridge = new_bridge("fixture")
         defer release_bridge(move bridge)
-        let endpoint = raktar_transport.loopback_http(URL)?
+        let endpoint = loopback_http(URL)?
         let jobs = Vec.new_linear<std.sys.Thread<bool>>()
         defer Vec.drain_with(move jobs) { move job => assert job.join() }
         assert !start(mut jobs, bridge, endpoint, PING.clone())

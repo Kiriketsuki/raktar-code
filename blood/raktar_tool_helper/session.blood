@@ -13,6 +13,7 @@ pub struct Session {
 }
 
 pub struct PostHeaders {
+    priv sequence: u64 = 0,
     pub lines: str = "",
     pub session: str = "",
 }
@@ -56,11 +57,15 @@ priv fn Session.negotiate(mut state: Session, version: str) {
     if version == STATELESS { state.id = "" }
 }
 
+priv fn apply_fields(mut state: Session, session: str, version: str) {
+    state.negotiate(version)
+    if state.version != STATELESS && !session.is_empty() { state.id = session.clone() }
+}
+
 pub fn Session.accept(mut state: Session, fields: http.ClientHeaders) fails { Failure } {
-    let session = single(fields, SESSION_HEADER)?
-    let version = single(fields, VERSION_HEADER)?
-    if version is .Some(value) { state.negotiate(value) }
-    if state.version != STATELESS && session is .Some(value) { state.id = value.clone() }
+    let session = single(fields, SESSION_HEADER)? ?? ""
+    let version = single(fields, VERSION_HEADER)? ?? ""
+    apply_fields(mut state, session, version)
 }
 
 pub fn Session.expire(mut state: Session, sent: PostHeaders) {
@@ -68,7 +73,7 @@ pub fn Session.expire(mut state: Session, sent: PostHeaders) {
 }
 
 pub fn Session.answer(mut state: Session, call: Frame, reply: Frame) {
-    if call.method == .Some("initialize") && reply.answers(call) { state.negotiate(reply.version) }
+    if reply.success && call.method == .Some("initialize") && reply.answers(call) { state.negotiate(reply.version) }
 }
 
 priv fn post_head(url: http.Url, fields: str, credential: str, size: u64) -> str fails { Failure } {

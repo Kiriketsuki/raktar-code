@@ -1,0 +1,82 @@
+namespace raktar_tool_helper
+
+priv struct ReplyRoute {
+    sequence: u64,
+    session: Session,
+}
+
+priv struct Routing {
+    active: Session = Session {},
+    issued: u64 = 0,
+    applied: u64 = 0,
+    pending: Map<str, ReplyRoute> = Map.new<str, ReplyRoute>(),
+}
+
+// JSON string ids can have several escape spellings. Keep them distinct from integers.
+priv fn route_key(id: str) -> str fails { Failure } {
+    if !id.starts_with("\"") { return id.clone() }
+    let input = std.json.Pull.with_surrogates(id, .Reject)
+    let value = input.read_str() ?? fail .Invalid
+    "s:$value"
+}
+
+priv fn Routing.headers(mut routing: Routing, frame: Frame) -> PostHeaders fails { Failure } {
+    if frame.method.is_none() && !routing.pending.is_empty() {
+        let key = route_key(frame.id)?
+        if routing.pending.remove(key) is .Some(route) { return route.session.headers(frame)? }
+    }
+    routing.active.headers(frame)?
+}
+
+priv fn prepare_headers(mut routing: Routing, frame: Frame) -> PostHeaders fails { Failure } {
+    let sent = routing.headers(frame)?
+    routing.issued += 1
+    sent.sequence = routing.issued
+    sent
+}
+
+priv fn Session.empty(session: Session) -> bool { session.id.is_empty() && session.version.is_empty() }
+
+priv fn Routing.proposed(routing: Routing, call: Frame, fields: Session) -> Session {
+    if call.method == .Some("initialize") { return fields.clone() }
+    let next = routing.active.clone()
+    apply_fields(mut next, fields.id, fields.version)
+    next
+}
+
+priv fn receive_frame(mut routing: Routing, sent: PostHeaders, call: Frame, fields: Session, reply: Frame)
+    fails { Failure } {
+    // An open stream can need a response before initialization succeeds.
+    if reply.is_request() && !fields.empty() {
+        let route = ReplyRoute { sequence: sent.sequence, session: routing.proposed(call, fields) }
+        routing.pending.insert(route_key(reply.id)?, move route)
+        return
+    }
+    if !reply.success || !reply.answers(call) || sent.sequence <= routing.applied { return }
+    if call.method == .Some("server/discover") && !routing.active.empty() { return }
+    if !sent.session.is_empty() && sent.session != routing.active.id { return }
+    if fields.empty() && call.method != .Some("initialize") { return }
+    let next = routing.proposed(call, fields)
+    next.answer(call, reply)
+    if !next.empty() {
+        routing.active = move next
+        routing.applied = sent.sequence
+    }
+}
+
+priv fn expire_session(mut routing: Routing, sent: PostHeaders) {
+    if sent.sequence <= routing.applied || sent.session.is_empty() || sent.session != routing.active.id { return }
+    routing.active.expire(sent)
+    routing.applied = sent.sequence
+}
+
+priv fn finish_routes(mut routing: Routing, sent: PostHeaders) {
+    let index = routing.pending.len()
+    while index > 0 {
+        index -= 1
+        if routing.pending.values_view()[index].sequence == sent.sequence {
+            let key = routing.pending.keys_view()[index].clone()
+            let _ = routing.pending.remove(key)
+        }
+    }
+}

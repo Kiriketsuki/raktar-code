@@ -9,6 +9,9 @@ $note = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 $answer = '{"jsonrpc":"2.0","id":"server","result":{"roots":[]}}'
 $init = '{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
 $hello = '{"jsonrpc":"2.0","id":7,"result":{"protocolVersion":"2025-06-18"}}'
+$discovery = '{"jsonrpc":"2.0","id":8,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}}}}'
+$rejected = '{"jsonrpc":"2.0","id":8,"error":{"code":-32602,"message":"Invalid params"}}'
+$changed = '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
 $wide = '123456789012345678901234567890'
 $maxLine = 16777216
 
@@ -428,6 +431,118 @@ function Test-LateReplies($Child, $Listener) {
     if ((Read-Frame $Child).id -ne 7) { throw 'Missing final result' }
 }
 
+function Start-ActiveSession($Child, $Listener) {
+    Send-Line $Child $init
+    $post = Receive-Post $Listener $init
+    Send-Reply $post $hello 200 "Mcp-Session-Id: active`r`nMCP-Protocol-Version: 2025-06-18`r`n"
+    if ((Read-Frame $Child).id -ne 7) { throw 'Missing active session' }
+}
+
+function Assert-ActiveSession($Child, $Listener) {
+    Send-Line $Child $ping
+    $next = Receive-Post $Listener $ping
+    $fields = $next.Fields
+    Send-Reply $next $ok
+    if ((Read-Frame $Child).id -ne 7) { throw 'Missing session probe' }
+    if ($fields.'Mcp-Session-Id' -cne 'active' -or $fields.'MCP-Protocol-Version' -cne '2025-06-18' -or
+        $fields.Contains('Mcp-Method')) { throw 'A reply replaced the active session or protocol version' }
+}
+
+function Test-LateDiscovery($Child, $Listener) {
+    Send-Line $Child $discovery
+    $held = Receive-Post $Listener $discovery
+    Start-ActiveSession $Child $Listener
+    Send-Reply $held $ok.Replace('7', '8') 200 "MCP-Protocol-Version: 2026-07-28`r`n"
+    if ((Read-Frame $Child).id -ne 8) { throw 'Lost the delayed discovery result' }
+    Assert-ActiveSession $Child $Listener
+}
+
+function Test-ActiveDiscovery($Child, $Listener) {
+    Start-ActiveSession $Child $Listener
+    Send-Line $Child $discovery
+    $post = Receive-Post $Listener $discovery
+    if ($post.Fields.Contains('Mcp-Session-Id')) { throw 'Discovery used the active session' }
+    Send-Reply $post $ok.Replace('7', '8') 200 "MCP-Protocol-Version: 2026-07-28`r`n"
+    if ((Read-Frame $Child).id -ne 8) { throw 'Missing discovery result' }
+    Assert-ActiveSession $Child $Listener
+}
+
+function Test-LateInitialize($Child, $Listener) {
+    $earlier = $init.Replace('7', '8')
+    Send-Line $Child $earlier
+    $held = Receive-Post $Listener $earlier
+    Start-ActiveSession $Child $Listener
+    Send-Reply $held $hello.Replace('7', '8') 200 "Mcp-Session-Id: obsolete`r`n"
+    if ((Read-Frame $Child).id -ne 8) { throw 'Lost the earlier initialization result' }
+    Assert-ActiveSession $Child $Listener
+}
+
+function Test-RejectedInitialize($Child, $Listener) {
+    Start-ActiveSession $Child $Listener
+    $invalid = '{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}'
+    foreach ($fields in '', "Mcp-Session-Id: other`r`nMCP-Protocol-Version: 2026-07-28`r`n") {
+        Send-Line $Child $invalid
+        Send-Reply (Receive-Post $Listener $invalid) $rejected 200 $fields
+        Assert-ErrorFrame $Child 8 -32602
+        Assert-ActiveSession $Child $Listener
+    }
+}
+
+function Test-ProvisionalSession($Child, $Listener) {
+    Start-ActiveSession $Child $Listener
+    $retry = $init.Replace('7', '8')
+    Send-Line $Child $retry
+    $post = Receive-Post $Listener $retry
+    try {
+        Send-Wire $post "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`nTransfer-Encoding: chunked`r`n"
+        Send-Wire $post "Mcp-Session-Id: pending`r`nMCP-Protocol-Version: 2025-06-18`r`n`r`n"
+        Send-Chunk $post "data: {`"jsonrpc`":`"2.0`",`"id`":`"\u0073erver`",`"method`":`"roots/list`"}`n`n"
+        if ((Read-Frame $Child).id -cne 'server') { throw 'Missing server call during initialization' }
+        Assert-ActiveSession $Child $Listener
+        Send-Line $Child $answer
+        $reply = Receive-Post $Listener $answer
+        if ($reply.Fields.'Mcp-Session-Id' -cne 'pending') { throw 'The response used the wrong stream' }
+        Send-Reply $reply '' 202
+        Send-Chunk $post "data: $rejected`n`n"
+        Send-Wire $post "0`r`n`r`n"
+        Assert-ErrorFrame $Child 8 -32602
+        Assert-ActiveSession $Child $Listener
+    } finally { $post.Connection.Dispose() }
+}
+
+function Test-TrailingEvent($Child, $Listener, [string]$Framing) {
+    Send-Line $Child $ping
+    $Child.StandardInput.Close()
+    $post = Receive-Post $Listener $ping
+    $body = "data: $ok`n`ndata: $changed`n`n"
+    $size = $utf8.GetByteCount($body)
+    $head = "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`n"
+    $wire = switch ($Framing) {
+        'sized' { "Content-Length: $size`r`n`r`n$body" }
+        'chunked' { "Transfer-Encoding: chunked`r`n`r`n$($size.ToString('x'))`r`n$body`r`n0`r`n`r`n" }
+        'close' { "Connection: close`r`n`r`n$body" }
+    }
+    try { Send-Wire $post "$head$wire" } finally { $post.Connection.Dispose() }
+    if ((Read-Frame $Child).id -ne 7) { throw 'Missing first SSE result' }
+    if ((Read-Frame $Child).method -cne 'notifications/tools/list_changed') { throw 'Missing trailing event' }
+}
+
+function Test-LaterEvent($Child, $Listener) {
+    Send-Line $Child $ping
+    $Child.StandardInput.Close()
+    $post = Receive-Post $Listener $ping
+    try {
+        Send-Wire $post "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`nTransfer-Encoding: chunked`r`n`r`n"
+        Send-Chunk $post "data: $ok`n`n"
+        if ((Read-Frame $Child).id -ne 7) { throw 'Missing initial SSE answer' }
+        if ($Child.WaitForExit(150)) { throw 'The helper exited before the stream ended' }
+        Send-Chunk $post "data: $changed`r`r"
+        if ((Read-Frame $Child).method -cne 'notifications/tools/list_changed') { throw 'Missing later event' }
+        Send-Wire $post "0`r`n`r`n"
+        if (!$Child.WaitForExit(5000)) { throw 'The helper waited beyond the final chunk' }
+    } finally { $post.Connection.Dispose() }
+}
+
 function Test-Chunked($Child, $Listener) {
     Send-Line $Child $ping
     $first = Receive-Post $Listener $ping
@@ -476,10 +591,19 @@ Test-Startup
 Test-IPv6
 Invoke-Case 'negotiation and notifications' ${function:Test-Session}
 Invoke-Case 'late replies from an older session' ${function:Test-LateReplies}
+Invoke-Case 'late discovery after initialization' ${function:Test-LateDiscovery}
+Invoke-Case 'discovery during an active session' ${function:Test-ActiveDiscovery}
+Invoke-Case 'initialization replies in reverse order' ${function:Test-LateInitialize}
+Invoke-Case 'rejected second initialization' ${function:Test-RejectedInitialize}
+Invoke-Case 'server request during a rejected initialization' ${function:Test-ProvisionalSession}
 Invoke-Case 'session expiry' ${function:Test-SessionExpiry}
 Invoke-Case 'chunked JSON and an empty accepted reply' ${function:Test-Chunked}
 Invoke-Case 'stateless MCP headers' ${function:Test-Stateless}
 Invoke-Case 'full duplex SSE' ${function:Test-Stream}
+foreach ($framing in 'sized', 'chunked', 'close') {
+    Invoke-Case "trailing event in a $framing stream" { param($client, $server) Test-TrailingEvent $client $server $framing }
+}
+Invoke-Case 'event in a later chunk after stdin EOF' ${function:Test-LaterEvent}
 Invoke-Case 'complete and broken stream EOF' ${function:Test-StreamEnd}
 Invoke-Case 'HTTP failures and recovery' ${function:Test-Failures}
 Test-Unreachable

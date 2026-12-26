@@ -25,13 +25,17 @@ It reports the same error for invalid UTF-8, unpaired surrogates and malformed m
 The next line starts a new message.
 
 Each message gets its own HTTP POST. The helper sends the original body and never follows redirects.
-It remembers the protocol version and any session id.
+The helper records the session id and protocol version after a successful reply.
+A rejected initialization or a late reply cannot replace a newer session.
+Discovery keeps the current session and protocol version.
 An HTTP 404 ends only the session that sent the request.
 For `2026-07-28`, send the request metadata in `params._meta`.
 The helper sends the method and target headers without a session id.
 
 The helper writes each JSON reply or server event on one line.
 It can post a response to a server request while the event stream stays open.
+The response uses that stream's session headers even during initialization.
+The helper reads each stream to the end, including events that follow the result.
 The transport limit of 64 MiB applies to each JSON body, event line and event payload.
 An event stream has no total size limit.
 A failed request gets error `-32603` with its original id.
@@ -58,7 +62,8 @@ The tests start a local TCP server and connect to the program through pipes.
 ## Package boundaries
 
 The only workspace dependency is `raktar_transport`.
-Its loopback socket lets the helper stream replies without the body limit or deadline of the buffered client.
+It supplies the reply size limit.
+The helper checks each loopback address and opens its own socket without a deadline.
 The helper uses the pinned MCP line framer and the JSON-RPC codec directly.
 The executable needs the environment, standard streams, threads, sockets, polling and a clock.
 Blood also requires the manifest to grant the filesystem, process and random capabilities of the HTTP dependencies.

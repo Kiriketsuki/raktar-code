@@ -1,7 +1,7 @@
 namespace raktar_tool_helper
 
 priv struct State {
-    session: Session = Session {},
+    routing: Routing = Routing {},
     credential: str,
 }
 
@@ -25,7 +25,7 @@ priv fn safe_id(bridge: Bridge, frame: Frame) -> bool {
 }
 
 priv fn prepare(bridge: Bridge, frame: Frame) -> PostHeaders fails { Failure } {
-    bridge.state.with_mutex { mut state => state.session.headers(frame)? }
+    bridge.state.with_mutex { mut state => prepare_headers(mut state.routing, frame)? }
 }
 
 priv fn request_head(call: Call) -> str fails { Failure } {
@@ -34,19 +34,8 @@ priv fn request_head(call: Call) -> str fails { Failure } {
     }
 }
 
-priv fn remember(call: Call, fields: http.ClientHeaders) fails { Failure } {
-    call.bridge.state.with_mutex { mut state =>
-        // A call from a replaced session can still finish. Only its result stays relevant.
-        if call.headers.session.is_empty() || call.headers.session == state.session.id {
-            let next = if call.frame.method == .Some("initialize") { Session {} } else { state.session.clone() }
-            next.accept(fields)?
-            state.session = move next
-        }
-    }
-}
-
 priv fn expire(call: Call) {
-    call.bridge.state.with_mutex { mut state => state.session.expire(call.headers) }
+    call.bridge.state.with_mutex { mut state => expire_session(mut state.routing, call.headers) }
 }
 
 priv fn write_line(text: str) needs { std.sys.Stdio } fails { Failure } {
@@ -62,14 +51,16 @@ priv fn report(bridge: Bridge, text: str) -> bool needs { std.sys.Stdio } {
 }
 
 // Record the negotiated version before the reader can act on the line we print.
-priv fn forward(bridge: Bridge, call: Frame, text: str) -> bool
+priv fn forward(call: Call, text: str) -> bool
     needs { std.sys.Stdio } fails { Failure } {
     let frame = inspect(text)?
     let line = one_line(text)
-    bridge.state.with_mutex { mut state =>
+    call.bridge.state.with_mutex { mut state =>
         if exposes(line, state.credential) { fail .Invalid }
-        state.session.answer(call, frame)
+        if !call.answered || frame.is_request() {
+            receive_frame(mut state.routing, call.headers, call.frame, call.received, frame)?
+        }
         write_line(line)?
     }
-    frame.answers(call)
+    frame.answers(call.frame)
 }

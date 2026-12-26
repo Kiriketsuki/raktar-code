@@ -48,7 +48,7 @@ priv fn loopback_reply(wire: str)
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) ?? fail .Connection
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) ?? fail .Connection
-    let endpoint = raktar_transport.loopback_http("http://127.0.0.1:$port/mcp") ?? fail .Connection
+    let endpoint = loopback_http("http://127.0.0.1:$port/mcp") ?? fail .Connection
     let socket = endpoint.connect() ?? fail .Connection
     defer socket.close()
     let call = Call { endpoint, bridge: new_bridge("fixture"), frame: inspect(PING)?, body: PING }
@@ -58,7 +58,7 @@ priv fn loopback_reply(wire: str)
     serve_reply(listener, wire)?
     let bytes = std.bytes.Bytes.new()
     let head = read_head(mut socket, mut bytes)?
-    read_body(mut socket, mut bytes, head, call)?
+    read_body(mut socket, mut bytes, head, mut call)?
 }
 
 test "05 A17 real HTTP accepts multiple JSON messages and an empty HTTP 202" {
@@ -86,5 +86,30 @@ test "05 A18 real HTTP detects incomplete bodies, broken streams and redirects" 
         assert (try loopback_reply("$HTTP_OK$EVENT_HEAD\r\n: quiet\n\n")) is .Err(.Connection)
         assert (try loopback_reply("HTTP/1.1 302 Found\r\nLocation: /other\r\n\r\n")) is .Err(.Status(302))
         assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "05 B68 deliver each SSE event after a result in the same sized body" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE\n\ndata: $NOTE\n\n"
+        let size = body.len()
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Content-Length: $size\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n$NOTE\n"
+    }
+}
+
+test "05 B68 deliver an unfinished final event at EOF after a complete answer" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE"
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Connection: close\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n"
+    }
+}
+
+test "05 B69 a broken stream after a complete result cannot fail the same request twice" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let body = "data: $OK\n\ndata: $NOTE\n\n"
+        loopback_reply("$HTTP_OK${EVENT_HEAD}Content-Length: 1000\r\n\r\n$body")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$NOTE\n"
     }
 }

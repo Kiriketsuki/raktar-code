@@ -1,4 +1,6 @@
-namespace raktar_transport
+namespace raktar_tool_helper
+
+priv const LOOPBACK_OCTET: u8 = 127
 
 // Streaming protocols own the lifetime of a reply. They need a socket without a deadline.
 pub struct LoopbackHttp {
@@ -15,26 +17,27 @@ priv fn valid_escapes(target: str) -> bool {
     true
 }
 
-priv fn loopback_ip(host: str) -> std.sys.IpAddr fails { ClientError } {
+priv fn loopback_ip(host: str) -> std.sys.IpAddr fails { StartupError } {
     // Pin localhost to the same IPv4 address as the listener. Never resolve a name.
     if host.eq_ignore_ascii_case("localhost") { return std.sys.SocketAddr.localhost(0).ip() }
-    if raktar_addresses.classify_host(host) != .Loopback { fail .InvalidRequest }
     if host.starts_with("[") && host.ends_with("]") {
-        let ip = std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) ?? fail .InvalidRequest
+        let ip = std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) ?? fail .Endpoint
+        if ip != std.sys.Ipv6Addr.LOCALHOST { fail .Endpoint }
         return .V6(ip)
     }
-    let ip = std.sys.Ipv4Addr.parse(host) ?? fail .InvalidRequest
+    let ip = std.sys.Ipv4Addr.parse(host) ?? fail .Endpoint
+    if ip.octets()[0] != LOOPBACK_OCTET { fail .Endpoint }
     .V4(ip)
 }
 
-pub fn loopback_http(address: str) -> LoopbackHttp fails { ClientError } {
-    if address.contains("#") { fail .InvalidRequest }
-    let url = http.parse_url(address) ?? fail .InvalidRequest
-    if !(url.scheme is .Http) || !valid_escapes(url.target) { fail .InvalidRequest }
+pub fn loopback_http(address: str) -> LoopbackHttp fails { StartupError } {
+    if address.contains("#") { fail .Endpoint }
+    let url = http.parse_url(address) ?? fail .Endpoint
+    if !(url.scheme is .Http) || !valid_escapes(url.target) { fail .Endpoint }
     // The generic parser maps an empty port to 80. Reject a truncated configuration.
-    let start = (address.find("://") ?? fail .InvalidRequest) + 3
+    let start = (address.find("://") ?? fail .Endpoint) + 3
     let end = std.bytes.find_byte2(address, start, address.len(), '/', '?')
-    if end == start || address.byte(end - 1) == ':' { fail .InvalidRequest }
+    if end == start || address.byte(end - 1) == ':' { fail .Endpoint }
     let ip = loopback_ip(url.host)?
     LoopbackHttp { destination: std.sys.SocketAddr.from_ip(ip, url.port), url }
 }

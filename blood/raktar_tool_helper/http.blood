@@ -48,7 +48,7 @@ priv struct Body {
     data: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-priv fn body_for(head: http.ReplyHead, call: Call) -> Body fails { Failure } {
+priv fn body_for(head: http.ReplyHead, mut call: Call) -> Body fails { Failure } {
     let headers = http.from_fetch_headers(head.headers) ?? fail .Connection
     let content = single(headers, TYPE_HEADER)? ?? ""
     let end = content.find(";") ?? content.len()
@@ -56,68 +56,57 @@ priv fn body_for(head: http.ReplyHead, call: Call) -> Body fails { Failure } {
     let stream = media.eq_ignore_ascii_case("text/event-stream")
     let accepted = head.status == ACCEPTED
     if !accepted && !stream && !media.eq_ignore_ascii_case("application/json") { fail .Connection }
-    remember(call, headers)?
+    call.received.accept(headers)?
     Body { stream, accepted }
 }
 
-priv fn deliver(call: Call, bytes: [u8]) -> bool needs { std.sys.Stdio } fails { Failure } {
+priv fn deliver(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {
     let text = std.bytes.to_str(bytes) ?? fail .Connection
-    forward(call.bridge, call.frame, text)?
+    if forward(call, text)? { call.answered = true }
 }
 
-priv fn forward_messages(call: Call, bytes: [u8], mut answered: bool) needs { std.sys.Stdio } fails { Failure } {
+priv fn messages(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {
     let input = std.json.Pull.with_surrogates(bytes, .Reject)
     while (input.next_doc() ?? fail .Connection) is .Some(kind) {
         if kind is .Array {
             input.enter_array() ?? fail .Connection
             while (input.next_elem_kind() ?? fail .Connection).is_some() {
                 let raw = input.read_raw() ?? fail .Connection
-                if deliver(call, raw)? { answered = true }
+                deliver(mut call, raw)?
             }
         } else {
             let raw = input.read_raw() ?? fail .Connection
-            if deliver(call, raw)? { answered = true }
+            deliver(mut call, raw)?
         }
     }
 }
 
-// Once a complete answer has reached stdout, a damaged tail cannot fail that request again.
-priv fn messages(call: Call, bytes: [u8]) -> bool needs { std.sys.Stdio } fails { Failure } {
-    let answered = false
-    try { forward_messages(call, bytes, mut answered)? } catch {
-        Failure.Output => fail .Output,
-        error => { if !answered { fail error } },
-    }
-    answered
-}
-
-priv fn Body.feed(mut body: Body, call: Call, bytes: [u8]) -> bool
+priv fn Body.feed(mut body: Body, mut call: Call, bytes: [u8])
     needs { std.sys.Stdio } fails { Failure } {
     if !body.stream {
         if bytes.len() > raktar_transport.MAX_REPLY_BYTES - body.data.len() { fail .Connection }
         body.data.push_bytes(bytes)
-        return false
+        return
     }
     let at = 0u64
     while body.events.next(bytes, mut at)? is .Some(event) {
-        if !event.is_empty() && messages(call, event)? { return true }
+        if !event.is_empty() { messages(mut call, event)? }
     }
-    false
 }
 
-priv fn Body.finish(mut body: Body, call: Call) needs { std.sys.Stdio } fails { Failure } {
+priv fn Body.finish(mut body: Body, mut call: Call) needs { std.sys.Stdio } fails { Failure } {
     if body.stream {
-        if body.events.finish()? is .Some(event) && messages(call, event)? { return }
+        if body.events.finish()? is .Some(event) && !event.is_empty() { messages(mut call, event)? }
     } else {
         if body.accepted && body.data.is_empty() { return }
-        if messages(call, body.data.view_of())? { return }
+        messages(mut call, body.data.view_of())?
     }
-    if !body.accepted && call.frame.is_request() { fail .Connection }
+    if !body.accepted && call.frame.is_request() && !call.answered { fail .Connection }
 }
 
-priv fn read_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: http.ReplyHead, call: Call)
+priv fn drain_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: http.ReplyHead, mut call: Call)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
-    let body = body_for(head, call)?
+    let body = body_for(head, mut call)?
     let decoder = http.ChunkedDecoder.new()
     let decoded = std.bytes.Bytes.new()
     let left = match head.framing {
@@ -130,11 +119,11 @@ priv fn read_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: htt
             decoded.clear()
             let used = decoder.feed(bytes.view_of(), mut decoded) ?? fail .Connection
             if used != bytes.len() { fail .Connection }
-            if body.feed(call, decoded.view_of())? { return }
+            body.feed(mut call, decoded.view_of())?
             if decoder.is_done() { break }
         } else {
             if bytes.len() > left { fail .Connection }
-            if body.feed(call, bytes.view_of())? { return }
+            body.feed(mut call, bytes.view_of())?
             if !(head.framing is .UntilClose) { left -= bytes.len() }
             if left == 0 { break }
         }
@@ -144,7 +133,16 @@ priv fn read_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: htt
             break
         }
     }
-    body.finish(call)?
+    body.finish(mut call)?
+}
+
+// A result ends the request. Later events still belong to the HTTP body.
+priv fn read_body(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head: http.ReplyHead, mut call: Call)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    try { drain_body(mut socket, mut bytes, head, mut call)? } catch {
+        Failure.Output => fail .Output,
+        error => { if !call.answered { fail error } },
+    }
 }
 
 priv fn exchange(mut call: Call)
@@ -158,5 +156,5 @@ priv fn exchange(mut call: Call)
     let bytes = std.bytes.Bytes.new()
     defer bytes.zeroize()
     let head = read_head(mut socket, mut bytes)?
-    read_body(mut socket, mut bytes, head, call)?
+    read_body(mut socket, mut bytes, head, mut call)?
 }

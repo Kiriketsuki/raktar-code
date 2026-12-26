@@ -6,14 +6,17 @@ priv const SESSION_ENDED: u16 = 404
 
 priv linear struct Call {
     bridge: Bridge,
-    endpoint: raktar_transport.LoopbackHttp,
+    endpoint: LoopbackHttp,
     frame: Frame,
     body: str,
     headers: PostHeaders = PostHeaders {},
+    received: Session = Session {},
+    answered: bool = false,
 }
 
 priv fn release_call(move call: Call) {
-    let Call { bridge, .. } = move call
+    let Call { bridge, headers, .. } = move call
+    bridge.state.with_mutex { mut state => finish_routes(mut state.routing, headers) }
     release_bridge(move bridge)
 }
 
@@ -30,7 +33,7 @@ priv fn worker(move call: Call) -> bool
     }
 }
 
-priv fn start(mut jobs: Vec<std.sys.Thread<bool>>, bridge: Bridge, endpoint: raktar_transport.LoopbackHttp,
+priv fn start(mut jobs: Vec<std.sys.Thread<bool>>, bridge: Bridge, endpoint: LoopbackHttp,
     move text: str) -> bool needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
     let .Ok(frame) = try inspect(text) else { return report(bridge, parse_error()) }
     if !safe_id(bridge, frame) { return report(bridge, parse_error()) }
@@ -62,7 +65,7 @@ priv fn collect(move jobs: Vec<std.sys.Thread<bool>>, mut success: bool) -> Vec<
     move live
 }
 
-priv fn run(bridge: Bridge, endpoint: raktar_transport.LoopbackHttp) -> bool
+priv fn run(bridge: Bridge, endpoint: LoopbackHttp) -> bool
     needs { std.sys.Stdio, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Ok(input) = try Lines.new() else { return false }
     let jobs = Vec.new_linear<std.sys.Thread<bool>>()

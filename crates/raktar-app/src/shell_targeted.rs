@@ -12,7 +12,7 @@ use raktar_client::{
 use crate::binding_shell_calls::{BindingShellCommand, run_binding_shell_command};
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::shell_call_helpers::{
-    FileDiffReadRequest, ShellCalls, start_answer_call, start_check_request,
+    FileDiffReadRequest, FileReadRequest, ShellCalls, start_answer_call, start_check_request,
     start_create_thread_call, start_delete_call, start_edit_queued_message_call,
     start_emergency_call, start_file_call, start_file_diff_call, start_history_page_call,
     start_local_agent_settings_update, start_mode_call, start_project_call,
@@ -26,6 +26,7 @@ use crate::shell_types::{FileContentReply, FileDiffReply, HistoryPageResult, emi
 const IDENTITY_MISMATCH_MESSAGE: &str = "the server identity changed before the command ran";
 
 pub(crate) enum ExpectedIdentity {
+    #[cfg(any(test, feature = "test-support"))]
     Any,
     Exact(Option<String>),
 }
@@ -83,18 +84,18 @@ macro_rules! reject_arms {
 }
 
 macro_rules! dispatch_calls {
-    ($sh:expr, $calls:expr, $ev:expr, $cmd:expr, { $($var:ident => $f:ident($field:ident)),+ $(,)? }, $rest:expr) => {
+    ($sh:expr, $id_opt:expr, $calls:expr, $ev:expr, $cmd:expr, { $($var:ident => $f:ident($field:ident)),+ $(,)? }, $rest:expr) => {
         match $cmd {
-            $(TargetedShellCommand::$var(id, input) => $f($sh, id, input, &mut $calls.$field, $ev),)+
+            $(TargetedShellCommand::$var(id, input) => $f($sh, $id_opt, id, input, &mut $calls.$field, $ev),)+
             other => $rest(other),
         }
     };
 }
 
 macro_rules! dispatch_misc {
-    ($sh:expr, $calls:expr, $ev:expr, $cmd:expr, { $($var:ident => $f:ident($field:ident)),+ $(,)? }, $rest:expr) => {
+    ($sh:expr, $id_opt:expr, $calls:expr, $ev:expr, $cmd:expr, { $($var:ident => $f:ident($field:ident)),+ $(,)? }, $rest:expr) => {
         match $cmd {
-            $(TargetedShellCommand::$var(id, input) => $f(&mut $calls.$field, $sh, $ev, id, input),)+
+            $(TargetedShellCommand::$var(id, input) => $f(&mut $calls.$field, $sh, $id_opt, $ev, id, input),)+
             other => $rest(other),
         }
     };
@@ -247,11 +248,12 @@ pub(crate) fn reject_targeted_command(
 
 pub(crate) fn dispatch_targeted_command(
     shell: &mut LocalConnectionShell,
+    expected_identity: Option<String>,
     command: TargetedShellCommand,
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) {
-    dispatch_calls!(shell, calls, events, command, {
+    dispatch_calls!(shell, expected_identity, calls, events, command, {
         CreateProject => start_project_call(project),
         AnswerApproval => start_answer_call(answer),
         SendMessage => start_send_call(send),
@@ -261,25 +263,27 @@ pub(crate) fn dispatch_targeted_command(
         RenameThread => start_rename_call(rename),
         DeleteThread => start_delete_call(delete),
         EmergencyStop => start_emergency_call(emergency),
-    }, |other| dispatch_misc_or_read(shell, other, calls, events));
+    }, |other| dispatch_misc_or_read(shell, expected_identity, other, calls, events));
 }
 
 fn dispatch_misc_or_read(
     shell: &mut LocalConnectionShell,
+    expected_identity: Option<String>,
     command: TargetedShellCommand,
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
 ) {
-    dispatch_misc!(shell, calls, events, command, {
+    dispatch_misc!(shell, expected_identity, calls, events, command, {
         UpdateLocalAgentSettings => start_local_agent_settings_update(settings),
         CheckRequest => start_check_request(check),
         SetThreadPermissionMode => start_mode_call(mode),
         RemoveQueuedMessage => start_remove_queued_message_call(remove_queue),
-    }, |other| dispatch_read_or_binding(shell, other, calls, events));
+    }, |other| dispatch_read_or_binding(shell, expected_identity, other, calls, events));
 }
 
 fn dispatch_read_or_binding(
     shell: &mut LocalConnectionShell,
+    expected_identity: Option<String>,
     command: TargetedShellCommand,
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
@@ -291,12 +295,17 @@ fn dispatch_read_or_binding(
             thread_id,
             first_message_id,
         } => shell.lookup_thread(thread_id, first_message_id),
-        T::ResetServerSettings(command_id) => {
-            start_server_settings_reset_call(&mut calls.reset_settings, shell, events, command_id)
-        }
+        T::ResetServerSettings(command_id) => start_server_settings_reset_call(
+            &mut calls.reset_settings,
+            shell,
+            expected_identity,
+            events,
+            command_id,
+        ),
         T::EditQueuedMessage(command_id, attempt_id, input) => start_edit_queued_message_call(
             &mut calls.edit_queue,
             shell,
+            expected_identity,
             events,
             command_id,
             attempt_id,
@@ -307,14 +316,16 @@ fn dispatch_read_or_binding(
             &mut calls.binding_save,
             &mut calls.binding_reset,
             shell,
+            expected_identity,
             events,
         ),
-        other => dispatch_file_or_binding(shell, other, calls, events),
+        other => dispatch_file_or_binding(shell, expected_identity, other, calls, events),
     }
 }
 
 fn dispatch_file_or_binding(
     shell: &mut LocalConnectionShell,
+    expected_identity: Option<String>,
     command: TargetedShellCommand,
     calls: &mut ShellCalls,
     events: &Sender<ShellEvent>,
@@ -327,15 +338,19 @@ fn dispatch_file_or_binding(
             file_path,
         } => start_file_call(
             shell,
-            read_id,
-            folder,
-            file_path,
+            expected_identity,
+            FileReadRequest {
+                read_id,
+                folder,
+                file_path,
+            },
             &mut calls.file,
             &mut calls.pending_file_reads,
             events,
         ),
         T::ReadFileDiff(req) => start_file_diff_call(
             shell,
+            expected_identity,
             req,
             &mut calls.diff,
             &mut calls.pending_file_diff_reads,
@@ -347,6 +362,7 @@ fn dispatch_file_or_binding(
             token,
         } => start_history_page_call(
             shell,
+            expected_identity,
             request_id,
             thread_id,
             token,

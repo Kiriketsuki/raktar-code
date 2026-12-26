@@ -156,7 +156,15 @@ async fn setup_connection(
     };
     let pass = http.request_pass(&session).await?.pass;
     let socket = Socket::open(&base_url, &pass).await?;
-    Ok((socket, SessionTarget { http, session }, identity))
+    Ok((
+        socket,
+        SessionTarget {
+            http,
+            session,
+            identity: identity.clone(),
+        },
+        identity,
+    ))
 }
 
 async fn read_card_identity(

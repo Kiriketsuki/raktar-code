@@ -4,55 +4,57 @@
 #[allow(dead_code)]
 #[path = "support/identity_relay.rs"]
 mod identity_relay;
+#[allow(dead_code)]
+#[path = "support/iso_servers.rs"]
+mod iso_servers;
 mod support;
+#[allow(dead_code)]
+#[path = "support/ws_spy.rs"]
+mod ws_spy;
 
 use std::{
     collections::BTreeMap,
-    path::Path,
-    pin::pin,
-    task::{Context, Poll, Waker},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, px, size};
+use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use identity_relay::{
-    POLL_STEP, PROJECT_ID, RealServer, SwitchRelay, THREAD_ID, WAIT_LIMIT, create_switch_launcher,
-    distinct_port, free_port, lock_tests, make_draft, seed_server_thread,
-    spawn_shell_from_launcher, start_raw_client, wait_client_identity,
+    PROJECT_ID, RealServer, SwitchRelay, THREAD_ID, WAIT_LIMIT, create_switch_launcher,
+    distinct_port, free_port, lock_tests, make_draft, run_future, spawn_shell_from_launcher,
+    start_raw_client, wait_client_identity,
+};
+use iso_servers::{
+    DRAFT_TEXT_A, IsoServers, LEAK_MSG_TEXT, LEAK_TITLE, MSG_ID_A, ROW_TEXT_A, TITLE_A,
+    assert_server_b_untouched, expect_mismatch, message_texts, open_live_window_on_a,
+    open_route_with_ready_agent, open_thread_a_live, poll_until, read_server_state, seed_pair,
+    send_all_five_for_identity, wait_shell_connected, wait_shell_event, wait_thread_phase,
 };
 use raktar_app::{
-    launcher::LocalServerLauncher,
-    main_window::{AppRuntime, install_quit_observer, open_main_window},
+    composer_host::CreateThreadCall,
+    main_window::shell_live_connection,
     route_view::Route,
-    send_machine::SendState,
+    send_machine::{SendRequest, SendState},
     shell_runner::{ShellEvent, ShellHandle},
-    startup_secret::StartupSecret,
     storage::{FileStateStore, LocalStateStore},
     thread_rename_model::RenameTarget,
-    window_placement::{Placement, PlacementTracker},
 };
 use raktar_client::{
-    AnswerApprovalRequestInput, ApprovalDecision, CatalogPhase, CatalogStreamEvent, ClientError,
-    ConnectionState, DeleteThreadInput, FailureReason, MessageDelivery, RenameThreadInput,
-    SendMessageInput, StopThreadInput, Subscription, ThreadPhase, ThreadStreamEvent,
+    CatalogPhase, ClientError, ConnectionClient, ConnectionState, CreateThreadInput,
+    CreateThreadMessage, CreateThreadReply, FailureReason, MessageDelivery, PermissionMode,
+    SendMessageInput, ThreadPhase, WorkStyle,
 };
-use serde_json::Value;
 use support::composer;
+use ws_spy::WsSpy;
 
-const WIN_W: i32 = 1_100;
-const WIN_H: i32 = 720;
-const TITLE_A: &str = "Server A Thread";
-const TITLE_B: &str = "Server B Thread";
-const MSG_ID_A: &str = "msg-iso-a";
-const MSG_ID_B: &str = "msg-iso-b";
-const ROW_TEXT_A: &str = "Original row on server A";
-const ROW_TEXT_B: &str = "Original row on server B";
+const SETTLE_AFTER_COMMANDS: Duration = Duration::from_millis(250);
 const DRAFT_ID_A: &str = "draft-case-1";
-const DRAFT_TEXT_A: &str = "Draft secret only for server A";
-const LEAK_MSG_TEXT: &str = "Leaked message from server A";
-const LEAK_TITLE: &str = "Leaked Title From A";
 const DUP_MSG_TEXT: &str = "Delivered once at new address";
+const SAME_DRAFT_TEXT: &str = "Draft delivered once at new address";
 
 macro_rules! check_mismatch {
     ($events:expr, $var:ident, $id:expr) => {{
@@ -64,280 +66,6 @@ macro_rules! check_mismatch {
     }};
 }
 
-struct IsoServers {
-    relay: Option<SwitchRelay>,
-    server_a: Option<RealServer>,
-    server_b: RealServer,
-    _dirs: [composer::TempDir; 5],
-    port_a: u16,
-    secret: StartupSecret,
-    env_a: String,
-    env_b: String,
-}
-
-fn seed_pair(
-    prefix: &str,
-    suffix: &str,
-    port: u16,
-    secret: &StartupSecret,
-    title: &str,
-    msg: (&str, &str),
-) -> (composer::TempDir, composer::TempDir, RealServer, String) {
-    let home = composer::TempDir::new(&format!("{prefix}-h{suffix}"));
-    let ws = composer::TempDir::new(&format!("{prefix}-w{suffix}"));
-    let server = RealServer::start(home.path(), port, secret);
-    let env = seed_server_thread(
-        &server.base_url(),
-        secret.clone(),
-        ws.path(),
-        &format!("p{suffix}"),
-        &format!("t{suffix}"),
-        title,
-        Some(msg),
-    );
-    (home, ws, server, env)
-}
-
-impl IsoServers {
-    fn start(prefix: &str) -> (Self, LocalServerLauncher) {
-        let sh = composer::TempDir::new(&format!("{prefix}-sh"));
-        let (pa, launcher) = (free_port(), create_switch_launcher(sh.path()));
-        let (pb, secret) = (distinct_port(pa), launcher.startup_secret());
-        let (ha, wa, sa, env_a) =
-            seed_pair(prefix, "a", pa, &secret, TITLE_A, (MSG_ID_A, ROW_TEXT_A));
-        let (hb, wb, sb, env_b) =
-            seed_pair(prefix, "b", pb, &secret, TITLE_B, (MSG_ID_B, ROW_TEXT_B));
-        assert_ne!(env_a, env_b);
-        let servers = Self {
-            _dirs: [ha, hb, wa, wb, sh],
-            port_a: pa,
-            server_a: Some(sa),
-            server_b: sb,
-            relay: None,
-            secret,
-            env_a,
-            env_b,
-        };
-        (servers, launcher)
-    }
-
-    fn bind_relay(&mut self) {
-        self.relay = Some(SwitchRelay::bind_first(self._dirs[4].path(), self.port_a));
-    }
-
-    fn switch_to_b(&mut self) {
-        self.relay
-            .as_mut()
-            .expect("relay bound")
-            .switch_to(self.server_b.port());
-    }
-}
-
-fn poll_until<R>(label: &str, mut step: impl FnMut() -> Option<R>) -> R {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    loop {
-        if let Some(value) = step() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
-        thread::sleep(POLL_STEP);
-    }
-}
-
-fn wait_window_until(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    label: &str,
-    mut done: impl FnMut(&mut VisualTestContext, AnyWindowHandle) -> bool,
-) {
-    let started = Instant::now();
-    poll_until(label, || {
-        composer::with_main_view(visual, window, |v, _, cx| v.poll_at(started.elapsed(), cx));
-        support::draw(visual);
-        done(visual, window).then_some(())
-    });
-}
-
-fn wait_shell_event(
-    shell: &ShellHandle,
-    label: &str,
-    mut hit: impl FnMut(&ShellEvent) -> bool,
-) -> Vec<ShellEvent> {
-    let mut all = Vec::new();
-    poll_until(label, || {
-        let batch = shell.drain_events();
-        let found = batch.iter().any(&mut hit);
-        all.extend(batch);
-        found.then(|| std::mem::take(&mut all))
-    })
-}
-
-fn read_first_event<E, R>(
-    mut sub: Subscription<E>,
-    pick: impl Fn(E) -> Option<R>,
-    label: &str,
-) -> R {
-    let mut cx = Context::from_waker(Waker::noop());
-    let value = poll_until(label, || match pin!(sub.next()).as_mut().poll(&mut cx) {
-        Poll::Ready(Some(event)) => pick(event),
-        Poll::Ready(None) => panic!("{label} stream closed"),
-        Poll::Pending => None,
-    });
-    let _ = sub.unsubscribe();
-    value
-}
-
-fn read_server_state(base_url: &str, secret: StartupSecret) -> (Vec<String>, Value) {
-    let (client, updates) = start_raw_client(base_url, secret);
-    let _ = wait_client_identity(&updates);
-    let cat = client.subscribe_catalog(None).expect("catalog");
-    let rows = read_first_event(
-        cat,
-        |e| match e {
-            CatalogStreamEvent::Snapshot(s) => Some(s.threads),
-            _ => None,
-        },
-        "cat",
-    );
-    let sub = client
-        .subscribe_thread(THREAD_ID, None, false)
-        .expect("thr");
-    let snap = read_first_event(
-        sub,
-        |e| match e {
-            ThreadStreamEvent::Snapshot(s) => Some(s.projection),
-            _ => None,
-        },
-        "thr",
-    );
-    client.shutdown().expect("shutdown inspect client");
-    let ids = rows
-        .iter()
-        .filter_map(|r| r.get("id")?.as_str().map(str::to_string))
-        .collect();
-    (ids, snap)
-}
-
-fn open_live_window_on_a(
-    cx: &mut TestAppContext,
-    servers: &mut IsoServers,
-    app_dir: &Path,
-    launcher: LocalServerLauncher,
-) -> (AnyWindowHandle, VisualTestContext) {
-    let placement = Placement {
-        x: 0,
-        y: 0,
-        width: WIN_W,
-        height: WIN_H,
-        maximized: false,
-    };
-    let shell = spawn_shell_from_launcher(launcher);
-    servers.bind_relay();
-    cx.update(|app| {
-        app.set_global(AppRuntime::new(
-            Some(shell),
-            PlacementTracker::new(placement),
-            Some(FileStateStore::new(app_dir)),
-            Instant::now(),
-        ));
-        install_quit_observer(app);
-        open_main_window(app);
-    });
-    cx.run_until_parked();
-    let window = cx.windows()[0];
-    let mut visual = VisualTestContext::from_window(window, cx);
-    visual.simulate_resize(size(px(WIN_W as f32), px(WIN_H as f32)));
-    support::activate(&mut visual);
-    let env_a = servers.env_a.clone();
-    wait_window_until(&mut visual, window, "catalog live on A", |vis, win| {
-        composer::with_main_view(vis, win, |v, _, _| {
-            v.connection_identity() == Some(env_a.as_str())
-                && v.environment_identity() == Some(env_a.as_str())
-                && v.route_view().catalog().phase == CatalogPhase::Live
-        })
-    });
-    composer::with_main_view(&mut visual, window, |v, _, cx| {
-        v.welcome_start_without_agent(cx)
-    });
-    support::draw(&mut visual);
-    (window, visual)
-}
-
-fn message_texts(projection: &Value) -> Vec<String> {
-    projection
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|i| i.get("body")?.get("text")?.as_str().map(str::to_string))
-        .collect()
-}
-
-fn assert_server_b_untouched(base_url: &str, secret: StartupSecret) {
-    let (ids, snap) = read_server_state(base_url, secret);
-    assert_eq!(ids, vec![THREAD_ID.to_string()]);
-    assert_eq!(snap["thread"]["title"].as_str(), Some(TITLE_B));
-    let texts = message_texts(&snap);
-    assert!(texts.iter().any(|t| t.contains(ROW_TEXT_B)));
-    assert!(
-        texts
-            .iter()
-            .all(|t| !t.contains(LEAK_MSG_TEXT) && !t.contains(DRAFT_TEXT_A))
-    );
-}
-
-fn wait_shell_connected(shell: &ShellHandle, expected_env: &str, label: &str) {
-    let target = expected_env.to_string();
-    let _ = wait_shell_event(
-        shell,
-        label,
-        |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state == ConnectionState::Connected && s.view.identity.as_deref() == Some(target.as_str())),
-    );
-}
-
-fn expect_mismatch<T>(result: Option<&Result<T, ClientError>>, label: &str) {
-    let err = result.expect(label).as_ref().err().expect(label);
-    assert_eq!(
-        err.reason(),
-        Some(FailureReason::EnvironmentMismatch),
-        "{label}"
-    );
-}
-
-fn send_all_five_for_identity(shell: &ShellHandle, env_a: &str) {
-    let (t, id) = (shell.for_identity(Some(env_a.to_string())), THREAD_ID);
-    let send = SendMessageInput {
-        thread_id: id.into(),
-        message_id: "m-leak".into(),
-        text: LEAK_MSG_TEXT.into(),
-        delivery: MessageDelivery::Automatic,
-    };
-    let ren = RenameThreadInput {
-        thread_id: id.into(),
-        title: LEAK_TITLE.into(),
-    };
-    let del = DeleteThreadInput {
-        thread_id: id.into(),
-    };
-    let stop = StopThreadInput {
-        thread_id: id.into(),
-    };
-    let ans = AnswerApprovalRequestInput {
-        thread_id: id.into(),
-        request_id: "req-1".into(),
-        decision: ApprovalDecision::Approve,
-    };
-    t.start_send_message("c-send".into(), send).expect("send");
-    t.start_rename_thread("c-rename".into(), ren)
-        .expect("rename");
-    t.start_delete_thread("c-delete".into(), del)
-        .expect("delete");
-    t.start_stop_thread("c-stop".into(), stop).expect("stop");
-    t.start_approval_answer("c-answer".into(), ans)
-        .expect("answer");
-}
-
-/// Case 2 (shell handle): all five targeted commands for env A fail after switching to B.
 #[test]
 fn case2_shell_for_identity_rejects_all_five_commands_after_switch() {
     let _guard = lock_tests();
@@ -369,34 +97,6 @@ fn case2_shell_for_identity_rejects_all_five_commands_after_switch() {
     shell.shutdown().expect("shutdown shell");
 }
 
-fn open_route_with_ready_agent(vis: &mut VisualTestContext, win: AnyWindowHandle, route: Route) {
-    composer::with_main_view(vis, win, |v, w, cx| v.open_route(route, w, cx));
-    support::agent::apply_environment_now(vis, win, support::agent::agent_environment("ready", 2));
-    support::draw(vis);
-}
-
-fn open_thread_a_live(vis: &mut VisualTestContext, win: AnyWindowHandle, env_a: &str) {
-    open_route_with_ready_agent(
-        vis,
-        win,
-        Route::Thread {
-            environment_id: env_a.into(),
-            thread_id: THREAD_ID.into(),
-        },
-    );
-    wait_window_until(vis, win, "thread A live", |vs, wn| {
-        composer::with_main_view(vs, wn, |v, _, _| {
-            v.route_view().thread().is_some_and(|d| {
-                d.thread_id == THREAD_ID
-                    && d.phase == ThreadPhase::Live
-                    && d.environment_id.as_deref() == Some(env_a)
-            })
-        })
-    });
-}
-
-/// Case 2 (live window): window still showing env A cannot mutate thread t1 on server B.
-/// Approval answer uses the same app_lifecycle::with_shell path and is covered above.
 #[gpui::test]
 fn case2_window_still_showing_a_cannot_mutate_server_b(cx: &mut TestAppContext) {
     let _guard = lock_tests();
@@ -405,7 +105,11 @@ fn case2_window_still_showing_a_cannot_mutate_server_b(cx: &mut TestAppContext) 
     let (window, mut visual) = open_live_window_on_a(cx, &mut servers, app_dir.path(), launcher);
     open_thread_a_live(&mut visual, window, &servers.env_a);
     servers.switch_to_b();
-    thread::sleep(Duration::from_millis(200));
+    let env_b = servers.env_b.clone();
+    poll_until("shell connected to B", || {
+        let live = cx.update(shell_live_connection);
+        (live == Some((ConnectionState::Connected, Some(env_b.clone())))).then_some(())
+    });
 
     composer::with_main_view(&mut visual, window, |v, _, cx| {
         v.replace_composer_text(LEAK_MSG_TEXT, cx)
@@ -421,26 +125,64 @@ fn case2_window_still_showing_a_cannot_mutate_server_b(cx: &mut TestAppContext) 
         v.request_thread_delete(THREAD_ID, win, cx);
         v.press_stop_current(cx);
     });
-    thread::sleep(Duration::from_millis(250));
+    thread::sleep(SETTLE_AFTER_COMMANDS);
     assert_server_b_untouched(&servers.server_b.base_url(), servers.secret.clone());
     cx.update(|app| app.shutdown());
 }
 
-/// Case 1: draft first send after A disconnects and switches to B never reaches B.
-#[gpui::test]
-fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestAppContext) {
-    let _guard = lock_tests();
-    let app_dir = composer::TempDir::new("iso-c1-app");
-    let (mut servers, launcher) = IsoServers::start("iso-c1");
+type CreateResult = (String, Result<CreateThreadReply, ClientError>);
+
+struct ClientCreateThreadCall {
+    client: Arc<ConnectionClient>,
+    expected_env: String,
+    tx: Sender<CreateResult>,
+}
+
+impl CreateThreadCall for ClientCreateThreadCall {
+    fn start_create_thread(&self, command_id: String, input: CreateThreadInput) {
+        let (client, env, tx) = (
+            Arc::clone(&self.client),
+            self.expected_env.clone(),
+            self.tx.clone(),
+        );
+        thread::spawn(move || {
+            let res = run_future(
+                client.for_identity(env).create_thread(&command_id, input),
+                "create_thread",
+            );
+            let _ = tx.send((command_id, res));
+        });
+    }
+}
+
+fn open_case1_draft_window(
+    cx: &mut TestAppContext,
+    env_a: &str,
+    call: ClientCreateThreadCall,
+) -> (composer::TempDir, AnyWindowHandle, VisualTestContext) {
     let mut drafts = BTreeMap::new();
     drafts.insert(
         DRAFT_ID_A.into(),
-        make_draft(DRAFT_ID_A, &servers.env_a, PROJECT_ID, DRAFT_TEXT_A),
+        make_draft(DRAFT_ID_A, env_a, PROJECT_ID, DRAFT_TEXT_A),
     );
-    FileStateStore::new(app_dir.path())
-        .save_drafts(&drafts)
-        .expect("save draft");
-    let (window, mut visual) = open_live_window_on_a(cx, &mut servers, app_dir.path(), launcher);
+    let (app_dir, window, mut visual) = composer::open_window(cx, "iso-c1-app", |d| {
+        FileStateStore::new(d.path())
+            .save_drafts(&drafts)
+            .expect("save draft");
+    });
+    let env = env_a.to_string();
+    composer::with_main_view(&mut visual, window, |v, _, cx| {
+        v.apply_shell_event(support::connected_snapshot(&env), Duration::ZERO, cx);
+        v.apply_shell_event(
+            ShellEvent::Catalog {
+                environment_id: Some(env),
+                data: composer::live_catalog(&[THREAD_ID]),
+            },
+            Duration::ZERO,
+            cx,
+        );
+        v.set_create_thread_call(Arc::new(call));
+    });
     open_route_with_ready_agent(
         &mut visual,
         window,
@@ -452,43 +194,68 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
         composer::composer_text(&mut visual, window).as_deref(),
         Some(DRAFT_TEXT_A)
     );
+    (app_dir, window, visual)
+}
 
+fn recv_create_result(rx: &Receiver<CreateResult>, label: &str) -> CreateResult {
+    rx.recv_timeout(WAIT_LIMIT).expect(label)
+}
+
+#[gpui::test]
+fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    let (mut servers, _launcher) = IsoServers::start("iso-c1");
+    let sa = servers.server_a.as_ref().expect("server a");
+    let (client, updates) = start_raw_client(&sa.base_url(), servers.secret.clone());
+    assert_eq!(wait_client_identity(&updates), servers.env_a);
+    let (client, (tx, rx)) = (Arc::new(client), mpsc::channel());
+    let call = ClientCreateThreadCall {
+        client: Arc::clone(&client),
+        expected_env: servers.env_a.clone(),
+        tx,
+    };
+    let (app_dir, window, mut visual) = open_case1_draft_window(cx, &servers.env_a, call);
     servers.server_a = None;
     support::press(&mut visual, "enter");
-    wait_window_until(&mut visual, window, "draft send started", |vis, win| {
-        composer::with_main_view(vis, win, |v, _, _| {
-            matches!(
-                v.draft_send_state(DRAFT_ID_A),
-                SendState::Sent(_) | SendState::Ended { .. }
-            )
-        })
+    let (cmd1, res1) = recv_create_result(&rx, "first create_thread break");
+    assert!(res1.is_err(), "first try must fail on connection break");
+    client.set_server_not_ready().expect("mark not ready");
+    composer::with_main_view(&mut visual, window, |v, _, cx| {
+        v.apply_create_thread_result(&cmd1, res1, cx);
+        assert!(matches!(
+            v.draft_send_state(DRAFT_ID_A),
+            SendState::Sent(SendRequest::Draft(ref req)) if req.retries_left == 1
+        ));
     });
-    servers.switch_to_b();
-    let env_b = servers.env_b.clone();
-    wait_window_until(&mut visual, window, "switched to B", |vis, win| {
-        composer::with_main_view(vis, win, |v, _, _| {
-            v.connection_identity() == Some(env_b.as_str())
-                && v.route_view().catalog().phase == CatalogPhase::Live
-        })
+    client
+        .set_server_ready_at(&servers.server_b.base_url())
+        .expect("switch to B");
+    assert_eq!(wait_client_identity(&updates), servers.env_b);
+    let (cmd2, res2) = recv_create_result(&rx, "retry create_thread mismatch");
+    assert_eq!(
+        res2.as_ref().err().and_then(ClientError::reason),
+        Some(FailureReason::EnvironmentMismatch)
+    );
+    composer::with_main_view(&mut visual, window, |v, _, cx| {
+        v.apply_create_thread_result(&cmd2, res2, cx);
     });
+    assert_eq!(
+        composer::composer_text(&mut visual, window).as_deref(),
+        Some(DRAFT_TEXT_A)
+    );
     assert_server_b_untouched(&servers.server_b.base_url(), servers.secret.clone());
     cx.update(|app| app.shutdown());
+    let saved = FileStateStore::new(app_dir.path()).load_drafts();
+    let draft = saved.get(DRAFT_ID_A).expect("draft kept");
+    assert!(draft.promotion_target.is_none());
+    assert!(!draft.promotion_started_this_run);
 }
 
-fn wait_thread_phase(shell: &ShellHandle, env: &str, phase: ThreadPhase, label: &str) {
-    let target = env.to_string();
-    let _ = wait_shell_event(
-        shell,
-        label,
-        |e| matches!(e, ShellEvent::Thread(Some(d)) if d.environment_id.as_deref() == Some(target.as_str()) && d.phase == phase),
-    );
-}
-
-/// Case 4: opening a cached thread while disconnected does not subscribe on server B.
 #[test]
 fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
     let _guard = lock_tests();
     let (mut servers, launcher) = IsoServers::start("iso-c4");
+    let spy = WsSpy::start(servers.server_b.port());
     let shell = spawn_shell_from_launcher(launcher);
     servers.bind_relay();
     wait_shell_connected(&shell, &servers.env_a, "connected A");
@@ -504,54 +271,111 @@ fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
         |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state != ConnectionState::Connected),
     );
     shell.set_thread(Some(THREAD_ID.into())).expect("reopen");
-    wait_thread_phase(&shell, &servers.env_a, ThreadPhase::Held, "held A cache");
-    servers.switch_to_b();
+    let env_a = servers.env_a.clone();
+    let held_events = wait_shell_event(&shell, "held A cache", |e| {
+        matches!(
+            e,
+            ShellEvent::Thread(Some(d))
+                if d.environment_id.as_deref() == Some(env_a.as_str())
+                    && d.phase == ThreadPhase::Held
+        )
+    });
+    assert!(held_events.iter().all(|e| {
+        !matches!(e, ShellEvent::Thread(Some(d)) if d.phase == ThreadPhase::Synchronizing)
+    }));
+    servers.switch_to_port(spy.port());
     let env_b = servers.env_b.clone();
     let events = wait_shell_event(&shell, "catalog live on B", |e| {
-        matches!(e, ShellEvent::Catalog { environment_id, data }
-            if environment_id.as_deref() == Some(env_b.as_str())
-                && data.phase == CatalogPhase::Live)
+        matches!(
+            e,
+            ShellEvent::Catalog { environment_id, data }
+                if environment_id.as_deref() == Some(env_b.as_str())
+                    && data.phase == CatalogPhase::Live
+        )
     });
     assert!(
         events
             .iter()
             .all(|e| !matches!(e, ShellEvent::Thread(Some(_))))
     );
+    assert_eq!(spy.thread_subscribes(), 0);
     shell.shutdown().expect("shutdown shell");
 }
 
-fn send_repeated_and_count(
-    shell: &ShellHandle,
-    env_a: &str,
-    url: &str,
-    secret: StartupSecret,
-) -> usize {
-    let input = SendMessageInput {
-        thread_id: THREAD_ID.into(),
-        message_id: "msg-dup-1".into(),
-        text: DUP_MSG_TEXT.into(),
-        delivery: MessageDelivery::Automatic,
-    };
-    let t = shell.for_identity(Some(env_a.to_string()));
-    t.start_send_message("cmd-dup-1".into(), input.clone())
-        .expect("first send");
-    t.start_send_message("cmd-dup-1".into(), input)
-        .expect("repeat send");
-    let mut ok = 0usize;
-    let _ = wait_shell_event(shell, "two send replies", |e| {
-        ok += usize::from(
-            matches!(e, ShellEvent::SendMessage { command_id, result } if command_id == "cmd-dup-1" && result.is_ok()),
-        );
-        ok >= 2
-    });
-    let (_, snap) = read_server_state(url, secret);
-    message_texts(&snap)
-        .iter()
-        .filter(|s| s.as_str() == DUP_MSG_TEXT)
-        .count()
+fn same_draft_input() -> CreateThreadInput {
+    CreateThreadInput {
+        thread_id: Some("t-same-draft".into()),
+        project_id: PROJECT_ID.into(),
+        title: "Same Identity Draft".into(),
+        provider_id: "local-acp".into(),
+        model: "default".into(),
+        permission_mode: PermissionMode::Unrestricted,
+        work_style: WorkStyle::NormalWork,
+        first_message: Some(CreateThreadMessage {
+            message_id: Some("msg-same-draft".into()),
+            text: SAME_DRAFT_TEXT.into(),
+        }),
+    }
 }
 
-/// Check 2: same identity at a new address keeps cache and delivers a repeated send once.
+fn send_pair_for_same_identity(shell: &ShellHandle, env_a: &str) {
+    let t = shell.for_identity(Some(env_a.to_string()));
+    t.start_send_message(
+        "cmd-same-send".into(),
+        SendMessageInput {
+            thread_id: THREAD_ID.into(),
+            message_id: "msg-dup-1".into(),
+            text: DUP_MSG_TEXT.into(),
+            delivery: MessageDelivery::Automatic,
+        },
+    )
+    .expect("same send");
+    t.start_create_thread("cmd-same-draft".into(), same_draft_input())
+        .expect("same draft");
+}
+
+fn wait_same_pair_and_live_cache(shell: &ShellHandle) -> Vec<ShellEvent> {
+    let (mut send_ok, mut draft_ok, mut live_again) = (false, false, false);
+    wait_shell_event(shell, "both commands and live cache", |e| {
+        send_ok |= matches!(e, ShellEvent::SendMessage { command_id, result } if command_id == "cmd-same-send" && result.is_ok());
+        draft_ok |= matches!(e, ShellEvent::CreateThread { command_id, result } if command_id == "cmd-same-draft" && result.is_ok());
+        live_again |= matches!(e, ShellEvent::Thread(Some(d)) if d.phase == ThreadPhase::Live);
+        send_ok && draft_ok && live_again
+    })
+}
+
+fn wait_repeated_pair(shell: &ShellHandle) {
+    let (mut send_n, mut draft_n) = (0usize, 0usize);
+    let _ = wait_shell_event(shell, "repeated commands ok", |e| {
+        send_n += usize::from(
+            matches!(e, ShellEvent::SendMessage { command_id, result } if command_id == "cmd-same-send" && result.is_ok()),
+        );
+        draft_n += usize::from(
+            matches!(e, ShellEvent::CreateThread { command_id, result } if command_id == "cmd-same-draft" && result.is_ok()),
+        );
+        send_n >= 1 && draft_n >= 1
+    });
+}
+
+fn assert_same_identity_server_state(
+    base_url: &str,
+    secret: raktar_app::startup_secret::StartupSecret,
+) {
+    let (ids, snap) = read_server_state(base_url, secret);
+    assert_eq!(
+        ids.iter()
+            .filter(|id| id.as_str() == "t-same-draft")
+            .count(),
+        1
+    );
+    let texts = message_texts(&snap);
+    assert!(texts.iter().any(|t| t.as_str() == ROW_TEXT_A));
+    assert_eq!(
+        texts.iter().filter(|t| t.as_str() == DUP_MSG_TEXT).count(),
+        1
+    );
+}
+
 #[test]
 fn check2_same_identity_new_address_keeps_cache_and_delivers_send_once() {
     let _guard = lock_tests();
@@ -572,21 +396,24 @@ fn check2_same_identity_new_address_keeps_cache_and_delivers_send_once() {
     shell
         .set_thread(Some(THREAD_ID.into()))
         .expect("set thread");
+    wait_thread_phase(&shell, &env_a, ThreadPhase::Live, "thread live port A");
+    drop(s1);
     let _ = wait_shell_event(
         &shell,
-        "thread live port A",
-        |e| matches!(e, ShellEvent::Thread(Some(d)) if d.phase == ThreadPhase::Live),
+        "disconnected",
+        |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state != ConnectionState::Connected),
     );
-    drop(s1);
+    send_pair_for_same_identity(&shell, &env_a);
     let s2 = RealServer::start(home.path(), pb, &secret);
     relay.switch_to(pb);
-    let _ = wait_shell_event(&shell, "process ended on switch", |e| {
-        matches!(e, ShellEvent::ProcessEnded)
-    });
-    wait_shell_connected(&shell, &env_a, "connected port B");
-    assert_eq!(
-        send_repeated_and_count(&shell, &env_a, &s2.base_url(), secret),
-        1
+    let events = wait_same_pair_and_live_cache(&shell);
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, ShellEvent::Thread(None)))
     );
+    send_pair_for_same_identity(&shell, &env_a);
+    wait_repeated_pair(&shell);
+    assert_same_identity_server_state(&s2.base_url(), secret);
     shell.shutdown().expect("shutdown shell");
 }

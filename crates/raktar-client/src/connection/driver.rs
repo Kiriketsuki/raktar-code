@@ -120,7 +120,7 @@ impl ConnectionLoop {
     }
 
     fn publish(&mut self) {
-        self.publish_signal(false);
+        self.publish_signal(None, None);
         let update = self.supervisor.update();
         if self.last_update.as_ref() == Some(&update) {
             return;
@@ -132,7 +132,11 @@ impl ConnectionLoop {
         self.last_update = Some(update);
     }
 
-    fn publish_signal(&mut self, address_changed: bool) {
+    fn publish_signal(
+        &mut self,
+        next_address_generation: Option<u64>,
+        next_attempt_failure: Option<Option<ClientError>>,
+    ) {
         let ready = self.supervisor.state() == ConnectionState::Connected
             && self.socket.is_some()
             && self.session.is_some();
@@ -141,12 +145,15 @@ impl ConnectionLoop {
             .then(|| self.supervisor.update().failure)
             .flatten();
         let current = self.signal.borrow().clone();
-        let address_generation = current
-            .address_generation
-            .saturating_add(u64::from(address_changed));
-        if !address_changed
-            && current.ready == ready
+        let address_generation = next_address_generation.unwrap_or(current.address_generation);
+        let address_unconfirmed =
+            !ready && (next_address_generation.is_some() || current.address_unconfirmed);
+        let attempt_failure = next_attempt_failure.unwrap_or(current.attempt_failure);
+        if current.ready == ready
+            && current.address_generation == address_generation
+            && current.address_unconfirmed == address_unconfirmed
             && current.target == target
+            && current.attempt_failure == attempt_failure
             && current.failure == failure
         {
             return;
@@ -155,7 +162,9 @@ impl ConnectionLoop {
             ready,
             generation: current.generation.saturating_add(1),
             address_generation,
+            address_unconfirmed,
             target,
+            attempt_failure,
             failure,
         };
         let _ = self.signal.send_replace(next);
@@ -165,12 +174,16 @@ impl ConnectionLoop {
         match control {
             Some(ClientControl::Retry) => self.on_retry(),
             Some(ClientControl::ServerNotReady) => self.on_server_ready(false),
-            Some(ClientControl::ServerAddress { base_url, http }) => {
-                self.on_server_address(base_url, http);
-            }
-            Some(ClientControl::ServerReadyAt { base_url, http }) => {
-                self.on_server_ready_at(base_url, http);
-            }
+            Some(ClientControl::ServerAddress {
+                base_url,
+                http,
+                address_generation: addr_gen,
+            }) => self.on_server_address(base_url, http, addr_gen),
+            Some(ClientControl::ServerReadyAt {
+                base_url,
+                http,
+                address_generation: addr_gen,
+            }) => self.on_server_ready_at(base_url, http, addr_gen),
             Some(ClientControl::Shutdown) | None => self.alive = false,
             Some(ClientControl::Command(request)) => self.on_command(request),
             Some(ClientControl::Read(request)) => self.on_read(request),
@@ -179,21 +192,25 @@ impl ConnectionLoop {
         }
     }
 
+    fn bound_identity(&self, expected: Option<String>) -> Option<String> {
+        expected
+            .or_else(|| self.session.as_ref().map(|target| target.identity.clone()))
+            .or_else(|| self.supervisor.update().identity)
+    }
+
     fn on_command(&mut self, request: CommandRequest) {
+        let bound_identity = self.bound_identity(request.expected_identity.clone());
         let start = self.signal.borrow().address_generation;
         let signals = self.signal.subscribe();
-        tokio::spawn(run_command(
-            request,
-            signals,
-            SEND_MESSAGE_TIME_LIMIT,
-            start,
-        ));
+        let limit = SEND_MESSAGE_TIME_LIMIT;
+        tokio::spawn(run_command(request, bound_identity, signals, limit, start));
     }
 
     fn on_read(&mut self, request: ReadRequest) {
+        let bound_identity = self.bound_identity(request.expected_identity.clone());
         let start = self.signal.borrow().address_generation;
         let signals = self.signal.subscribe();
-        tokio::spawn(run_read(request, signals, start));
+        tokio::spawn(run_read(request, bound_identity, signals, start));
     }
 
     pub(super) async fn on_subscribe(&mut self, entry: SubscriptionEntry) {
@@ -262,20 +279,24 @@ impl ConnectionLoop {
         }
     }
 
+    fn reset_connection(&mut self, clear_session: bool) {
+        if let Some(handle) = self.attempt.take() {
+            handle.abort();
+        }
+        self.socket = None;
+        if clear_session {
+            self.session = None;
+        }
+        self.set_profile_stamp(None);
+        close_all_subscriptions(&mut self.subscriptions);
+    }
+
     fn on_retry(&mut self) {
         let previous = self.supervisor.state();
         let (next, effect) = self.supervisor.clone().on_manual_retry(Instant::now());
         self.supervisor = next;
         if effect == SupervisorEffect::StartAttempt {
-            if let Some(handle) = self.attempt.take() {
-                handle.abort();
-            }
-            self.socket = None;
-            self.set_profile_stamp(None);
-            close_all_subscriptions(&mut self.subscriptions);
-            if previous == ConnectionState::Failed {
-                self.session = None;
-            }
+            self.reset_connection(previous == ConnectionState::Failed);
             self.start_attempt();
         }
         self.publish();
@@ -303,75 +324,64 @@ impl ConnectionLoop {
         let (next, effect) = self.supervisor.clone().on_server_ready(ready);
         self.supervisor = next;
         if !ready {
-            if let Some(handle) = self.attempt.take() {
-                handle.abort();
-            }
-            self.socket = None;
-            self.session = None;
-            self.set_profile_stamp(None);
-            close_all_subscriptions(&mut self.subscriptions);
+            self.reset_connection(true);
             self.publish();
             return;
         }
         if effect == SupervisorEffect::StartAttempt {
-            if let Some(handle) = self.attempt.take() {
-                handle.abort();
-            }
-            self.socket = None;
-            self.set_profile_stamp(None);
-            close_all_subscriptions(&mut self.subscriptions);
+            self.reset_connection(false);
             self.start_attempt();
         }
         self.publish();
     }
 
-    fn on_server_address(&mut self, base_url: String, http: HttpClient) {
+    fn on_server_address(&mut self, base_url: String, http: HttpClient, address_generation: u64) {
         if self.base_url == base_url {
             return;
         }
         self.base_url = base_url;
         self.http = http;
-        if let Some(handle) = self.attempt.take() {
-            handle.abort();
-        }
         self.kept_identity = Arc::new(std::sync::Mutex::new(None));
-        self.socket = None;
-        self.session = None;
-        self.set_profile_stamp(None);
-        close_all_subscriptions(&mut self.subscriptions);
-        self.supervisor = self.supervisor.clone().on_address_change();
+        self.reset_connection(true);
+        self.supervisor = self
+            .supervisor
+            .clone()
+            .on_address_change_with_generation(address_generation);
         if self.server_ready {
             self.start_attempt();
         }
-        self.publish_signal(true);
+        self.publish_signal(Some(address_generation), Some(None));
         self.publish();
     }
 
-    fn on_server_ready_at(&mut self, base_url: String, http: HttpClient) {
-        self.on_server_address(base_url, http);
+    fn on_server_ready_at(&mut self, base_url: String, http: HttpClient, address_generation: u64) {
+        self.on_server_address(base_url, http, address_generation);
         self.on_server_ready(true);
     }
 
     async fn on_attempt_finished(&mut self, result: Result<AttemptResult, tokio::task::JoinError>) {
         self.attempt = None;
-        match result {
+        let attempt_failure = match result {
             Ok(Ok(ready)) => {
                 self.session = Some(ready.target);
                 self.socket = Some(ready.socket);
                 self.set_profile_stamp(ready.profile_stamp);
                 self.supervisor = self.supervisor.clone().on_connected(Instant::now());
                 self.send_subscription_frames().await;
+                Some(None)
             }
-            Ok(Err(error)) => {
-                self.fail_attempt(error);
+            other => {
+                let error = match other {
+                    Ok(Err(error)) => error,
+                    _ => ClientError::runtime(ATTEMPT_STOPPED_MESSAGE),
+                };
+                self.fail_attempt(error.clone());
                 close_all_subscriptions(&mut self.subscriptions);
+                Some(Some(error))
             }
-            Err(_) => {
-                self.fail_attempt(ClientError::runtime(ATTEMPT_STOPPED_MESSAGE));
-                close_all_subscriptions(&mut self.subscriptions);
-            }
-        }
+        };
         self.refresh_identity();
+        self.publish_signal(None, attempt_failure);
         self.publish();
     }
 
@@ -414,31 +424,24 @@ impl ConnectionLoop {
         name: &'static str,
         request: &SubscribeRequest,
     ) -> Result<(), ClientError> {
-        let guard = self.timing.ping_guard;
         let Some(socket) = self.socket.as_mut() else {
             return Ok(());
         };
-        match tokio::time::timeout(guard, socket.subscribe(id, name, request)).await {
-            Ok(result) => result,
-            Err(_) => Err(ClientError::transport(
-                FailureReason::TimeLimit,
-                SOCKET_WRITE_TIME_LIMIT_MESSAGE,
-            )),
-        }
+        let timed =
+            tokio::time::timeout(self.timing.ping_guard, socket.subscribe(id, name, request));
+        timed
+            .await
+            .unwrap_or_else(|_| Err(write_limit_error(SOCKET_WRITE_TIME_LIMIT_MESSAGE)))
     }
 
     async fn socket_send(&mut self, envelope: &Envelope) -> Result<(), ClientError> {
-        let guard = self.timing.ping_guard;
         let Some(socket) = self.socket.as_mut() else {
             return Ok(());
         };
-        match tokio::time::timeout(guard, socket.send(envelope)).await {
-            Ok(result) => result,
-            Err(_) => Err(ClientError::transport(
-                FailureReason::TimeLimit,
-                SOCKET_WRITE_TIME_LIMIT_MESSAGE,
-            )),
-        }
+        let timed = tokio::time::timeout(self.timing.ping_guard, socket.send(envelope));
+        timed
+            .await
+            .unwrap_or_else(|_| Err(write_limit_error(SOCKET_WRITE_TIME_LIMIT_MESSAGE)))
     }
 
     fn fail_attempt(&mut self, error: ClientError) {
@@ -476,10 +479,8 @@ impl ConnectionLoop {
     }
 
     fn drop_socket(&mut self, error: ClientError) {
-        self.supervisor = self
-            .supervisor
-            .clone()
-            .on_drop(Instant::now(), error, system_random());
+        let sup = self.supervisor.clone();
+        self.supervisor = sup.on_drop(Instant::now(), error, system_random());
     }
 
     pub(super) async fn on_deadline(&mut self) {
@@ -499,7 +500,6 @@ impl ConnectionLoop {
         if previous == ConnectionState::Connected
             && self.supervisor.state() != ConnectionState::Connected
         {
-            // The idle close shuts the socket before the next attempt.
             self.socket = None;
             self.set_profile_stamp(None);
             close_all_subscriptions(&mut self.subscriptions);
@@ -508,23 +508,21 @@ impl ConnectionLoop {
     }
 
     async fn send_ping(&mut self) {
-        let result = match self.socket.as_mut() {
-            Some(socket) => {
-                match tokio::time::timeout(self.timing.ping_guard, socket.send_ping()).await {
-                    Ok(result) => result,
-                    Err(_) => Err(ClientError::transport(
-                        FailureReason::TimeLimit,
-                        PING_TIME_LIMIT_MESSAGE,
-                    )),
-                }
-            }
-            None => return,
+        let Some(socket) = self.socket.as_mut() else {
+            return;
         };
+        let result = tokio::time::timeout(self.timing.ping_guard, socket.send_ping())
+            .await
+            .unwrap_or_else(|_| Err(write_limit_error(PING_TIME_LIMIT_MESSAGE)));
         if let Err(error) = result {
             self.socket = None;
             self.drop_socket_and_subscriptions(error);
         }
     }
+}
+
+fn write_limit_error(message: &'static str) -> ClientError {
+    ClientError::transport(FailureReason::TimeLimit, message)
 }
 
 fn profile_stamp_from_envelope(envelope: &Envelope) -> Option<Option<ProfileStamp>> {
@@ -539,11 +537,8 @@ fn profile_stamp_from_envelope(envelope: &Envelope) -> Option<Option<ProfileStam
         EnvelopeKind::Update => {
             let update =
                 serde_json::from_value::<EnvironmentUpdate>(envelope.payload.clone()).ok()?;
-            if update.part == EnvironmentPart::EnvironmentProfile {
-                Some(ProfileStamp::from_environment_profile(&update.value))
-            } else {
-                None
-            }
+            (update.part == EnvironmentPart::EnvironmentProfile)
+                .then(|| ProfileStamp::from_environment_profile(&update.value))
         }
         _ => None,
     }

@@ -4731,6 +4731,7 @@ dependencies = [
  "jiff 0.2.46",
  "png",
  "pulldown-cmark",
+ "raktar-app",
  "raktar-client",
  "raktar-launch",
  "raktar-store",

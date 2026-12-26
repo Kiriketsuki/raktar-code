@@ -156,6 +156,7 @@ fn shell_with_env_b_update() -> (LocalConnectionShell, ShellSnapshot) {
             failure: None,
             retry_delay: None,
             identity: Some("env-b".to_string()),
+            address_generation: 0,
         })
         .expect("send env-b update");
     let snap = snapshot(&shell);

@@ -90,6 +90,7 @@ pub fn connected_snapshot_optional(identity: Option<&str>) -> ShellEvent {
         failure: None,
         retry_delay: None,
         identity: identity.map(str::to_string),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

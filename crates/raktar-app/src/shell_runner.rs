@@ -1,17 +1,23 @@
 //! Background worker that keeps the blocking shell calls off the frame path.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use raktar_client::ConnectionState;
+#[cfg(any(test, feature = "test-support"))]
 use raktar_client::{
-    AnswerApprovalRequestInput, AnswerApprovalRequestReply, CheckRequestInput, CheckRequestReply,
-    ClientError, CreateProjectInput, CreateThreadInput, CreateThreadReply, DeleteThreadInput,
-    DeleteThreadReply, EditQueuedMessageInput, EditQueuedMessageReply, EmergencyStopInput,
-    EmergencyStopReply, LocalAgentSettingsReply, LocalAgentSettingsUpdate,
-    RemoveQueuedMessageInput, RemoveQueuedMessageReply, RenameThreadInput, RenameThreadReply,
-    SendMessageInput, SendMessageReply, ServerSettingsResetReply, SetThreadPermissionModeInput,
-    SetThreadPermissionModeReply, StopThreadInput, StopThreadReply, VisitThreadInput,
+    AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
+    DeleteThreadInput, EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate,
+    RemoveQueuedMessageInput, RenameThreadInput, SendMessageInput, SetThreadPermissionModeInput,
+    StopThreadInput, VisitThreadInput,
+};
+use raktar_client::{
+    AnswerApprovalRequestReply, CheckRequestReply, ClientError, CreateThreadReply,
+    DeleteThreadReply, EditQueuedMessageReply, EmergencyStopInput as EventEmergencyStopInput,
+    EmergencyStopReply, LocalAgentSettingsReply, RemoveQueuedMessageReply, RenameThreadReply,
+    SendMessageReply, ServerSettingsResetReply, SetThreadPermissionModeReply, StopThreadReply,
     VisitThreadReply,
 };
 
@@ -21,9 +27,11 @@ use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
+#[cfg(any(test, feature = "test-support"))]
+use crate::shell_call_helpers::FileDiffReadRequest;
 use crate::shell_call_helpers::{
-    FileDiffReadRequest, ShellCalls, fail_pending_file_diff_reads, fail_pending_file_reads,
-    fail_pending_history_reads, poll_calls,
+    ShellCalls, fail_pending_file_diff_reads, fail_pending_file_reads, fail_pending_history_reads,
+    poll_calls,
 };
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
 pub use crate::shell_targeted::TargetedShellHandle;
@@ -118,7 +126,7 @@ pub enum ShellEvent {
     },
     EmergencyStop {
         command_id: String,
-        input: EmergencyStopInput,
+        input: EventEmergencyStopInput,
         result: Result<EmergencyStopReply, ClientError>,
     },
     FileContent {
@@ -162,10 +170,14 @@ pub(crate) enum ShellCommand {
     },
 }
 
+type LiveConnectionState = Arc<Mutex<(ConnectionState, Option<String>)>>;
+
 /// Handle to the shell worker thread.
 pub struct ShellHandle {
     commands: Sender<ShellCommand>,
     events: Receiver<ShellEvent>,
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    live_state: LiveConnectionState,
     join: Option<JoinHandle<()>>,
     quit_sent: bool,
 }
@@ -174,16 +186,31 @@ impl ShellHandle {
     pub fn spawn(shell: LocalConnectionShell, origin: Instant) -> Result<Self, ShellWorkerError> {
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
+        let live_state = Arc::new(Mutex::new((
+            shell.view().state,
+            shell.view().identity.clone(),
+        )));
+        let worker_live = Arc::clone(&live_state);
         let join = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_string())
-            .spawn(move || run_worker(shell, origin, event_sender, command_receiver))
+            .spawn(move || run_worker(shell, origin, event_sender, command_receiver, worker_live))
             .map_err(|_| ShellWorkerError::ThreadFailed)?;
         Ok(Self {
             commands: command_sender,
             events: event_receiver,
+            live_state,
             join: Some(join),
             quit_sent: false,
         })
+    }
+
+    /// Return the latest worker connection state and identity without draining events.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn live_connection(&self) -> (ConnectionState, Option<String>) {
+        self.live_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Drain the events received since the previous poll.
@@ -210,6 +237,7 @@ impl ShellHandle {
         TargetedShellHandle::new(self, expected_identity)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn send_any(&self, action: TargetedShellCommand) -> Result<(), ShellWorkerError> {
         self.send_command(ShellCommand::Targeted {
             expected_identity: ExpectedIdentity::Any,
@@ -218,10 +246,12 @@ impl ShellHandle {
     }
 
     /// Ask the worker to open one thread subscription or close the open one.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_thread(&self, thread_id: Option<String>) -> Result<(), ShellWorkerError> {
         self.send_any(TargetedShellCommand::SetThread(thread_id))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_project_create(
         &self,
         command_id: String,
@@ -230,6 +260,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::CreateProject(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_approval_answer(
         &self,
         command_id: String,
@@ -238,6 +269,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::AnswerApproval(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_send_message(
         &self,
         command_id: String,
@@ -246,6 +278,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::SendMessage(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_create_thread(
         &self,
         command_id: String,
@@ -254,6 +287,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::CreateThread(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn lookup_thread(
         &self,
         thread_id: String,
@@ -265,6 +299,7 @@ impl ShellHandle {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_thread_visit(
         &self,
         command_id: String,
@@ -273,6 +308,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::VisitThread(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_local_agent_settings_update(
         &self,
         command_id: String,
@@ -283,10 +319,12 @@ impl ShellHandle {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_server_settings_reset(&self, command_id: String) -> Result<(), ShellWorkerError> {
         self.send_any(TargetedShellCommand::ResetServerSettings(command_id))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn request_check(
         &self,
         command_id: String,
@@ -295,6 +333,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::CheckRequest(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_set_thread_permission_mode(
         &self,
         command_id: String,
@@ -305,6 +344,7 @@ impl ShellHandle {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_edit_queued_message(
         &self,
         command_id: String,
@@ -316,6 +356,7 @@ impl ShellHandle {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_remove_queued_message(
         &self,
         command_id: String,
@@ -324,6 +365,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::RemoveQueuedMessage(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_stop_thread(
         &self,
         command_id: String,
@@ -332,6 +374,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::StopThread(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_rename_thread(
         &self,
         command_id: String,
@@ -340,6 +383,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::RenameThread(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_delete_thread(
         &self,
         command_id: String,
@@ -348,6 +392,7 @@ impl ShellHandle {
         self.send_any(TargetedShellCommand::DeleteThread(command_id, input))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_emergency_stop(
         &self,
         command_id: String,
@@ -357,6 +402,7 @@ impl ShellHandle {
     }
 
     /// Start one File content read without blocking the worker loop.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_file_content_read(
         &self,
         read_id: u64,
@@ -371,6 +417,7 @@ impl ShellHandle {
     }
 
     /// Start one File diff read without blocking the worker loop.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_file_diff_read(
         &self,
         read_id: u64,
@@ -390,6 +437,7 @@ impl ShellHandle {
     }
 
     /// Start one thread history page read without blocking the worker loop.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_history_page_read(
         &self,
         request_id: u64,
@@ -436,13 +484,23 @@ impl Drop for ShellHandle {
     }
 }
 
+fn update_live_state(live_state: &LiveConnectionState, last_snapshot: &ShellSnapshot) {
+    let mut guard = live_state.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = (
+        last_snapshot.view.state,
+        last_snapshot.view.identity.clone(),
+    );
+}
+
 fn run_worker(
     mut shell: LocalConnectionShell,
     origin: Instant,
     events: Sender<ShellEvent>,
     commands: Receiver<ShellCommand>,
+    live_state: LiveConnectionState,
 ) {
     let mut last_snapshot = snapshot(&shell);
+    update_live_state(&live_state, &last_snapshot);
     emit(&events, ShellEvent::Snapshot(last_snapshot.clone()));
     let mut calls = ShellCalls::new();
     loop {
@@ -456,6 +514,7 @@ fn run_worker(
                     &mut calls,
                     &events,
                 );
+                update_live_state(&live_state, &last_snapshot);
                 if !keep {
                     break;
                 }
@@ -463,7 +522,9 @@ fn run_worker(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if !step_shell(&mut shell, origin, &mut last_snapshot, &mut calls, &events) {
+        let alive = step_shell(&mut shell, origin, &mut last_snapshot, &mut calls, &events);
+        update_live_state(&live_state, &last_snapshot);
+        if !alive {
             break;
         }
         poll_calls(&mut calls, &events);
@@ -569,14 +630,20 @@ fn handle_targeted_command(
     if !step_shell(shell, origin, last_snapshot, calls, events) {
         return false;
     }
-    if let ExpectedIdentity::Exact(expected) = expected_identity
-        && !matches!(action, TargetedShellCommand::SetThread(None))
-        && !shell.identity_matches(expected.as_deref())
-    {
-        reject_targeted_command(expected, action, events);
-        return true;
-    }
-    dispatch_targeted_command(shell, action, calls, events);
+    let client_identity = match expected_identity {
+        #[cfg(any(test, feature = "test-support"))]
+        ExpectedIdentity::Any => None,
+        ExpectedIdentity::Exact(expected) => {
+            if !matches!(action, TargetedShellCommand::SetThread(None))
+                && !shell.identity_matches(expected.as_deref())
+            {
+                reject_targeted_command(expected, action, events);
+                return true;
+            }
+            expected
+        }
+    };
+    dispatch_targeted_command(shell, client_identity, action, calls, events);
     true
 }
 

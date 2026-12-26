@@ -22,6 +22,7 @@ impl LocalConnectionShell {
             failure: None,
             retry_delay: None,
             identity: identity.map(str::to_string),
+            address_generation: 0,
         });
         self.last_connection = ConnectionState::Connected;
     }
@@ -73,6 +74,7 @@ fn seed_old_identity(shell: &mut LocalConnectionShell) -> mpsc::Sender<Connectio
         failure: None,
         retry_delay: None,
         identity: Some("env-a".to_string()),
+        address_generation: 0,
     });
     shell.last_connection = ConnectionState::Connected;
     shell.desired_thread_id = Some("t1".to_string());
@@ -98,6 +100,7 @@ fn b161_identity_change_drops_last_thread_last_catalog_and_queued_notices() {
         failure: None,
         retry_delay: None,
         identity: Some("env-b".to_string()),
+        address_generation: 0,
     })
     .expect("send identity change");
     shell.poll_updates();
@@ -151,6 +154,7 @@ fn b160_b161_same_identity_keeps_last_thread_and_last_catalog() {
         failure: None,
         retry_delay: None,
         identity: Some("env-a".to_string()),
+        address_generation: 0,
     })
     .expect("send same identity");
     shell.poll_updates();
@@ -180,7 +184,12 @@ fn case2_identity_matches_checks_identity_and_pending_address_confirmation() {
     assert!(!shell.identity_matches(Some("   ")));
 
     shell.pending_address_confirmation = true;
-    assert!(!shell.identity_matches(Some("env-a")));
+    assert!(shell.identity_matches(Some("env-a")));
+    assert!(!shell.identity_matches(None));
+    assert!(!shell.identity_matches(Some("   ")));
+    shell.lookup_thread("t1".to_string(), None);
+    assert!(shell.thread_lookups.is_empty());
+    let _ = shell.take_stream_notices();
 
     shell.forwarded_address = Some("http://127.0.0.1:4200".to_string());
     tx.send(ConnectionUpdate {
@@ -188,6 +197,7 @@ fn case2_identity_matches_checks_identity_and_pending_address_confirmation() {
         failure: None,
         retry_delay: None,
         identity: Some("env-a".to_string()),
+        address_generation: 0,
     })
     .expect("send connected confirmation");
     shell.poll_updates();
@@ -201,6 +211,48 @@ fn case2_identity_matches_checks_identity_and_pending_address_confirmation() {
 }
 
 #[test]
+fn race_stale_connected_update_does_not_clear_pending_address_confirmation() {
+    let mut shell = test_shell();
+    let tx = seed_old_identity(&mut shell);
+    shell.view = shell.view.clone().apply_update(ConnectionUpdate {
+        state: ConnectionState::Connecting,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+        address_generation: 0,
+    });
+    shell.expected_address_generation = 1;
+    shell.pending_address_confirmation = true;
+
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-a".to_string()),
+        address_generation: 0,
+    })
+    .expect("send stale connected update");
+    shell.poll_updates();
+
+    assert!(shell.pending_address_confirmation);
+    assert_ne!(shell.view.state, ConnectionState::Connected);
+
+    tx.send(ConnectionUpdate {
+        state: ConnectionState::Connected,
+        failure: None,
+        retry_delay: None,
+        identity: Some("env-b".to_string()),
+        address_generation: 1,
+    })
+    .expect("send current connected update");
+    shell.poll_updates();
+
+    assert!(!shell.pending_address_confirmation);
+    assert_eq!(shell.view.state, ConnectionState::Connected);
+    assert_eq!(shell.view.identity.as_deref(), Some("env-b"));
+}
+
+#[test]
 fn case4_no_thread_subscription_or_lookup_while_disconnected() {
     let mut shell = test_shell();
     let tx = seed_old_identity(&mut shell);
@@ -209,6 +261,7 @@ fn case4_no_thread_subscription_or_lookup_while_disconnected() {
         failure: None,
         retry_delay: None,
         identity: Some("env-a".to_string()),
+        address_generation: 0,
     });
     shell.apply_connection_state(ConnectionState::Connecting, Instant::now());
     let _ = shell.take_stream_notices();
@@ -230,6 +283,7 @@ fn case4_no_thread_subscription_or_lookup_while_disconnected() {
         failure: None,
         retry_delay: None,
         identity: Some("env-b".to_string()),
+        address_generation: 0,
     })
     .expect("send disconnected identity change");
     shell.poll_updates();

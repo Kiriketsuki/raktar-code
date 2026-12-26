@@ -74,8 +74,27 @@ impl ConnectionClient {
         previous_path: Option<&str>,
         ignore_white_space: bool,
     ) -> Result<FileDiffResult, ClientError> {
+        self.read_file_diff_with_identity(
+            None,
+            folder,
+            file_path,
+            previous_path,
+            ignore_white_space,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_file_diff_with_identity(
+        &self,
+        expected_identity: Option<String>,
+        folder: &str,
+        file_path: &str,
+        previous_path: Option<&str>,
+        ignore_white_space: bool,
+    ) -> Result<FileDiffResult, ClientError> {
         let reply = self
-            .read_route(
+            .read_route_with_identity(
+                expected_identity,
                 FILE_DIFF_PATH,
                 REQUEST_ID,
                 FILE_DIFF_READ,

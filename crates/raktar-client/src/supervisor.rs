@@ -59,6 +59,7 @@ pub struct ConnectionUpdate {
     pub failure: Option<ClientError>,
     pub retry_delay: Option<Duration>,
     pub identity: Option<String>,
+    pub address_generation: u64,
 }
 
 /// Work the runtime does after a transition.
@@ -86,6 +87,7 @@ pub struct Supervisor {
     server_ready: bool,
     reported_once: bool,
     identity: Option<String>,
+    address_generation: u64,
 }
 
 impl Supervisor {
@@ -111,6 +113,7 @@ impl Supervisor {
             server_ready: true,
             reported_once: false,
             identity: None,
+            address_generation: 0,
         }
     }
 
@@ -124,6 +127,7 @@ impl Supervisor {
             failure: self.failure.clone(),
             retry_delay: self.retry_delay,
             identity: self.identity.clone(),
+            address_generation: self.address_generation,
         }
     }
 
@@ -148,6 +152,11 @@ impl Supervisor {
     }
 
     pub fn on_address_change(self) -> Self {
+        let next = self.address_generation.saturating_add(1);
+        self.on_address_change_with_generation(next)
+    }
+
+    pub fn on_address_change_with_generation(self, address_generation: u64) -> Self {
         let state = if !self.server_ready && self.reported_once {
             ConnectionState::Reconnecting
         } else {
@@ -164,6 +173,7 @@ impl Supervisor {
             after_live_drop: false,
             retry_at: None,
             retry_delay: None,
+            address_generation,
             ..self
         }
     }
@@ -445,6 +455,7 @@ impl Supervisor {
             server_ready: self.server_ready,
             reported_once: self.reported_once,
             identity: self.identity,
+            address_generation: self.address_generation,
         }
     }
 }

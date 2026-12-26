@@ -20,7 +20,7 @@ use common::{
 };
 use raktar_client::{
     ClientErrorKind, ConnectionClient, ConnectionConfig, ConnectionState, ConnectionUpdate,
-    CreateProjectInput, CreateThreadInput, EnvironmentStreamEvent, KeepAliveTiming,
+    CreateProjectInput, CreateThreadInput, EnvironmentStreamEvent, FailureReason, KeepAliveTiming,
     MessageDelivery, PermissionMode, SendMessageInput, ThreadStreamEvent, WorkStyle,
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
@@ -218,10 +218,47 @@ fn case_1_waiting_command_ends_when_server_address_changes() {
         tokio::join!(command, switch)
     });
     let error = result.expect_err("waiting command must end on address change");
-    assert_eq!(error.kind(), &ClientErrorKind::Runtime);
+    assert_eq!(error.kind(), &ClientErrorKind::Protocol);
+    assert_eq!(error.reason(), Some(FailureReason::EnvironmentMismatch));
     wait_connected(&updates);
+    assert!(server_a.commands().is_empty());
+    assert!(
+        !server_a
+            .auths()
+            .contains(&Some(format!("Bearer {TOKEN_B}")))
+    );
     assert!(server_b.commands().is_empty());
     client.shutdown().expect("shutdown");
+}
+
+#[test]
+fn race_identity_bound_command_rejected_after_switch_to_other_server() {
+    let server_a = ScriptedServer::new(ENV_A, TOKEN_A, PASS_A);
+    let server_b = ScriptedServer::new(ENV_B, TOKEN_B, PASS_B);
+    let base_a = spawn_steady_server(Arc::clone(&server_a));
+    let base_b = spawn_steady_server(Arc::clone(&server_b));
+    let (client, updates) = start_client(base_a);
+    let client = Arc::new(client);
+    wait_connected(&updates);
+    client.set_server_ready_at(&base_b).expect("switch to b");
+    wait_connected(&updates);
+    let bound = client.for_identity(ENV_A);
+    let input = SendMessageInput {
+        thread_id: THREAD_ID.to_string(),
+        message_id: "msg-stale".to_string(),
+        text: "stale".to_string(),
+        delivery: MessageDelivery::Automatic,
+    };
+    let error = block_on(bound.send_message("cmd-stale-id", input)).expect_err("must reject");
+    assert_eq!(error.kind(), &ClientErrorKind::Protocol);
+    assert_eq!(error.reason(), Some(FailureReason::EnvironmentMismatch));
+    assert!(server_b.commands().is_empty());
+    drop(bound);
+    Arc::try_unwrap(client)
+        .ok()
+        .expect("sole owner")
+        .shutdown()
+        .expect("shutdown");
 }
 
 struct Case3Channels {
@@ -293,7 +330,8 @@ fn case_3_repeated_send_never_pairs_new_token_with_old_server() {
         (outcome, updates)
     });
     let error = result.expect_err("send must stop when address changes");
-    assert_eq!(error.kind(), &ClientErrorKind::Runtime);
+    assert_eq!(error.kind(), &ClientErrorKind::Protocol);
+    assert_eq!(error.reason(), Some(FailureReason::EnvironmentMismatch));
     wait_connected(&updates);
     let _ = release_tx.send(());
     let bearer_b = format!("Bearer {TOKEN_B}");
@@ -450,6 +488,28 @@ fn count_thread_messages(client: &ConnectionClient, thread_id: &str, text: &str)
     }
 }
 
+fn repeated_send_input() -> SendMessageInput {
+    SendMessageInput {
+        thread_id: "thread-1".to_string(),
+        message_id: "msg-1".to_string(),
+        text: REPEATED_TEXT.to_string(),
+        delivery: MessageDelivery::Automatic,
+    }
+}
+
+fn draft_thread_input() -> CreateThreadInput {
+    CreateThreadInput {
+        thread_id: Some("thread-draft".to_string()),
+        project_id: "project-1".to_string(),
+        title: "Draft".to_string(),
+        provider_id: LOCAL_PROVIDER_ID.to_string(),
+        model: MODEL.to_string(),
+        permission_mode: PermissionMode::Unrestricted,
+        work_style: WorkStyle::NormalWork,
+        first_message: None,
+    }
+}
+
 #[test]
 fn check_2_same_identity_new_address_delivers_repeated_send_once() {
     let home = SharedHome::new("check-2");
@@ -467,21 +527,33 @@ fn check_2_same_identity_new_address_delivers_repeated_send_once() {
     wait_connected(&updates);
     create_project_and_thread(&client, home.path());
     drop(server_a);
-    let (_server_b, base_b, token_b) = start_server_with_home(home.path(), "check-2-b");
-    *token_cell.lock().expect("token") = token_b;
-    while updates.try_recv().is_ok() {}
-    client.set_server_address(&base_b).expect("switch to b");
-    wait_connected(&updates);
-    let input = || SendMessageInput {
-        thread_id: "thread-1".to_string(),
-        message_id: "msg-1".to_string(),
-        text: REPEATED_TEXT.to_string(),
-        delivery: MessageDelivery::Automatic,
-    };
-    let first = block_on(client.send_message("cmd-repeat", input())).expect("first send");
-    let second = block_on(client.send_message("cmd-repeat", input())).expect("repeat send");
-    assert!(first.cursor > 0);
-    assert_eq!(second.cursor, first.cursor);
+    wait_not_connected(&updates);
+    let home_path = home.path().to_path_buf();
+    let (first_send, first_draft, _server_b) = block_on(async {
+        let send = client.send_message("cmd-inflight-send", repeated_send_input());
+        let draft = client.create_thread("cmd-inflight-draft", draft_thread_input());
+        let switch = async {
+            tokio::time::sleep(WAIT_BEFORE_SWITCH).await;
+            let (server_b, base_b, token_b) = tokio::task::spawn_blocking(move || {
+                start_server_with_home(&home_path, "check-2-b")
+            })
+            .await
+            .expect("spawn server b");
+            *token_cell.lock().expect("token") = token_b;
+            client.set_server_ready_at(&base_b).expect("switch to b");
+            server_b
+        };
+        tokio::join!(send, draft, switch)
+    });
+    let first_send = first_send.expect("in-flight send on b");
+    let first_draft = first_draft.expect("in-flight draft on b");
+    assert!(first_send.cursor > 0 && !first_draft.repeat);
+    let repeat_send = block_on(client.send_message("cmd-inflight-send", repeated_send_input()))
+        .expect("repeat send");
+    let repeat_draft = block_on(client.create_thread("cmd-inflight-draft", draft_thread_input()))
+        .expect("repeat draft");
+    assert_eq!(repeat_send.cursor, first_send.cursor);
+    assert!(repeat_draft.repeat && repeat_draft.cursor == first_draft.cursor);
     assert_eq!(count_thread_messages(&client, "thread-1", REPEATED_TEXT), 1);
     client.shutdown().expect("shutdown");
 }

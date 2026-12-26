@@ -10,6 +10,9 @@ build = "build.rs"
 name = "raktar"
 path = "src/main.rs"
 
+[features]
+test-support = []
+
 [dependencies]
 getrandom = "0.4.4"
 gpui = "0.3.0"
@@ -39,6 +42,7 @@ embed-resource = "3.0.12"
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
 png = "0.18.1"
+raktar-app = { path = ".", features = ["test-support"] }
 raktar-store = { path = "../raktar-store", features = ["test-support"] }
 
 [[example]]

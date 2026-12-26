@@ -61,7 +61,7 @@ jobs:
           sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
           base=https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION
           install_dir="$RUNNER_TEMP/blood"
-          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux"
+          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux" "$RUNNER_TEMP/blood-cache-linux"
           curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
           echo "$sha256  $install_dir/$archive" | sha256sum -c -
           tar -xzf "$install_dir/$archive" -C "$install_dir"
@@ -72,6 +72,7 @@ jobs:
           fi
           echo "$install_dir" >> "$GITHUB_PATH"
           echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux" >> "$GITHUB_ENV"
+          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
       - name: Check Blood sources
@@ -88,16 +89,20 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests and two group signal tests.
-          expected_tests=24
+          # Linux runs 22 capture tests, two group signal tests and 42 workspace guards.
+          expected_tests=66
+          expected_guards=42
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
             args=(-k "$BLOOD_TEST_FILTER")
           fi
+          executed_count() {
+            sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$1" | tail -n 1
+          }
           log="$RUNNER_TEMP/blood-test.log"
           blood test "${args[@]}" 2>&1 | tee "$log"
-          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          executed=$(executed_count "$log")
           if [ -z "$executed" ]; then
             echo "No Blood result line with an executed count. The expected number is $expected_tests." >&2
             exit 1
@@ -105,6 +110,16 @@ jobs:
           if [ "$executed" -lt "$expected_tests" ]; then
             echo "Blood executed $executed tests. The expected number is $expected_tests." >&2
             exit 1
+          fi
+          # Extra tests in other packages can hide a missing guard.
+          if [ -z "$BLOOD_TEST_FILTER" ]; then
+            log="$RUNNER_TEMP/blood-guards.log"
+            blood test raktar_checks 2>&1 | tee "$log"
+            guards=$(executed_count "$log")
+            if [ "$guards" != "$expected_guards" ]; then
+              echo "Blood must execute $expected_guards workspace guards. Got ${guards:-no count}." >&2
+              exit 1
+            fi
           fi
       - name: Build the Blood program
         if: inputs.test_filter == ''
@@ -196,8 +211,10 @@ jobs:
             if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
           }
           $db = Join-Path $env:RUNNER_TEMP 'blood-db-windows'
-          New-Item -ItemType Directory -Path $db | Out-Null
+          $cache = Join-Path $env:RUNNER_TEMP 'blood-cache-windows'
+          New-Item -ItemType Directory -Path $db, $cache | Out-Null
           "BLOOD_DB=$db" >> $env:GITHUB_ENV
+          "BLOOD_CACHE_DIR=$cache" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
@@ -213,7 +230,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint
-      - name: Run Windows host and portable capture tests
+      - name: Run workspace guards, Windows host tests and portable capture tests
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
@@ -227,7 +244,11 @@ jobs:
             if ($executed -lt $ExpectedTests) {
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
+            if ($Package -eq 'raktar_checks' -and $executed -ne $ExpectedTests) {
+              throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
+            }
           }
+          Test-BloodPackage raktar_checks 42
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
       - name: Build capture on Windows

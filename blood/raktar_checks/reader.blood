@@ -1,0 +1,120 @@
+namespace raktar_checks
+
+priv struct Document {
+    path: str,
+    tokens: Vec<Token>,
+}
+
+priv fn invalid(doc: Document, field: str) -> Violation {
+    Violation.Manifest { path: doc.path.clone(), field: field.clone() }
+}
+
+priv fn token(doc: Document, i: u64) -> str {
+    if i < doc.tokens.len() { doc.tokens[i].text.clone() } else { "" }
+}
+
+// The manifest permits commas and newlines between fields and list elements.
+priv fn after_value(doc: Document, start: u64) -> u64 fails { Violation } {
+    let i = if token(doc, start) == "." { start + 1 } else { start }
+    let head = token(doc, i)
+    if head == "" || head == "}" || head == "]" || head == "," || head == ":" {
+        fail invalid(doc, "value")
+    }
+    if head != "[" {
+        i += 1
+        if token(doc, i) != "{" { return i }
+    }
+    let closing: Vec<str> = []
+    while i < doc.tokens.len() {
+        let t = token(doc, i)
+        if t == "[" { closing.push("]") }
+        if t == "{" { closing.push("}") }
+        if t == "]" || t == "}" {
+            let expected = closing.pop() catch { NotFound { .. } => fail invalid(doc, t) }
+            if t != expected { fail invalid(doc, t) }
+            if closing.is_empty() { return i + 1 }
+        }
+        i += 1
+    }
+    fail invalid(doc, head)
+}
+
+priv fn fields(doc: Document, start: u64, kind: str) -> Map<str, u64> fails { Violation } {
+    if token(doc, start) != kind || token(doc, start + 1) != "{" { fail invalid(doc, kind) }
+    let result: Map<str, u64> = Map.new()
+    let i = start + 2
+    while token(doc, i) != "}" {
+        let key = token(doc, i)
+        if key == "" || token(doc, i + 1) != ":" || result.contains(key) { fail invalid(doc, key) }
+        result.insert(key, i + 2)
+        i = after_value(doc, i + 2)?
+        if token(doc, i) == "," { i += 1 }
+    }
+    if start == 0 && i + 1 != doc.tokens.len() { fail invalid(doc, kind) }
+    result
+}
+
+priv fn elements(doc: Document, start: u64) -> Vec<u64> fails { Violation } {
+    if token(doc, start) != "[" { fail invalid(doc, "list") }
+    let positions: Vec<u64> = []
+    let i = start + 1
+    while token(doc, i) != "]" {
+        positions.push(i)
+        i = after_value(doc, i)?
+        if token(doc, i) == "," { i += 1 }
+    }
+    positions
+}
+
+const HEX_RADIX: u8 = 16
+
+// Package names and the pin use ASCII, including after escape expansion.
+priv fn escape_byte(doc: Document, s: str, mut i: u64) -> u8 fails { Violation } {
+    let kind = byte_at(s, i)
+    i += 1
+    if kind == '\\' || kind == '"' { return kind }
+    let start = i
+    let end = i + 2
+    if kind == 'u' && byte_at(s, i) == '{' {
+        start += 1
+        end = std.text.find_byte_in(s, start, s.len(), '}')
+        i = end + 1
+    } else if kind == 'x' {
+        i = end
+    } else {
+        fail invalid(doc, "escape")
+    }
+    if i >= s.len() { fail invalid(doc, "escape") }
+    let value = std.num.parse_u64_radix(s[start..end], HEX_RADIX) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail invalid(doc, "escape"),
+    }
+    if value >= ASCII_LIMIT || value == 0 { fail invalid(doc, "escape") }
+    value.to_u8()
+}
+
+priv fn string_at(doc: Document, at: u64) -> str fails { Violation } {
+    let s = token(doc, at)
+    if !s.is_ascii() || s.len() < 2 { fail invalid(doc, "string") }
+    if s.starts_with("r") {
+        let quote = s.find("\"") catch { NotFound { .. } => fail invalid(doc, "string") }
+        return s[quote + 1..s.len() - quote].clone()
+    }
+    if !s.starts_with("\"") { fail invalid(doc, "string") }
+    let result = ""
+    let i: u64 = 1
+    while i < s.len() - 1 {
+        let b = s.byte(i)
+        i += 1
+        let decoded = if b == '\\' { escape_byte(doc, s, mut i)? } else { b }
+        std.text.push_scalar(mut result, decoded.to_u32())
+    }
+    result
+}
+
+priv fn required(doc: Document, record: Map<str, u64>, key: str) -> u64 fails { Violation } {
+    record.get(key) catch { NotFound { .. } => fail invalid(doc, key) }
+}
+
+priv fn text_field(doc: Document, record: Map<str, u64>, key: str) -> str fails { Violation } {
+    string_at(doc, required(doc, record, key)?)?
+}

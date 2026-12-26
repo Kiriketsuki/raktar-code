@@ -1,0 +1,169 @@
+namespace raktar_checks
+
+test "messages and core require explicit empty production capabilities" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        for name in ["raktar_messages", "raktar_core"] {
+            for fields in ["caps: [.Fs], test_caps: []", "test_caps: []"] {
+                write_package(name, fields)?
+                assert (try inspect(FIXTURE)) is .Err(.Caps { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+    }
+}
+
+test "messages and core require explicit empty test capabilities" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        for name in ["raktar_messages", "raktar_core"] {
+            for fields in ["caps: [], test_caps: [.Clock]", "caps: []"] {
+                write_package(name, fields)?
+                assert (try inspect(FIXTURE)) is .Err(.TestCaps { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+    }
+}
+
+test "nested capability fields cannot stand in for package capabilities" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        write_package("raktar_core", r#"
+            test_caps: []
+            deps: [Dep { name: "raktar_messages", caps: [] }]
+        "#)?
+        assert (try inspect(FIXTURE)) is .Err(.Caps { name: "raktar_core" })
+    }
+}
+
+test "pure manifests forbid even an empty foreign interface" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core"])?
+        for name in ["raktar_messages", "raktar_core"] {
+            for ffi in ["Ffi {}", r#"Ffi { symbols: ["kill"] }"#] {
+                write_package(name, "$EMPTY_CAPS, ffi: $ffi")?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+    }
+}
+
+test "messages has no direct imports even in tests" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_wire"])?
+        for field in ["deps", "test_deps"] {
+            with_import("raktar_messages", field, "raktar_wire")?
+            assert (try inspect(FIXTURE)) is .Err(.Import { .. })
+        }
+    }
+}
+
+test "core may only import messages even in tests" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages", "raktar_wire"])?
+        for field in ["deps", "test_deps"] {
+            with_import("raktar_core", field, "raktar_messages")?
+            inspect(FIXTURE)?
+            with_import("raktar_core", field, "raktar_wire")?
+            assert (try inspect(FIXTURE)) is .Err(.Import { .. })
+        }
+    }
+}
+
+test "pure packages cannot grant capabilities to dependencies" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        write_package("raktar_core", r#"
+            caps: [], test_caps: []
+            deps: [Dep { name: "raktar_messages", caps: [.Clock] }]
+        "#)?
+        assert (try inspect(FIXTURE)) is .Err(.Grant { .. })
+    }
+}
+
+test "only adapters may use external dependencies" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_store"])?
+        let fields = r#"caps: [], test_caps: [], deps: [Dep { name: "bsqlite", source: .Blood }]"#
+        write_package("raktar_store", fields)?
+        inspect(FIXTURE)?
+        write_package("raktar_messages", fields)?
+        assert (try inspect(FIXTURE)) is .Err(.Import { .. })
+    }
+}
+
+test "an adapter cannot import an unlisted package from the table" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_git", "raktar_host", "raktar_core"])?
+        write_package("raktar_git", r#"
+            deps: [
+                Dep { name: "raktar_host", caps: [.Process] }
+                Dep { name: "raktar_\x63ore" }
+            ]
+        "#)?
+        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_core", .. })
+    }
+}
+
+test "trials cannot be dependencies in production or tests" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire", "capture", "group_signal", "windows_host"])?
+        for name in ["capture", "group_signal", "windows_host"] {
+            for field in ["deps", "test_deps"] {
+                with_import("raktar_wire", field, name)?
+                assert (try inspect(FIXTURE)) is .Err(.Trial { .. })
+            }
+        }
+    }
+}
+
+test "production dependencies exclude both test packages" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire", "capture", "raktar_fake_agent", "raktar_checks"])?
+        for name in ["raktar_wire", "capture"] {
+            for target in ["raktar_fake_agent", "raktar_checks"] {
+                with_import(name, "deps", target)?
+                assert (try inspect(FIXTURE)) is .Err(.TestOnly { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+    }
+}
+
+test "pure tests cannot depend on the fake agent or the guards" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages", "raktar_fake_agent", "raktar_checks"])?
+        for name in ["raktar_messages", "raktar_core"] {
+            for target in ["raktar_fake_agent", "raktar_checks"] {
+                with_import(name, "test_deps", target)?
+                assert (try inspect(FIXTURE)) is .Err(.TestOnly { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+    }
+}
+
+test "adapter tests may use the fake agent but cannot import the guards" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host", "raktar_fake_agent", "raktar_checks"])?
+        with_import("raktar_host", "test_deps", "raktar_fake_agent")?
+        inspect(FIXTURE)?
+        with_import("raktar_host", "test_deps", "raktar_checks")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { .. })
+        write_package("raktar_host", EMPTY_CAPS)?
+        with_import("raktar_checks", "test_deps", "raktar_fake_agent")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { name: "raktar_checks", .. })
+    }
+}
+
+test "malformed manifest fields cannot hide a violation" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        for field in ["caps: []", "deps: [Dep {}]", "test_deps: [", "deps: [\"raktar_core\"]"] {
+            write_package("raktar_messages", "$EMPTY_CAPS, $field")?
+            assert (try inspect(FIXTURE)) is .Err(.Manifest { .. })
+        }
+    }
+}

@@ -1,0 +1,190 @@
+namespace raktar_checks
+
+const FIXTURE: str = "/workspace"
+const EMPTY_CAPS: str = "caps: [], test_caps: []"
+const PACKAGE_COUNT: u64 = 42
+const IMPORT_COUNT: u64 = 96
+
+priv fn write_package(name: str, fields: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$FIXTURE/$name")?
+    let body = "Package { name: \"$name\", version: \"0.1.0\", $fields }"
+    std.sys.write_text("$FIXTURE/$name/package.blood", body)?
+}
+
+priv fn fixture(names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in names {
+        write_package(name, EMPTY_CAPS)?
+        std.sys.write_text("$FIXTURE/$name/sample.blood", "namespace $name\npub fn sample() -> u64 { 1 }")?
+    }
+    let body = "Workspace { members: ${std.json.encode(names)}, toolchain: \"0.0.23\" }"
+    std.sys.write_text("$FIXTURE/workspace.blood", body)?
+}
+
+priv fn with_import(name: str, field: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_package(name, "$EMPTY_CAPS, $field: [Dep { name: \"$target\" }]")?
+}
+
+test "live workspace respects package boundaries" {
+    provide { std.sys.SystemFs } {
+        let root = if std.sys.Fs.exists("workspace.blood")? { "." } else { ".." }
+        if (try inspect(root)) is .Err(problem) {
+            std.r#test.fail_msg(std.text.show(problem))
+        }
+    }
+}
+
+test "valid packages use declared workspace paths and pure routines" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core", "raktar_store", "raktar_engine", "raktar_fake_agent"])?
+        write_package("raktar_core", r#"
+            // caps: [.Fs], ffi: Ffi {}
+            deps: [Dep { source: .Path { path: "../raktar_messages" }, name: "raktar_messages", caps: [] }]
+            caps: [ ]
+            test_caps: []
+        "#)?
+        write_package("raktar_engine", r#"
+            caps: [.Fs]
+            deps: [
+                Dep { name: "raktar_messages", source: .Workspace }
+                Dep { name: "raktar_core" },
+                Dep { name: "raktar_store", caps: [.Fs] },
+            ]
+            test_deps: [Dep { name: "raktar_fake_agent" }]
+        "#)?
+        std.sys.write_text("$FIXTURE/raktar_messages/command.blood", r#"
+            namespace raktar_messages
+            @derive(Copy, std.Json)
+            pub struct Command { pub id: u64 }
+        "#)?
+        std.sys.write_text("$FIXTURE/raktar_core/core.blood", r#"
+            namespace raktar_core
+            pub fn decode(s: str) -> raktar_messages.Command fails { std.json.Bad } {
+                std.json.decode<raktar_messages.Command>(s)?
+            }
+        "#)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "the workspace must pin Blood 0.0.23" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire"])?
+        for pin in [r#", toolchain: "0.0.22""#, ""] {
+            let body = "Workspace { members: [\"raktar_wire\"]$pin }"
+            std.sys.write_text("$FIXTURE/workspace.blood", body)?
+            assert (try inspect(FIXTURE)) is .Err(.Toolchain { .. })
+        }
+    }
+}
+
+test "duplicate workspace members fail" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire", "raktar_wire"])?
+        assert (try inspect(FIXTURE)) is .Err(.DuplicateMember { name: "raktar_wire" })
+    }
+}
+
+test "an unregistered package on disk fails" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire"])?
+        write_package("raktar_paths", EMPTY_CAPS)?
+        assert (try inspect(FIXTURE)) is .Err(.Unregistered { name: "raktar_paths" })
+    }
+}
+
+test "a listed package requires a manifest" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire"])?
+        std.sys.Fs.remove("$FIXTURE/raktar_wire/package.blood")?
+        assert (try inspect(FIXTURE)) is .Err(.MissingPackage { name: "raktar_wire" })
+    }
+}
+
+test "links cannot redirect the guard to a different manifest" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        let manifest = "$FIXTURE/raktar_core/package.blood"
+        std.sys.Fs.remove(manifest)?
+        std.sys.Fs.symlink("$FIXTURE/raktar_messages/package.blood", manifest)?
+        assert (try inspect(FIXTURE)) is .Err(.Link { .. })
+    }
+}
+
+test "the manifest name must match the directory" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire"])?
+        std.sys.write_text("$FIXTURE/raktar_wire/package.blood", r#"Package { name: "raktar_host" }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.NameMismatch { .. })
+    }
+}
+
+test "a package outside the architecture table fails" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_unknown"])?
+        assert (try inspect(FIXTURE)) is .Err(.UnknownPackage { name: "raktar_unknown" })
+    }
+}
+
+test "a missing workspace dependency fails" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        with_import("raktar_core", "deps", "raktar_messages")?
+        assert (try inspect(FIXTURE)) is .Err(.MissingDependency { .. })
+    }
+}
+
+test "the dependency path cannot substitute a different member" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages", "raktar_host"])?
+        write_package("raktar_core", r#"
+            caps: [], test_caps: []
+            deps: [Dep { name: "raktar_messages", source: .Path { path: "../raktar_host" } }]
+        "#)?
+        assert (try inspect(FIXTURE)) is .Err(.DependencyPath { .. })
+    }
+}
+
+test "a self import is a cycle" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_wire"])?
+        with_import("raktar_wire", "deps", "raktar_wire")?
+        assert (try inspect(FIXTURE)) is .Err(.Cycle { .. })
+    }
+}
+
+test "a cycle takes precedence over the forbidden edge" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_paths", "raktar_host", "raktar_git"])?
+        with_import("raktar_git", "deps", "raktar_paths")?
+        with_import("raktar_paths", "deps", "raktar_host")?
+        with_import("raktar_host", "deps", "raktar_git")?
+        assert (try inspect(FIXTURE)) is .Err(.Cycle { .. })
+        with_import("raktar_host", "test_deps", "raktar_git")?
+        assert (try inspect(FIXTURE)) is .Err(.Cycle { .. })
+    }
+}
+
+test "the full architecture graph includes both slices and has no cycles" {
+    let pending: Vec<str> = [
+        "raktar_app", "raktar_server", "raktar_tool_helper", "raktar_fake_agent", "raktar_checks",
+    ]
+    let names: Vec<str> = []
+    let packages: Vec<PackageInfo> = []
+    let count: u64 = 0
+    while !pending.is_empty() {
+        let name = pending.pop()?
+        if names.contains(name) { continue }
+        names.push(name.clone())
+        let deps: Vec<Dependency> = []
+        for target in allowed_imports(name)? {
+            assert !declares(deps, target)
+            pending.push(target.clone())
+            deps.push(Dependency { name: target.clone(), external: false, grant: false })
+            count += 1
+        }
+        packages.push(PackageInfo { name, deps, test_deps: [] })
+    }
+    assert names.len() == PACKAGE_COUNT
+    assert count == IMPORT_COUNT
+    check_graph(packages, names)?
+}

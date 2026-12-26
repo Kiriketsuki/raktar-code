@@ -1,0 +1,73 @@
+namespace raktar_checks
+
+priv fn visit(
+    name: str, graph: Map<str, Vec<str>>, mut active: Set<str>, mut done: Set<str>,
+) fails { Violation } {
+    if done.contains(name) { return }
+    if !active.insert(name.clone()) { fail Violation.Cycle { name: name.clone() } }
+    if graph.lookup(name) is .Some(edges) {
+        for target in edges {
+            visit(target, graph, mut active, mut done)?
+        }
+    }
+    let _ = active.remove(name)
+    let _ = done.insert(name.clone())
+}
+
+// Check cycles first. At least one edge of every cycle also breaks the table.
+priv fn check_cycles(packages: Vec<PackageInfo>) fails { Violation } {
+    let graph: Map<str, Vec<str>> = Map.new()
+    for pkg in packages {
+        let edges: Vec<str> = []
+        for dep in pkg.deps {
+            if !dep.external { edges.push(dep.name.clone()) }
+        }
+        for dep in pkg.test_deps {
+            if !dep.external { edges.push(dep.name.clone()) }
+        }
+        graph.insert(pkg.name.clone(), edges)
+    }
+    let active: Set<str> = Set.new()
+    let done: Set<str> = Set.new()
+    for pkg in packages {
+        visit(pkg.name, graph, mut active, mut done)?
+    }
+}
+
+priv fn check_target(name: str, target: str, tests: bool, allowed: Vec<str>) fails { Violation } {
+    if target == "raktar_fake_agent" && tests && !pure(name) && name != "raktar_checks" { return }
+    if target == "raktar_checks" || target == "raktar_fake_agent" {
+        fail Violation.TestOnly { name: name.clone(), target: target.clone() }
+    }
+    if !name.starts_with("raktar_") { return }
+    if trial(target) { fail Violation.Trial { name: name.clone(), target: target.clone() } }
+    if !allowed.contains(target) { fail Violation.Import { name: name.clone(), target: target.clone() } }
+}
+
+priv fn check_imports(
+    name: str, deps: Vec<Dependency>, tests: bool, allowed: Vec<str>, members: Vec<str>,
+) fails { Violation } {
+    for dep in deps {
+        if pure(name) && dep.grant {
+            fail Violation.Grant { name: name.clone(), target: dep.name.clone() }
+        }
+        if dep.external && !trial(dep.name) && !dep.name.starts_with("raktar_") {
+            if pure(name) { fail Violation.Import { name: name.clone(), target: dep.name.clone() } }
+        } else {
+            check_target(name, dep.name, tests, allowed)?
+            if dep.external { fail Violation.Import { name: name.clone(), target: dep.name.clone() } }
+            if !members.contains(dep.name) {
+                fail Violation.MissingDependency { name: name.clone(), target: dep.name.clone() }
+            }
+        }
+    }
+}
+
+priv fn check_graph(packages: Vec<PackageInfo>, members: Vec<str>) fails { Violation } {
+    check_cycles(packages)?
+    for pkg in packages {
+        let allowed: Vec<str> = if pkg.name.starts_with("raktar_") { allowed_imports(pkg.name)? } else { [] }
+        check_imports(pkg.name, pkg.deps, false, allowed, members)?
+        check_imports(pkg.name, pkg.test_deps, true, allowed, members)?
+    }
+}

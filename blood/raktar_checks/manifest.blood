@@ -1,0 +1,96 @@
+namespace raktar_checks
+
+const TOOLCHAIN: str = "0.0.23"
+
+priv struct Dependency {
+    name: str,
+    external: bool,
+    grant: bool,
+}
+
+priv struct PackageInfo {
+    name: str,
+    deps: Vec<Dependency>,
+    test_deps: Vec<Dependency>,
+}
+
+priv fn simple_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    for b in std.bytes.of_str(name) {
+        if !word_byte(b) && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn workspace_members(doc: Document) -> Vec<str> fails { Violation } {
+    let record = fields(doc, 0, "Workspace")?
+    let pin = if record.contains("toolchain") { text_field(doc, record, "toolchain")? } else { "" }
+    if pin != TOOLCHAIN { fail Violation.Toolchain { found: pin } }
+    let members: Vec<str> = []
+    for i in elements(doc, required(doc, record, "members")?)? {
+        let name = string_at(doc, i)?
+        if !simple_name(name) { fail invalid(doc, "members") }
+        if members.contains(name) { fail Violation.DuplicateMember { name } }
+        members.push(name)
+    }
+    members
+}
+
+priv fn empty_list(doc: Document, record: Map<str, u64>, key: str) -> bool fails { Violation } {
+    if record.lookup(key) is .Some(index) {
+        return elements(doc, index)?.is_empty()
+    }
+    false
+}
+
+priv fn check_pure_manifest(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+    if !empty_list(doc, record, "caps")? { fail Violation.Caps { name: name.clone() } }
+    if !empty_list(doc, record, "test_caps")? { fail Violation.TestCaps { name: name.clone() } }
+    if record.contains("ffi") || record.contains("symbols") {
+        fail Violation.ForeignInterface { name: name.clone() }
+    }
+}
+
+priv fn external_source(doc: Document, dep: Map<str, u64>, name: str) -> bool fails { Violation } {
+    let .Some(at) = dep.lookup("source") else { return false }
+    if token(doc, at) != "." { fail invalid(doc, "source") }
+    match token(doc, at + 1) {
+        "Workspace" => false,
+        "Path" => {
+            let record = fields(doc, at + 1, "Path")?
+            let path = text_field(doc, record, "path")?
+            if std.path.normalize(path.replace("\\", "/")) != "../$name" {
+                fail Violation.DependencyPath { name: name.clone(), path }
+            }
+            false
+        },
+        "Blood" | "Git" => true,
+        _ => fail invalid(doc, "source"),
+    }
+}
+
+priv fn dependencies(doc: Document, record: Map<str, u64>, key: str) -> Vec<Dependency> fails { Violation } {
+    let .Some(at) = record.lookup(key) else { return [] }
+    let deps: Vec<Dependency> = []
+    for i in elements(doc, at)? {
+        let dep = fields(doc, i, "Dep")?
+        let name = text_field(doc, dep, "name")?
+        if !simple_name(name) { fail invalid(doc, "name") }
+        let external = external_source(doc, dep, name)?
+        let caps = dep.contains("caps") && !empty_list(doc, dep, "caps")?
+        let ffi = dep.contains("allow_ffi") && token(doc, required(doc, dep, "allow_ffi")?) != "false"
+        let grant = caps || ffi || dep.contains("allow_callbacks")
+        deps.push(Dependency { name, external, grant })
+    }
+    deps
+}
+
+priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Violation } {
+    let record = fields(doc, 0, "Package")?
+    let name = text_field(doc, record, "name")?
+    if name != directory { fail Violation.NameMismatch { name: directory.clone(), found: name } }
+    if pure(name) { check_pure_manifest(doc, record, name)? }
+    let deps = dependencies(doc, record, "deps")?
+    let test_deps = dependencies(doc, record, "test_deps")?
+    PackageInfo { name, deps, test_deps }
+}

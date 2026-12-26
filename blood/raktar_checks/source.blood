@@ -1,0 +1,79 @@
+namespace raktar_checks
+
+priv fn audited(module: str) -> bool {
+    match module {
+        "json" | "Json" | "text" | "bytes" | "num" | "utf16" | "unicode" |
+        "Result" | "Option" | "Vec" | "Box" | "Set" | "Map" | "OrderedMap" | "Ordering" |
+        "Eq" | "Ord" | "Hash" | "Clone" | "Copy" | "Default" | "Show" | "NotFound" | "Malformed" | "Overflow" |
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => true,
+        _ => false,
+    }
+}
+
+priv fn native_attribute(word: str) -> bool {
+    match word {
+        "ffi" | "extern" | "export" | "c_fn" | "intrinsic" | "indirect" | "ptr" |
+        "objc" | "objc_class" | "objc_super" | "objc_block" => true,
+        _ => false,
+    }
+}
+
+priv fn effect(word: str, next: str) -> bool {
+    match word {
+        "Random" | "Tasks" | "Task" | "Mutex" | "Shared" | "Atomic" | "Channel" | "CancelToken" |
+        "CancelSource" | "WaitFlag" | "SecureMap" | "PoolTasks" | "Unsafe" => true,
+        "scope" | "fork" | "all" | "race" | "race_ok" => next == "{" || next == "(",
+        "dbg" | "with_timeout" | "scope_token" | "par_map" | "par_map_dynamic" | "par_for" |
+        "par_for_chunks_mut" => next == "(" || next == "<",
+        // These methods in otherwise pure modules require Libc or Random.
+        "read_from_fd" | "read_from_borrowed_fd" | "read_from_fd_upto" | "read_from_borrowed_fd_upto" |
+        "recv_from_fd" | "read_at" | "decode_secure_map" | "decode_secure_map_bytes" => next == "(" || next == "<",
+        _ => false,
+    }
+}
+
+priv fn check_pure_token(path: str, tokens: Vec<Token>, i: u64) fails { Violation } {
+    let word = tokens[i].text
+    let at = tokens[i].at
+    if word == "extern" || (i > 0 && tokens[i - 1].text == "@" && native_attribute(word)) {
+        fail Violation.ForeignDeclaration { path: path.clone(), at, word: word.clone() }
+    }
+    if word == "needs" { fail Violation.Needs { path: path.clone(), at } }
+    if word == "provide" { fail Violation.Provide { path: path.clone(), at } }
+    let next = if i + 1 < tokens.len() { tokens[i + 1].text.clone() } else { "" }
+    if next == "." && (word == "std" || word == "pkg") {
+        let module = if i + 2 < tokens.len() { tokens[i + 2].text.clone() } else { "" }
+        if word == "pkg" || !audited(module) {
+            fail Violation.ForbiddenModule { path: path.clone(), at, module: "$word.$module" }
+        }
+    }
+    if effect(word, next) {
+        fail Violation.Effect { path: path.clone(), at, word: word.clone() }
+    }
+}
+
+priv fn declares(deps: Vec<Dependency>, name: str) -> bool {
+    for dep in deps {
+        if dep.name == name && !dep.external { return true }
+    }
+    false
+}
+
+priv fn check_source(pkg: PackageInfo, path: str, tokens: Vec<Token>) fails { Violation } {
+    let allowed = allowed_imports(pkg.name)?
+    let restricted = pure(pkg.name)
+    for i in 0..tokens.len() {
+        if restricted { check_pure_token(path, tokens, i)? }
+        let word = tokens[i].text
+        if word == pkg.name || (!trial(word) && !word.starts_with("raktar_")) { continue }
+        let declared = i > 0 && tokens[i - 1].text == "namespace"
+        let qualified = i + 1 < tokens.len() && tokens[i + 1].text == "."
+        if declared || qualified {
+            let test_dep = declares(pkg.test_deps, word)
+            check_target(pkg.name, word, test_dep, allowed)?
+            if declared || (!test_dep && !declares(pkg.deps, word)) {
+                fail Violation.Import { name: pkg.name.clone(), target: word.clone() }
+            }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+namespace raktar_checks
+
+@derive(Show)
+priv enum Violation {
+    Io { error: std.sys.IoError },
+    Encoding { path: str, at: u64 },
+    Link { path: str },
+    Syntax { path: str, at: u64 },
+    Manifest { path: str, field: str },
+    Toolchain { found: str },
+    DuplicateMember { name: str },
+    Unregistered { name: str },
+    MissingPackage { name: str },
+    NameMismatch { name: str, found: str },
+    UnknownPackage { name: str },
+    MissingDependency { name: str, target: str },
+    DependencyPath { name: str, path: str },
+    Cycle { name: str },
+    Caps { name: str },
+    TestCaps { name: str },
+    ForeignInterface { name: str },
+    Grant { name: str, target: str },
+    Import { name: str, target: str },
+    Trial { name: str, target: str },
+    TestOnly { name: str, target: str },
+    ForbiddenModule { path: str, at: u64, module: str },
+    Effect { path: str, at: u64, word: str },
+    ForeignDeclaration { path: str, at: u64, word: str },
+    Needs { path: str, at: u64 },
+    Provide { path: str, at: u64 },
+}

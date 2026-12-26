@@ -1,0 +1,67 @@
+namespace raktar_checks
+
+priv fn read_document(path: str) -> Document needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
+    if std.sys.Fs.lstat(path)?.kind is .Symlink { fail Violation.Link { path: path.clone() } }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { at } => fail Violation.Encoding { path: path.clone(), at },
+        error => fail error,
+    }
+    Document { path: path.clone(), tokens: lex(path, text)? }
+}
+
+priv fn check_registration(root: str, members: Vec<str>) needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
+    for entry in std.sys.Fs.list(root)? {
+        let path = "$root/${entry.name}"
+        let listed = members.contains(entry.name)
+        if (listed || entry.name.starts_with("raktar_")) && entry.kind is .Symlink {
+            fail Violation.Link { path }
+        }
+        if !listed && entry.name.starts_with("raktar_") && entry.kind is .Dir {
+            if std.sys.Fs.exists("$path/package.blood")? {
+                fail Violation.Unregistered { name: entry.name.clone() }
+            }
+        }
+    }
+}
+
+priv fn load_packages(root: str, members: Vec<str>) -> Vec<PackageInfo>
+    needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
+    let packages: Vec<PackageInfo> = []
+    for name in members {
+        let path = "$root/$name/package.blood"
+        if !std.sys.Fs.exists(path)? { fail Violation.MissingPackage { name: name.clone() } }
+        packages.push(package_info(read_document(path)?, name)?)
+    }
+    packages
+}
+
+priv fn scan_directory(pkg: PackageInfo, dir: str, top: bool)
+    needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind is .Symlink { fail Violation.Link { path } }
+        if entry.kind is .Dir {
+            scan_directory(pkg, path, false)?
+        } else if entry.name.ends_with(".blood") && !(top && entry.name == "package.blood") {
+            let doc = read_document(path)?
+            check_source(pkg, path, doc.tokens)?
+        }
+    }
+}
+
+priv fn inspect(root: str) needs { std.sys.Fs } fails { Violation } {
+    try {
+        let members = workspace_members(read_document("$root/workspace.blood")?)?
+        check_registration(root, members)?
+        let packages = load_packages(root, members)?
+        check_graph(packages, members)?
+        for pkg in packages {
+            if pkg.name.starts_with("raktar_") {
+                scan_directory(pkg, "$root/${pkg.name}", true)?
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
+        error => fail error,
+    }
+}

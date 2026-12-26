@@ -21,7 +21,7 @@ use crate::picture_checks::{
     check_settings_closed_to_workspace, check_workspace_changed, check_workspace_painted,
     find_timeline_link_point, theme_control_points,
 };
-use crate::tests::{RECT_1X, paint_rect, painted_workspace_image, solid_image};
+use crate::tests::{DARK_INK, RECT_1X, paint_rect, painted_workspace_image, solid_image};
 use crate::walk_lifecycle::{capture_log_baseline, check_logs_clean_in, has_new_server_ready};
 use crate::window_checks::LIGHT_PANEL;
 
@@ -241,6 +241,18 @@ fn backend_xwininfo_sway_and_sid_parsers() {
         Some(100)
     );
     assert_eq!(parse_proc_sid("malformed"), None);
+}
+
+#[test]
+fn settings_closed_accepts_ready_welcome_gate_and_rejects_blank() {
+    let mut ready_welcome = solid_image(1100, 780, LIGHT_BACKGROUND);
+    paint_rect(&mut ready_welcome, 240, 120, 220, 24, DARK_INK);
+    paint_rect(&mut ready_welcome, 240, 260, 560, 1, LIGHT_FOCUS_MARK);
+    paint_rect(&mut ready_welcome, 240, 296, 560, 1, LIGHT_FOCUS_MARK);
+    assert!(check_settings_closed_to_welcome_or_workspace(&ready_welcome, RECT_1X).is_ok());
+
+    let bordered = blank_white_with_border();
+    assert!(check_settings_closed_to_welcome_or_workspace(&bordered, RECT_1X).is_err());
 }
 
 #[test]

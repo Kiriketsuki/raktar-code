@@ -146,7 +146,7 @@ pub fn check_settings_closed_to_workspace(
     check_workspace_painted(image, rect)
 }
 
-/// Check that Settings modal closed cleanly back to either Welcome Gate or painted workspace.
+/// Check that Settings modal closed cleanly back to Welcome Gate (unready or ready) or workspace.
 pub fn check_settings_closed_to_welcome_or_workspace(
     image: &RgbImage,
     rect: WindowRect,
@@ -157,7 +157,46 @@ pub fn check_settings_closed_to_welcome_or_workspace(
     if check_welcome(image, rect).map_err(|e| e.to_string())?.ok {
         return Ok(());
     }
+    if check_welcome_ready(image, rect).is_ok() {
+        return Ok(());
+    }
     check_workspace_painted(image, rect)
+}
+
+fn check_welcome_ready(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
+    check_non_blank_crop(&crop, MIN_WORKSPACE_LIGHT_RATIO)?;
+    let cx = crop.width() / 2;
+    let y_start = (TOP_BAR_HEIGHT as u32 + BUTTON_SCAN_TOP_1X).min(crop.height());
+    let y_end = BUTTON_SCAN_BOTTOM_1X.min(crop.height());
+    let mut lines = Vec::new();
+    for y in y_start..y_end {
+        if has_welcome_button_line(&crop, cx, y) {
+            lines.push(y);
+        }
+    }
+    let boxes = pair_lines(&lines, BUTTON_MIN_HEIGHT_1X, BUTTON_MAX_HEIGHT_1X);
+    if boxes.is_empty() {
+        return Err("ready welcome gate Start button not found".to_string());
+    }
+    Ok(())
+}
+
+fn has_welcome_button_line(crop: &RgbImage, cx: u32, y: u32) -> bool {
+    let mut hits = 0usize;
+    let mut dx = -BUTTON_HALF_SPAN_1X;
+    while dx <= BUTTON_HALF_SPAN_1X {
+        if let Ok(x) = u32::try_from(cx as i32 + dx)
+            && crop.pixel(x, y).is_some_and(|p| {
+                p.is_close(LIGHT_BORDER, COLOR_TOLERANCE)
+                    || p.is_close(LIGHT_FOCUS_MARK, ACCENT_TOLERANCE)
+            })
+        {
+            hits += 1;
+        }
+        dx += BUTTON_SAMPLE_STEP_1X;
+    }
+    hits >= BUTTON_MIN_HITS
 }
 
 /// Check that a restarted workspace shows the sidebar and a visible thread link.

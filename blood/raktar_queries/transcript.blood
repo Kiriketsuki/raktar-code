@@ -1,0 +1,122 @@
+namespace raktar_queries
+
+priv const MAX_CHARS: u64 = 20_000
+priv const MAX_RUNS: u64 = 50
+priv const MIN_ITEM_BYTES: u64 = 15_000
+priv const ARRAY_BYTES: u64 = 2
+priv const REST_NOTE: str = "Use item_id, text_from and char_limit to read the remaining text."
+
+priv struct Selection {
+    positions: Vec<u64>,
+    older: Option<u64>,
+    newer: Option<u64>,
+    reverse: bool,
+    single: bool,
+}
+
+priv fn validate_options(options: Transcript) fails { QueryError } {
+    if options.limit == 0 || options.char_limit == 0 || options.run_cap == .Some(0) || (options.after ?? -1) < -1 {
+        fail .InvalidCall
+    }
+}
+
+priv fn run_cap(options: Transcript, total: u64) -> u64 {
+    if options.run_cap is .Some(n) { return std.num.min(MAX_RUNS, n) }
+    if options.item_id.is_some() || options.after.is_some() || (options.before ?? total) < total { return 0 }
+    1
+}
+
+priv fn select_positions(view: Projections, source: Timeline, options: Transcript) -> Selection fails { QueryError } {
+    let id: Option<str> = .None
+    if options.item_id is .Some(raw) { id = .Some(call_id(raw)?) }
+    let result = Selection {
+        positions: [], older: .None, newer: .None, single: id.is_some(),
+        reverse: options.before.is_some() || options.after.is_none(),
+    }
+    for i in 0..source.entries.len() {
+        let item = view.items[source.entries[i].index]
+        if options.view == .Messages && item.item_type != .Message { continue }
+        if id is .Some(key) {
+            if key == item.item_id {
+                result.positions.push(i)
+                result.newer = .Some(i)
+                break
+            }
+            continue
+        }
+        if result.older.is_none() { result.older = .Some(i) }
+        result.newer = .Some(i)
+        if options.after is .Some(lo) && i.to_i64() <= lo { continue }
+        if options.before is .Some(hi) && i >= hi { continue }
+        result.positions.push(i)
+    }
+    if result.reverse { result.positions.reverse() }
+    move result
+}
+
+priv fn describe(mut page: TranscriptPage, selection: Selection, before: Option<u64>, count: u64, cut: bool) {
+    page.note = if cut { .Some(REST_NOTE.clone()) } else { .None }
+    page.older_at = .None
+    page.last_at = .None
+    page.more = before is .Some(stop) && selection.newer is .Some(last) && last >= stop
+    if count == 0 { return }
+    let left = selection.positions[0]
+    let right = selection.positions[count - 1]
+    let start = std.num.min(left, right)
+    let end = std.num.max(left, right)
+    page.last_at = .Some(end)
+    if selection.single { return }
+    if selection.older is .Some(first) && first < start { page.older_at = .Some(start) }
+    page.more = selection.newer is .Some(newest) && newest > end
+}
+
+priv fn allowance(page: TranscriptPage) -> u64 {
+    let overhead = std.json.encode(page).len() - ARRAY_BYTES
+    std.num.max(MIN_ITEM_BYTES, REPLY_BYTES - std.num.min(overhead, REPLY_BYTES))
+}
+
+priv fn fill_page(mut page: TranscriptPage, view: Projections, source: Timeline, options: Transcript)
+    fails { QueryError } {
+    let selection = select_positions(view, source, options)?
+    let from = if selection.single { options.text_from } else { 0 }
+    let chars = std.num.min(options.char_limit, MAX_CHARS)
+    let count = std.num.min(selection.positions.len(), std.num.min(options.limit, MAX_ROWS))
+    let rows: Vec<ItemEntry> = []
+    let cut = false
+    let used = ARRAY_BYTES
+    for i in 0..count {
+        let at = selection.positions[i]
+        let item = view.items[source.entries[at].index]
+        let entry = item_entry(item, at)
+        let form = item_text(item)
+        let row = sliced(entry, form, from, chars)
+        let bytes = std.json.encode(row).len()
+        describe(mut page, selection, options.before, i + 1, cut || row.is_cut)
+        if used + bytes > allowance(page) {
+            if i > 0 { break }
+            describe(mut page, selection, options.before, 1, true)
+            row = fit_first(entry, form, from, chars, allowance(page) - ARRAY_BYTES)?
+            bytes = std.json.encode(row).len()
+        }
+        cut = cut || row.is_cut
+        rows.push(move row)
+        used += bytes + 1
+    }
+    describe(mut page, selection, options.before, rows.len(), cut)
+    if selection.reverse { rows.reverse() }
+    page.items = move rows
+}
+
+pub fn show_thread(view: Projections, caller: Caller, options: Transcript) -> Committed<TranscriptPage>
+    fails { QueryError } {
+    validate_options(options)?
+    let environment = call_id(caller.environment_id)?
+    let thread = active_thread(view, options.thread_id)?
+    let source = timeline(view, thread.thread_id)?
+    let page = TranscriptPage {
+        thread: thread_detail(view, environment, thread, source),
+        runs: run_entries(source, run_cap(options, source.entries.len())),
+    }
+    fill_page(mut page, view, source, options)?
+    Committed { cursor: view.cursor, value: page }
+}

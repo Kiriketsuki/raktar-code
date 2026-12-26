@@ -1,0 +1,114 @@
+namespace raktar_queries
+
+priv const SYLLABLE_BASE: u32 = 0xac00
+priv const LEADING_BASE: u32 = 0x1100
+priv const VOWEL_BASE: u32 = 0x1161
+priv const TRAILING_BASE: u32 = 0x11a7
+priv const LEADING_COUNT: u32 = 19
+priv const VOWEL_COUNT: u32 = 21
+priv const TRAILING_COUNT: u32 = 28
+priv const VOWEL_BLOCK: u32 = VOWEL_COUNT * TRAILING_COUNT
+priv const SYLLABLE_COUNT: u32 = LEADING_COUNT * VOWEL_BLOCK
+priv const TRIPLE_SIZE: u64 = 3
+
+priv struct Normalizer {
+    parts: Map<u32, (u32, u32)>,
+    pairs: Map<(u32, u32), u32>,
+    exclusions: Map<u32, u64>,
+    ranks: Map<u32, u32>,
+}
+
+priv fn normalizer() -> Normalizer {
+    let form = Normalizer {
+        parts: Map.new<u32, (u32, u32)>(), pairs: Map.new<(u32, u32), u32>(),
+        exclusions: Map.new<u32, u64>(), ranks: Map.new<u32, u32>(),
+    }
+    let i = 0u64
+    while i < COMPOSITES.len {
+        let pair = (COMPOSITES[i + 1], COMPOSITES[i + 2])
+        form.parts.insert(COMPOSITES[i], pair)
+        form.pairs.insert(pair, COMPOSITES[i])
+        i += TRIPLE_SIZE
+    }
+    i = 0
+    while i < EXCLUSIONS.len {
+        form.exclusions.insert(EXCLUSIONS[i], i + 1)
+        i += EXCLUSIONS[i + 1].to_u64() + 2
+    }
+    i = 0
+    while i < MARK_RANGES.len {
+        for c in MARK_RANGES[i]..=MARK_RANGES[i + 1] { form.ranks.insert(c, MARK_RANGES[i + 2]) }
+        i += TRIPLE_SIZE
+    }
+    move form
+}
+
+priv fn split_scalar(form: Normalizer, c: u32, mut parts: Vec<u32>) {
+    if c >= SYLLABLE_BASE && c < SYLLABLE_BASE + SYLLABLE_COUNT {
+        let index = c - SYLLABLE_BASE
+        parts.push(LEADING_BASE + index / VOWEL_BLOCK)
+        parts.push(VOWEL_BASE + (index % VOWEL_BLOCK) / TRAILING_COUNT)
+        if index % TRAILING_COUNT != 0 { parts.push(TRAILING_BASE + index % TRAILING_COUNT) }
+    } else if form.parts.lookup(c) is .Some(pair) {
+        split_scalar(form, pair.0, mut parts)
+        parts.push(pair.1)
+    } else if form.exclusions.lookup(c) is .Some(offset) {
+        for i in 0..EXCLUSIONS[offset].to_u64() { parts.push(EXCLUSIONS[offset + 1 + i]) }
+    } else {
+        parts.push(c)
+    }
+}
+
+priv fn combine(form: Normalizer, a: u32, b: u32) -> Option<u32> {
+    if a >= LEADING_BASE && a < LEADING_BASE + LEADING_COUNT && b >= VOWEL_BASE && b < VOWEL_BASE + VOWEL_COUNT {
+        return .Some(SYLLABLE_BASE + (a - LEADING_BASE) * VOWEL_BLOCK + (b - VOWEL_BASE) * TRAILING_COUNT)
+    }
+    if a >= SYLLABLE_BASE && a < SYLLABLE_BASE + SYLLABLE_COUNT && (a - SYLLABLE_BASE) % TRAILING_COUNT == 0 &&
+        b > TRAILING_BASE && b < TRAILING_BASE + TRAILING_COUNT {
+        return .Some(a + b - TRAILING_BASE)
+    }
+    form.pairs.lookup((a, b))
+}
+
+@derive(Copy)
+priv struct Scalar {
+    value: u32,
+    group: u64,
+    rank: u32,
+}
+
+priv fn ordered_scalars(form: Normalizer, text: str) -> Vec<Scalar> {
+    let values: Vec<u32> = []
+    for c in text.chars() { split_scalar(form, c, mut values) }
+    let group = 0u64
+    let result: Vec<Scalar> = Vec.with_capacity(values.len())
+    for value in values {
+        let rank = form.ranks.lookup(value) ?? 0
+        if rank == 0 { group += 1 }
+        result.push(Scalar { value, group, rank })
+    }
+    result.sort_by { a, b =>
+        if a.group != b.group { a.group.cmp(b.group) } else { a.rank.cmp(b.rank) }
+    }
+    move result
+}
+
+priv fn title_key(form: Normalizer, text: str) -> str {
+    let result: Vec<u32> = []
+    let starter: Option<u64> = .None
+    let last = 0u32
+    for scalar in ordered_scalars(form, text) {
+        if starter is .Some(index) && (last == 0 || last < scalar.rank) {
+            if combine(form, result[index], scalar.value) is .Some(composed) {
+                result[index] = composed
+                continue
+            }
+        }
+        last = scalar.rank
+        if last == 0 { starter = .Some(result.len()) }
+        result.push(scalar.value)
+    }
+    let key = ""
+    for c in result { std.text.push_char(mut key, std.text.fold_char(std.text.Char(c))) }
+    move key
+}

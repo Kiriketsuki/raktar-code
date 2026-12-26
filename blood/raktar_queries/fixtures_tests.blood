@@ -1,0 +1,71 @@
+namespace raktar_queries
+
+priv fn position() -> raktar_store.Cursor {
+    raktar_store.Cursor { generation: 4, latest_sequence: 19, projection_position: 15, replay_boundary: 3 }
+}
+
+priv fn project(id: str) -> raktar_messages.ProjectRecord {
+    raktar_messages.ProjectRecord {
+        project_id: id.clone(), title: "Project $id", workspace_root: "/work/$id", created_at: 1, updated_at: 2,
+    }
+}
+
+priv fn topic(id: str) -> raktar_messages.ThreadRecord {
+    raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: "p", title: "Topic $id", status: .Idle,
+        provider_id: "local", model: "default", permission_mode: .AskFirst, work_style: .NormalWork,
+        created_at: 3, updated_at: 100,
+    }
+}
+
+priv fn run_row(n: u64) -> raktar_messages.RunRecord {
+    raktar_messages.RunRecord {
+        thread_id: "t", run_id: "r$n", ordinal: n, user_message_id: "m$n",
+        status: .Completed, provider_id: "local", model: "default", requested_at: 4,
+        started_at: .Some(5), completed_at: .Some(6),
+    }
+}
+
+priv fn message(n: u64, run: u64) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        item_id: "i$n", thread_id: "t", run_id: .Some("r$run"), ordinal: n,
+        item_type: .Message, status: .Completed, updated_at: 12,
+        body: raktar_messages.ActivityBody {
+            label: "Message", text: .Some("text $n"), message_id: .Some("m$run"),
+            role: .Some(.User), streaming: .Some(false), created_at: .Some(7),
+        },
+    }
+}
+
+priv fn notice(n: u64) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        item_id: "i$n", thread_id: "t", ordinal: n,
+        item_type: .Notice, status: .Completed, updated_at: 12,
+        body: raktar_messages.ActivityBody { label: "Notice", text: .Some("notice $n") },
+    }
+}
+
+priv fn sample() -> Projections {
+    Projections { cursor: position(), projects: [project("p")], threads: [topic("t")] }
+}
+
+priv fn copies(text: str, count: u64) -> str {
+    let result = ""
+    for _ in 0..count { result.push(text) }
+    move result
+}
+
+priv fn stored(value: raktar_messages.ReadModelRecord, key: str, place: i64)
+    -> raktar_store.ReadModel fails { raktar_messages.CodecError } {
+    raktar_store.ReadModel {
+        kind: std.Name.name(value.kind()).clone(), key: key.clone(), place, updated_at: 1,
+        record_text: raktar_messages.encode_record(value)?,
+    }
+}
+
+priv fn pending() -> raktar_messages.RequestRecord {
+    raktar_messages.RequestRecord {
+        request_id: "ask", thread_id: "t", turn_step_id: "step", kind: .FileRead,
+        status: .Pending, answer_state: .Live, created_at: 9,
+    }
+}

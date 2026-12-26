@@ -219,13 +219,8 @@ function Test-ConsoleOwnedByDebugApp {
     if (Test-ServerHasConhostChild -AppProcessId $AppProcessId) { return $false }
     $title = [string]$Entry.Title
     if ($title -match 'raktar-server|raktar-fake-agent|git\.exe|taskkill') { return $false }
-    if ($title -match 'raktar\.exe') { return $true }
-    if ($title -ne 'Windows Terminal') { return $false }
-    if (Test-ProcessHasConhostChild -ParentPid $AppProcessId) { return $true }
-    $appProc = Get-CimInstance Win32_Process -Filter "ProcessId = $AppProcessId" -ErrorAction SilentlyContinue
-    if ($null -eq $appProc) { return $false }
-    $appParent = Get-CimInstance Win32_Process -Filter "ProcessId = $($appProc.ParentProcessId)" -ErrorAction SilentlyContinue
-    return ($null -ne $appParent -and $appParent.Name -imatch '^(OpenConsole|WindowsTerminal|explorer)\.exe$')
+    $shortcutTitle = [System.IO.Path]::GetFileNameWithoutExtension($ShortRunShortcutName)
+    return ($title -eq $shortcutTitle -or $title -match 'raktar\.exe')
 }
 
 function Add-DebugStartConsolesToBaseline {

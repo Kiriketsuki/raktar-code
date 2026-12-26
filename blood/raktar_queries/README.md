@@ -51,7 +51,9 @@ Call `read_thread_snapshot` for the first page and its related records.
 Pass its `older_page_token` to `read_thread_history`.
 For each later page pass `next_cursor` until it is absent.
 A token names an item within one thread and works across sessions.
+It still marks the same boundary if a later answer hides that item.
 The page excludes that item and lists the oldest returned item first.
+Only visible items count toward the page limits.
 
 ## Events
 

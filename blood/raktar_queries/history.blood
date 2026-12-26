@@ -54,15 +54,16 @@ priv fn older_end(view: Projections, entries: Vec<Entry>, thread: str, cursor: s
     fail .InvalidRequest(.InvalidCursor)
 }
 
-priv fn has_person(entries: Vec<Entry>, end: u64) -> bool {
-    for i in 0..end { if entries[i].start == .Person { return true } }
+priv fn has_person(entries: Vec<Entry>) -> bool {
+    for entry in entries { if entry.start == .Person { return true } }
     false
 }
 
-priv fn page_start(view: Projections, entries: Vec<Entry>, end: u64, bounds: Bounds) -> u64 {
+priv fn page_start(view: Projections, entries: Vec<Entry>, bounds: Bounds) -> u64 {
     // Older pages inspect all remaining starts. The first page checks only the rows it could fit.
-    let count_starts = bounds.first || has_person(entries, end)
+    let count_starts = bounds.first || has_person(entries)
     let limit = if count_starts { bounds.items } else { bounds.without_person }
+    let end = entries.len()
     let start = end
     let used = 0u64
     let people = 0u64
@@ -85,8 +86,9 @@ priv fn page_start(view: Projections, entries: Vec<Entry>, end: u64, bounds: Bou
     start
 }
 
-priv fn history_page(view: Projections, entries: Vec<Entry>, end: u64, bounds: Bounds) -> HistoryPage {
-    let start = page_start(view, entries, end, bounds)
+priv fn history_page(view: Projections, entries: Vec<Entry>, bounds: Bounds) -> HistoryPage {
+    let start = page_start(view, entries, bounds)
+    let end = entries.len()
     let items: Vec<raktar_messages.ActivityItemRecord> = Vec.with_capacity(end - start)
     for i in start..end { items.push(view.items[entries[i].index].clone()) }
     let next_cursor: Option<str> = if start > 0 { .Some(token(items[0])) } else { .None }
@@ -96,10 +98,7 @@ priv fn history_page(view: Projections, entries: Vec<Entry>, end: u64, bounds: B
 pub fn read_thread_history(view: Projections, thread_id: str, cursor: Option<str>) -> HistoryPage
     fails { QueryError } {
     let thread = thread_record(view, thread_id)?
-    let source = timeline(view, thread.thread_id)?
-    if cursor is .Some(text) {
-        let end = older_end(view, source.entries, thread.thread_id, text)?
-        return history_page(view, source.entries, end, OLDER_PAGE)
-    }
-    history_page(view, source.entries, source.entries.len(), FIRST_PAGE)
+    let source = timeline_before(view, thread.thread_id, cursor)?
+    let bounds = if cursor.is_some() { OLDER_PAGE } else { FIRST_PAGE }
+    history_page(view, source.entries, bounds)
 }

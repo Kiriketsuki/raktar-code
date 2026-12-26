@@ -105,6 +105,9 @@ priv fn promote(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () f
         run.status = .Starting
         run.started_at = .Some(input.now)
         emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+        for position in slot.initial_notices {
+            write_conversation_notice(mut out, run, position, input.now)?
+        }
         write_message(mut out, run, attempt, message, input.now)?
         update_status(mut out, id, input.now)?
         start_action(mut out, thread, run, attempt, message, input)?

@@ -65,7 +65,8 @@ priv fn emit(mut out: DecisionOutcome, event: raktar_messages.DomainEvent, now: 
         project_bindings(mut out, before, effective_bindings(saved.rules))
     }
     if event is .ServerSettingsReset | .ServerSettingsSaved(_) | .ProviderConfigSaved(_) {
-        let previous = out.state.configs.clone()
+        // A rejected file hides providers that the reader may already have projected.
+        let previous = pending_settings(out.state).configs
         let rejected = out.state.rejected
         fold(mut out.state, event, now)?
         project_settings(mut out, event, previous, rejected)

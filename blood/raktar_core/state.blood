@@ -14,7 +14,15 @@ pub struct RunSlot {
     pub unanswered: bool = false,
     pub has_message_item: bool = false,
     pub notice_count: u64 = 0,
+    pub initial_notices: Vec<NoticePosition> = [],
     pub last_item: u64 = 0,
+}
+
+@derive(Eq)
+pub struct NoticePosition {
+    pub item_id: str,
+    pub offset: u64,
+    pub created_at: Option<i64>,
 }
 
 @derive(Eq)

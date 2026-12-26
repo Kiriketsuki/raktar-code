@@ -136,11 +136,13 @@ priv fn change_settings(mut out: DecisionOutcome, body: raktar_messages.CommandB
 priv fn project_settings(
     mut out: DecisionOutcome, event: raktar_messages.DomainEvent, previous: Vec<raktar_messages.ProviderConfig>, was_rejected: bool,
 ) {
-    if out.state.rejected {
-        if was_rejected { return }
+    if out.state.rejected && was_rejected { return }
+    if out.state.rejected || event is .ServerSettingsReset {
         for old in previous {
             out.changes.push(.Delete { kind: .ProviderConfig, key: old.provider_id.clone(), thread_id: .None, place: .None })
         }
+    }
+    if out.state.rejected {
         if out.state.settings.problem is .Some(problem) {
             let row = raktar_messages.ReadModelRecord.SettingsFileProblem(problem.clone())
             upsert(mut out, SERVER_KEY, .None, .None, row)

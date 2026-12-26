@@ -97,6 +97,65 @@ test "a_reset_preserves_threads_and_bindings_and_applies_only_later_settings" {
     assert !replay.rejected && replay.configs.is_empty() && replay.settings.display_name == "After"
 }
 
+priv fn reset_rows(keys: Vec<str>) -> Vec<raktar_messages.ReadModelChange> {
+    let changes: Vec<raktar_messages.ReadModelChange> = []
+    for key in keys {
+        changes.push(.Delete { kind: .ProviderConfig, key: key.clone(), thread_id: .None, place: .None })
+    }
+    changes.push(.Delete { kind: .SettingsFileProblem, key: "server", thread_id: .None, place: .None })
+    changes.push(.Upsert {
+        key: "server", thread_id: .None, place: .None, record: .ServerSettings(raktar_messages.ServerSettings {}),
+    })
+    changes
+}
+
+test "a_live_reset_deletes_every_prior_provider_row_even_when_the_reader_rejected_the_file" {
+    let base = command(idle_state()?, binding_save(key_rule("F1"), .None), facts(3))?
+    let named = command(base.state, save_name("Desk"), facts(4))?
+    let local = raktar_messages.ProviderConfigInput { provider_id: "local" }
+    let other = raktar_messages.ProviderConfigInput { provider_id: "other" }
+    let one = command(named.state, .SaveProviderConfig(local.clone()), facts(5))?
+    let two = command(one.state, .SaveProviderConfig(other), facts(6))?
+    let saved = command(two.state, .SaveProviderConfig(local), facts(7))?
+    let rejected = unreadable_setting(saved.state, .File)
+    assert rejected.rejected && rejected.configs.is_empty()
+    let reset = command(rejected, .ResetServerSettings, facts(8))?
+    assert reset.changes == reset_rows(["local", "other"])
+    assert reset.state == base.state && reset.reply == .Some(.ServerSettings(raktar_messages.ServerSettings {}))
+    assert_projection(rejected, reset, facts(8))?
+    assert_commit(rejected, reset, 8)?
+    let next = command(reset.state, save_name("After"), facts(9))?
+    assert next.state.settings.display_name == "After" && next.state.configs.is_empty()
+}
+
+test "replay_deletes_provider_rows_at_reset_across_an_unknown_setting_and_a_later_name" {
+    let events: Vec<raktar_messages.EventEnvelope> = [
+        event_at(.ProviderConfigSaved(local_config()), 1, 1),
+        event_at(.Unknown { event_type: "settings.future", payload: "{}" }, 2, 2),
+        event_at(.ServerSettingsReset, 3, 3),
+        event_at(stored_name("After"), 4, 4),
+    ]
+    let state = CoreState {}
+    for input in events {
+        let event = raktar_messages.decode_event(raktar_messages.encode_event(input)?)?
+        let rows = project_event(state, event, facts(event.occurred_at))?
+        state = apply_event(state, event)?
+        match event.payload {
+            .ProviderConfigSaved(_) => { assert rows[0] is .Upsert { key: "local", record: .ProviderConfig(_), .. } },
+            .Unknown { .. } => { assert rows.is_empty() && state.configs.len() == 1 },
+            .ServerSettingsReset => {
+                assert rows == reset_rows(["local"])
+                assert state == empty_state()
+            },
+            .ServerSettingsSaved(_) => {
+                assert rows.len() == 1 && rows[0] is .Upsert { record: .ServerSettings(value), .. } && value.display_name == "After"
+            },
+            _ => fail raktar_messages.CodecError.InvalidShape,
+        }
+    }
+    assert state == replay_events(events)? && !state.rejected && state.configs.is_empty()
+}
+
 test "a_shape_failure_from_the_reader_rejects_only_the_last_stored_value" {
     let broken = unreadable_setting(CoreState {}, .Provider("local"))
     let named = apply_event(broken, event_at(stored_name("Desk"), 2, 2))?

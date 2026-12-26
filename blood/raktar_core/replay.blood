@@ -124,6 +124,7 @@ priv fn fold_run(mut state: CoreState, record: raktar_messages.RunRecord) {
         if run.record.run_id == record.run_id {
             run.record = slot.record
             if record.status == .Queued { run.stop = .None }
+            if !(record.status is .Starting | .Queued) { run.initial_notices.clear() }
             return
         }
     }
@@ -147,6 +148,19 @@ priv fn fold_turn(mut state: CoreState, turn: raktar_messages.TurnState) -> () f
     fail missing_fact("turn attempt")
 }
 
+// Only a person can have a start returned to the queue before its first turn.
+priv fn fold_notice(mut run: RunSlot, item: raktar_messages.ActivityItemRecord) {
+    if item.ordinal / ITEM_STRIDE != run.record.ordinal { return }
+    let offset = item.ordinal % ITEM_STRIDE
+    if offset >= NOTICE_SPACE || offset < run.notice_count { return }
+    run.notice_count = offset + 1
+    if !run.reached_turn && run.maker == .User && run.record.status == .Starting {
+        run.initial_notices.push(NoticePosition {
+            item_id: item.item_id.clone(), offset, created_at: item.body.created_at,
+        })
+    }
+}
+
 priv fn fold_item(mut state: CoreState, item: raktar_messages.ActivityItemRecord) {
     if item.body.message_id is .Some(mid) { let _ = state.known_message_ids.insert(mid.clone()) }
     let .Some(id) = item.run_id else { return }
@@ -154,10 +168,7 @@ priv fn fold_item(mut state: CoreState, item: raktar_messages.ActivityItemRecord
     for run in mut state.runs {
         if run.record.run_id != id { continue }
         run.last_item = std.num.max(run.last_item, item.ordinal)
-        if item.item_type == .Notice && item.ordinal / ITEM_STRIDE == run.record.ordinal {
-            let place = item.ordinal % ITEM_STRIDE
-            if place < NOTICE_SPACE { run.notice_count = std.num.max(run.notice_count, place + 1) }
-        }
+        if item.item_type == .Notice { fold_notice(mut run, item) }
         if item.body.message_id == .Some(run.record.user_message_id.clone()) {
             run.maker = item.body.maker
             run.sender = item.body.sending_thread_id.clone()

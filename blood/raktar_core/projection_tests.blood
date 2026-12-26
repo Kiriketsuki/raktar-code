@@ -106,12 +106,76 @@ test "each_conversation_replacement_keeps_its_own_notice_before_the_message" {
     let current = turn(.Running)
     current.conversation_id = "another"
     let active = turn_started(same.state, "run-3", current, facts(7))?
+    assert active.state.runs[0].initial_notices.is_empty()
     let replaced = command(active.state, send_input("steer", .Steer), facts(8))?
     let third = conversation_replaced(replaced.state, "run-3", "attempt-8", "latest", facts(9))?
     let three = activity(third)[0]
     assert three.ordinal > two.ordinal && three.ordinal < state.runs[0].last_item
     assert three.item_id != two.item_id && three.item_id != one.item_id
+    assert third.state.runs[0].initial_notices.is_empty()
     assert_projection(replaced.state, third, facts(9))?
     assert_projection(state, first, facts(4))?
     assert_projection(first.state, second, facts(5))?
+}
+
+priv fn assert_moved_notices(
+    promoted: DecisionOutcome, originals: Vec<raktar_messages.ActivityItemRecord>, after: u64,
+) fails { DecisionError } {
+    let rows: Vec<raktar_messages.ActivityItemRecord> = []
+    for change in promoted.changes {
+        if change is .Upsert { key, place, record: .ActivityItem(row), .. } && row.run_id == .Some("run-3") {
+            assert key == row.item_id && place == .Some(row.ordinal)
+            rows.push(row.clone())
+        }
+    }
+    assert rows.len() == originals.len() + 1
+    let run = run_for(promoted.state, "run-3")?
+    let previous = after
+    for i in 0..originals.len() {
+        assert rows[i].item_type == .Notice && rows[i].item_id == originals[i].item_id
+        assert rows[i].attempt_id == originals[i].attempt_id && rows[i].body == originals[i].body
+        assert rows[i].ordinal > previous && rows[i].ordinal / ITEM_STRIDE == run.record.ordinal
+        previous = rows[i].ordinal
+    }
+    let message = rows[originals.len()]
+    assert message.item_id == "message:one" && message.ordinal > previous && message.ordinal == run.last_item
+    assert run.notice_count == originals.len() && run.initial_notices.len() == originals.len()
+}
+
+test "promotion_moves_every_conversation_notice_ahead_of_the_recovered_message_after_newer_work" {
+    let project = command(CoreState {}, project_input(), facts(1))?
+    let thread = command(project.state, create_input("t", .None), facts(2))?
+    let sent = command(thread.state, send_input("one", .Automatic), facts(3))?
+    let first = conversation_replaced(sent.state, "run-3", "attempt-3", "first", facts(4))?
+    let second = conversation_replaced(first.state, "run-3", "attempt-3", "second", facts(5))?
+    let held = recover_on_startup(second.state, next_facts(sent, 6))?
+    let fresh = command(held.state, send_input("new", .Automatic), next_facts(held, 7))?
+    let turn_info = turn(.Running)
+    turn_info.attempt_id = "attempt-7"
+    let active = turn_started(fresh.state, "run-7", turn_info, facts(8))?
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    let time: i64 = 1
+    for step in [project, thread, sent, first.clone(), second.clone(), held, fresh.clone(), active.clone()] {
+        append_events(mut events, step, time)
+        time += 1
+    }
+    let prior = replay_events(events)?
+    assert prior == active.state
+    let input = next_facts(fresh, 9)
+    turn_info.status = .Completed
+    let promoted = turn_ended(prior, "run-7", turn_info, input)?
+    let notices: Vec<raktar_messages.ActivityItemRecord> = [activity(first)[0].clone(), activity(second)[0].clone()]
+    assert_moved_notices(promoted, notices, activity(fresh)[0].ordinal)?
+    assert_projection(prior, promoted, input)?
+    assert_commit(prior, promoted, 9)?
+    append_events(mut events, promoted, 9)
+    assert replay_events(events)? == promoted.state
+    let third = conversation_replaced(promoted.state, "run-3", "attempt-3", "third", facts(10))?
+    notices.push(activity(third)[0].clone())
+    let again = recover_on_startup(third.state, next_facts(promoted, 11))?
+    let later = command(again.state, send_input("latest", .Automatic), next_facts(again, 12))?
+    let next = next_facts(later, 13)
+    let repeated = turn_start_failed(later.state, "run-12", "attempt-12", "Unavailable.", next)?
+    assert_moved_notices(repeated, notices, activity(repeated)[0].ordinal)?
+    assert_projection(later.state, repeated, next)?
 }

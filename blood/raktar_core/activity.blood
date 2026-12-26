@@ -75,19 +75,28 @@ pub fn conversation_replaced(
     if attempt.provider_conversation_id == conversation_id { return out }
     attempt.provider_conversation_id = supplied_id(conversation_id, "conversation_id")?
     emit(mut out, .AttemptStatusChanged(attempt), input.now)?
-    if slot.record.ordinal >= ITEM_STRIDE || slot.notice_count >= NOTICE_SPACE { fail missing_fact("activity ordinal") }
-    let place = slot.record.ordinal * ITEM_STRIDE + slot.notice_count
+    let position = NoticePosition {
+        item_id: "conversation:${slot.notice_count}:$run_id", offset: slot.notice_count, created_at: .Some(input.now),
+    }
+    write_conversation_notice(mut out, slot.record, position, input.now)?
+    out
+}
+
+priv fn write_conversation_notice(
+    mut out: DecisionOutcome, run: raktar_messages.RunRecord, position: NoticePosition, now: i64,
+) -> () fails { DecisionError } {
+    if run.ordinal >= ITEM_STRIDE || position.offset >= NOTICE_SPACE { fail missing_fact("activity ordinal") }
+    let place = run.ordinal * ITEM_STRIDE + position.offset
     let notice = raktar_messages.ActivityItemRecord {
-        item_id: "conversation:${slot.notice_count}:$run_id", thread_id: slot.record.thread_id.clone(),
-        run_id: .Some(run_id.clone()), attempt_id: .Some(attempt_id.clone()),
-        ordinal: place, item_type: .Notice, status: .Completed, updated_at: input.now,
+        item_id: position.item_id.clone(), thread_id: run.thread_id.clone(),
+        run_id: .Some(run.run_id.clone()), attempt_id: run.current_attempt.clone(),
+        ordinal: place, item_type: .Notice, status: .Completed, updated_at: now,
         body: raktar_messages.ActivityBody {
-            label: "New conversation", maker: .System, created_at: .Some(input.now),
+            label: "New conversation", maker: .System, created_at: position.created_at,
             text: .Some("The provider could not open its earlier conversation. It has no earlier messages from this thread."),
         },
     }
-    emit(mut out, .ActivityItemUpdated(notice), input.now)?
-    out
+    emit(mut out, .ActivityItemUpdated(notice), now)?
 }
 
 priv fn end_activity(

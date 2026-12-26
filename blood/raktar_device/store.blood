@@ -29,30 +29,33 @@ priv fn empty_store(directory: str, load_status: StoreStatus) -> EnvironmentStor
     }
 }
 
-priv fn damaged_store(directory: str, issue: StoreLoadIssue, data: [u8]) -> EnvironmentStore {
+priv fn damaged_store(directory: str, issue: StoreLoadIssue, revision: str) -> EnvironmentStore {
     EnvironmentStore {
         entries: [], load_status: .Issue(issue), directory: directory.clone(),
-        revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids: Set.new<str>(),
+        revision: .Some(revision.clone()), persisted_ids: Set.new<str>(),
     }
 }
 
-priv fn decode_store(directory: str, data: [u8]) -> EnvironmentStore
+priv fn decode_store(directory: str, data: [u8], expected: Option<str>) -> EnvironmentStore
     needs { SecureBackend } fails { DeviceError } {
+    // A decryption failure can hide a concurrent write.
+    let revision = raktar_crypto.sha256_hex(data)
+    if expected is .Some(loaded) && loaded != revision { fail .Conflict }
     let plain = match try SecureBackend.unprotect(directory, .Environments, data) {
         .Ok(bytes) => bytes,
-        .Err(.ProtectionFailed) => return damaged_store(directory, .Unreadable, data),
+        .Err(.ProtectionFailed) => return damaged_store(directory, .Unreadable, revision),
         .Err(e) => fail e,
     }
     defer plain.zeroize()
     let .Ok(value) = try std.json.decode_bytes<StoredEnvironments>(plain.view_of()) else {
-        return damaged_store(directory, .Corrupt, data)
+        return damaged_store(directory, .Corrupt, revision)
     }
     let .Some(persisted_ids) = validated_ids(value.entries) else {
-        return damaged_store(directory, .Corrupt, data)
+        return damaged_store(directory, .Corrupt, revision)
     }
     EnvironmentStore {
         entries: move value.entries, load_status: .Ready, directory: directory.clone(),
-        revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids,
+        revision: .Some(revision), persisted_ids,
     }
 }
 
@@ -61,7 +64,7 @@ pub fn DeviceStore.load_environments(store: DeviceStore) -> EnvironmentStore
     store.check_secure_storage()?
     match try read_record(store.directory, ENTRY_FILE) {
         .Ok(.None) => empty_store(store.directory, .Empty),
-        .Ok(.Some(data)) => decode_store(store.directory, data.view_of())?,
+        .Ok(.Some(data)) => decode_store(store.directory, data.view_of(), .None)?,
         .Err(.Unreadable) => empty_store(store.directory, .Issue(.Unreadable)),
         .Err(e) => fail e,
     }
@@ -83,19 +86,27 @@ priv fn backup_store(directory: str, data: [u8]) needs { std.sys.Fs } fails { De
 
 priv fn check_previous(store: EnvironmentStore, next: Set<str>, removed: Option<str>)
     needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
-    let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else { fail .BackupFailed }
+    let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else {
+        if store.load_status is .Issue(_) { fail .BackupFailed }
+        fail .Conflict
+    }
     let .Some(data) = previous else {
         if !(store.load_status is .Empty) { fail .Conflict }
+        if removed.is_some() { fail .RemovalRequired }
         return
     }
-    // A temporary decryption error can clear while the file stays unchanged.
-    let current = decode_store(store.directory, data.view_of())?
-    if current.load_status is .Issue(_) {
-        if store.load_status is .Issue(_) && current.revision != store.revision { fail .Conflict }
+    if store.revision is .None { fail .Conflict }
+    let current = decode_store(store.directory, data.view_of(), store.revision)?
+    if store.load_status is .Ready && current.load_status is .Ready {
+        if !valid_removal(store.persisted_ids, next, removed) { fail .RemovalRequired }
+        if !valid_removal(current.persisted_ids, next, removed) { fail .RemovalRequired }
+        return
+    }
+    if store.load_status is .Issue(_) && current.load_status is .Issue(_) {
+        if removed.is_some() { fail .RemovalRequired }
         return backup_store(store.directory, data.view_of())?
     }
-    if !(store.load_status is .Ready) || current.revision != store.revision { fail .Conflict }
-    if !valid_removal(current.persisted_ids, next, removed) { fail .RemovalRequired }
+    fail .Conflict
 }
 
 priv fn encode_store(directory: str, entries: Vec<EnvironmentEntry>) -> std.bytes.Bytes
@@ -119,8 +130,6 @@ priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, re
     -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     SecureBackend.probe(store.directory)?
     let .Some(ids) = validated_ids(entries) else { fail .InvalidRecord }
-    // The saved IDs still protect local data when a later read fails.
-    if !valid_removal(store.persisted_ids, ids, removed) { fail .RemovalRequired }
     let cipher = encode_store(store.directory, entries)?
     let lock = record_lock(store.directory, ENTRY_FILE)?
     defer std.sys.Fs.Lock.release(move lock)

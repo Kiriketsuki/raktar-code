@@ -54,10 +54,15 @@ The previous owner keeps its place without a credential.
 Only reported routes that can use the new credential keep their binding.
 The remaining routes keep their order and last use.
 
-A save reads the current file under the store lock and checks its environment IDs.
-If the file becomes readable again, a recovery save returns `Conflict`.
-It also returns `Conflict` if the damaged file changed or disappeared.
-If the same file still contains damaged data, the store saves a copy as `environments.bin.bak.N` before replacement.
+A save checks the file under the store lock.
+If a file appeared, changed or disappeared since the last load or save, the store returns `Conflict`.
+An `Empty` store can create a file only if none exists.
+A `Ready` store checks both the saved and current environment IDs.
+If the file becomes unreadable, the save returns `Conflict` without a backup or replacement.
+
+Only a load with an `Issue` can start a repair.
+If the file becomes readable again, the repair returns `Conflict`.
+If the same bytes still contain damaged data, the store saves a copy as `environments.bin.bak.N` before replacement.
 A backup failure stops the save.
 
 Use `display_order` for rows without credentials.

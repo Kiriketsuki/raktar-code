@@ -85,13 +85,18 @@ test "bad JSON and damaged entry graphs are corrupt even when decryption succeed
     }
 }
 
-test "a new failure between load and save also requires a backup" {
+test "new damage after a ready load requires a fresh recovery handle" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let initial = device().load_environments()?.put_entry(entry("one")?)?
         damaged_json("broken")?
         let before = std.sys.Fs.read(environment_path())?
-        let saved = initial.put_entry(entry("two")?)?
-        assert saved.entries.len() == 2
+        assert (try initial.put_entry(entry("two")?)) is .Err(.Conflict)
+        assert file_equals(environment_path(), before.view_of())?
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+        let damaged = device().load_environments()?
+        assert damaged.status() is .Issue(.Corrupt)
+        let saved = damaged.save(initial.entries)?
+        assert saved.entries == initial.entries
         assert file_equals("/state/environments.bin.bak.1", before.view_of())?
     }
 }

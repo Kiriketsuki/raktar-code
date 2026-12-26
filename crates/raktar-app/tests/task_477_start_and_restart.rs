@@ -336,7 +336,9 @@ fn read_recorded_ports(path: &Path) -> Vec<u16> {
         return Vec::new();
     }
     raw.lines()
-        .filter_map(|l| (!l.trim().is_empty()).then(|| l.trim().parse().expect("port")))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.parse().expect("port"))
         .collect()
 }
 fn wait_recorded_ports(

@@ -1,0 +1,86 @@
+namespace raktar_tools
+
+priv fn stateless(method: str, params: str) -> Request {
+    let headers = media()
+    headers.push(header("MCP-Protocol-Version", PROTOCOL))
+    headers.push(header("Mcp-Method", method))
+    Request { peer_is_loopback: true, headers, body: "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"$method\",\"params\":$params}" }
+}
+
+priv fn call_request(name: str, args: str) -> Request {
+    let request = stateless("tools/call", "{\"_meta\":$META,\"name\":\"$name\",\"arguments\":$args}")
+    request.headers.push(header("mcp-name", name))
+    request
+}
+
+priv fn result(response: Response) -> std.json.Value fails { jsonrpc.Error } {
+    assert response.status == 200
+    let packet = jsonrpc.parse_response(response.body)?
+    assert packet.id == jsonrpc.Id.int(42)
+    packet.decode_result<std.json.Value>()?
+}
+
+test "22 B6 discovery excludes the third library version and advertises tools" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let discover = stateless("server/discover", "{\"_meta\":$META}")
+        let response = reply(sample(mut endpoint, mut keys, auth, move discover))?
+        assert response.header("Mcp-Session-Id").is_empty()
+        assert !response.body.contains("2025-11-25")
+        let info = result(response)?
+        let versions = info.get("supportedVersions")?
+        assert versions.encode() == r#"["2026-07-28","2025-06-18"]"#
+        assert info.get("capabilities")?.get_view("tools") is .Some(_)
+        let server = info.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?
+        assert server.get("name")?.as_str() == .Some("raktar")
+        let list = stateless("tools/list", "{\"_meta\":$META}")
+        let tools = result(reply(sample(mut endpoint, mut keys, auth, move list))?)?.get("tools")?
+        let defined = tool_list()?
+        assert tools.len() == 9
+        for i in 0..defined.len() {
+            let tool = tools.at(i)?
+            assert tool.get("name")?.as_str() == .Some(defined[i].name.clone())
+            assert tool.get("title")?.as_str() == .Some(defined[i].label.clone())
+            let hints = tool.get("annotations")?
+            assert hints.get("readOnlyHint")?.as_bool() == .Some(defined[i].read_only)
+            assert hints.get("destructiveHint")?.as_bool() == .Some(defined[i].access == .Change)
+            assert hints.get("idempotentHint")?.as_bool() == .Some(defined[i].idempotent)
+            assert hints.get("openWorldHint")?.as_bool() == .Some(true)
+        }
+    }
+}
+
+test "22 E6 stateless metadata and header checks precede the tool schema" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let bad = call_request("show_thread", "{}")
+        bad.headers[4].value = "show_project"
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move bad))?, 400, -32020)?
+        let mismatch = stateless("tools/list", "{\"_meta\":$META}")
+        mismatch.headers[3].value = "tools/call"
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move mismatch))?, 400, -32020)?
+        let other = META.replace(PROTOCOL, "2025-06-18")
+        let version = stateless("tools/list", "{\"_meta\":$other}")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move version))?, 400, -32020)?
+        for params in ["{}", "{\"_meta\":{}}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}"] {
+            let missing = stateless("tools/list", params)
+            rpc_failure(reply(sample(mut endpoint, mut keys, auth, move missing))?, 400, -32602)?
+        }
+        let unknown = stateless("missing", "{}")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move unknown))?, 404, -32601)?
+        let closed = call_request("closed", "{}")
+        let denied = reply(sample(mut endpoint, mut keys, auth, move closed))?
+        rpc_failure(denied, 200, -32602)?
+        assert denied.body.contains("not found")
+    }
+}

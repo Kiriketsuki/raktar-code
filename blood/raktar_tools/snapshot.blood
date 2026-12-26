@@ -1,0 +1,123 @@
+namespace raktar_tools
+
+// Project only public readiness facts. Provider settings can hold sensitive values.
+pub struct Provider {
+    provider: str,
+    driver: str,
+    name: Option<str> = .None,
+    enabled: bool = true,
+    found: bool = true,
+    status: raktar_messages.ProviderStatus = .Ready,
+    sign_in: raktar_messages.SignInStatus = .Unknown,
+    models: Vec<raktar_messages.ModelEntry> = [],
+    modes: Vec<raktar_messages.PermissionMode> = [],
+}
+
+pub fn Provider.supports(provider: Provider, mode: raktar_messages.PermissionMode) -> bool {
+    provider.modes.is_empty() || provider.modes.contains(mode)
+}
+
+pub struct ThreadState {
+    record: raktar_messages.ThreadRecord,
+    runs: Vec<raktar_messages.RunRecord> = [],
+    turn_running: bool = false,
+    stop_requested: bool = false,
+    requests_pending: u64 = 0,
+    items_total: u64 = 0,
+    items: Vec<raktar_messages.ActivityItemRecord> = [],
+}
+
+pub struct Snapshot {
+    environment_id: str,
+    projects: Vec<raktar_messages.ProjectRecord> = [],
+    providers: Vec<Provider> = [],
+    threads: Vec<ThreadState> = [],
+}
+
+pub fn Snapshot.find_thread(data: Snapshot, id: str) -> Option<view ThreadState> from { data } {
+    for row in data.threads {
+        if row.record.thread_id == id { return .Some(row) }
+    }
+    .None
+}
+
+pub fn Snapshot.find_provider(data: Snapshot, id: str) -> Option<view Provider> from { data } {
+    for provider in data.providers {
+        if provider.provider == id { return .Some(provider) }
+    }
+    .None
+}
+
+pub fn Snapshot.find_project(data: Snapshot, id: str) -> Option<view raktar_messages.ProjectRecord> from { data } {
+    for project in data.projects {
+        if project.project_id == id && project.deleted_at is .None { return .Some(project) }
+    }
+    .None
+}
+
+priv fn absent_thread() -> Failure {
+    failure(.AbsentThread, "The thread was not found.")
+}
+
+priv fn missing_project() -> Failure {
+    failure(.InvalidCall, "The project was not found. Use a project_id from show_projects.")
+}
+
+priv fn live_thread(data: Snapshot, id: str) -> view ThreadState from { data } fails { Failure } {
+    let .Some(thread) = data.find_thread(id) else { fail absent_thread() }
+    if thread.record.deleted_at is .Some(_) { fail absent_thread() }
+    thread
+}
+
+pub fn ThreadState.find_run(thread: ThreadState, id: str) -> Option<view raktar_messages.RunRecord> from { thread } {
+    for run in thread.runs {
+        if run.thread_id == thread.record.thread_id && run.run_id == id { return .Some(run) }
+    }
+    .None
+}
+
+pub fn ThreadState.in_flight(thread: ThreadState) -> Option<view raktar_messages.RunRecord> from { thread } {
+    for run in thread.runs {
+        if run.thread_id != thread.record.thread_id { continue }
+        if run.status is .Preparing | .Starting | .Running { return .Some(run) }
+    }
+    .None
+}
+
+priv fn outlived(thread: ThreadState, run: raktar_messages.RunRecord) -> bool {
+    if run.status != .Cancelled || run.started_at is .Some(_) { return false }
+    for older in thread.runs {
+        if older.thread_id != run.thread_id || older.ordinal >= run.ordinal || older.status == .Queued { continue }
+        if older.completed_at is .None { return true }
+        if older.completed_at is .Some(end) && run.completed_at is .Some(cancelled) && end >= cancelled { return true }
+    }
+    false
+}
+
+pub fn ThreadState.presented(thread: ThreadState) -> Option<view raktar_messages.RunRecord> from { thread } {
+    let best: Option<view raktar_messages.RunRecord> = .None
+    for run in thread.runs {
+        if run.thread_id != thread.record.thread_id || (run.status == .Queued && run.on_hold) { continue }
+        if best is .Some(newer) && newer.ordinal >= run.ordinal { continue }
+        if !outlived(thread, run) { best = .Some(run) }
+    }
+    best
+}
+
+priv fn put_text(mut object: std.json.ObjectBuilder, key: str, value: Option<str>) {
+    if value is .Some(text) { object.push(key, .Str(text.clone())) } else { object.push(key, .Null) }
+}
+
+priv fn put_time(mut object: std.json.ObjectBuilder, key: str, value: Option<i64>) {
+    if value is .Some(time) { object.push(key, std.json.Value.from_i64(time)) } else { object.push(key, .Null) }
+}
+
+priv fn route_id(id: str) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded, id)
+    encoded
+}
+
+pub fn thread_link(environment: str, id: str) -> str {
+    "[Thread](raktar://thread/${route_id(environment)}/${route_id(id)})"
+}

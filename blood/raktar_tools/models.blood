@@ -1,0 +1,115 @@
+namespace raktar_tools
+
+priv fn words(text: str, search: bool) -> Vec<str> {
+    let parts = Vec.new<str>()
+    let word = ""
+    for c in text.chars() {
+        let space = c == 0xfeff || (c != 0x85 && std.text.is_whitespace(c))
+        if space || (!search && !is_word(c)) {
+            if !word.is_empty() {
+                parts.push(move word)
+                word = ""
+            }
+        } else {
+            word.push_char(c)
+        }
+    }
+    if !word.is_empty() { parts.push(move word) }
+    parts
+}
+
+priv struct SearchModel {
+    id: str,
+    name: str,
+}
+
+priv fn contains_term(model: SearchModel, term: str) -> bool {
+    model.id.contains(term) || model.name.contains(term)
+}
+
+priv fn any_model(models: Vec<SearchModel>, term: str) -> bool {
+    for model in models {
+        if contains_term(model, term) { return true }
+    }
+    false
+}
+
+priv fn provider_filter(provider: Provider, terms: Vec<str>, models: Vec<SearchModel>) -> Vec<str> {
+    let id = folded_nfd(provider.provider)
+    let driver = folded_nfd(provider.driver)
+    let name = folded_nfd(provider.name.clone() ?? "")
+    let labels = "$id $driver $name"
+    let tokens = words(labels, false)
+    let remaining = Vec.new<str>()
+    for term in terms {
+        if term == id || tokens.contains(term) { continue }
+        if labels.contains(term) && !any_model(models, term) { continue }
+        remaining.push(term.clone())
+    }
+    remaining
+}
+
+priv fn matches(model: SearchModel, terms: Vec<str>) -> bool {
+    for term in terms {
+        if !contains_term(model, term) { return false }
+    }
+    true
+}
+
+priv fn constraints(provider: Provider) -> std.json.Value {
+    if !provider.enabled || provider.status == .Disabled { return strings(["The provider is disabled."]) }
+    let reasons = Vec.new<str>()
+    if !provider.found { reasons.push("The provider executable was not found.") }
+    if provider.status == .Error { reasons.push("The provider check failed.") }
+    if provider.sign_in == .Unauthenticated { reasons.push("Sign in to the provider.") }
+    strings(reasons)
+}
+
+priv fn model_row(model: raktar_messages.ModelEntry) -> std.json.Value {
+    let object = std.json.object()
+    object.push("id", .Str(model.id.clone()))
+    if model.id != model.name && folded_nfd(model.id) != folded_nfd(model.name) {
+        object.push("label", .Str(model.name.clone()))
+    }
+    object.finish()
+}
+
+priv fn provider_row(provider: Provider, search: Vec<str>, caller: raktar_messages.ThreadRecord) -> std.json.Value {
+    let models = Vec.new<SearchModel>()
+    if !search.is_empty() {
+        for model in provider.models {
+            models.push(SearchModel { id: folded_nfd(model.id), name: folded_nfd(model.name) })
+        }
+    }
+    let terms = provider_filter(provider, search, models)
+    let entries = Vec.new<std.json.Value>()
+    let omitted: u64 = 0
+    for i in 0..provider.models.len() {
+        let model = provider.models[i]
+        if !terms.is_empty() && !matches(models[i], terms) { continue }
+        let pinned = terms.is_empty() && caller.provider_id == provider.provider && caller.model == model.id
+        if entries.len() < MODEL_LIMIT || pinned { entries.push(model_row(model)) } else { omitted += 1 }
+    }
+    let object = std.json.object()
+    object.push("provider", .Str(provider.provider.clone()))
+    object.push("driver", .Str(provider.driver.clone()))
+    if provider.name is .Some(name) { object.push("name", .Str(name.clone())) }
+    object.push("models", json_array(move entries))
+    object.push("constraints", constraints(provider))
+    if omitted > 0 { object.push("not_shown", std.json.Value.from_u64(omitted)) }
+    object.finish()
+}
+
+priv fn show_models(data: Snapshot, sender: ThreadState, search: str) -> std.json.Value {
+    let limit = permission_limit(sender, data)
+    let terms = words(folded_nfd(search), true)
+    let providers = Vec.new<std.json.Value>()
+    for provider in data.providers { providers.push(provider_row(provider, terms, sender.record)) }
+    let result = std.json.object()
+    result.push("permission_mode", .Str(std.Name.name(limit.permission).clone()))
+    result.push("work_style", .Str(std.Name.name(limit.style).clone()))
+    result.push("own_provider", .Str(sender.record.provider_id.clone()))
+    result.push("own_model", .Str(sender.record.model.clone()))
+    result.push("providers", json_array(move providers))
+    result.finish()
+}

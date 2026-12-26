@@ -1,0 +1,89 @@
+namespace raktar_tools
+
+// JSON has already checked the grammar. A nonzero fractional digit matters even
+// when conversion to a machine float would round the number onto a boundary.
+@derive(Copy)
+priv struct Decimal {
+    negative: bool,
+    whole: u64 = 0,
+    fractional: bool = false,
+}
+
+priv const RADIX: u64 = 10
+priv const U64_DIGITS: i64 = 20
+
+priv fn decimal_exponent(text: str, start: u64) -> i64 {
+    if start == text.len() { return 0 }
+    let at = start + 1
+    let negative = text.byte(at) == '-'
+    if negative || text.byte(at) == '+' { at += 1 }
+    let exponent: i64 = 0
+    for i in at..text.len() {
+        let digit = (text.byte(i) - '0').to_i64()
+        exponent = std.i64.saturating_add(std.i64.saturating_mul(exponent, RADIX.to_i64()), digit)
+    }
+    if negative { -exponent } else { exponent }
+}
+
+priv fn decimal(text: str) -> Decimal {
+    let result = Decimal { negative: text.byte(0) == '-' }
+    let start = if result.negative { 1u64 } else { 0u64 }
+    let dot = text.len()
+    let end = text.len()
+    for i in start..text.len() {
+        let ch = text.byte(i)
+        if ch == '.' { dot = i }
+        if ch == 'e' || ch == 'E' {
+            end = i
+            break
+        }
+    }
+    let before = std.num.min(dot, end) - start
+    let point = std.i64.saturating_add(before.to_i64(), decimal_exponent(text, end))
+    let position: i64 = 0
+    for i in start..end {
+        if i == dot { continue }
+        let digit = (text.byte(i) - '0').to_u64()
+        if position < point {
+            result.whole = std.u64.saturating_add(std.u64.saturating_mul(result.whole, RADIX), digit)
+        } else if digit != 0 {
+            result.fractional = true
+        }
+        position += 1
+    }
+    // Once the whole part exceeds u64 it exceeds every count and position bound.
+    if point > position {
+        let zeroes = std.num.min(point - position, U64_DIGITS).to_u64()
+        for _ in 0..zeroes { result.whole = std.u64.saturating_mul(result.whole, RADIX) }
+    }
+    result
+}
+
+priv fn integer_value(key: str, value: std.json.Value, minimum: i64, cap: u64) -> std.json.Value fails { InvalidParams } {
+    let .Number(number) = value else { fail invalid(key, "must be an integer.") }
+    let parts = decimal(number.text)
+    if parts.fractional { fail invalid(key, "must be an integer.") }
+    if parts.negative && parts.whole != 0 {
+        if minimum == -1 && parts.whole == 1 { return .from_i64(-1) }
+        fail invalid(key, "must be at least $minimum.")
+    }
+    if minimum > 0 && parts.whole < minimum.to_u64() { fail invalid(key, "must be at least $minimum.") }
+    if key == "after" && parts.whole > std.i64.MAX.to_u64() { return .from_i64(std.i64.MAX) }
+    std.json.Value.from_u64(if cap == 0 { parts.whole } else { std.num.min(cap, parts.whole) })
+}
+
+priv fn wait_input(input: std.json.Value, move id: str) -> Wait fails { InvalidParams } {
+    let .Some(value) = input.get_view("wait_limit_ms") else { fail invalid("wait_limit_ms", "is missing.") }
+    let .Number(number) = value else { fail invalid("wait_limit_ms", "must be a number.") }
+    let parts = decimal(number.text)
+    let invalid_limit = parts.negative || parts.whole < 1 || parts.whole > MAX_WAIT_MS
+        || (parts.whole == MAX_WAIT_MS && parts.fractional)
+    // Reject the range only after the target lookup. An extreme exponent may have no f64 value.
+    let ms = if invalid_limit {
+        value.as_f64() ?? 0.0
+    } else {
+        let .Some(valid) = value.as_f64() else { fail invalid("wait_limit_ms", "must be a number.") }
+        valid
+    }
+    Wait { thread_id: id, run_id: optional_text(input, "run_id"), wait_limit_ms: ms, invalid_limit }
+}

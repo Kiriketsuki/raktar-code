@@ -1,0 +1,66 @@
+namespace raktar_tools
+
+pub struct WaitState {
+    thread_id: str,
+    run_id: str,
+    limit_ms: f64,
+    priv environment_id: str,
+    priv named: bool,
+}
+
+priv fn wait_answer(thread_id: str, run: Option<view raktar_messages.RunRecord>, timed_out: bool) -> Plan {
+    let reply = std.json.object()
+    reply.push("thread_id", .Str(thread_id.clone()))
+    reply.push("timed_out", .Bool(timed_out))
+    if run is .Some(row) {
+        reply.push("run_id", .Str(row.run_id.clone()))
+        reply.push("status", .Str(std.Name.name(row.status).clone()))
+    } else {
+        reply.push("run_id", .Null)
+        reply.push("status", .Str("idle"))
+    }
+    .Answer(reply.finish())
+}
+
+priv fn wait_step(
+    data: Snapshot, thread: ThreadState, request: Wait, run: Option<view raktar_messages.RunRecord>, elapsed_ms: f64,
+) -> Plan {
+    let .Some(row) = run else { return wait_answer(request.thread_id, .None, false) }
+    if row.status is .Completed | .Failed | .Interrupted | .Cancelled {
+        return wait_answer(request.thread_id, .Some(row), false)
+    }
+    if elapsed_ms >= request.wait_limit_ms { return wait_answer(request.thread_id, .Some(row), true) }
+    .Waiting(WaitState {
+        environment_id: data.environment_id.clone(), thread_id: thread.record.thread_id.clone(),
+        run_id: row.run_id.clone(), limit_ms: request.wait_limit_ms, named: request.run_id is .Some(_),
+    })
+}
+
+priv fn missing_run() -> Failure {
+    failure(.AbsentRun, "The run was not found on this thread.")
+}
+
+pub fn wait_for(request: Wait, data: Snapshot) -> Plan fails { Failure } {
+    let thread = live_thread(data, request.thread_id)?
+    if !(request.wait_limit_ms >= 1.0 && request.wait_limit_ms <= MAX_WAIT_MS.to_f64()) {
+        fail failure(.InvalidCall, "wait_limit_ms must be between 1 and $MAX_WAIT_MS.")
+    }
+    if request.run_id is .Some(id) {
+        let .Some(run) = thread.find_run(id) else { fail missing_run() }
+        return wait_step(data, thread, request, .Some(run), 0.0)
+    }
+    wait_step(data, thread, request, thread.presented(), 0.0)
+}
+
+pub fn WaitState.poll(wait: WaitState, data: Snapshot, elapsed_ms: f64, connected: bool) -> Plan fails { Failure } {
+    if !connected { return .Disconnected }
+    if wait.environment_id != data.environment_id { fail absent_thread() }
+    let thread = live_thread(data, wait.thread_id)?
+    let .Some(run) = thread.find_run(wait.run_id) else { fail missing_run() }
+    let request = Wait { thread_id: wait.thread_id.clone(), wait_limit_ms: wait.limit_ms }
+    if wait.named { request.run_id = .Some(wait.run_id.clone()) }
+    if !wait.named && outlived(thread, run) {
+        return wait_step(data, thread, request, thread.presented(), elapsed_ms)
+    }
+    wait_step(data, thread, request, .Some(run), elapsed_ms)
+}

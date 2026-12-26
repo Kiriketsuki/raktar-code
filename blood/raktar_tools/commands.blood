@@ -1,0 +1,207 @@
+namespace raktar_tools
+
+pub const MODEL_LIMIT: u64 = 8
+
+pub enum Plan {
+    Answer(std.json.Value),
+    Execute(CommandIntent),
+    Join(RepeatKey),
+    Waiting(WaitState),
+    Disconnected,
+}
+
+@derive(Eq)
+pub struct RepeatKey {
+    credential_id: str,
+    tool: Tool,
+    repeat_id: str,
+}
+
+pub enum PriorOutcome {
+    Pending,
+    Committed(raktar_messages.CommandReply),
+    Rejected(Failure),
+}
+
+pub struct Prior {
+    key: RepeatKey,
+    target: str,
+    outcome: PriorOutcome,
+}
+
+// Keep the origin of each frozen choice for checks that apply only to named values.
+@derive(Copy)
+pub struct ChoiceSource {
+    named_model: bool,
+    named_permission: bool,
+    named_style: bool,
+}
+
+pub struct CommandIntent {
+    body: raktar_messages.CommandBody,
+    key: Option<RepeatKey>,
+    target: str,
+    append_to: Option<str> = .None,
+    choices: Option<ChoiceSource> = .None,
+    priv environment_id: str,
+    priv sender_id: str,
+    priv limit: Modes,
+    priv proposed: Option<Modes> = .None,
+}
+
+pub fn CommandIntent.continue_after_disconnect(command: CommandIntent, committed: bool) -> bool {
+    committed || !(command.body is .ToolSendMessage { .. })
+}
+
+priv fn agent(caller: raktar_tool_keys.AuthenticatedCredential, repeat_id: Option<str>) -> raktar_messages.ToolCaller {
+    raktar_messages.ToolCaller {
+        thread_id: caller.thread_id.clone(), provider_id: caller.provider_id.clone(), repeat_id: repeat_id.clone(),
+    }
+}
+
+pub fn repeat_key(caller: raktar_tool_keys.AuthenticatedCredential, intent: Intent) -> Option<RepeatKey> {
+    let id = match intent {
+        .Begin(input) => input.repeat_id.clone()?,
+        .Write(input) => input.repeat_id.clone()?,
+        .Halt(input) => input.repeat_id.clone()?,
+        _ => return .None,
+    }
+    .Some(RepeatKey { credential_id: caller.credential_id.clone(), tool: intent.tool(), repeat_id: id })
+}
+
+priv fn prepare_begin(
+    caller: raktar_tool_keys.AuthenticatedCredential, sender: ThreadState, input: Begin, limit: Modes, key: Option<RepeatKey>,
+) -> CommandIntent fails { Failure } {
+    let modes = Modes {
+        permission: input.permission_mode ?? limit.permission,
+        style: input.work_style ?? limit.style,
+    }
+    check_limit("The new thread", modes, limit)?
+    let project_id = input.project_id.clone() ?? sender.record.project_id.clone()
+    let body = raktar_messages.CommandBody.ToolCreateThread {
+        caller: agent(caller, input.repeat_id), project_id: .Some(project_id.clone()), title: input.title.clone(),
+        provider_id: .Some(input.provider.clone() ?? sender.record.provider_id.clone()),
+        model: .Some(input.model.clone() ?? sender.record.model.clone()),
+        permission_mode: .Some(modes.permission), work_style: .Some(modes.style), first_message: input.message.clone(),
+    }
+    CommandIntent {
+        body, target: project_id, key: key.clone(), proposed: .Some(modes), limit,
+        choices: .Some(ChoiceSource {
+            named_model: input.model is .Some(_), named_permission: input.permission_mode is .Some(_),
+            named_style: input.work_style is .Some(_),
+        }),
+        sender_id: caller.thread_id.clone(), environment_id: caller.environment_id.clone(),
+    }
+}
+
+priv fn prepare_target(
+    caller: raktar_tool_keys.AuthenticatedCredential, data: Snapshot, intent: Intent, limit: Modes, key: Option<RepeatKey>,
+) -> CommandIntent fails { Failure } {
+    let target = match intent {
+        .Write(input) => input.thread_id.clone(),
+        .Halt(input) => input.thread_id.clone(),
+        _ => fail endpoint_fault(),
+    }
+    let row = live_thread(data, target)?
+    check_target(row, caller.thread_id, limit)?
+    let body: raktar_messages.CommandBody = match intent {
+        .Write(input) => .ToolSendMessage {
+            caller: agent(caller, input.repeat_id), thread_id: target.clone(), text: input.text.clone(), delivery: input.delivery,
+        },
+        .Halt(input) => .ToolStopThread {
+            caller: agent(caller, input.repeat_id), thread_id: target.clone(), reason: input.reason.clone(),
+        },
+        _ => fail endpoint_fault(),
+    }
+    CommandIntent {
+        body, target, key: key.clone(), limit, sender_id: caller.thread_id.clone(),
+        environment_id: caller.environment_id.clone(),
+    }
+}
+
+pub fn command_plan(
+    caller: raktar_tool_keys.AuthenticatedCredential, intent: Intent, data: Snapshot, previous: Option<Prior> = .None,
+) -> Plan fails { Failure } {
+    let sender = active_caller(data, caller)?
+    let limit = permission_limit(sender, data)
+    let key = repeat_key(caller, intent)
+    let command = if intent is .Begin(input) {
+        prepare_begin(caller, sender, input, limit, key)?
+    } else {
+        prepare_target(caller, data, intent, limit, key)?
+    }
+    if replay(command, data, previous, limit)? is .Some(plan) { return plan }
+    if intent is .Begin(input) {
+        if data.find_project(command.target) is .None { fail missing_project() }
+        let provider = input.provider.clone() ?? sender.record.provider_id.clone()
+        check_provider(data, input, provider)?
+    }
+    if intent is .Write(input) && input.delivery == .Steer {
+        check_steer(live_thread(data, command.target)?)?
+    }
+    .Execute(command)
+}
+
+priv fn append_message(
+    command: CommandIntent, data: Snapshot, thread_id: str, limit: Modes,
+) -> CommandIntent fails { Failure } {
+    let target = live_thread(data, thread_id)?
+    check_target(target, command.sender_id, limit)?
+    let .ToolCreateThread { caller, first_message, .. } = command.body else { fail endpoint_fault() }
+    let record = target.record
+    let body = raktar_messages.CommandBody.ToolCreateThread {
+        caller: caller.clone(), project_id: .Some(record.project_id.clone()), title: record.title.clone(),
+        provider_id: .Some(record.provider_id.clone()), model: .Some(record.model.clone()),
+        permission_mode: .Some(record.permission_mode), work_style: .Some(record.work_style),
+        first_message: first_message.clone(),
+    }
+    CommandIntent { append_to: .Some(thread_id.clone()), body, ..command.clone() }
+}
+
+priv fn replay(
+    command: CommandIntent, data: Snapshot, previous: Option<Prior>, limit: Modes,
+) -> Option<Plan> fails { Failure } {
+    let .Some(key) = command.key else { return .None }
+    let .Some(saved) = previous else { return .None }
+    if saved.key != key { return .None }
+    if saved.target != command.target {
+        fail failure(.RepeatConflict, "This repeat_id belongs to another target. Use a new repeat_id for this target.")
+    }
+    match saved.outcome {
+        .Pending => .Some(.Join(key.clone())),
+        .Rejected(error) => fail error.clone(),
+        .Committed(reply) => {
+            if reply is .ToolCreateThread { thread_id, run_id: .None, .. }
+                && command.body is .ToolCreateThread { first_message: .Some(_), .. } {
+                return .Some(.Execute(append_message(command, data, thread_id, limit)?))
+            }
+            .Some(.Answer(command_reply(command, reply, data)?))
+        },
+    }
+}
+
+// The writer calls this under its lock with the current repeat record and modes.
+// Caller life and credential validity were settled at admission.
+pub fn recheck(command: CommandIntent, data: Snapshot, previous: Option<Prior> = .None) -> Plan fails { Failure } {
+    if command.environment_id != data.environment_id { fail absent_thread() }
+    let limit = if data.find_thread(command.sender_id) is .Some(sender) {
+        permission_limit(sender, data)
+    } else {
+        command.limit
+    }
+    if command.proposed is .Some(modes) {
+        check_limit("The new thread", modes, limit)?
+        if command.append_to is .Some(id) { check_target(live_thread(data, id)?, command.sender_id, limit)? }
+    } else {
+        let .Ok(target) = try live_thread(data, command.target) else {
+            if command.body is .ToolStopThread { .. } { return .Answer(stop_reply(command.target, .None)) }
+            fail absent_thread()
+        }
+        check_target(target, command.sender_id, limit)?
+    }
+    if replay(command, data, previous, limit)? is .Some(plan) { return plan }
+    if command.body is .ToolSendMessage { delivery: .Steer, .. } {
+        check_steer(live_thread(data, command.target)?)?
+    }
+    .Execute(command.clone())
+}

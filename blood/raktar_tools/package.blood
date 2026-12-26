@@ -1,0 +1,12 @@
+Package {
+    name: "raktar_tools"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: [.Random]
+    deps: [
+        Dep { name: "raktar_tool_keys", caps: [.Fs] }
+        Dep { name: "raktar_messages" }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

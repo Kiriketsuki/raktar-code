@@ -1,0 +1,98 @@
+namespace raktar_tools
+
+@derive(Copy, Eq, std.Name, std.FromName)
+pub enum Tool {
+    ShowProjects, ShowProject, ShowModels, ShowThreads, ShowThread,
+    BeginThread, WriteToThread, WaitOnThread, HaltThread,
+}
+
+priv const ALL_TOOLS: [Tool; 9] = [
+    .ShowProjects, .ShowProject, .ShowModels, .ShowThreads, .ShowThread,
+    .BeginThread, .WriteToThread, .WaitOnThread, .HaltThread,
+]
+
+@derive(Copy, Eq, std.Name)
+pub enum Access { Read, Change }
+
+pub struct ToolDefinition {
+    name: str,
+    label: str,
+    access: Access,
+    read_only: bool,
+    idempotent: bool,
+    description: str,
+    schema: mcp.Schema,
+}
+
+pub fn Tool.access(tool: Tool) -> Access {
+    match tool {
+        .BeginThread | .WriteToThread | .HaltThread => .Change,
+        _ => .Read,
+    }
+}
+
+pub fn Tool.label(tool: Tool) -> str {
+    match tool {
+        .ShowProjects => "List projects",
+        .ShowProject => "Read project",
+        .ShowModels => "List providers and models",
+        .ShowThreads => "List threads",
+        .ShowThread => "Read thread",
+        .BeginThread => "Create thread",
+        .WriteToThread => "Send to thread",
+        .WaitOnThread => "Wait for thread",
+        .HaltThread => "Stop thread",
+    }
+}
+
+priv fn history_description() -> str {
+    let text = "Read messages or choose the activity view for all visible items. "
+    text.push("Use older_at as before for older items. Use after -1 to start at the oldest item. ")
+    text.push("While more is true, use last_at as after. For cut text, pass item_id and next_text_from as text_from. ")
+    text.push("Use char_limit to adjust the slice. ")
+    text.push("Kinds include message, reasoning, file_change, command, search, web_search, other_tool_call, plan, notice, error and request. ")
+    text.push("Statuses include pending, running, waiting, completed, failed, interrupted and cancelled.")
+    text
+}
+
+priv fn description(tool: Tool) -> str {
+    match tool {
+        .ShowProjects => "Find workspaces before you create a thread. Pass next_cursor as cursor until it is null. Read one with show_project.",
+        .ShowProject => "Check a project and its workspace root before you use its project_id in begin_thread or show_threads.",
+        .ShowModels => "Find providers and models for begin_thread. Search by provider and model words. Refine search when not_shown is present.",
+        .ShowThreads => "Find threads by project, title or status. Pass next_cursor as cursor until it is null. Use show_thread for details.",
+        .ShowThread => history_description(),
+        .BeginThread => "Create a thread with an optional first message. Retry safely with the same repeat_id. Use wait_on_thread for the returned run.",
+        .WriteToThread => "Send text to a thread. Retry safely with the same repeat_id. Check delivery and use wait_on_thread for the run.",
+        .WaitOnThread => "Wait for a run to end. If timed_out is true, wait again with its run_id or use show_thread to read progress.",
+        .HaltThread => "Request a stop of active work. Retry safely with the same repeat_id. Use wait_on_thread to confirm the run ended.",
+    }
+}
+
+pub fn tool_list() -> Vec<ToolDefinition> fails { mcp.Error } {
+    let entries = Vec.new<ToolDefinition>()
+    for tool in ALL_TOOLS {
+        let schema = mcp.Schema.from_value(input_schema(tool))?
+        entries.push(ToolDefinition {
+            name: std.Name.name(tool).clone(), label: tool.label(), access: tool.access(),
+            read_only: tool.access() == .Read && tool != .ShowThread,
+            idempotent: tool is .ShowModels | .ShowThread | .ShowThreads | .WaitOnThread,
+            description: description(tool), schema,
+        })
+    }
+    entries
+}
+
+priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools = Vec.new<mcp.Tool>()
+    for entry in move tool_list()? {
+        let hints = mcp.Tool.Annotations {
+            title: .Some(entry.label.clone()), read_only_hint: .Some(entry.read_only),
+            destructive_hint: .Some(entry.access == .Change), idempotent_hint: .Some(entry.idempotent),
+            open_world_hint: .Some(true),
+        }
+        let tool = mcp.Tool.new(move entry.name, move entry.description, move entry.schema)
+        tools.push(tool.with_title(move entry.label).with_annotations(move hints))
+    }
+    mcp.Catalog.new(tools: tools)?
+}

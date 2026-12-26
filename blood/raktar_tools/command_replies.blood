@@ -1,0 +1,56 @@
+namespace raktar_tools
+
+priv fn stop_reply(thread_id: str, run_id: Option<str>) -> std.json.Value {
+    let value = std.json.object()
+    value.push("thread_id", .Str(thread_id.clone()))
+    put_text(mut value, "run_id", run_id)
+    value.push("status", .Str(if run_id is .Some(_) { "requested" } else { "none" }))
+    value.finish()
+}
+
+priv fn linked(data: Snapshot, thread_id: str) -> std.json.ObjectBuilder {
+    let value = std.json.object()
+    value.push("thread_id", .Str(thread_id.clone()))
+    value.push("link", .Str(thread_link(data.environment_id, thread_id)))
+    value
+}
+
+priv fn run_status(target: ThreadState, run_id: str) -> std.json.Value fails { Failure } {
+    let .Some(run) = target.find_run(run_id) else { fail endpoint_fault() }
+    .Str(std.Name.name(run.status).clone())
+}
+
+pub fn command_reply(
+    command: CommandIntent, reply: raktar_messages.CommandReply, data: Snapshot,
+) -> std.json.Value fails { Failure } {
+    if data.environment_id != command.environment_id { fail absent_thread() }
+    match reply {
+        .ToolCreateThread { thread_id, run_id, .. } => {
+            if !(command.body is .ToolCreateThread { .. }) { fail endpoint_fault() }
+            let target = live_thread(data, thread_id)?
+            if target.record.project_id != command.target { fail endpoint_fault() }
+            let value = linked(data, thread_id)
+            value.push("project_id", .Str(target.record.project_id.clone()))
+            value.push("provider", .Str(target.record.provider_id.clone()))
+            value.push("model", .Str(target.record.model.clone()))
+            put_text(mut value, "run_id", run_id)
+            if run_id is .Some(id) { value.push("status", run_status(target, id)?) } else { value.push("status", .Null) }
+            value.finish()
+        },
+        .ToolSendMessage { message_id, run_id, outcome } => {
+            if !(command.body is .ToolSendMessage { .. }) { fail endpoint_fault() }
+            let target = live_thread(data, command.target)?
+            let value = linked(data, command.target)
+            value.push("message_id", .Str(message_id.clone()))
+            value.push("run_id", .Str(run_id.clone()))
+            value.push("delivery", .Str(std.Name.name(outcome).clone()))
+            value.push("status", run_status(target, run_id)?)
+            value.finish()
+        },
+        .ToolStopThread { run_id, stop_requested } => {
+            if !(command.body is .ToolStopThread { .. }) || stop_requested != (run_id is .Some(_)) { fail endpoint_fault() }
+            stop_reply(command.target, run_id)
+        },
+        _ => fail endpoint_fault(),
+    }
+}

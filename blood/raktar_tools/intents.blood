@@ -1,0 +1,99 @@
+namespace raktar_tools
+
+pub const MAX_PAGE: u64 = 100
+pub const MAX_RUNS: u64 = 50
+pub const MAX_TEXT: u64 = 20_000
+pub const DEFAULT_WAIT_MS: u64 = 30_000
+pub const MAX_WAIT_MS: u64 = 45_000
+priv const PROJECT_LIMIT: u64 = 20
+priv const THREAD_LIMIT: u64 = 10
+priv const TEXT_LIMIT: u64 = 500
+priv const MAX_SEARCH: u64 = 200
+priv const MAX_TITLE_FILTER: u64 = 256
+priv const MAX_STATUSES: u64 = 10
+
+@derive(Copy)
+pub struct Page {
+    cursor: u64 = 0,
+    limit: u64 = THREAD_LIMIT,
+}
+
+pub struct ThreadQuery {
+    project_id: Option<str> = .None,
+    every_project: bool = false,
+    retired: Option<bool> = .None,
+    statuses: Vec<raktar_messages.ThreadStatus> = [],
+    title_has: str = "",
+    page: Page = Page {},
+}
+
+@derive(Copy, Eq, std.FromName)
+pub enum TimelineView { Messages, Activity }
+
+pub struct TimelineQuery {
+    thread_id: str,
+    view_kind: TimelineView = .Messages,
+    item_id: Option<str> = .None,
+    text_from: u64 = 0,
+    after: Option<i64> = .None,
+    before: Option<u64> = .None,
+    limit: u64 = THREAD_LIMIT,
+    run_cap: Option<u64> = .None,
+    char_limit: u64 = TEXT_LIMIT,
+}
+
+pub struct Begin {
+    project_id: Option<str> = .None,
+    title: str,
+    permission_mode: Option<raktar_messages.PermissionMode> = .None,
+    work_style: Option<raktar_messages.WorkStyle> = .None,
+    provider: Option<str> = .None,
+    model: Option<str> = .None,
+    message: Option<str> = .None,
+    repeat_id: Option<str> = .None,
+}
+
+pub struct Write {
+    thread_id: str,
+    text: str,
+    delivery: raktar_messages.DeliveryChoice = .Automatic,
+    repeat_id: Option<str> = .None,
+}
+
+pub struct Wait {
+    thread_id: str,
+    run_id: Option<str> = .None,
+    wait_limit_ms: f64 = 30_000.0,
+}
+
+pub struct Halt {
+    thread_id: str,
+    reason: Option<str> = .None,
+    repeat_id: Option<str> = .None,
+}
+
+pub enum Intent {
+    Projects(Page),
+    Project(str),
+    Models(str),
+    Threads(ThreadQuery),
+    Thread(TimelineQuery),
+    Begin(Begin),
+    Write(Write),
+    Wait(Wait),
+    Halt(Halt),
+}
+
+pub fn Intent.tool(intent: Intent) -> Tool {
+    match intent {
+        .Projects(_) => .ShowProjects,
+        .Project(_) => .ShowProject,
+        .Models(_) => .ShowModels,
+        .Threads(_) => .ShowThreads,
+        .Thread(_) => .ShowThread,
+        .Begin(_) => .BeginThread,
+        .Write(_) => .WriteToThread,
+        .Wait(_) => .WaitOnThread,
+        .Halt(_) => .HaltThread,
+    }
+}

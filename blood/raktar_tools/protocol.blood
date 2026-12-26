@@ -1,0 +1,158 @@
+namespace raktar_tools
+
+priv const METHOD_CALL: str = "tools/call"
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const INFO_KEY: str = "io.modelcontextprotocol/clientInfo"
+priv const CAPABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+priv const HEADER_MISMATCH: i32 = -32020
+priv const PARSE_ERROR: i32 = -32700
+priv const INVALID_REQUEST: i32 = -32600
+priv const UNKNOWN_METHOD: i32 = -32601
+priv const INVALID_PARAMS: i32 = -32602
+priv const INTERNAL_ERROR: i32 = -32603
+
+priv fn encoded(status: u64, response: jsonrpc.Response) -> Response {
+    let .Ok(text) = try jsonrpc.encode_response(response) else {
+        return json_response(500, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Cannot encode the reply."}}"#)
+    }
+    json_response(status, move text)
+}
+
+priv fn protocol_error(status: u64, id: jsonrpc.Id, code: i32, message: str) -> Response {
+    encoded(status, jsonrpc.Response.err(id.clone(), jsonrpc.RpcError.new(code, message.clone())))
+}
+
+priv fn invalid_request(status: u64, message: str) -> Response {
+    protocol_error(status, .Null, INVALID_REQUEST, message)
+}
+
+priv fn missing_session() -> Response {
+    invalid_request(404, "Unknown session. Start a new session with initialize.")
+}
+
+priv fn broken_service(id: jsonrpc.Id) -> Response {
+    protocol_error(500, id, INTERNAL_ERROR, "The endpoint could not prepare the response.")
+}
+
+priv fn modern_method(name: str) -> bool {
+    match name {
+        "server/discover" | "tools/list" | "tools/call" | "resources/list" | "resources/templates/list"
+        | "resources/read" | "prompts/list" | "prompts/get" | "completion/complete" | "notifications/cancelled"
+        | "notifications/progress" | "notifications/message" | "notifications/tools/list_changed"
+        | "notifications/prompts/list_changed" | "notifications/resources/list_changed"
+        | "notifications/resources/updated" | "ping" => true,
+        _ => false,
+    }
+}
+
+priv fn unknown_notification(body: str) -> bool {
+    let .Ok(.Single(.Notification(note))) = try jsonrpc.parse_incoming(body) else { return false }
+    !modern_method(note.method)
+}
+
+priv fn mismatch(id: jsonrpc.Id) -> Response {
+    protocol_error(400, id, HEADER_MISMATCH, "The MCP headers must match the request and its metadata.")
+}
+
+priv fn required_meta(id: jsonrpc.Id) -> Response {
+    protocol_error(400, id, INVALID_PARAMS, "Supply protocolVersion, clientCapabilities and clientInfo in params._meta.")
+}
+
+priv fn matches_target(headers: Vec<Header>, method: str, params: std.json.Value) -> bool {
+    let count = field_count(headers, "Mcp-Name")
+    let key = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => return count == 0,
+    }
+    let .Some(.Str(target)) = params.get_view(key) else { return count == 0 }
+    count == 1 && field_value(headers, "Mcp-Name") == target
+}
+
+priv fn modern_check(headers: Vec<Header>, method: str, id: jsonrpc.Id, params: std.json.Value) -> Option<Response> {
+    if field_count(headers, "Mcp-Session-Id") != 0 || field_count(headers, "Mcp-Method") != 1
+        || field_value(headers, "Mcp-Method") != method || !matches_target(headers, method, params) {
+        return .Some(mismatch(id))
+    }
+    if !modern_method(method) { return .Some(protocol_error(404, id, UNKNOWN_METHOD, "Method not found.")) }
+    let .Some(meta) = params.get_view("_meta") else { return .Some(required_meta(id)) }
+    let .Some(.Str(version)) = meta.get_view(VERSION_KEY) else { return .Some(required_meta(id)) }
+    if version != STATELESS { return .Some(mismatch(id)) }
+    let .Some(caps) = meta.get_view(CAPABILITIES_KEY) else { return .Some(required_meta(id)) }
+    let .Some(info) = meta.get_view(INFO_KEY) else { return .Some(required_meta(id)) }
+    if !caps.is_object() || !(info.get_view("name") is .Some(.Str(_))) || !(info.get_view("version") is .Some(.Str(_))) {
+        return .Some(required_meta(id))
+    }
+    .None
+}
+
+priv fn session_check(headers: Vec<Header>, method: str, id: jsonrpc.Id, params: std.json.Value) -> Option<Response> {
+    let version = field_value(headers, "MCP-Protocol-Version")
+    if version == STATELESS { return modern_check(headers, method, id, params) }
+    if field_count(headers, "Mcp-Method") != 0 || field_count(headers, "Mcp-Name") != 0 {
+        return .Some(mismatch(id))
+    }
+    if params.get_view("_meta") is .Some(meta) && meta.get_view(VERSION_KEY) is .Some(.Str(revision)) && revision != version {
+        return .Some(mismatch(id))
+    }
+    if method == "initialize" {
+        if field_count(headers, "Mcp-Session-Id") != 0 { return .Some(invalid_request(400, "Session already exists.")) }
+        return .None
+    }
+    if field_count(headers, "Mcp-Session-Id") == 0 { return .Some(invalid_request(400, "Supply Mcp-Session-Id.")) }
+    if version != STATEFUL { return .Some(mismatch(id)) }
+    .None
+}
+
+priv fn params_value(raw: Option<str>, positional: bool = false) -> std.json.Value fails { InvalidParams } {
+    let .Some(text) = raw else { return std.json.object().finish() }
+    let .Ok(doc) = try std.json.Doc.parse_with(text, surrogates: .Reject) else {
+        fail invalid("params", "must contain complete UTF-16 pairs.")
+    }
+    let value = doc.to_value()
+    if !value.is_object() && !(positional && value.is_array()) { fail invalid("params", "must be an object.") }
+    value
+}
+
+priv fn malformed_body(request: Request, secret: str) -> Response {
+    // The RPC decoder rejects lone surrogates at parse time. Recover only the
+    // envelope to report an argument error. Never execute the repaired input.
+    let malformed = protocol_error(200, .Null, PARSE_ERROR, "Malformed JSON.")
+    let .Ok(doc) = try std.json.Doc.parse_with(request.body, surrogates: .Replace) else { return malformed }
+    if (try std.json.Doc.parse_with(request.body, surrogates: .Reject)) is .Ok(_) { return malformed }
+    let .Ok(.Single(.Request(rpc))) = try jsonrpc.parse_incoming(doc.to_value().encode()) else { return malformed }
+    if rpc.method != METHOD_CALL { return malformed }
+    if rpc.id is .Str(id) && id.contains(secret) { return invalid_request(200, "Invalid request id.") }
+    let .Ok(params) = try params_value(rpc.params) else { return malformed }
+    if session_check(request.headers, rpc.method, rpc.id, params) is .Some(error) { return error }
+    protocol_error(200, rpc.id, INVALID_PARAMS, "Supply complete UTF-16 pairs in arguments.")
+}
+
+priv fn dispatch_post(
+    mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
+    fresh_id: str, secret: str,
+) -> Action {
+    let .Ok(incoming) = try jsonrpc.parse_incoming(request.body) else {
+        return .Reply(malformed_body(request, secret))
+    }
+    let .Single(item) = move incoming else { return .Reply(invalid_request(200, "Send one request.")) }
+    match move item {
+        .Invalid { .. } => .Reply(invalid_request(200, "Invalid JSON-RPC request.")),
+        .Notification(note) => {
+            let .Ok(params) = try params_value(note.params, true) else { return .Reply(required_meta(.Null)) }
+            if session_check(request.headers, note.method, .Null, params) is .Some(error) { return .Reply(error) }
+            .Reply(Response { status: 202 })
+        },
+        .Request(rpc) => {
+            if rpc.id is .Str(id) && id.contains(secret) { return .Reply(invalid_request(200, "Invalid request id.")) }
+            let .Ok(params) = try params_value(rpc.params) else {
+                return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Supply an object with complete UTF-16 pairs."))
+            }
+            if session_check(request.headers, rpc.method, rpc.id, params) is .Some(error) { return .Reply(error) }
+            if params.encode().contains(secret) || fresh_id.contains(secret) {
+                return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Do not include credentials in parameters."))
+            }
+            route_method(mut endpoint, request, move caller, rpc, params, fresh_id, secret)
+        },
+    }
+}

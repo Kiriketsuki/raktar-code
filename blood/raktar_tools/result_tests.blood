@@ -1,0 +1,78 @@
+namespace raktar_tools
+
+priv fn dispatch(move action: Action) -> Call fails { FixtureError } {
+    let .Dispatch(call) = move action else { fail .Dispatch }
+    call
+}
+
+test "22 A21 all eleven failure labels have one safe block and no structured result" {
+    let labels = ["invalid-call", "caller-inactive", "permission-above-limit", "work-style-above-limit",
+                  "absent-thread", "absent-run", "provider-not-usable", "model-not-offered", "cannot-steer",
+                  "repeat-conflict", "endpoint-fault"]
+    let codes: Vec<FailureCode> = [.InvalidCall, .CallerInactive, .PermissionAboveLimit, .WorkStyleAboveLimit,
+        .AbsentThread, .AbsentRun, .ProviderNotUsable, .ModelNotOffered, .CannotSteer, .RepeatConflict, .EndpointFault]
+    for i in 0..labels.len() {
+        let value = call_result(.Err(failure(codes[i], "No change.")), false)
+        assert value.get("isError")?.as_bool() == .Some(true)
+        assert value.get_view("structuredContent") is .None
+        let blocks = value.get("content")?
+        assert blocks.len() == 1
+        let block = blocks.at(0)?
+        assert block.get("type")?.as_str() == .Some("text")
+        let data = std.json.Value.parse(block.get("text")?.as_str() ?? "")?
+        assert data.len() == 2 && data.get("code")?.as_str() == .Some(labels[i].clone())
+        assert data.get("message")?.as_str() == .Some("No change.")
+    }
+}
+
+test "22 A14 and A23 a dispatch carries the authenticated caller and an argument free trace" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let req = call_request("write_to_thread", r#"{"thread_id":"target","text":"rareword"}"#)
+        let call = dispatch(sample(mut endpoint, mut keys, auth, move req))?
+        assert call.caller.thread_id == "sender" && call.caller.credential_id == id
+        assert call.caller.provider_id == "local" && call.caller.environment_id == TEST_ENV
+        assert call.trace().method == "tools/call" && call.trace().tool == .WriteToThread
+        assert call.intent is .Write(w) && w.text == "rareword"
+        let data = std.json.Value.parse(r#"{"delivery":"queued"}"#)?
+        let done = endpoint.complete(move call, .Ok(data.clone()))
+        let value = result(done.response)?
+        assert value.get("resultType")?.as_str() == .Some("complete")
+        assert value.get("isError")?.as_bool() == .Some(false)
+        assert value.get("structuredContent")? == data
+        let blocks = value.get("content")?
+        assert blocks.len() == 1 && blocks.at(0)?.get("text")?.as_str() == .Some(data.encode())
+        assert !done.response.body.contains("rareword")
+        assert done.wake is .None
+    }
+}
+
+test "22 E49 the endpoint admits two history calls and wakes the oldest remaining reader" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let list = call_request("show_threads", "{}")
+        let read = call_request("show_thread", r#"{"thread_id":"t"}"#)
+        let first = dispatch(sample(mut endpoint, mut keys, auth, list.clone()))?
+        let second = dispatch(sample(mut endpoint, mut keys, auth, read.clone()))?
+        let .Queued(third) = sample(mut endpoint, mut keys, auth, move list) else { fail FixtureError.Shape }
+        let .Queued(fourth) = sample(mut endpoint, mut keys, auth, move read) else { fail FixtureError.Shape }
+        assert endpoint.cancel_queued(third)
+        assert !endpoint.cancel_queued(third)
+        let immediate = dispatch(sample(mut endpoint, mut keys, auth, call_request("show_models", "{}")))?
+        assert endpoint.abandon(move immediate) is .None
+        let done = endpoint.complete(move first, .Err(endpoint_fault()))
+        assert done.wake is .Some(next) && next.ticket == fourth
+        assert done.response.body.contains("endpoint-fault") && !done.response.body.contains("structuredContent")
+        assert endpoint.abandon(move second) is .None
+    }
+}

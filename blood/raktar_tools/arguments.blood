@@ -1,0 +1,189 @@
+namespace raktar_tools
+
+@derive(Show)
+pub struct InvalidParams { message: str }
+
+priv fn invalid(key: str, rule: str) -> InvalidParams {
+    InvalidParams { message: "$key $rule" }
+}
+
+priv fn known_fields(value: std.json.Value, spec: Vec<Field>) fails { InvalidParams } {
+    let .Object { keys, .. } = value else { fail invalid("arguments", "must be an object.") }
+    let names = Vec.new<str>()
+    for field in spec { names.push(field.key.clone()) }
+    let seen = Set.new<str>()
+    for index in 0..keys.len() {
+        let name = keys.get(index)
+        if !names.contains(name) {
+            let accepted = std.text.join(names, ", ")
+            fail invalid("Unknown argument.", "Use only $accepted.")
+        }
+        if !seen.insert(name.clone()) { fail invalid(name, "must appear only once.") }
+    }
+}
+
+priv fn text_value(key: str, value: std.json.Value, limit: u64, trim: bool) -> std.json.Value fails { InvalidParams } {
+    let .Str(raw) = value else { fail invalid(key, "must be text.") }
+    let text = if trim { raktar_messages.trim_text(raw) } else { raw.clone() }
+    if trim && text.is_empty() { fail invalid(key, "must contain nonblank text.") }
+    if limit > 0 && raktar_messages.utf16_length(text) > limit {
+        fail invalid(key, "must fit in $limit UTF-16 code units.")
+    }
+    .Str(text)
+}
+
+priv fn check_statuses(value: std.json.Value) fails { InvalidParams } {
+    if !value.is_array() || value.len() > MAX_STATUSES {
+        fail invalid("statuses", "must be a list of at most $MAX_STATUSES thread statuses.")
+    }
+    for i in 0..value.len() {
+        let .Some(.Str(name)) = value.at_view(i) else { fail invalid("statuses", "must contain only text.") }
+        let status: Option<raktar_messages.ThreadStatus> = std.FromName.from_name(name)
+        if status is .None { fail invalid("statuses", "must contain only thread statuses.") }
+    }
+}
+
+priv fn normalized(field: Field, value: std.json.Value) -> std.json.Value fails { InvalidParams } {
+    match field.rule {
+        .Text(max) => return text_value(field.key, value, max, true)?,
+        .Verbatim(max) => return text_value(field.key, value, max, false)?,
+        .Choice(allowed) => {
+            if !(value is .Str(choice) && allowed.contains(choice)) {
+                let names = std.text.join(allowed, ", ")
+                fail invalid(field.key, "must be one of $names.")
+            }
+        },
+        .Flag => if !value.is_bool() { fail invalid(field.key, "must be a boolean.") },
+        .Statuses => check_statuses(value)?,
+        .Integer { minimum, cap } => {
+            if value.as_u64() is .Some(n) {
+                if minimum > 0 && n < minimum.to_u64() { fail invalid(field.key, "must be at least $minimum.") }
+                if cap > 0 && n > cap { return std.json.Value.from_u64(cap) }
+                if field.key == "after" && n > std.i64.MAX.to_u64() { return std.json.Value.from_i64(std.i64.MAX) }
+            } else {
+                let .Some(n) = value.as_i64() else { fail invalid(field.key, "must be an integer.") }
+                if n < minimum { fail invalid(field.key, "must be at least $minimum.") }
+            }
+        },
+        .WaitNumber => if !value.is_number() { fail invalid(field.key, "must be a number.") },
+    }
+    value.clone()
+}
+
+priv fn checked_fields(tool: Tool, value: std.json.Value) -> std.json.Value fails { InvalidParams } {
+    let spec = fields(tool)
+    known_fields(value, spec)?
+    let input = std.json.object()
+    for field in spec {
+        if value.get_view(field.key) is .Some(v) {
+            input.push(field.key, normalized(field, v)?)
+        } else if field.required {
+            fail invalid(field.key, "is required.")
+        } else if field.fallback is .Some(fallback) {
+            input.push(field.key, fallback)
+        }
+    }
+    if tool == .BeginThread && (value.get_view("provider") is .None) != (value.get_view("model") is .None) {
+        fail invalid("provider and model", "must appear together.")
+    }
+    input.finish()
+}
+
+priv fn optional_text(input: std.json.Value, key: str) -> Option<str> {
+    input.get_view(key)?.as_str()
+}
+
+priv fn optional_number(input: std.json.Value, key: str) -> Option<u64> {
+    input.get_view(key)?.as_u64()
+}
+
+priv fn optional_choice<T: std.FromName>(input: std.json.Value, key: str) -> Option<T> {
+    let name = input.get_view(key)?.as_str()?
+    std.FromName.from_name(name)
+}
+
+priv fn read_page(input: std.json.Value) -> Page {
+    Page { cursor: optional_number(input, "cursor") ?? 0, limit: optional_number(input, "limit") ?? THREAD_LIMIT }
+}
+
+priv fn thread_query(input: std.json.Value) -> ThreadQuery fails { InvalidParams } {
+    let query = ThreadQuery {
+        project_id: optional_text(input, "project_id"), title_has: optional_text(input, "title_has") ?? "",
+        page: read_page(input),
+    }
+    if input.get_view("every_project") is .Some(.Bool(all)) { query.every_project = all }
+    if input.get_view("retired") is .Some(.Bool(retired)) { query.retired = .Some(retired) }
+    if input.get_view("statuses") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(.Str(name)) = list.at_view(i) else { fail invalid("statuses", "must contain text.") }
+            let value: Option<raktar_messages.ThreadStatus> = std.FromName.from_name(name)
+            let .Some(status) = value else { fail invalid("statuses", "must contain valid statuses.") }
+            query.statuses.push(status)
+        }
+    }
+    query
+}
+
+priv fn timeline_query(input: std.json.Value, move id: str) -> TimelineQuery {
+    let query = TimelineQuery {
+        thread_id: id, item_id: optional_text(input, "item_id"),
+        view_kind: optional_choice<TimelineView>(input, "view") ?? .Messages,
+        before: optional_number(input, "before"), limit: read_page(input).limit,
+        run_cap: optional_number(input, "run_cap"), char_limit: optional_number(input, "char_limit") ?? TEXT_LIMIT,
+    }
+    if input.get_view("after") is .Some(v) { query.after = v.as_i64() }
+    if query.item_id is .Some(_) { query.text_from = optional_number(input, "text_from") ?? 0 }
+    query
+}
+
+priv fn begin_input(input: std.json.Value) -> Begin fails { InvalidParams } {
+    let title = optional_text(input, "title") ?? ""
+    let message = optional_text(input, "message")
+    if message is .Some(value) && raktar_messages.trim_text(value).is_empty() { message = .None }
+    for line in title.lines() {
+        let first = raktar_messages.trim_text(line)
+        if !first.is_empty() {
+            return Begin {
+                title: first, project_id: optional_text(input, "project_id"),
+                provider: optional_text(input, "provider"), model: optional_text(input, "model"),
+                permission_mode: optional_choice<raktar_messages.PermissionMode>(input, "permission_mode"),
+                work_style: optional_choice<raktar_messages.WorkStyle>(input, "work_style"),
+                message, repeat_id: optional_text(input, "repeat_id"),
+            }
+        }
+    }
+    fail invalid("title", "must contain a nonblank line.")
+}
+
+priv fn intent_for(tool: Tool, value: std.json.Value) -> Intent fails { InvalidParams } {
+    let input = checked_fields(tool, value)?
+    let id = optional_text(input, "thread_id") ?? ""
+    match tool {
+        .ShowProjects => .Projects(read_page(input)),
+        .ShowProject => .Project(optional_text(input, "project_id") ?? ""),
+        .ShowModels => .Models(optional_text(input, "search") ?? ""),
+        .ShowThreads => .Threads(thread_query(input)?),
+        .ShowThread => .Thread(timeline_query(input, move id)),
+        .BeginThread => .Begin(begin_input(input)?),
+        .WriteToThread => .Write(Write {
+            thread_id: id, text: optional_text(input, "text") ?? "",
+            delivery: optional_choice<raktar_messages.DeliveryChoice>(input, "delivery") ?? .Automatic,
+            repeat_id: optional_text(input, "repeat_id"),
+        }),
+        .WaitOnThread => {
+            let .Some(duration) = input.get_view("wait_limit_ms") else { fail invalid("wait_limit_ms", "is missing.") }
+            let .Some(ms) = duration.as_f64() else { fail invalid("wait_limit_ms", "must be a number.") }
+            .Wait(Wait { thread_id: id, run_id: optional_text(input, "run_id"), wait_limit_ms: ms })
+        },
+        .HaltThread => .Halt(Halt {
+            thread_id: id, reason: optional_text(input, "reason"), repeat_id: optional_text(input, "repeat_id"),
+        }),
+    }
+}
+
+pub fn arguments(tool: Tool, raw: str) -> Intent fails { InvalidParams } {
+    let .Ok(doc) = try std.json.Doc.parse_with(raw, surrogates: .Reject) else {
+        fail invalid("arguments", "must be valid JSON with complete UTF-16 pairs.")
+    }
+    intent_for(tool, doc.to_value())?
+}

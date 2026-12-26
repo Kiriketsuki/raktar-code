@@ -1,0 +1,24 @@
+namespace raktar_tools
+
+test "22 A6 the catalogue describes the nine public tools in order" {
+    let tools = tool_list()?
+    let names = ["show_projects", "show_project", "show_models", "show_threads", "show_thread",
+                 "begin_thread", "write_to_thread", "wait_on_thread", "halt_thread"]
+    let labels = ["List projects", "Read project", "List providers and models", "List threads",
+                  "Read thread", "Create thread", "Send to thread", "Wait for thread", "Stop thread"]
+    assert tools.len() == names.len()
+    for i in 0..names.len() {
+        let tool = tools[i]
+        assert tool.name == names[i]
+        assert tool.label == labels[i]
+        let change = i == 5 || i == 6 || i == 8
+        assert (tool.access == .Change) == change
+        assert tool.read_only == (!change && i != 4)
+        assert tool.idempotent == (!change && i >= 2)
+        assert tool.description.len() > 30
+        if change { assert tool.description.contains("repeat_id") }
+        let schema = std.json.decode<std.json.Value>(tool.schema.as_str())?
+        assert schema.get_view("additionalProperties") is .Some(flag) && flag.as_bool() == .Some(false)
+        assert schema.get_view("properties") is .Some(props) && props.len() > 0
+    }
+}

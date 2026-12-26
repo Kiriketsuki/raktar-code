@@ -1,0 +1,124 @@
+namespace raktar_tools
+
+priv struct Window {
+    positions: Vec<u64> = [],
+    oldest: Option<u64> = .None,
+    newest: Option<u64> = .None,
+    forward: bool = false,
+}
+
+priv fn window(thread: ThreadState, query: TimelineQuery, indices: Vec<u64>) -> Window {
+    let result = Window { forward: query.after is .Some(_) && query.before is .None && query.item_id is .None }
+    for pos in 0..indices.len() {
+        let item = thread.items[indices[pos]]
+        if query.view_kind == .Messages && item.item_type != .Message { continue }
+        if query.item_id is .Some(id) && item.item_id != id { continue }
+        if result.oldest is .None { result.oldest = .Some(pos) }
+        result.newest = .Some(pos)
+        if query.item_id is .None {
+            if query.before is .Some(before) && pos >= before { continue }
+            if query.after is .Some(after) && pos.to_i64() <= after { continue }
+        }
+        result.positions.push(pos)
+    }
+    if !result.forward { result.positions.reverse() }
+    result
+}
+
+@derive(Copy)
+priv struct Bounds {
+    first: Option<u64> = .None,
+    last: Option<u64> = .None,
+    cut: bool = false,
+}
+
+priv fn include(bounds: Bounds, pos: u64, cut: bool) -> Bounds {
+    Bounds {
+        first: .Some(std.num.min(bounds.first ?? pos, pos)),
+        last: .Some(std.num.max(bounds.last ?? pos, pos)),
+        cut: bounds.cut || cut,
+    }
+}
+
+priv fn metadata(query: TimelineQuery, range: Window, bounds: Bounds) -> std.json.ObjectBuilder {
+    let page = std.json.object()
+    let more = false
+    if query.before is .Some(before) && range.newest is .Some(last) { more = last >= before }
+    if bounds.last is .Some(last) {
+        page.push("last_at", std.json.Value.from_u64(last))
+        if query.item_id is .None && range.newest is .Some(newest) { more = newest > last }
+    } else {
+        page.push("last_at", .Null)
+    }
+    if query.item_id is .None && bounds.first is .Some(first) && range.oldest is .Some(oldest) && oldest < first {
+        page.push("older_at", std.json.Value.from_u64(first))
+    }
+    page.push("more", .Bool(more))
+    if bounds.cut { page.push("note", .Str(CONTINUE_NOTE)) }
+    page
+}
+
+priv fn envelope(mut page: std.json.ObjectBuilder, head: Head, move rows: Vec<std.json.Value>) {
+    page.push("thread", head.detail)
+    page.push("runs", head.runs)
+    page.push("items", json_array(move rows))
+}
+
+priv fn item_budget(query: TimelineQuery, range: Window, bounds: Bounds, fixed: u64) -> u64 {
+    // Joining two JSON objects replaces the adjacent braces with one comma.
+    let overhead = fixed + metadata(query, range, bounds).finish().encode().len() - 1
+    std.num.max(MIN_ITEM_BYTES, std.u64.saturating_sub(REPLY_BYTES, overhead))
+}
+
+priv struct PageItems {
+    rows: Vec<std.json.Value> = [],
+    bounds: Bounds = Bounds {},
+    bytes: u64 = 2,
+}
+
+priv fn add_item(
+    mut page: PageItems, item: raktar_messages.ActivityItemRecord, pos: u64,
+    query: TimelineQuery, range: Window, fixed: u64,
+) -> bool {
+    let offset = if query.item_id is .Some(_) { query.text_from } else { 0u64 }
+    let content = item_text(item)
+    let limit = std.num.min(query.char_limit, MAX_TEXT)
+    let row = item_row(item, pos, content, title_of(item), offset, limit)
+    let bounds = include(page.bounds, pos, row.cut)
+    let allowed = item_budget(query, range, bounds, fixed)
+    let comma = if page.rows.is_empty() { 0u64 } else { 1u64 }
+    let size = row.value.encode().len()
+    if page.bytes + comma + size > allowed {
+        if !page.rows.is_empty() { return false }
+        // A shorter text may introduce the continuation note for the first time.
+        let cut = include(page.bounds, pos, true)
+        let budget = item_budget(query, range, cut, fixed) - page.bytes
+        let shorter = shrink_item(item, pos, content, offset, limit, budget)
+        page.bounds = include(page.bounds, pos, shorter.cut)
+        page.rows.push(move shorter.value)
+        return false
+    }
+    page.rows.push(move row.value)
+    page.bounds = bounds
+    page.bytes += comma + size
+    true
+}
+
+priv fn show_thread(data: Snapshot, query: TimelineQuery) -> std.json.Value fails { Failure } {
+    let thread = live_thread(data, query.thread_id)?
+    let indices = visible_indices(thread)
+    let range = window(thread, query, indices)
+    let head = page_head(data, thread, indices.len(), run_limit(query, indices.len()))
+    let empty = std.json.object()
+    envelope(mut empty, head, [])
+    let fixed = empty.finish().encode().len() - 2
+    let page = PageItems {}
+    for pos in range.positions {
+        if page.rows.len() >= std.num.min(query.limit, MAX_PAGE) { break }
+        if !add_item(mut page, thread.items[indices[pos]], pos, query, range, fixed) { break }
+    }
+    if !range.forward { page.rows.reverse() }
+    let result = metadata(query, range, page.bounds)
+    envelope(mut result, head, move page.rows)
+    result.finish()
+}

@@ -86,6 +86,7 @@ priv struct Feed {
     reads: u64 = 0,
     replay_reads: u64 = 0,
     after: Option<i64> = .None,
+    thread_head: Option<i64> = .None,
     force_snapshot: bool = false,
     changed: bool = false,
     busy: bool = false,
@@ -102,16 +103,19 @@ priv fn feed(count: u64) -> Feed {
     Feed { rows, log }
 }
 
-priv fn batch(source: Feed, after: i64, thread: Option<str>) -> raktar_queries.EventBatch {
+priv fn batch(source: Feed, filter: raktar_queries.EventFilter) -> raktar_queries.EventBatch {
     let cursor = source.rows.cursor
     let result = raktar_queries.EventBatch {
-        latest_sequence: cursor.latest_sequence, replay_boundary: cursor.replay_boundary, scanned_to: after,
+        latest_sequence: cursor.latest_sequence, replay_boundary: cursor.replay_boundary, scanned_to: filter.after_seq,
     }
     for entry in source.log {
-        if entry.event_sequence <= after.to_u64() { continue }
-        if thread is .Some(id) && id != entry.stream { continue }
-        result.events.push(entry.clone())
+        if entry.event_sequence <= filter.after_seq.to_u64() { continue }
+        if filter.end_seq is .Some(end) && entry.event_sequence > end.to_u64() { continue }
+        if filter.thread_id is .Some(id) && id != entry.stream { continue }
         result.scanned_to = entry.event_sequence.to_i64()
+        if entry.payload.is_unknown() {
+            result.skipped.push(.{ seq: result.scanned_to, event_type: entry.event_type() })
+        } else { result.events.push(entry.clone()) }
     }
     move result
 }
@@ -129,6 +133,7 @@ impl StateSource for Feed {
     }
 
     fn latest(mut s: Self, thread: str) -> i64 fails { raktar_queries.QueryError } {
+        if s.thread_head is .Some(head) { return head }
         let last = 0i64
         for entry in s.log { if entry.stream == thread { last = entry.event_sequence.to_i64() } }
         last
@@ -144,13 +149,13 @@ impl StateSource for Feed {
             s.rows.threads[0].title = "After commit"
         }
         let thread: Option<str> = if target is .Thread(id) { .Some(id.clone()) } else { .None }
-        .Updates(batch(s, after, thread))
+        .Updates(batch(s, .{ after_seq: after, thread_id: thread }))
     }
 
     fn events(mut s: Self, filter: raktar_queries.EventFilter)
         -> raktar_queries.EventBatch fails { raktar_queries.QueryError } {
         s.after = .Some(filter.after_seq)
         if s.busy { fail .InvalidRecord }
-        batch(s, filter.after_seq, filter.thread_id)
+        batch(s, filter)
     }
 }

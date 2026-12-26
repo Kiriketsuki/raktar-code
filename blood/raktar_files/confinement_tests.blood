@@ -1,0 +1,164 @@
+namespace raktar_files
+
+priv fn refused(request: PreviewRequest, reason: PreviewReason)
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    let reply = try preview(request)
+    assert reply is .Err(error) && error.reason == reason
+        && error.attempted_path.is_none() && error.resolved_path.is_none()
+}
+
+test "a_remote_folder_check_precedes_the_target_check" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let folder = dir.join("project")?
+        std.sys.Fs.create_dir(folder)?
+        for path in ["missing", ".", "../out", "//unknown.invalid/share/test", dir.join("private")?] {
+            let request = request_for(dir.path(), path, .Remote)
+            request.allowed_roots = [folder.clone()]
+            refused(request, .FolderNotAllowed)
+        }
+    }
+}
+
+test "relative_escape_self_and_network_paths_disclose_no_target" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        for name in ["..", ".", "child/..", "../sibling/doc", "//unknown.invalid/share/test",
+            r"\\unknown.invalid\share\test", r"\\?\C:\Home\file", r"\\.\pipe\example"] {
+            for session in [SessionKind.LocalDesktop, SessionKind.Remote] {
+                refused(request_for(dir.path(), name, session), .PathOutsideFolder)
+            }
+        }
+    }
+}
+
+test "a_remote_refusal_never_distinguishes_an_outside_file_from_a_missing_one" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let folder = dir.join("project")?
+        let file = dir.join("private")?
+        std.sys.Fs.create_dir(folder)?
+        for exists in [false, true] {
+            if exists { std.sys.write_text(file, "private")? }
+            for path in [file.clone(), "~/private"] {
+                let request = request_for(folder, path, .Remote)
+                request.home_dir = dir.path()
+                request.working_dir = dir.path()
+                refused(request, .PathOutsideFolder)
+            }
+        }
+    }
+}
+
+test "protect_server_files_and_allow_ordinary_settings_for_both_sessions" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.Fs.make_dir_all(dir.join("secrets/nested")?)?
+        for name in ["copy.sqlite.bak", "data.sqlite", "data.sqlite-wal", "server.lock", "secrets/nested/.part"] {
+            let path = dir.join(name)?
+            std.sys.write_text(path, "hidden")?
+            for session in [SessionKind.LocalDesktop, SessionKind.Remote] {
+                for input in [name.clone(), path.clone(), "~/$name"] {
+                    refused(request_for(root, input, session), .PathOutsideFolder)
+                }
+            }
+        }
+        std.sys.write_text(dir.join("settings")?, "allowed")?
+        assert preview(request_for(root, "settings", .Remote))?.contents == "allowed"
+    }
+}
+
+test "links_outside_the_folder_return_read_only_text_for_allowed_targets" {
+    provide { FileTestHost, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let project_root = dir.join("project")?
+        let outside = dir.join("other")?
+        std.sys.Fs.create_dir(project_root)?
+        std.sys.Fs.create_dir(outside)?
+        directory_link(project_root, "link", outside)?
+        let request = request_for(project_root, "link/doc", .Remote)
+        refused(request, .PathResolvesOutsideFolder)
+        std.sys.write_text(dir.join("other/doc")?, "other")?
+        refused(request, .PathResolvesOutsideFolder)
+        let local = preview(request_for(project_root, "link/doc"))?
+        assert local.contents == "other" && local.is_read_only is .Some(true)
+        request.allowed_roots.push(outside.clone())
+        let permitted = preview(request)?
+        assert permitted.contents == "other" && permitted.is_read_only is .Some(true)
+        assert permitted.file_path == "link/doc"
+        request.file_path = "../other/doc"
+        refused(request, .PathOutsideFolder)
+    }
+}
+
+test "outside_links_can_lead_into_a_project_and_a_project_root_can_be_a_link" {
+    provide { FileTestHost, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.join("project")?
+        let alias = dir.join("alias")?
+        std.sys.Fs.create_dir(root)?
+        directory_link(dir.path(), "alias", root)?
+        let request = request_for(root, dir.join("alias/doc")?, .Remote)
+        refused(request, .PathOutsideFolder)
+        std.sys.write_text(dir.join("project/doc")?, "ok")?
+        assert preview(request)?.contents == "ok"
+        assert preview(request_for(alias, "doc", .Remote))?.contents == "ok"
+    }
+}
+
+test "refuse_a_changed_parent_between_inspection_and_open" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.join("project")?
+        let parent = dir.join("project/sub")?
+        let outside = dir.join("other")?
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.create_dir(outside)?
+        std.sys.write_text(dir.join("project/sub/file")?, "safe")?
+        std.sys.write_text(dir.join("other/file")?, "leak")?
+        let request = request_for(root, "sub/file", .Remote)
+        let file = inspect_preview(request)?
+        std.sys.Fs.rename(parent, dir.join("before")?)?
+        directory_link(root, "sub", outside)?
+        let read = try read_inspected(request, file)
+        assert read is .Err(e) && e.reason is .FileAccessFailed && e.attempted_path.is_none()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "only_local_network_link_refusals_can_report_the_resolved_name" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.Fs.symlink("//unknown.invalid/share", dir.join("remote")?)?
+        std.sys.Fs.symlink("remote", dir.join("chain")?)?
+        for name in ["chain/doc", "~/chain/doc", dir.join("chain/doc")?] {
+            let result = try preview(request_for(root, name))
+            assert result is .Err(e) && e.reason is .PathResolvesOutsideFolder
+                && e.resolved_path is .Some("//unknown.invalid/share/doc")
+            refused(request_for(root, name, .Remote), .PathResolvesOutsideFolder)
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a_link_to_a_protected_file_has_no_attempted_or_resolved_name" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("data.sqlite")?, "private")?
+        std.sys.Fs.symlink("data.sqlite", dir.join("readme")?)?
+        for session in [SessionKind.LocalDesktop, SessionKind.Remote] {
+            refused(request_for(dir.path(), "readme", session), .PathOutsideFolder)
+        }
+    }
+}

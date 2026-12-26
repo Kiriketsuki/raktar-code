@@ -154,9 +154,77 @@ test "an explicit endpoint constraint or field rejection blocks a new session" {
 }
 
 priv fn expect_message(input: str, expected: str) fails { ProtocolError } {
-    assert clean_message(input, "") == expected
+    let direct = clean_message(input, "")
     let error = wire_diagnostic(input)?
+    assert error.message == direct
     assert error.message == expected
+}
+
+test "punctuation after an apostrophe cannot expose a user name" {
+    for mark in [".", ",", "\u{003b}", "!"] {
+        let input = "Read 'https://O'${mark}Brien:demo@example.net/p?q=private#hidden' next"
+        expect_message(input, "Read 'https://example.net/p' next")?
+    }
+}
+
+test "quoted query arguments stay inside a quoted address" {
+    let input = "Read 'https://example.net/p?filter=contains('name','private')#hidden' next"
+    expect_message(input, "Read 'https://example.net/p' next")?
+    expect_message("Read 'https://example.net/p#first'.private' next", "Read 'https://example.net/p' next")?
+}
+
+test "an unmatched closing parenthesis in the authority hides the whole address" {
+    for mark in ["!", ".", ",", "\u{003b}"] {
+        let input = "Read (https://u:a)${mark}demo@example.net/p?q=private#hidden) next"
+        expect_message(input, "Read ([redacted]) next")?
+    }
+    let balanced = "Read (https://u:a(b)!demo@example.net/p(x)?q=a)!private#hidden) next"
+    expect_message(balanced, "Read (https://example.net/p(x)) next")?
+}
+
+test "only the outer punctuation follows the public address" {
+    let url = "https://user:pass@example.net/p?q=1"
+    let safe = "https://example.net/p"
+    for tail in [",", ".", "\u{003b}", "!", "?", "?!", "..."] {
+        expect_message("Read ($url)$tail next", "Read ($safe)$tail next")?
+        expect_message("Read '$url'$tail next", "Read '$safe'$tail next")?
+        expect_message("Read <$url>$tail next", "Read <$safe>$tail next")?
+        expect_message("Read $url$tail next", "Read $safe$tail next")?
+    }
+}
+
+test "a second scheme after punctuation hides the ambiguous path" {
+    let first = "https://example.org/path"
+    let second = "https://user:demo@example.net/p?q=private#hidden"
+    for sep in [",", ".", "!", "\u{003b}", ")/", "/"] {
+        expect_message("Read $first$sep$second next", "Read [redacted] next")?
+    }
+    expect_message("Read '$first','$second' next", "Read '[redacted]' next")?
+    expect_message("Read ($first),($second) next", "Read ([redacted]) next")?
+}
+
+test "JSON and Markdown delimiters separate adjacent links" {
+    let input = r#"{"url":"https://u:p@example.net/p?q=1","k":"v"}"#
+    expect_message(input, r#"{"url":"https://example.net/p","k":"v"}"#)?
+    let escaped = r#"{\"url\":\"https://u:p@example.net/p?q=1\",\"k\":\"v\"}"#
+    expect_message(escaped, r#"{\"url\":\"https://example.net/p\",\"k\":\"v\"}"#)?
+    let label = "[https://example.org/path](https://O'Brien:demo@example.net/p?q=private#hidden)"
+    expect_message(label, "[https://example.org/path](https://example.net/p)")?
+    expect_message("https://example.org/out?next=https://example.net/private", "https://example.org/out")?
+}
+
+test "an incomplete enclosure cannot expose part of the query" {
+    let base = "https://example.net/p"
+    expect_message("Read '$base?first',private#hidden. next", "Read '$base next")?
+    expect_message("Read ($base?first)!private#hidden. next", "Read ($base next")?
+    expect_message("Read $base?q=first\\\"private#hidden. next", "Read $base. next")?
+}
+
+test "a bracket inside a Markdown query cannot expose its remaining text" {
+    let base = "https://example.net/p"
+    expect_message("Read [$base?q=a]private#hidden] next", "Read [$base] next")?
+    expect_message("Read [$base?q=a]private#hidden](https://example.org/p?q=z)", "Read [$base](https://example.org/p)")?
+    expect_message("Read [https://[::1]/p?q=a]private#hidden].", "Read [https://[::1]/p].")?
 }
 
 test "a nested URL belongs to the private query or fragment of the outer URL" {

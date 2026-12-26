@@ -507,7 +507,7 @@ fn thread_texts_clear_and_token_leak_scan_helpers() {
     std::fs::write(&dirty_file, b"leaked real-token-value-750 here\n").expect("write dirty");
     let needles = vec![b"real-token-value-750".to_vec()];
     assert_eq!(
-        scan_files_for_tokens(&[clean_file.clone()], &needles),
+        scan_files_for_tokens(std::slice::from_ref(&clean_file), &needles),
         Ok(1)
     );
     let hits = scan_files_for_tokens(&[clean_file, dirty_file.clone()], &needles)

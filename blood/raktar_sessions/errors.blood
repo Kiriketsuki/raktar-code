@@ -1,0 +1,35 @@
+namespace raktar_sessions
+
+priv fn internal_error() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .InternalError, message: "The server cannot issue access." }
+}
+
+priv fn unauthenticated(reason: str) -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag: .Unauthenticated
+        message: "The server could not authenticate this request."
+        details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) }
+    }
+}
+
+priv fn conflict(reason: str) -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag: .Conflict
+        message: "The request conflicts with the current access state."
+        details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) }
+    }
+}
+
+pub fn check_scope(scopes: [raktar_wire.Scope], required: raktar_wire.Scope) fails { raktar_wire.ErrorPayload } {
+    if !raktar_wire.has_scope(scopes, required) {
+        fail raktar_wire.ErrorPayload {
+            tag: .ScopeDenied
+            message: "The session lacks a required scope."
+            details: raktar_wire.ErrorDetails { required_scope: .Some(required) }
+        }
+    }
+}
+
+pub fn socket_error(error: raktar_wire.ErrorPayload) -> raktar_wire.Envelope {
+    raktar_wire.Envelope { kind: .Error, id: .None, name: "socket", payload: error.encode() }
+}

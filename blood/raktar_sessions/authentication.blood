@@ -1,0 +1,109 @@
+namespace raktar_sessions
+
+pub struct Credentials {
+    pub session_token: str = ""
+    pub proof: Option<str> = .None
+    pub url: str = ""
+}
+
+pub struct Principal {
+    pub access_session_id: str
+    pub scopes: Vec<raktar_wire.Scope>
+    pub token_expires_at: i64
+}
+
+@derive(std.Json)
+pub struct OwnReply {
+    pub authenticated: bool
+    @std.Json(omit_empty: true)
+    pub access_session_id: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub scopes: Option<Vec<raktar_wire.Scope>> = .None
+    @std.Json(omit_empty: true)
+    pub token_expires_at: Option<i64> = .None
+}
+
+@derive(Copy)
+priv struct TokenMatch {
+    index: u64
+    expires_at: i64
+}
+
+priv fn active_index(
+    state: AccessState, now_seconds: i64, id: str, remote_only: bool = false,
+) -> u64 fails { raktar_wire.ErrorPayload } {
+    let .Some(index) = session_index(state, id) else { fail unauthenticated(raktar_wire.INVALID_SESSION) }
+    if remote_only && state.sessions[index].jkt is .None { fail unauthenticated(raktar_wire.INVALID_SESSION) }
+    match state.sessions[index].status_at(now_seconds) {
+        .Active => index
+        .Replaced => fail unauthenticated(raktar_wire.INVALID_SESSION)
+        .Revoked => fail unauthenticated(raktar_wire.REVOKED_ACCESS)
+        .Expired => fail unauthenticated(raktar_wire.EXPIRED_SESSION)
+    }
+}
+
+priv fn lookup_token(
+    state: AccessState, now_seconds: i64, token: str, renewal: bool,
+) -> TokenMatch fails { raktar_wire.ErrorPayload } {
+    if token.is_empty() { fail unauthenticated(raktar_wire.INVALID_SESSION) }
+    let digest = raktar_crypto.sha256(token)
+    for entry in state.tokens {
+        if !raktar_crypto.ct_eq_fixed(entry.digest, digest) { continue }
+        let index = active_index(state, now_seconds, entry.access_session_id, renewal)?
+        if !renewal && now_seconds >= entry.expires_at { fail unauthenticated(raktar_wire.EXPIRED_SESSION) }
+        return TokenMatch { index, expires_at: entry.expires_at }
+    }
+    fail unauthenticated(raktar_wire.INVALID_SESSION)
+}
+
+priv fn authorize(
+    mut state: AccessState, now_seconds: i64, request: Credentials,
+    method: str, route: Option<raktar_wire.Route>, required: Option<raktar_wire.Scope>,
+) -> TokenMatch fails { raktar_wire.ErrorPayload } {
+    let found = lookup_token(state, now_seconds, request.session_token, false)?
+    protected_proof(mut state, now_seconds, found.index, request.proof, request.session_token, method, request.url, route)?
+    if required is .Some(scope) { check_scope(state.sessions[found.index].scopes, scope)? }
+    found
+}
+
+priv fn manager(
+    mut state: AccessState, now_seconds: i64, request: Credentials, route: raktar_wire.Route,
+) -> u64 fails { raktar_wire.ErrorPayload } {
+    authorize(mut state, now_seconds, request, "POST", .Some(route), .Some(.SessionsManage))?.index
+}
+
+priv fn principal(state: AccessState, found: TokenMatch) -> Principal {
+    let session = state.sessions[found.index]
+    Principal {
+        access_session_id: session.access_session_id.clone()
+        scopes: session.scopes.clone()
+        token_expires_at: found.expires_at
+    }
+}
+
+pub fn authenticate(
+    move state: AccessState, now_seconds: i64, request: Credentials, method: str, required: Option<raktar_wire.Scope>,
+) -> Decision<Principal> {
+    let reply = try {
+        let found = authorize(mut state, now_seconds, request, method, .None, required)?
+        principal(state, found)
+    }
+    finish(Changes { state }, move reply)
+}
+
+pub fn own_session_read(move state: AccessState, now_seconds: i64, request: Credentials) -> Decision<OwnReply> {
+    let found = try authorize(mut state, now_seconds, request, "GET", .Some(.OwnSessionRead), .None)
+    let reply = match found {
+        .Ok(token) => {
+            let caller = principal(state, token)
+            OwnReply {
+                authenticated: true
+                access_session_id: .Some(caller.access_session_id)
+                scopes: .Some(caller.scopes)
+                token_expires_at: .Some(caller.token_expires_at)
+            }
+        }
+        .Err(_) => OwnReply { authenticated: false }
+    }
+    finish(Changes { state }, .Ok(reply))
+}

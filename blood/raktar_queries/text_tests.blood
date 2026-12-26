@@ -1,0 +1,54 @@
+namespace raktar_queries
+
+test "plan text keeps the explanation and step states" {
+    let row = notice(1)
+    row.item_type = .Plan
+    row.body.text = .Some("Plan")
+    row.body.steps = [
+        raktar_messages.PlanStep { text: "Read", status: .Completed },
+        raktar_messages.PlanStep { text: "Write", status: .Running },
+    ]
+    assert item_text(row).text == .Some("Plan\n[completed] Read\n[running] Write")
+    row.body.steps = []
+    assert item_text(row).text == .Some("Plan")
+}
+
+test "requests notices and errors expose the card and safe text" {
+    let row = notice(1)
+    row.body.detail = .Str("Detail")
+    assert item_text(row).text == .Some("notice 1\nDetail")
+    row.item_type = .Request
+    row.body.reason = .Some("Check first")
+    assert item_text(row).text == .Some("Detail\nCheck first")
+    row.item_type = .Error
+    row.body.text = .Some("Could not start.")
+    assert item_text(row).text == row.body.text
+    row.item_type = .Reasoning
+    assert item_text(row).text == row.body.text
+}
+
+test "file changes put paths counts and the patch on separate lines" {
+    let row = notice(1)
+    row.item_type = .FileChange
+    row.body.changed_files = ["readme.md"]
+    row.body.detail = std.json.Value.parse(r#"{"added":2,"removed":1,"diff":"new line","change_kind":"edit"}"#)?
+    assert item_text(row).text == .Some("readme.md\n+2 -1\nnew line")
+    assert item_entry(row, 0).change_kind == .Some("edit")
+}
+
+test "search results and other calls keep their structured text" {
+    let row = notice(1)
+    row.item_type = .Search
+    row.body.input = .Str("term")
+    row.body.output = .Str("result")
+    let text = item_text(row).text ?? ""
+    let fields = std.json.Value.parse(text)?
+    assert fields.get("pattern")?.as_str() == .Some("term")
+    assert fields.get("results")?.as_str() == .Some("result")
+    row.item_type = .WebSearch
+    assert item_text(row).text == .Some(text.clone())
+    row.item_type = .OtherToolCall
+    let other = std.json.Value.parse(item_text(row).text ?? "")?
+    assert other.get("name")?.as_str() == .Some("Notice")
+    assert other.get("output")?.as_str() == .Some("result")
+}

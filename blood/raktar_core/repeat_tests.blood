@@ -1,0 +1,102 @@
+namespace raktar_core
+
+priv fn stored_call(result: DecisionOutcome, target: str, project: bool) -> raktar_messages.CommandRecord {
+    raktar_messages.CommandRecord {
+        command_id: "original", target_kind: if project { .Project } else { .Thread },
+        target: target.clone(), command_name: if project { "create" } else { "send" },
+        accepted_at: 3, status: .Accepted, outcome_sequence: 8, stored_reply: result.reply.clone(),
+    }
+}
+
+test "repeat_keys_use_the_credential_id_and_operation_and_trim_the_id" {
+    let state = paired()?
+    let send = admitted(state, caller_send("other"), facts(6))?
+    let stop = admitted(state, stop_call("other", .None), facts(6))?
+    let key = repeat_key(send, "scope")?
+    assert key is .Some(CallKey { repeat_id: "key", .. })
+    assert key != repeat_key(stop, "scope")? && key != repeat_key(send, "other")?
+    let person = caller()
+    person.repeat_id = .None
+    let body = raktar_messages.CommandBody.ToolStopThread { caller: person, thread_id: "other", reason: .None }
+    assert repeat_key(admitted(state, body, facts(6))?, "scope")? is .None
+    for bad in ["  ", copies("x", 257)] {
+        let bad_caller = caller()
+        bad_caller.repeat_id = .Some(bad.clone())
+        let invalid = raktar_messages.CommandBody.ToolStopThread { caller: bad_caller, thread_id: "other", reason: .None }
+        assert rejection(state, invalid, facts(6))?.error.tag == .InvalidRequest
+    }
+}
+
+test "a_repeat_checks_the_target_and_limit_but_ignores_the_new_delivery" {
+    let state = paired()?
+    let send = command(state, caller_send("other"), facts(6))?
+    let record = stored_call(send, "other", false)
+    let changed = admitted(send.state, write_call("other", "Different", .Steer), facts(7))?
+    let same = repeat_call(send.state, changed, record, facts(7))?
+    assert same.reply == send.reply && same.events.is_empty() && same.actions.is_empty()
+    let wrong = admitted(send.state, caller_send("t"), facts(7))?
+    let .Err(error) = try repeat_call(send.state, wrong, record, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert error.error.details.reason == .RepeatConflict
+    let wide = command(send.state, higher(), facts(8))?
+    let .Err(limit) = try repeat_call(wide.state, changed, record, facts(9)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert !limit.storable && limit.error.details.reason == .PermissionLimitExceeded
+}
+
+test "a_repeat_can_add_one_first_message_and_then_returns_the_same_run" {
+    let created = command(running_state()?, create_call(.None), facts(5))?
+    let record = stored_call(created, "p", true)
+    let plan = admitted(created.state, create_call(.Some("  New  ")), facts(6))?
+    let added = repeat_call(created.state, plan, record, facts(6))?
+    assert added.state.threads.len() == 2 && added.state.runs.len() == 2
+    assert added.reply is .Some(.ToolCreateThread { thread_id: "thread-5", run_id: .Some("run-6"), .. })
+    assert activity(added)[0].body.sending_thread_id == .Some("t")
+    let stored = stored_call(added, "p", true)
+    let repeated = repeat_call(added.state, plan, stored, facts(7))?
+    assert repeated.events.is_empty() && repeated.reply == added.reply
+    let stopped = command(added.state, .StopThread("thread-5"), facts(8))?
+    let current = repeat_call(stopped.state, plan, stored, facts(9))?
+    assert current.reply is .Some(.ToolCreateThread { run_id: .Some("run-6"), status: .Interrupted, .. })
+    assert_commit(created.state, added, 6)?
+}
+
+test "a_repeat_creation_checks_the_original_target_before_adding_a_message" {
+    let created = command(running_state()?, create_call(.None), facts(5))?
+    let record = stored_call(created, "p", true)
+    let plan = admitted(created.state, create_call(.Some("New")), facts(6))?
+    let changed = command(created.state, lowered(), facts(6))?
+    let .Err(error) = try repeat_call(changed.state, plan, record, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert !error.storable
+    let wrong = record.clone()
+    wrong.target = "another project"
+    let .Err(conflict) = try repeat_call(created.state, plan, wrong, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert conflict.error.details.reason == .RepeatConflict
+    let changed_model = named_call(.Some("local"), .Some("missing"), .None)
+    let again = admitted(created.state, changed_model, facts(7))?
+    assert repeat_call(created.state, again, record, facts(7))?.reply == created.reply
+}
+
+test "an_admitted_call_can_finish_after_the_caller_stops" {
+    let state = paired()?
+    let plan = admitted(state, caller_send("other"), facts(6))?
+    let done = turn_ended(state, "run-3", turn(.Completed), facts(7))?
+    assert commit_call(done.state, plan, facts(8))?.actions.len() == 1
+    assert rejection(done.state, caller_send("other"), facts(8))?.error.details.reason == .InactiveCaller
+}
+
+test "ordinary_repeats_return_the_committed_sequence_without_scheduling_work" {
+    let result = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    let record = stored_call(result, "t", false)
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    append_events(mut events, result, 3)
+    let prior = repeat_command(record, .Thread, "t", "send", events)?
+    assert prior.outcome_sequence == 8 && prior.events == events
+    assert (try repeat_command(record, .Thread, "t", "stop", events)) is .Err(_)
+    assert (try repeat_command(record, .Thread, "other", "send", events)) is .Err(_)
+    let project = stored_call(command(CoreState {}, project_input(), facts(1))?, "p", true)
+    assert repeat_command(project, .Project, "p", "create", events)?.events.is_empty()
+    let rejected = record.clone()
+    rejected.status = .Rejected
+    rejected.error = .Some(rejection(CoreState {}, send_input("one", .Queue), facts(1))?.error)
+    let .Err(error) = try repeat_command(rejected, .Thread, "t", "send", events) else { fail raktar_messages.CodecError.InvalidShape }
+    assert rejected.error == .Some(error.error.clone())
+}

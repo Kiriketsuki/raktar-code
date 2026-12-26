@@ -1,0 +1,93 @@
+namespace raktar_core
+
+@derive(Copy, Eq)
+pub enum Unread { None, Completion, Failure }
+
+pub fn unread(state: CoreState, id: str) -> Unread fails { DecisionError } {
+    let thread = live_thread(state, id)?
+    let .Some(run) = presented_run(state, id) else { return .None }
+    let .Some(finish) = run.completed_at else { return .None }
+    if thread.last_visit_at is .Some(visit) && visit >= finish { return .None }
+    if run.status == .Failed { return .Failure }
+    if run.status == .Completed && thread.last_visit_at is .Some(_) { return .Completion }
+    .None
+}
+
+priv fn visit_thread(mut out: DecisionOutcome, id: str, time: Option<i64>, now: i64) -> () fails { DecisionError } {
+    let thread = live_thread(out.state, id)?
+    let visited_at: i64 = match time {
+        .Some(value) => {
+            if thread.last_visit_at is .Some(last) && last >= value { return }
+            value
+        },
+        .None => {
+            let .Some(run) = presented_run(out.state, id) else { fail stale() }
+            if !(run.status is .Completed | .Failed) { fail stale() }
+            let .Some(ended) = run.completed_at else { fail stale() }
+            before(ended)
+        },
+    }
+    emit(mut out, .ThreadVisitRecorded(raktar_messages.ThreadVisit { thread_id: id.clone(), visited_at }), now)?
+}
+
+priv fn release(mut out: DecisionOutcome, thread: raktar_messages.ThreadRecord, now: i64) {
+    let worker = raktar_messages.ReleaseWorker { provider_id: thread.provider_id.clone() }
+    enqueue(mut out, thread.thread_id, .ReleaseWorker(worker), now)
+}
+
+priv fn retire(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
+    let thread = live_thread(out.state, id)?
+    if thread.retired { return }
+    let blocked = input.retire_blocked || thread.pending_request is .Some(_)
+    for slot in out.state.runs {
+        if slot.record.thread_id != id { continue }
+        if in_flight(slot.record.status) || slot.record.status == .Queued { blocked = true }
+    }
+    if blocked { fail conflict(.RetireBlocked, "End the work and clear the queue before retirement.") }
+    emit(mut out, .ThreadRetired(raktar_messages.ThreadRef { thread_id: id.clone() }), input.now)?
+    release(mut out, thread, input.now)
+}
+
+priv fn delete_thread(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
+    let thread = thread_for(out.state, id)?
+    if thread.deleted_at is .None {
+        close_requests(mut out, id, .Closed, input)?
+        let runs = out.state.runs.clone()
+        for slot in runs {
+            if slot.record.thread_id != id { continue }
+            if in_flight(slot.record.status) || slot.record.status == .Queued {
+                finish(mut out, slot, .Cancelled, .None, input)?
+            }
+        }
+        out.cancellations.push(.ThreadStarts(id.clone()))
+        release(mut out, thread, input.now)
+    }
+    emit(mut out, .ThreadDeleted(raktar_messages.ThreadRef { thread_id: id.clone() }), input.now)?
+}
+
+priv fn change_thread(mut out: DecisionOutcome, body: raktar_messages.CommandBody, input: DecisionFacts) -> () fails { DecisionError } {
+    match body {
+        .RenameThread { thread_id, title } => {
+            let _ = live_thread(out.state, thread_id)?
+            let change = raktar_messages.TitleChange { thread_id: thread_id.clone(), title: title.clone() }
+            emit(mut out, .ThreadRenamed(change), input.now)?
+        },
+        .SetThreadPermissionMode { thread_id, permission_mode } => {
+            let _ = live_thread(out.state, thread_id)?
+            let change = raktar_messages.PermissionChange { thread_id: thread_id.clone(), permission_mode }
+            emit(mut out, .ThreadPermissionModeSet(change), input.now)?
+        },
+        .AnswerRequest { thread_id, request_id, decision } => {
+            answer_request(mut out, thread_id, request_id, decision, input)?
+        },
+        .RetireThread(id) => retire(mut out, id, input)?,
+        .DeleteThread(id) => delete_thread(mut out, id, input)?,
+        .RecordThreadVisit { thread_id, visited_at } => visit_thread(mut out, thread_id, .Some(visited_at), input.now)?,
+        .MarkThreadUnread(id) => visit_thread(mut out, id, .None, input.now)?,
+        .EditQueuedMessage { thread_id, run_id, text } => edit_queued(mut out, thread_id, run_id, text, input)?,
+        .RemoveQueuedMessage { thread_id, run_id } => remove_queued(mut out, thread_id, run_id, input)?,
+        .StopThread(id) => stop_thread(mut out, id, .Person, .None, input)?,
+        .EmergencyStop { thread_id, run_id } => emergency(mut out, thread_id, run_id, input)?,
+        _ => fail invalid_field("command"),
+    }
+}

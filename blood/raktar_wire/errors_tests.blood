@@ -1,0 +1,90 @@
+namespace raktar_wire
+
+test "all nine error tags have stable names and HTTP status codes" {
+    let tags = [ErrorTag.Unauthenticated, .ScopeDenied, .InvalidRequest, .NotFound,
+                .Conflict, .PayloadTooLarge, .VersionUnsupported, .Unavailable, .InternalError]
+    let names = ["unauthenticated", "scope-denied", "invalid-request", "not-found", "conflict",
+                 "payload-too-large", "version-unsupported", "unavailable", "internal-error"]
+    let codes = [401u64, 403, 400, 404, 409, 413, 426, 503, 500]
+    for i in 0u64..tags.len() {
+        let tag = tags[i]
+        assert tag.http_status() == codes[i]
+        assert tag.retryable() == (tag is .Unavailable | .InternalError)
+        let error = ErrorPayload { tag, message: "No reply" }
+        let wire = error.encode()
+        assert !wire.contains("details")
+        let value = std.json.Value.parse(wire)?
+        assert value.get("tag")?.as_str() == .Some(names[i].clone())
+        assert value.get("retryable")?.as_bool() == .Some(tag.retryable())
+        assert ErrorPayload.decode(wire)?.tag == tag
+    }
+}
+
+test "error details keep scope reason and supported version" {
+    let details = ErrorDetails {
+        required_scope: .Some(.StateRead)
+        reason: .Some(UNKNOWN_THREAD)
+        supported_version: .Some(PROTOCOL_VERSION)
+    }
+    let error = ErrorPayload { tag: .NotFound, message: "No thread", details }
+    let wire = error.encode()
+    assert wire.contains(r#""required_scope":"state-read""#)
+    assert wire.contains(r#""supported_version":1"#)
+    let decoded = ErrorPayload.decode(wire)?
+    assert decoded.details.reason == .Some("unknown-thread")
+    assert decoded.details.required_scope == .Some(.StateRead)
+    assert decoded.details.supported_version == .Some(1)
+    assert decoded.message == "No thread"
+}
+
+test "error decoding ignores extensions and preserves domain reasons" {
+    let wire = r#"{"tag":"invalid-request","retryable":false,"message":"Invalid path","details":{"reason":"path-outside-folder","future":true},"extra":[]}"#
+    let error = ErrorPayload.decode(wire)?
+    assert error.details.reason == .Some("path-outside-folder")
+    assert !error.encode().contains("required_scope")
+    assert !error.encode().contains("future")
+}
+
+test "standalone error details use the same strict field types" {
+    let details = ErrorDetails { required_scope: .Some(.SessionsManage) }
+    assert details.encode() == r#"{"required_scope":"sessions-manage"}"#
+    assert ErrorDetails.decode(details.encode())?.required_scope == .Some(.SessionsManage)
+    assert ErrorDetails.decode(r#"{"more":true}"#)?.reason is .None
+    for bad in ["null", "[]", r#"{"reason":null}"#, r#"{"supported_version":1.1}"#,
+                r#"{"required_scope":{"sessions-read":{}}}"#, r#"{"reason":"\ud800"}"#] {
+        assert (try ErrorDetails.decode(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "reject inconsistent or malformed error payloads" {
+    for bad in [
+        r#"{"tag":"conflict","retryable":true,"message":"x"}"#,
+        r#"{"tag":"unavailable","retryable":false,"message":"x"}"#,
+        r#"{"tag":"internal-error","retryable":false,"message":"x"}"#,
+        r#"{"tag":"future","retryable":false,"message":"x"}"#,
+        r#"{"tag":{"conflict":{}},"retryable":false,"message":"x"}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":{"required_scope":{"state-read":{}}}}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":null}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":{"reason":null}}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":{"supported_version":null}}"#,
+        r#"{"tag":"conflict","message":"x"}"#,
+        r#"{"tag":"conflict","retryable":false}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"\ud800"}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":{"required_scope":true}}"#,
+        r#"{"tag":"conflict","retryable":false,"message":"x","details":5}"#
+    ] {
+        assert (try ErrorPayload.decode(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "session and stream reasons keep their wire names" {
+    assert TOO_MANY_PASSES == "too-many-passes" && TOO_MANY_SOCKETS == "too-many-sockets"
+    assert WINDOW_FULL == "window-full" && SOCKET_WINDOW_FULL == "socket-window-full"
+    assert UNKNOWN_THREAD == "unknown-thread" && INVALID_CURSOR == "invalid-cursor"
+    assert PROOF_REQUIRED == "proof-required" && WRONG_PROOF == "wrong-proof"
+    assert PROOF_TIME_WINDOW == "proof-time-window" && PROOF_REPLAYED == "proof-replayed"
+    assert BAD_SCOPE == "bad-scope" && SCOPE_OUTSIDE_GRANT == "scope-outside-grant"
+    assert INVALID_INVITATION == "invalid-invitation" && INVALID_SESSION == "invalid-session"
+    assert EXPIRED_SESSION == "expired-session" && REVOKED_ACCESS == "revoked-access"
+    assert OWN_SESSION == "own-session"
+}

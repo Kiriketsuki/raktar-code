@@ -1,0 +1,95 @@
+namespace raktar_wire
+
+priv fn expect_route(method: str, path: str, route: Route, name: str,
+                     session: bool, scope: Option<Scope>) fails { ErrorPayload } {
+    let found = match_route(method, path)?
+    assert found.route == route
+    assert found.operation == name
+    assert found.requires_session == session
+    assert found.required_scope == scope
+    assert found.thread_id is .None
+}
+
+test "local HTTP operations and socket upgrade" {
+    expect_route("GET", "/v1/environment/card", .EnvironmentCard, "environment-card-request", false, .None)?
+    expect_route("POST", "/v1/session/start", .SessionStart, "session-start", false, .None)?
+    expect_route("POST", "/v1/session/pass", .ConnectionPass, "connection-pass", true, .None)?
+    expect_route("GET", "/v1/socket?pass=p", .Socket, "socket", true, .None)?
+    expect_route("POST", "/v1/commands", .Commands, "commands", true, .None)?
+}
+
+test "remote session exceptions and own session end" {
+    expect_route("POST", "/v1/session/remote-start", .RemoteSessionStart, "remote-session-start", false, .None)?
+    expect_route("POST", "/v1/session/renew", .SessionRenewal, "session-renewal", false, .None)?
+    expect_route("GET", "/v1/session/own", .OwnSessionRead, "own-session-read", false, .None)?
+    expect_route("POST", "/v1/session/end", .OwnSessionEnd, "own-session-end", true, .None)?
+}
+
+test "every access operation needs sessions manage" {
+    let manage = Option.Some(Scope.SessionsManage)
+    expect_route("POST", "/v1/access/invitations", .AccessInvitationCreate,
+                 "access-invitation-create", true, manage)?
+    expect_route("POST", "/v1/access/invitations/revoke", .AccessInvitationRevoke,
+                 "access-invitation-revoke", true, manage)?
+    expect_route("POST", "/v1/access/sessions/revoke", .AccessSessionRevoke,
+                 "access-session-revoke", true, manage)?
+    expect_route("POST", "/v1/access/sessions/revoke-others", .OtherAccessSessionsRevoke,
+                 "other-access-sessions-revoke", true, manage)?
+}
+
+test "dedicated reads keep the scope of each area" {
+    expect_route("GET", "/v1/providers/records", .ProviderRecordRead, "provider-record-read", true, .Some(.StateRead))?
+    expect_route("POST", "/v1/repository/state", .RepositoryStateRead, "repository-state-read", true, .Some(.StateRead))?
+    expect_route("POST", "/v1/files/diff", .FileDiffRead, "file-diff-read", true, .Some(.FilesRead))?
+    expect_route("POST", "/v1/files/content", .FileContentRead, "file-content-read", true, .Some(.FilesRead))?
+}
+
+test "method prefix and path must match exactly" {
+    for target in ["/v2/socket", "/socket", "/v1/socket/", "/v1/Socket", "/v1/commands",
+                   "/v1/threads/a/b/history", "/v1/threads/abc/history/", "/v1/other"] {
+        expect_route("GET", target, .Unknown, "unknown", true, .None)?
+    }
+    expect_route("get", "/v1/environment/card", .Unknown, "unknown", true, .None)?
+    expect_route("POST", "/v1/session/own", .Unknown, "unknown", true, .None)?
+    assert (try match_route("GET", "/v1/socket?pass=abc#fragment")) is .Err(_)
+}
+
+test "history extracts one decoded and trimmed thread ID" {
+    let found = match_route("GET", "/v1/threads/%20a%3Fb%E6%B0%B4/history?cursor=ab%3D")?
+    assert found.route is .HistoryPage && found.operation == "history-page"
+    assert found.thread_id == .Some("a?b水") && found.query.cursor == .Some("ab=")
+    assert found.requires_session && found.required_scope == .Some(.StateRead)
+    let max = "𐐷".repeat(128)
+    assert match_route("GET", "/v1/threads/$max/history")?.thread_id == .Some(max.clone())
+    for bad in ["", "%20", "%", "%ff", "$max!"] {
+        assert (try match_route("GET", "/v1/threads/$bad/history")) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "history paths trim a byte order mark but keep next line on either end" {
+    let bom = "%EF%BB%BF"
+    let control = std.text.from_scalar(0x85)
+    let full = "x".repeat(MAX_ID_UTF16_UNITS)
+    let path = "/v1/threads/$bom$full$bom/history"
+    assert match_route("GET", path)?.thread_id == .Some(full)
+    assert (try match_route("GET", "/v1/threads/$bom/history")) is .Err(e) && e.tag is .InvalidRequest
+    let both = match_route("GET", "/v1/threads/%C2%85t%C2%85/history")?
+    assert both.thread_id == .Some("${control}t$control")
+}
+
+test "query parser splits before it decodes UTF-8 octets" {
+    let found = match_route("GET", "/v1/socket?other=a&pa%73s=a+b%26%3D%25&cursor=x=y")?
+    assert found.query.pass == .Some("a+b&=%")
+    assert found.query.cursor == .Some("x=y")
+    assert parse_query("cursor=%E6%B0%B4")?.cursor == .Some("水")
+    assert parse_query("pass=%2520")?.pass == .Some("%20")
+    assert parse_query("")?.cursor is .None
+    assert parse_query("cursor=")?.cursor == .Some("")
+}
+
+test "reject incomplete invalid or ambiguous query data" {
+    for query in ["pass=%", "cursor=%1", "pass=%GG", "pass=%C0%AF", "cursor=%ED%A0%80",
+                  "other=%00%FF", "%zz=x", "pass=one&%70ass=two", "cursor=x&cursor=x"] {
+        assert (try parse_query(query)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}

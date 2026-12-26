@@ -1,0 +1,48 @@
+namespace raktar_wire
+
+test "version and transport limits" {
+    assert PROTOCOL_VERSION == 1
+    assert MAX_HTTP_REQUEST_BYTES == 1_048_576
+    assert MAX_SOCKET_FRAME_BYTES == 8_388_608
+    assert MAX_HTTP_REPLY_BYTES == 67_108_864
+    assert MAX_SUB_QUEUE_ITEMS == 1_000
+    assert MAX_SUB_QUEUE_BYTES == 8_388_608
+    assert MAX_SOCKET_QUEUE_BYTES == 67_108_864
+    assert MAX_LIVE_PASSES_PER_SESSION == 64
+    assert MAX_OPEN_SOCKETS_PER_SESSION == 32
+    assert SERVER_KEEPALIVE_SECONDS == 20
+}
+
+test "remote access and session time limits" {
+    assert REMOTE_ACCESS_TIMEOUT_SECONDS == 10
+    assert ACCESS_MANAGEMENT_TIMEOUT_SECONDS == 8
+    assert OWN_SESSION_READ_INITIAL_TIMEOUT_SECONDS == 6
+    assert OWN_SESSION_READ_MAX_TIMEOUT_SECONDS == 60
+}
+
+test "catalog and thread bounds differ for replay and pages" {
+    assert CATALOG_REPLAY_MAX_EVENTS == 1_000
+    assert CATALOG_REPLAY_MAX_BYTES == 8_388_608
+    assert THREAD_REPLAY_MAX_EVENTS == 128
+    assert THREAD_REPLAY_MAX_BYTES == 1_048_576
+    assert CATALOG_MAX_RETIRED_THREADS == 25
+    assert FIRST_PAGE_MAX_BYTES == 524_288
+    assert FIRST_PAGE_MAX_ITEMS == 500
+    assert FIRST_PAGE_MAX_USER_RUNS == 10
+    assert FIRST_PAGE_MAX_ALL_RUNS == 150
+    assert FIRST_PAGE_MAX_NO_USER_ITEMS == 75
+    assert HISTORY_PAGE_MAX_BYTES == 2_097_152
+    assert HISTORY_PAGE_MAX_ITEMS == 1_000
+    assert HISTORY_PAGE_MAX_USER_RUNS == 40
+    assert HISTORY_PAGE_MAX_ALL_RUNS == 300
+    assert HISTORY_PAGE_MAX_NO_USER_ITEMS == 150
+}
+
+test "transport bounds include the last byte" {
+    for medium in [Medium.HttpRequest, Medium.SocketFrame, Medium.HttpReply] {
+        let limit = medium.max_bytes()
+        medium.check_size(limit - 1)?
+        medium.check_size(limit)?
+        assert (try medium.check_size(limit + 1)) is .Err(e) && e.tag is .PayloadTooLarge
+    }
+}

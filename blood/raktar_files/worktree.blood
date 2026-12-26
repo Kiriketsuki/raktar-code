@@ -61,13 +61,23 @@ priv fn valid_head(head: str) -> bool {
     true
 }
 
-priv fn worktree_entry(name: str) -> bool {
+priv fn worktree_file(name: str) -> bool {
     match name {
-        "HEAD" | "gitdir" | "commondir" | "index" | "logs" | "refs" | "info" | "config.worktree"
+        "HEAD" | "gitdir" | "commondir" | "index" | "config.worktree"
         | "locked" | "ORIG_HEAD" | "FETCH_HEAD" | "MERGE_HEAD" | "MERGE_MSG" | "MERGE_MODE" | "AUTO_MERGE"
         | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD" | "COMMIT_EDITMSG" | "SQUASH_MSG" | "BISECT_LOG"
-        | "rebase-apply" | "rebase-merge" | "sequencer" | "rr-cache" | "MERGE_RR" => true,
-        _ => name.starts_with("sharedindex.") || name.starts_with("BISECT_") || name == "index.lock",
+        | "MERGE_RR" => true,
+        _ => name.starts_with("sharedindex.") || name.starts_with("BISECT_"),
+    }
+}
+
+priv fn worktree_entry(entry: std.sys.DirEntry) -> bool {
+    if (try std.text.strip_suffix(entry.name, ".lock")) is .Ok(base) {
+        return entry.kind is .File && !base.ends_with(".lock") && worktree_file(base)
+    }
+    match entry.name {
+        "logs" | "refs" | "info" | "rebase-apply" | "rebase-merge" | "sequencer" | "rr-cache" => true,
+        _ => worktree_file(entry.name),
     }
 }
 
@@ -91,7 +101,7 @@ priv fn check_worktree(root: str) needs { std.sys.Fs } fails { ProjectError } {
     if leaf != ".git" || (try std.path.parent_in(flavor, checkout)).is_err() { return }
     let entries = try { std.sys.Fs.list(root)? } catch { _ => fail ProjectError.FolderAccessFailed }
     for entry in entries {
-        if !worktree_entry(entry.name) { return }
+        if !worktree_entry(entry) { return }
     }
     fail .WorktreeRequired
 }

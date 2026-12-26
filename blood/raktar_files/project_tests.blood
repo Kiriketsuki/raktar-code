@@ -202,25 +202,71 @@ test "report_a_failed_folder_creation" {
     }
 }
 
+priv fn linked_worktree(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(root, ".git/worktrees/paper")
+    std.sys.Fs.make_dir_all(path)?
+    std.sys.Fs.make_dir_all(std.path.join(root, ".git/objects"))?
+    std.sys.write_text(std.path.join(root, ".git/HEAD"), "ref: refs/heads/main\n")?
+    std.sys.Fs.create_dir(std.path.join(root, "paper"))?
+    let checkout = std.path.join(root, "paper/.git")
+    std.sys.write_text(checkout, "gitdir: $path\n")?
+    std.sys.write_text(std.path.join(path, "gitdir"), "$checkout\n")?
+    std.sys.write_text(std.path.join(path, "commondir"), "../..\n")?
+    std.sys.write_text(std.path.join(path, "HEAD"), "ref: refs/heads/paper\n")?
+    path
+}
+
+priv fn check_linked_folders(root: str, path: str) needs { raktar_paths.NativePaths, std.sys.Fs } {
+    assert (try prepare_project(root, root, project("Paper", path), [])) is .Err(.WorktreeRequired)
+    assert (try prepare_project(root, root, project("Paper", "paper"), [])).is_ok()
+}
+
+test "a_git_lock_keeps_the_metadata_folder_separate_from_the_checkout" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let path = linked_worktree(root)?
+        check_linked_folders(root, path)
+        for name in ["HEAD.lock", "index.lock", "ORIG_HEAD.lock", "config.worktree.lock", "MERGE_HEAD.lock"] {
+            let lock = std.path.join(path, name)
+            std.sys.write_text(lock, "")?
+            check_linked_folders(root, path)
+            std.sys.Fs.remove(lock)?
+            check_linked_folders(root, path)
+        }
+    }
+}
+
+test "an_unrelated_lock_is_project_content_even_during_a_git_update" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let path = linked_worktree(root)?
+        std.sys.write_text(std.path.join(path, "HEAD.lock"), "")?
+        for name in ["package.lock", "Cargo.lock", "app.lock", "HEAD.lock.lock", "notes.md"] {
+            let file = std.path.join(path, name)
+            std.sys.write_text(file, "project data")?
+            assert (try prepare_project(root, root, project("Paper", path), [])).is_ok()
+            std.sys.Fs.remove(file)?
+        }
+        check_linked_folders(root, path)
+        std.sys.Fs.create_dir(std.path.join(path, "ORIG_HEAD.lock"))?
+        assert (try prepare_project(root, root, project("Paper", path), [])).is_ok()
+    }
+}
+
 test "reject_worktree_metadata_but_accept_a_checkout" {
     provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
-        let path = dir.join(".git/worktrees/paper")?
-        std.sys.Fs.make_dir_all(path)?
-        std.sys.Fs.make_dir_all(dir.join(".git/objects")?)?
-        std.sys.write_text(dir.join(".git/HEAD")?, "ref: refs/heads/main\n")?
-        std.sys.Fs.create_dir(dir.join("paper")?)?
-        let checkout = dir.join("paper/.git")?
-        std.sys.write_text(checkout, "gitdir: $path\n")?
-        std.sys.write_text(std.path.join(path, "gitdir"), "$checkout\n")?
-        std.sys.write_text(std.path.join(path, "commondir"), "../..\n")?
+        let path = linked_worktree(dir.path())?
         let request = project("Paper", path)
-        for head in ["ref: refs/heads/paper\n", "a".repeat(40), "F".repeat(64)] {
+        for head in ["a".repeat(40), "F".repeat(64)] {
             std.sys.write_text(std.path.join(path, "HEAD"), head)?
-            assert (try prepare_project(dir.path(), dir.path(), request, [])) is .Err(.WorktreeRequired)
+            check_linked_folders(dir.path(), path)
         }
-        assert (try prepare_project(dir.path(), dir.path(), project("Paper", "paper"), [])).is_ok()
         std.sys.write_text(std.path.join(path, ".git"), "gitdir: ../store")?
         assert (try prepare_project(dir.path(), dir.path(), request, [])).is_ok()
     }

@@ -261,7 +261,7 @@ fn spec13_a3_removed_queued_run_becomes_cancelled_when_earlier_ended_before() {
         occurred_at: TIME_1.to_string(),
         run_id: RUN_ONE.to_string(),
         attempt_id: ATTEMPT_ONE.to_string(),
-        state: TurnEndState::Completed,
+        state: TurnEndState::Failed,
     };
     let end_decision = decide_turn_ended(&queued, &ended).expect("end run one");
     let finished = apply_all(queued, &end_decision.events);
@@ -271,9 +271,15 @@ fn spec13_a3_removed_queued_run_becomes_cancelled_when_earlier_ended_before() {
         THREAD_STATUS_CANCELLED
     );
 
-    let failed_earlier = run_record(1, THREAD_STATUS_FAILED, false, Some(TIME_1), Some(TIME_1));
+    let completed_earlier = run_record(
+        1,
+        THREAD_STATUS_COMPLETED,
+        false,
+        Some(TIME_1),
+        Some(TIME_1),
+    );
     let removed = run_record(2, THREAD_STATUS_CANCELLED, false, None, Some(TIME_2));
-    let runs = vec![failed_earlier, removed];
+    let runs = vec![completed_earlier, removed];
     assert_eq!(
         presented_run(&runs).map(|run| run.run_id.as_str()),
         Some(RUN_TWO)

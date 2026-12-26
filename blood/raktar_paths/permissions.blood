@@ -34,7 +34,7 @@ priv fn walk_windows_directory(path: str, create: bool, mut pins: Vec<u64>)
         let .Some(next) = std.path.resolve_next(mut walk) else { break }
         if entry_at(next)? is .Some(st) {
             if !(st.kind is .Dir) { fail .Io { kind: .NotDir } }
-            if create && walk.queue.is_empty() { set_windows_owner(next, true)? }
+            if create && walk.queue.is_empty() { set_windows_owner(next, .None)? }
         } else {
             if !create { fail .Io { kind: .NotFound } }
             create_private_windows_dir(next)?
@@ -110,7 +110,7 @@ pub fn enforce_owner_file(path: str)
     let pins = pin_directory(parent_of(clean)?, false)?
     defer unpin_directory(pins)?
     let identity = file_identity_of_path(clean)?
-    if std.os.target() is .Windows { return set_windows_owner(clean, false)? }
+    if std.os.target() is .Windows { return set_windows_owner(clean, .Some(identity))? }
     let file = InspectedFile { path: clean, identity, size: 0, read_only: false }
     let fd = open_verified(file)?
     defer close_file(move fd)?

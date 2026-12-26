@@ -54,7 +54,7 @@ test "confine_folder_before_file_and_hide_outside_existence" {
         assert (try resolve_confined(first, first, other, roots)) is .Err(.PathOutsideFolder)
         let full = std.path.join(second, "new")
         let expected = std.path.join_in(std.path.host_flavor(), resolve_path(second, second)?.path, "new")
-        assert same_path_in(std.os.target(), resolve_confined(first, first, full, roots)?.path, expected)
+        assert same_path_in(std.os.target(), resolve_confined(first, dir.path(), full, roots)?.path, expected)
         assert (try resolve_confined(first, first, "new", [])) is .Err(.FolderNotAllowed)
     }
 }
@@ -98,10 +98,15 @@ test "block_network_targets_at_each_link_including_target_parents" {
         std.sys.Fs.symlink("//remote.invalid/share", dir.join("remote")?)?
         std.sys.Fs.symlink("remote", dir.join("chain")?)?
         std.sys.Fs.symlink("chain/child", dir.join("middle")?)?
-        for name in ["remote", "chain", "middle/file"] {
+        for name in ["remote", "chain"] {
             let result = try resolve_path(root, dir.join(name)?)
             assert result is .Err(.PathResolvesOutsideFolder { target: "//remote.invalid/share" })
         }
+        let local = try inspect_file(root, root, "middle/file", .Local, server_files(root))
+        assert local is .Err(.PathResolvesOutsideFolder { target: "//remote.invalid/share/child/file" })
+        let remote = ReadScope.Remote { roots: [root.clone()] }
+        let denied = try inspect_file(root, root, "middle/file", remote, server_files(root))
+        assert denied is .Err(.PathResolvesOutsideFolder { target: "" })
         let link = dir.join("mixed")?
         for target in [r"\\remote.invalid\share", r"\/remote.invalid/share", r"/\remote.invalid\share",
             r"\\?\UNC\remote.invalid\share", r"\??\UNC\remote.invalid\share"] {
@@ -130,9 +135,9 @@ test "link_across_roots_and_dangling_escape_get_distinct_results" {
         let allowed = resolve_confined(project, project, "next/new", roots)?
         assert allowed.path == dir.join("second/new")?
         assert resolve_confined(project, project, dir.join("back")?, roots)?.path == dir.join("project/new")?
-        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathResolvesOutsideFolder { target: "" })
+        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathOutsideFolder)
         std.sys.write_text(dir.join("outside")?, "hidden")?
-        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathResolvesOutsideFolder { target: "" })
+        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathOutsideFolder)
         assert resolve_path(project, dir.join("project/out")?)?.path == dir.join("outside")?
     }
 }

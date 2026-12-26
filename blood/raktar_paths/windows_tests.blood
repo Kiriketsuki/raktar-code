@@ -21,8 +21,11 @@ test "resolve_windows_junction_before_missing_leaf_and_root_check" {
         let base = resolve_path(root, root)?.path
         assert same_path_in(.Windows, resolved.path, std.path.join_in(.Windows, base, "real/new"))
         assert resolved.entry.is_none()
-        assert (try resolve_confined(alias, root, "new", [real.clone()])).is_ok()
-        assert (try resolve_confined(real, root, "new", [alias.clone()])).is_ok()
+        let by_alias = resolve_confined(alias, root, "alias/new", [real.clone()])?
+        let by_name = resolve_confined(real, root, "real/new", [alias.clone()])?
+        let linked_repo = resolve_confined(real, alias, "new", [real.clone()])?
+        assert by_alias.path == resolved.path && by_name.path == resolved.path
+        assert linked_repo.path == resolved.path
         assert (try windows_link_target(real)).is_err()
     }
 }
@@ -108,12 +111,12 @@ test "refuse_a_junction_swap_even_when_the_file_did_not_change" {
         std.sys.Fs.rename(alias, dir.join("real")?)?
         make_junctions(root)?
         assert (try read_verified(file, 8)).is_err()
-        assert (try set_windows_owner(alias, true)) is .Err(.FileChanged)
+        assert (try set_windows_owner(alias, .None)) is .Err(.FileChanged)
         let pins: Vec<u64> = []
         let check = try pin_windows_name(alias, .Dir, mut pins)
         release_pins(pins)?
         assert check is .Err(.FileChanged)
-        assert (try ensure_not_link(std.os.WIN_INVALID_HANDLE)).is_err()
+        assert (try check_handle_kind(std.os.WIN_INVALID_HANDLE, false)).is_err()
     }
 }
 
@@ -138,7 +141,7 @@ test "failed_private_creation_and_reopen_release_native_resources" {
         let private = dir.join("private")?
         create_private_windows_dir(private)?
         assert (try create_private_windows_dir(private)) is .Err(.Io { kind: .Exists })
-        assert (try set_windows_owner(dir.join("missing")?, false)) is .Err(.Io { kind: .NotFound })
+        assert (try set_windows_owner(dir.join("missing")?, .None)) is .Err(.Io { kind: .NotFound })
         let file = dir.join("private/value")?
         provide { DenyReopen } {
             assert (try atomic_write_bytes(file, "x")) is .Err(.Io { kind: .Denied })

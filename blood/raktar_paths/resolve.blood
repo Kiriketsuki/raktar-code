@@ -34,17 +34,37 @@ priv fn guard_target(folder: str, link: str, raw: str) -> str needs { WindowsPat
     if is_network_path(target) && !contains_path_in(host, folder, target) { fail network_escape(target) }
     let parent = std.path.parent_in(std.path.host_flavor(), link) ?? { fail PathError.InvalidPath }
     let full = std.path.join_in(std.path.host_flavor(), parent, target)
-    if is_network_path(full) && !contains_path_in(host, folder, full) { fail network_escape(target) }
+    if is_network_path(full) && !contains_path_in(host, folder, full) { fail network_escape(full) }
     if std.os.target() is .Windows {
         if has_drive(full) { check_link_drive(folder, full)? }
     }
     target
 }
 
+// The walk keeps unvisited components in reverse order, including parts of earlier links.
+priv fn pending_target(host: std.os.Os, target: str, queue: [str]) -> str {
+    let name = target.clone()
+    let sep = if host is .Windows { "\\" } else { "/" }
+    let index = queue.len
+    while index > 0 {
+        index -= 1
+        if !name.ends_with(sep) { name.push(sep) }
+        name.push(queue[index])
+    }
+    name
+}
+
 priv fn follow_link(mut walk: std.path.ResolveWalk, folder: str, link: str)
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let raw = link_at(link)?
-    let target = guard_target(folder, link, raw)?
+    let target = try { guard_target(folder, link, raw)? } catch {
+        e => {
+            if e is .PathResolvesOutsideFolder { target } {
+                fail network_escape(pending_target(std.os.target(), target, walk.queue))
+            }
+            fail e
+        },
+    }
     try {
         std.path.resolve_link(mut walk, target, link)?
     } catch {
@@ -144,13 +164,7 @@ priv fn checked_folder(folder: str, roots: [str], allowed: [str]) -> str
     result.path
 }
 
-/// Check the folder first. A refusal for a remote caller carries no target name.
-pub fn resolve_confined(folder: str, home: str, path: str, roots: [str]) -> ResolvedPath
-    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
-    confined_target(folder, home, path, roots, false)?
-}
-
-priv fn confined_target(folder: str, home: str, path: str, roots: [str], require_file: bool) -> ResolvedPath
+priv fn confined_preview(folder: str, home: str, path: str, roots: [str]) -> ResolvedPath
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let allowed = workspace_roots(folder, roots)
     let resolved_folder = checked_folder(folder, roots, allowed)?
@@ -161,7 +175,7 @@ priv fn confined_target(folder: str, home: str, path: str, roots: [str], require
     match check {
         .Ok(result) => {
             let file = result.entry is .Some(st) && st.kind is .File
-            if under_any(result.path, allowed) && (written_inside || !require_file || file) { return result }
+            if under_any(result.path, allowed) && (written_inside || file) { return result }
         },
         .Err(e) => {
             if written_inside && !(e is .PathResolvesOutsideFolder { .. }) { fail e }

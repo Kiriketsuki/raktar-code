@@ -77,7 +77,7 @@ priv fn inspect_target(folder: str, home: str, path: str, scope: ReadScope, file
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let resolved = match scope {
         .Local => local_target(folder, home, path)?,
-        .Remote { roots } => confined_target(folder, home, path, roots, true)?,
+        .Remote { roots } => confined_preview(folder, home, path, roots)?,
     }
     if protected_file(files, resolved.path)? { fail .PathOutsideFolder }
     let .Some(st) = resolved.entry else { fail .Io { kind: .NotFound } }

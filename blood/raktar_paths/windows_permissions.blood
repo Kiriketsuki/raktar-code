@@ -41,8 +41,8 @@ priv fn security_attributes(descriptor: u64) -> WinSecurity {
     WinSecurity { length: SECURITY_ATTRIBUTES_BYTES, descriptor, inherit: 0 }
 }
 
-priv fn free_local(descriptor: u64) needs { WindowsPrivate } fails { PathError } {
-    if WindowsPrivate.free(descriptor) != 0 { fail .CleanupFailed }
+priv fn free_local(descriptor: u64) needs { WindowsHandles } fails { PathError } {
+    if WindowsHandles.free(descriptor) != 0 { fail .CleanupFailed }
 }
 
 priv fn security_error(code: u32) -> PathError {
@@ -60,7 +60,7 @@ priv fn user_sid(token: i64, capacity: u64) -> str needs { WindowsPrivate, Windo
     if ok == 0 { fail win_error() }
     if used < WORD_BYTES || used > bytes || data[0] == 0 { fail .Io { kind: .Denied } }
     let pointer: u64 = 0
-    if WindowsPrivate.sid_text(data[0], mut pointer) == 0 { fail win_error() }
+    if WindowsHandles.sid_text(data[0], mut pointer) == 0 { fail win_error() }
     defer free_local(pointer)?
     let text = Vec.filled<u8>(capacity, 0)
     let size = WindowsPrivate.encode(CP_UTF8, 0, pointer, -1,
@@ -96,10 +96,13 @@ priv fn create_private_windows_dir(path: str) needs { WindowsPaths, WindowsPriva
     if WindowsPrivate.mkdir(std.sys.to_win32_wide_path(path), mut attrs) == 0 { fail win_error() }
 }
 
-priv fn set_windows_owner(path: str, directory: bool) needs { WindowsPaths, WindowsPrivate } fails { PathError } {
+priv fn set_windows_owner(path: str, expected: Option<FileIdentity>)
+    needs { WindowsPaths, WindowsPrivate } fails { PathError } {
+    let directory = expected.is_none()
     let handle = windows_open(path, READ_CONTROL | WRITE_DAC | READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE)?
     defer close_handle(handle)?
-    ensure_not_link(handle)?
+    check_handle_kind(handle, directory)?
+    if expected is .Some(id) && windows_identity(handle)? != id { fail .FileChanged }
     let descriptor = owner_descriptor(directory)?
     defer free_local(descriptor)?
     apply_descriptor(handle, descriptor)?
@@ -120,7 +123,7 @@ priv fn create_windows_temp(path: str) -> std.os.Fd
     needs { std.sys.Fs, WindowsPrivate, WindowsPaths } fails { PathError } {
     let descriptor = owner_descriptor(false)?
     let attrs = security_attributes(descriptor)
-    let handle = WindowsPaths.open(std.sys.to_win32_wide_path(path), GENERIC_WRITE, SHARE_READ | SHARE_WRITE,
+    let handle = WindowsKernel.open(std.sys.to_win32_wide_path(path), GENERIC_WRITE, SHARE_READ | SHARE_WRITE,
         mut attrs, CREATE_NEW, OPEN_REPARSE_POINT, 0)
     if handle == std.os.WIN_INVALID_HANDLE {
         let cause = win_error()

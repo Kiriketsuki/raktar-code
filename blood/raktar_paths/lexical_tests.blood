@@ -31,10 +31,16 @@ test "workspace_removes_dot_segments_and_preserves_roots" {
     assert (try workspace_path_in(UNIX, "relative", "/home", "a")) is .Err(.InvalidPath)
 }
 
-test "reject_drive_relative_paths_on_every_host" {
+test "drive_relative_names_are_literal_only_for_unix_file_reads" {
     for path in ["C:", "c:file", r"D:bar\baz"] {
         assert (try file_path_in(WIN, PROJECT, HOME, path)) is .Err(.DriveRelative)
-        assert (try file_path_in(UNIX, "/work", "/home", path)) is .Err(.DriveRelative)
+        assert (try workspace_path_in(UNIX, "/work", "/home", path)) is .Err(.WindowsPath)
+        for host in [UNIX, std.os.Os.MacOs] {
+            let explicit = "./".concat(path)
+            let literal = "/work/".concat(path)
+            assert file_path_in(host, "/work", "/home", path)? == literal
+            assert file_path_in(host, "/work", "/home", explicit)? == literal
+        }
         assert (try workspace_path_in(WIN, PROJECT, HOME, path)) is .Err(.DriveRelative)
     }
 }
@@ -146,4 +152,11 @@ test "input_limit_counts_characters_before_home_expansion" {
     path.push("x")
     assert (try file_path_in(UNIX, "/work", "/home", path)) is .Err(.InvalidPath)
     assert (try workspace_path_in(UNIX, "/work", "/home", path)) is .Err(.InvalidPath)
+}
+
+test "pending_components_follow_the_refused_target_in_walk_order" {
+    let tail = ["doc", "notes"]
+    assert pending_target(WIN, r"\\host\share\dir", tail) == r"\\host\share\dir\notes\doc"
+    assert pending_target(WIN, r"Z:\dir\", tail) == r"Z:\dir\notes\doc"
+    assert pending_target(UNIX, "//host/share/", tail) == "//host/share/notes/doc"
 }

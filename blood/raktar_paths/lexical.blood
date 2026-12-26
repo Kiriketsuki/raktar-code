@@ -10,6 +10,7 @@ pub enum PathError {
     WslShare,
     FolderNotAllowed,
     PathOutsideFolder,
+    PathOutsideRepository,
     PathResolvesOutsideFolder { target: str },
     LinkLoop,
     NotAFile,
@@ -152,8 +153,11 @@ priv fn relative_below(host: std.os.Os, path: str) -> bool {
     depth > 0
 }
 
-priv fn absolute_name(host: std.os.Os, folder: str, path: str, reading: bool) -> str fails { PathError } {
-    if drive_relative(path) { fail .DriveRelative }
+priv fn host_absolute(host: std.os.Os, path: str) -> bool {
+    path.starts_with("/") || (host is .Windows && (has_drive(path) || path.starts_with("\\")))
+}
+
+priv fn anchor_name(host: std.os.Os, folder: str, path: str) -> str fails { PathError } {
     if host is .Windows {
         check_windows_name(path)?
         if std.path.is_fully_qualified_win(path) { return normalized(host, path) }
@@ -164,13 +168,9 @@ priv fn absolute_name(host: std.os.Os, folder: str, path: str, reading: bool) ->
             return normalized(host, rooted)
         }
     } else {
-        if !reading && (has_drive(path) || path.starts_with("\\") || is_network_path(path)) {
-            fail .WindowsPath
-        }
         if is_network_path(path) { fail .PathOutsideFolder }
         if path.starts_with("/") { return normalized(host, path) }
     }
-    if reading && !relative_below(host, path) { fail .PathOutsideFolder }
     normalized(host, std.path.join_in(flavor(host), folder, path))
 }
 
@@ -183,7 +183,11 @@ priv fn request_path(host: std.os.Os, folder: str, home: str, path: str, reading
     }
     if !reading && host is .Windows && wsl_share(expanded) { fail .WslShare }
     let input = if reading && host is .Windows { shell_drive(expanded) } else { expanded }
-    let full = absolute_name(host, folder, input, reading)?
+    if !reading && !(host is .Windows) {
+        if has_drive(input) || input.starts_with("\\") || is_network_path(input) { fail .WindowsPath }
+    }
+    if reading && !host_absolute(host, input) && !relative_below(host, input) { fail .PathOutsideFolder }
+    let full = anchor_name(host, folder, input)?
     check_absolute(host, full)?
     if reading && is_network_path(full) && !contains_path_in(host, folder, full) { fail .PathOutsideFolder }
     if !reading && wsl_share(full) { fail .WslShare }

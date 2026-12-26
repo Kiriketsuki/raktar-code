@@ -125,3 +125,20 @@ test "reject_a_handle_on_another_volume_even_when_its_index_matches" {
         }
     }
 }
+
+@target(os: "linux", os: "macos")
+test "unix_file_reads_keep_a_drive_like_name_literal" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let config = server_files(root)
+        std.sys.write_text(dir.join("C:notes")?, "local")?
+        let remote = ReadScope.Remote { roots: [root.clone()] }
+        let plain = inspect_file(root, root, "C:notes", .Local, config)?
+        let explicit = inspect_file(root, root, "./C:notes", remote, config)?
+        assert plain.identity() == explicit.identity()
+        assert read_verified(plain, 5)?.to_str()? == "local"
+        assert read_verified(explicit, 5)?.to_str()? == "local"
+    }
+}

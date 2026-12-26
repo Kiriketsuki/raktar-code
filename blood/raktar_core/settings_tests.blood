@@ -1,0 +1,142 @@
+namespace raktar_core
+
+priv fn save_name(value: str) -> raktar_messages.CommandBody {
+    .SaveServerSettings { display_name: .Some(value.clone()) }
+}
+
+priv fn stored_name(value: str) -> raktar_messages.DomainEvent {
+    .ServerSettingsSaved(raktar_messages.ServerSettings { display_name: value.clone() })
+}
+
+priv fn local_config() -> raktar_messages.ProviderConfig {
+    raktar_messages.ProviderConfig { provider_id: "local", driver: "acp", display_name: .Some("Local") }
+}
+
+priv fn bad_file() -> CoreState fails { DecisionError } {
+    apply_event(CoreState {}, event_at(stored_name(copies("x", 65)), 1, 1))?
+}
+
+test "save_trims_the_name_counts_utf16_and_keeps_an_omitted_setting" {
+    let name = copies("𐐀", 32)
+    let result = command(CoreState {}, save_name(" $name\t"), facts(1))?
+    assert result.state.settings.display_name == name
+    assert result.reply == .Some(.ServerSettings(result.state.settings.clone()))
+    assert result.changes[0].kind() == .ServerSettings
+    let unchanged = command(result.state, .SaveServerSettings(.None), facts(2))?
+    assert unchanged.state.settings.display_name == name
+    assert rejection(result.state, save_name("${name}x"), facts(3))?.error.tag == .InvalidRequest
+    let cleared = command(result.state, save_name("  "), facts(4))?
+    assert cleared.state.settings.display_name == ""
+    assert_commit(CoreState {}, result, 1)?
+}
+
+test "the_rejected_file_guard_precedes_both_value_checks" {
+    let state = bad_file()?
+    assert state.rejected && state.settings.problem is .Some(_)
+    assert state.settings.display_name.is_empty() && state.configs.is_empty()
+    let invalid = raktar_messages.ProviderConfigInput { provider_id: "" }
+    for body in [save_name(copies("a", 65)), .SaveProviderConfig(invalid)] {
+        let error = rejection(state, body, facts(2))?
+        assert error.error.tag == .Conflict && error.error.details.reason == .SettingsFileRejected
+    }
+    assert rejection(CoreState {}, .ResetServerSettings, facts(3))?.error.details.reason == .SettingsFileNotRejected
+}
+
+test "only_the_last_value_for_each_setting_can_reject_the_file" {
+    let config = local_config()
+    let events: Vec<raktar_messages.EventEnvelope> = [
+        event_at(stored_name(copies("𐐀", 33)), 1, 1),
+        event_at(.ProviderConfigSaved(config.clone()), 2, 2),
+        event_at(.Unknown { event_type: "settings.later", payload: "{}" }, 3, 3),
+        event_at(stored_name("  Desk "), 4, 4),
+    ]
+    let state = replay_events(events)?
+    assert !state.rejected && state.settings.display_name == "Desk" && state.configs[0] == config
+    let invalid = config.clone()
+    invalid.accent_color = .Some(" ")
+    events.push(event_at(.ProviderConfigSaved(invalid), 5, 5))
+    let broken = replay_events(events)?
+    assert broken.rejected && broken.settings.display_name.is_empty() && broken.configs.is_empty()
+    events.push(event_at(.ProviderConfigSaved(config), 6, 6))
+    assert replay_events(events)? == state
+    let unknown = event_at(.Unknown { event_type: "later", payload: "{}" }, 7, 7)
+    assert (try apply_event(state, unknown)) is .Err(_)
+}
+
+test "driver_errors_stay_local_to_one_provider" {
+    let invalid = local_config()
+    invalid.driver_config = .Some(raktar_messages.DriverConfig { source: .Some("bad") })
+    let unknown = raktar_messages.ProviderConfig { provider_id: "other", driver: "newer" }
+    let state = replay_events([
+        event_at(stored_name("Desk"), 1, 1),
+        event_at(.ProviderConfigSaved(invalid), 2, 2),
+        event_at(.ProviderConfigSaved(unknown), 3, 3),
+    ])?
+    assert !state.rejected && state.settings.display_name == "Desk"
+    assert state.configs[0].driver_state() == .Invalid(.InvalidConfiguration)
+    assert state.configs[1].driver_state() == .UnknownDriver("newer")
+}
+
+test "a_reset_preserves_threads_and_bindings_and_applies_only_later_settings" {
+    let bad = apply_event(idle_state()?, event_at(stored_name(copies("a", 65)), 3, 3))?
+    bad.bindings = [raktar_messages.KeyboardBindingRule { action: "new_thread", chord: "F1" }]
+    let result = command(bad, .ResetServerSettings, facts(4))?
+    assert result.events.len() == 1 && result.events[0] == .ServerSettingsReset
+    assert !result.state.rejected && result.state.settings.problem is .None
+    assert result.state.threads == bad.threads && result.state.bindings == bad.bindings
+    assert result.changes[0] is .Delete { kind: .SettingsFileProblem, .. }
+    assert command(result.state, save_name("After"), facts(5))?.state.settings.display_name == "After"
+    assert_commit(bad, result, 4)?
+    let events: Vec<raktar_messages.EventEnvelope> = [
+        event_at(.ProviderConfigSaved(local_config()), 1, 1),
+        event_at(stored_name(copies("a", 65)), 2, 2),
+        event_at(.ServerSettingsReset, 3, 3),
+        event_at(stored_name("After"), 4, 4),
+    ]
+    let replay = replay_events(events)?
+    assert !replay.rejected && replay.configs.is_empty() && replay.settings.display_name == "After"
+}
+
+test "a_shape_failure_from_the_reader_rejects_only_the_last_stored_value" {
+    let broken = unreadable_setting(CoreState {}, .Provider("local"))
+    let named = apply_event(broken, event_at(stored_name("Desk"), 2, 2))?
+    assert named.rejected
+    let repaired = apply_event(named, event_at(.ProviderConfigSaved(local_config()), 3, 3))?
+    assert !repaired.rejected && repaired.settings.display_name == "Desk"
+    let unknown: raktar_messages.DomainEvent = .Unknown { event_type: "settings.next", payload: "{}" }
+    assert apply_event(repaired, event_at(unknown, 4, 4))? == repaired
+}
+
+test "a_provider_save_redacts_the_event_change_reply_and_state" {
+    let config = raktar_messages.ProviderConfigInput {
+        provider_id: "local", variables: [
+            raktar_messages.VariableInput { name: "VALUE", sensitive: true, value: .Some("private fixture") },
+            raktar_messages.VariableInput { name: "EMPTY", sensitive: true, value: .Some("") },
+        ],
+    }
+    let result = command(CoreState {}, .SaveProviderConfig(config.clone()), facts(1))?
+    let saved = config.redacted()?
+    assert saved.variables[0] == .Sensitive { name: "VALUE", redacted: true }
+    assert saved.variables[1] == .Sensitive { name: "EMPTY", redacted: false }
+    assert result.events[0] == .ProviderConfigSaved(saved.clone())
+    assert result.state.configs[0] == saved && result.reply == .Some(.ProviderConfig(saved.clone()))
+    assert !raktar_messages.encode_change(result.changes[0])?.contains("private fixture")
+    assert !raktar_messages.encode_event(event_at(result.events[0], 1, 1))?.contains("private fixture")
+    assert_commit(CoreState {}, result, 1)?
+}
+
+test "a_provider_check_returns_only_supplied_results_and_can_be_repeated" {
+    let input = facts(1)
+    let result = raktar_messages.ProviderCheckResult {
+        provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 1,
+        models: [raktar_messages.ModelEntry { id: "plain", name: "Plain" }],
+    }
+    input.checks = [result.clone()]
+    let checked = command(CoreState {}, .RequestProviderCheck(.Some("local")), input)?
+    assert checked.reply == .Some(.ProviderCheck([result]))
+    assert checked.events.is_empty() && checked.actions.is_empty()
+    let record = stored_call(checked, "server", false)
+    record.target_kind = .Environment
+    let prior = repeat_command(record, .Environment, "server", "send", [])?
+    assert prior.reply == checked.reply
+}

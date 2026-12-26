@@ -1,0 +1,70 @@
+namespace raktar_core
+
+priv fn join_waiting(mut out: DecisionOutcome, run: raktar_messages.RunRecord, input: DecisionFacts) -> () fails { DecisionError } {
+    if input.pending_question { return }
+    let runs = out.state.runs.clone()
+    for wait in runs {
+        if wait.record.thread_id != run.thread_id || wait.record.status != .Queued || wait.record.on_hold ||
+            wait.steer_target != .Some(run.run_id.clone()) { continue }
+        let steering = provider_for(input, run.provider_id)?.steering
+        if steering == .None { return }
+        let slot = run_for(out.state, run.run_id)?
+        let message = original_message(wait, input)?
+        finish(mut out, wait, .Cancelled, .None, input)?
+        join(mut out, slot, message, steering, input)?
+        if steering == .Restart { return }
+    }
+}
+
+priv fn join(
+    mut out: DecisionOutcome, slot: RunSlot, message: raktar_messages.QueuedMessage, steering: Steering, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let turn = current_turn(slot)?
+    let attempt = current_attempt(slot)?
+    emit(mut out, .MessageSteered(message.clone()), input.now)?
+    if steering == .Active {
+        write_message(mut out, slot.record, attempt, message, input.now)?
+        let steer = raktar_messages.SteerTurn {
+            run_id: slot.record.run_id.clone(), attempt_id: attempt.attempt_id, turn_id: turn.turn_id,
+            message: message.clone(),
+        }
+        enqueue(mut out, slot.record.thread_id, .SteerTurn(steer), input.now)
+        update_status(mut out, slot.record.thread_id, input.now)?
+    } else if steering == .Restart {
+        restart_turn(mut out, slot, message, input)?
+    } else { fail no_steer() }
+}
+
+priv fn restart_turn(
+    mut out: DecisionOutcome, slot: RunSlot, message: raktar_messages.QueuedMessage, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let turn = current_turn(slot)?
+    let old = current_attempt(slot)?
+    let run = slot.record.clone()
+    let thread = live_thread(out.state, run.thread_id)?
+    let id = supplied_id(input.attempt_id, "attempt_id")?
+    if out.state.attempt_ids.contains(id) || old.ordinal == std.u64.MAX { fail missing_fact("next attempt") }
+    close_requests(mut out, run.thread_id, false, input)?
+    end_activity(mut out, run.run_id, .Interrupted, input)?
+    let request = raktar_messages.StopTurn {
+        run_id: run.run_id.clone(), conversation_id: turn.conversation_id.clone(), turn_id: turn.turn_id.clone(),
+    }
+    enqueue(mut out, run.thread_id, .StopTurn(request), input.now)
+    turn.status = .Interrupted
+    old.status = .Superseded
+    old.completed_at = .Some(input.now)
+    emit(mut out, .TurnChanged(turn), input.now)?
+    emit(mut out, .AttemptStatusChanged(old.clone()), input.now)?
+    let attempt = raktar_messages.AttemptRecord {
+        attempt_id: id.clone(), run_id: run.run_id.clone(), ordinal: old.ordinal + 1,
+        status: .Pending, reason: .SteerRestart, provider_conversation_id: old.provider_conversation_id,
+    }
+    run.status = .Starting
+    run.current_attempt = .Some(id)
+    emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+    emit(mut out, .AttemptCreated(attempt.clone()), input.now)?
+    write_message(mut out, run, attempt, message, input.now)?
+    update_status(mut out, thread.thread_id, input.now)?
+    start_action(mut out, thread, run, attempt, message, input)?
+    if active_run(out.state, thread.thread_id) is .None { promote(mut out, thread.thread_id, input)? }
+}

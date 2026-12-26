@@ -1,0 +1,151 @@
+namespace raktar_core
+
+@derive(Copy, Eq)
+pub enum CallKind { Create, Send, Stop }
+
+pub struct CallPlan {
+    priv command: raktar_messages.Command,
+    priv caller: raktar_messages.ToolCaller,
+    priv kind: CallKind,
+    priv target: str,
+    priv mode: raktar_messages.PermissionMode,
+    priv style: raktar_messages.WorkStyle,
+}
+
+priv fn caller_of(body: raktar_messages.CommandBody) -> raktar_messages.ToolCaller fails { DecisionError } {
+    match body {
+        .ToolCreateThread { caller, .. } | .ToolSendMessage { caller, .. } |
+        .ToolStopThread { caller, .. } => caller.clone(),
+        _ => fail invalid_field("command"),
+    }
+}
+
+pub fn admit_call(state: CoreState, command: raktar_messages.Command, input: DecisionFacts) -> CallPlan fails { DecisionError } {
+    admit_checked(state, checked(command)?, input)?
+}
+
+priv fn admit_checked(state: CoreState, command: raktar_messages.Command, input: DecisionFacts) -> CallPlan fails { DecisionError } {
+    let caller = caller_of(command.body)?
+    let thread = live_thread(state, caller.thread_id)?
+    let run = active_run(state, caller.thread_id)
+    if !(run is .Some(slot) && slot.record.provider_id == caller.provider_id) {
+        fail conflict(.InactiveCaller, "The caller has no active run on its configured provider.")
+    }
+    let provider = provider_for(input, thread.provider_id)?
+    let plan = CallPlan {
+        command: command.clone(), caller, kind: .Create, target: thread.project_id.clone(),
+        mode: effective_mode(provider, thread.permission_mode), style: thread.work_style,
+    }
+    match command.body {
+        .ToolCreateThread { project_id, permission_mode, work_style, .. } => {
+            if project_id is .Some(id) { plan.target = id.clone() }
+            if permission_mode is .Some(mode) { plan.mode = mode }
+            if work_style is .Some(style) { plan.style = style }
+        },
+        .ToolSendMessage { thread_id, .. } => {
+            plan.kind = .Send
+            plan.target = thread_id.clone()
+        },
+        .ToolStopThread { thread_id, .. } => {
+            plan.kind = .Stop
+            plan.target = thread_id.clone()
+        },
+        _ => fail invalid_field("command"),
+    }
+    check_limit(state, plan, input, false)?
+    plan
+}
+
+priv fn check_limit(state: CoreState, plan: CallPlan, input: DecisionFacts, commit: bool) -> () fails { DecisionError } {
+    let caller = thread_for(state, plan.caller.thread_id)?
+    let limit = effective_mode(provider_for(input, caller.provider_id)?, caller.permission_mode)
+    if plan.kind == .Create {
+        check_choices(.None, plan.mode, plan.style, limit, caller.work_style)?
+        return
+    }
+    let target = thread_for(state, plan.target)?
+    if target.deleted_at is .Some(_) {
+        if commit && plan.kind == .Stop { return }
+        fail missing(.UnknownThread, "The thread does not exist.")
+    }
+    if target.thread_id != caller.thread_id {
+        check_choices(.Some(target.thread_id), target.permission_mode, target.work_style, limit, caller.work_style)?
+    }
+}
+
+priv fn check_choices(
+    id: Option<str>, mode: raktar_messages.PermissionMode, style: raktar_messages.WorkStyle,
+    limit: raktar_messages.PermissionMode, work_limit: raktar_messages.WorkStyle,
+) -> () fails { DecisionError } {
+    if !mode.wider_than(limit) && !style.wider_than(work_limit) { return }
+    let reason: raktar_messages.ErrorReason = if mode.wider_than(limit) { .PermissionLimitExceeded } else { .PolicyLimitExceeded }
+    let details = raktar_messages.ErrorDetails {
+        reason, thread_id: id.clone(), permission_mode: .Some(mode), work_style: .Some(style),
+        permission_limit: .Some(limit), work_style_limit: .Some(work_limit),
+    }
+    let label = id.clone() ?? "New thread"
+    let modes = "${std.Name.name(mode)} and ${std.Name.name(style)}"
+    let allowed = "${std.Name.name(limit)} and ${std.Name.name(work_limit)}"
+    fail refusal(.Conflict, details, "$label uses $modes, above the limit of $allowed. Choose a narrower target.")
+}
+
+// Admission checks the active run once. The writer checks both current limits immediately before commit.
+pub fn commit_call(state: CoreState, plan: CallPlan, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    check_limit(state, plan, input, true)?
+    let out = begin(state, plan.command.command_id)
+    match plan.command.body {
+        .ToolCreateThread { .. } => caller_create(mut out, plan, input)?,
+        .ToolSendMessage { text, delivery, .. } => {
+            let message = caller_message(plan, text, input)?
+            send(mut out, plan.target, message, delivery, input)?
+        },
+        .ToolStopThread { reason, .. } => {
+            if thread_for(state, plan.target)?.deleted_at is .Some(_) {
+                out.reply = .Some(.ToolStopThread { run_id: .None, stop_requested: false })
+            } else { stop_thread(mut out, plan.target, .Agent, reason, input)? }
+        },
+        _ => fail invalid_field("command"),
+    }
+    out
+}
+
+priv fn caller_message(plan: CallPlan, text: str, input: DecisionFacts) -> raktar_messages.QueuedMessage fails { DecisionError } {
+    raktar_messages.QueuedMessage {
+        message_id: supplied_id(input.message_id, "message_id")?, text: text.clone(), created_at: input.now,
+        maker: .Agent, sending_thread_id: .Some(plan.caller.thread_id.clone()),
+    }
+}
+
+priv fn caller_create(mut out: DecisionOutcome, plan: CallPlan, input: DecisionFacts) -> () fails { DecisionError } {
+    let .ToolCreateThread { title, provider_id, model, permission_mode, first_message, .. } = plan.command.body
+        else { fail invalid_field("command") }
+    let _ = project_for(out.state, plan.target)?
+    let caller = thread_for(out.state, plan.caller.thread_id)?
+    let selected = provider_id.clone() ?? caller.provider_id.clone()
+    let provider = provider_for(input, selected)?
+    if model is .Some(name) && !provider.models.contains(name) {
+        fail refusal(.InvalidRequest, raktar_messages.ErrorDetails { reason: .UnknownModel }, "Choose an id from the provider list.")
+    }
+    if permission_mode is .Some(mode) && !supports_mode(provider, mode) { fail invalid_field("permission_mode") }
+    let id = supplied_id(input.thread_id, "thread_id")?
+    let thread = raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: plan.target.clone(), title: title.clone(), provider_id: selected,
+        model: model.clone() ?? caller.model.clone(), permission_mode: plan.mode, work_style: plan.style,
+        status: .Idle, maker: .Agent, created_at: input.now, updated_at: input.now,
+    }
+    let first: Option<raktar_messages.FirstMessage> = match first_message {
+        .Some(text) => .Some(raktar_messages.FirstMessage { text: text.clone() }),
+        .None => .None,
+    }
+    commit_thread(mut out, thread, first, .Some(caller.thread_id), input)?
+    let run_id: Option<str> = if first is .Some(_) { .Some(input.run_id.clone()) } else { .None }
+    creation_reply(mut out, id, run_id)?
+}
+
+priv fn creation_reply(mut out: DecisionOutcome, id: str, run_id: Option<str>) -> () fails { DecisionError } {
+    let status: raktar_messages.ThreadStatus = match run_id {
+        .Some(run) => thread_status(recorded_status(out.state, run)?),
+        .None => .Idle,
+    }
+    out.reply = .Some(.ToolCreateThread { thread_id: id.clone(), run_id: run_id.clone(), status })
+}

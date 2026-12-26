@@ -1,0 +1,88 @@
+namespace raktar_core
+
+priv fn pending_row(id: str, kind: raktar_messages.ActivityItemType, status: raktar_messages.ActivityItemStatus) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        item_id: id.clone(), thread_id: "t", run_id: .Some("run-3"), attempt_id: .Some("attempt-3"),
+        ordinal: 1, item_type: kind, status, updated_at: 6,
+        body: raktar_messages.ActivityBody { label: "Work", text: .Some("Part"), maker: .Agent },
+    }
+}
+
+test "a_restart_cancels_work_expires_approvals_holds_messages_and_adds_one_notice" {
+    let opened = raise(queued_state()?, "q", 6)?
+    let input = next_facts(opened, 7)
+    input.messages = queued_facts(7).messages
+    let result = recover_on_startup(opened.state, input)?
+    let slot = result.state.runs[0]
+    assert slot.record.status == .Cancelled && require_attempt(slot)?.status == .Cancelled
+    assert slot.turn is .Some(raktar_messages.TurnState { status: .Cancelled, .. })
+    assert result.state.runs[1].record.on_hold && result.state.pending.is_empty()
+    assert result.state.threads[0].status == .Cancelled
+    assert result.events[0] is .RequestExpired(_)
+    let rows = activity(result)
+    assert rows[0].status == .Cancelled && rows[1].item_type == .Notice
+    assert rows[1].ordinal > rows[0].ordinal
+    assert result.cancellations.contains(.OldProcess)
+    assert recover_on_startup(result.state, facts(8))?.events.is_empty()
+    assert_commit(opened.state, result, 7)?
+}
+
+test "interrupted_text_calls_and_plans_keep_their_bodies_and_places_on_restart" {
+    let state = running_state()?
+    let input = facts(7)
+    let text = pending_row("text", .Message, .Running)
+    text.body.role = .Some(.Assistant)
+    text.body.message_id = .Some("reply")
+    text.body.streaming = .Some(true)
+    text.body.created_at = .Some(6)
+    let call = pending_row("call", .Command, .Pending)
+    call.body.output = .Str("output")
+    let plan = pending_row("plan", .Plan, .Waiting)
+    plan.body.steps = [raktar_messages.PlanStep { text: "Later", status: .Running }]
+    for item in [text, call, plan] {
+        let updated = record_activity(state, item, facts(6))?
+        input.items.push(activity(updated)[0].clone())
+        state = updated.state
+    }
+    let result = recover_on_startup(state, input)?
+    let rows = activity(result)
+    assert rows.len() == 4 && rows[3].item_type == .Notice
+    for i in 0..3 {
+        assert rows[i].status == .Cancelled && rows[i].ordinal == input.items[i].ordinal
+    }
+    assert rows[0].body.streaming == .Some(false) && rows[0].body.text == .Some("Part")
+    assert rows[1].body.output == .Str("output") && rows[2].body.steps[0].status == .Running
+    assert result.state.open_items.is_empty()
+    assert_commit(state, result, 7)?
+}
+
+test "a_user_start_without_a_turn_returns_to_the_queue_with_its_message" {
+    let sent = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    let result = recover_on_startup(sent.state, next_facts(sent, 4))?
+    let slot = result.state.runs[0]
+    assert slot.record.status == .Queued && slot.record.on_hold && slot.record.started_at is .None
+    assert require_attempt(slot)?.status == .Pending && result.state.threads[0].status == .Idle
+    assert result.cancellations.contains(.StartAttempt("attempt-3"))
+    assert activity(result).is_empty()
+    let input = next_facts(result, 5)
+    assert input.messages[0].text == " text "
+    input.items = activity(sent)
+    let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-3", text: "Edited" }
+    let edited = command(result.state, edit, input)?
+    assert activity(edited)[0].body.text == .Some("Edited")
+    let removed = command(edited.state, .RemoveQueuedMessage { thread_id: "t", run_id: "run-3" }, facts(6))?
+    assert removed.state.threads[0].status == .Cancelled
+    assert removed.changes[0] is .Delete { kind: .ActivityItem, .. }
+    assert_commit(sent.state, result, 4)?
+}
+
+test "a_preparing_run_and_a_replacement_attempt_get_a_restart_notice" {
+    let first = raktar_messages.FirstMessage { text: "Please begin." }
+    let prepared = command(project_state()?, create_input("t", .Some(first)), facts(2))?
+    let steered = command(running_state()?, send_input("more", .Steer), facts(5))?
+    for state in [prepared.state, steered.state] {
+        let result = recover_on_startup(state, facts(6))?
+        assert result.state.threads[0].status == .Cancelled && activity(result)[0].item_type == .Notice
+        assert_commit(state, result, 6)?
+    }
+}

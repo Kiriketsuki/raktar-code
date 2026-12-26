@@ -1,0 +1,105 @@
+namespace raktar_core
+
+priv fn upsert(
+    mut out: DecisionOutcome, key: str, thread_id: Option<str>, place: Option<u64>, record: raktar_messages.ReadModelRecord,
+) {
+    out.changes.push(.Upsert {
+        key: key.clone(), thread_id: thread_id.clone(), place, record: record.clone(),
+    })
+}
+
+priv fn project_thread(mut out: DecisionOutcome, id: str) -> () fails { DecisionError } {
+    let thread = thread_for(out.state, id)?
+    upsert(mut out, id, .Some(id.clone()), .None, .Thread(thread))
+}
+
+priv fn project_run(mut out: DecisionOutcome, run: raktar_messages.RunRecord) {
+    upsert(mut out, run.run_id, .Some(run.thread_id.clone()), .Some(run.ordinal), .Run(run.clone()))
+}
+
+priv fn project_change(mut out: DecisionOutcome, event: raktar_messages.DomainEvent) -> () fails { DecisionError } {
+    match event {
+        .ProjectCreated(project) => upsert(mut out, project.project_id, .None, .None, .Project(project.clone())),
+        .ThreadCreated(thread) => project_thread(mut out, thread.thread_id)?,
+        .QueuedMessageEdited(edit) => {
+            let slot = run_for(out.state, edit.run_id)?
+            if slot.record.user_message_id != edit.message_id { fail stale() }
+            let run = slot.record.clone()
+            run.queued_message = .Some(message_for(slot, edit.text))
+            project_run(mut out, run)
+        },
+        .QueuedMessageRemoved(removal) => {
+            let slot = run_for(out.state, removal.run_id)?
+            if slot.record.user_message_id != removal.message_id { fail stale() }
+            if slot.has_message_item {
+                out.changes.push(.Delete {
+                    kind: .ActivityItem, key: "message:${removal.message_id}",
+                    thread_id: .Some(slot.record.thread_id.clone()), place: .Some(slot.last_item),
+                })
+            }
+        },
+        .RunCreated(run) | .RunStatusChanged(run) | .RunRecovered(run) | .MessageQueued(run) => {
+            project_run(mut out, run)
+        },
+        .AttemptCreated(attempt) | .AttemptStatusChanged(attempt) => {
+            let run = run_for(out.state, attempt.run_id)?
+            upsert(mut out, attempt.attempt_id, .Some(run.record.thread_id), .Some(attempt.ordinal), .Attempt(attempt.clone()))
+        },
+        .ActivityItemUpdated(item) => {
+            upsert(mut out, item.item_id, .Some(item.thread_id.clone()), .Some(item.ordinal), .ActivityItem(item.clone()))
+        },
+        .RequestOpened(request) | .RequestResolved(request) |
+        .RequestExpired(request) | .RequestCancelled(request) => {
+            upsert(mut out, request.request_id, .Some(request.thread_id.clone()), .None, .Request(request.clone()))
+            project_thread(mut out, request.thread_id)?
+        },
+        _ => {
+            if changed_thread(event) is .Some(id) { project_thread(mut out, id)? }
+        },
+    }
+}
+
+priv fn emit(mut out: DecisionOutcome, event: raktar_messages.DomainEvent, now: i64) -> () fails { DecisionError } {
+    if event is .KeyboardBindingsSaved(saved) | .KeyboardBindingReset(saved) {
+        let before = effective_bindings(out.state.bindings)
+        project_bindings(mut out, before, effective_bindings(saved.rules))
+    }
+    if event is .ServerSettingsReset | .ServerSettingsSaved(_) | .ProviderConfigSaved(_) {
+        let previous = out.state.configs.clone()
+        let rejected = out.state.rejected
+        fold(mut out.state, event, now)?
+        project_settings(mut out, event, previous, rejected)
+    } else {
+        fold(mut out.state, event, now)?
+        project_change(mut out, event)?
+    }
+    out.events.push(event.clone())
+}
+
+priv fn emit_with_rows(
+    mut out: DecisionOutcome, event: raktar_messages.DomainEvent, now: i64, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    emit(mut out, event, now)?
+    match event {
+        .QueueHoldChanged(hold) => {
+            let slot = run_for(out.state, hold.run_id)?
+            if slot.record.status != .Queued { fail stale() }
+            let run = slot.record.clone()
+            run.queued_message = .Some(original_message(slot, input)?)
+            project_run(mut out, run)
+        },
+        .ActivityTextAppended(delta) => {
+            let row = append_text(input, delta, now)?
+            upsert(mut out, row.item_id, .Some(row.thread_id.clone()), .Some(row.ordinal), .ActivityItem(row.clone()))
+        },
+        _ => (),
+    }
+}
+
+pub fn project_event(
+    state: CoreState, event: raktar_messages.EventEnvelope, input: DecisionFacts,
+) -> Vec<raktar_messages.ReadModelChange> fails { DecisionError } {
+    let out = begin(state, event.event_id)
+    emit_with_rows(mut out, event.payload, event.occurred_at, input)?
+    out.changes
+}

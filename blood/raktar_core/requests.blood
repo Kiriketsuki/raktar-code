@@ -1,0 +1,88 @@
+namespace raktar_core
+
+pub fn request_raised(
+    state: CoreState, run_id: str, request: raktar_messages.RequestRecord, body: raktar_messages.ActivityBody, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    let turn = current_turn(slot)?
+    if slot.stop is .Some(_) || slot.record.thread_id != request.thread_id { fail stale() }
+    if request.provider_turn_id is .Some(provider_turn) && provider_turn != turn.turn_id { fail stale() }
+    if state.known_request_ids.contains(request.request_id) {
+        fail conflict(.RequestNotPending, "The request id is already in use.")
+    }
+    if request.status != .Pending || request.decision is .Some(_) || request.resolved_at is .Some(_) ||
+        (request.answer_state == .Unavailable) != (request.unavailable_reason is .Some(_)) {
+        fail invalid_field("request")
+    }
+    let _ = supplied_id(request.request_id, "request_id")?
+    let _ = supplied_id(request.turn_step_id, "turn_step_id")?
+    let row = body.clone()
+    row.request_id = .Some(request.request_id.clone())
+    row.request_kind = .Some(request.kind)
+    row.created_at = .Some(request.created_at)
+    let item = raktar_messages.ActivityItemRecord {
+        item_id: "request:${request.request_id}", thread_id: request.thread_id.clone(),
+        run_id: .Some(run_id.clone()), attempt_id: .Some(turn.attempt_id), ordinal: next_item(slot)?,
+        item_type: .Request, status: .Waiting, body: row, updated_at: input.now,
+    }
+    validate_item(item)?
+    let out = observing(state, input)?
+    emit(mut out, .RequestOpened(request.clone()), input.now)?
+    emit(mut out, .ActivityItemUpdated(item), input.now)?
+    out
+}
+
+priv fn pending_request(state: CoreState, id: str, target: str) -> raktar_messages.RequestRecord fails { DecisionError } {
+    let _ = live_thread(state, target)?
+    for request in state.pending {
+        if request.request_id != id { continue }
+        if request.thread_id != target { fail missing(.UnknownRequest, "The request does not exist.") }
+        if request.answer_state != .Live { fail conflict(.AnswerUnavailable, "The answer path has closed.") }
+        return request.clone()
+    }
+    if state.known_request_ids.contains(id) { fail conflict(.RequestNotPending, "The request has ended.") }
+    fail missing(.UnknownRequest, "The request does not exist.")
+}
+
+priv fn answer_request(
+    mut out: DecisionOutcome, thread_id: str, id: str, decision: raktar_messages.ApprovalDecision, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let request = pending_request(out.state, id, thread_id)?
+    request.decision = .Some(decision)
+    request.status = .Resolved
+    request.resolved_at = .Some(input.now)
+    emit(mut out, .RequestResolved(request), input.now)?
+    finish_card(mut out, id, .Completed, input)?
+    let answer = raktar_messages.AnswerRequest { request_id: id.clone(), decision }
+    enqueue(mut out, thread_id, .AnswerRequest(answer), input.now)
+}
+
+priv fn finish_card(
+    mut out: DecisionOutcome, id: str, status: raktar_messages.ActivityItemStatus, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    for row in out.state.open_items {
+        if row.request_id != .Some(id.clone()) { continue }
+        let item = supplied_item(input, row.item_id, row.run_id)?
+        item.status = status
+        item.updated_at = input.now
+        emit(mut out, .ActivityItemUpdated(item), input.now)?
+        return
+    }
+}
+
+priv fn close_requests(mut out: DecisionOutcome, id: str, expire: bool, input: DecisionFacts) -> () fails { DecisionError } {
+    let pending = out.state.pending.clone()
+    for request in move pending {
+        if request.thread_id != id { continue }
+        request.resolved_at = .Some(input.now)
+        let key = request.request_id.clone()
+        if expire {
+            request.status = .Expired
+            emit(mut out, .RequestExpired(request), input.now)?
+        } else {
+            request.status = .Cancelled
+            emit(mut out, .RequestCancelled(request), input.now)?
+        }
+        finish_card(mut out, key, .Cancelled, input)?
+    }
+}

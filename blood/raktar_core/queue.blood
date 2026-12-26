@@ -1,0 +1,112 @@
+namespace raktar_core
+
+priv fn queued_run(state: CoreState, thread_id: str, run_id: str) -> RunSlot fails { DecisionError } {
+    let _ = live_thread(state, thread_id)?
+    if state.history.get_view(run_id) is .Some(old) && old.thread_id == thread_id {
+        fail conflict(.NotQueued, "The run is no longer in the queue.")
+    }
+    let run = run_for(state, run_id)?
+    if run.record.thread_id != thread_id { fail missing(.UnknownRun, "The run does not exist.") }
+    if run.record.status != .Queued { fail conflict(.NotQueued, "The run is no longer in the queue.") }
+    run
+}
+
+priv fn message_for(slot: RunSlot, text: str) -> raktar_messages.QueuedMessage {
+    raktar_messages.QueuedMessage {
+        message_id: slot.record.user_message_id.clone(), text: text.clone(),
+        created_at: slot.record.requested_at, maker: slot.maker, sending_thread_id: slot.sender.clone(),
+    }
+}
+
+priv fn original_message(slot: RunSlot, input: DecisionFacts) -> raktar_messages.QueuedMessage fails { DecisionError } {
+    for message in input.messages {
+        if message.message_id == slot.record.user_message_id { return message_for(slot, message.text) }
+    }
+    for item in input.items {
+        if item.run_id != .Some(slot.record.run_id.clone()) { continue }
+        if item.body.message_id == .Some(slot.record.user_message_id.clone()) {
+            if item.body.text is .Some(text) { return message_for(slot, text) }
+        }
+    }
+    fail missing_fact("message text")
+}
+
+priv fn edit_queued(
+    mut out: DecisionOutcome, thread_id: str, run_id: str, text: str, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let slot = queued_run(out.state, thread_id, run_id)?
+    let edit = raktar_messages.QueueEdit { run_id: run_id.clone(), message_id: slot.record.user_message_id.clone(), text: text.clone() }
+    emit(mut out, .QueuedMessageEdited(edit), input.now)?
+    if slot.has_message_item {
+        let item = supplied_item(input, "message:${slot.record.user_message_id}", run_id)?
+        item.body.text = .Some(text.clone())
+        item.updated_at = input.now
+        emit(mut out, .ActivityItemUpdated(item), input.now)?
+    }
+}
+
+priv fn supplied_item(input: DecisionFacts, id: str, run_id: str) -> raktar_messages.ActivityItemRecord fails { DecisionError } {
+    for item in input.items {
+        if item.item_id == id && item.run_id == .Some(run_id.clone()) { return item.clone() }
+    }
+    fail missing_fact("activity item")
+}
+
+priv fn remove_queued(mut out: DecisionOutcome, id: str, run_id: str, input: DecisionFacts) -> () fails { DecisionError } {
+    let run = queued_run(out.state, id, run_id)?
+    let removal = raktar_messages.QueueRemoval { run_id: run_id.clone(), message_id: run.record.user_message_id.clone() }
+    emit(mut out, .QueuedMessageRemoved(removal), input.now)?
+    finish(mut out, run, .Cancelled, .None, input)?
+}
+
+@derive(Copy, Eq)
+priv enum HoldChange { Hold, Release, ReleaseCallers }
+
+priv fn holds(mut out: DecisionOutcome, id: str, change: HoldChange, input: DecisionFacts) -> () fails { DecisionError } {
+    let hold = change == .Hold
+    for i in 0..out.state.runs.len() {
+        let slot = out.state.runs[i].clone()
+        if slot.record.thread_id != id || slot.record.status != .Queued || slot.record.on_hold == hold { continue }
+        if change == .ReleaseCallers && slot.maker != .Agent { continue }
+        let event = raktar_messages.QueueHold { run_id: slot.record.run_id.clone(), on_hold: hold }
+        emit_with_rows(mut out, .QueueHoldChanged(event), input.now, input)?
+    }
+}
+
+priv fn latest_work(state: CoreState, run: raktar_messages.RunRecord) -> bool {
+    for slot in state.runs {
+        let later = slot.record
+        if later.thread_id != run.thread_id || later.ordinal <= run.ordinal || later.status == .Queued { continue }
+        if later.status == .Cancelled && later.started_at is .None { continue }
+        return false
+    }
+    true
+}
+
+priv fn next_queued(state: CoreState, id: str) -> Option<RunSlot> {
+    let first: Option<RunSlot> = .None
+    for slot in state.runs {
+        if slot.record.thread_id != id || slot.record.status != .Queued || slot.record.on_hold { continue }
+        if first is .Some(previous) && previous.record.ordinal <= slot.record.ordinal { continue }
+        first = .Some(slot.clone())
+    }
+    first
+}
+
+// A failed start must not leave the next message waiting behind a terminal run.
+priv fn promote(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
+    let thread = live_thread(out.state, id)?
+    while active_run(out.state, id) is .None {
+        let .Some(slot) = next_queued(out.state, id) else { break }
+        let message = original_message(slot, input)?
+        let attempt = current_attempt(slot)?
+        let run = slot.record.clone()
+        run.ordinal = next_ordinal(out.state, id)?
+        run.status = .Starting
+        run.started_at = .Some(input.now)
+        emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+        write_message(mut out, run, attempt, message, input.now)?
+        update_status(mut out, id, input.now)?
+        start_action(mut out, thread, run, attempt, message, input)?
+    }
+}

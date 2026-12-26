@@ -1,0 +1,105 @@
+namespace raktar_core
+
+@derive(Eq)
+pub struct RunSlot {
+    pub record: raktar_messages.RunRecord,
+    pub attempt: Option<raktar_messages.AttemptRecord> = .None,
+    pub turn: Option<raktar_messages.TurnState> = .None,
+    pub stop: Option<raktar_messages.StopNotice> = .None,
+    pub maker: raktar_messages.Maker = .User,
+    pub sender: Option<str> = .None,
+    pub reached_turn: bool = false,
+    pub steer_target: Option<str> = .None,
+    pub stop_requested_at: Option<i64> = .None,
+    pub unanswered: bool = false,
+    pub has_message_item: bool = false,
+    pub last_item: u64 = 0,
+}
+
+@derive(Eq)
+pub struct OpenItem {
+    pub item_id: str,
+    pub run_id: str,
+    pub request_id: Option<str>,
+    pub item_type: raktar_messages.ActivityItemType,
+}
+
+@derive(Eq)
+pub struct CoreState {
+    pub projects: Vec<raktar_messages.ProjectRecord> = [],
+    pub threads: Vec<raktar_messages.ThreadRecord> = [],
+    pub runs: Vec<RunSlot> = [],
+    priv history: Map<str, EndedRun> = Map.new<str, EndedRun>(),
+    priv attempt_ids: Set<str> = Set.new<str>(),
+    pub pending: Vec<raktar_messages.RequestRecord> = [],
+    pub open_items: Vec<OpenItem> = [],
+    pub known_message_ids: Set<str> = Set.new<str>(),
+    pub known_request_ids: Set<str> = Set.new<str>(),
+    pub settings: raktar_messages.ServerSettings = raktar_messages.ServerSettings {},
+    pub rejected: bool = false,
+    priv quarantined: Option<RejectedSettings> = .None,
+    pub configs: Vec<raktar_messages.ProviderConfig> = [],
+    pub bindings: Vec<raktar_messages.KeyboardBindingRule> = [],
+}
+
+priv fn project_for(state: CoreState, id: str) -> raktar_messages.ProjectRecord fails { DecisionError } {
+    for project in state.projects {
+        if project.project_id == id && project.deleted_at is .None { return project.clone() }
+    }
+    fail missing(.UnknownProject, "The project does not exist.")
+}
+
+priv fn thread_for(state: CoreState, id: str) -> raktar_messages.ThreadRecord fails { DecisionError } {
+    for thread in state.threads {
+        if thread.thread_id == id { return thread.clone() }
+    }
+    fail missing(.UnknownThread, "The thread does not exist.")
+}
+
+priv fn live_thread(state: CoreState, id: str) -> raktar_messages.ThreadRecord fails { DecisionError } {
+    let thread = thread_for(state, id)?
+    if thread.deleted_at is .Some(_) { fail missing(.UnknownThread, "The thread does not exist.") }
+    thread
+}
+
+priv fn run_for(state: CoreState, id: str) -> RunSlot fails { DecisionError } {
+    for run in state.runs {
+        if run.record.run_id == id { return run.clone() }
+    }
+    fail missing(.UnknownRun, "The run does not exist.")
+}
+
+pub fn in_flight(status: raktar_messages.RunStatus) -> bool {
+    status is .Preparing | .Starting | .Running
+}
+
+pub fn active_run(state: CoreState, thread_id: str) -> Option<RunSlot> {
+    for run in state.runs {
+        if run.record.thread_id == thread_id && in_flight(run.record.status) { return .Some(run.clone()) }
+    }
+    .None
+}
+
+priv fn provider_for(input: DecisionFacts, id: str) -> ProviderFacts fails { DecisionError } {
+    for provider in input.providers {
+        if provider.provider_id == id && provider.enabled { return provider.clone() }
+    }
+    fail missing(.UnknownProvider, "The provider is missing or disabled.")
+}
+
+pub fn supports_mode(provider: ProviderFacts, mode: raktar_messages.PermissionMode) -> bool {
+    provider.modes.is_empty() || provider.modes.contains(mode)
+}
+
+pub fn effective_mode(provider: ProviderFacts, mode: raktar_messages.PermissionMode) -> raktar_messages.PermissionMode {
+    if supports_mode(provider, mode) { mode } else { .AskFirst }
+}
+
+priv fn next_ordinal(state: CoreState, thread_id: str) -> u64 fails { DecisionError } {
+    let last: u64 = 0
+    for run in state.runs {
+        if run.record.thread_id == thread_id { last = std.num.max(last, run.record.ordinal) }
+    }
+    if last == std.u64.MAX { fail missing_fact("run ordinal") }
+    last + 1
+}

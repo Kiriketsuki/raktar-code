@@ -1,0 +1,91 @@
+namespace raktar_core
+
+priv fn root_key(path: str, windows: bool) -> str {
+    let value = if windows { path.replace("\\", "/") } else { path.clone() }
+    let end = value.len()
+    while end > 1 && value.byte(end - 1) == '/' { end -= 1 }
+    value[0..end].clone()
+}
+
+priv fn same_root(left: str, right: str, windows: bool) -> bool {
+    let a = root_key(left, windows)
+    let b = root_key(right, windows)
+    if windows { return std.text.eq_fold(a, b) }
+    a == b
+}
+
+priv fn check_root(path: str, windows: bool) -> () fails { DecisionError } {
+    if raktar_messages.trim_text(path).is_empty() || raktar_messages.utf16_length(path) > raktar_messages.MAX_WORKSPACE_ROOT_UNITS {
+        fail invalid_field("workspace_root")
+    }
+    let normalized = if windows { path.replace("\\", "/") } else { path.clone() }
+    if windows {
+        let lower = std.text.ascii_lower_str(normalized)
+        if lower.starts_with("//wsl.localhost/") || lower.starts_with(r#"//wsl$/"#) {
+            fail refusal(.InvalidRequest, raktar_messages.ErrorDetails { reason: .InvalidField }, "Choose a folder outside the WSL share.")
+        }
+    }
+    let drive = windows && normalized.len() >= 3 && std.text.is_ascii_alpha(normalized.byte(0)) &&
+        normalized.byte(1) == ':' && normalized.byte(2) == '/'
+    if !drive && !normalized.starts_with("/") { fail missing_fact("absolute workspace root") }
+    for segment in normalized.split("/") {
+        if segment == "." || segment == ".." { fail missing_fact("resolved workspace root") }
+    }
+}
+
+priv fn create_project(
+    mut out: DecisionOutcome, id: str, title: str, root: str, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    if input.workspace_error is .Some(error) {
+        fail refusal(.InvalidRequest, raktar_messages.ErrorDetails { reason: .InvalidField, field: .Some("workspace_root") }, error)
+    }
+    let path = input.workspace_root.clone() ?? root.clone()
+    check_root(path, input.windows_paths)?
+    for project in out.state.projects {
+        if project.project_id == id { fail conflict(.CommandConflict, "The project id is already in use.") }
+        if project.deleted_at is .None && same_root(project.workspace_root, path, input.windows_paths) {
+            fail conflict(.CommandConflict, "An active project uses this folder.")
+        }
+    }
+    let project = raktar_messages.ProjectRecord {
+        project_id: id.clone(), title: title.clone(), workspace_root: path,
+        created_at: input.now, updated_at: input.now,
+    }
+    emit(mut out, .ProjectCreated(project.clone()), input.now)?
+    out.reply = .Some(.Project(project))
+}
+
+priv fn create_thread(mut out: DecisionOutcome, body: raktar_messages.CommandBody, input: DecisionFacts) -> () fails { DecisionError } {
+    let .CreateThread {
+        thread_id, project_id, title, provider_id, model, permission_mode, work_style, first_message,
+    } = body else { fail invalid_field("command") }
+    let id = thread_id.clone() ?? supplied_id(input.thread_id, "thread_id")?
+    let thread = raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: project_id.clone(), title: title.clone(),
+        provider_id: provider_id.clone(), model: model.clone(), permission_mode, work_style,
+        status: .Idle, created_at: input.now, updated_at: input.now,
+    }
+    commit_thread(mut out, thread, first_message, .None, input)?
+    out.reply = .Some(.Thread(thread_for(out.state, id)?))
+}
+
+priv fn commit_thread(
+    mut out: DecisionOutcome, thread: raktar_messages.ThreadRecord, first: Option<raktar_messages.FirstMessage>,
+    sender: Option<str>, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    for other in out.state.threads {
+        if other.thread_id == thread.thread_id { fail conflict(.CommandConflict, "The thread id is already in use.") }
+    }
+    let _ = project_for(out.state, thread.project_id)?
+    let _ = provider_for(input, thread.provider_id)?
+    emit(mut out, .ThreadCreated(thread.clone()), input.now)?
+    if first is .Some(value) {
+        let id = value.message_id.clone() ?? supplied_id(input.message_id, "message_id")?
+        unused_message(out.state, id)?
+        let message = raktar_messages.QueuedMessage {
+            message_id: id, text: value.text.clone(), created_at: input.now,
+            maker: thread.maker, sending_thread_id: sender.clone(),
+        }
+        new_run(mut out, thread, message, .Automatic, .Preparing, input)?
+    }
+}

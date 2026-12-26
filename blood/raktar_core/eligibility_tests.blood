@@ -1,0 +1,67 @@
+namespace raktar_core
+
+priv fn queued_action(id: str, thread: str, request: raktar_messages.ActionRequest) -> raktar_messages.FollowUpAction {
+    raktar_messages.FollowUpAction {
+        action_id: id.clone(), command_id: "cmd", thread_id: thread.clone(),
+        status: .Pending, request: request.clone(), attempt_count: 0,
+        available_at: 10, created_at: 1, updated_at: 1,
+    }
+}
+
+priv fn stop_action(id: str, thread: str) -> raktar_messages.FollowUpAction {
+    queued_action(id, thread, .StopTurn(raktar_messages.StopTurn {
+        run_id: "run", conversation_id: "conversation", turn_id: "turn",
+    }))
+}
+
+priv fn steer_action() -> raktar_messages.FollowUpAction {
+    queued_action("steer", "a", .SteerTurn(raktar_messages.SteerTurn {
+        run_id: "run", attempt_id: "attempt", turn_id: "turn",
+        message: raktar_messages.QueuedMessage { message_id: "m", text: "move", created_at: 1 },
+    }))
+}
+
+test "each_thread_waits_for_its_own_pending_retry_or_running_action" {
+    let actions: Vec<raktar_messages.FollowUpAction> = [stop_action("first", "a"), stop_action("second", "a"), stop_action("third", "b")]
+    actions[0].available_at = 15
+    assert !action_eligible(actions, 0, 10)
+    assert !action_eligible(actions, 1, 10)
+    assert action_eligible(actions, 2, 10)
+    assert action_eligible(actions, 0, 15)
+    actions[0].status = .Running
+    assert !action_eligible(actions, 1, 16)
+    actions[0].status = .Failed
+    assert action_eligible(actions, 1, 16)
+    assert !action_eligible(actions, 3, 16)
+}
+
+test "stop_skips_a_steer_and_a_steer_waits_for_stop" {
+    let actions: Vec<raktar_messages.FollowUpAction> = [steer_action(), stop_action("stop", "a")]
+    assert action_eligible(actions, 1, 10)
+    assert !action_eligible(actions, 0, 10)
+    actions[0].status = .Running
+    assert action_eligible(actions, 1, 10)
+    actions[1].status = .Running
+    actions[0].status = .Pending
+    assert !action_eligible(actions, 0, 10)
+    actions[1].status = .Succeeded
+    assert action_eligible(actions, 0, 10)
+}
+
+test "a_stop_cannot_skip_an_ordinary_action_or_a_prior_stop" {
+    let release = queued_action("release", "a", .ReleaseWorker(raktar_messages.ReleaseWorker { provider_id: "p" }))
+    let actions: Vec<raktar_messages.FollowUpAction> = [release, steer_action(), stop_action("stop", "a"), stop_action("second", "a")]
+    assert action_eligible(actions, 0, 10)
+    assert !action_eligible(actions, 2, 10)
+    actions[0].status = .Cancelled
+    assert action_eligible(actions, 2, 10)
+    assert !action_eligible(actions, 3, 10)
+}
+
+test "restart_keeps_repeatable_work_and_cancels_process_bound_work" {
+    assert restart_action(.StartTurn, .Running) == .Pending
+    assert restart_action(.SteerTurn, .Running) == .Cancelled
+    assert restart_action(.AnswerRequest, .Pending) == .Cancelled
+    assert restart_action(.StopTurn, .Succeeded) == .Succeeded
+    assert restart_action(.Unknown("future"), .Pending) == .Failed
+}

@@ -1,0 +1,129 @@
+namespace raktar_core
+
+priv const STOP_CONDITION: str = "!terminal && !work_panel && (!editable || empty_composer)"
+priv const OUTSIDE_TERMINAL: str = "!terminal"
+
+pub fn default_bindings() -> Vec<raktar_messages.KeyboardBindingRule> {
+    [
+        raktar_messages.KeyboardBindingRule { action: "sidebar_show_hide", chord: "Primary+B" },
+        raktar_messages.KeyboardBindingRule { action: "work_panel_show_hide", chord: "Primary+Alt+B" },
+        raktar_messages.KeyboardBindingRule { action: "close_panel_tab", chord: "Primary+W", condition: .Some(OUTSIDE_TERMINAL) },
+        raktar_messages.KeyboardBindingRule { action: "stop_work", chord: "Escape", condition: .Some(STOP_CONDITION) },
+        raktar_messages.KeyboardBindingRule { action: "new_thread", chord: "Primary+N", condition: .Some(OUTSIDE_TERMINAL) },
+        raktar_messages.KeyboardBindingRule { action: "new_thread", chord: "Primary+Shift+O", condition: .Some(OUTSIDE_TERMINAL) },
+    ]
+}
+
+priv fn unreadable_part(rule: raktar_messages.KeyboardBindingRule) -> Option<str> {
+    if !raktar_messages.known_keyboard_action(rule.action) { return .Some("action") }
+    if chord_of(rule.chord) is .None { return .Some("chord") }
+    if condition_of(rule.condition, []) is .None { return .Some("condition") }
+    .None
+}
+
+priv fn tail_rules(rules: Vec<raktar_messages.KeyboardBindingRule>) -> Vec<raktar_messages.KeyboardBindingRule> {
+    if rules.len() <= raktar_messages.MAX_BINDINGS { return rules.clone() }
+    rules.slice(rules.len() - raktar_messages.MAX_BINDINGS, rules.len())
+}
+
+pub fn effective_bindings(saved: Vec<raktar_messages.KeyboardBindingRule>) -> raktar_messages.KeyboardBindings {
+    let problems: Vec<raktar_messages.KeyboardBindingProblem> = []
+    let readable: Vec<raktar_messages.KeyboardBindingRule> = []
+    let actions = Set.new<str>()
+    for i in 0..saved.len() {
+        let rule = saved[i]
+        if unreadable_part(rule) is .Some(part) {
+            let action = std.json.encode(rule.action)
+            let key = std.json.encode(rule.chord)
+            let message = "Cannot read the $part for $action with chord $key."
+            problems.push(raktar_messages.KeyboardBindingProblem { place: i, message })
+        } else {
+            readable.push(rule.clone())
+            let _ = actions.insert(rule.action.clone())
+        }
+    }
+    let rules: Vec<raktar_messages.KeyboardBindingRule> = []
+    for rule in default_bindings() {
+        if !actions.contains(rule.action) { rules.push(rule.clone()) }
+    }
+    for rule in move readable { rules.push(rule) }
+    raktar_messages.KeyboardBindings { rules: tail_rules(rules), problems }
+}
+
+priv fn included(rules: Vec<raktar_messages.KeyboardBindingRule>, value: raktar_messages.KeyboardBindingRule) -> bool {
+    for rule in rules { if same_binding(value, rule) { return true } }
+    false
+}
+
+pub fn reset_rule(saved: Vec<raktar_messages.KeyboardBindingRule>, action: str) -> Option<raktar_messages.KeyboardBindingRule> {
+    let effective = effective_bindings(saved)
+    let first: Option<raktar_messages.KeyboardBindingRule> = .None
+    for rule in default_bindings() {
+        if rule.action != action { continue }
+        if first is .None { first = .Some(rule.clone()) }
+        if !included(effective.rules, rule) { return .Some(rule.clone()) }
+    }
+    first
+}
+
+priv fn defaults_to_keep(
+    saved: Vec<raktar_messages.KeyboardBindingRule>, rule: raktar_messages.KeyboardBindingRule, replaces: Option<raktar_messages.KeyboardBindingRule>,
+) -> Vec<raktar_messages.KeyboardBindingRule> {
+    if unreadable_part(rule) is .Some(_) { return [] }
+    for previous in saved {
+        if previous.action == rule.action && unreadable_part(previous) is .None { return [] }
+    }
+    let effective = effective_bindings(saved)
+    let keep: Vec<raktar_messages.KeyboardBindingRule> = []
+    for other in default_bindings() {
+        if other.action != rule.action || same_binding(rule, other) { continue }
+        if replaces is .Some(old) && same_binding(old, other) { continue }
+        if included(effective.rules, other) { keep.push(other.clone()) }
+    }
+    keep
+}
+
+priv fn save_binding(
+    mut out: DecisionOutcome, rule: raktar_messages.KeyboardBindingRule, replaces: Option<raktar_messages.KeyboardBindingRule>,
+    reset: bool, now: i64,
+) -> () fails { DecisionError } {
+    let saved = out.state.bindings
+    let rules = defaults_to_keep(saved, rule, replaces)
+    let added_default = !rules.is_empty()
+    for previous in saved {
+        if same_binding(previous, rule) { continue }
+        if replaces is .Some(old) && same_binding(previous, old) { continue }
+        rules.push(previous.clone())
+    }
+    rules.push(rule.clone())
+    if rules.len() > raktar_messages.MAX_BINDINGS {
+        if added_default { fail conflict(.BindingListFull, "The list has no room for the other default bindings.") }
+        out.dropped_bindings = rules.len() - raktar_messages.MAX_BINDINGS
+    }
+    let next = raktar_messages.SavedBindings { rules: tail_rules(rules) }
+    let after = effective_bindings(next.rules)
+    if reset { emit(mut out, .KeyboardBindingReset(next), now)? }
+    else { emit(mut out, .KeyboardBindingsSaved(next), now)? }
+    out.reply = .Some(.KeyboardBindings(after))
+}
+
+priv fn project_bindings(mut out: DecisionOutcome, before: raktar_messages.KeyboardBindings, after: raktar_messages.KeyboardBindings) {
+    for i in 0..after.rules.len() {
+        if i < before.rules.len() && before.rules[i] == after.rules[i] { continue }
+        upsert(mut out, "$i", .None, .Some(i), .KeyboardBinding(after.rules[i].clone()))
+    }
+    for i in after.rules.len()..before.rules.len() {
+        out.changes.push(.Delete { kind: .KeyboardBinding, key: "$i", thread_id: .None, place: .Some(i) })
+    }
+    for problem in before.problems {
+        if !after.problems.contains(problem) {
+            out.changes.push(.Delete {
+                kind: .KeyboardBindingProblem, key: "${problem.place}", thread_id: .None, place: .Some(problem.place),
+            })
+        }
+    }
+    for problem in after.problems {
+        if before.problems.contains(problem) { continue }
+        upsert(mut out, "${problem.place}", .None, .Some(problem.place), .KeyboardBindingProblem(problem.clone()))
+    }
+}

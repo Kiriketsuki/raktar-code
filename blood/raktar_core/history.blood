@@ -1,0 +1,86 @@
+namespace raktar_core
+
+// Historical turns need only enough data for repeat replies, late rows and status ordering.
+@derive(Eq)
+priv struct EndedRun {
+    thread_id: str,
+    attempt_id: Option<str>,
+    ordinal: u64,
+    status: raktar_messages.RunStatus,
+    completed_at: Option<i64>,
+    last_item: u64,
+}
+
+priv const RECENT_ENDS: u64 = 2
+
+pub fn empty_state() -> CoreState {
+    CoreState {}
+}
+
+pub fn recorded_status(state: CoreState, id: str) -> raktar_messages.RunStatus fails { DecisionError } {
+    if state.history.get_view(id) is .Some(old) { return old.status }
+    run_for(state, id)?.record.status
+}
+
+priv fn remember_run(mut state: CoreState, slot: RunSlot) {
+    let run = slot.record
+    state.history.insert(run.run_id.clone(), EndedRun {
+        thread_id: run.thread_id.clone(), attempt_id: run.current_attempt.clone(),
+        ordinal: run.ordinal, status: run.status, completed_at: run.completed_at, last_item: slot.last_item,
+    })
+}
+
+priv fn compact_history(mut state: CoreState, id: str) {
+    let latest: u64 = 0
+    let visible: u64 = 0
+    let count: u64 = 0
+    for slot in state.runs {
+        let run = slot.record
+        if run.thread_id != id || in_flight(run.status) || run.status == .Queued { continue }
+        count += 1
+        latest = std.num.max(latest, run.ordinal)
+        if run.ordinal > visible && !outlived(state, run) { visible = run.ordinal }
+    }
+    if count <= RECENT_ENDS { return }
+    let keep: Vec<RunSlot> = []
+    let previous = std.mem.take(mut state.runs)
+    for slot in move previous {
+        let run = slot.record
+        if run.thread_id != id || run.status == .Queued || in_flight(run.status) ||
+            run.ordinal == latest || run.ordinal == visible {
+            keep.push(slot)
+        } else { remember_run(mut state, slot) }
+    }
+    state.runs = keep
+}
+
+priv fn historical_overlap(state: CoreState, run: raktar_messages.RunRecord, finish: i64) -> bool {
+    for key in state.history.keys_view() {
+        if state.history.get_view(key) is .Some(older) {
+            if older.thread_id != run.thread_id || older.ordinal >= run.ordinal { continue }
+            if older.completed_at is .None || (older.completed_at ?? 0) >= finish { return true }
+        }
+    }
+    false
+}
+
+priv fn note_position(mut state: CoreState, id: str, ordinal: u64) {
+    if state.history.lookup(id) is .Some(old) {
+        let updated = old.clone()
+        updated.last_item = std.num.max(ordinal, old.last_item)
+        state.history.insert(id.clone(), updated)
+    }
+}
+
+priv fn activity_ordinal(state: CoreState, id: str, item: raktar_messages.ActivityItemRecord) -> u64 fails { DecisionError } {
+    if state.history.get_view(id) is .Some(old) {
+        if old.thread_id != item.thread_id || (item.attempt_id is .Some(_) && item.attempt_id != old.attempt_id) {
+            fail stale()
+        }
+        return following_place(old.ordinal, old.last_item)?
+    }
+    let slot = run_for(state, id)?
+    if slot.record.thread_id != item.thread_id { fail stale() }
+    if item.attempt_id is .Some(_) && slot.record.current_attempt != item.attempt_id { fail stale() }
+    next_item(slot)?
+}

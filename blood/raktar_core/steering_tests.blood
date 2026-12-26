@@ -1,0 +1,114 @@
+namespace raktar_core
+
+test "an_active_steer_joins_the_turn_and_reserves_the_message_id" {
+    let state = running_state()?
+    let input = facts(5)
+    input.providers[0].steering = .Active
+    let result = command(state, send_input("steer", .Steer), input)?
+    assert result.state.runs.len() == 1
+    assert result.state.runs[0].record.status == .Running
+    assert require_attempt(result.state.runs[0])?.attempt_id == "attempt-3"
+    assert activity(result)[0].attempt_id == .Some("attempt-3")
+    assert result.actions.len() == 1 && result.actions[0].kind() == .SteerTurn
+    assert rejection(result.state, send_input("steer", .Queue), facts(6))?.error.details.reason == .MessageIdInUse
+    assert_commit(state, result, 5)?
+}
+
+test "a_restart_steer_supersedes_the_attempt_and_starts_another_in_the_same_run" {
+    let state = running_state()?
+    let result = command(state, send_input("next", .Steer), facts(5))?
+    let slot = result.state.runs[0]
+    assert result.state.runs.len() == 1 && slot.record.run_id == "run-3"
+    assert slot.record.status == .Starting && slot.reached_turn
+    assert require_attempt(slot)?.ordinal == 2 && require_attempt(slot)?.reason == .SteerRestart
+    assert slot.record.current_attempt == .Some("attempt-5")
+    let superseded = false
+    for event in result.events {
+        if event is .AttemptStatusChanged(old) && old.status == .Superseded { superseded = true }
+    }
+    assert superseded
+    assert activity(result)[0].ordinal > state.runs[0].last_item
+    assert activity(result)[0].run_id == .Some("run-3")
+    assert result.actions[0].kind() == .StopTurn && result.actions[1].kind() == .StartTurn
+    assert (try turn_ended(result.state, "run-3", turn(.Interrupted), facts(6))) is .Err(_)
+    assert_commit(state, result, 5)?
+}
+
+test "a_steer_before_the_turn_joins_after_start_and_cancels_its_queued_run" {
+    let waiting = command(starting_state()?, send_input("early", .Steer), facts(4))?
+    assert waiting.state.threads[0].status == .Queued && activity(waiting).is_empty()
+    let input = next_facts(waiting, 5)
+    let result = turn_started(waiting.state, "run-3", turn(.Running), input)?
+    assert result.state.runs[1].record.status == .Cancelled
+    assert require_attempt(result.state.runs[1])?.status == .Cancelled
+    assert result.state.runs[0].record.current_attempt == .Some("attempt-5")
+    assert result.state.threads[0].status == .Starting
+    assert activity(result)[0].run_id == .Some("run-3")
+    assert_commit(waiting.state, result, 5)?
+}
+
+test "a_provider_without_steering_can_only_fall_back_to_queue_during_a_turn" {
+    let input = facts(5)
+    input.providers[0].steering = .None
+    let cmd = send_input("extra", .Steer)
+    assert rejection(starting_state()?, cmd, input)?.error.details.reason == .SteerUnavailable
+    assert command(idle_state()?, cmd, input)?.state.threads[0].status == .Starting
+    let result = command(running_state()?, cmd, input)?
+    assert result.state.runs[1].record.status == .Queued
+    assert result.state.runs[1].record.delivery == .Queue
+    input.providers[0].accepts_queue = false
+    assert rejection(running_state()?, cmd, input)?.error.details.reason == .SteerUnavailable
+}
+
+test "stop_and_pending_questions_block_steering_without_consuming_a_message_id" {
+    let state = running_state()?
+    let stopped = command(state, .StopThread("t"), facts(5))?
+    let cmd = send_input("extra", .Steer)
+    let error = rejection(stopped.state, cmd, facts(6))?
+    assert error.error.details.reason == .StopRequested
+    let input = facts(6)
+    input.pending_question = true
+    let blocked = rejection(state, cmd, input)?
+    assert !blocked.storable && blocked.error.details.reason == .PendingQuestion
+    assert !state.known_message_ids.contains("extra")
+    assert !storable_rejection(.PolicyLimitExceeded)
+}
+
+test "automatic_delivery_steers_only_with_an_available_automatic_path" {
+    let state = running_state()?
+    let input = facts(5)
+    input.providers[0].automatic_steer = true
+    input.providers[0].steering = .Active
+    let cmd = send_input("next", .Automatic)
+    let steered = command(state, cmd, input)?
+    assert steered.actions[0].kind() == .SteerTurn
+    input.providers[0].steering = .None
+    assert command(state, cmd, input)?.state.runs.len() == 2
+}
+
+test "a_mode_change_applies_to_the_next_attempt_and_never_changes_an_open_turn" {
+    let state = running_state()?
+    let cmd = raktar_messages.CommandBody.SetThreadPermissionMode { thread_id: "t", permission_mode: .Unrestricted }
+    let changed = command(state, cmd, facts(5))?
+    assert changed.state.threads[0].permission_mode == .Unrestricted
+    assert changed.state.runs == state.runs && changed.actions.is_empty()
+    let result = command(changed.state, send_input("next", .Steer), facts(6))?
+    let .StartTurn(start) = result.actions[1].request else { fail raktar_messages.CodecError.InvalidShape }
+    assert start.permission_mode == .Unrestricted
+    let input = facts(6)
+    input.providers[0].modes = [.AskFirst, .AcceptEdits]
+    let fallback = command(changed.state, send_input("next", .Steer), input)?
+    let .StartTurn(narrow) = fallback.actions[1].request else { fail raktar_messages.CodecError.InvalidShape }
+    assert narrow.permission_mode == .AskFirst
+    assert fallback.state.threads[0].permission_mode == .Unrestricted
+}
+
+test "a_start_action_refreshes_the_mode_after_an_edit_before_dispatch" {
+    let send = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    let cmd = raktar_messages.CommandBody.SetThreadPermissionMode { thread_id: "t", permission_mode: .AcceptEdits }
+    let changed = command(send.state, cmd, facts(4))?
+    let start = refresh_start(changed.state, require_start(send)?, facts(5))?
+    assert start.permission_mode == .AcceptEdits
+    let stop = command(changed.state, .StopThread("t"), facts(6))?
+    assert (try refresh_start(stop.state, start, facts(7))) is .Err(_)
+}

@@ -1,0 +1,208 @@
+namespace raktar_core
+
+pub fn apply_event(state: CoreState, event: raktar_messages.EventEnvelope) -> CoreState fails { DecisionError } {
+    let next = state.clone()
+    fold(mut next, event.payload, event.occurred_at)?
+    next
+}
+
+pub fn replay_events(events: Vec<raktar_messages.EventEnvelope>) -> CoreState fails { DecisionError } {
+    let state = CoreState {}
+    for event in events { fold(mut state, event.payload, event.occurred_at)? }
+    state
+}
+
+priv fn fold(mut state: CoreState, event: raktar_messages.DomainEvent, now: i64) -> () fails { DecisionError } {
+    match event {
+        .ProjectCreated(project) => state.projects.push(project.clone()),
+        .ThreadCreated(thread) => state.threads.push(thread.clone()),
+        .RunCreated(run) | .RunStatusChanged(run) | .RunRecovered(run) | .MessageQueued(run) => {
+            fold_run(mut state, run)
+        },
+        .AttemptCreated(attempt) | .AttemptStatusChanged(attempt) => {
+            let i = run_index(state, attempt.run_id)?
+            let _ = state.attempt_ids.insert(attempt.attempt_id.clone())
+            state.runs[i].attempt = .Some(attempt.clone())
+        },
+        .TurnChanged(turn) => fold_turn(mut state, turn)?,
+        .MessageSteered(message) => {
+            let _ = state.known_message_ids.insert(message.message_id.clone())
+        },
+        .ActivityItemUpdated(item) => fold_item(mut state, item),
+        .ActivityTextAppended(delta) => {
+            if delta.complete { close_item(mut state, delta.item_id) }
+        },
+        .QueueHoldChanged(hold) => {
+            let i = run_index(state, hold.run_id)?
+            state.runs[i].record.on_hold = hold.on_hold
+        },
+        .StopRequested(stop) | .StopUnanswered(stop) | .EmergencyStopped(stop) => {
+            if stop.run_id is .Some(id) {
+                let i = run_index(state, id)?
+                state.runs[i].stop = .Some(stop.clone())
+                state.runs[i].unanswered = event is .StopUnanswered(_)
+                if event is .StopRequested(_) { state.runs[i].stop_requested_at = .Some(now) }
+            }
+        },
+        .RequestOpened(request) | .RequestResolved(request) |
+        .RequestExpired(request) | .RequestCancelled(request) => fold_request(mut state, request)?,
+        .ServerSettingsSaved(settings) => fold_name(mut state, settings),
+        .ProviderConfigSaved(config) => fold_provider(mut state, config),
+        .ServerSettingsReset => {
+            state.settings = raktar_messages.ServerSettings {}
+            state.rejected = false
+            state.quarantined = .None
+            state.configs.clear()
+        },
+        .KeyboardBindingsSaved(saved) | .KeyboardBindingReset(saved) => state.bindings = saved.rules.clone(),
+        .Unknown { event_type, .. } => {
+            if !raktar_messages.is_setting_event(event_type) { fail missing_fact("known event type") }
+        },
+        _ => fold_thread(mut state, event, now)?,
+    }
+}
+
+priv fn changed_thread(event: raktar_messages.DomainEvent) -> Option<str> {
+    match event {
+        .ThreadRenamed(change) => .Some(change.thread_id.clone()),
+        .ThreadStatusChanged(change) => .Some(change.thread_id.clone()),
+        .ThreadPermissionModeSet(change) => .Some(change.thread_id.clone()),
+        .ThreadVisitRecorded(visit) => .Some(visit.thread_id.clone()),
+        .ThreadRetired(target) | .ThreadReactivated(target) | .ThreadDeleted(target) => .Some(target.thread_id.clone()),
+        _ => .None,
+    }
+}
+
+priv fn thread_index(state: CoreState, id: str) -> u64 fails { DecisionError } {
+    for i in 0..state.threads.len() {
+        if state.threads[i].thread_id == id { return i }
+    }
+    fail missing_fact("thread record")
+}
+
+priv fn fold_thread(mut state: CoreState, event: raktar_messages.DomainEvent, now: i64) -> () fails { DecisionError } {
+    let .Some(id) = changed_thread(event) else { return }
+    let i = thread_index(state, id)?
+    let thread = state.threads[i].clone()
+    match event {
+        .ThreadRenamed(change) => thread.title = change.title.clone(),
+        .ThreadPermissionModeSet(change) => thread.permission_mode = change.permission_mode,
+        .ThreadStatusChanged(change) => thread.status = change.status,
+        .ThreadVisitRecorded(visit) => thread.last_visit_at = .Some(visit.visited_at),
+        .ThreadRetired(_) => {
+            thread.retired = true
+            thread.retired_at = .Some(now)
+        },
+        .ThreadReactivated(_) => {
+            thread.retired = false
+            thread.retired_at = .None
+        },
+        .ThreadDeleted(_) => {
+            if thread.deleted_at is .None { thread.deleted_at = .Some(now) }
+        },
+        _ => fail missing_fact("thread change"),
+    }
+    if !(event is .ThreadVisitRecorded(_)) { thread.updated_at = now }
+    state.threads[i] = thread
+    if event is .ThreadStatusChanged(_) { compact_history(mut state, id) }
+}
+
+priv fn run_index(state: CoreState, id: str) -> u64 fails { DecisionError } {
+    for i in 0..state.runs.len() {
+        if state.runs[i].record.run_id == id { return i }
+    }
+    fail missing_fact("run record")
+}
+
+priv fn fold_run(mut state: CoreState, record: raktar_messages.RunRecord) {
+    let _ = state.known_message_ids.insert(record.user_message_id.clone())
+    let compact = record.clone()
+    compact.queued_message = .None
+    let slot = RunSlot { record: compact }
+    if !in_flight(record.status) && record.status != .Queued { forget_open(mut state, record.run_id) }
+    for run in mut state.runs {
+        if run.record.run_id == record.run_id {
+            run.record = slot.record
+            if record.status == .Queued { run.stop = .None }
+            return
+        }
+    }
+    if record.status == .Queued && record.delivery == .Steer {
+        if active_run(state, record.thread_id) is .Some(active) { slot.steer_target = .Some(active.record.run_id.clone()) }
+    }
+    if record.queued_message is .Some(message) {
+        slot.maker = message.maker
+        slot.sender = message.sending_thread_id.clone()
+    }
+    state.runs.push(slot)
+}
+
+priv fn fold_turn(mut state: CoreState, turn: raktar_messages.TurnState) -> () fails { DecisionError } {
+    for run in mut state.runs {
+        if run.record.current_attempt != .Some(turn.attempt_id.clone()) { continue }
+        run.turn = .Some(turn.clone())
+        run.reached_turn = true
+        return
+    }
+    fail missing_fact("turn attempt")
+}
+
+priv fn fold_item(mut state: CoreState, item: raktar_messages.ActivityItemRecord) {
+    if item.body.message_id is .Some(mid) { let _ = state.known_message_ids.insert(mid.clone()) }
+    let .Some(id) = item.run_id else { return }
+    note_position(mut state, id, item.ordinal)
+    for run in mut state.runs {
+        if run.record.run_id != id { continue }
+        run.last_item = std.num.max(run.last_item, item.ordinal)
+        if item.body.message_id == .Some(run.record.user_message_id.clone()) {
+            run.maker = item.body.maker
+            run.sender = item.body.sending_thread_id.clone()
+            run.has_message_item = true
+        }
+    }
+    close_item(mut state, item.item_id)
+    if !(item.status is .Pending | .Running | .Waiting) { return }
+    for run in state.runs {
+        if run.record.run_id != id || !in_flight(run.record.status) { continue }
+        state.open_items.push(OpenItem {
+            item_id: item.item_id.clone(), run_id: id.clone(), request_id: item.body.request_id.clone(),
+            item_type: item.item_type,
+        })
+    }
+}
+
+priv fn forget_open(mut state: CoreState, run_id: str) {
+    let open: Vec<OpenItem> = []
+    for row in state.open_items {
+        if row.run_id != run_id { open.push(row.clone()) }
+    }
+    state.open_items = open
+}
+
+priv fn close_item(mut state: CoreState, id: str) {
+    let open: Vec<OpenItem> = []
+    for row in state.open_items {
+        if row.item_id != id { open.push(row.clone()) }
+    }
+    state.open_items = open
+}
+
+priv fn fold_request(mut state: CoreState, request: raktar_messages.RequestRecord) -> () fails { DecisionError } {
+    let _ = state.known_request_ids.insert(request.request_id.clone())
+    let pending: Vec<raktar_messages.RequestRecord> = []
+    for other in state.pending {
+        if other.request_id != request.request_id { pending.push(other.clone()) }
+    }
+    if request.status == .Pending { pending.push(request.clone()) }
+    let summary: Option<raktar_messages.PendingRequest> = .None
+    for other in pending {
+        if other.thread_id != request.thread_id { continue }
+        if summary is .Some(last) && last.created_at > other.created_at { continue }
+        summary = .Some(raktar_messages.PendingRequest {
+            request_id: other.request_id.clone(), kind: other.kind, created_at: other.created_at,
+        })
+    }
+    let i = thread_index(state, request.thread_id)?
+    state.threads[i].pending_request = summary
+    state.pending = pending
+}

@@ -1,0 +1,110 @@
+namespace raktar_core
+
+priv fn validate_item(item: raktar_messages.ActivityItemRecord) -> () fails { DecisionError } {
+    if (try raktar_messages.encode_record(.ActivityItem(item.clone()))) is .Err(error) { fail invalid_input(error) }
+}
+
+priv fn previous_item(input: DecisionFacts, item: raktar_messages.ActivityItemRecord) -> Option<raktar_messages.ActivityItemRecord> {
+    for older in input.items {
+        if older.item_id == item.item_id { return .Some(older.clone()) }
+    }
+    .None
+}
+
+pub fn record_activity(
+    state: CoreState, item: raktar_messages.ActivityItemRecord, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let .Some(id) = item.run_id else { fail invalid_field("run_id") }
+    let _ = live_thread(state, item.thread_id)?
+    let ordinal = activity_ordinal(state, id, item)?
+    validate_item(item)?
+    let row = item.clone()
+    if previous_item(input, item) is .Some(previous) {
+        if previous.run_id != item.run_id || previous.thread_id != item.thread_id ||
+            previous.body.message_id != item.body.message_id { fail stale() }
+        row.ordinal = previous.ordinal
+    } else {
+        if item.body.message_id is .Some(mid) { unused_message(state, mid)? }
+        row.ordinal = ordinal
+    }
+    let out = observing(state, input)?
+    emit(mut out, .ActivityItemUpdated(row), input.now)?
+    out
+}
+
+priv fn append_text(input: DecisionFacts, delta: raktar_messages.ActivityText, now: i64) -> raktar_messages.ActivityItemRecord fails { DecisionError } {
+    for row in input.items {
+        if row.item_id != delta.item_id { continue }
+        let .Some(previous) = row.body.text else { fail invalid_field("text") }
+        if raktar_messages.utf16_length(previous) != delta.offset { fail invalid_field("offset") }
+        if row.body.streaming == .Some(false) || row.status != .Running { fail stale() }
+        let item = row.clone()
+        item.body.text = .Some("${previous}${delta.text}")
+        item.updated_at = now
+        if delta.complete {
+            item.status = .Completed
+            if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
+        }
+        return item
+    }
+    fail missing_fact("activity text")
+}
+
+pub fn append_activity(
+    state: CoreState, delta: raktar_messages.ActivityText, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    for open in state.open_items {
+        if open.item_id != delta.item_id { continue }
+        let run = run_for(state, open.run_id)?
+        let _ = live_thread(state, run.record.thread_id)?
+        let _ = supplied_item(input, open.item_id, open.run_id)?
+        let out = observing(state, input)?
+        emit_with_rows(mut out, .ActivityTextAppended(delta.clone()), input.now, input)?
+        return out
+    }
+    fail stale()
+}
+
+pub fn conversation_replaced(
+    state: CoreState, run_id: str, attempt_id: str, conversation_id: str, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    let attempt = current_attempt(slot)?
+    if slot.record.status != .Starting || attempt.attempt_id != attempt_id { fail stale() }
+    let out = observing(state, input)?
+    if attempt.provider_conversation_id == conversation_id { return out }
+    attempt.provider_conversation_id = supplied_id(conversation_id, "conversation_id")?
+    emit(mut out, .AttemptStatusChanged(attempt), input.now)?
+    if slot.record.ordinal >= ITEM_STRIDE { fail missing_fact("activity ordinal") }
+    let notice = raktar_messages.ActivityItemRecord {
+        item_id: "conversation:$run_id", thread_id: slot.record.thread_id.clone(),
+        run_id: .Some(run_id.clone()), attempt_id: .Some(attempt_id.clone()),
+        ordinal: slot.record.ordinal * ITEM_STRIDE, item_type: .Notice, status: .Completed, updated_at: input.now,
+        body: raktar_messages.ActivityBody {
+            label: "New conversation", maker: .System, created_at: .Some(input.now),
+            text: .Some("The provider could not open its earlier conversation. It has no earlier messages from this thread."),
+        },
+    }
+    emit(mut out, .ActivityItemUpdated(notice), input.now)?
+    out
+}
+
+priv fn end_activity(
+    mut out: DecisionOutcome, run_id: str, status: raktar_messages.TurnStatus, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let rows = out.state.open_items.clone()
+    for row in rows {
+        if row.run_id != run_id || row.item_type == .Plan { continue }
+        let item = supplied_item(input, row.item_id, run_id)?
+        item.status = match status {
+            .Completed => .Completed,
+            .Interrupted => .Interrupted,
+            .Failed => .Failed,
+            .Cancelled => .Cancelled,
+            .Running => fail invalid_field("status"),
+        }
+        if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
+        item.updated_at = input.now
+        emit(mut out, .ActivityItemUpdated(item), input.now)?
+    }
+}

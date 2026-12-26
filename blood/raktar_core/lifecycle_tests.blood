@@ -1,0 +1,115 @@
+namespace raktar_core
+
+test "workspace_readiness_starts_the_prepared_message_once" {
+    let first = raktar_messages.FirstMessage { text: " original " }
+    let created = command(project_state()?, create_input("t", .Some(first)), facts(2))?
+    let ready = workspace_ready(created.state, "run-2", next_facts(created, 3))?
+    assert ready.state.threads[0].status == .Starting
+    assert require_start(ready)?.message.text == " original "
+    assert activity(ready).is_empty()
+    assert (try workspace_ready(ready.state, "run-2", facts(4))) is .Err(_)
+    assert_commit(created.state, ready, 3)?
+}
+
+test "a_turn_sets_its_attempt_running_then_closes_both" {
+    let state = running_state()?
+    assert state.threads[0].status == .Running
+    assert require_attempt(state.runs[0])?.status == .Running
+    assert state.runs[0].reached_turn
+    for status in [raktar_messages.TurnStatus.Completed, .Failed, .Cancelled, .Interrupted] {
+        let ended = turn_ended(state, "run-3", turn(status), facts(5))?
+        let slot = ended.state.runs[0]
+        assert slot.record.completed_at == .Some(5)
+        assert require_attempt(slot)?.completed_at == .Some(5)
+        assert !in_flight(slot.record.status)
+        assert (try turn_ended(ended.state, "run-3", turn(status), facts(6))) is .Err(_)
+        assert_commit(state, ended, 5)?
+    }
+}
+
+test "stale_turns_and_wrong_attempts_cannot_end_a_run" {
+    let stale = turn(.Completed)
+    stale.turn_id = "old"
+    assert (try turn_ended(running_state()?, "run-3", stale, facts(5))) is .Err(_)
+    stale.status = .Running
+    stale.attempt_id = "unrelated"
+    assert (try turn_started(starting_state()?, "run-3", stale, facts(5))) is .Err(_)
+}
+
+test "failed_start_commits_an_error_item_and_unread_failure" {
+    let state = starting_state()?
+    let result = turn_start_failed(state, "run-3", "attempt-3", "Cannot start.", facts(4))?
+    assert result.state.threads[0].status == .Failed
+    assert require_attempt(result.state.runs[0])?.status == .Failed
+    assert activity(result)[0].item_type == .Error
+    assert activity(result)[0].body.text == .Some("Cannot start.")
+    assert unread(result.state, "t")? == .Failure
+    assert_commit(state, result, 4)?
+}
+
+test "provider_readiness_and_workspace_errors_end_a_start_without_a_prompt" {
+    for i in 0..2 {
+        let input = facts(3)
+        if i == 0 { input.providers[0].ready = false }
+        else { input.workspace_error = .Some("Missing folder.") }
+        let result = command(idle_state()?, send_input("one", .Automatic), input)?
+        assert result.state.threads[0].status == .Failed
+        assert result.actions.is_empty()
+        assert activity(result)[1].item_type == .Error
+    }
+}
+
+test "queued_messages_get_a_new_ordinal_and_item_only_at_promotion" {
+    let state = running_state()?
+    let queue = command(state, send_input("wait", .Queue), facts(5))?
+    assert queue.state.threads[0].status == .Queued
+    assert queue.state.runs[1].record.queued_message is .None
+    assert require_attempt(queue.state.runs[1])?.status == .Pending
+    assert activity(queue).is_empty() && queue.actions.is_empty()
+    let next = turn_ended(queue.state, "run-3", turn(.Completed), next_facts(queue, 6))?
+    assert next.state.runs[1].record.status == .Starting
+    assert next.state.runs[1].record.ordinal > queue.state.runs[1].record.ordinal
+    assert require_start(next)?.message.message_id == "wait"
+    assert activity(next)[0].ordinal > queue.state.runs[0].last_item
+    assert_commit(queue.state, next, 6)?
+}
+
+test "a_queue_edit_keeps_its_spaces_and_removal_finishes_the_pending_attempt" {
+    let state = queued_state()?
+    let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-5", text: " change " }
+    let result = command(state, edit, facts(6))?
+    let input = next_facts(result, 7)
+    assert input.messages[0].text == " change "
+    assert activity(result).is_empty()
+    let remove = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "run-5" }
+    let gone = command(result.state, remove, input)?
+    assert gone.state.runs[1].record.status == .Cancelled
+    assert gone.state.runs[1].record.completed_at == .Some(7)
+    assert require_attempt(gone.state.runs[1])?.status == .Cancelled
+    assert gone.state.threads[0].status == .Running
+    assert rejection(gone.state, remove, facts(8))?.error.details.reason == .NotQueued
+    assert_commit(result.state, gone, 7)?
+}
+
+test "queued_edits_check_the_limit_at_promotion_and_advance_past_a_bad_message" {
+    let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-5", text: copies("x", 120_001) }
+    let edited = command(queued_state()?, edit, facts(6))?
+    let more = command(edited.state, send_input("after", .Automatic), facts(7))?
+    let input = next_facts(edited, 8)
+    input.messages.push(raktar_messages.QueuedMessage { message_id: "after", text: " text ", created_at: 7 })
+    let result = turn_ended(more.state, "run-3", turn(.Completed), input)?
+    assert result.state.runs[1].record.status == .Failed
+    assert result.state.runs[2].record.status == .Starting
+    assert result.actions.len() == 1 && require_start(result)?.message.message_id == "after"
+    assert_commit(more.state, result, 8)?
+}
+
+test "queue_edits_reject_blank_text_unknown_runs_and_active_runs" {
+    let state = queued_state()?
+    let blank = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-5", text: " " }
+    assert rejection(state, blank, facts(6))?.error.tag == .InvalidRequest
+    let remove = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "run-3" }
+    assert rejection(state, remove, facts(6))?.error.details.reason == .NotQueued
+    let unknown = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "missing" }
+    assert rejection(state, unknown, facts(6))?.error.details.reason == .UnknownRun
+}

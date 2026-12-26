@@ -1,0 +1,156 @@
+namespace raktar_core
+
+test "a_caller_needs_a_live_thread_and_work_on_its_own_configured_provider" {
+    for body in [create_call(.None), caller_send("t"), stop_call("t", .None)] {
+        assert rejection(CoreState {}, body, facts(6))?.error.details.reason == .UnknownThread
+        assert rejection(idle_state()?, body, facts(6))?.error.details.reason == .InactiveCaller
+        let state = running_state()?
+        state.runs[0].record.provider_id = "other"
+        assert rejection(state, body, facts(6))?.error.details.reason == .InactiveCaller
+        state.threads[0].deleted_at = .Some(5)
+        assert rejection(state, body, facts(6))?.error.details.reason == .UnknownThread
+    }
+}
+
+test "unsupported_modes_narrow_the_limit_but_never_the_stored_target" {
+    let state = paired()?
+    let input = facts(6)
+    input.providers[0].modes = [.AskFirst, .AcceptEdits]
+    let result = command(state, create_call(.None), input)?
+    assert result.state.threads[2].permission_mode == .AskFirst
+    for body in [caller_send("other"), stop_call("other", .None)] {
+        let error = rejection(state, body, input)?
+        assert !error.storable && error.error.details.reason == .PermissionLimitExceeded
+        assert error.error.details.thread_id == .Some("other")
+        assert error.error.details.permission_limit == .Some(.AskFirst)
+        assert error.error.details.permission_mode == .Some(.RoutineActions)
+    }
+    let same = command(state, caller_send("t"), input)?
+    assert same.state.runs[1].record.status == .Queued
+    assert command(state, stop_call("t", .None), input)?.actions[0].kind() == .StopTurn
+}
+
+test "a_change_of_either_thread_can_block_a_call_at_commit" {
+    let state = paired()?
+    let input = facts(6)
+    for body in [caller_send("other"), stop_call("other", .None)] {
+        let plan = admitted(state, body, input)?
+        for change in [higher(), lowered()] {
+            let updated = command(state, change, input)?
+            let .Err(error) = try commit_call(updated.state, plan, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+            assert !error.storable && error.error.details.reason == .PermissionLimitExceeded
+            assert updated.state.pending.is_empty()
+        }
+    }
+}
+
+test "a_commit_rechecks_named_and_inherited_choices_against_the_new_limit" {
+    let state = running_state()?
+    for body in [create_call(.None), named_call(.None, .None, .Some(.AcceptEdits))] {
+        let plan = admitted(state, body, facts(5))?
+        let changed = command(state, lowered(), facts(6))?
+        let .Err(error) = try commit_call(changed.state, plan, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+        assert !error.storable && error.error.details.permission_limit == .Some(.AskFirst)
+        assert changed.state.threads.len() == 1
+    }
+}
+
+test "plan_only_does_not_allow_normal_work_and_wider_create_modes_also_fail" {
+    let state = paired()?
+    state.threads[0].work_style = .PlanOnly
+    let bad = rejection(state, caller_send("other"), facts(6))?
+    assert bad.error.details.reason == .PolicyLimitExceeded && !bad.storable
+    assert bad.error.details.work_style == .Some(.NormalWork) && bad.error.details.work_style_limit == .Some(.PlanOnly)
+    let wider = named_call(.None, .None, .Some(.Unrestricted))
+    assert rejection(state, wider, facts(6))?.error.details.reason == .PermissionLimitExceeded
+}
+
+test "a_new_thread_inherits_choices_and_its_first_message_keeps_the_sender" {
+    let state = running_state()?
+    let result = command(state, create_call(.Some("  First  ")), facts(5))?
+    let thread = result.state.threads[1]
+    assert thread.maker == .Agent && thread.title == "Child" && thread.project_id == "p"
+    assert thread.provider_id == "local" && thread.model == "plain"
+    assert thread.permission_mode == .RoutineActions && thread.work_style == .NormalWork
+    assert thread.status == .Preparing
+    let item = activity(result)[0]
+    assert item.body.maker == .Agent && item.body.sending_thread_id == .Some("t")
+    assert item.body.text == .Some("  First  ")
+    assert result.reply is .Some(.ToolCreateThread { thread_id: "thread-5", run_id: .Some("run-5"), .. })
+    let blank = command(state, create_call(.Some(" \t ")), facts(6))?
+    assert blank.state.threads[1].status == .Idle && blank.state.runs.len() == 1
+    assert_commit(state, result, 5)?
+}
+
+test "provider_and_model_must_be_paired_and_the_id_must_match_exactly" {
+    let state = running_state()?
+    let input = facts(5)
+    let only = named_call(.Some("local"), .None, .None)
+    assert rejection(state, only, input)?.error.tag == .InvalidRequest
+    let different = named_call(.Some("local"), .Some("Plain"), .None)
+    assert rejection(state, different, input)?.error.details.reason == .UnknownModel
+    let supported = named_call(.Some("second"), .Some("exact"), .Some(.AcceptEdits))
+    input.providers.push(ProviderFacts { provider_id: "second", models: ["exact"], modes: [.AskFirst] })
+    assert rejection(state, supported, input)?.error.tag == .InvalidRequest
+    input.providers[1].modes.clear()
+    assert command(state, supported, input)?.state.threads[1].provider_id == "second"
+    input.providers[1].enabled = false
+    assert rejection(state, supported, input)?.error.details.reason == .UnknownProvider
+}
+
+test "a_caller_send_trims_before_count_and_reactivates_a_retired_thread" {
+    let retired = command(paired()?, .RetireThread("other"), facts(6))?
+    let text = copies("𝄞", 60_000)
+    let result = command(retired.state, write_call("other", "  $text  ", .Queue), facts(7))?
+    assert result.events[0] is .ThreadReactivated(_)
+    assert require_start(result)?.message.text == text && require_start(result)?.message.maker == .Agent
+    assert require_start(result)?.message.sending_thread_id == .Some("t")
+    assert result.reply is .Some(.ToolSendMessage { outcome: .Started, run_id: "run-7", message_id: "message-7" })
+    for bad in [" ", "${text}x"] {
+        let cmd = write_call("other", bad, .Automatic)
+        assert rejection(retired.state, cmd, facts(7))?.error.tag == .InvalidRequest
+    }
+}
+
+test "a_caller_steers_only_a_running_turn_and_never_steers_after_stop" {
+    let state = paired()?
+    let steer = write_call("other", "New", .Steer)
+    assert rejection(state, steer, facts(6))?.error.details.reason == .SteerUnavailable
+    let sent = command(state, caller_send("other"), facts(6))?
+    assert rejection(sent.state, steer, facts(7))?.error.details.reason == .SteerUnavailable
+    let own = write_call("t", "Now", .Steer)
+    let restart = command(state, own, facts(7))?
+    assert restart.reply is .Some(.ToolSendMessage { outcome: .Steered, run_id: "run-3", .. })
+    let stop = command(state, .StopThread("t"), facts(6))?
+    assert rejection(stop.state, own, facts(7))?.error.details.reason == .StopRequested
+    let wait = command(stop.state, caller_send("t"), facts(7))?
+    assert wait.reply is .Some(.ToolSendMessage { outcome: .Queued, .. })
+    assert wait.state.runs[1].record.on_hold
+}
+
+test "a_caller_stop_preserves_its_mark_and_reason_and_rejects_a_deleted_target" {
+    let state = paired()?
+    let body = stop_call("other", .Some("done"))
+    let idle = command(state, body, facts(6))?
+    assert idle.reply is .Some(.ToolStopThread { run_id: .None, stop_requested: false })
+    let sent = command(state, caller_send("other"), facts(6))?
+    let stop = command(sent.state, body, facts(7))?
+    assert stop.reply is .Some(.ToolStopThread { run_id: .Some("run-6"), stop_requested: true })
+    assert stop.state.runs[1].record.stopped_by == .Some(.Agent)
+    assert stop.state.runs[1].record.stop_reason == .Some("done")
+    let deleted = command(state, .DeleteThread("other"), facts(6))?
+    assert rejection(deleted.state, body, facts(7))?.error.details.reason == .UnknownThread
+    assert rejection(state, stop_call("t", .Some(copies("𐐀", 1001))), facts(8))?.error.tag == .InvalidRequest
+    assert_commit(sent.state, stop, 7)?
+}
+
+test "the_mark_quotes_only_the_sender_and_keeps_commands_at_the_start" {
+    let marked = format_agent_message_text("source", "hello")
+    assert marked.contains("\"source\"") && marked.ends_with("\n\nhello")
+    for text in ["/list", "  /list", r#"$move"#, "€:1-Name", "  ¥管理_2", "£_one-2:more", r#"$20a"#] {
+        assert format_agent_message_text("source", text) == text
+    }
+    for text in [r#"$20"#, "€---::12", "£ name", "price", ""] {
+        assert format_agent_message_text("source", text) != text
+    }
+}

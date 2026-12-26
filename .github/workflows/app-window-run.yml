@@ -1,6 +1,17 @@
 name: App window run
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/app-window-run.yml"
+      - ".github/scripts/app-window-run.ps1"
+      - ".github/scripts/app-window-run/**"
   workflow_dispatch:
     inputs:
       short_run:
@@ -34,13 +45,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-window-run-${{ github.ref }}
-  cancel-in-progress: false
+  group: app-window-run-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   app-window-run:
     name: Run the app in a window
-    if: ${{ (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -56,10 +67,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server (debug)
         if: ${{ (inputs.profile || 'debug') == 'debug' }}
-        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture
+        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture --example window_picture_check
       - name: Build the app and the server (release)
         if: ${{ inputs.profile == 'release' }}
-        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent
+        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check
       - name: Run the app in a window
         shell: pwsh
         env:
@@ -78,7 +89,7 @@ jobs:
 
   app-window-run-linux:
     name: Run the app in a window on Linux
-    if: ${{ inputs.system == 'linux' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || inputs.system == 'linux' || inputs.system == 'both' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

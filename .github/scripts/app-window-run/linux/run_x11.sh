@@ -128,6 +128,7 @@ x11_drag_pointer() {
     local step_x=0 step_y=0 xn="$x0" yn="$y0"
     local xm=$(((x0 + x1) / 2))
     local ym=$(((y0 + y1) / 2))
+    local loc='' X='' Y='' SCREEN='' WINDOW=''
     if [ "$x1" -gt "$x0" ]; then
         step_x=4
     elif [ "$x1" -lt "$x0" ]; then
@@ -140,19 +141,42 @@ x11_drag_pointer() {
     fi
     xn=$((x0 + step_x))
     yn=$((y0 + step_y))
-    {
-        printf 'drag (%s,%s) -> (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xn" "$yn" "$xm" "$ym" "$x1" "$y1"
-        DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x0" "$y0" mousedown 1 2>&1
-        sleep 0.15
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xn" "$yn" 2>&1
-        sleep 0.25
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xm" "$ym" 2>&1
-        sleep 0.15
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x1" "$y1" 2>&1
-        sleep 0.20
-        DISPLAY="$X11_DISPLAY" xdotool mouseup 1 2>&1
-    } >> "$log_file" 2>&1
+    printf 'drag (%s,%s) -> (%s,%s) -> (%s,%s) -> (%s,%s)\n' "$x0" "$y0" "$xn" "$yn" "$xm" "$ym" "$x1" "$y1" >> "$log_file"
+    DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" >>"$log_file" 2>&1 || true
+    if ! DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x0" "$y0" mousedown 1 >>"$log_file" 2>&1; then
+        return 1
+    fi
+    sleep 0.15
+    if ! DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xn" "$yn" >>"$log_file" 2>&1; then
+        DISPLAY="$X11_DISPLAY" xdotool mouseup 1 >>"$log_file" 2>&1 || true
+        return 1
+    fi
+    sleep 0.25
+    if ! DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$xm" "$ym" >>"$log_file" 2>&1; then
+        DISPLAY="$X11_DISPLAY" xdotool mouseup 1 >>"$log_file" 2>&1 || true
+        return 1
+    fi
+    sleep 0.15
+    if ! DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$x1" "$y1" >>"$log_file" 2>&1; then
+        DISPLAY="$X11_DISPLAY" xdotool mouseup 1 >>"$log_file" 2>&1 || true
+        return 1
+    fi
+    sleep 0.20
+    if ! DISPLAY="$X11_DISPLAY" xdotool mouseup 1 >>"$log_file" 2>&1; then
+        return 1
+    fi
+    if ! loc="$(DISPLAY="$X11_DISPLAY" xdotool getmouselocation --shell 2>>"$log_file")"; then
+        return 1
+    fi
+    eval "$loc"
+    printf 'end_pointer=(%s,%s) expected=(%s,%s)\n' "${X:-}" "${Y:-}" "$x1" "$y1" >> "$log_file"
+    if [ -z "${X:-}" ] || [ -z "${Y:-}" ]; then
+        return 1
+    fi
+    if ! "$CHECK_VIEWS_BIN" drag-verdict stayed "$x1" "$y1" "$X" "$Y" >>"$log_file" 2>&1; then
+        return 1
+    fi
+    return 0
 }
 
 x11_window_is_maximized() {
@@ -205,26 +229,58 @@ x11_click_and_wait_home() {
 
 x11_check_move_and_maximize() {
     local win_id="$1" wx="$2" wy="$3" ww="$4" wh="$5"
-    local dx=40 drag_x=0 drag_y=0 geom='' nx=0 ny=0 nw=0 nh=0 ok=0
+    local pts='' free_x=0 free_y=0 ctrl_x=0 ctrl_y=0 dx=0 dy=0 geom='' nx=0 ny=0 nw=0 nh=0 verdict='' ok=0
 
-    if [ "$wx" -ge 50 ]; then
-        dx=-40
-    fi
-    drag_x=$((wx + ww / 2))
-    drag_y=$((wy + 18))
     : > "$LOG_DIR/x11-move-max.log"
-    x11_drag_pointer "$win_id" "$drag_x" "$drag_y" $((drag_x + dx)) "$drag_y" "$LOG_DIR/x11-move-max.log"
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-move-max.log")"; then
+        failure_add 'X11 openbox: could not compute top-bar drag points.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+    if ! x11_drag_pointer "$win_id" "$free_x" "$free_y" $((free_x + dx)) $((free_y + dy)) "$LOG_DIR/x11-move-max.log"; then
+        summary_add '- X11 openbox top-bar free drag pointer command failed.'
+        failure_add 'X11 openbox: xdotool failed during top-bar free drag.'
+        return 1
+    fi
     sleep 0.5
     if geom="$(x11_window_geometry "$win_id")"; then
         read -r nx ny nw nh <<< "$geom"
-        if [ "$nx" -ne "$wx" ] || [ "$ny" -ne "$wy" ]; then
-            summary_add "- X11 openbox top-bar drag moved window from ($wx,$wy) to ($nx,$ny)."
+        if verdict="$("$CHECK_VIEWS_BIN" drag-verdict moved "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+            summary_add "- X11 openbox top-bar drag moved window ($verdict)."
             wx="$nx"
             wy="$ny"
             ww="$nw"
             wh="$nh"
+            if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-move-max.log")"; then
+                failure_add 'X11 openbox: could not compute control drag points.'
+                return 1
+            fi
+            read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+            if ! x11_drag_pointer "$win_id" "$ctrl_x" "$ctrl_y" $((ctrl_x + dx)) $((ctrl_y + dy)) "$LOG_DIR/x11-move-max.log"; then
+                summary_add '- X11 openbox top-bar control drag pointer command failed.'
+                failure_add 'X11 openbox: xdotool failed during top-bar control drag.'
+                return 1
+            fi
+            sleep 0.5
+            if geom="$(x11_window_geometry "$win_id")"; then
+                read -r nx ny nw nh <<< "$geom"
+                if verdict="$("$CHECK_VIEWS_BIN" drag-verdict stayed "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+                    summary_add "- X11 openbox top-bar control drag (08 B11, A5) kept window ($verdict)."
+                else
+                    summary_add "- X11 openbox top-bar control drag moved window ($verdict)."
+                    failure_add 'X11 openbox: top-bar control drag moved the window.'
+                    wx="$nx"
+                    wy="$ny"
+                    ww="$nw"
+                    wh="$nh"
+                    ok=1
+                fi
+            else
+                failure_add 'X11 openbox: could not read window geometry after control drag.'
+                return 1
+            fi
         else
-            summary_add "- X11 openbox top-bar drag did not move window from ($wx,$wy)."
+            summary_add "- X11 openbox top-bar drag did not move window ($verdict)."
             failure_add 'X11 openbox: top-bar free-space drag did not move the window.'
             ok=1
         fi
@@ -233,17 +289,27 @@ x11_check_move_and_maximize() {
         return 1
     fi
 
-    drag_x=$((wx + ww / 2))
-    drag_y=$((wy + 18))
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-move-max.log")"; then
+        failure_add 'X11 openbox: could not compute top-bar double-click point.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
     {
-        printf 'double_click=(%s,%s)\n' "$drag_x" "$drag_y"
+        printf 'double_click=(%s,%s)\n' "$free_x" "$free_y"
         DISPLAY="$X11_DISPLAY" xdotool windowactivate --sync "$win_id" 2>&1 || true
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$drag_x" "$drag_y" click --repeat 2 --delay 80 1 2>&1
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$free_x" "$free_y" click --repeat 2 --delay 80 1 2>&1
     } >> "$LOG_DIR/x11-move-max.log" 2>&1
     sleep 0.8
     if x11_window_is_maximized "$win_id"; then
         summary_add '- X11 openbox top-bar double click maximized the window.'
-        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$drag_x" "$drag_y" click --repeat 2 --delay 80 1 >>"$LOG_DIR/x11-move-max.log" 2>&1 || true
+        if geom="$(x11_window_geometry "$win_id")"; then
+            read -r nx ny nw nh <<< "$geom"
+            if pts="$("$CHECK_VIEWS_BIN" drag-points "$nx" "$ny" "$nw" "$nh" 96 2>>"$LOG_DIR/x11-move-max.log")"; then
+                read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+            fi
+        fi
+        printf 'second_double_click=(%s,%s)\n' "$free_x" "$free_y" >> "$LOG_DIR/x11-move-max.log"
+        DISPLAY="$X11_DISPLAY" xdotool mousemove --sync "$free_x" "$free_y" click --repeat 2 --delay 80 1 >>"$LOG_DIR/x11-move-max.log" 2>&1 || true
         sleep 0.8
         if x11_window_is_maximized "$win_id"; then
             summary_add '- X11 openbox second double click did not clear maximized state.'

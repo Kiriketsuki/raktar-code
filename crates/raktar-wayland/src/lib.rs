@@ -12,6 +12,7 @@
 //!
 //! The crate is empty on Windows and macOS.
 
+#[cfg(any(test, target_os = "linux"))]
 mod token;
 
 #[cfg(target_os = "linux")]

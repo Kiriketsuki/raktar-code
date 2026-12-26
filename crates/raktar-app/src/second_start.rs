@@ -194,60 +194,52 @@ fn main_window_handles(cx: &App) -> Vec<WindowHandle<MainWindow>> {
 fn activate_main_windows(
     cx: &mut App,
     handles: &[WindowHandle<MainWindow>],
-    token: Option<ActivationToken>,
+    mut token: Option<ActivationToken>,
 ) {
-    let mut token_used = false;
     for handle in handles {
         let _ = handle.update(cx, |_view, window, cx| {
-            let activated = if !token_used {
-                token
-                    .as_ref()
-                    .is_some_and(|tok| try_activate_wayland_window(window, cx, tok))
-            } else {
-                false
-            };
-            if activated {
-                token_used = true;
-            } else {
-                window.activate_window();
+            if let Some(tok) = token.take() {
+                try_activate_wayland_window(window, cx, &tok);
             }
+            window.activate_window();
         });
     }
     cx.activate(true);
 }
 
 #[cfg(target_os = "linux")]
-fn try_activate_wayland_window(window: &gpui::Window, cx: &App, token: &ActivationToken) -> bool {
+fn try_activate_wayland_window(window: &gpui::Window, cx: &App, token: &ActivationToken) {
     if crate::window_frame::window_system_for_app(cx)
         != Some(crate::window_frame_rule::WindowSystem::Wayland)
     {
-        return false;
+        return;
     }
     let Ok(window_handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
         crate::app_log_writer::log_event(
             "second_start_wayland_activate",
             &[("result", "no_window_handle")],
         );
-        return false;
+        return;
     };
     let Ok(display_handle) = raw_window_handle::HasDisplayHandle::display_handle(window) else {
         crate::app_log_writer::log_event(
             "second_start_wayland_activate",
             &[("result", "no_display_handle")],
         );
-        return false;
+        return;
     };
     match raktar_wayland::activate_window(window_handle, display_handle, token.as_str()) {
         Ok(()) => {
-            crate::app_log_writer::log_event("second_start_wayland_activate", &[("result", "ok")]);
-            true
+            crate::app_log_writer::log_event(
+                "second_start_wayland_activate",
+                &[("result", "sent")],
+            );
         }
         Err(error) => {
             crate::app_log_writer::log_event(
                 "second_start_wayland_activate",
                 &[("result", wayland_error_tag(error))],
             );
-            false
         }
     }
 }
@@ -266,13 +258,7 @@ fn wayland_error_tag(error: raktar_wayland::ActivateError) -> &'static str {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn try_activate_wayland_window(
-    _window: &gpui::Window,
-    _cx: &App,
-    _token: &ActivationToken,
-) -> bool {
-    false
-}
+fn try_activate_wayland_window(_window: &gpui::Window, _cx: &App, _token: &ActivationToken) {}
 
 fn ensure_data_folder(state_home: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();

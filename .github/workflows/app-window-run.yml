@@ -128,6 +128,7 @@ jobs:
             scrot \
             sway \
             labwc \
+            fuzzel \
             wlr-randr \
             wlrctl \
             grim \

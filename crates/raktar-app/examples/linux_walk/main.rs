@@ -21,6 +21,8 @@ mod walk_open_points;
 mod walk_scale;
 mod walk_second_start_trial;
 mod walk_steps;
+mod walk_sway_trial;
+mod walk_token_leak;
 
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -30,8 +32,9 @@ use std::process::ExitCode;
 use crate::backend::{BackendConfig, BackendKind, DisplayBackend};
 use crate::image::RgbImage;
 use crate::walk_scale::{ScaleConfig, run_scale_check};
-use crate::walk_second_start_trial::{SwayTrialConfig, run_sway_second_start_trial};
 use crate::walk_steps::{WalkConfig, run_walk};
+use crate::walk_sway_trial::{SwayTrialConfig, run_sway_second_start_trial};
+use crate::walk_token_leak::{TokenLeakConfig, run_token_leak_check};
 
 const EXIT_OK: u8 = 0;
 const EXIT_FAILED: u8 = 1;
@@ -51,6 +54,7 @@ fn run_cli(args: &[String]) -> u8 {
         "walk" => run_walk_cli(rest),
         "scale" => run_scale_cli(rest),
         "sway-second-start" => run_sway_second_start_cli(rest),
+        "check-token-leak" => run_token_leak_cli(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             print_usage();
@@ -77,6 +81,8 @@ struct CliFlags {
     fake_agent_bin: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     work_dir: Option<PathBuf>,
+    token_dir: Option<PathBuf>,
+    scan_dir: Option<PathBuf>,
     display: Option<String>,
     wayland_display: Option<String>,
     sway_sock: Option<String>,
@@ -116,6 +122,8 @@ fn apply_flag(flags: &mut CliFlags, key: &str, val: &str) -> Result<(), String> 
         "--fake-agent-bin" => flags.fake_agent_bin = Some(PathBuf::from(val)),
         "--out-dir" => flags.out_dir = Some(PathBuf::from(val)),
         "--work-dir" => flags.work_dir = Some(PathBuf::from(val)),
+        "--token-dir" => flags.token_dir = Some(PathBuf::from(val)),
+        "--scan-dir" => flags.scan_dir = Some(PathBuf::from(val)),
         "--display" => flags.display = Some(val.to_string()),
         "--wayland-display" => flags.wayland_display = Some(val.to_string()),
         "--sway-sock" => flags.sway_sock = Some(val.to_string()),
@@ -245,6 +253,35 @@ fn run_sway_second_start_cli(args: &[String]) -> u8 {
         app_bin,
         server_bin,
         out_dir,
+        work_dir,
+    });
+    finalize_cli_output(
+        &report.summary,
+        &report.failures,
+        flags.summary_file.as_deref(),
+        flags.failures_file.as_deref(),
+    )
+}
+
+fn run_token_leak_cli(args: &[String]) -> u8 {
+    let flags = match parse_flags(args) {
+        Ok(f) => f,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return EXIT_USAGE;
+        }
+    };
+    let (Some(token_dir), Some(scan_dir), Some(work_dir)) = (
+        flags.token_dir.clone(),
+        flags.scan_dir.clone(),
+        flags.work_dir.clone(),
+    ) else {
+        eprintln!("missing required check-token-leak arguments");
+        return EXIT_USAGE;
+    };
+    let report = run_token_leak_check(&TokenLeakConfig {
+        token_dir,
+        scan_dir,
         work_dir,
     });
     finalize_cli_output(

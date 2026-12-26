@@ -248,7 +248,10 @@ fn b57_activation_token_never_appears_in_debug_or_log_line() {
     let secret = "secret-wayland-token-998877";
     let token = ActivationToken::parse(secret).expect("valid token");
     let debug = format!("{token:?}");
-    let log_line = format_event_line("second_start_show", &[("token", "present")]);
+    let show_line = format_event_line("second_start_show", &[("token", "present")]);
+    let activate_line = format_event_line("second_start_wayland_activate", &[("result", "sent")]);
     assert!(!debug.contains(secret));
-    assert!(!log_line.contains(secret));
+    assert!(!show_line.contains(secret));
+    assert!(!activate_line.contains(secret));
+    assert!(activate_line.contains("result=sent"));
 }

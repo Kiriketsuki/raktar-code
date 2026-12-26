@@ -21,7 +21,11 @@ use crate::store_probe::{
 };
 use crate::walk_lifecycle::{SecondStartVerdict, evaluate_second_start};
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale, expected_window_size};
-use crate::walk_second_start_trial::{LaunchProbe, build_token_probe_script, parse_launch_probe};
+use crate::walk_second_start_trial::{
+    LaunchProbe, TokenProbeScriptConfig, build_desktop_entry, build_token_probe_script,
+    check_thread_texts_cleared, parse_launch_probe,
+};
+use crate::walk_token_leak::{bytes_contain_subslice, scan_files_for_tokens};
 use crate::window_checks::LIGHT_PANEL;
 
 pub(crate) const DARK_INK: Rgb = Rgb {
@@ -450,17 +454,64 @@ fn token_probe_parser_and_script_never_print_the_token_value() {
     assert!(parse_launch_probe("bad", "exit_code=0").is_err());
     assert!(parse_launch_probe("token_present=true", "bad").is_err());
 
-    let script = build_token_probe_script(
-        std::path::Path::new("/tmp/raktar"),
-        std::path::Path::new("/tmp/data"),
-        "wayland-0",
-        std::path::Path::new("/tmp/rt"),
-        None,
-        std::path::Path::new("/tmp/token.txt"),
-        std::path::Path::new("/tmp/exit.txt"),
-    );
+    let script = build_token_probe_script(&TokenProbeScriptConfig {
+        app_bin: std::path::Path::new("/tmp/raktar"),
+        data_home: std::path::Path::new("/tmp/data"),
+        wayland_display: "wayland-0",
+        runtime_dir: std::path::Path::new("/tmp/rt"),
+        path_override: None,
+        token_probe_file: std::path::Path::new("/tmp/token.txt"),
+        token_capture_file: std::path::Path::new("/tmp/private/labwc.token"),
+        exit_probe_file: std::path::Path::new("/tmp/exit.txt"),
+        stdout_log: std::path::Path::new("/tmp/out.log"),
+        stderr_log: std::path::Path::new("/tmp/err.log"),
+    });
     assert!(script.contains("token_present=true"));
     assert!(script.contains("token_present=false"));
+    assert!(script.contains("umask 077"));
+    assert!(script.contains("/tmp/private/labwc.token"));
     assert!(!script.contains("echo \"$XDG_ACTIVATION_TOKEN\""));
-    assert!(!script.contains("printf '%s' \"$XDG_ACTIVATION_TOKEN\""));
+
+    let desktop = build_desktop_entry(std::path::Path::new("/tmp/labwc-second-start.sh"));
+    assert!(desktop.contains("Type=Application"));
+    assert!(desktop.contains("Exec=/tmp/labwc-second-start.sh"));
+    assert!(!desktop.contains("StartupNotify"));
+}
+
+#[test]
+fn thread_texts_clear_and_token_leak_scan_helpers() {
+    assert!(check_thread_texts_cleared(r#"{"version":1,"data":{}}"#, "keep-750").is_ok());
+    assert!(
+        check_thread_texts_cleared(r#"{"version":1,"data":{"t1":{"text":""}}}"#, "keep-750")
+            .is_ok()
+    );
+    assert!(
+        check_thread_texts_cleared(
+            r#"{"version":1,"data":{"t1":{"text":"keep-750"}}}"#,
+            "keep-750"
+        )
+        .is_err()
+    );
+
+    assert!(bytes_contain_subslice(b"abc-secret-xyz", b"secret"));
+    assert!(!bytes_contain_subslice(b"abc-clean-xyz", b"secret"));
+    assert!(!bytes_contain_subslice(b"short", b"longer-needle"));
+    assert!(!bytes_contain_subslice(b"abc", b""));
+
+    let dir = std::env::temp_dir().join(format!("raktar-leak-scan-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let clean_file = dir.join("clean.log");
+    let dirty_file = dir.join("dirty.log");
+    std::fs::write(&clean_file, b"event=second_start_show token=present\n").expect("write clean");
+    std::fs::write(&dirty_file, b"leaked real-token-value-750 here\n").expect("write dirty");
+    let needles = vec![b"real-token-value-750".to_vec()];
+    assert_eq!(
+        scan_files_for_tokens(&[clean_file.clone()], &needles),
+        Ok(1)
+    );
+    let hits = scan_files_for_tokens(&[clean_file, dirty_file.clone()], &needles)
+        .expect_err("expected leak hit");
+    assert_eq!(hits, vec![dirty_file.display().to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

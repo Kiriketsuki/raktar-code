@@ -1,0 +1,62 @@
+namespace raktar_store
+
+test "one session publishes only committed generations and acknowledges each request in order" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("session.db")?
+        let invalid = sample("invalid")
+        invalid.events.push(event("first-a", "one"))
+        let changes = Commit {
+            command: command("remove"),
+            changes: [.Delete { kind: "activity", key: "a" }],
+        }
+        let session = Observe { requests: [
+            .Commit(sample("a")), .Commit(sample("a")), .Commit(invalid),
+            .ReadModel { kind: "activity", key: "a" }, .Commit(changes), .Cursor,
+        ] }
+        open(path, 1, mut session)?
+        assert session.published.len() == 3
+        assert session.published[0].generation == 0
+        assert session.published[1].generation == 1
+        assert session.published[2].generation == 2
+        assert session.counts == [0u64, 1u64, 0u64]
+        assert session.results.len() == 6
+        assert session.results[0] is .Ok(.Outcome(first)) && !first.repeated
+        assert session.results[1] is .Ok(.Outcome(second)) && second.repeated
+        assert session.results[2] is .Err(.Database(.UniqueViolation | .Constraint))
+        assert session.results[3] is .Ok(.Model(.Some(model))) && model.key == "a"
+        assert session.results[4] is .Ok(.Outcome(removed)) && removed.cursor.generation == 2
+        assert session.results[5] is .Ok(.Cursor(c)) && c == session.published[2]
+        let next = Observe { requests: [.Cursor, .LatestSequence, .LatestStreamSequence("one")] }
+        open(path, 2, mut next)?
+        assert next.published[0] == session.published[2]
+        assert next.counts[0] == 0
+        assert next.results[1] is .Ok(.Number(2))
+        assert next.results[2] is .Ok(.Number(2))
+    }
+}
+
+test "a store reopens running work before any request and preserves the original command record" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("restart-session.db")?
+        let before = Observe { requests: [
+            .Commit(sample("start")), .Claim { thread: "one", owner: "worker", now_ms: 80 },
+            .SpendProof { proof_id: "proof", now_secs: 10 },
+        ] }
+        open(path, 10, mut before)?
+        assert before.results[1] is .Ok(.Action(.Some(row))) && row.status == "running"
+        assert before.results[2] is .Ok(.Spent(true))
+        let after = Observe { requests: [
+            .ReadAction("work-start"), .ReadCommand("start"),
+            .SpendProof { proof_id: "proof", now_secs: 11 },
+        ] }
+        open(path, 83, mut after)?
+        assert after.requeued == 1
+        assert after.results[0] is .Ok(.Action(.Some(row))) && row.status == "pending"
+        assert after.results[1] is .Ok(.Command(.Some(record))) && record.outcome_sequence == 2
+        assert after.results[2] is .Ok(.Spent(false))
+    }
+}

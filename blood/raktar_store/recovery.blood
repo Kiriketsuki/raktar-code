@@ -1,0 +1,78 @@
+namespace raktar_store
+
+@derive(Copy, Eq)
+pub struct Recovery {
+    pub requeued: i64,
+    pub cancelled: i64,
+    pub unreadable: i64,
+}
+
+priv const REQUEUE: str = """
+    UPDATE follow_up_actions SET status='pending',owner=NULL,updated_at=?,available_at=?
+    WHERE is_repeatable=1 AND status='running'
+    """
+
+priv const CANCEL_OLD: str = """
+    UPDATE follow_up_actions SET status='cancelled',owner=NULL,updated_at=?,completed_at=?,
+        cancel_reason='The previous process ended.'
+    WHERE is_repeatable=0 AND status IN ('running','pending')
+    """
+
+priv fn reset_actions(now_ms: i64) -> Recovery needs { sql.Db } fails { sql.Error } {
+    Recovery {
+        requeued: sql.exec(REQUEUE, [sql.int(now_ms), sql.int(now_ms)])?,
+        cancelled: sql.exec(CANCEL_OLD, [sql.int(now_ms), sql.int(now_ms)])?,
+        unreadable: 0,
+    }
+}
+
+priv struct Unreadable {
+    id: str,
+    error: str,
+}
+
+priv const PENDING_BATCH: str = """
+    SELECT * FROM follow_up_actions
+    WHERE is_repeatable=1 AND status IN ('pending','running') AND enqueue_seq>?
+    ORDER BY enqueue_seq LIMIT ?
+    """
+
+// The session can decode domain requests. Gather its decisions before taking the write lock.
+priv fn inspect_actions<S: ?Discard + Session>(session: S) -> Vec<Unreadable> needs { sql.Db } fails { sql.Error } {
+    let issues: Vec<Unreadable> = []
+    let last = 0i64
+    loop {
+        let batch = sql.query_as<Action>(PENDING_BATCH, [sql.int(last), sql.int(PAGE_ROWS.to_i64())])?
+        if batch.is_empty() { break }
+        for row in batch {
+            if session.action_error(row) is .Some(error) {
+                issues.push(Unreadable { id: row.action_id.clone(), error: error.clone() })
+            }
+            last = row.enqueue_seq
+        }
+    }
+    move issues
+}
+
+priv const FAIL_UNREADABLE: str = """
+    UPDATE follow_up_actions SET status='failed',owner=NULL,updated_at=?,completed_at=?,last_error=?
+    WHERE action_id=? AND status='pending' AND is_repeatable=1
+    """
+
+priv fn recover_checked(now_ms: i64, issues: Vec<Unreadable>) -> Recovery needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        provide { sql.InTx(tx.id()) } {
+            let counts = reset_actions(now_ms)?
+            for issue in issues {
+                counts.unreadable += sql.exec(FAIL_UNREADABLE, [
+                    sql.int(now_ms), sql.int(now_ms), sql.text(issue.error), sql.text(issue.id),
+                ])?
+            }
+            counts
+        }
+    }?
+}
+
+pub fn recover_on_startup(now_ms: i64) -> Recovery needs { sql.Db } fails { StoreError } {
+    try { recover_checked(now_ms, [])? } catch { e => fail database_error(e) }
+}

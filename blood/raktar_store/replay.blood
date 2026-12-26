@@ -1,0 +1,62 @@
+namespace raktar_store
+
+priv const PROOF_LIFETIME_SECS: i64 = 86_400
+priv const SPEND: str = """
+    INSERT INTO dpop_used_proofs(proof_id,expires_at) VALUES(?,?)
+    ON CONFLICT(proof_id) DO NOTHING
+    """
+
+pub fn spend_dpop_proof(proof_id: str, now_secs: i64) -> bool needs { sql.Db } fails { StoreError } {
+    if blank(proof_id) || now_secs > std.i64.MAX - PROOF_LIFETIME_SECS { fail .InvalidRequest }
+    try {
+        sql.exec(SPEND, [sql.text(proof_id), sql.int(now_secs + PROOF_LIFETIME_SECS)])? == 1
+    } catch { e => fail database_error(e) }
+}
+
+pub fn purge_expired_dpop_proofs(now_secs: i64) -> i64 needs { sql.Db } fails { StoreError } {
+    try {
+        sql.exec("DELETE FROM dpop_used_proofs WHERE expires_at<=?", [sql.int(now_secs)])?
+    } catch { e => fail database_error(e) }
+}
+
+pub struct RepeatKey {
+    pub credential_id: str,
+    pub operation: str,
+    pub repeat_id: str,
+}
+
+@derive(sql.Row)
+priv struct RepeatRecord {
+    target: str,
+    stored_reply: str,
+}
+
+priv const REMEMBER: str = """
+    INSERT INTO tool_repeat_records(credential_id,operation,repeat_id,target,stored_reply)
+    VALUES(?,?,?,?,?) ON CONFLICT(credential_id,operation,repeat_id) DO NOTHING
+    """
+
+priv const RECALL: str = """
+    SELECT target,stored_reply FROM tool_repeat_records
+    WHERE credential_id=? AND operation=? AND repeat_id=?
+    """
+
+pub fn remember_repeat(key: RepeatKey, target: str, reply: str) -> str needs { sql.Db } fails { StoreError } {
+    if blank(key.credential_id) || blank(key.operation) || blank(target) { fail .InvalidRequest }
+    let id = checked_id(key.repeat_id)?
+    let record = try {
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } {
+                let _ = sql.exec(REMEMBER, [
+                    sql.text(key.credential_id), sql.text(key.operation), sql.text(id),
+                    sql.text(target), sql.text(reply),
+                ])?
+                sql.query_one<RepeatRecord>(RECALL, [
+                    sql.text(key.credential_id), sql.text(key.operation), sql.text(id),
+                ])?
+            }
+        }?
+    } catch { e => fail database_error(e) }
+    if record.target != target { fail .Conflict }
+    move record.stored_reply
+}

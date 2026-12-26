@@ -1,0 +1,115 @@
+namespace raktar_store
+
+test "empty ranges report the current sequence and return no events" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let empty = read_events(EventRange {})?
+        assert empty.events.is_empty() && empty.latest_sequence == 0
+        assert latest_stream_sequence("missing")? == 0
+        assert projection_position()? == 0 && replay_boundary()? == 0
+        let _ = commit(sample("cmd"))?
+        let past = read_events(EventRange { start_seq: 2 })?
+        assert past.events.is_empty() && past.latest_sequence == 2
+        assert read_events(EventRange { start_seq: 3 })?.events.is_empty()
+        assert read_events(EventRange { limit: .Some(0) })?.events.is_empty()
+        assert (try read_events(EventRange { limit: .Some(-1) })) is .Err(.InvalidRequest)
+    }
+}
+
+test "event ranges combine an exclusive start and inclusive end with stream type command and limit" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(sample("a"))?
+        let input = sample("b")
+        input.events.push(event("other", "two"))
+        input.events.push(event("changed", "one"))
+        input.events[3].event_type = "other"
+        let _ = commit(input)?
+        let filter = EventRange {
+            start_seq: 1, end_seq: .Some(6), stream: .Some("one"),
+            event_type: .Some("renamed"), command_id: .Some(" b "),
+        }
+        let found = read_events(filter)?
+        assert found.events.len() == 2
+        assert found.events[0].seq == 3 && found.events[1].seq == 4
+        assert found.latest_sequence == 6
+        assert found.events[1].stream_position == 4
+        filter.limit = .Some(1)
+        assert read_events(filter)?.events[0].seq == 3
+        filter.end_seq = .Some(2)
+        assert read_events(filter)?.events.is_empty()
+        let one = read_events(EventRange { start_seq: 4, end_seq: .Some(5) })?
+        assert one.events.len() == 1 && one.events[0].stream == "two"
+        assert one.events[0].stream_position == 1
+        assert latest_stream_sequence("two")? == 5
+        assert latest_stream_sequence("one")? == 6
+    }
+}
+
+test "model upserts replace every field and deletes leave other kinds intact" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let first = sample("a")
+        let other = model("a", "one", 20)
+        other.kind = "run"
+        first.changes.push(.Upsert(other))
+        let _ = commit(first)?
+        let changed = model("a", "two", 25)
+        changed.updated_at = 100
+        changed.record_text = "changed"
+        let _ = commit(Commit { command: command("b"), changes: [.Upsert(changed.clone())] })?
+        assert read_model("activity", "a")? == .Some(changed.clone())
+        assert thread_models("activity", "one")?.is_empty()
+        let removal = ModelChange.Delete { kind: "activity", key: "a" }
+        let _ = commit(Commit { command: command("c"), changes: [removal] })?
+        assert read_model("activity", "a")? is .None
+        assert read_model("run", "a")? is .Some(row) && row.place == 20
+    }
+}
+
+test "ordered model reads use the thread index and page below a cursor" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("page.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            let _ = commit(Commit {
+                command: command("cmd"),
+                changes: [
+                    .Upsert(model("z", "one", 10)), .Upsert(model("a", "one", 20)),
+                    .Upsert(model("y", "one", 30)), .Upsert(model("c", "one", 40)),
+                    .Upsert(model("x", "two", 29)),
+                ],
+            })?
+            let list = list_models("activity")?
+            assert list.len() == 5
+            assert list[0].key == "a" && list[4].key == "z"
+            let thread = thread_models("activity", "one")?
+            assert thread.len() == 4 && thread[0].key == "c"
+            let page = page_models("activity", "one", 40, 2)?
+            assert page.len() == 2
+            assert page[0].key == "y" && page[1].key == "a"
+            assert page_models("activity", "one", 10, 2)?.is_empty()
+        }
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let page = db.query_params(PAGE_SQL, [
+            bsqlite.OwnedVal.text("activity"), bsqlite.OwnedVal.text("one"), .Int(40), .Int(2),
+        ])?
+        assert page.outcome.plan is .IndexRange | .IndexEq | .IndexScan
+        assert page.len() == 2
+    }
+}
+
+test "long record text and quoted keys stay intact" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let item = model("key' or '1'='1", "one", 1)
+        for _ in 0..15 { item.record_text.push(item.record_text.clone()) }
+        let _ = commit(Commit { command: command("cmd"), changes: [.Upsert(item.clone())] })?
+        let rows = list_models("activity")?
+        assert rows.len() == 1 && rows[0].record_text == item.record_text
+        assert read_model("activity", "other")? is .None
+    }
+}

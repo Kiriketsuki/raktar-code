@@ -1,0 +1,54 @@
+namespace raktar_store
+
+priv fn start_and_leave() needs { sql.Db } fails { StoreError } {
+    let local = action("local", "steer_turn")
+    local.is_repeatable = false
+    let pending = action("pending", "answer_request")
+    pending.is_repeatable = false
+    queue_for("one", [action("safe", "start_turn"), pending])?
+    queue_for("two", [local])?
+    queue_for("three", [action("done", "answer_request"), action("bad", "other"), action("off", "release")])?
+    queue_for("four", [action("wait", "answer_request")])?
+    let _ = claimed("one", "old", 80)?
+    let _ = claimed("two", "old", 80)?
+    let _ = claimed("three", "old", 80)?
+    complete_action("done", "old", 81)?
+    mark_action_unreadable("bad", .None, "unknown", 81)?
+    cancel_action("off", .None, "closed", 81)?
+    let _ = claimed("four", "old", 80)?
+    fail_action("wait", "old", "retry", 85)?
+}
+
+test "startup requeues running repeatable work and cancels old process work only once" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("restart.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            start_and_leave()?
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            let result = recover_on_startup(100)?
+            assert result.requeued == 1 && result.cancelled == 2
+            let safe = saved_action("safe")?
+            assert safe.status == "pending" && safe.owner is .None && safe.attempt_count == 1
+            assert safe.available_at == 100
+            for id in ["local", "pending"] {
+                let row = saved_action(id)?
+                assert row.status == "cancelled" && row.owner is .None && row.cancel_reason.is_some()
+            }
+            assert saved_action("done")?.status == "succeeded"
+            assert saved_action("bad")?.status == "failed"
+            assert saved_action("off")?.cancel_reason == .Some("closed")
+            assert saved_action("wait")?.available_at == 185
+            assert saved_action("wait")?.last_error == .Some("retry")
+            let again = recover_on_startup(150)?
+            assert again.requeued == 0 && again.cancelled == 0
+            assert (try complete_action("safe", "old", 151)) is .Err(.LostOwnership)
+            assert claimed("one", "new", 152)?.attempt_count == 2
+            assert (try fail_action("safe", "old", "stale", 153)) is .Err(.LostOwnership)
+            assert saved_action("safe")?.owner == .Some("new")
+        }
+    }
+}

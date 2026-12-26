@@ -6,7 +6,7 @@ set -euo pipefail
 write_labwc_config() {
     local cfg_dir="$1"
     mkdir -p "$cfg_dir"
-    cat > "$cfg_dir/rc.xml" <<'EOF'
+    cat <<'EOF' > "$cfg_dir/rc.xml"
 <?xml version="1.0"?>
 <labwc_config>
   <core>
@@ -71,6 +71,9 @@ run_wayland_walk_session() {
     mkdir -p "$wl_runtime"
     chmod 700 "$wl_runtime"
     write_labwc_config "$wl_cfg"
+    summary_add "- labwc version: $(labwc --version 2>&1 | head -n 1 || printf 'unknown')"
+    summary_add "- fuzzel version: $(fuzzel --version 2>&1 | head -n 1 || printf 'unknown')"
+    summary_add '- labwc settings: decoration=client placement=center serverDecoration=no'
 
     (
         unset DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -100,6 +103,50 @@ run_wayland_walk_session() {
         --app-bin "$app_bin" \
         --server-bin "$SERVER_BIN" \
         --fake-agent-bin "$FAKE_AGENT_BIN" \
+        --out-dir "$OUT_DIR" \
+        --work-dir "$WORK_ROOT" \
+        --summary-file "$SUMMARY_PATH" \
+        --failures-file "$FAILURES_PATH" || rc=$?
+
+    cleanup_all
+    return "$rc"
+}
+
+run_sway_second_start_session() {
+    local app_bin="$1"
+    local wl_runtime="$WORK_ROOT/sway-second-start-runtime"
+    local sway_conf="$WORK_ROOT/sway-second-start.conf"
+    local comp_rc=0 rc=0
+
+    WAYLAND_SOCKET_NAME=''
+    WAYLAND_SWAY_SOCK=''
+    mkdir -p "$wl_runtime"
+    chmod 700 "$wl_runtime"
+    printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\nfocus_on_window_activation focus\nfor_window [app_id="raktar-code"] floating enable\n' > "$sway_conf"
+    summary_add "- sway version: $(sway --version 2>&1 | head -n 1 || printf 'unknown')"
+    summary_add '- sway settings: focus_on_window_activation=focus floating=enable default_border=none'
+
+    (
+        unset DISPLAY DBUS_SESSION_BUS_ADDRESS
+        export XDG_RUNTIME_DIR="$wl_runtime" XDG_SESSION_TYPE='wayland'
+        export WLR_BACKENDS='headless' WLR_LIBINPUT_NO_DEVICES='1' WLR_RENDERER='pixman'
+        exec sway -c "$sway_conf" -d
+    ) >"$LOG_DIR/sway-second-start-compositor.log" 2>&1 &
+    ACTIVE_SWAY_PID=$!
+
+    wayland_wait_for_compositor "$wl_runtime" "$ACTIVE_SWAY_PID" || comp_rc=$?
+    if [ "$comp_rc" -ne 0 ]; then
+        failure_add "Sway second-start check: headless sway did not start (rc=$comp_rc)."
+        cleanup_all
+        return 1
+    fi
+
+    "$LINUX_WALK_BIN" sway-second-start \
+        --wayland-display "$WAYLAND_SOCKET_NAME" \
+        --sway-sock "$WAYLAND_SWAY_SOCK" \
+        --runtime-dir "$wl_runtime" \
+        --app-bin "$app_bin" \
+        --server-bin "$SERVER_BIN" \
         --out-dir "$OUT_DIR" \
         --work-dir "$WORK_ROOT" \
         --summary-file "$SUMMARY_PATH" \

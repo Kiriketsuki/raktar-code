@@ -4734,8 +4734,10 @@ dependencies = [
  "raktar-client",
  "raktar-launch",
  "raktar-store",
+ "raktar-wayland",
  "raktar-win32",
  "raktar-wire",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "unicode-segmentation",
@@ -4843,6 +4845,17 @@ name = "raktar-store"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "raktar-wayland"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+ "rustix",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

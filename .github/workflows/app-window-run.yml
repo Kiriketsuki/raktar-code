@@ -130,10 +130,12 @@ jobs:
             x11-utils \
             x11-xserver-utils \
             xdotool \
+            wmctrl \
             xclip \
             scrot \
             sway \
             labwc \
+            fuzzel \
             wlr-randr \
             wlrctl \
             grim \

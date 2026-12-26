@@ -135,8 +135,17 @@ Running the desktop app on Linux needs these runtime packages:
 - One sans-serif and monospace font package, such as `fonts-dejavu-core`
 - `xdg-utils` (`xdg-open`) to open web links in the default browser
 
-GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
-Code views ask for `monospace` in `crates/raktar-app/src/theme.rs`, which fontconfig maps to `DejaVu Sans Mono` with `fonts-dejavu-core`.
+Install `fonts-noto-cjk` as an optional package for Chinese, Japanese and Korean text.
+
+On Linux the app reads installed font family names at startup.
+It chooses one text family and one code family from two fixed lists.
+
+- Text order: `IBM Plex Sans`, `Inter`, `Ubuntu`, `Noto Sans`, `Liberation Sans`, `DejaVu Sans`, `Cantarell`
+- Code order: `JetBrains Mono`, `IBM Plex Mono`, `Ubuntu Mono`, `Noto Sans Mono`, `Liberation Mono`, `DejaVu Sans Mono`
+
+The Linux text system compares real family names only.
+Generic aliases such as `monospace` do not match.
+When no family from a list is installed, the app logs one line and keeps the default fallback.
 
 ## CI
 

@@ -498,6 +498,7 @@ impl AddStepView {
             window,
             self.model.add_visible(),
             self.model.add_label(),
+            crate::theme::text_font(cx),
             palette,
         );
         if (self.field_width - width).abs() < 0.5 {
@@ -729,6 +730,7 @@ fn add_step_field_width(
     window: &Window,
     add_visible: bool,
     add_label: &str,
+    font: gpui::Font,
     palette: Palette,
 ) -> f32 {
     let panel_inner =
@@ -738,7 +740,7 @@ fn add_step_field_width(
     }
     let runs = [gpui::TextRun {
         len: add_label.len(),
-        font: gpui::Font::default(),
+        font,
         color: gpui::Hsla::from(rgb(palette.foreground)),
         background_color: None,
         underline: None,

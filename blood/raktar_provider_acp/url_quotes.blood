@@ -44,6 +44,7 @@ priv fn json_member_end(text: str, start: u64, level: u64) -> Option<u64> {
 }
 
 // A string in a long list should not cause a second parse of every later value.
+@derive(Copy)
 priv struct JsonRun {
     start: u64 = 0,
     end: u64 = 0,

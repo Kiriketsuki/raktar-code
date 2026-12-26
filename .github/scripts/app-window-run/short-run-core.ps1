@@ -61,6 +61,7 @@ function New-ShortRunContext {
         FakeAgentPath = $fakeAgentCopy
         ShortcutPath = $shortcutPath
         AppIsGuiSubsystem = (Test-ExecutableIsGuiSubsystem -ExecutablePath $AppProgramPath)
+        ConsoleWatcher = $null
         Run = $null
         Sessions = [System.Collections.Generic.List[object]]::new()
         OpenDialogs = [System.Collections.Generic.List[IntPtr]]::new()
@@ -188,22 +189,19 @@ function New-ShortcutRunRecord {
 }
 
 function Add-DebugStartConsolesToBaseline {
-    param($Context, [long[]]$BeforeHandles)
+    param($Context, [string[]]$BeforeHandles)
     if ($Context.AppIsGuiSubsystem) { return }
-    $after = @([AppWindowRunNative]::ListVisibleConsoleHandles())
-    $added = [System.Collections.Generic.List[long]]::new()
-    foreach ($handle in $after) {
-        if ($BeforeHandles -notcontains $handle) { $added.Add([long]$handle) }
-    }
+    $after = Get-VisibleConsoleHandleList
+    $added = @($after | Where-Object { $BeforeHandles -notcontains $_ })
     if ($added.Count -gt 0) {
-        [AppWindowRunNative]::AddConsoleHandlesToBaseline($added.ToArray())
+        Add-IgnoredConsoleHandles -Watcher $Context.ConsoleWatcher -Handles $added
     }
 }
 
 function Start-AppViaShortcut {
     param($Context, [string]$Tag)
     $beforePids = @(Get-Process -Name 'raktar' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-    $preConsoles = @([AppWindowRunNative]::ListVisibleConsoleHandles())
+    $preConsoles = Get-VisibleConsoleHandleList
     $savedEnv = @{}
     $savedEnv['LOCALAPPDATA'] = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
     [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $Context.LocalAppData, 'Process')

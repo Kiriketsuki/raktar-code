@@ -343,10 +343,20 @@ Use the `profile` input to choose `debug` or `release`.
 The default is `debug`.
 Use the `system` input to choose `windows`, `linux` or `both`.
 The default is `windows`.
+Use the `quiet_wait` input to run the 305 second quiet connection check.
+The default is `false`.
+Push runs on `main` and `short_run=only` runs skip the quiet connection check.
+When `quiet_wait` is `true`, both Windows and Linux keep the app and server connected for 305 seconds without input.
+The `window_picture_check quiet-wait` command proves that the same loopback socket stays open and no reconnect happens.
+This step covers spec 02 B168 to B170 and spec 14 B3 and B139 to B141.
+On Windows, the `console_window_watch` example of `raktar-win32` listens for new or shown console windows with `SetWinEventHook`.
+It runs from app start to app close during the file diff step and the short run.
+A self-test step opens a 10 millisecond console window and checks that `console_window_watch` catches it and fails `check-log`.
 The Linux job runs the app in a real window on X11 and on Wayland.
 It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
 Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
+Run `gh workflow run app-window-run.yml --ref <branch> -f quiet_wait=true -f system=both` to prove the 305 second quiet connection check on both systems.
 Steps that need a real agent stand as not possible here.
 Steps that need an eye for colour or glyph checks stand as picture only.
 The script scans the logs and summary file for secret values and pass parameters.

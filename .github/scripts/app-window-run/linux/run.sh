@@ -16,6 +16,8 @@ source "$SCRIPT_DIR/run_wayland_max.sh"
 source "$SCRIPT_DIR/run_walk.sh"
 # shellcheck source=run_fatal_startup.sh
 source "$SCRIPT_DIR/run_fatal_startup.sh"
+# shellcheck source=run_quiet_wait.sh
+source "$SCRIPT_DIR/run_quiet_wait.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then
@@ -116,6 +118,16 @@ if ! run_fatal_startup_session "$APP_BIN"; then
 fi
 summary_add ''
 
+quiet_rc=0
+if [ "${APP_WINDOW_RUN_QUIET_WAIT:-false}" = 'true' ]; then
+    if ! run_quiet_wait_session "$APP_BIN"; then
+        quiet_rc=1
+    fi
+else
+    summary_add '- Quiet connection wait (305s): skipped (quiet_wait=false).'
+fi
+summary_add ''
+
 secret_rc=0
 if ! scan_logs_for_secrets; then
     secret_rc=1
@@ -137,6 +149,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$quiet_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

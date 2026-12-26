@@ -5,9 +5,11 @@ if ($script:PackageProgramsDir) {
     $ServerProgramPath = Join-Path $script:PackageProgramsDir 'raktar-server.exe'
     $FakeAgentProgramPath = Join-Path $RepoRoot $FakeAgentReleaseRelativePath
     $WindowPictureCheckPath = Join-Path $RepoRoot $WindowPictureCheckReleaseRelativePath
+    $ConsoleWindowWatchPath = Join-Path $RepoRoot $ConsoleWindowWatchReleaseRelativePath
 } else {
     $AppProgramPath = Join-Path $RepoRoot $AppRelativePath
     $ServerProgramPath = Join-Path $RepoRoot $ServerRelativePath
     $FakeAgentProgramPath = Join-Path $RepoRoot $FakeAgentRelativePath
     $WindowPictureCheckPath = Join-Path $RepoRoot $WindowPictureCheckRelativePath
+    $ConsoleWindowWatchPath = Join-Path $RepoRoot $ConsoleWindowWatchRelativePath
 }

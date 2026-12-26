@@ -164,7 +164,7 @@ fn assert_row_field_exact(row: &ActivityItemRecord, field: &str, expected: &str)
 async fn start_ask_first_turn(rig: &WorkerRig, thread_id: &str) -> String {
     seed_ready_with_mode(rig, PROJECT_ID, thread_id, PERMISSION_MODE_ASK_FIRST).await;
     send_run_id(
-        rig.system.handle(),
+        &rig.system.handle(),
         SEND_CMD_ID,
         thread_id,
         MESSAGE_ID,
@@ -335,7 +335,7 @@ async fn run_stop_cancels_pending_approval() {
     let run_id = start_ask_first_turn(&rig, THREAD_STOP).await;
     let request_id = wait_pending_request_id(&rig, THREAD_STOP).await;
     assert_still_pending_after_hold(&rig, THREAD_STOP, &run_id, &request_id).await;
-    let _ = stop_thread(rig.system.handle(), STOP_CMD_ID, THREAD_STOP).await;
+    let _ = stop_thread(&rig.system.handle(), STOP_CMD_ID, THREAD_STOP).await;
     let _ = wait_run_status(&rig, THREAD_STOP, &run_id, THREAD_STATUS_INTERRUPTED).await;
     let record = read_approval_record(&rig, &request_id);
     assert_eq!(record.state, APPROVAL_REQUEST_STATE_CANCELLED);

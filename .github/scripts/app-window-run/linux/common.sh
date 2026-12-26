@@ -73,7 +73,7 @@ find_leftover_server_pids() {
             continue
         fi
         if [ -n "$app_sid" ]; then
-            sid="$(awk -F') ' '{ split($2, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
+            sid="$(awk -F') ' '{ split($NF, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
             if [ "$sid" = "$app_sid" ] && [ "$pid" != "$app_sid" ]; then
                 pids="${pids} ${pid}"
             fi
@@ -113,7 +113,7 @@ find_leftover_run_pids() {
     for proc_dir in /proc/[0-9]*; do
         pid="${proc_dir#/proc/}"
         [ -r "$proc_dir/stat" ] || continue
-        state="$(awk -F') ' '{ split($2, f, " "); print f[1] }' "$proc_dir/stat" 2>/dev/null || true)"
+        state="$(awk -F') ' '{ split($NF, f, " "); print f[1] }' "$proc_dir/stat" 2>/dev/null || true)"
         if [ "$state" = 'Z' ] || [ "$state" = 'X' ] || [ "$state" = 'x' ]; then
             continue
         fi
@@ -123,7 +123,7 @@ find_leftover_run_pids() {
             continue
         fi
         if [ -n "$app_sid" ]; then
-            sid="$(awk -F') ' '{ split($2, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
+            sid="$(awk -F') ' '{ split($NF, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
             if [ "$sid" = "$app_sid" ] && [ "$pid" != "$app_sid" ]; then
                 pids="${pids} ${pid}"
             fi

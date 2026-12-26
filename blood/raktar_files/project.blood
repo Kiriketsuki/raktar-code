@@ -1,0 +1,159 @@
+namespace raktar_files
+
+pub const MAX_TITLE_CHARS: u64 = 1000
+priv const LAST_BMP_SCALAR: u32 = 0xffff
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+priv const NEXT_LINE: u32 = 0x0085
+
+@derive(Copy, Eq, Show)
+pub enum InputSource { Typed, Dialog }
+
+pub struct ProjectRequest {
+    pub title: str,
+    pub workspace_root: str,
+    pub create_folder: bool = false,
+}
+
+pub struct ProjectFolder {
+    pub title: str,
+    pub workspace_root: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProjectError {
+    InvalidRequest,
+    WindowsPath,
+    TrailingWhitespace,
+    OpenProjectRequired,
+    WslShare,
+    DuplicateRoot,
+    MissingFolder,
+    NotDirectory,
+    CreateFailed,
+    FolderAccessFailed,
+    WorktreeRequired,
+    FolderNotAllowed,
+}
+
+pub fn ProjectError.reason(error: ProjectError) -> str {
+    match error {
+        .FolderNotAllowed => "folder-not-allowed",
+        .CreateFailed | .FolderAccessFailed => "file-access-failed",
+        _ => "invalid-request",
+    }
+}
+
+pub fn ProjectError.message(error: ProjectError) -> str {
+    match error {
+        .InvalidRequest => "Check the project title and folder path.",
+        .WindowsPath => "This environment cannot use a Windows path.",
+        .TrailingWhitespace => "The last folder name ends in white space.",
+        .OpenProjectRequired => "Open a project before you use a relative path.",
+        .WslShare => "Use a WSL environment to open this folder.",
+        .DuplicateRoot => "An active project already uses this folder.",
+        .MissingFolder => "The project folder does not exist.",
+        .NotDirectory => "The path does not name a folder.",
+        .CreateFailed => "The server could not create the project folder.",
+        .FolderAccessFailed => "The server could not check the project folder.",
+        .WorktreeRequired => "Choose a worktree folder instead of its Git metadata folder.",
+        .FolderNotAllowed => "The folder is outside the allowed workspace folders.",
+    }
+}
+
+priv fn exceeds_limit(text: str, limit: u64) -> bool {
+    let units = 0u64
+    for c in text.chars() {
+        units += if c > LAST_BMP_SCALAR { 2 } else { 1 }
+        if units > limit { return true }
+    }
+    false
+}
+
+priv fn input_space(c: std.text.Char) -> bool {
+    c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+}
+
+priv fn trimmed(input: str) -> view str {
+    let first = 0u64
+    let end = 0u64
+    for (at, c) in input.char_indices() {
+        if input_space(c) { continue }
+        if end == 0 { first = at }
+        end = at + std.text.scalar_len(input.byte(at))
+    }
+    input[first..end]
+}
+
+pub fn default_title_in(host: std.os.Os, root: str) -> str {
+    let path = trimmed(root).to_owned()
+    if path.is_empty() { return path }
+    let flavor: std.path.PathFlavor = if host is .Windows { .Windows } else { .Posix }
+    let clean = std.path.normalize_in(flavor, path)
+    if std.path.file_name_view_in(flavor, clean) is .Some(name) { return name.to_owned() }
+    if host is .Windows && raktar_paths.is_network_path(clean) {
+        return std.path.file_name_in(.Posix, clean.replace("\\", "/")) ?? clean.clone()
+    }
+    if std.path.is_root_in(flavor, path) { path } else { clean }
+}
+
+priv fn explicit_relative(path: str) -> bool {
+    path == "." || path == ".." || path.starts_with("./") || path.starts_with("../")
+        || path.starts_with(".\\") || path.starts_with("..\\")
+}
+
+priv fn bounded_input(input: str, limit: u64) -> str fails { ProjectError } {
+    let value = trimmed(input)
+    if value.is_empty() || exceeds_limit(value, limit) { fail .InvalidRequest }
+    value.to_owned()
+}
+
+priv fn project_path(host: std.os.Os, base: str, home: str, path: str) -> str fails { ProjectError } {
+    let full = try { raktar_paths.workspace_path_in(host, base, home, path)? } catch {
+        raktar_paths.PathError.WslShare => fail ProjectError.WslShare,
+        raktar_paths.PathError.WindowsPath => fail ProjectError.WindowsPath,
+        _ => fail ProjectError.InvalidRequest,
+    }
+    if !(host is .Windows) { check_last_name(full)? }
+    full
+}
+
+priv fn check_last_name(input: str) fails { ProjectError } {
+    let .Some(last) = std.path.file_name_view_in(.Posix, input) else { return }
+    let trailing = false
+    for c in last.chars() { trailing = input_space(c) }
+    if trailing { fail .TrailingWhitespace }
+}
+
+/// A typed path has padding. A path from a folder dialog names the actual folder.
+pub fn project_input_in(host: std.os.Os, input: str, source: InputSource, open_root: Option<str>)
+    -> str fails { ProjectError } {
+    let path = bounded_input(input, raktar_paths.MAX_PATH_CHARS)?
+    if std.text.find_byte_in(path, 0, path.len, 0) < path.len { fail .InvalidRequest }
+    if !(host is .Windows) {
+        let prefix = std.path.parse_win_prefix(path)
+        if path.starts_with("\\") || raktar_paths.is_network_path(path)
+            || prefix.kind is .DriveRel || prefix.kind is .DriveAbs { fail .WindowsPath }
+        if source is .Dialog { check_last_name(input)? } else { check_last_name(path)? }
+    }
+    if !explicit_relative(path) { return path }
+    let .Some(base) = open_root else { fail .OpenProjectRequired }
+    let relative = if path.starts_with(".\\") || path.starts_with("..\\") {
+        path.replace("\\", "/")
+    } else { path.clone() }
+    project_path(host, base, base, relative)?
+}
+
+pub fn active_project_in(host: std.os.Os, path: str, active_roots: [str]) -> Option<u64> {
+    for index in 0..active_roots.len {
+        if raktar_paths.same_path_in(host, path, active_roots[index]) { return .Some(index) }
+    }
+    .None
+}
+
+pub fn plan_project_in(host: std.os.Os, working_dir: str, home_dir: str, request: ProjectRequest)
+    -> ProjectFolder fails { ProjectError } {
+    let title = bounded_input(request.title, MAX_TITLE_CHARS)?
+    let path = bounded_input(request.workspace_root, raktar_paths.MAX_PATH_CHARS)?
+    let workspace_root = project_path(host, working_dir, home_dir, path)?
+    ProjectFolder { title, workspace_root }
+}

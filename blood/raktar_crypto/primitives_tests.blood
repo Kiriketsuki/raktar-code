@@ -1,0 +1,109 @@
+namespace raktar_crypto
+
+priv layer ShortDraw: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(0, n / 2)
+    }
+}
+
+priv layer FailedDraw: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "a short entropy draw fails before use" {
+    provide { ShortDraw } {
+        assert (try entropy(32)) is .Err(_)
+        assert (try random_token()) is .Err(_)
+        let key: [u8; 32] = [1; 32]
+        assert (try generate_key(mut key)) is .Err(_)
+        assert ct_eq_fixed(key, [0u8; 32])
+    }
+}
+
+test "system errors prevent token and UUID generation and clear the key" {
+    provide { FailedDraw } {
+        let key: [u8; 32] = [1; 32]
+        assert (try generate_key(mut key)) is .Err(_)
+        assert ct_eq_fixed(key, [0u8; 32])
+        assert (try random_token()) is .Err(_)
+        assert (try uuid_v4()) is .Err(_)
+    }
+}
+
+test "entropy supplies independent bytes across system chunks" {
+    provide { std.sys.Random.Live } {
+        let draw = entropy(512)?
+        assert draw.len() == 512
+        assert !ct_eq(draw.view_of()[0..256], draw.view_of()[256..512])
+        assert !ct_eq(draw.view_of(), entropy(512)?.view_of())
+    }
+}
+
+test "random tokens encode 32 fresh bytes without padding" {
+    provide { std.sys.Random.Live } {
+        let first = random_token()?
+        let bytes = std.enc.base64_decode_vec(first, .UrlNoPad)?
+        assert first.len() == 43 && bytes.len() == 32
+        assert !ct_eq(first, random_token()?)
+    }
+}
+
+test "an explicit token size must be positive and counts source bytes" {
+    provide { std.sys.Random.Live } {
+        assert (try random_token(0)) is .Err(_)
+        let encoded = random_token(48)?
+        assert encoded.len() == 64
+        assert std.enc.base64_decode_vec(encoded, .UrlNoPad)?.len() == 48
+    }
+}
+
+test "UUID generation sets the version and variant and supports parsing" {
+    provide { std.sys.Random.Live } {
+        let id = uuid_v4()?
+        let text = id.text()
+        assert id.version() == 4 && text.len() == 36
+        let variant = text.byte(19)
+        assert variant == '8' || variant == '9' || variant == 'a' || variant == 'b'
+        assert parse_uuid(text)? == id
+        assert valid_uuid_v4(text)
+        assert uuid_v4()? != id
+    }
+}
+
+test "UUID validation rejects malformed input and other versions or variants" {
+    assert (try parse_uuid("bad")) is .Err(_)
+    assert !valid_uuid_v4("bad")
+    assert !valid_uuid_v4("00000000-0000-1000-8000-000000000000")
+    assert !valid_uuid_v4("00000000-0000-4000-0000-000000000000")
+    assert valid_uuid_v4("00000000-0000-4000-A000-000000000000")
+}
+
+test "SHA-256 outputs match known bytes and both encodings" {
+    let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex("abc") == expected
+    let bytes = std.enc.hex_decode_vec(expected)?
+    assert ct_eq_fixed(sha256("abc"), bytes.view_of())
+    assert sha256_base64url("abc") == "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+    assert base64url([0xfb, 0xff]) == "-_8"
+}
+
+test "HMAC-SHA256 verifies RFC 4231 case one and rejects changed inputs" {
+    let key: [u8; 20] = [0x0b; 20]
+    let tag = hmac_sha256(key, "Hi There")
+    assert std.enc.hex_32(tag) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert hmac_sha256_verify(key, "Hi There", tag)
+    assert !hmac_sha256_verify(key, "Hi there", tag)
+    assert !hmac_sha256_verify(key, "Hi There", tag[0..31])
+    tag[31] ^= 1
+    assert !hmac_sha256_verify(key, "Hi There", tag)
+}
+
+test "byte comparisons cover empty slices and differences at either end" {
+    assert ct_eq("", "") && ct_eq_fixed("", "")
+    assert !ct_eq("", "a") && !ct_eq("a", "")
+    assert !ct_eq("ab", "abc") && !ct_eq("abc", "ab")
+    assert ct_eq("abc", "abc") && ct_eq_fixed("abc", "abc")
+    assert !ct_eq_fixed("xbc", "abc") && !ct_eq_fixed("abx", "abc")
+}

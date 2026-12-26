@@ -1,0 +1,140 @@
+namespace raktar_crypto
+
+priv const PROOF_TIME: i64 = 1_750_000_000
+priv const START_URL: str = "https://example.test/v1/session/remote-start"
+
+priv fn start_target() -> ProofTarget {
+    ProofTarget { htm: "POST", htu: START_URL }
+}
+
+priv fn protected_call(jkt: str, credential: str) -> ProofBinding {
+    .Protected { jkt: jkt.clone(), credential: credential.clone() }
+}
+
+test "an independent ES256 signature binds the public key regardless of field order" {
+    // An independent implementation signed these exact JSON bytes.
+    let header = r#"{"typ":"dpop+jwt","jwk":{"kty":"EC","x":"qKdjM3jFbk8KE_7W-BNL8ukUPacS21Zc-TEgHGhsbYo","y":"VjlXP8M0RLYF7cbCVueSM_SYqH1hMOXjm7v6LUTP73A","crv":"P-256"},"alg":"ES256"}"#
+    let payload = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"external","iat":1750000000,"extra":{"value":true}}"#
+    let signature = "kQUX-OrCn29videCg5ylB7jDawjEdL3Y67ai1tMk4GAhIBn76GhR1Z2EW74zzT7XhNZfcxgbnq1P8csuA-zw4w"
+    let compact = "${base64url(header)}.${base64url(payload)}.${signature}"
+    let proof = verify_proof(compact, start_target(), PROOF_TIME, .Start)?
+    assert proof.jkt == "yRCYC8V8ydRIJ_PWKsXxaOQ3Wna4-JwVyeo1yxCpS_o"
+    assert proof.jti == "external" && proof.iat == PROOF_TIME
+    assert proof.htm == "POST" && proof.htu == START_URL && proof.ath is .None
+}
+
+test "start and renewal omit ath and renewal checks the possession key" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        let jkt = jwk_thumbprint(public_jwk(key)?)?
+        let start = fresh_proof(key, start_target(), PROOF_TIME, .None)?
+        let first = verify_proof(start, start_target(), PROOF_TIME, .Start)?
+        assert first.jkt == jkt && valid_uuid_v4(first.jti)
+        assert first.ath is .None
+        let target = ProofTarget { htm: "POST", htu: "https://example.test/v1/session/renew" }
+        let renew = fresh_proof(key, target, PROOF_TIME, .None)?
+        let next = verify_proof(renew, target, PROOF_TIME, .Renewal(jkt.clone()))?
+        assert first.jti != next.jti && next.ath is .None
+        assert (try verify_proof(renew, target, PROOF_TIME, .Renewal("wrong"))) is .Err(.WrongProof)
+        let bound = protected_call(jkt, "fixture")
+        assert (try verify_proof(renew, target, PROOF_TIME, bound)) is .Err(.WrongProof)
+    }
+}
+
+test "protected HTTP and socket proofs bind the exact credential and possession key" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        let jkt = jwk_thumbprint(public_jwk(key)?)?
+        for path in ["v1/session", "v1/socket"] {
+            let target = ProofTarget { htm: "GET", htu: "https://example.test/${path}" }
+            let credential = if path == "v1/socket" { "pass" } else { "session" }
+            let proof = sign_proof(key, target, "ident", PROOF_TIME, .Some(credential.clone()))?
+            let binding = protected_call(jkt, credential)
+            let valid = verify_proof(proof, target, PROOF_TIME, binding)?
+            assert valid.jti == "ident" && valid.iat == PROOF_TIME && valid.jkt == jkt
+            assert valid.htm == target.htm && valid.htu == target.htu
+            assert valid.ath == .Some(sha256_base64url(credential))
+            let wrong = protected_call(jkt, "other")
+            let other_key = protected_call("wrong", credential)
+            assert (try verify_proof(proof, target, PROOF_TIME, wrong)) is .Err(.WrongProof)
+            assert (try verify_proof(proof, target, PROOF_TIME, other_key)) is .Err(.WrongProof)
+            assert (try verify_proof(proof, target, PROOF_TIME, .Start)) is .Err(.WrongProof)
+            assert (try verify_proof(proof, target, PROOF_TIME, .Renewal(jkt.clone()))) is .Err(.WrongProof)
+        }
+    }
+}
+
+test "proof time accepts each five minute edge and distinguishes stale proofs" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        let target = start_target()
+        let proof = sign_proof(key, target, "id", PROOF_TIME, .None)?
+        for delta in [-300i64, 0, 300] {
+            let valid = verify_proof(proof, target, PROOF_TIME + delta, .Start)?
+            assert valid.iat == PROOF_TIME
+        }
+        for delta in [-301i64, 301] {
+            let result = try verify_proof(proof, target, PROOF_TIME + delta, .Start)
+            assert result is .Err(.ProofTimeWindow)
+        }
+        for extreme in [std.i64.MIN, std.i64.MAX] {
+            let edge = sign_proof(key, target, "id", extreme, .None)?
+            assert verify_proof(edge, target, extreme, .Start)?.iat == extreme
+            assert (try verify_proof(edge, target, PROOF_TIME, .Start)) is .Err(.ProofTimeWindow)
+            assert (try verify_proof(proof, target, extreme, .Start)) is .Err(.ProofTimeWindow)
+        }
+    }
+}
+
+test "the method and address must match the request exactly" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        let proof = sign_proof(key, start_target(), "id", PROOF_TIME, .None)?
+        let wrong_method = ProofTarget { htm: "GET", htu: START_URL }
+        let wrong_path = ProofTarget { htm: "POST", htu: "${START_URL}/" }
+        assert (try verify_proof(proof, wrong_method, PROOF_TIME, .Start)) is .Err(.WrongProof)
+        assert (try verify_proof(proof, wrong_path, PROOF_TIME, .Start)) is .Err(.WrongProof)
+        assert (try sign_proof(key, start_target(), "", PROOF_TIME, .None)) is .Err(.WrongProof)
+        assert (try sign_proof(key, start_target(), "id", PROOF_TIME, .Some(""))) is .Err(.WrongProof)
+        for htu in ["", "${START_URL}?query", "${START_URL}#fragment"] {
+            let target = ProofTarget { htm: "POST", htu: htu.clone() }
+            assert (try sign_proof(key, target, "id", PROOF_TIME, .None)) is .Err(.WrongProof)
+        }
+    }
+}
+
+test "malformed compact proofs always return wrong proof" {
+    for invalid in ["", "..", "bad", "not.a.jwt", "e30.e30.AA", "a.b.c.d", "e30=.e30.AA"] {
+        assert (try verify_proof(invalid, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "proof targets require a method and a request address" {
+    for method in ["", "POST ", "GET\n", "G/ET", "MÉTHOD"] {
+        assert !valid_target(ProofTarget { htm: method.clone(), htu: START_URL })
+    }
+    for uri in ["", "/only/a/path", "https://", "https:///absent", "https://a b", "https://a\\b"] {
+        assert !valid_target(ProofTarget { htm: "GET", htu: uri.clone() })
+    }
+    for uri in ["https://[::1]:28173/v1/call", "wss://example.test/v1/socket", "http://localhost/a%3Fb"] {
+        assert valid_target(ProofTarget { htm: "GET", htu: uri.clone() })
+    }
+}
+
+test "signing refuses a compact proof larger than the verifier accepts" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        let id = std.text.repeat("x", jwt.Limits.default().max_token_bytes)
+        assert (try sign_proof(key, start_target(), id, PROOF_TIME, .None)) is .Err(.WrongProof)
+    }
+}

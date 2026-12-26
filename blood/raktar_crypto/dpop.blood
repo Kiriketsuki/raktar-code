@@ -1,0 +1,100 @@
+namespace raktar_crypto
+
+priv const ALGORITHM: str = "ES256"
+priv const PROOF_TYPE: str = "dpop+jwt"
+priv const PROOF_SKEW: i64 = 300
+priv const JOSE_CHARS: u64 = 86
+priv const SPACE: u8 = 0x20
+priv const DELETE: u8 = 0x7f
+priv const METHOD_SEPARATORS: str = "()<>@,;:\\\"/[]?={}"
+
+@derive(Copy, Eq)
+pub enum ProofError { WrongProof, ProofTimeWindow }
+
+pub struct ProofTarget {
+    htm: str,
+    htu: str,
+}
+
+pub enum ProofBinding {
+    Start,
+    Renewal(str),
+    Protected { jkt: str, credential: str },
+}
+
+pub struct VerifiedProof {
+    jkt: str,
+    jti: str,
+    iat: i64,
+    htm: str,
+    htu: str,
+    ath: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ProofHeader {
+    alg: str,
+    typ: str,
+    jwk: PublicJwk,
+}
+
+priv fn valid_target(target: ProofTarget) -> bool {
+    if target.htm.is_empty() || target.htu.is_empty() { return false }
+    let separators: [u8] = METHOD_SEPARATORS
+    let method: [u8] = target.htm
+    for byte in method {
+        if byte <= SPACE || byte >= DELETE { return false }
+        if std.bytes.find_byte(separators, 0, separators.len, byte) != separators.len { return false }
+    }
+    valid_address(target.htu)
+}
+
+priv fn valid_address(uri: [u8]) -> bool {
+    let start = for scheme in ["https://", "http://", "wss://", "ws://"] {
+        let size = scheme.len()
+        if uri.len > size && std.bytes.eq_ignore_ascii_case(uri, 0, size, scheme) { break size }
+    } else {
+        return false
+    }
+    let end = std.bytes.find_byte(uri, start, uri.len, '/')
+    if end == start || uri[start] == ':' { return false }
+    if std.bytes.find_byte(uri, start, end, '@') != end { return false }
+    for byte in uri {
+        if byte <= SPACE || byte >= DELETE || byte == '?' || byte == '#' || byte == '\\' { return false }
+    }
+    true
+}
+
+priv fn encode_claims(target: ProofTarget, jti: str, iat: i64, credential: Option<str>) -> str fails { ProofError } {
+    if !valid_target(target) || jti.is_empty() { fail .WrongProof }
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("htm", target.htm)
+    json.field_str("htu", target.htu)
+    json.field_str("jti", jti)
+    json.field_i64("iat", iat)
+    if credential is .Some(value) {
+        if value.is_empty() { fail .WrongProof }
+        json.field_str("ath", sha256_base64url(value))
+    }
+    json.end_object()
+    json.finish()
+}
+
+pub fn sign_proof(
+    key: [u8; 32], target: ProofTarget, jti: str, iat: i64, credential: Option<str>,
+) -> str fails { ProofError } {
+    let claims = encode_claims(target, jti, iat, credential)?
+    let header = ProofHeader { alg: ALGORITHM, typ: PROOF_TYPE, jwk: public_jwk(key)? }
+    let input = "${base64url(std.json.encode(header))}.${base64url(claims)}"
+    if input.len() + 1 + JOSE_CHARS > jwt.Limits.default().max_token_bytes { fail .WrongProof }
+    let der = tls.ecdsa_p256_sign(key, sha256(input))
+    let raw = der_to_jose(der.view_of())?
+    "${input}.${base64url(raw)}"
+}
+
+pub fn fresh_proof(
+    key: [u8; 32], target: ProofTarget, iat: i64, credential: Option<str>,
+) -> str needs { std.sys.Random } fails { std.os.Errno, ProofError } {
+    sign_proof(key, target, uuid_v4()?.text(), iat, credential)?
+}

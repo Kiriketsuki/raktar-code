@@ -1,0 +1,86 @@
+namespace raktar_crypto
+
+priv const FIXTURE_PAYLOAD: str = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"abc","iat":1750000000}"#
+
+priv fn fixture_header() -> str {
+    let jwk = std.json.encode(generator_jwk())
+    "{\"alg\":\"ES256\",\"typ\":\"dpop+jwt\",\"jwk\":${jwk}}"
+}
+
+// Sign arbitrary JSON so a rejected claim does not also have a bad signature.
+priv fn signed_fixture(header: str, payload: str) -> str fails { ProofError } {
+    let key: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut key)
+    key[31] = 1
+    let input = "${base64url(header)}.${base64url(payload)}"
+    let der = tls.ecdsa_p256_sign(key, sha256(input))
+    let sig = der_to_jose(der.view_of())?
+    "${input}.${base64url(sig)}"
+}
+
+test "signed headers must name ES256 and the exact DPoP type" {
+    let jwk = std.json.encode(generator_jwk())
+    for alg in ["none", "es256", "HS256", "ES384"] {
+        let header = "{\"alg\":\"${alg}\",\"typ\":\"dpop+jwt\",\"jwk\":${jwk}}"
+        let proof = signed_fixture(header, FIXTURE_PAYLOAD)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+    for typ in ["JWT", "DPOP+JWT", "application/dpop+jwt", ""] {
+        let header = "{\"alg\":\"ES256\",\"typ\":\"${typ}\",\"jwk\":${jwk}}"
+        let proof = signed_fixture(header, FIXTURE_PAYLOAD)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "signed headers reject private material and duplicate key fields" {
+    let key = generator_jwk()
+    let coords = "\"x\":\"${key.x}\",\"y\":\"${key.y}\""
+    for extra in [r#""d":"private""#, r#""d":null"#, r#""\u0064":"private""#, r#""kty":"EC""#] {
+        let jwk = "{\"kty\":\"EC\",\"crv\":\"P-256\",${coords},${extra}}"
+        let header = "{\"alg\":\"ES256\",\"typ\":\"dpop+jwt\",\"jwk\":${jwk}}"
+        let proof = signed_fixture(header, FIXTURE_PAYLOAD)?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "verification checks the original signature before the time window" {
+    let signed = signed_fixture(fixture_header(), FIXTURE_PAYLOAD)?
+    let bytes: [u8] = signed
+    let first = std.bytes.find_byte(bytes, 0, bytes.len, '.')
+    let second = std.bytes.find_byte(bytes, first + 1, bytes.len, '.')
+    let head = std.bytes.to_str(bytes[0..second])?
+    let raw = std.enc.base64_decode_vec(bytes[second + 1..bytes.len], .UrlNoPad)?
+    raw[0] ^= 1
+    let changed = "${head}.${base64url(raw.view_of())}"
+    let short = "${head}.${base64url(raw.view_of()[0..63])}"
+    assert (try verify_proof(changed, start_target(), 0, .Start)) is .Err(.WrongProof)
+    assert (try verify_proof(short, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+}
+
+test "the proof accepts extra claims without other time limits" {
+    let payload = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"abc","iat":1750000000,"exp":1,"nbf":1900000000,"custom":[true,null]}"#
+    let proof = signed_fixture(fixture_header(), payload)?
+    let valid = verify_proof(proof, start_target(), PROOF_TIME, .Start)?
+    assert valid.jti == "abc" && valid.ath is .None
+}
+
+test "the proof requires a nonempty id and integer time and forbids null ath" {
+    let target = "\"htm\":\"POST\",\"htu\":\"${START_URL}\""
+    for claims in [r#""iat":1750000000"#, r#""jti":"id""#, r#""jti":"","iat":1750000000"#,
+                   r#""jti":"id","iat":"1750000000""#, r#""jti":"id","iat":1750000000.5"#,
+                   r#""jti":"id","iat":1750000000,"ath":null"#, r#""jti":"id","iat":1750000000,"ath":"""#,
+                   r#""jti":"id","jti":"id","iat":1750000000"#] {
+        let proof = signed_fixture(fixture_header(), "{${target},${claims}}")?
+        assert (try verify_proof(proof, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}
+
+test "the proof refuses query and fragment even on a matching target" {
+    for suffix in ["?query", "#fragment", "?", "#"] {
+        let htu = "${START_URL}${suffix}"
+        let target = ProofTarget { htm: "POST", htu: htu.clone() }
+        let payload = "{\"htm\":\"POST\",\"htu\":\"${htu}\",\"jti\":\"id\",\"iat\":1750000000}"
+        let proof = signed_fixture(fixture_header(), payload)?
+        assert (try verify_proof(proof, target, PROOF_TIME, .Start)) is .Err(.WrongProof)
+    }
+}

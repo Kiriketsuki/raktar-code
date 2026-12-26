@@ -1,0 +1,10 @@
+Package {
+    name: "raktar_crypto"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: [.Random]
+    deps: [
+        Dep { name: "jwt", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,58 @@
+namespace raktar_crypto
+
+priv const INVITATION_LENGTH: u64 = 12
+priv const ALPHABET: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+priv const SYMBOL_MASK: u8 = 0x1f
+priv const FIRST_SPACE: u8 = 0x09
+priv const LAST_SPACE: u8 = 0x0d
+
+@derive(Copy, Eq)
+pub enum InvitationError { InvalidCode }
+
+priv fn invitation_symbol(byte: u8) -> u8 {
+    // Each five-bit index occurs eight times in a uniform byte.
+    ALPHABET.byte((byte & SYMBOL_MASK).to_u64())
+}
+
+pub fn invitation_code() -> str needs { std.sys.Random } fails { std.os.Errno, InvitationError } {
+    let draw = entropy(INVITATION_LENGTH)?
+    defer std.mem.volatile_zero(mut draw[0..INVITATION_LENGTH])
+    for i in 0..INVITATION_LENGTH { draw[i] = invitation_symbol(draw[i]) }
+    let .Ok(code) = try draw.to_str() else { fail .InvalidCode }
+    code
+}
+
+priv fn normalize_into(typed: str, mut code: [u8; 12]) fails { InvitationError } {
+    let used: u64 = 0
+    let bytes: [u8] = typed
+    let symbols: [u8] = ALPHABET
+    for byte in bytes {
+        if byte == '-' || byte == ' ' || (byte >= FIRST_SPACE && byte <= LAST_SPACE) { continue }
+        if used == INVITATION_LENGTH { fail .InvalidCode }
+        let symbol = std.text.ascii_upper(byte)
+        if std.bytes.find_byte(symbols, 0, symbols.len, symbol) == symbols.len { fail .InvalidCode }
+        code[used] = symbol
+        used += 1
+    }
+    if used != INVITATION_LENGTH { fail .InvalidCode }
+}
+
+pub fn normalize_invitation(typed: str) -> str fails { InvitationError } {
+    let code: [u8; 12] = [0; 12]
+    defer std.mem.volatile_zero_slice(mut code)
+    normalize_into(typed, mut code)?
+    let .Ok(text) = try std.bytes.to_str(code) else { fail .InvalidCode }
+    text
+}
+
+pub fn invitation_digest(typed: str) -> [u8; 32] fails { InvitationError } {
+    let code: [u8; 12] = [0; 12]
+    defer std.mem.volatile_zero_slice(mut code)
+    normalize_into(typed, mut code)?
+    sha256(code)
+}
+
+pub fn verify_invitation(typed: str, stored: [u8]) -> bool {
+    let .Ok(digest) = try invitation_digest(typed) else { return false }
+    ct_eq_fixed(digest, stored)
+}

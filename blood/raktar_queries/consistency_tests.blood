@@ -1,0 +1,110 @@
+namespace raktar_queries
+
+priv fn indexed(value: raktar_messages.ReadModelRecord, key: str)
+    -> raktar_store.ReadModel fails { raktar_messages.CodecError } {
+    let row = stored(value, key, 1)?
+    row.thread_id = .Some("t")
+    move row
+}
+
+priv fn attempt_row() -> raktar_store.ReadModel fails { raktar_messages.CodecError } {
+    indexed(.Attempt(raktar_messages.AttemptRecord {
+        attempt_id: "a", run_id: "r1", ordinal: 1, status: .Completed, reason: .Initial,
+        provider_conversation_id: "conversation",
+    }), "a")?
+}
+
+priv struct ChangingStore {
+    before: TestStore,
+    after: TestStore,
+    committed: bool = false,
+}
+
+priv fn changing_store() -> ChangingStore fails { raktar_messages.CodecError } {
+    let thread = stored(.Thread(topic("t")), "t", 0)?
+    ChangingStore {
+        before: TestStore { rows: [thread.clone()] },
+        after: TestStore { rows: [
+            thread, indexed(.Run(run_row(1)), "r1")?, attempt_row()?, indexed(.ActivityItem(message(1, 1)), "i1")?,
+        ] },
+    }
+}
+
+impl StoreReader for ChangingStore {
+    fn read(mut s: Self, move request: raktar_store.Request) -> raktar_store.Reply
+        fails { raktar_store.StoreError } {
+        if request is .Models("attempt") | .ThreadModels { kind: "attempt", .. } { s.committed = true }
+        if !s.committed { return s.before.read(move request)? }
+        if request is .Cursor {
+            let end = position()
+            end.generation += 1
+            end.latest_sequence += 1
+            end.projection_position += 1
+            return .Cursor(end)
+        }
+        s.after.read(move request)?
+    }
+}
+
+priv fn check_retry(view: Projections) {
+    assert view.cursor.generation == position().generation + 1
+    assert view.cursor.latest_sequence == position().latest_sequence + 1
+    assert view.runs == [run_row(1)] && view.attempts.len() == 1
+    assert view.items == [message(1, 1)]
+}
+
+test "a full read retries a commit between run and attempt reads before checking ownership" {
+    let store = changing_store()?
+    check_retry(read_store(mut store)?)
+}
+
+test "a thread read retries a commit between run and attempt reads before checking ownership" {
+    let store = changing_store()?
+    check_retry(store_thread(mut store, "t")?)
+}
+
+test "a missing run index cannot expose an indexed message from a queued run" {
+    let run = run_row(1)
+    run.status = .Queued
+    run.started_at = .None
+    run.completed_at = .None
+    run.queued_message = .Some(raktar_messages.QueuedMessage { message_id: "m1", text: "text 1", created_at: 7 })
+    let store = TestStore { rows: [
+        stored(.Thread(topic("t")), "t", 0)?, stored(.Run(run), "r1", 1)?,
+        indexed(.ActivityItem(message(1, 1)), "i1")?,
+    ] }
+    let full = read_store(mut store)?
+    assert read_thread_snapshot(full, "t")?.items.is_empty()
+    assert (try store_thread(mut store, "t")) is .Err(.InvalidRecord)
+    store.rows[1].thread_id = .Some("t")
+    let scoped = store_thread(mut store, "t")?
+    assert scoped.runs == full.runs && scoped.items == full.items
+    assert show_thread(scoped, caller(), Transcript { thread_id: "t" })?.value.items.is_empty()
+}
+
+test "an item with an absent run or a run in another thread invalidates a stable read" {
+    let store = TestStore { rows: [
+        stored(.Thread(topic("t")), "t", 0)?, indexed(.ActivityItem(message(1, 1)), "i1")?,
+    ] }
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    let other = raktar_messages.RunRecord { thread_id: "elsewhere", ..run_row(1) }
+    store.rows.push(stored(.Run(other), "r1", 1)?)
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    assert (try store_thread(mut store, "t")) is .Err(.InvalidRecord)
+}
+
+test "a stable read still rejects an attempt whose indexed run is absent" {
+    let store = TestStore { rows: [stored(.Thread(topic("t")), "t", 0)?, attempt_row()?] }
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    assert (try store_thread(mut store, "t")) is .Err(.InvalidRecord)
+}
+
+test "a partial view with an unowned item cannot return messages or report visible counts" {
+    let view = sample()
+    view.items = [message(1, 1)]
+    assert (try read_thread_snapshot(view, "t")) is .Err(.InvalidRecord)
+    assert (try read_thread_history(view, "t", .None)) is .Err(.InvalidRecord)
+    assert (try show_threads(view, caller(), ThreadFilter {})) is .Err(.InvalidRecord)
+    let options = Transcript { thread_id: "t", item_id: .Some("i1") }
+    assert (try show_thread(view, caller(), options)) is .Err(.InvalidRecord)
+}

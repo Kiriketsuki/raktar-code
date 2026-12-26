@@ -1,0 +1,119 @@
+namespace raktar_device
+
+priv fn draft(env: str) -> SavedDraft {
+    SavedDraft {
+        draft_id: "draft", environment_id: env.clone(), project_id: "project",
+        created_at: 1_750_000_000, text: "text\nwith \"quotes\"",
+        configured_provider: .Some("provider"), model: .Some("choice"),
+        permission_mode: .Some(.AcceptEdits), promotion_target: .None,
+        state: .Saved, pending_command_id: .None, first_message_id: .None,
+    }
+}
+
+priv fn blank() -> SavedDraft {
+    SavedDraft {
+        text: "", configured_provider: .None, model: .None, permission_mode: .None,
+        ..draft("a")
+    }
+}
+
+test "draft fields and all permission choices survive a restart" {
+    provide { std.sys.MemFs } {
+        for permission in [PermissionMode.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted] {
+            let saved = SavedDraft { permission_mode: .Some(permission), ..draft("a") }
+            device().save_draft(saved)?
+            let book = device().load_drafts("a")
+            assert book.drafts.len() == 1 && book.drafts[0] == saved
+        }
+        assert device().load_drafts("b").drafts.is_empty()
+    }
+}
+
+test "only a draft with no text and no choice is discarded" {
+    provide { std.sys.MemFs } {
+        let initial = blank()
+        let provider = SavedDraft { configured_provider: .Some("one"), ..initial.clone() }
+        let model = SavedDraft { model: .Some("chosen"), ..initial.clone() }
+        let mode = SavedDraft { permission_mode: .Some(.AskFirst), ..initial.clone() }
+        let target = PromotionTarget { environment_id: "a", thread_id: "target" }
+        let linked = SavedDraft { promotion_target: .Some(target), ..initial.clone() }
+        for saved in [provider, model, mode, linked] {
+            device().save_draft(saved)?
+            assert device().load_drafts("a").drafts[0] == saved
+            device().save_draft(initial)?
+            assert device().load_drafts("a").drafts.is_empty()
+        }
+        assert !std.sys.Fs.exists(record_path("/state", environment_file("drafts", "a")?)?)?
+    }
+}
+
+test "a pending promotion keeps text and choices until live data arrives" {
+    provide { std.sys.MemFs } {
+        let source = draft("a")
+        let pending = source.promote("new-thread", "command", "first-message")?
+        device().save_draft(pending)?
+        let restored = device().load_drafts("a").drafts[0].clone()
+        assert restored.state is .Promoting && restored.pending_command_id == .Some("command")
+        assert restored.promotion_target is .Some(target) && target.thread_id == "new-thread"
+        assert restored.first_message_id == .Some("first-message")
+        assert device().reconcile_promotion("a", "draft", false)? is .Restored
+        assert device().load_drafts("a").drafts[0] == source
+        device().save_draft(pending)?
+        assert device().reconcile_promotion("a", "draft", true)? is .Consumed
+        assert device().load_drafts("a").drafts.is_empty()
+    }
+}
+
+test "an invalid promotion cannot replace the last saved draft" {
+    provide { std.sys.MemFs } {
+        let source = draft("a")
+        device().save_draft(source)?
+        let invalid = source.promote("thread", "command", "message")?
+        invalid.promotion_target = .Some(PromotionTarget { environment_id: "b", thread_id: "thread" })
+        assert (try device().save_draft(invalid)) is .Err(.InvalidRecord)
+        assert (try source.promote("", "command", "message")) is .Err(.InvalidRecord)
+        assert (try source.promote("target", " ", "message")) is .Err(.InvalidRecord)
+        assert (try source.promote("target", "command", "")) is .Err(.InvalidRecord)
+        assert device().load_drafts("a").drafts[0] == source
+    }
+}
+
+test "a saved draft can change projects while a promotion stays in its first project" {
+    provide { std.sys.MemFs } {
+        let source = draft("a")
+        let empty = SavedDraft { draft_id: "empty", text: "", project_id: "next", ..source.clone() }
+        let other = SavedDraft { draft_id: "other", project_id: "next", ..source.clone() }
+        device().save_draft(source)?
+        device().save_draft(empty)?
+        device().save_draft(other)?
+        device().move_draft("a", "draft", ProjectKey { environment_id: "a", project_id: "next" })?
+        let moved = device().load_drafts("a")
+        assert moved.drafts.len() == 2
+        assert moved.find("empty") is .None && moved.find("other") == .Some(other)
+        let dest = ProjectKey { environment_id: "b", project_id: "second" }
+        device().move_draft("a", "draft", dest)?
+        assert device().load_drafts("a").find("draft") is .None
+        let expected = SavedDraft { environment_id: "b", project_id: "second", ..source }
+        assert device().load_drafts("b").find("draft") == .Some(expected.clone())
+        let pending = expected.promote("target", "command", "message")?
+        device().save_draft(pending)?
+        assert (try device().move_draft("b", "draft", project("a"))) is .Err(.InvalidRecord)
+        assert device().load_drafts("b").find("draft") == .Some(pending)
+    }
+}
+
+test "a corrupt or unreadable draft book starts empty and cannot erase other drafts" {
+    provide { std.sys.MemFs } {
+        device().save_draft(draft("a"))?
+        device().save_draft(draft("b"))?
+        let path = record_path("/state", environment_file("drafts", "a")?)?
+        std.sys.write_text(path, "{")?
+        assert device().load_drafts("a").drafts.is_empty()
+        assert (try device().save_draft(draft("a"))) is .Err(.Corrupt)
+        assert std.sys.Fs.read_text(path)? == "{"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        assert device().load_drafts("a").drafts.is_empty()
+        assert device().load_drafts("b").drafts[0] == draft("b")
+    }
+}

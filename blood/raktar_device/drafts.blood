@@ -1,0 +1,137 @@
+namespace raktar_device
+
+@derive(Copy, Eq, std.Json)
+pub enum PermissionMode { AskFirst, AcceptEdits, RoutineActions, Unrestricted }
+
+@derive(Copy, Eq, std.Json)
+pub enum DraftState { Saved, Promoting }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PromotionTarget { pub environment_id: str, pub thread_id: str }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SavedDraft {
+    pub draft_id: str,
+    pub environment_id: str,
+    pub project_id: str,
+    pub created_at: i64,
+    pub text: str,
+    pub configured_provider: Option<str>,
+    pub model: Option<str>,
+    pub permission_mode: Option<PermissionMode>,
+    pub promotion_target: Option<PromotionTarget>,
+    pub state: DraftState,
+    pub pending_command_id: Option<str>,
+    pub first_message_id: Option<str>,
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DraftBook {
+    pub drafts: Vec<SavedDraft>,
+    pub unsent: Vec<UnsentThreadText>,
+}
+
+priv fn empty_book() -> DraftBook { DraftBook { drafts: [], unsent: [] } }
+
+priv fn valid_optional_id(id: Option<str>) -> bool {
+    if id is .Some(value) { return valid_id(value) }
+    true
+}
+
+priv fn valid_draft(item: SavedDraft) -> bool {
+    if !valid_id(item.environment_id) || !valid_id(item.project_id) || !valid_id(item.draft_id) { return false }
+    if !valid_optional_id(item.configured_provider) || !valid_optional_id(item.model) { return false }
+    if !valid_optional_id(item.pending_command_id) || !valid_optional_id(item.first_message_id) { return false }
+    if item.promotion_target is .Some(target) {
+        if target.environment_id != item.environment_id || !valid_id(target.thread_id) { return false }
+    }
+    match item.state {
+        .Saved => item.pending_command_id.is_none() && item.first_message_id.is_none(),
+        .Promoting => item.promotion_target.is_some() && item.pending_command_id.is_some() &&
+            item.first_message_id.is_some(),
+    }
+}
+
+priv fn keep_draft(item: SavedDraft) -> bool {
+    !item.text.is_empty() || item.configured_provider.is_some() || item.model.is_some() ||
+        item.permission_mode.is_some() || item.promotion_target.is_some() || item.state is .Promoting
+}
+
+priv fn valid_book(book: DraftBook, environment_id: str) -> bool {
+    let ids = Set.new<str>()
+    for item in book.drafts {
+        if !valid_draft(item) || !keep_draft(item) || item.environment_id != environment_id { return false }
+        if !ids.insert(item.draft_id.clone()) { return false }
+    }
+    valid_unsent(book.unsent, environment_id)
+}
+
+priv fn environment_lock(directory: str, environment_id: str)
+    -> std.sys.Fs.Lock needs { std.sys.Fs } fails { DeviceError } {
+    record_lock(directory, environment_file("drafts", environment_id)?)?
+}
+
+priv fn read_book(store: DeviceStore, environment_id: str) -> DraftBook
+    needs { std.sys.Fs } fails { DeviceError } {
+    let name = environment_file("drafts", environment_id)?
+    let book = load_record<DraftBook>(store, name)? ?? empty_book()
+    if !valid_book(book, environment_id) { fail .Corrupt }
+    book
+}
+
+priv fn write_book(store: DeviceStore, environment_id: str, book: DraftBook)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_book(book, environment_id) { fail .InvalidRecord }
+    if book.drafts.is_empty() && book.unsent.is_empty() {
+        return remove_record(store.directory, environment_file("drafts", environment_id)?)?
+    }
+    save_record(store, environment_file("drafts", environment_id)?, book)?
+}
+
+pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> DraftBook needs { std.sys.Fs } {
+    read_book(store, environment_id) ?? empty_book()
+}
+
+pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    let lock = environment_lock(store.directory, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    remove_record(store.directory, environment_file("drafts", environment_id)?)?
+}
+
+pub fn DraftBook.find(book: DraftBook, draft_id: str) -> Option<SavedDraft> {
+    for item in book.drafts {
+        if item.draft_id == draft_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn without_draft(move book: DraftBook, draft_id: str) -> DraftBook {
+    let remaining: Vec<SavedDraft> = []
+    for item in move book.drafts {
+        if item.draft_id != draft_id { remaining.push(move item) }
+    }
+    DraftBook { drafts: remaining, unsent: move book.unsent }
+}
+
+pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_draft(item) { fail .InvalidRecord }
+    let lock = environment_lock(store.directory, item.environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = without_draft(read_book(store, item.environment_id)?, item.draft_id)
+    if keep_draft(item) { book.drafts.push(item.clone()) }
+    write_book(store, item.environment_id, book)?
+}
+
+pub fn DeviceStore.remove_draft(store: DeviceStore, environment_id: str, draft_id: str)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_id(draft_id) { fail .InvalidRecord }
+    let lock = environment_lock(store.directory, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let book = read_book(store, environment_id)?
+    write_book(store, environment_id, without_draft(move book, draft_id))?
+}

@@ -1,0 +1,112 @@
+namespace raktar_device
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct EnvironmentEntry {
+    pub environment_id: str,
+    pub display_name: str,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub order: u64,
+    pub routes: Vec<StoredRoute>,
+    pub last_used_route: Option<str>,
+    pub token_entries: Vec<TokenEntry>,
+}
+
+pub struct EnvironmentSummary {
+    pub environment_id: str,
+    pub display_name: str,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub order: u64,
+    pub route_count: u64,
+}
+
+pub fn display_order(entries: [EnvironmentEntry]) -> Vec<EnvironmentSummary> {
+    let summaries: Vec<EnvironmentSummary> = []
+    for item in entries {
+        summaries.push(EnvironmentSummary {
+            environment_id: item.environment_id.clone(), display_name: item.display_name.clone(),
+            enabled: item.enabled, pinned: item.pinned, order: item.order, route_count: item.routes.len(),
+        })
+    }
+    summaries.sort_by_key { row => (!row.pinned, row.order) }
+    summaries
+}
+
+priv fn route_index(entry: EnvironmentEntry, id: str) -> Option<u64> {
+    for i in 0..entry.routes.len() {
+        if entry.routes[i].route_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn token_index(entry: EnvironmentEntry, id: str) -> Option<u64> {
+    for i in 0..entry.token_entries.len() {
+        if entry.token_entries[i].token_entry_id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn EnvironmentEntry.token_for(entry: EnvironmentEntry, route_id: str) -> Option<TokenEntry> {
+    let route = route_index(entry, route_id)?
+    let id = entry.routes[route].token_entry_id.clone()?
+    let index = token_index(entry, id)?
+    if !route_allows_token(entry.routes[route], entry.token_entries[index]) { return .None }
+    .Some(entry.token_entries[index].clone())
+}
+
+priv fn valid_route(route: StoredRoute, address: ParsedAddress) -> bool {
+    if !valid_id(route.route_id) || !valid_optional_id(route.token_entry_id) { return false }
+    if route.reported {
+        if address.route_class == .Loopback || route.token_entry_id is .None { return false }
+        if route.route_class == .Tailnet { return true }
+    }
+    address.route_class == route.route_class
+}
+
+priv fn valid_entry(entry: EnvironmentEntry) -> bool {
+    if !valid_id(entry.environment_id) || !valid_id(entry.display_name) { return false }
+    let tokens = Set.new<str>()
+    for token in entry.token_entries {
+        if !valid_id(token.token_entry_id) || !valid_id(token.token) { return false }
+        if !tokens.insert(token.token_entry_id.clone()) { return false }
+    }
+    let owners = Set.new<str>()
+    let ids = Set.new<str>()
+    let addresses = Set.new<str>()
+    let has_stored = false
+    for route in entry.routes {
+        let .Ok(parsed) = try parse_address(route.address) else { return false }
+        if !valid_route(route, parsed) || !ids.insert(route.route_id.clone()) { return false }
+        if !addresses.insert(move parsed.canonical) { return false }
+        if !route.reported { has_stored = true }
+        if route.token_entry_id is .Some(id) {
+            let .Some(index) = token_index(entry, id) else { return false }
+            if !route_allows_token(route, entry.token_entries[index]) { return false }
+            if !route.reported && !owners.insert(id.clone()) { return false }
+        }
+    }
+    if entry.last_used_route is .Some(id) && !ids.contains(id) { return false }
+    has_stored && owners.len() == tokens.len()
+}
+
+priv fn validated_ids(entries: [EnvironmentEntry]) -> Option<Set<str>> {
+    let ids = Set.new<str>()
+    for entry in entries {
+        if !ids.insert(entry.environment_id.clone()) || !valid_entry(entry) { return .None }
+    }
+    .Some(ids)
+}
+
+pub fn EnvironmentEntry.with_last_used(entry: EnvironmentEntry, route_id: str)
+    -> EnvironmentEntry fails { DeviceError } {
+    if route_index(entry, route_id).is_none() { fail .InvalidRecord }
+    EnvironmentEntry { last_used_route: .Some(route_id.clone()), ..entry.clone() }
+}
+
+priv fn clear_missing_last(mut entry: EnvironmentEntry) {
+    if entry.last_used_route is .Some(id) && route_index(entry, id).is_none() {
+        entry.last_used_route = .None
+    }
+}

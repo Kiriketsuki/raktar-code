@@ -1,0 +1,84 @@
+namespace raktar_device
+
+priv fn project(environment: str) -> ProjectKey {
+    ProjectKey { environment_id: environment.clone(), project_id: "same" }
+}
+
+priv fn thread(environment: str) -> ThreadKey {
+    ThreadKey { environment_id: environment.clone(), thread_id: "same" }
+}
+
+test "sidebar defaults and narrow windows keep the wide setting" {
+    provide { std.sys.MemFs } {
+        let empty = device().load_sidebar()
+        assert empty.is_expanded(project("a"))
+        assert empty.is_open() && empty.sidebar_open is .None
+        assert empty.last_visit(thread("a")) is .None
+        assert empty.with_open(767, false).sidebar_open is .None
+        let closed = empty.with_open(768, false)
+        device().save_sidebar(closed.with_open(500, true))?
+        assert !device().load_sidebar().is_open()
+        assert closed.with_open(768, true).is_open()
+    }
+}
+
+test "sidebar order expansion and last visits use the whole environment key" {
+    provide { std.sys.MemFs } {
+        let sidebar = device().load_sidebar()
+        sidebar.project_order = [project("b"), project("a")]
+        let expanded = sidebar.with_expansion(project("a"), false)
+        let visits = expanded.with_visit(thread("a"), 3).with_visit(thread("b"), 7)
+        device().save_sidebar(visits.with_visit(thread("a"), 9))?
+        let restored = device().load_sidebar()
+        assert restored.project_order[0] == project("b") && restored.project_order[1] == project("a")
+        assert !restored.is_expanded(project("a")) && restored.is_expanded(project("b"))
+        assert restored.last_visit(thread("a")) == .Some(9)
+        assert restored.last_visit(thread("b")) == .Some(7)
+        assert restored.last_visit_times.len() == 2
+        assert restored.with_expansion(project("a"), true).is_expanded(project("a"))
+        assert sidebar.last_visit_times.is_empty()
+    }
+}
+
+test "duplicate project keys cannot replace a valid sidebar" {
+    provide { std.sys.MemFs } {
+        let saved = SavedSidebarState.defaults().with_open(800, false)
+        device().save_sidebar(saved)?
+        let bad = saved.clone()
+        bad.project_order = [project("a"), project("a")]
+        assert (try device().save_sidebar(bad)) is .Err(.InvalidRecord)
+        assert device().load_sidebar() == saved
+        std.sys.write_text("/state/sidebar.json", std.json.encode(bad))?
+        assert device().load_sidebar() == SavedSidebarState.defaults()
+    }
+}
+
+test "unreadable or damaged sidebar state gives defaults" {
+    provide { std.sys.MemFs } {
+        let path = "/state/sidebar.json"
+        std.sys.Fs.make_dir_all(path)?
+        assert device().load_sidebar() == SavedSidebarState.defaults()
+        std.sys.Fs.remove(path)?
+        std.sys.write_text(path, "broken")?
+        assert device().load_sidebar() == SavedSidebarState.defaults()
+        assert std.sys.Fs.read_text(path)? == "broken"
+    }
+}
+
+test "each fourth failure triggers one notice until success resets the count" {
+    assert SIDEBAR_SAVE_DELAY_MS == 500 && DRAFT_SAVE_DELAY_MS == 300
+    assert NOTICE_AFTER_FAILURES == 4
+    let retry = SaveRetryTracker {}
+    for _ in 0..2 {
+        for count in 1..7 {
+            let outcome = retry.failed()
+            assert outcome.notice == (count == 4)
+            retry = outcome.tracker
+            assert retry.consecutive_failures == count
+            if count < 4 { assert outcome.retry_ms > 0 && outcome.retry_ms < 30_000 }
+            else { assert outcome.retry_ms == 30_000 }
+        }
+        retry = retry.succeeded()
+        assert retry.consecutive_failures == 0
+    }
+}

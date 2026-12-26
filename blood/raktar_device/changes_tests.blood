@@ -1,0 +1,75 @@
+namespace raktar_device
+
+test "route edits enablement pins and display names persist together" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.put_entry(entry("a")?)?
+        let token = sample_token("remote", TokenOrigin { route_class: .Public, is_https: true })
+        let added = initial.add_route("a", "second", "https://host.org", token)?
+        let reports = added.apply_reports("a", "local", .Some([report("http://extra.lan")]))?
+        let used = reports.set_last_used("a", "second")?
+        let disabled = used.set_enabled("a", false)?
+        let pinned = disabled.set_pinned("a", true)?
+        let renamed = pinned.set_display_name("a", "New name")?
+        let stored = device().load_environments()?
+        assert stored.entries == renamed.entries
+        assert stored.entries[0].last_used_route == .Some("second")
+        assert !stored.entries[0].enabled && stored.entries[0].pinned
+        assert stored.entries[0].display_name == "New name"
+        let reported = stored.entries[0].routes[1].route_id.clone()
+        let reordered = stored.reorder_routes("a", ["second", reported, "local"])?
+        assert reordered.entries[0].last_used_route is .None
+        let removed = reordered.remove_route("a", "local")?
+        assert removed.entries[0].routes.len() == 1
+        assert device().load_environments()?.entries == removed.entries
+    }
+}
+
+test "removing the last route clears only the selected environment files" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.put_entry(entry("a")?)?
+        let stored = initial.put_entry(entry("b")?)?
+        for id in ["a", "b"] {
+            device().cache().save(id, "view")?
+            device().save_draft(draft(id))?
+            device().save_unsent(composer(id, "text"))?
+        }
+        device().save_sidebar(SavedSidebarState.defaults().with_visit(thread("a"), 99))?
+        std.sys.write_text("/state/work-panel.json", "keep")?
+        let remaining = stored.remove_route("a", "local")?
+        assert remaining.entries.len() == 1 && remaining.entries[0].environment_id == "b"
+        let deleted = device().load_drafts("a")
+        assert deleted.drafts.is_empty() && deleted.unsent.is_empty()
+        assert device().cache().load("a")? is .None
+        assert device().cache().load("b")? == .Some("view")
+        assert device().load_drafts("b").drafts.len() == 1
+        assert device().load_sidebar().last_visit(thread("a")) == .Some(99)
+        assert std.sys.Fs.read_text("/state/work-panel.json")? == "keep"
+        let removed = remaining.remove_environment("b")?
+        assert removed.entries.is_empty() && device().load_environments()?.entries.is_empty()
+        assert device().cache().load("b")? is .None
+    }
+}
+
+test "a failed removal keeps drafts and cache for a retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = device().load_environments()?.put_entry(entry("a")?)?
+        device().save_draft(draft("a"))?
+        device().cache().save("a", "keep")?
+        provide { FailReplace } {
+            assert (try saved.remove_environment("a")) is .Err(.WriteFailed)
+        }
+        assert device().load_environments()?.entries == saved.entries
+        assert device().load_drafts("a").drafts.len() == 1
+        assert device().cache().load("a")? == .Some("keep")
+    }
+}
+
+test "a local identity change removes views and drafts without a secure backend" {
+    provide { std.sys.MemFs } {
+        device().save_draft(draft("a"))?
+        device().cache().save("a", "old")?
+        device().clear_environment_data("a")?
+        assert device().cache().load("a")? is .None
+        assert device().load_drafts("a").drafts.is_empty()
+    }
+}

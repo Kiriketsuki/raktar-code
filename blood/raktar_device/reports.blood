@@ -1,0 +1,64 @@
+namespace raktar_device
+
+pub struct ReportedAddress { pub address: str, pub route_class: RouteClass }
+
+priv fn reported_addresses(items: [ReportedAddress]) -> Map<str, RouteClass> {
+    let classes = Map.new<str, RouteClass>()
+    for item in items {
+        let .Ok(address) = try parse_address(item.address) else { continue }
+        if address.route_class == .Loopback || classes.contains(address.canonical) { continue }
+        let kind = if item.route_class == .Tailnet { RouteClass.Tailnet } else { address.route_class }
+        classes.insert(move address.canonical, kind)
+    }
+    classes
+}
+
+priv fn retained_report(entry: EnvironmentEntry, route: StoredRoute, kind: RouteClass) -> Option<StoredRoute> {
+    let id = route.token_entry_id.clone()?
+    let token = token_index(entry, id)?
+    let next = StoredRoute { route_class: kind, ..route.clone() }
+    if !route_allows_token(next, entry.token_entries[token]) { return .None }
+    .Some(next)
+}
+
+priv fn add_reports(
+    mut routes: Vec<StoredRoute>, items: [ReportedAddress], classes: Map<str, RouteClass>,
+    mut known: Set<str>, token: TokenEntry,
+) {
+    for item in items {
+        let .Ok(address) = try normalize_address(item.address) else { continue }
+        let .Some(kind) = classes.lookup(address) else { continue }
+        if !known.insert(address.clone()) { continue }
+        let route = StoredRoute {
+            route_id: "reported-${raktar_crypto.sha256_hex(address)}",
+            route_class: kind, address, token_entry_id: .Some(token.token_entry_id.clone()), reported: true,
+        }
+        if route_allows_token(route, token) { place_route(mut routes, move route) }
+    }
+}
+
+pub fn EnvironmentEntry.apply_reports(
+    entry: EnvironmentEntry, active_route_id: str, reports: Option<Vec<ReportedAddress>>,
+) -> EnvironmentEntry fails { DeviceError } {
+    let .Some(items) = reports else { return entry.clone() }
+    let classes = reported_addresses(items)
+    let routes: Vec<StoredRoute> = []
+    let known = Set.new<str>()
+    for route in entry.routes {
+        let address = normalize_address(route.address)?
+        let _ = known.insert(address.clone())
+        if !route.reported {
+            routes.push(route.clone())
+        } else if classes.lookup(address) is .Some(kind) {
+            if retained_report(entry, route, kind) is .Some(saved) { routes.push(move saved) }
+        }
+    }
+    if !items.is_empty() {
+        let .Some(token) = entry.token_for(active_route_id) else { fail .InvalidRecord }
+        add_reports(mut routes, items, classes, mut known, token)
+    }
+    let next = EnvironmentEntry { routes, ..entry.clone() }
+    clear_missing_last(mut next)
+    if !valid_entry(next) { fail .InvalidRecord }
+    next
+}

@@ -1,0 +1,205 @@
+namespace raktar_device
+
+priv layer DenyDelete(blocked: str): std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path == blocked { fail std.sys.io(.Denied, "remove") }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+priv layer DenyEntryCommit: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.eq_bytes(environment_path()) { fail std.sys.io(.Denied, "rename") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+priv fn removal_fixture() -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let saved = device().load_environments()?.put_entry(entry("a")?)?
+    device().cache().save("a", "view")?
+    device().save_draft(draft("a"))?
+    device().save_unsent(composer("a", "unsent"))?
+    saved
+}
+
+priv fn check_retry(saved: EnvironmentStore)
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
+    let reopened = device().load_environments()?
+    assert !std.sys.Fs.exists("/state/environments.bin.pending")?
+    assert reopened.entries == saved.entries
+    assert device().cache().load("a")? == .Some("view")
+    assert device().load_drafts("a").find("draft") == .Some(draft("a"))
+    assert device().load_drafts("a").composer_text("same") == .Some("unsent")
+    let removed = reopened.remove_environment("a")?
+    assert removed.entries.is_empty() && device().load_environments()?.entries.is_empty()
+    assert device().cache().load("a")? is .None
+    assert device().load_drafts("a") == empty_book()
+}
+
+test "an entry lock prevents a removal from touching either local record" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let lock = record_lock("/state", ENTRY_FILE)?
+        let result = try saved.remove_environment("a")
+        std.sys.Fs.Lock.release(move lock)
+        assert result is .Err(.Conflict)
+        check_retry(saved)?
+    }
+}
+
+test "an ordinary empty save keeps the entry and its local records across restart" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let previous = std.sys.Fs.read(environment_path())?
+        assert (try saved.save([])) is .Err(.RemovalRequired)
+        assert file_equals(environment_path(), previous.view_of())?
+        check_retry(saved)?
+    }
+}
+
+test "a transient decryption error cannot authorize an empty save after recovery" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } { removal_fixture()? }
+        let before = std.sys.Fs.read(environment_path())?
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        assert failed.status() is .Issue(.Unreadable) && failed.entries.is_empty()
+        provide { SecureBackend.Memory } {
+            assert (try failed.save([])) is .Err(.Conflict)
+            assert file_equals(environment_path(), before.view_of())?
+            assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+            check_retry(saved)?
+        }
+    }
+}
+
+test "a new entry after a transient failure cannot orphan drafts or send copies" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } { removal_fixture()? }
+        device().prepare_send(thread("a"), "first")?
+        device().save_unsent(composer("a", "newer"))?
+        let drafts = device().load_drafts("a")
+        let before = std.sys.Fs.read(environment_path())?
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        assert failed.status() is .Issue(.Unreadable)
+        provide { SecureBackend.Memory } {
+            assert (try failed.put_entry(entry("new")?)) is .Err(.Conflict)
+            assert file_equals(environment_path(), before.view_of())?
+            assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+            let reopened = device().load_environments()?
+            assert reopened.entries == saved.entries
+            assert device().cache().load("a")? == .Some("view")
+            assert device().load_drafts("a") == drafts
+            assert drafts.find("draft") == .Some(draft("a"))
+            assert drafts.send_text("same", "first") == .Some("unsent")
+            assert drafts.composer_text("same") == .Some("newer")
+            let updated = reopened.put_entry(entry("new")?)?
+            assert updated.entries.len() == 2 && device().load_environments()?.entries == updated.entries
+        }
+    }
+}
+
+test "an ordinary save cannot omit or rename one persisted environment" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?.put_entry(entry("b")?)?
+        device().prepare_send(thread("a"), "first")?
+        device().save_unsent(composer("a", "newer"))?
+        let before = device().load_drafts("a")
+        let reopened = device().load_environments()?
+        assert (try reopened.save([entry("b")?])) is .Err(.RemovalRequired)
+        assert (try reopened.save([entry("c")?, entry("b")?])) is .Err(.RemovalRequired)
+        assert device().load_environments()?.entries == saved.entries
+        assert device().cache().load("a")? == .Some("view")
+        assert device().load_drafts("a") == before
+        assert before.find("draft").is_some() && before.send_text("same", "first") == .Some("unsent")
+        assert before.composer_text("same") == .Some("newer")
+        let removed = reopened.remove_environment("a")?
+        assert removed.entries.len() == 1 && removed.entries[0].environment_id == "b"
+        assert device().load_drafts("a") == empty_book() && device().cache().load("a")? is .None
+    }
+}
+
+test "editing the exposed entry list cannot bypass coordinated removal" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?.put_entry(entry("b")?)?
+        let edited = device().load_environments()?
+        edited.entries = [entry("b")?]
+        assert (try edited.save(edited.entries)) is .Err(.RemovalRequired)
+        assert (try edited.put_entry(entry("c")?)) is .Err(.RemovalRequired)
+        assert (try edited.remove_environment("b")) is .Err(.RemovalRequired)
+        assert device().load_environments()?.entries == saved.entries
+        assert device().cache().load("a")? == .Some("view")
+        assert device().load_drafts("a").find("draft").is_some()
+        assert device().load_drafts("a").composer_text("same") == .Some("unsent")
+    }
+}
+
+test "ordinary saves can add, reorder and update entries after an explicit removal" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.save([])?
+        let both = initial.save([entry("a")?, entry("b")?])?
+        let updated = EnvironmentEntry { pinned: true, ..entry("a")? }
+        let more = both.save([entry("b")?, entry("c")?, updated])?
+        assert more.entries[2].pinned
+        let removed = more.remove_environment("b")?
+        let next = removed.save([entry("a")?, entry("c")?])?
+        assert device().load_environments()?.entries == next.entries
+    }
+}
+
+test "a denied cache deletion keeps the environment and its drafts for retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let path = record_path("/state", environment_file("cache", "a")?)?
+        provide { DenyDelete(path) } {
+            assert (try saved.remove_environment("a")) is .Err(.WriteFailed)
+        }
+        check_retry(saved)?
+    }
+}
+
+test "a denied draft deletion keeps the last route and the cache for retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let path = record_path("/state", environment_file("drafts", "a")?)?
+        provide { DenyDelete(path) } {
+            assert (try saved.remove_route("a", "local")) is .Err(.WriteFailed)
+        }
+        check_retry(saved)?
+    }
+}
+
+test "a failed entry commit restores both local records before retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let original = std.sys.Fs.list("/state")?
+        provide { DenyEntryCommit } {
+            assert (try saved.remove_environment("a")) is .Err(.WriteFailed)
+        }
+        assert std.sys.Fs.list("/state")?.len() == original.len()
+        check_retry(saved)?
+    }
+}
+
+test "a stale removal cannot delete newer local state" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let newer = saved.set_pinned("a", true)?
+        assert (try saved.remove_environment("a")) is .Err(.Conflict)
+        check_retry(newer)?
+    }
+}
+
+test "cache writers respect the lock for environment cleanup" {
+    provide { std.sys.MemFs } {
+        device().cache().save("a", "before")?
+        let lock = environment_lock(device().directory, "a")?
+        let update = try device().cache().save("a", "during")
+        let removal = try device().cache().remove_environment("a")
+        let other = try device().cache().save("b", "outside")
+        std.sys.Fs.Lock.release(move lock)
+        assert update is .Err(.Conflict) && removal is .Err(.Conflict)
+        assert other is .Ok(_) && device().cache().load("a")? == .Some("before")
+    }
+}

@@ -77,21 +77,40 @@ priv fn full_name(root: str, name: str) -> str fails { ReadError } {
     full
 }
 
+// A short Windows name or a link above the checkout can hide the repository prefix.
+// Stop at the first entry into the repository so a link below it cannot hide a committed name.
+priv fn alias_history_allowed(workspace: Workspace, root: str, full: str) -> bool
+    needs { std.sys.Fs, raktar_paths.NativePaths }
+{
+    let flavor = std.path.host_flavor()
+    let walk = std.path.resolve_start_in(flavor, "", full)
+    while std.path.resolve_next(mut walk) is .Some(prefix) {
+        let .Ok(part) = try raktar_paths.resolve_path(workspace.folder, prefix) else { return false }
+        if !raktar_paths.contains_path_in(std.os.target(), root, part.path) { continue }
+        let tail = std.path.relative_in(flavor, prefix, full)
+        return workspace.permits(std.path.join_in(flavor, part.path, tail), true)
+    }
+    false
+}
+
 priv fn resolve_name(workspace: Workspace, root: str, name: str, full: str) -> raktar_paths.ResolvedPath
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
 {
     if workspace.session is .Remote {
         // The committed name can have history outside the project even when a link now points inside.
-        if raktar_paths.contains_path_in(std.os.target(), root, full) && !workspace.permits(full, true) {
-            fail .PathOutsideFolder
-        }
-        return try {
+        let direct = raktar_paths.contains_path_in(std.os.target(), root, full)
+        if direct && !workspace.permits(full, true) { fail .PathOutsideFolder }
+        let resolved = try {
             raktar_paths.resolve_confined(workspace.folder, root, name, workspace.roots)?
         } catch {
             raktar_paths.PathError.FolderNotAllowed => fail ReadError.FolderNotAllowed,
             raktar_paths.PathError.PathOutsideRepository => fail ReadError.PathOutsideRepository,
             _ => fail ReadError.PathOutsideFolder,
         }
+        if !direct && !workspace.permits(full, false) && !alias_history_allowed(workspace, root, full) {
+            fail .PathOutsideFolder
+        }
+        return resolved
     }
     let .Ok(real) = try raktar_paths.resolve_path(workspace.folder, full) else { fail .PathOutsideRepository }
     if absolute(name) && !raktar_paths.contains_path_in(std.os.target(), root, real.path) {

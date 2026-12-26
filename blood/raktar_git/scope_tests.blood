@@ -179,14 +179,47 @@ test "an inward directory link cannot expose the old tree of a sibling project" 
         std.sys.write_text(dir.join("project/doc")?, "changed\n")?
         let workspace = remote(allowed)
         let git = Git.system()
+        let repository = raktar_paths.resolve_path(root, root)?.path
         for name in ["sibling/doc", "project/../sibling/doc", dir.join("sibling/doc")?] {
             assert (try git.file_diff(workspace, diff(name))) is .Err(.PathOutsideFolder)
             let from = DiffRequest { file_path: "project/doc", previous_path: .Some(name.clone()) }
             assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
-            let original = diff_names(project(root), root, from)?
-            assert (try recheck(workspace, root, from, original)) is .Err(.PathOutsideFolder)
+            let original = diff_names(project(root), repository, from)?
+            assert (try recheck(workspace, repository, from, original)) is .Err(.PathOutsideFolder)
         }
         let inside = git.file_diff(workspace, diff("project/doc"))?
         assert inside.patch.contains("+changed\n") && !inside.patch.contains("outside history")
+    }
+}
+
+test "an absolute path through a repository alias must start in the granted project" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repository")?
+        let project = dir.join("repository/project")?
+        let sibling = dir.join("repository/other")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.create_dir(sibling)?
+        std.sys.write_text(dir.join("repository/project/doc")?, "allowed\n")?
+        std.sys.write_text(dir.join("repository/other/doc")?, "private\n")?
+        commit_all(repo)?
+        std.sys.Fs.remove_tree(sibling)?
+        std.test.make_dir_link(sibling, project)?
+        std.test.make_dir_link(dir.join("alias")?, repo)?
+        let workspace = remote(dir.join("alias/project")?)
+        let git = Git.system()
+        let outside = dir.join("alias/other/doc")?
+        assert (try git.file_diff(workspace, diff(outside))) is .Err(.PathOutsideFolder)
+        let old = DiffRequest { file_path: "project/doc", previous_path: .Some(outside.clone()) }
+        assert (try git.file_diff(workspace, old)) is .Err(.PathOutsideFolder)
+        std.sys.write_text(dir.join("repository/project/doc")?, "edited\n")?
+        let real = git.file_diff(workspace, diff("project/doc"))?
+        assert real.patch.contains("+edited\n") && !real.patch.contains("private")
+        assert git.file_diff(workspace, diff(dir.join("alias/project/doc")?))? == real
+        let physical = raktar_paths.resolve_path(repo, dir.join("repository/project/doc")?)?
+        assert git.file_diff(workspace, diff(physical.path))? == real
     }
 }

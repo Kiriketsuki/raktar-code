@@ -82,6 +82,14 @@ struct PendingApproval {
 }
 
 #[derive(Default)]
+enum CancelDelivery {
+    #[default]
+    Idle,
+    Pending,
+    Waiting(oneshot::Sender<()>),
+}
+
+#[derive(Default)]
 struct SharedInner {
     session_id: Option<String>,
     phase: SessionPhase,
@@ -93,6 +101,8 @@ struct SharedInner {
     config_update_generation: u64,
     model_waiters: Vec<oneshot::Sender<ModelList>>,
     active_turn: Option<ActiveTurnShared>,
+    prompt_responded: bool,
+    cancel_delivery: CancelDelivery,
     next_request: u64,
     marks: CallMarks,
 }
@@ -267,6 +277,8 @@ impl SharedState {
             return Err(AcpError::TurnAlreadyActive);
         }
         let marks = inner.marks.clone();
+        inner.prompt_responded = false;
+        inner.cancel_delivery = CancelDelivery::Idle;
         inner.active_turn = Some(ActiveTurnShared {
             tx,
             pending: HashMap::new(),
@@ -293,18 +305,46 @@ impl SharedState {
                 .unwrap_or_default()
         };
         let mut first_error = None;
+        let mut sent_any = false;
         for (_, approval) in pending {
             let response = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-            if let Err(error) = approval.responder.respond(response)
-                && first_error.is_none()
-            {
-                first_error = Some(crate::error::from_protocol_error(&error, &[]));
+            match approval.responder.respond(response) {
+                Ok(()) => sent_any = true,
+                Err(error) if first_error.is_none() => {
+                    first_error = Some(crate::error::from_protocol_error(&error, &[]));
+                }
+                Err(_) => {}
+            }
+        }
+        if sent_any {
+            let mut inner = self.lock();
+            if !inner.prompt_responded {
+                inner.cancel_delivery = CancelDelivery::Pending;
             }
         }
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    pub(crate) fn note_response_received(&self) {
+        let mut inner = self.lock();
+        inner.prompt_responded = true;
+        if let CancelDelivery::Waiting(waiter) = std::mem::take(&mut inner.cancel_delivery) {
+            // The closing caller may have timed out before this reply arrived.
+            let _ = waiter.send(());
+        }
+    }
+
+    pub(crate) fn take_pending_cancel_waiter(&self) -> Option<oneshot::Receiver<()>> {
+        let mut inner = self.lock();
+        if !matches!(inner.cancel_delivery, CancelDelivery::Pending) {
+            return None;
+        }
+        let (sender, receiver) = oneshot::channel();
+        inner.cancel_delivery = CancelDelivery::Waiting(sender);
+        Some(receiver)
     }
 
     pub(crate) fn answer_request(

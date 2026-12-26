@@ -341,6 +341,20 @@ impl AcpConnection {
         }
     }
 
+    /// Wait briefly for the agent to handle a cancelled approval before closing.
+    pub async fn wait_pending_cancel_delivery(&self, limit: Duration) {
+        if self.is_transport_closed() {
+            return;
+        }
+        let Some(settled) = self.shared.take_pending_cancel_waiter() else {
+            return;
+        };
+        let terminated = std::pin::pin!(self.cx.terminated());
+        let wait = futures::future::select(settled, terminated);
+        // A silent agent still stops cleanly when the bound elapses.
+        let _ = run_with_timeout(limit, wait).await;
+    }
+
     /// Close the connection and wait for its driver thread to end.
     ///
     /// This joins the driver thread and blocks the caller.
@@ -601,6 +615,9 @@ where
                         if message.method == "session/request_permission" =>
                     {
                         raw_state.record_raw(true, &message.params);
+                    }
+                    Dispatch::Response(_, _) => {
+                        raw_state.note_response_received();
                     }
                     _ => {}
                 }

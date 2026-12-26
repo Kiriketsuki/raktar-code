@@ -9,6 +9,7 @@ mod window_checks;
 
 mod backend;
 mod backend_proc;
+mod font_checks;
 mod picture_checks;
 mod rkm_parse;
 mod store_probe;

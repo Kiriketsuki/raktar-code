@@ -2,6 +2,7 @@ namespace raktar_checks
 
 const DEPENDENCIES: str = "map --deps"
 const CALLERS: str = "show --callers"
+const TYPE_CALLERS: str = "show --callers --kind types"
 const PERF_CLOCK: str = "std.perf.now_ns"
 const DEBUG_PRINT: str = "std.dbg"
 const EDGE_LIMIT: str = "10000"
@@ -82,18 +83,24 @@ priv fn resolved_edges(packages: Vec<PackageInfo>, text: str) fails { Violation 
     }
 }
 
-priv fn resolved_callers(text: str) fails { Violation } {
+priv fn caller_targets(types: bool) -> Vec<str> {
+    if types { return ["std.sync.Atomic", "std.sync.Mutex", "std.sync.Shared"] }
+    [PERF_CLOCK, DEBUG_PRINT]
+}
+
+priv fn resolved_callers(text: str, types: bool = false) fails { Violation } {
+    let query = if types { TYPE_CALLERS } else { CALLERS }
     let report = std.json.decode<CallerReport>(text) catch {
-        std.json.Bad { .. } => fail report_error(CALLERS, "Expected a caller report."),
+        std.json.Bad { .. } => fail report_error(query, "Expected a caller report."),
     }
-    let targets: Vec<str> = [PERF_CLOCK, DEBUG_PRINT]
+    let targets = caller_targets(types)
     if !report.ok || report.count != targets.len() || report.items.len() != report.count {
-        fail report_error(CALLERS, "The caller report is incomplete.")
+        fail report_error(query, "The caller report is incomplete.")
     }
     let seen: Set<str> = Set.new()
     for item in report.items {
         if !targets.contains(item.target) || !seen.insert(item.target.clone()) || item.count != item.callers.len() {
-            fail report_error(CALLERS, "The caller list does not match the query.")
+            fail report_error(query, "The caller list does not match the query.")
         }
         for caller in item.callers {
             if pure(owner(caller.file)) {
@@ -103,16 +110,28 @@ priv fn resolved_callers(text: str) fails { Violation } {
     }
 }
 
+priv fn check_callers(base: str, root: str, types: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
+    let args: Vec<str> = ["show", "--callers"]
+    if types {
+        args.push("--kind")
+        args.push("types")
+    }
+    for target in caller_targets(types) { args.push(target.clone()) }
+    args.push("--json")
+    let query = if types { TYPE_CALLERS } else { CALLERS }
+    let output = run_compiler(base, root, args)?
+    resolved_callers(report_text(query, output)?, types)?
+}
+
 priv fn inspect_resolved(base: str, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
     try {
         let members = workspace_members(read_document("$root/workspace.blood")?)?
         let packages = load_packages(root, members)?
         let deps = run_compiler(base, root, ["map", "--deps", "--json", "--limit", EDGE_LIMIT])?
-        let edges = report_text(DEPENDENCIES, deps)?
-        let calls = run_compiler(base, root, ["show", "--callers", PERF_CLOCK, DEBUG_PRINT, "--json"])?
-        let callers = report_text(CALLERS, calls)?
-        resolved_edges(packages, edges)?
-        resolved_callers(callers)?
+        resolved_edges(packages, report_text(DEPENDENCIES, deps)?)?
+        check_callers(base, root, false)?
+        check_callers(base, root, true)?
     } catch {
         std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
         error => fail error,

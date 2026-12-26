@@ -139,7 +139,7 @@ test "pure code rejects external modules and raw module paths" {
         fixture(["raktar_messages"])?
         let tokens = lex("path", "pkg.http")?
         let path = index_code("path", move tokens)?
-        let result = try check_pure_token("path", path, Scopes {}, 0)
+        let result = try check_pure_token("path", path, 0)
         assert result is .Err(.ForbiddenModule { module: "pkg.http", .. })
         for call in ["r#std.r#sys.Clock.now()", "std // split\n .perf.now_ns()"] {
             source("raktar_messages", "pub fn tick() -> u64 { $call }")?

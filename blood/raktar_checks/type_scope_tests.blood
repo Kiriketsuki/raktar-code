@@ -1,0 +1,119 @@
+namespace raktar_checks
+
+const VALUE_TYPE: str = "@derive(Copy) pub struct Value { pub value: u64 }"
+
+test "a local value cannot hide a trial type in a test" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let trial = Sample { name: "capture", body: VALUE_TYPE }
+        let core = Sample {
+            name: "raktar_core", tests: true,
+            body: r#"test "sample" {
+                let capture = "abc"
+                let x: Option<capture.Value> = .None
+                assert x is .None && capture.len() == 3
+            }"#,
+        }
+        let result = verify_case([core, trial], .Accepted)?
+        assert result.inspection is .Err(.Trial { target: "capture", .. })
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "a local value cannot hide a disallowed product type in a test" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let wire = Sample { name: "raktar_wire", body: VALUE_TYPE }
+        let core = Sample {
+            name: "raktar_core", tests: true,
+            body: r#"test "sample" {
+                let raktar_wire = "abc"
+                let x: Option<raktar_wire.Value> = .None
+                assert x is .None && raktar_wire.len() == 3
+            }"#,
+        }
+        let result = verify_case([core, wire], .Accepted)?
+        assert result.inspection is .Err(.Import { target: "raktar_wire", .. })
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "a parameter cannot hide a test dependency type in a helper" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let agent = Sample { name: "raktar_fake_agent", body: VALUE_TYPE }
+        let host = Sample {
+            name: "raktar_host", fields: FAKE_IMPORT, tests: true,
+            body: r#"pub fn sample(raktar_fake_agent: str) -> bool {
+                let x: Option<raktar_fake_agent.Value> = .None
+                x is .None && raktar_fake_agent.len() == 3
+            }"#,
+        }
+        let result = verify_case([host, agent], .Accepted)?
+        assert result.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. })
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "type arguments and annotations ignore loop and arm bindings" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "capture"])?
+        std.sys.write_text("$FIXTURE/capture/values.blood", "namespace capture\n$VALUE_TYPE")?
+        let make = "pub fn make<T>() -> Option<T> { .None }"
+        let cases: Vec<str> = [
+            "for capture in values { let _x: Option<capture.Value> = .None\nlet _ = capture.len() }",
+            "match item { .Some(capture) => { let _x: Option<capture.Value> = .None\nlet _ = capture.len() }, .None => () }",
+            "let capture = item\nlet _x: Map<str, Option<capture.Value>> = Map.new()\nlet _ = capture",
+            "let capture = item\nlet _x = make<capture.Value>()\nlet _ = capture",
+            "let capture = item\nlet _f = values.map { (s: str) -> Option<capture.Value> => let _ = s.len()\n.None }\nlet _ = capture",
+            "let capture = item\nlet _x: (u64, Option<capture.Value>) = (0, .None)\nlet _ = capture",
+            "let capture = item\nlet _x: Option<r#capture.Value> = .None\nlet _ = capture",
+            r#"let capture = "aaa"
+                let xs = Vec.new()
+                let items = xs.map { (x: capture.Value) -> u64 => x.value }
+                let _ = items.len() + capture.len()"#,
+        ]
+        for body in cases {
+            source("raktar_core", "$make\npub fn check_types(values: Vec<str>, item: Option<str>) { $body }")?
+            std.r#test.assert_msg((try inspect(FIXTURE)) is .Err(.Trial { target: "capture", .. }), body)
+        }
+    }
+}
+
+test "module names can be values in expressions and field initializers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample {
+            name: "raktar_core",
+            body: r#"
+                pub fn size(std: str) -> u64 { std.len() }
+                pub fn length(pkg: str) -> u64 { pkg.len() }
+                @derive(Copy) pub struct Counts { pub c: u64, pub s: u64, pub type: bool }
+                pub fn counts(capture: str, std: str) -> Counts {
+                    Counts { c: capture.len(), s: std.len(), type: true }
+                }
+                pub fn field(std: str, counts: Counts) -> u64 {
+                    let _ = counts.type
+                    let size = std.len()
+                    size
+                }
+                pub fn compare(pkg: str, std: str) -> bool { 1 < pkg.len() && std.len() > 0 }
+            "#,
+        }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "a local module name does not apply to a type annotation" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample {
+            name: "raktar_core",
+            body: r#"pub fn sample() -> u64 {
+                let std = "abc"
+                let x: std.sync.Atomic<u64> = .new(1u64)
+                x.load(.SeqCst) + std.len()
+            }"#,
+        }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.ForbiddenModule { module: "std.sync", .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.sync.Atomic", .. }))
+    }
+}

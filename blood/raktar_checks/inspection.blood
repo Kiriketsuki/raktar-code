@@ -35,18 +35,25 @@ priv fn load_packages(root: str, members: Vec<str>) -> Vec<PackageInfo>
     packages
 }
 
-priv fn scan_directory(pkg: PackageInfo, dir: str, top: bool)
+priv fn scan_directory(name: str, dir: str, top: bool, mut names: Declarations, mut files: Vec<Source>)
     needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
     for entry in std.sys.Fs.list(dir)? {
         let path = "$dir/${entry.name}"
         if entry.kind is .Symlink { fail Violation.Link { path } }
         if entry.kind is .Dir {
-            scan_directory(pkg, path, false)?
+            scan_directory(name, path, false, mut names, mut files)?
         } else if entry.name.ends_with(".blood") && !(top && entry.name == "package.blood") {
-            let doc = read_document(path)?
-            check_source(pkg, path, move doc.tokens)?
+            files.push(collect_source(name, read_document(path)?, mut names)?)
         }
     }
+}
+
+priv fn inspect_package(pkg: PackageInfo, dir: str) needs { std.sys.Fs } fails { Violation, std.sys.IoError } {
+    let names = Declarations { values: Set.new(), types: Set.new() }
+    let files: Vec<Source> = []
+    // Peer declarations are visible even when the caller sorts before the defining file.
+    scan_directory(pkg.name, dir, true, mut names, mut files)?
+    for file in files { check_source(pkg, file, names)? }
 }
 
 priv fn inspect(root: str) needs { std.sys.Fs } fails { Violation } {
@@ -57,7 +64,7 @@ priv fn inspect(root: str) needs { std.sys.Fs } fails { Violation } {
         check_graph(packages, members)?
         for pkg in packages {
             if pkg.name.starts_with("raktar_") {
-                scan_directory(pkg, "$root/${pkg.name}", true)?
+                inspect_package(pkg, "$root/${pkg.name}")?
             }
         }
     } catch {

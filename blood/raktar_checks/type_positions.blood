@@ -1,0 +1,81 @@
+namespace raktar_checks
+
+priv fn mark_types(begin: u64, end: u64, mut positions: Vec<bool>) {
+    for i in begin..end { positions[i] = true }
+}
+
+// Only the first name of a path participates in local name lookup.
+priv fn mark_type(code: Code, start: u64, mut positions: Vec<bool>) {
+    let i = start
+    while at_word(code, i, "view") || at_word(code, i, "mut") || at_word(code, i, "move") {
+        i += 1
+    }
+    if i >= code.tokens.len() { return }
+    mark_types(i, code.end[i] + 1, mut positions)
+}
+
+// A colon in a record initializer or named argument introduces an expression.
+priv fn mark_annotations(code: Code, begin: u64, end: u64, mut positions: Vec<bool>) {
+    let i = begin
+    while i < end {
+        if at_word(code, i, ":") { mark_type(code, i + 1, mut positions) }
+        i = code.end[i] + 1
+    }
+}
+
+// Comparisons can also contain both angle brackets. Calls and boolean operators
+// between them cannot appear in a list of type arguments.
+priv fn generic_end(code: Code, open: u64) -> u64 {
+    let depth: u64 = 1
+    let i = open + 1
+    while i < code.tokens.len() {
+        let word = code.tokens[i].text
+        if word is "=" | "!" | "&" | "|" | ";" | "{" | "}" | ")" | "]" | "/" | "%" { return open }
+        if word == "(" && !(code.tokens[i - 1].text is "fn" | "<" | "," | ":" | ">") { return open }
+        if word == "<" { depth += 1 }
+        if word == ">" && !at_word(code, i - 1, "-") {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i = code.end[i] + 1
+    }
+    open
+}
+
+priv fn mark_definition(code: Code, i: u64, mut positions: Vec<bool>) {
+    if i + 1 >= code.tokens.len() { return }
+    let word = code.tokens[i].text
+    let open = seek(code, i + 1, code.tokens.len(), "{")
+    if open == code.tokens.len() { return }
+    mark_types(i + 1, open, mut positions)
+    if word == "enum" {
+        mark_types(open + 1, code.end[open], mut positions)
+    } else if word != "impl" {
+        mark_annotations(code, open + 1, code.end[open], mut positions)
+    }
+}
+
+priv fn type_positions(code: Code) -> Vec<bool> {
+    let positions = Vec.filled(code.tokens.len(), false)
+    let generic_limit: u64 = 0
+    for i in 0..code.tokens.len() {
+        if code.tokens[i].raw || field_name(code, i) { continue }
+        match code.tokens[i].text {
+            "<" if i >= generic_limit => {
+                generic_limit = generic_end(code, i)
+                if generic_limit > i { mark_types(i + 1, generic_limit, mut positions) }
+            },
+            ">" if i > 0 && at_word(code, i - 1, "-") => mark_type(code, i + 1, mut positions),
+            "is" | "as" => mark_type(code, i + 1, mut positions),
+            "fn" if at_word(code, i + 1, "(") => mark_types(i + 2, code.end[i + 1], mut positions),
+            "const" if at_word(code, i + 2, ":") => mark_type(code, i + 3, mut positions),
+            "type" => {
+                let equals = seek(code, i + 1, code.tokens.len(), "=")
+                mark_type(code, equals + 1, mut positions)
+            },
+            "impl" | "struct" | "enum" | "trait" => mark_definition(code, i, mut positions),
+            _ => (),
+        }
+    }
+    positions
+}

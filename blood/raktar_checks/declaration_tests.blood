@@ -1,0 +1,108 @@
+namespace raktar_checks
+
+const LOCAL_DEFINITIONS: str = r#"
+    pub fn dbg(x: u64) -> u64 { x }
+    @derive(Copy) pub struct Shared { pub value: u64 }
+    pub fn Shared.make() -> Shared { Shared { value: 1 } }
+"#
+
+@timeout(secs: 90)
+test "a value parameter cannot mask a prelude synchronization type" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let cases: Vec<(str, str)> = [
+            ("Atomic", "x.load(.SeqCst) + Atomic.len()"),
+            ("Mutex", "x.into_inner() + Mutex.len()"),
+            ("Shared", "x.release()\nShared.len()"),
+        ]
+        for (name, read) in cases {
+            let core = Sample {
+                name: "raktar_core",
+                body: "pub fn sample($name: str) -> u64 {\nlet x: $name<u64> = .new(1u64)\n$read\n}",
+            }
+            let result = verify_case([core], .Accepted)?
+            if result.inspection is .Err(.Effect { word, .. }) {
+                assert word == name
+            } else {
+                std.r#test.fail_msg("The source guard missed $name.")
+            }
+            if result.resolved is .Some(.Err(.Caller { target, .. })) {
+                assert target == "std.sync.$name"
+            } else {
+                std.r#test.fail_msg("The compiler report missed $name.")
+            }
+        }
+    }
+}
+
+test "peer files can declare a pure function and type with prelude names" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample {
+            name: "raktar_core", definitions: LOCAL_DEFINITIONS,
+            body: "pub fn run() -> u64 { dbg(Shared.make().value) }",
+        }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "an explicit standard debug call bypasses the local function" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample {
+            name: "raktar_core", definitions: LOCAL_DEFINITIONS,
+            body: "pub fn run() -> u64 { std.dbg(1u64, std.dbg_site()) }",
+        }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.ForbiddenModule { module: "std.dbg", .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.dbg", .. }))
+    }
+}
+
+test "declarations apply only to the matching namespace across files" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let dir = "$FIXTURE/raktar_core"
+        let definitions = "namespace raktar_core.data\n$LOCAL_DEFINITIONS"
+        std.sys.write_text("$dir/definition.blood", definitions)?
+        source("raktar_core", "namespace raktar_core.data\npub fn run() -> u64 { dbg(Shared.make().value) }")?
+        inspect(FIXTURE)?
+        source("raktar_core", "namespace raktar_core.other\npub fn run() -> u64 { dbg(1u64) }")?
+        assert (try inspect(FIXTURE)) is .Err(.Effect { word: "dbg", .. })
+        source("raktar_core", "pub fn run() -> Shared<u64> { Shared.new(1u64) }")?
+        assert (try inspect(FIXTURE)) is .Err(.Effect { word: "Shared", .. })
+        source("raktar_core", "namespace raktar_core.data\npub fn run() -> u64 { std.dbg(1u64) }")?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.dbg", .. })
+    }
+}
+
+test "a new namespace in one file ends the previous declarations" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", "$LOCAL_DEFINITIONS\nnamespace raktar_core.other\npub fn run() -> u64 { dbg(1u64) }")?
+        assert (try inspect(FIXTURE)) is .Err(.Effect { word: "dbg", .. })
+    }
+}
+
+test "a constant cannot hide a package type in another declaration" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "capture"])?
+        std.sys.write_text("$FIXTURE/capture/values.blood", "namespace capture\n$VALUE_TYPE")?
+        let file = "$FIXTURE/raktar_core/constant.blood"
+        std.sys.write_text(file, "namespace raktar_core\npub const capture: str = \"abc\"")?
+        source("raktar_core", "pub fn count() -> u64 { capture.len() }")?
+        inspect(FIXTURE)?
+        let declarations: Vec<str> = [
+            "@derive(Copy) pub struct Bundle { pub item: capture.Value }",
+            "@derive(Copy) pub enum Kind { Case(capture.Value) }",
+            "pub trait Named { fn name(x: Self) -> capture.Value }",
+            "pub type Holder = capture.Value where self.value <= 1",
+            "pub trait Marker {}\nimpl Marker for capture.Value {}",
+            "pub fn get(v: capture.Value) -> u64 { v.value }",
+            "pub fn accept(f: fn(capture.Value) -> u64) { let _ = f }",
+        ]
+        for body in declarations {
+            source("raktar_core", body)?
+            std.r#test.assert_msg((try inspect(FIXTURE)) is .Err(.Trial { target: "capture", .. }), body)
+        }
+    }
+}

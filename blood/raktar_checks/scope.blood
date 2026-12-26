@@ -17,7 +17,8 @@ priv struct Binding {
 }
 
 priv struct Scopes {
-    locals: Vec<Binding> = [],
+    local_values: Vec<Binding> = [],
+    type_positions: Vec<bool>,
     tests: Vec<Region> = [],
 }
 
@@ -68,15 +69,25 @@ priv fn test_context(scopes: Scopes, i: u64) -> bool {
     false
 }
 
-priv fn shadowed(scopes: Scopes, name: str, i: u64) -> bool {
-    for binding in scopes.locals {
+priv fn local_value(scopes: Scopes, name: str, i: u64) -> bool {
+    for binding in scopes.local_values {
         if name == binding.name && in_region(binding.scope, i) { return true }
     }
     false
 }
 
 priv fn tracked_name(name: str) -> bool {
-    trial(name) || name.starts_with("raktar_") || implicit_effect(name)
+    name == "std" || name == "pkg" || trial(name) || name.starts_with("raktar_") || implicit_effect(name)
+}
+
+priv fn locally_defined(code: Code, scopes: Scopes, names: Declarations, space: str, i: u64) -> bool {
+    let word = code.tokens[i].text
+    if !tracked_name(word) { return false }
+    let qualified = "$space.$word"
+    if scopes.type_positions[i] { return names.types.contains(qualified) }
+    if local_value(scopes, word, i) || names.values.contains(qualified) { return true }
+    // Companion calls such as Shared.make() name a type in an expression.
+    names.types.contains(qualified) && at_word(code, following(code.tokens, i), ".")
 }
 
 priv fn bind_pattern(code: Code, pattern: Region, scope: Region, mut scopes: Scopes) {
@@ -88,7 +99,7 @@ priv fn bind_pattern(code: Code, pattern: Region, scope: Region, mut scopes: Sco
         if !tracked_name(name) { continue }
         if i > 0 && at_word(code, i - 1, ".") { continue }
         if at_word(code, i + 1, ".") || (records > 0 && at_word(code, i + 1, ":")) { continue }
-        scopes.locals.push(Binding { name: name.clone(), scope })
+        scopes.local_values.push(Binding { name: name.clone(), scope })
     }
 }
 
@@ -97,7 +108,7 @@ priv fn bind_parameters(code: Code, open: u64, body: Region, mut scopes: Scopes)
     while i < code.end[open] {
         let name = code.tokens[i].text
         if at_word(code, i + 1, ":") && tracked_name(name) {
-            scopes.locals.push(Binding { name: name.clone(), scope: body })
+            scopes.local_values.push(Binding { name: name.clone(), scope: body })
         }
         i = code.end[i] + 1
     }
@@ -109,6 +120,7 @@ priv fn definition(code: Code, start: u64, limit: u64, mut scopes: Scopes) {
     let params = if test_block { start + 2 } else { seek(code, start + 1, limit, "(") }
     if params >= limit { return }
     let has_params = at_word(code, params, "(")
+    if has_params { mark_annotations(code, params + 1, code.end[params], mut scopes.type_positions) }
     let i = if has_params { code.end[params] + 1 } else { params }
     while i < limit {
         if at_word(code, i, ";") || at_word(code, i, "=") || at_word(code, i, "fn") { return }
@@ -138,6 +150,7 @@ priv fn bind_let(code: Code, start: u64, limit: u64, mut scopes: Scopes) {
     let equals = seek(code, start, limit, "=")
     if equals == limit { return }
     let end = seek(code, start, equals, ":")
+    if end < equals { mark_types(end + 1, equals, mut scopes.type_positions) }
     let i = equals + 1
     while i < limit {
         if at_word(code, i, ";") { break }
@@ -181,6 +194,10 @@ priv fn bind_arms(code: Code, open: u64, mut scopes: Scopes) {
             let guard = seek(code, start, i, "if")
             let end = seek(code, i + 2, code.end[open], ",")
             let pattern = Region { begin: start, end: guard }
+            mark_annotations(code, start, guard, mut scopes.type_positions)
+            if at_word(code, start, "(") {
+                mark_annotations(code, start + 1, code.end[start], mut scopes.type_positions)
+            }
             bind_pattern(code, pattern, Region { begin: guard, end }, mut scopes)
             i = end
             start = end + 1
@@ -189,24 +206,12 @@ priv fn bind_arms(code: Code, open: u64, mut scopes: Scopes) {
     }
 }
 
-priv fn bind_declaration(code: Code, i: u64, mut scopes: Scopes) {
-    if i + 1 >= code.tokens.len() || at_word(code, i + 2, ".") { return }
-    let name = code.tokens[i + 1].text
-    if implicit_effect(name) {
-        let scope = Region { begin: 0, end: code.tokens.len() }
-        scopes.locals.push(Binding { name: name.clone(), scope })
-    }
-}
-
 priv fn source_scopes(code: Code) -> Scopes {
-    let scopes = Scopes {}
+    let scopes = Scopes { type_positions: type_positions(code) }
     let limit = code.tokens.len()
     let parents: Vec<u64> = Vec.filled(code.tokens.len(), limit)
     for i in 0..code.tokens.len() {
         if code.tokens[i].raw { continue }
-        if limit == code.tokens.len() && (code.tokens[i].text is "fn" | "struct" | "enum" | "type") {
-            bind_declaration(code, i, mut scopes)
-        }
         match code.tokens[i].text {
             "fn" | "test" => definition(code, i, limit, mut scopes),
             "let" => bind_let(code, i + 1, limit, mut scopes),

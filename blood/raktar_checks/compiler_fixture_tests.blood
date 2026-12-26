@@ -8,6 +8,7 @@ priv struct Sample {
     fields: str = EMPTY_CAPS,
     tests: bool = false,
     space: str = "",
+    definitions: str = "",
 }
 
 priv enum Expectation { Accepted, Rejected(str) }
@@ -30,6 +31,9 @@ priv fn stage(root: str, samples: Vec<Sample>) needs { std.sys.Fs } fails { std.
         let file = if sample.tests { "sample_tests.blood" } else { "sample.blood" }
         let space = if sample.space.is_empty() { name.clone() } else { sample.space.clone() }
         std.sys.write_text("$dir/$file", "namespace $space\n${sample.body}")?
+        if !sample.definitions.is_empty() {
+            std.sys.write_text("$dir/definition.blood", "namespace $space\n${sample.definitions}")?
+        }
     }
     let workspace = "Workspace { members: ${std.json.encode(names)}, toolchain: \"$TOOLCHAIN\" }"
     std.sys.write_text("$root/workspace.blood", workspace)?

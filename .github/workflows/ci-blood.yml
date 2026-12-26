@@ -98,8 +98,8 @@ jobs:
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests and 58 store tests.
           store_tests=58
-          # Count the 87 workspace guards separately so extra tests cannot hide a missing guard.
-          expected_guards=87
+          # Count the 99 workspace guards separately so extra tests cannot hide a missing guard.
+          expected_guards=99
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + expected_guards))
           run_tests() {
             local expected=$1
@@ -265,7 +265,7 @@ jobs:
               throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 87
+          Test-BloodPackage raktar_checks 99
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

@@ -108,6 +108,7 @@ fn failed_connection_snapshot() -> ShellEvent {
             "environment mismatch",
         )),
         retry_delay: None,
+        address_generation: 0,
         identity: Some(ENVIRONMENT_ID.to_string()),
     });
     ShellEvent::Snapshot(ShellSnapshot {

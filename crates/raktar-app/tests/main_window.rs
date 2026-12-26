@@ -167,6 +167,7 @@ fn shell_snapshot(state: ConnectionState, failure: Option<ClientError>) -> Shell
         failure,
         retry_delay: None,
         identity: Some("env-a".to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

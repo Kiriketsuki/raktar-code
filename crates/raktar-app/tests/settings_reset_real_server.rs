@@ -97,6 +97,7 @@ impl SettingsResetCall for SharedShell {
     fn start_server_settings_reset(&self, command_id: String) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_server_settings_reset(command_id)
                 .expect("start server settings reset");
         });
@@ -229,6 +230,7 @@ fn save_local_agent_after_reset(shell: &SharedShell) {
     };
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_local_agent_settings_update(SAVE_AFTER_RESET_CMD.to_string(), input)
             .expect("start local agent settings update");
     });

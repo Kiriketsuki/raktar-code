@@ -42,6 +42,7 @@ fn snapshot_event(state: ConnectionState, identity: Option<&str>) -> ShellEvent 
         failure: None,
         retry_delay: None,
         identity: identity.map(str::to_string),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

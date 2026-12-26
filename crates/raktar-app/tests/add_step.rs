@@ -161,6 +161,7 @@ fn snapshot(state: ConnectionState) -> ShellEvent {
         failure: None,
         retry_delay: None,
         identity: Some(IDENTITY.to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

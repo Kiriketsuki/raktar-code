@@ -127,6 +127,7 @@ fn connected_snapshot() -> ShellEvent {
         failure: None,
         retry_delay: None,
         identity: Some("env-1".to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

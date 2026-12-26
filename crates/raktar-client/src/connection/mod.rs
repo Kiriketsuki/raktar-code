@@ -6,16 +6,17 @@ mod driver;
 use std::fmt;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
-use raktar_wire::SessionToken;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::catalog_view::ProfileStamp;
-use crate::commands::{CommandRequest, ConnectionSignal};
+use crate::commands::{CommandRequest, ConnectionSignal, SessionTarget};
 use crate::error::ClientError;
 use crate::http::HttpClient;
+use crate::identity_client::IdentityClient;
 use crate::read_call::ReadRequest;
 use crate::socket::Socket;
 use crate::streams::SubscriptionEntry;
@@ -60,6 +61,7 @@ impl fmt::Debug for ConnectionConfig {
 pub struct ConnectionClient {
     pub(crate) controls: UnboundedSender<ClientControl>,
     pub(crate) next_subscription: AtomicU64,
+    address_state: Mutex<(String, u64)>,
     profile_stamp: watch::Receiver<ProfileStampState>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -68,12 +70,22 @@ pub(crate) enum ClientControl {
     Retry,
     Shutdown,
     ServerNotReady,
-    ServerAddress { base_url: String, http: HttpClient },
-    ServerReadyAt { base_url: String, http: HttpClient },
+    ServerAddress {
+        base_url: String,
+        http: HttpClient,
+        address_generation: u64,
+    },
+    ServerReadyAt {
+        base_url: String,
+        http: HttpClient,
+        address_generation: u64,
+    },
     Command(CommandRequest),
     Read(ReadRequest),
     Subscribe(SubscriptionEntry),
-    Unsubscribe { id: String },
+    Unsubscribe {
+        id: String,
+    },
 }
 
 struct ConnectionLoop {
@@ -85,7 +97,7 @@ struct ConnectionLoop {
     controls: UnboundedReceiver<ClientControl>,
     supervisor: Supervisor,
     last_update: Option<ConnectionUpdate>,
-    session: Option<SessionToken>,
+    session: Option<SessionTarget>,
     socket: Option<Socket>,
     attempt: Option<JoinHandle<AttemptResult>>,
     timing: KeepAliveTiming,
@@ -111,6 +123,7 @@ impl ConnectionClient {
         attempt_timing: AttemptTiming,
     ) -> Result<(Self, Receiver<ConnectionUpdate>), ClientError> {
         let http = HttpClient::new(&config.base_url)?;
+        let initial_base_url = config.base_url.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -138,6 +151,7 @@ impl ConnectionClient {
             Self {
                 controls: control_tx,
                 next_subscription: AtomicU64::new(0),
+                address_state: Mutex::new((initial_base_url, 0)),
                 profile_stamp: profile_rx,
                 join: Some(join),
             },
@@ -169,13 +183,40 @@ impl ConnectionClient {
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
 
+    /// Current address generation incremented on every address change.
+    pub fn address_generation(&self) -> u64 {
+        self.address_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .1
+    }
+
+    /// Return a client handle that checks the expected identity before each send.
+    pub fn for_identity(self: &Arc<Self>, expected_identity: impl Into<String>) -> IdentityClient {
+        IdentityClient::new(Arc::clone(self), expected_identity.into())
+    }
+
+    fn next_address_generation(&self, base_url: &str) -> u64 {
+        let mut state = self
+            .address_state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state.0 != base_url {
+            state.1 = state.1.saturating_add(1);
+            state.0 = base_url.to_string();
+        }
+        state.1
+    }
+
     /// Set the current address of the local server.
     pub fn set_server_address(&self, base_url: &str) -> Result<(), ClientError> {
         let http = HttpClient::new(base_url)?;
+        let address_generation = self.next_address_generation(base_url);
         self.controls
             .send(ClientControl::ServerAddress {
                 base_url: base_url.to_string(),
                 http,
+                address_generation,
             })
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }
@@ -183,10 +224,12 @@ impl ConnectionClient {
     /// Set the server ready at the loopback address of the local server.
     pub fn set_server_ready_at(&self, base_url: &str) -> Result<(), ClientError> {
         let http = HttpClient::new(base_url)?;
+        let address_generation = self.next_address_generation(base_url);
         self.controls
             .send(ClientControl::ServerReadyAt {
                 base_url: base_url.to_string(),
                 http,
+                address_generation,
             })
             .map_err(|_| ClientError::runtime(THREAD_STOPPED_MESSAGE))
     }

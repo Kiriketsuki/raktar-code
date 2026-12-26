@@ -275,7 +275,7 @@ fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_are_invalid() {
         assert_eq!(classify_path(text), HostPathForm::Invalid, "{text}");
     }
     assert!(relative_parts(Path::new(r"sub\Z:secret.txt")).is_none());
-    let home_failure = expand_home_marker("~/Z:secret.txt", Some(Path::new(r"C:\Users\person")))
+    let home_failure = expand_home_marker("~/Z:secret.txt", Some(Path::new(r"C:\home\person")))
         .expect_err("drive-prefixed home segment must fail");
     assert_eq!(home_failure.reason, FileReadReason::PathOutsideFolder);
 }

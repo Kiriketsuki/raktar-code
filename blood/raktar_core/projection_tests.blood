@@ -1,0 +1,181 @@
+namespace raktar_core
+
+priv fn assert_projection(
+    state: CoreState, result: DecisionOutcome, input: DecisionFacts,
+) fails { DecisionError, raktar_messages.CodecError } {
+    let rebuilt = state.clone()
+    let changes: Vec<raktar_messages.ReadModelChange> = []
+    for event in result.events {
+        let value = event_at(event, input.now, 1)
+        let envelope = raktar_messages.decode_event(raktar_messages.encode_event(value)?)?
+        let projected = project_event(rebuilt, envelope, input)?
+        for change in move projected { changes.push(change) }
+        rebuilt = apply_event(rebuilt, envelope)?
+    }
+    assert rebuilt == result.state && changes == result.changes
+}
+
+test "queue_changes_rebuild_from_the_event_and_the_matching_prior_rows" {
+    let state = queued_state()?
+    let input = queued_facts(6)
+    let stop = command(state, .StopThread("t"), input)?
+    assert_projection(state, stop, input)?
+    let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-5", text: " edited " }
+    let result = command(stop.state, edit, facts(7))?
+    assert_projection(stop.state, result, facts(7))?
+    let remove = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "run-5" }
+    let gone = command(result.state, remove, facts(8))?
+    assert_projection(result.state, gone, facts(8))?
+}
+
+test "binding_problems_and_resets_rebuild_from_the_same_events" {
+    let state = CoreState {}
+    let bad = command(state, binding_save(key_rule("A+B"), .None), facts(1))?
+    assert_projection(state, bad, facts(1))?
+    let reset = raktar_messages.CommandBody.ResetKeyboardBinding { rule: key_rule("Primary+N"), replaces: key_rule("A+B") }
+    let result = command(bad.state, reset, facts(2))?
+    assert_projection(bad.state, result, facts(2))?
+    assert result.state.bindings[1].chord == "A+B"
+}
+
+test "replay_of_a_return_to_queue_and_removal_hides_the_original_item" {
+    let sent = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    let input = next_facts(sent, 4)
+    let held = recover_on_startup(sent.state, input)?
+    assert_projection(sent.state, held, input)?
+    let removed = command(held.state, .RemoveQueuedMessage { thread_id: "t", run_id: "run-3" }, facts(5))?
+    assert_projection(held.state, removed, facts(5))?
+}
+
+test "a_text_append_checks_the_utf16_offset_and_finishes_streaming_without_retaining_text" {
+    let row = pending_row("text", .Message, .Running)
+    row.body.role = .Some(.Assistant)
+    row.body.message_id = .Some("reply")
+    row.body.streaming = .Some(true)
+    row.body.text = .Some("𝄞")
+    row.body.created_at = .Some(5)
+    let opened = record_activity(running_state()?, row, facts(5))?
+    let input = next_facts(opened, 6)
+    let delta = raktar_messages.ActivityText { item_id: "text", offset: 2, text: " end", complete: true }
+    let result = append_activity(opened.state, delta, input)?
+    assert result.state.open_items.is_empty() && result.events[0] is .ActivityTextAppended(_)
+    let .Upsert { record: .ActivityItem(item), .. } = result.changes[0] else { fail raktar_messages.CodecError.InvalidShape }
+    assert item.status == .Completed && item.body.text == .Some("𝄞 end") && item.body.streaming == .Some(false)
+    assert_projection(opened.state, result, input)?
+    delta.offset = 1
+    assert (try append_activity(opened.state, delta, input)) is .Err(_)
+}
+
+test "updates_keep_the_original_place_and_a_late_row_stays_inside_its_run" {
+    let row = pending_row("a", .Command, .Running)
+    let opened = record_activity(running_state()?, row, facts(5))?
+    let next = record_activity(opened.state, pending_row("b", .Plan, .Running), facts(6))?
+    row.status = .Completed
+    row.body.text = .Some("Finished")
+    let edited = record_activity(next.state, row, next_facts(opened, 7))?
+    assert activity(edited)[0].ordinal == activity(opened)[0].ordinal
+    let done = turn_ended(edited.state, "run-3", turn(.Completed), facts(8))?
+    let sent = command(done.state, send_input("after", .Automatic), facts(9))?
+    let late = record_activity(sent.state, pending_row("late", .Command, .Completed), facts(10))?
+    assert activity(late)[0].ordinal < activity(sent)[0].ordinal
+    assert activity(late)[0].ordinal > activity(next)[0].ordinal
+}
+
+test "a_lost_conversation_has_a_single_notice_before_its_initial_message" {
+    let state = starting_state()?
+    let result = conversation_replaced(state, "run-3", "attempt-3", "new", facts(4))?
+    assert activity(result)[0].item_type == .Notice && activity(result)[0].ordinal < state.runs[0].last_item
+    assert require_attempt(result.state.runs[0])?.provider_conversation_id == "new"
+    let repeated = conversation_replaced(result.state, "run-3", "attempt-3", "new", facts(5))?
+    assert repeated.events.is_empty()
+    assert_projection(state, result, facts(4))?
+}
+
+test "each_conversation_replacement_keeps_its_own_notice_before_the_message" {
+    let state = starting_state()?
+    let first = conversation_replaced(state, "run-3", "attempt-3", "new", facts(4))?
+    let second = conversation_replaced(first.state, "run-3", "attempt-3", "another", facts(5))?
+    let one = activity(first)[0]
+    let two = activity(second)[0]
+    assert one.item_id != two.item_id && one.ordinal < two.ordinal
+    assert two.ordinal < state.runs[0].last_item && second.state.runs[0].last_item == state.runs[0].last_item
+    assert first.changes[1] is .Upsert { key, place: .Some(position), .. } && key == one.item_id && position == one.ordinal
+    assert second.changes[1] is .Upsert { key, place: .Some(position), .. } && key == two.item_id && position == two.ordinal
+    let same = conversation_replaced(second.state, "run-3", "attempt-3", "another", facts(6))?
+    assert same.changes.is_empty() && same.events.is_empty()
+    let current = turn(.Running)
+    current.conversation_id = "another"
+    let active = turn_started(same.state, "run-3", current, facts(7))?
+    assert active.state.runs[0].initial_notices.is_empty()
+    let replaced = command(active.state, send_input("steer", .Steer), facts(8))?
+    let third = conversation_replaced(replaced.state, "run-3", "attempt-8", "latest", facts(9))?
+    let three = activity(third)[0]
+    assert three.ordinal > two.ordinal && three.ordinal < state.runs[0].last_item
+    assert three.item_id != two.item_id && three.item_id != one.item_id
+    assert third.state.runs[0].initial_notices.is_empty()
+    assert_projection(replaced.state, third, facts(9))?
+    assert_projection(state, first, facts(4))?
+    assert_projection(first.state, second, facts(5))?
+}
+
+priv fn assert_moved_notices(
+    promoted: DecisionOutcome, originals: Vec<raktar_messages.ActivityItemRecord>, after: u64,
+) fails { DecisionError } {
+    let rows: Vec<raktar_messages.ActivityItemRecord> = []
+    for change in promoted.changes {
+        if change is .Upsert { key, place, record: .ActivityItem(row), .. } && row.run_id == .Some("run-3") {
+            assert key == row.item_id && place == .Some(row.ordinal)
+            rows.push(row.clone())
+        }
+    }
+    assert rows.len() == originals.len() + 1
+    let run = run_for(promoted.state, "run-3")?
+    let previous = after
+    for i in 0..originals.len() {
+        assert rows[i].item_type == .Notice && rows[i].item_id == originals[i].item_id
+        assert rows[i].attempt_id == originals[i].attempt_id && rows[i].body == originals[i].body
+        assert rows[i].ordinal > previous && rows[i].ordinal / ITEM_STRIDE == run.record.ordinal
+        previous = rows[i].ordinal
+    }
+    let message = rows[originals.len()]
+    assert message.item_id == "message:one" && message.ordinal > previous && message.ordinal == run.last_item
+    assert run.notice_count == originals.len() && run.initial_notices.len() == originals.len()
+}
+
+test "promotion_moves_every_conversation_notice_ahead_of_the_recovered_message_after_newer_work" {
+    let project = command(CoreState {}, project_input(), facts(1))?
+    let thread = command(project.state, create_input("t", .None), facts(2))?
+    let sent = command(thread.state, send_input("one", .Automatic), facts(3))?
+    let first = conversation_replaced(sent.state, "run-3", "attempt-3", "first", facts(4))?
+    let second = conversation_replaced(first.state, "run-3", "attempt-3", "second", facts(5))?
+    let held = recover_on_startup(second.state, next_facts(sent, 6))?
+    let fresh = command(held.state, send_input("new", .Automatic), next_facts(held, 7))?
+    let turn_info = turn(.Running)
+    turn_info.attempt_id = "attempt-7"
+    let active = turn_started(fresh.state, "run-7", turn_info, facts(8))?
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    let time: i64 = 1
+    for step in [project, thread, sent, first.clone(), second.clone(), held, fresh.clone(), active.clone()] {
+        append_events(mut events, step, time)
+        time += 1
+    }
+    let prior = replay_events(events)?
+    assert prior == active.state
+    let input = next_facts(fresh, 9)
+    turn_info.status = .Completed
+    let promoted = turn_ended(prior, "run-7", turn_info, input)?
+    let notices: Vec<raktar_messages.ActivityItemRecord> = [activity(first)[0].clone(), activity(second)[0].clone()]
+    assert_moved_notices(promoted, notices, activity(fresh)[0].ordinal)?
+    assert_projection(prior, promoted, input)?
+    assert_commit(prior, promoted, 9)?
+    append_events(mut events, promoted, 9)
+    assert replay_events(events)? == promoted.state
+    let third = conversation_replaced(promoted.state, "run-3", "attempt-3", "third", facts(10))?
+    notices.push(activity(third)[0].clone())
+    let again = recover_on_startup(third.state, next_facts(promoted, 11))?
+    let later = command(again.state, send_input("latest", .Automatic), next_facts(again, 12))?
+    let next = next_facts(later, 13)
+    let repeated = turn_start_failed(later.state, "run-12", "attempt-12", "Unavailable.", next)?
+    assert_moved_notices(repeated, notices, activity(repeated)[0].ordinal)?
+    assert_projection(later.state, repeated, next)?
+}

@@ -1,0 +1,77 @@
+namespace raktar_core
+
+priv fn stop_thread(
+    mut out: DecisionOutcome, id: str, maker: raktar_messages.StopMaker, reason: Option<str>, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let thread = thread_for(out.state, id)?
+    if thread.deleted_at is .Some(_) { return }
+    let active = active_run(out.state, id)
+    let run_id: Option<str> = match active {
+        .Some(slot) => .Some(slot.record.run_id.clone()),
+        .None => .None,
+    }
+    if maker == .Agent {
+        out.reply = .Some(.ToolStopThread { run_id: run_id.clone(), stop_requested: active is .Some(_) })
+    }
+    close_requests(mut out, id, .Stopped, input)?
+    let before_count = out.events.len()
+    holds(mut out, id, .Hold, input)?
+    if out.events.len() != before_count { update_status(mut out, id, input.now)? }
+    let .Some(slot) = active else { return }
+    let stop = raktar_messages.StopNotice { thread_id: id.clone(), run_id, stopped_by: maker, stop_reason: reason.clone() }
+    emit(mut out, .StopRequested(stop.clone()), input.now)?
+    if slot.record.status == .Running {
+        let turn = current_turn(slot)?
+        let request = raktar_messages.StopTurn {
+            run_id: slot.record.run_id.clone(), conversation_id: turn.conversation_id, turn_id: turn.turn_id,
+        }
+        enqueue(mut out, id, .StopTurn(request), input.now)
+    } else {
+        out.cancellations.push(.StartAttempt(current_attempt(slot)?.attempt_id))
+        finish(mut out, slot, .Interrupted, .Some(stop), input)?
+    }
+}
+
+priv fn emergency_target(state: CoreState, id: str) -> Option<str> {
+    if active_run(state, id) is .Some(active) { return .Some(active.record.run_id.clone()) }
+    let ordinal: u64 = 0
+    let target: Option<str> = .None
+    for slot in state.runs {
+        if slot.record.thread_id != id || slot.record.status == .Queued || slot.record.ordinal <= ordinal { continue }
+        ordinal = slot.record.ordinal
+        target = .Some(slot.record.run_id.clone())
+    }
+    target
+}
+
+priv fn emergency(mut out: DecisionOutcome, id: str, run_id: Option<str>, input: DecisionFacts) -> () fails { DecisionError } {
+    let thread = thread_for(out.state, id)?
+    let deleted = thread.deleted_at is .Some(_)
+    let outcome: raktar_messages.EmergencyOutcome = if input.worker_releasing && !deleted { .Releasing } else { .Released }
+    out.reply = .Some(.EmergencyStop { outcome, shared_thread_ids: [] })
+    if deleted { return }
+    let target = emergency_target(out.state, id)
+    if run_id is .Some(_) && run_id != target { fail stale() }
+    close_requests(mut out, id, .Closed, input)?
+    holds(mut out, id, .Hold, input)?
+    let notice = raktar_messages.StopNotice { thread_id: id.clone(), run_id: target }
+    emit(mut out, .EmergencyStopped(notice.clone()), input.now)?
+    if active_run(out.state, id) is .Some(slot) {
+        out.cancellations.push(.StartAttempt(current_attempt(slot)?.attempt_id))
+        finish(mut out, slot, .Interrupted, .Some(notice), input)?
+    }
+    release(mut out, thread, input.now)
+}
+
+priv const STOP_TIMEOUT_MS: i64 = 10_000
+
+pub fn stop_unanswered(state: CoreState, run_id: str, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    let _ = current_turn(slot)?
+    let .Some(notice) = slot.stop else { fail stale() }
+    let .Some(at) = slot.stop_requested_at else { fail stale() }
+    if at > std.i64.MAX - STOP_TIMEOUT_MS || input.now < at + STOP_TIMEOUT_MS { fail stale() }
+    let out = observing(state, input)?
+    if !slot.unanswered { emit(mut out, .StopUnanswered(notice.clone()), input.now)? }
+    out
+}

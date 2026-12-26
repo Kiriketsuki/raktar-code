@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::super::file_paths::{HostPathForm, classify_path};
 #[cfg(windows)]
-use super::super::file_paths::{host_path_is_within, relative_parts};
+use super::super::file_paths::{classify_resolved_path, host_path_is_within, relative_parts};
 #[cfg(not(windows))]
 use super::super::file_paths::{
     path_is_same, path_is_strictly_within, path_is_within, relative_path_from_root,
@@ -285,6 +285,30 @@ fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_are_invalid() {
 #[test]
 fn area_16_b60_e7_16_a20_03_windows_non_canonical_verbatim_resolved_paths_fail() {
     for (folder, resolved) in WINDOWS_PR_TABLE_VERBATIM_LINK_CASES {
+        assert_eq!(
+            classify_relative_resolution(Path::new(resolved), Path::new(folder)),
+            RelativeResolution::OutsideNetwork,
+            "{resolved} vs {folder}"
+        );
+    }
+    let extra_invalid = [
+        (
+            r"\\?\C:\work\project",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\work\project\a.md",
+        ),
+        (r"\\?\C:\work\project", r"\\.\C:\work\project\a.md"),
+        (
+            r"\\?\C:\work\project",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\work\project\a.md",
+        ),
+        (r"\\?\UNC\server\share\project", r"\\?\UNC\server"),
+    ];
+    for (folder, resolved) in extra_invalid {
+        assert_eq!(
+            classify_resolved_path(Path::new(resolved)),
+            HostPathForm::Invalid,
+            "{resolved}"
+        );
         assert_eq!(
             classify_relative_resolution(Path::new(resolved), Path::new(folder)),
             RelativeResolution::OutsideNetwork,

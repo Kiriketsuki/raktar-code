@@ -480,14 +480,15 @@ async fn area_16_b58_b59_e6_16_a20_03_unix_triple_slash_and_prefix_escapes_zero_
     rig.shutdown().await;
 }
 
-// Area 16, A20, B26, B59, E6 (recount row 16-A20-03).
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_calls() {
+async fn spawn_windows_control_rig(
+    name: &str,
+    sentinel: &str,
+) -> (Rig, raktar_server::http::FileContentCounters, String) {
     install_log_capture();
     let hook = FileContentHook::counting();
     let counters = hook.counters();
-    let rig = Rig::spawn_with_file_content_hook("bug-742-r4-f1-16-a20-03", test_clock(), hook)
+    let rig = Rig::spawn_with_file_content_hook(name, test_clock(), hook)
         .await
         .ready()
         .await;
@@ -496,8 +497,16 @@ async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_ca
         .await;
     let project = rig.home.path.join("project");
     fs::create_dir_all(&project).expect("create project folder");
-    fs::write(project.join("control.txt"), WIN_R4_CONTROL_SENTINEL).expect("write control file");
-    let local_folder = path_text(&project);
+    fs::write(project.join("control.txt"), sentinel).expect("write control file");
+    (rig, counters, path_text(&project))
+}
+
+// Area 16, A20, B26, B59, E6 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_calls() {
+    let (rig, counters, local_folder) =
+        spawn_windows_control_rig("bug-742-r4-f1-16-a20-03", WIN_R4_CONTROL_SENTINEL).await;
 
     for file_path in WIN_SHARE_DRIVE_CASES {
         let response = post_content(rig.port, SESSION_TOKEN, WIN_SHARE_PROJECT, file_path);
@@ -531,6 +540,7 @@ async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_ca
         control.json()["payload"]["contents"],
         WIN_R4_CONTROL_SENTINEL
     );
+    assert!(counters.resolve_calls() > 0);
     assert_eq!(counters.read_calls(), 1);
     assert_eq!(counters.identity_calls(), 1);
     rig.shutdown().await;

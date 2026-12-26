@@ -1,12 +1,14 @@
 use std::path::Path;
 
-#[cfg(windows)]
-use super::super::file_paths::host_path_is_within;
 use super::super::file_paths::{HostPathForm, classify_path};
+#[cfg(windows)]
+use super::super::file_paths::{host_path_is_within, relative_parts};
 #[cfg(not(windows))]
 use super::super::file_paths::{
     path_is_same, path_is_strictly_within, path_is_within, relative_path_from_root,
 };
+#[cfg(windows)]
+use super::rules::expand_home_marker;
 use super::rules::{
     FileReadReason, RelativeResolution, classify_relative_resolution, plan_request_paths,
 };
@@ -64,7 +66,7 @@ const UNIX_PR_TABLE_LINK_CASES: [(&str, &str); 4] = [
 ];
 
 #[cfg(windows)]
-const WINDOWS_PR_TABLE_REQUEST_CASES: [(&str, &str); 10] = [
+const WINDOWS_PR_TABLE_REQUEST_CASES: [(&str, &str); 16] = [
     (r"\\", "///Windows/win.ini"),
     ("//", "///Windows/win.ini"),
     (r"\\..", r"\\\Windows\win.ini"),
@@ -84,6 +86,36 @@ const WINDOWS_PR_TABLE_REQUEST_CASES: [(&str, &str); 10] = [
         r"\\?\UNC\server\share\project",
         r"\project\..\other\secret.txt",
     ),
+    (
+        r"\\server\share\project",
+        r"\\server\share\project\Z:secret.txt",
+    ),
+    (
+        r"\\server\share\project",
+        r"\\server\share\project\C:secret.txt",
+    ),
+    (
+        r"\\server\share\project",
+        r"\\server\share\project\C:\Windows\win.ini",
+    ),
+    (r"\\server\share\C:\project", r"\other\secret.txt"),
+    (r"D:\work\project", r"sub\Z:secret.txt"),
+    (r"D:\work\project", r"sub\C:secret.txt"),
+];
+
+#[cfg(windows)]
+const WINDOWS_PR_TABLE_VERBATIM_LINK_CASES: [(&str, &str); 5] = [
+    (
+        r"\\?\UNC\server\share\project",
+        r"\\?\UNC\server\share\outside\..\project\a.md",
+    ),
+    (
+        r"\\?\C:\work\project",
+        r"\\?\C:\work\project\..\outside\a.md",
+    ),
+    (r"\\?\C:", r"\\?\C:\other\a.md"),
+    (r"\\?\C:\work\project", r"\\?\C:"),
+    (r"\\?\C:\work\project", "//?/C:/work/project/a.md"),
 ];
 
 // Area 16, A20, A21, A25, B58, B60, E7 (row 16-A20-03).
@@ -218,4 +250,59 @@ fn area_16_b58_b59_b63_e6_16_a20_03_classifier_covers_all_windows_pr_table_cases
     )
     .expect_err("verbatim UNC file must fail");
     assert_eq!(verbatim_file.reason, FileReadReason::PathOutsideFolder);
+    for (folder, resolved) in WINDOWS_PR_TABLE_VERBATIM_LINK_CASES {
+        assert_eq!(
+            classify_relative_resolution(Path::new(resolved), Path::new(folder)),
+            RelativeResolution::OutsideNetwork,
+            "{resolved} vs {folder}"
+        );
+    }
+}
+
+// Area 16, A20, B26, B59, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_are_invalid() {
+    for text in [
+        r"\\server\share\project\Z:secret.txt",
+        r"\\server\share\project\C:secret.txt",
+        r"\\server\share\project\C:\Windows\win.ini",
+        r"\\server\share\C:\project",
+        r"sub\Z:secret.txt",
+        r"sub\C:secret.txt",
+        r"Z:secret.txt",
+    ] {
+        assert_eq!(classify_path(text), HostPathForm::Invalid, "{text}");
+    }
+    assert!(relative_parts(Path::new(r"sub\Z:secret.txt")).is_none());
+    let home_failure = expand_home_marker("~/Z:secret.txt", Some(Path::new(r"C:\Users\person")))
+        .expect_err("drive-prefixed home segment must fail");
+    assert_eq!(home_failure.reason, FileReadReason::PathOutsideFolder);
+}
+
+// Area 16, A20, A21, A25, B60, E7 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b60_e7_16_a20_03_windows_non_canonical_verbatim_resolved_paths_fail() {
+    for (folder, resolved) in WINDOWS_PR_TABLE_VERBATIM_LINK_CASES {
+        assert_eq!(
+            classify_relative_resolution(Path::new(resolved), Path::new(folder)),
+            RelativeResolution::OutsideNetwork,
+            "{resolved} vs {folder}"
+        );
+    }
+    assert_eq!(
+        classify_relative_resolution(
+            Path::new(r"\\?\C:\work\project\a.md"),
+            Path::new(r"\\?\C:\work\project"),
+        ),
+        RelativeResolution::Inside
+    );
+    assert_eq!(
+        classify_relative_resolution(
+            Path::new(r"\\?\UNC\server\share\project\a.md"),
+            Path::new(r"\\?\UNC\server\share\project"),
+        ),
+        RelativeResolution::Inside
+    );
 }

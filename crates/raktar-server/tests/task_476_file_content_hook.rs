@@ -50,6 +50,20 @@ const UNIX_R2_PREFIX_PARENT: &str = "//..";
 const UNIX_R2_PREFIX_QUESTION: &str = "//?";
 #[cfg(unix)]
 const UNIX_R2_PREFIX_OTHER_SHARE: &str = "//other/share/../..";
+#[cfg(windows)]
+const WIN_SHARE_PROJECT: &str = r"\\server-476\share-476\project";
+#[cfg(windows)]
+const WIN_SHARE_DRIVE_FOLDER: &str = r"\\server-476\share-476\C:\project";
+#[cfg(windows)]
+const WIN_SHARE_DRIVE_CASES: [&str; 3] = [
+    r"\\server-476\share-476\project\Z:secret-742.txt",
+    r"\\server-476\share-476\project\C:secret-742.txt",
+    r"\\server-476\share-476\project\C:\Windows\win.ini",
+];
+#[cfg(windows)]
+const WIN_RELATIVE_DRIVE_CASES: [&str; 2] = [r"sub\Z:secret-742.txt", r"sub\C:secret-742.txt"];
+#[cfg(windows)]
+const WIN_R4_CONTROL_SENTINEL: &str = "raktar-742-r4-win-control-body";
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -461,6 +475,62 @@ async fn area_16_b58_b59_e6_16_a20_03_unix_triple_slash_and_prefix_escapes_zero_
         UNIX_R2_CONTROL_SENTINEL
     );
     assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 1);
+    assert_eq!(counters.identity_calls(), 1);
+    rig.shutdown().await;
+}
+
+// Area 16, A20, B26, B59, E6 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_calls() {
+    install_log_capture();
+    let hook = FileContentHook::counting();
+    let counters = hook.counters();
+    let rig = Rig::spawn_with_file_content_hook("bug-742-r4-f1-16-a20-03", test_clock(), hook)
+        .await
+        .ready()
+        .await;
+    rig.state
+        .install_test_session(SESSION_TOKEN, FILES_SCOPE, SESSION_EXPIRY)
+        .await;
+    let project = rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    fs::write(project.join("control.txt"), WIN_R4_CONTROL_SENTINEL).expect("write control file");
+    let local_folder = path_text(&project);
+
+    for file_path in WIN_SHARE_DRIVE_CASES {
+        let response = post_content(rig.port, SESSION_TOKEN, WIN_SHARE_PROJECT, file_path);
+        assert_refusal(
+            &response,
+            "path-outside-folder",
+            &["secret-742.txt", "win.ini"],
+        );
+        assert_eq!(counters.total_calls(), 0);
+    }
+    let drive_folder = post_content(
+        rig.port,
+        SESSION_TOKEN,
+        WIN_SHARE_DRIVE_FOLDER,
+        r"\other-742-dir\secret-742.txt",
+    );
+    assert_refusal(
+        &drive_folder,
+        "path-outside-folder",
+        &["other-742-dir", "secret-742.txt"],
+    );
+    assert_eq!(counters.total_calls(), 0);
+    for file_path in WIN_RELATIVE_DRIVE_CASES {
+        let response = post_content(rig.port, SESSION_TOKEN, &local_folder, file_path);
+        assert_refusal(&response, "path-outside-folder", &["secret-742.txt"]);
+        assert_eq!(counters.total_calls(), 0);
+    }
+    let control = post_content(rig.port, SESSION_TOKEN, &local_folder, "control.txt");
+    assert_eq!(control.status, 200);
+    assert_eq!(
+        control.json()["payload"]["contents"],
+        WIN_R4_CONTROL_SENTINEL
+    );
     assert_eq!(counters.read_calls(), 1);
     assert_eq!(counters.identity_calls(), 1);
     rig.shutdown().await;

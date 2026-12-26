@@ -1,5 +1,6 @@
 //! Pure path rules shared by the file routes of spec 16 and spec 19.
 
+use std::ffi::{OsStr, OsString};
 #[cfg(windows)]
 use std::path::Prefix;
 use std::path::{Component, Path, PathBuf};
@@ -11,11 +12,17 @@ const UNIX_TRIPLE_SLASH_ROOT: &str = "///";
 #[cfg(not(windows))]
 const UNIX_SEPARATOR: char = '/';
 #[cfg(windows)]
+const HOST_SEPARATOR: char = '\\';
+#[cfg(not(windows))]
+const HOST_SEPARATOR: char = '/';
+#[cfg(windows)]
+const HOST_SEPARATOR_STR: &str = "\\";
+#[cfg(not(windows))]
+const HOST_SEPARATOR_STR: &str = "/";
+#[cfg(windows)]
 const WINDOWS_UNC_PREFIX: &str = r"\\";
 #[cfg(windows)]
 const VERBATIM_PREFIX_BACKSLASH: &str = r"\\?\";
-#[cfg(windows)]
-const VERBATIM_PREFIX_SLASH: &str = "//?/";
 const CUR_DIR_SEGMENT: &str = ".";
 const PARENT_DIR_SEGMENT: &str = "..";
 const QUESTION_SEGMENT: &str = "?";
@@ -97,6 +104,29 @@ pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
     normalize_standard_lexical(path)
 }
 
+pub(super) fn is_valid_host_segment(segment: &str) -> bool {
+    #[cfg(windows)]
+    {
+        !is_invalid_windows_segment(segment)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = segment;
+        true
+    }
+}
+
+pub(super) fn append_checked_parts(base: &Path, parts: &[&str]) -> PathBuf {
+    let mut target = base.as_os_str().to_os_string();
+    for part in parts {
+        if !target.is_empty() && !ends_with_host_separator(&target) {
+            target.push(HOST_SEPARATOR_STR);
+        }
+        target.push(part);
+    }
+    PathBuf::from(target)
+}
+
 pub(super) fn relative_parts(candidate: &Path) -> Option<RelativePath> {
     let mut parts: Vec<String> = Vec::new();
     for component in candidate.components() {
@@ -106,7 +136,11 @@ pub(super) fn relative_parts(candidate: &Path) -> Option<RelativePath> {
                 let _ = parts.pop()?;
             }
             Component::Normal(part) => {
-                parts.push(part.to_string_lossy().into_owned());
+                let text = part.to_string_lossy().into_owned();
+                if !is_valid_host_segment(&text) {
+                    return None;
+                }
+                parts.push(text);
             }
             Component::Prefix(_) | Component::RootDir => return None,
         }
@@ -122,10 +156,8 @@ pub(super) fn relative_into_folder(folder: &Path, candidate: &Path) -> Option<(P
     let RelativePath::Parts(parts) = relative_parts(candidate)? else {
         return None;
     };
-    let mut target = folder.to_path_buf();
-    for part in &parts {
-        target.push(part);
-    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let target = append_checked_parts(folder, &refs);
     Some((target, parts.join("/")))
 }
 
@@ -241,6 +273,18 @@ fn starts_with_two_separators(text: &str) -> bool {
     matches!(chars.next(), Some('/' | '\\')) && matches!(chars.next(), Some('/' | '\\'))
 }
 
+fn ends_with_host_separator(text: &OsStr) -> bool {
+    let last = text.as_encoded_bytes().last();
+    #[cfg(windows)]
+    {
+        matches!(last, Some(b'\\' | b'/'))
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(last, Some(b'/'))
+    }
+}
+
 fn is_valid_network_segment(segment: &str) -> bool {
     !segment.is_empty() && segment != CUR_DIR_SEGMENT && segment != PARENT_DIR_SEGMENT
 }
@@ -251,27 +295,45 @@ fn is_valid_network_server(server: &str) -> bool {
 
 fn build_network_path(server: &str, share: &str, rest: &[String]) -> PathBuf {
     #[cfg(windows)]
-    let mut path = PathBuf::from(format!("{WINDOWS_UNC_PREFIX}{server}\\{share}"));
+    let mut text = format!("{WINDOWS_UNC_PREFIX}{server}\\{share}");
     #[cfg(not(windows))]
-    let mut path = PathBuf::from(format!("{UNIX_DOUBLE_SLASH_ROOT}{server}/{share}"));
+    let mut text = format!("{UNIX_DOUBLE_SLASH_ROOT}{server}/{share}");
     for part in rest {
-        path.push(part);
+        text.push(HOST_SEPARATOR);
+        text.push_str(part);
     }
-    path
+    PathBuf::from(text)
 }
 
 fn normalize_standard_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
+    let mut prefix: Option<&OsStr> = None;
+    let mut has_root = false;
+    let mut parts: Vec<&OsStr> = Vec::new();
     for component in path.components() {
         match component {
+            Component::Prefix(value) => prefix = Some(value.as_os_str()),
+            Component::RootDir => has_root = true,
             Component::CurDir => {}
             Component::ParentDir => {
-                let _ = normalized.pop();
+                let _ = parts.pop();
             }
-            _ => normalized.push(component.as_os_str()),
+            Component::Normal(part) => parts.push(part),
         }
     }
-    normalized
+    let mut target = OsString::new();
+    if let Some(value) = prefix {
+        target.push(value);
+    }
+    if has_root {
+        target.push(HOST_SEPARATOR_STR);
+    }
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            target.push(HOST_SEPARATOR_STR);
+        }
+        target.push(part);
+    }
+    PathBuf::from(target)
 }
 
 #[cfg(not(windows))]
@@ -372,14 +434,40 @@ fn classify_non_utf8_unix_path(path: &Path) -> HostPathForm {
 }
 
 #[cfg(windows)]
+fn is_invalid_windows_segment(segment: &str) -> bool {
+    segment.contains(':')
+        || matches!(
+            Path::new(segment).components().next(),
+            Some(Component::Prefix(_))
+        )
+}
+
+#[cfg(windows)]
+fn has_invalid_windows_normal_parts(path: &Path) -> bool {
+    for component in path.components() {
+        if let Component::Normal(part) = component
+            && part.to_str().is_none_or(is_invalid_windows_segment)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
 fn classify_windows_path(text: &str) -> HostPathForm {
     if starts_with_two_separators(text) {
         return classify_windows_network(text);
     }
     let converted = convert_windows_drive_form(text);
     let candidate = PathBuf::from(converted);
+    if has_invalid_windows_normal_parts(&candidate) {
+        return HostPathForm::Invalid;
+    }
     if candidate.has_root() {
         HostPathForm::LocalAbsolute(candidate)
+    } else if matches!(candidate.components().next(), Some(Component::Prefix(_))) {
+        HostPathForm::Invalid
     } else {
         HostPathForm::Relative(candidate)
     }
@@ -397,7 +485,11 @@ fn classify_windows_network(text: &str) -> HostPathForm {
     let (Some(server), Some(share)) = (server_os.to_str(), share_os.to_str()) else {
         return HostPathForm::Invalid;
     };
-    if !is_valid_network_server(server) || !is_valid_network_segment(share) {
+    if !is_valid_network_server(server)
+        || is_invalid_windows_segment(server)
+        || !is_valid_network_segment(share)
+        || is_invalid_windows_segment(share)
+    {
         return HostPathForm::Invalid;
     }
     let Some(rest) = collect_windows_network_rest(components) else {
@@ -420,7 +512,11 @@ fn collect_windows_network_rest(components: std::path::Components<'_>) -> Option
                 rest.pop()?;
             }
             Component::Normal(part) => {
-                rest.push(part.to_str()?.to_string());
+                let text = part.to_str()?;
+                if is_invalid_windows_segment(text) {
+                    return None;
+                }
+                rest.push(text.to_string());
             }
             Component::Prefix(_) => return None,
         }
@@ -430,25 +526,67 @@ fn collect_windows_network_rest(components: std::path::Components<'_>) -> Option
 
 #[cfg(windows)]
 fn strip_windows_verbatim_for_resolved(text: &str) -> Option<String> {
-    let rest = text
-        .strip_prefix(VERBATIM_PREFIX_BACKSLASH)
-        .or_else(|| text.strip_prefix(VERBATIM_PREFIX_SLASH))?;
+    let rest = text.strip_prefix(VERBATIM_PREFIX_BACKSLASH)?;
+    if rest.contains('/') {
+        return None;
+    }
+    if let Some(drive_path) = strip_verbatim_drive(rest) {
+        return Some(drive_path);
+    }
+    strip_verbatim_unc(rest)
+}
+
+#[cfg(windows)]
+fn strip_verbatim_drive(rest: &str) -> Option<String> {
     let mut chars = rest.chars();
-    let first = chars.next()?;
-    let second = chars.next()?;
-    if first.is_ascii_alphabetic() && second == ':' {
-        let tail = chars.as_str();
-        if tail.is_empty() || tail.starts_with('\\') || tail.starts_with('/') {
-            return Some(rest.to_string());
+    let letter = chars.next()?;
+    if !letter.is_ascii_alphabetic() || chars.next() != Some(':') || chars.next() != Some('\\') {
+        return None;
+    }
+    if !has_valid_verbatim_tail(chars.as_str()) {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+#[cfg(windows)]
+fn strip_verbatim_unc(rest: &str) -> Option<String> {
+    let mut chars = rest.chars();
+    let is_unc = matches!(chars.next(), Some('u' | 'U'))
+        && matches!(chars.next(), Some('n' | 'N'))
+        && matches!(chars.next(), Some('c' | 'C'));
+    if !is_unc || chars.next() != Some('\\') {
+        return None;
+    }
+    let after_unc = chars.as_str();
+    let (server, after_server) = after_unc.split_once('\\')?;
+    if !is_valid_network_server(server) || is_invalid_windows_segment(server) {
+        return None;
+    }
+    let (share, tail) = match after_server.split_once('\\') {
+        Some((share, tail)) => (share, tail),
+        None => (after_server, ""),
+    };
+    if !is_valid_network_segment(share) || is_invalid_windows_segment(share) {
+        return None;
+    }
+    if !has_valid_verbatim_tail(tail) {
+        return None;
+    }
+    Some(format!("{WINDOWS_UNC_PREFIX}{after_unc}"))
+}
+
+#[cfg(windows)]
+fn has_valid_verbatim_tail(tail: &str) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
+    for segment in tail.split('\\') {
+        if !is_valid_network_segment(segment) || is_invalid_windows_segment(segment) {
+            return false;
         }
     }
-    let third = chars.next()?;
-    let is_unc =
-        matches!(first, 'u' | 'U') && matches!(second, 'n' | 'N') && matches!(third, 'c' | 'C');
-    if is_unc && let Some(tail) = chars.as_str().strip_prefix(['\\', '/']) {
-        return Some(format!("{WINDOWS_UNC_PREFIX}{tail}"));
-    }
-    None
+    true
 }
 
 fn component_keys(form: &HostPathForm) -> Option<Vec<String>> {

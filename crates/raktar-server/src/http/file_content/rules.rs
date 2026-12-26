@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::path::{Component, Prefix};
 use std::path::{Path, PathBuf};
 
 use raktar_host::FileIdentity;
@@ -8,8 +10,9 @@ use crate::workspace_folders::AllowedWorkspaceFolders;
 #[cfg(all(windows, test))]
 pub(super) use super::super::file_paths::windows_drive_form;
 use super::super::file_paths::{
-    HostPathForm, classify_path, classify_resolved_path, host_path_is_within, normalize_lexical,
-    normalized_key, path_is_same, path_is_strictly_within, relative_into_folder,
+    HostPathForm, append_checked_parts, classify_path, classify_resolved_path, host_path_is_within,
+    is_valid_host_segment, normalize_lexical, normalized_key, path_is_same,
+    path_is_strictly_within, relative_into_folder,
 };
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;
@@ -126,10 +129,13 @@ pub(super) fn plan_request_paths(
     home_folder: Option<&Path>,
 ) -> Result<PathPlan, FileReadFailure> {
     let folder_form = classify_path(folder_text);
-    if matches!(folder_form, HostPathForm::Invalid) {
-        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
-    }
-    let folder = normalize_lexical(&folder_form.to_path_buf());
+    let folder = match &folder_form {
+        HostPathForm::Invalid => {
+            return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+        }
+        HostPathForm::Network { .. } => folder_form.to_path_buf(),
+        HostPathForm::LocalAbsolute(path) | HostPathForm::Relative(path) => normalize_lexical(path),
+    };
     let expanded = expand_home_marker(file_path, home_folder)?;
     let request_text = if is_home_marker(file_path) {
         expanded.to_string_lossy().into_owned()
@@ -288,11 +294,14 @@ pub(super) fn expand_home_marker(
         .iter()
         .find_map(|prefix| raw.strip_prefix(prefix))
         .unwrap_or("");
-    let mut path = home_folder.to_path_buf();
-    for part in rest.split(['/', '\\']).filter(|part| !part.is_empty()) {
-        path.push(part);
+    let parts: Vec<&str> = rest
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.iter().any(|part| !is_valid_host_segment(part)) {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    Ok(path)
+    Ok(append_checked_parts(home_folder, &parts))
 }
 
 fn plan_network_form(
@@ -322,14 +331,46 @@ fn plan_absolute_form(
     candidate: &Path,
     reply_path: &str,
 ) -> Result<PathPlan, FileReadFailure> {
-    let joined = folder.join(candidate);
-    let joined_text = joined.to_string_lossy();
-    if is_request_network_path(&joined_text) {
-        let joined_form = classify_path(&joined_text);
-        return plan_network_form(folder_form, &joined_form, reply_path);
+    #[cfg(windows)]
+    if !matches!(candidate.components().next(), Some(Component::Prefix(_))) {
+        return plan_windows_rooted_form(folder_form, folder, candidate, reply_path);
     }
+    #[cfg(not(windows))]
+    let _ = folder_form;
     Ok(PathPlan {
-        target: joined,
+        target: candidate.to_path_buf(),
+        folder: folder.to_path_buf(),
+        reply_path: reply_path.to_string(),
+        is_relative: false,
+    })
+}
+
+#[cfg(windows)]
+fn plan_windows_rooted_form(
+    folder_form: &HostPathForm,
+    folder: &Path,
+    candidate: &Path,
+    reply_path: &str,
+) -> Result<PathPlan, FileReadFailure> {
+    let Some(candidate_text) = candidate.to_str() else {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    };
+    if let HostPathForm::Network { server, share, .. } = folder_form {
+        let combined = format!("\\\\{server}\\{share}{candidate_text}");
+        let combined_form = classify_path(&combined);
+        return plan_network_form(folder_form, &combined_form, reply_path);
+    }
+    let target = match folder.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) => {
+                PathBuf::from(format!("{}:{candidate_text}", char::from(letter)))
+            }
+            _ => return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
+        },
+        _ => candidate.to_path_buf(),
+    };
+    Ok(PathPlan {
+        target,
         folder: folder.to_path_buf(),
         reply_path: reply_path.to_string(),
         is_relative: false,

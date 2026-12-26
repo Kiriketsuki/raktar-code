@@ -94,6 +94,10 @@ const VERBATIM_UNC_ESCAPE_CASES: [&str; 2] = [
     r"\project\..\other-742-dir\secret-742.txt",
 ];
 #[cfg(windows)]
+const SHARE_PROJECT_CANONICAL: &str = r"\\?\UNC\server-476\share-476\project";
+#[cfg(windows)]
+const SHARE_NON_CANONICAL_VERBATIM: &str = r"\\?\UNC\server-476\share-476\outside\..\project\a.md";
+#[cfg(windows)]
 const SHARE_DEVICE_ID: u64 = 7;
 #[cfg(windows)]
 const SHARE_NOTE_FILE_ID: u64 = 101;
@@ -283,17 +287,29 @@ async fn task_476_16_a21_02_a25_02_relative_link_to_network_path_fails_with_reso
     rig.shutdown().await;
 }
 
-#[cfg(unix)]
-struct ScriptedUnixLinkBackend {
+struct ScriptedLinkBackend {
     target: PathBuf,
     resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
 }
 
-#[cfg(unix)]
-impl FileContentBackend for ScriptedUnixLinkBackend {
+impl FileContentBackend for ScriptedLinkBackend {
     fn resolve_links(&self, path: &Path) -> Result<PathBuf, PathResolveError> {
-        if path == self.target {
+        #[cfg(windows)]
+        let matched = windows_key(path) == windows_key(&self.target);
+        #[cfg(not(windows))]
+        let matched = path == self.target;
+        if matched {
             return Ok(self.resolved.clone());
+        }
+        if let Some((folder_from, folder_to)) = &self.folder_override {
+            #[cfg(windows)]
+            let folder_matched = windows_key(path) == windows_key(folder_from);
+            #[cfg(not(windows))]
+            let folder_matched = path == folder_from;
+            if folder_matched {
+                return Ok(folder_to.clone());
+            }
         }
         resolve_path_links(path)
     }
@@ -338,6 +354,36 @@ fn unix_invalid_link_cases(project_text: &str) -> Vec<(String, String, String)> 
     ]
 }
 
+async fn assert_scripted_link_e7_refusal(
+    name: &str,
+    folder: &str,
+    resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
+    expected_display: Option<&str>,
+) {
+    let backend = ScriptedLinkBackend {
+        target: PathBuf::from(folder).join(RELATIVE_LINK_NAME),
+        resolved,
+        folder_override,
+    };
+    let hook = FileContentHook::counting().with_backend(Arc::new(backend));
+    let counters = hook.counters();
+    let rig = spawn_rig(name, hook).await;
+    let response = post_content(rig.port, SESSION_TOKEN, folder, RELATIVE_LINK_NAME);
+    let payload = assert_error_payload(
+        &response,
+        "path-resolves-outside-folder",
+        &[RELATIVE_LINK_SECRET],
+    );
+    if let Some(expected) = expected_display {
+        assert_eq!(payload["details"]["resolved_path"], expected);
+    }
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 0);
+    assert_eq!(counters.identity_calls(), 0);
+    rig.shutdown().await;
+}
+
 // Area 16, A20, A21, A25, B58, B60, E7 (recount row 16-A20-03).
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -348,24 +394,14 @@ async fn area_16_b58_b60_e7_16_a20_03_unix_relative_link_to_invalid_double_slash
     fs::create_dir_all(&project).expect("create project folder");
     let cases = unix_invalid_link_cases(&path_text(&project));
     for (index, (folder, resolved_text, expected_display)) in cases.into_iter().enumerate() {
-        let backend = ScriptedUnixLinkBackend {
-            target: PathBuf::from(&folder).join(RELATIVE_LINK_NAME),
-            resolved: PathBuf::from(&resolved_text),
-        };
-        let hook = FileContentHook::counting().with_backend(Arc::new(backend));
-        let counters = hook.counters();
-        let rig = spawn_rig(&format!("bug-742-r3-f1-{index}"), hook).await;
-        let response = post_content(rig.port, SESSION_TOKEN, &folder, RELATIVE_LINK_NAME);
-        let payload = assert_error_payload(
-            &response,
-            "path-resolves-outside-folder",
-            &[RELATIVE_LINK_SECRET],
-        );
-        assert_eq!(payload["details"]["resolved_path"], expected_display);
-        assert!(counters.resolve_calls() > 0);
-        assert_eq!(counters.read_calls(), 0);
-        assert_eq!(counters.identity_calls(), 0);
-        rig.shutdown().await;
+        assert_scripted_link_e7_refusal(
+            &format!("bug-742-r3-f1-{index}"),
+            &folder,
+            PathBuf::from(resolved_text),
+            None,
+            Some(&expected_display),
+        )
+        .await;
     }
     probe_rig.shutdown().await;
 }
@@ -600,6 +636,69 @@ async fn area_16_b58_b59_b63_e6_16_a20_03_windows_network_folder_refuses_escape_
         assert_eq!(counters.identity_calls(), 1);
     }
     rig.shutdown().await;
+}
+
+#[cfg(windows)]
+struct VerbatimLinkCase {
+    folder: String,
+    resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
+}
+
+#[cfg(windows)]
+fn windows_non_canonical_verbatim_cases(project: &Path) -> Vec<VerbatimLinkCase> {
+    let project_text = path_text(project);
+    let drive = project_text.get(..2).unwrap_or("C:");
+    let share_override = Some((
+        PathBuf::from(SHARE_PROJECT_FOLDER),
+        PathBuf::from(SHARE_PROJECT_CANONICAL),
+    ));
+    vec![
+        VerbatimLinkCase {
+            folder: SHARE_PROJECT_FOLDER.to_string(),
+            resolved: PathBuf::from(SHARE_NON_CANONICAL_VERBATIM),
+            folder_override: share_override,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!(r"\\?\{project_text}\..\outside\a.md")),
+            folder_override: None,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!(r"\\?\{drive}")),
+            folder_override: None,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!("//?/{}/a.md", project_text.replace('\\', "/"))),
+            folder_override: None,
+        },
+    ]
+}
+
+// Area 16, A20, A21, A25, B60, E7 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b60_e7_16_a20_03_windows_non_canonical_verbatim_link_fails() {
+    install_log_capture();
+    let probe = spawn_rig("bug-742-r4-f2-probe", FileContentHook::counting()).await;
+    let project = probe.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    for (index, case) in windows_non_canonical_verbatim_cases(&project)
+        .into_iter()
+        .enumerate()
+    {
+        assert_scripted_link_e7_refusal(
+            &format!("bug-742-r4-f2-run-{index}"),
+            &case.folder,
+            case.resolved,
+            case.folder_override,
+            None,
+        )
+        .await;
+    }
+    probe.shutdown().await;
 }
 
 #[cfg(windows)]

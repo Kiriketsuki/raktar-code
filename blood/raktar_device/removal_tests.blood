@@ -49,6 +49,64 @@ test "an entry lock prevents a removal from touching either local record" {
     }
 }
 
+test "an ordinary empty save keeps the entry and its local records across restart" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let previous = std.sys.Fs.read(environment_path())?
+        assert (try saved.save([])) is .Err(.RemovalRequired)
+        assert file_equals(environment_path(), previous.view_of())?
+        check_retry(saved)?
+    }
+}
+
+test "an ordinary save cannot omit or rename one persisted environment" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?.put_entry(entry("b")?)?
+        device().prepare_send(thread("a"), "first")?
+        device().save_unsent(composer("a", "newer"))?
+        let before = device().load_drafts("a")
+        let reopened = device().load_environments()?
+        assert (try reopened.save([entry("b")?])) is .Err(.RemovalRequired)
+        assert (try reopened.save([entry("c")?, entry("b")?])) is .Err(.RemovalRequired)
+        assert device().load_environments()?.entries == saved.entries
+        assert device().cache().load("a")? == .Some("view")
+        assert device().load_drafts("a") == before
+        assert before.find("draft").is_some() && before.send_text("same", "first") == .Some("unsent")
+        assert before.composer_text("same") == .Some("newer")
+        let removed = reopened.remove_environment("a")?
+        assert removed.entries.len() == 1 && removed.entries[0].environment_id == "b"
+        assert device().load_drafts("a") == empty_book() && device().cache().load("a")? is .None
+    }
+}
+
+test "editing the exposed entry list cannot bypass coordinated removal" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?.put_entry(entry("b")?)?
+        let edited = device().load_environments()?
+        edited.entries = [entry("b")?]
+        assert (try edited.save(edited.entries)) is .Err(.RemovalRequired)
+        assert (try edited.put_entry(entry("c")?)) is .Err(.RemovalRequired)
+        assert (try edited.remove_environment("b")) is .Err(.RemovalRequired)
+        assert device().load_environments()?.entries == saved.entries
+        assert device().cache().load("a")? == .Some("view")
+        assert device().load_drafts("a").find("draft").is_some()
+        assert device().load_drafts("a").composer_text("same") == .Some("unsent")
+    }
+}
+
+test "ordinary saves can add, reorder and update entries after an explicit removal" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let initial = device().load_environments()?.save([])?
+        let both = initial.save([entry("a")?, entry("b")?])?
+        let updated = EnvironmentEntry { pinned: true, ..entry("a")? }
+        let more = both.save([entry("b")?, entry("c")?, updated])?
+        assert more.entries[2].pinned
+        let removed = more.remove_environment("b")?
+        let next = removed.save([entry("a")?, entry("c")?])?
+        assert device().load_environments()?.entries == next.entries
+    }
+}
+
 test "a denied cache deletion keeps the environment and its drafts for retry" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let saved = removal_fixture()?

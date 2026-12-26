@@ -88,8 +88,9 @@ test "a tailnet replacement removes only newly forbidden reports from its creden
         let updated = device().load_environments()?.entries[0].clone()
         assert changed.entries[0] == updated && updated.last_used_route == .Some(tail)
         assert updated.routes == [
-            both.routes[0].clone(), both.routes[1].clone(), both.routes[3].clone(),
-            both.routes[4].clone(), both.routes[5].clone(),
+            both.routes[0].clone(), StoredRoute { token_entry_id: .None, ..both.routes[1].clone() },
+            both.routes[3].clone(), StoredRoute { reported: false, ..both.routes[4].clone() },
+            both.routes[5].clone(),
         ]
         assert updated.routes[2].token_entry_id == .Some("token-second")
         assert updated.routes[4].token_entry_id == .Some("token-local")
@@ -106,8 +107,81 @@ test "a replacement forgets the last route only if the new origin excludes it" {
     let active = both.with_last_used(both.routes[1].route_id)?
     let updated = add(active, "unused", "http://100.64.0.1")?
     assert updated.last_used_route is .None
-    assert updated.routes.len() == 2 && updated.routes[1] == both.routes[2]
-    assert updated.token_entries[0].origin.route_class is .Tailnet
+    assert updated.routes.len() == 2 && updated.routes[1].route_id == both.routes[2].route_id
+    assert !updated.routes[1].reported && updated.routes[1].route_class is .Vpn
+    assert updated.token_entries[0].origin.route_class is .Vpn
+}
+
+test "a reported HTTP VPN route becomes the credential owner in place across restart" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let owner = entry("a")?
+        let vpn = ReportedAddress { address: "http://100.64.0.1", route_class: .Vpn }
+        let reported = owner.apply_reports("local", .Some([vpn]))?
+        assert reported.routes.len() == 2 && reported.routes[1].reported
+        assert reported.routes[1].route_class is .Vpn
+        let selected = reported.routes[1].route_id.clone()
+        let active = reported.with_last_used(selected)?
+        let saved = device().load_environments()?.put_entry(active)?
+        let token = sample_token("unused", TokenOrigin { route_class: .LocalNetwork, is_https: true })
+        token.expires_at = .Some(98)
+        let changed = saved.add_route("a", "other", "http://100.64.0.1", token)?
+        let reopened = device().load_environments()?
+        let result = reopened.entries[0].clone()
+        assert result == changed.entries[0] && route_ids(result) == route_ids(active)
+        assert result.last_used_route == .Some(selected.clone())
+        assert result.routes[0].token_entry_id is .None && result.token_for("local") is .None
+        assert !result.routes[1].reported && result.routes[1].route_class is .Vpn
+        assert result.routes[1].token_entry_id == active.routes[1].token_entry_id
+        assert result.token_entries.len() == 1
+        let replacement = result.token_entries[0].clone()
+        assert replacement.token_entry_id == "token-local" && replacement.expires_at == .Some(98)
+        assert replacement.origin.route_class is .Vpn && !replacement.origin.is_https
+        assert route_allows_token(result.routes[1], replacement)
+        assert !route_allows_token(result.routes[0], replacement)
+        assert result.token_for(selected) == .Some(replacement)
+        let cleared = reopened.apply_reports("a", selected, .Some([]))?
+        assert cleared.entries[0] == result
+    }
+}
+
+test "a VPN replacement keeps allowed siblings and detaches only the former owner" {
+    let first = entry("a")?.apply_reports("local", .Some([
+        report("http://peer.lan"), report("http://100.64.0.1"), report("https://keep.example"),
+        report("http://other.ts.net"),
+    ]))?
+    let vpn = first.routes[2].route_id.clone()
+    let allowed = first.routes[3].route_id.clone()
+    let secure = first.routes[4].route_id.clone()
+    let custom = first.reorder_routes([secure.clone(), "local", first.routes[1].route_id.clone(),
+        vpn.clone(), allowed.clone()])?.with_last_used(allowed)?
+    let next = add(custom, "unused", "HTTP://100.64.0.1:80/")?
+    assert route_ids(next) == [secure.clone(), "local", vpn.clone(), allowed.clone()]
+    assert next.last_used_route == custom.last_used_route
+    assert next.token_for(secure) == next.token_for(vpn) && next.token_for(allowed).is_some()
+    assert next.token_for("local") is .None && !next.routes[1].reported
+    let .Some(kept) = next.remove_route("local")? else {
+        assert false
+        return
+    }
+    assert kept.token_for(vpn).is_some() && kept.routes.len() == 3
+    let .Some(detached) = next.remove_route(vpn)? else {
+        assert false
+        return
+    }
+    assert route_ids(detached) == ["local"] && detached.token_entries.is_empty()
+    assert detached.last_used_route is .None
+}
+
+test "replacing an allowed report also transfers ownership without losing the previous address" {
+    let first = entry("a")?.apply_reports("local", .Some([report("http://new.lan")]))?
+    let selected = first.routes[1].route_id.clone()
+    let updated = add(first.with_last_used("local")?, "ignored", "http://NEW.LAN:80/")?
+    assert route_ids(updated) == route_ids(first) && updated.last_used_route == .Some("local")
+    assert updated.token_for("local") is .None && updated.token_for(selected).is_some()
+    assert !updated.routes[0].reported && !updated.routes[1].reported
+    let restored = add(updated, "fresh", "http://home.lan")?
+    assert restored.token_entries.len() == 2 && restored.token_for("local").is_some()
+    assert restored.token_for(selected) == updated.token_for(selected)
 }
 
 test "duplicate identifiers cannot alias routes or credentials" {

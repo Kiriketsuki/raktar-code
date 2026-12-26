@@ -14,6 +14,7 @@ pub struct EnvironmentStore {
     pub status: StoreStatus,
     priv directory: str,
     priv revision: Option<str>,
+    priv persisted_ids: Set<str>,
 }
 
 @derive(std.Json)
@@ -21,13 +22,15 @@ pub struct EnvironmentStore {
 priv struct StoredEnvironments { entries: Vec<EnvironmentEntry> }
 
 priv fn empty_store(directory: str, status: StoreStatus) -> EnvironmentStore {
-    EnvironmentStore { entries: [], status, directory: directory.clone(), revision: .None }
+    EnvironmentStore {
+        entries: [], status, directory: directory.clone(), revision: .None, persisted_ids: Set.new<str>(),
+    }
 }
 
 priv fn damaged_store(directory: str, issue: StoreLoadIssue, data: [u8]) -> EnvironmentStore {
     EnvironmentStore {
         entries: [], status: .Issue(issue), directory: directory.clone(),
-        revision: .Some(raktar_crypto.sha256_hex(data)),
+        revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids: Set.new<str>(),
     }
 }
 
@@ -42,10 +45,12 @@ priv fn decode_store(directory: str, data: [u8]) -> EnvironmentStore
     let .Ok(value) = try std.json.decode_bytes<StoredEnvironments>(plain.view_of()) else {
         return damaged_store(directory, .Corrupt, data)
     }
-    if !valid_entries(value.entries) { return damaged_store(directory, .Corrupt, data) }
+    let .Some(persisted_ids) = validated_ids(value.entries) else {
+        return damaged_store(directory, .Corrupt, data)
+    }
     EnvironmentStore {
         entries: move value.entries, status: .Ready, directory: directory.clone(),
-        revision: .Some(raktar_crypto.sha256_hex(data)),
+        revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids,
     }
 }
 
@@ -101,10 +106,17 @@ pub fn EnvironmentStore.save(store: EnvironmentStore, entries: Vec<EnvironmentEn
     save_entries(store, entries, .None)?
 }
 
+priv fn valid_removal(previous: Set<str>, next: Set<str>, removed: Option<str>) -> bool {
+    let .Some(id) = removed else { return previous.is_subset(next) }
+    previous.contains(id) && !next.contains(id) && next.len() + 1 == previous.len() && next.is_subset(previous)
+}
+
 priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, removed: Option<str>)
     -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     SecureBackend.probe(store.directory)?
-    if !valid_entries(entries) { fail .InvalidRecord }
+    let .Some(ids) = validated_ids(entries) else { fail .InvalidRecord }
+    // The caller can edit the public list. Only the recorded revision identifies the saved rows.
+    if !valid_removal(store.persisted_ids, ids, removed) { fail .RemovalRequired }
     let cipher = encode_store(store.directory, entries)?
     let lock = record_lock(store.directory, ENTRY_FILE)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -116,6 +128,6 @@ priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, re
     }
     EnvironmentStore {
         entries: entries.clone(), status: .Ready, directory: store.directory.clone(),
-        revision: .Some(raktar_crypto.sha256_hex(cipher.view_of())),
+        revision: .Some(raktar_crypto.sha256_hex(cipher.view_of())), persisted_ids: ids,
     }
 }

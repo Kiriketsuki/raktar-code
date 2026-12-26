@@ -44,6 +44,16 @@ Local work can continue without this store.
 Use the returned `EnvironmentStore` for each change.
 If the save succeeds, keep the new store.
 On `Conflict`, reload the store before another change.
+An ordinary save may add, reorder or update entries.
+If it omits a saved environment ID, the store returns `RemovalRequired`.
+Use `remove_environment` to delete an entry and its local data together.
+
+When you replace a credential at a reported address, that route becomes the stored owner of the same token entry.
+Its host determines its class after the change.
+The previous owner keeps its place without a credential.
+Only reported routes that can use the new credential keep their binding.
+The remaining routes keep their order and last use.
+
 A save checks the current file and backs up damaged data as `environments.bin.bak.N` before replacement.
 A recovery save compares the digest of the damaged file under the store lock.
 If the file changed or disappeared, the save returns `Conflict` before it makes a backup.

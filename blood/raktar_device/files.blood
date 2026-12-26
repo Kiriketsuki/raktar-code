@@ -7,7 +7,7 @@ pub struct DeviceStore { pub directory: str }
 
 @derive(Copy, Eq)
 pub enum DeviceError {
-    InvalidRecord, Unreadable, Corrupt, WriteFailed, SecureStorageUnavailable,
+    InvalidRecord, RemovalRequired, Unreadable, Corrupt, WriteFailed, SecureStorageUnavailable,
     ProtectionFailed, BackupFailed, RestoreFailed, Conflict, InvalidKey, InvalidProof, EntropyFailed,
 }
 

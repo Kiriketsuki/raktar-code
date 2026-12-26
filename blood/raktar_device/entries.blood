@@ -91,12 +91,12 @@ priv fn valid_entry(entry: EnvironmentEntry) -> bool {
     has_stored && owners.len() == tokens.len()
 }
 
-priv fn valid_entries(entries: [EnvironmentEntry]) -> bool {
+priv fn validated_ids(entries: [EnvironmentEntry]) -> Option<Set<str>> {
     let ids = Set.new<str>()
     for entry in entries {
-        if !ids.insert(entry.environment_id.clone()) || !valid_entry(entry) { return false }
+        if !ids.insert(entry.environment_id.clone()) || !valid_entry(entry) { return .None }
     }
-    true
+    .Some(ids)
 }
 
 pub fn EnvironmentEntry.with_last_used(entry: EnvironmentEntry, route_id: str)

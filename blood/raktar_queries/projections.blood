@@ -1,0 +1,121 @@
+namespace raktar_queries
+
+pub struct Projections {
+    pub cursor: raktar_store.Cursor,
+    pub projects: Vec<raktar_messages.ProjectRecord> = [],
+    pub threads: Vec<raktar_messages.ThreadRecord> = [],
+    pub runs: Vec<raktar_messages.RunRecord> = [],
+    pub attempts: Vec<raktar_messages.AttemptRecord> = [],
+    pub items: Vec<raktar_messages.ActivityItemRecord> = [],
+    pub requests: Vec<raktar_messages.RequestRecord> = [],
+    pub settings: Option<raktar_messages.ServerSettings> = .None,
+    pub bindings: raktar_messages.KeyboardBindings = raktar_messages.KeyboardBindings { rules: [], problems: [] },
+    pub settings_problem: Option<raktar_messages.SettingsFileProblem> = .None,
+    pub providers: Vec<raktar_messages.ProviderConfig> = [],
+}
+
+priv fn kinds() -> Vec<raktar_messages.ReadModelKind> {
+    [
+        .Project, .Thread, .Run, .Attempt, .ActivityItem, .Request, .ServerSettings, .KeyboardBinding,
+        .KeyboardBindingProblem, .SettingsFileProblem, .ProviderConfig,
+    ]
+}
+
+priv fn check_identity(row: raktar_store.ReadModel, id: str, owner: Option<str>) fails { QueryError } {
+    if row.key != id { fail .InvalidRecord }
+    if row.thread_id.is_some() && owner.is_some() && row.thread_id != owner { fail .InvalidRecord }
+}
+
+priv fn decode_row(row: raktar_store.ReadModel, kind: raktar_messages.ReadModelKind)
+    -> raktar_messages.ReadModelRecord fails { QueryError } {
+    let value = try {
+        raktar_messages.decode_record(row.record_text)?
+    } catch {
+        cause => fail QueryError.Codec(cause),
+    }
+    if value.kind() != kind || row.kind != std.Name.name(kind) ||
+        raktar_messages.trim_text(row.key).is_empty() { fail .InvalidRecord }
+    if row.thread_id is .Some(id) && raktar_messages.trim_text(id).is_empty() { fail .InvalidRecord }
+    match value {
+        .Project(p) => check_identity(row, p.project_id, .None)?,
+        .Thread(t) => check_identity(row, t.thread_id, .Some(t.thread_id.clone()))?,
+        .Run(r) => check_identity(row, r.run_id, .Some(r.thread_id.clone()))?,
+        .Attempt(a) => check_identity(row, a.attempt_id, .None)?,
+        .ActivityItem(i) => check_identity(row, i.item_id, .Some(i.thread_id.clone()))?,
+        .Request(q) => check_identity(row, q.request_id, .Some(q.thread_id.clone()))?,
+        .ProviderConfig(p) => check_identity(row, raktar_messages.trim_text(p.provider_id), .None)?,
+        _ => (),
+    }
+    move value
+}
+
+priv fn collect_rows(mut view: Projections, kind: raktar_messages.ReadModelKind, move rows: Vec<raktar_store.ReadModel>)
+    fails { QueryError } {
+    if kind is .KeyboardBinding | .KeyboardBindingProblem {
+        rows.sort_by { a, b => a.place.cmp(b.place) }
+    }
+    for row in move rows {
+        let value = decode_row(row, kind)?
+        match move value {
+            .Project(p) => view.projects.push(move p),
+            .Thread(t) => view.threads.push(move t),
+            .Run(r) => view.runs.push(move r),
+            .Attempt(a) => {
+                if row.thread_id is .Some(id) && !owns_run(view.runs, id, a.run_id) { fail .InvalidRecord }
+                view.attempts.push(move a)
+            },
+            .ActivityItem(i) => view.items.push(move i),
+            .Request(q) => view.requests.push(move q),
+            .ServerSettings(s) => {
+                if view.settings.is_some() { fail .InvalidRecord }
+                view.settings = .Some(move s)
+            },
+            .KeyboardBinding(b) => view.bindings.rules.push(move b),
+            .KeyboardBindingProblem(p) => view.bindings.problems.push(move p),
+            .SettingsFileProblem(p) => {
+                if view.settings_problem.is_some() { fail .InvalidRecord }
+                view.settings_problem = .Some(move p)
+            },
+            .ProviderConfig(p) => view.providers.push(move p),
+        }
+    }
+}
+
+priv fn owns_run(runs: Vec<raktar_messages.RunRecord>, thread: str, run: str) -> bool {
+    for r in runs { if r.run_id == run { return r.thread_id == thread } }
+    false
+}
+
+priv fn run_index(runs: Vec<raktar_messages.RunRecord>) -> Map<str, u64> {
+    let index = Map.new<str, u64>()
+    for i in 0..runs.len() { index.insert(runs[i].run_id.clone(), i) }
+    move index
+}
+
+priv fn checked_view(move view: Projections) -> Projections fails { QueryError } {
+    let by_id = run_index(view.runs)
+    for item in view.items {
+        let .Some(id) = item.run_id else { continue }
+        let owner = by_id.lookup(id) ?? fail QueryError.InvalidRecord
+        if view.runs[owner].thread_id != item.thread_id { fail .InvalidRecord }
+    }
+    move view
+}
+
+pub fn read_snapshot(snapshot: raktar_store.Snapshot) -> Projections fails { QueryError } {
+    validate_cursor(snapshot.cursor)?
+    let view = Projections { cursor: snapshot.cursor }
+    for kind in kinds() {
+        collect_rows(mut view, kind, snapshot.records(std.Name.name(kind)))?
+    }
+    checked_view(move view)?
+}
+
+pub fn read_store<S: ?Discard + StoreReader>(mut store: S) -> Projections fails { QueryError } {
+    let stable = stable_rows(mut store, .None)?
+    let view = Projections { cursor: stable.cursor }
+    for group in move stable.groups {
+        collect_rows(mut view, group.kind, move group.rows)?
+    }
+    checked_view(move view)?
+}

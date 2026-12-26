@@ -1,0 +1,51 @@
+namespace raktar_queries
+
+priv fn old_steers(count: u64, bytes: u64) -> raktar_store.EventPage fails { QueryError } {
+    let page = event_page(count)
+    let stored_bytes = 0u64
+    for i in 0..count {
+        let row = event(i.to_i64() + 1)
+        row.event_type = "message_steered"
+        row.schema_version = 1
+        row.payload = r#"{"message_id":"m","text":"X","created_at":0}"#
+        let size = bytes * (i + 1) / count - stored_bytes
+        let filler = copies("x", size + 1 - envelope_text(row)?.len())
+        row.payload = row.payload.replace("X", filler)
+        stored_bytes += envelope_text(row)?.len()
+        page.events[i] = move row
+    }
+    assert stored_bytes == bytes
+    move page
+}
+
+priv fn expanded_replay(target: ReplayTarget, count: u64, bytes: u64)
+    fails { QueryError, raktar_messages.CodecError } {
+    let page = old_steers(count, bytes)?
+    let batch = decode_events(page, .Client)?
+    assert batch.events.len() == count
+    let encoded_bytes = 0u64
+    for row in batch.events { encoded_bytes += raktar_messages.encode_event(row)?.len() }
+    assert encoded_bytes > bytes
+    assert replay_page(page, target, 0)? is .FreshSnapshot
+}
+
+test "thread replay counts the expanded version one messages against one mebibyte" {
+    expanded_replay(.Thread("t"), 10, 1_048_576)?
+}
+
+test "catalog replay counts the expanded version one messages against eight mebibytes" {
+    expanded_replay(.Catalog, 80, 8_388_608)?
+}
+
+test "thread replay from zero requires the first stream position even after other streams" {
+    let page = event_page(4)
+    page.events = [event(3), event(4)]
+    page.events[0].stream_position = 2
+    page.events[1].stream_position = 3
+    assert replay_page(page, .Thread("t"), 0)? is .FreshSnapshot
+    assert replay_page(page, .Thread("t"), 2)? is .Updates(batch) && batch.events.len() == 2
+    page.events[0].stream_position = 1
+    page.events[1].stream_position = 2
+    assert replay_page(page, .Thread("t"), 0)? is .Updates(batch) && batch.events.len() == 2
+    assert replay_page(event_page(0), .Thread("t"), 0)? is .Updates(batch) && batch.events.is_empty()
+}

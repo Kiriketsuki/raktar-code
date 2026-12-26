@@ -1,8 +1,41 @@
 namespace raktar_view
 
+test "provider_warnings_count_each_in_flight_thread_at_its_actual_provider" {
+    let local = test_catalog("local")
+    let second = test_thread("b", "one", 20)
+    second.record.status = .Running
+    local.threads.push(second)
+    let active = test_run(1, .Preparing)
+    let starting = test_run(2, .Starting)
+    starting.thread_id = "b"
+    let work = local.with_in_flight([active.clone(), starting.clone(), test_run(3, .Completed)])
+    assert provider_controls(work, "agent", false).affected_runs == 2
+    starting.provider_id = "other"
+    let changed = work.with_in_flight([active, starting])
+    assert provider_controls(changed, "agent", false).affected_runs == 1
+    assert provider_controls(changed, "other", false).affected_runs == 1
+    assert provider_controls(changed.with_in_flight([]), "agent", false).affected_runs == 0
+    assert local.threads[0].in_flight_provider is .None
+}
+
+test "a_presented_queued_run_does_not_hide_provider_work_on_the_same_thread" {
+    let local = test_catalog("local")
+    let active = test_run(1, .Running)
+    let queued = test_run(2, .Queued)
+    let runs: Vec<raktar_messages.RunRecord> = [active, queued.clone()]
+    local.threads[0].record.status = thread_status(presented_run("a", runs, []))
+    let work = local.with_in_flight(runs)
+    assert local.threads[0].record.status == .Queued
+    assert provider_controls(work, "agent", false).affected_runs == 1
+    assert provider_controls(work, "other", false).affected_runs == 0
+    let waiting = work.with_in_flight([queued])
+    assert provider_controls(waiting, "agent", false).affected_runs == 0
+}
+
 test "provider_settings_gate_configuration_and_checks_independently" {
     let local = test_catalog("local")
     local.threads[0].record.status = .Running
+    local.threads[0].in_flight_provider = .Some("agent")
     let read = provider_controls(local, "agent", false)
     assert read.form && !read.edit && read.check && read.affected_runs == 1
     local.environment.scopes = .Some(["providers-configure"])

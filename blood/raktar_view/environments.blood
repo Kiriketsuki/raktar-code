@@ -1,7 +1,7 @@
 namespace raktar_view
 
 @derive(Copy, Eq)
-pub enum AddressKind { Loopback, LocalNetwork, Tailnet, Public, Tunnel, Other }
+pub enum AddressKind { Loopback, LocalNetwork, Tailnet, Vpn, Public, Tunnel, Other }
 
 @derive(Eq)
 pub struct RouteEntry {
@@ -51,13 +51,14 @@ priv fn route_subtitle(route: RouteEntry) -> str {
         .Loopback => "Loopback",
         .LocalNetwork => "Local network",
         .Tailnet => "Tailnet",
+        .Vpn => "VPN",
         .Tunnel => "Tunnel",
         .Other => "Other",
         .Public => {
             let .Some(origin) = environment_origin(route.address) else { return route.address.clone() }
             let parts = origin.split("://")
-            let host = parts[1].split(":")
-            host[0].clone()
+            let authority = parts[1]
+            authority[0..host_end(authority)].clone()
         },
     }
 }

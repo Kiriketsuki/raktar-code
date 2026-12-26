@@ -35,17 +35,18 @@ priv fn valid_host(name: str) -> bool {
     !numeric || (try std.sys.Ipv4Addr.parse(name)) is .Ok(_)
 }
 
-priv fn host_port(authority: str, scheme: str) -> Option<str> {
-    if authority.is_empty() { return .None }
-    let split = authority.len()
+priv fn host_end(authority: str) -> u64 {
     let bracket = authority.starts_with("[")
     for i in 0..authority.len() {
         if authority.byte(i) == ']' { bracket = false }
-        if !bracket && authority.byte(i) == ':' {
-            split = i
-            break
-        }
+        if !bracket && authority.byte(i) == ':' { return i }
     }
+    authority.len()
+}
+
+priv fn host_port(authority: str, scheme: str) -> Option<str> {
+    if authority.is_empty() { return .None }
+    let split = host_end(authority)
     let host = std.text.lower(authority[0..split])
     if !valid_host(host) { return .None }
     if split == authority.len() { return .Some(host) }

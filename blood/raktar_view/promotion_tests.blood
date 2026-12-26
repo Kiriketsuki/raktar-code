@@ -1,0 +1,87 @@
+namespace raktar_view
+
+priv fn test_promotion_target() -> PromotionTarget {
+    PromotionTarget { catalog: test_catalog("local"), providers: [test_provider()] }
+}
+
+priv fn test_promotion(chosen: bool) -> Option<Promotion> {
+    let draft = test_draft("d", " original ", 1)
+    draft.choice = .Some(ModelChoice { provider_id: "agent", model_id: "missing" })
+    draft.chosen_by_person = chosen
+    let ids = PromotionIds { thread_id: "t", message_id: "m", command_id: "c" }
+    let input = ComposerInput { machine: test_environment("local"), draft: true, provider_available: true }
+    start_draft(draft, ids, input)
+}
+
+priv fn check_restored(start: Promotion, target: Option<PromotionTarget>) -> () {
+    let result = start.after_save(true, target, "")
+    assert result.intent == .Persist(.SaveDraft(start.reject("").draft))
+    assert result.notice is .Some(notice) && !notice.message.is_empty()
+}
+
+test "a_changed_or_disconnected_environment_blocks_promotion_and_recovers_the_draft" {
+    let .Some(start) = test_promotion(false) else {
+        assert false
+        return
+    }
+    let target = test_promotion_target()
+    check_restored(start, .None)
+    target.catalog = test_catalog("far")
+    check_restored(start, .Some(target.clone()))
+    target.catalog = test_catalog("local")
+    for state in [Connection.Off, .Failed, .Connecting, .Reconnecting] {
+        target.catalog.environment.connection = state
+        check_restored(start, .Some(target.clone()))
+    }
+    let failed = start.after_save(true, .Some(target), "later text")
+    assert failed.intent is .Persist(.SaveDraft(Draft { text: "later text", phase: .Saved, .. }))
+    assert failed.notice is .Some(Notice { persistent: true, copy: .UnsentText(" original "), .. })
+}
+
+test "a_missing_or_deleted_project_blocks_promotion" {
+    let .Some(start) = test_promotion(false) else {
+        assert false
+        return
+    }
+    let target = test_promotion_target()
+    target.catalog.projects[0].deleted_at = .Some(55)
+    check_restored(start, .Some(target.clone()))
+    target.catalog.projects = [test_project("different", 50)]
+    check_restored(start, .Some(target.clone()))
+    target.catalog.projects = []
+    check_restored(start, .Some(target))
+}
+
+test "a_saved_draft_needs_its_own_enabled_provider_at_dispatch" {
+    let .Some(start) = test_promotion(false) else {
+        assert false
+        return
+    }
+    let target = test_promotion_target()
+    target.providers[0].status = .Disabled
+    check_restored(start, .Some(target.clone()))
+    let other = test_provider()
+    other.provider_id = "other"
+    target.providers = [other]
+    check_restored(start, .Some(target.clone()))
+    target.providers = []
+    check_restored(start, .Some(target))
+}
+
+test "a_provider_warning_or_an_explicit_choice_can_keep_an_unlisted_model" {
+    let .Some(start) = test_promotion(false) else {
+        assert false
+        return
+    }
+    let target = test_promotion_target()
+    target.providers[0].status = .Warning
+    let sent = start.after_save(true, .Some(target.clone()), "")
+    assert sent.intent == .Promote { environment_id: "local", command: start.command.clone() }
+    target.providers[0].status = .Error
+    check_restored(start, .Some(target.clone()))
+    let .Some(chosen) = test_promotion(true) else {
+        assert false
+        return
+    }
+    assert chosen.after_save(true, .Some(target), "").intent is .Promote { .. }
+}

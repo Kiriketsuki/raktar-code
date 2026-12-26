@@ -61,6 +61,7 @@ pub struct CatalogThread {
     pub run_started: Option<i64> = .None,
     pub run_finished: Option<i64> = .None,
     pub work_started: Option<i64> = .None,
+    pub in_flight_provider: Option<str> = .None,
 }
 
 pub fn CatalogThread.available(row: CatalogThread) -> bool {
@@ -82,6 +83,19 @@ pub struct Catalog {
     pub live: bool = false,
     pub projects: Vec<raktar_messages.ProjectRecord> = [],
     pub threads: Vec<CatalogThread> = [],
+}
+
+pub fn Catalog.with_in_flight(catalog: Catalog, runs: Vec<raktar_messages.RunRecord>) -> Catalog {
+    // Each thread can have one run in flight, even when it presents a newer queued run.
+    let providers = Map.new<str, str>()
+    for run in runs {
+        if active_run(run) { providers.insert(run.thread_id.clone(), run.provider_id.clone()) }
+    }
+    let next = catalog.clone()
+    for row in mut next.threads {
+        row.in_flight_provider = providers.lookup(row.record.thread_id)
+    }
+    next
 }
 
 priv const AWAY_ATTEMPTS: u64 = 3

@@ -13,8 +13,7 @@ pub fn provider_controls(catalog: Catalog, provider_id: str, checking: bool) -> 
     let form = machine.connection == .Connected
     let count: u64 = 0
     for row in catalog.threads {
-        if !row.available() || row.record.provider_id != provider_id { continue }
-        if row.record.status is .Preparing | .Starting | .Running { count += 1 }
+        if row.available() && row.in_flight_provider is .Some(id) && id == provider_id { count += 1 }
     }
     ProviderControls {
         form, edit: form && machine.has_scope(PROVIDERS_CONFIGURE),

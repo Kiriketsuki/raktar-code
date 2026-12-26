@@ -34,9 +34,7 @@ pub fn QueueEdit.new(target: RunKey, original: str, before: str) -> QueueEdit {
 
 pub fn QueueEdit.submit(edit: QueueEdit, machine: Environment) -> QueueSubmission {
     let next = edit.clone()
-    let text = raktar_messages.trim_text(edit.text)
-    if edit.sending || edit.gone || !machine.can_operate() || text.is_empty() ||
-        raktar_messages.utf16_length(text) > raktar_messages.MAX_MESSAGE_UNITS ||
+    if edit.sending || edit.gone || !machine.can_operate() || raktar_messages.trim_text(edit.text).is_empty() ||
         machine.environment_id != edit.target.thread.environment_id {
         return QueueSubmission { edit: next }
     }
@@ -45,7 +43,7 @@ pub fn QueueEdit.submit(edit: QueueEdit, machine: Environment) -> QueueSubmissio
     let command = ServerCommand {
         environment_id: machine.environment_id.clone(),
         body: .EditQueuedMessage {
-            thread_id: edit.target.thread.thread_id.clone(), run_id: edit.target.run_id.clone(), text,
+            thread_id: edit.target.thread.thread_id.clone(), run_id: edit.target.run_id.clone(), text: edit.text.clone(),
         },
     }
     QueueSubmission { edit: next, command: .Some(command) }

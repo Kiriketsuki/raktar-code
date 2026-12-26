@@ -1,5 +1,69 @@
 namespace raktar_view
 
+test "failure_advice_and_the_retry_control_are_independent" {
+    let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 0 }
+    for id in ["local", "far"] {
+        let machine = test_environment(id)
+        machine.connection = .Failed
+        for reason in [FailureReason.WrongEnvironment, .Revoked, .NoCredential, .Expired, .Rejected] {
+            timing.reason = .Some(reason)
+            let .Some(banner) = connection_banner(machine, timing) else {
+                assert false
+                return
+            }
+            assert banner.retry is .Retry && banner.advice == .Some(failure_help(reason, machine.local))
+            let failure = ConnectionFailure { reason }
+            assert failure_details(machine, failure, 0).copy.contains(failure_help(reason, machine.local))
+        }
+        machine.connection = .Off
+        assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .SwitchOn, advice: .None, .. })
+    }
+}
+
+test "a_vpn_route_has_its_own_class_and_label" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "100.101.102.103", kind: .Vpn },
+            RouteEntry { address: "https://[2001:db8::1]:8443", kind: .Public },
+        ],
+    }
+    let rows = environment_rows([entry], 0)
+    assert rows[0].subtitle == "VPN" && rows[0].routes[0].kind is .Vpn
+}
+
+test "retry_survives_remote_revocation_and_switch_on_survives_an_old_failure" {
+    let machine = test_environment("far")
+    machine.connection = .Failed
+    let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 0, reason: .Some(.Revoked) }
+    assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .Retry, .. })
+    assert failure_help(.Revoked, false).contains("new invitation")
+    machine.connection = .Off
+    assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .SwitchOn, reason: .None, .. })
+}
+
+test "identity_mismatch_advice_depends_on_the_environment" {
+    let local = failure_help(.WrongEnvironment, true)
+    assert local.contains("local address") && local.contains("app again") && !local.contains("invitation")
+    let remote = failure_help(.WrongEnvironment, false)
+    assert remote.contains("route") && remote.contains("entry") && remote.contains("again")
+}
+
+test "a_public_ipv6_route_shows_the_whole_host_without_the_port" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "100.101.102.103", kind: .Vpn },
+            RouteEntry { address: "https://[2001:db8::1]:8443", kind: .Public, active: true },
+        ],
+    }
+    let rows = environment_rows([entry.clone()], 0)
+    assert rows[0].subtitle == "[2001:db8::1]"
+    entry.routes[1].address = "[2001:db8::1]"
+    let bare = environment_rows([entry], 0)
+    assert bare[0].subtitle == "[2001:db8::1]"
+}
+
 test "connection_banners_delay_temporary_states_and_show_off_or_failed_at_once" {
     let machine = test_environment("far")
     let input = ConnectionTiming { disconnected_at: 100, selected_at: 100, now: 2_099 }
@@ -24,7 +88,7 @@ test "a_local_revocation_asks_for_restart_and_never_offers_disconnect" {
     local.connection = .Failed
     let input = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 90_000, reason: .Some(.Revoked) }
     let banner = connection_banner(local, input)
-    assert banner is .Some(ConnectionBanner { disconnect: false, retry: .Restart, .. })
+    assert banner is .Some(ConnectionBanner { disconnect: false, retry: .Retry, .. })
     assert !failure_help(.Revoked, true).contains("invitation")
     assert failure_help(.Revoked, false).contains("invitation")
 }

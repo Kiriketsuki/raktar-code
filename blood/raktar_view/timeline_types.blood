@@ -80,6 +80,7 @@ pub enum TimelineKind {
 @derive(Eq)
 pub struct TimelineRow {
     pub item_id: str = "",
+    pub ordinal: Option<u64> = .None,
     pub run_id: str = "",
     pub attempt_id: str = "",
     pub at: i64 = 0,

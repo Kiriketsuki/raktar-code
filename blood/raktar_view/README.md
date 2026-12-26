@@ -15,6 +15,8 @@ Window measurements use logical pixels.
 1. Supply one `Catalog` per environment, including each held catalog.
    Use `first_catalog` for the first snapshot and `live` for current server data.
    Keep the time of the latest message from a person separate from the time of any user message.
+   Set `in_flight_provider` on each thread or call `Catalog.with_in_flight` with all runs of that environment.
+   A thread can show a queued run while an earlier run still uses the provider.
 2. Start each window with `RouteHistory.new()`.
    Use `welcome_gate` on the home route and pass the time of the settings read.
    After the gate opens, call `home_view` with the elapsed wait for the local catalog.
@@ -28,8 +30,17 @@ Window measurements use logical pixels.
 
 Use `composer_action` for the main control and the send shortcut.
 For a first send, call `start_draft` with the three identifiers.
-Write `Promotion.persist()` before passing the result of the write to `Promotion.after_save`.
+Write `Promotion.persist()` before sending the first message.
 The saved draft keeps the original text while the visible composer accepts new text.
+After the write, build a fresh `PromotionTarget` from the catalog and providers of the draft environment.
+Pass the write result, target and current draft text to `Promotion.after_save`.
+Pass no target if the environment is gone.
+Apply the returned intent and show any notice.
+If access changed, the intent saves the restored draft and the notice offers any displaced text for copy.
+
+Use `QueueEdit.submit` to update a queued message.
+It checks for blank text and preserves the full edit.
+The server checks the message length when the run starts.
 
 For a started thread, take the approval snapshot before showing cards that typing hid.
 Pass each reply and the latest view to `DeclineState.reply`.
@@ -68,14 +79,24 @@ A lost file permission clears all displayed file content and pending reads.
 `ServerCommand` pairs an environment identifier with a typed command body.
 Use `ServerCommand.intent` with the current session before dispatch.
 A queue removal goes to the server even in a read-only session.
+Use `Environment.can_reset_settings` to show the local reset control.
+Show `RESET_SETTINGS_WARNING` and pass the confirmation to `Environment.reset_settings`.
+The reset requires both settings and provider permissions.
 
 Use `safe_text` for approval details and changed file names.
 Draw escape spans with a distinct style.
 Use the original path for a diff read.
 
-Keep invitation codes only in the current `AccessPage`.
+Keep new invitation codes only in the current `AccessPage`.
 Reconcile the page with each complete invitation list and the current time.
 Discard the page when the selected environment changes or the page closes.
+
+Call `JoinDialog.new` with no target to add an environment.
+Pass the environment identifier to add a route.
+Keep the dialog from `JoinDialog.begin` until the call ends.
+Use `JoinDialog.close` to hide it while the card loads.
+Pass the card identity to `JoinDialog.submit` and the final result to `JoinDialog.finish`.
+The result clears pending data and tells the caller whether to show a notice.
 Do not log clipboard text, invitations, variable values or command bodies.
 
 ## Text rules

@@ -1,5 +1,53 @@
 namespace raktar_view
 
+test "only_a_checked_pending_join_can_send_its_code_to_the_original_address" {
+    let form = JoinDialog { address: "host", target: .Some("far"), code: "sample" }
+    assert form.begin(false).dialog.submit("far", "local", []) is .None
+    let checked = form.begin(true).dialog
+    checked.address = "other"
+    checked.code = "changed"
+    checked.target = .Some("other")
+    assert checked.submit("other", "local", []) is .None
+    assert checked.submit("far", "local", []) is .Some(.Environment {
+        environment_id: "far", action: .Join { origin: "https://host", code: "sample", kind: .AddRoute },
+    })
+    let failed = checked.finish(.Some("No answer"))
+    assert failed.notify && failed.dialog.open && !failed.dialog.busy
+    assert failed.dialog.submit("far", "local", []) is .None
+    let complete = form.begin(true).dialog.finish(.None)
+    assert complete.notify && !complete.dialog.open && complete.dialog.target is .None
+    assert complete.dialog.code.is_empty() && complete.dialog.address.is_empty()
+}
+
+test "a_closed_add_environment_dialog_can_finish_card_validation_and_submit" {
+    let form = JoinDialog.new(.None).paste("host/join#code=sample")
+    let started = form.begin(true)
+    assert started.intent == .Some(.ReadEnvironmentCard("https://host"))
+    let pending = started.dialog.close()
+    assert pending.submit("local", "local", []) is .None
+    assert pending.submit("far", "local", []) is .Some(.Environment {
+        environment_id: "far", action: .Join { origin: "https://host", code: "sample", kind: .AddEnvironment },
+    })
+    let success = pending.finish(.None)
+    assert !success.notify && !success.dialog.open && !success.dialog.busy
+    assert success.dialog.code.is_empty() && success.dialog.address.is_empty()
+    assert success.dialog.submit("far", "local", []) is .None
+}
+
+test "a_closed_add_route_dialog_keeps_its_target_and_reports_a_failed_call" {
+    let form = JoinDialog { target: .Some("far"), address: "ws://host/path", code: " sample " }
+    let pending = form.begin(true).dialog.close()
+    assert pending.submit("other", "local", []) is .None
+    assert pending.submit("far", "local", []) is .Some(.Environment {
+        environment_id: "far", action: .Join { origin: "http://host", code: "sample", kind: .AddRoute },
+    })
+    let failed = pending.finish(.Some("Refused"))
+    assert failed.notify && !failed.dialog.open && !failed.dialog.busy
+    assert failed.dialog.failure == .Some("Refused")
+    assert failed.dialog.address.is_empty() && failed.dialog.code.is_empty() && failed.dialog.target is .None
+    assert failed.dialog.submit("far", "local", []) is .None
+}
+
 test "origins_map_socket_schemes_default_to_https_and_drop_extra_url_components" {
     assert environment_origin(" ws://Machine:8080/path?q=a#x ") == .Some("http://machine:8080")
     assert environment_origin("wss://host:443/path") == .Some("https://host")
@@ -24,7 +72,7 @@ test "join_links_keep_the_code_in_the_fragment_only" {
 }
 
 test "join_preflight_tests_secure_storage_then_address_then_code_then_address_form" {
-    let dialog = JoinDialog {}
+    let dialog = JoinDialog.new(.None)
     assert dialog.check(false) is .NoStorage
     assert dialog.check(true) is .MissingAddress
     dialog.address = "bad address"

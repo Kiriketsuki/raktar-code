@@ -1,5 +1,38 @@
 namespace raktar_view
 
+test "the_local_settings_file_reset_needs_a_confirmed_connected_session_with_both_scopes" {
+    let machine = test_environment("local")
+    for scope in ["settings-update", "providers-configure"] {
+        machine.scopes = .Some([scope.clone()])
+        assert !machine.can_reset_settings() && machine.reset_settings(true) is .None
+    }
+    machine.scopes = .Some(["settings-update", "providers-configure"])
+    assert machine.can_reset_settings() && machine.reset_settings(false) is .None
+    assert machine.reset_settings(true) == .Some(.Dispatch(ServerCommand {
+        environment_id: "local", body: .ResetServerSettings,
+    }))
+    let remote = test_environment("far")
+    remote.scopes = machine.scopes.clone()
+    assert !remote.can_reset_settings() && remote.reset_settings(true) is .None
+    machine.connection = .Reconnecting
+    assert !machine.can_reset_settings() && machine.reset_settings(true) is .None
+    machine.connection = .Connected
+    machine.scopes = .None
+    assert machine.reset_settings(true) is .None
+}
+
+test "settings_resets_cannot_use_the_ordinary_dispatch_path_even_with_both_scopes" {
+    for id in ["local", "far"] {
+        let machine = test_environment(id)
+        machine.scopes = .Some(["settings-update", "providers-configure"])
+        let reset = ServerCommand { environment_id: id.clone(), body: .ResetServerSettings }
+        assert reset.intent(machine) is .None
+        let save = ServerCommand { environment_id: id.clone(), body: .SaveServerSettings { display_name: .Some("Lab") } }
+        machine.scopes = .Some(["settings-update"])
+        assert save.intent(machine) == .Some(.Dispatch(save.clone()))
+    }
+}
+
 test "home_reuses_empty_drafts_and_a_late_reply_cannot_replace_a_newer_route" {
     let home = RouteHistory.new()
     let view = HomeView.OpenDraft(test_target("local"))
@@ -69,7 +102,7 @@ test "dispatch_checks_environment_scopes_and_rejects_disconnected_destinations" 
     let reset = ServerCommand { environment_id: "local", body: .ResetServerSettings }
     assert reset.intent(local) is .None
     local.scopes = .Some(["settings-update"])
-    assert command.intent(local) is .None && reset.intent(local) is .Some(.Dispatch(_))
+    assert command.intent(local) is .None && reset.intent(local) is .None
     local.connection = .Off
     assert reset.intent(local) is .None
 }
@@ -92,7 +125,7 @@ test "invitation_commands_respect_composition_busy_state_and_updated_scopes" {
 }
 
 test "the_join_intent_requests_a_card_before_it_can_send_a_code" {
-    let dialog = JoinDialog { target: .Some("far") }.paste("host/join#code=example")
+    let dialog = JoinDialog.new(.Some("far")).paste("host/join#code=example")
     assert dialog.begin(false).intent is .None
     let start = dialog.begin(true)
     assert start.intent == .Some(.ReadEnvironmentCard("https://host")) && start.dialog.busy

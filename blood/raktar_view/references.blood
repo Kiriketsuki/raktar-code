@@ -64,9 +64,22 @@ priv fn version_name(value: str) -> bool {
     true
 }
 
-priv fn looks_like_host(value: str) -> bool {
+priv fn looks_like_host(value: str, prefix: bool) -> bool {
     let name = std.text.lower(value)
-    if name == "localhost" || name.starts_with("[") || version_name(name) { return true }
+    if name == "localhost" || name.starts_with("[") || name.starts_with("www.") || version_name(name) {
+        return true
+    }
+    if prefix {
+        if !name.contains(".") || !valid_host(name) { return false }
+        let labels = name.split(".")
+        if labels.len() > 2 { return true }
+        let suffix = labels[labels.len() - 1]
+        for c in suffix.chars() {
+            if !std.text.is_alphabetic(c) { return false }
+        }
+        return true
+    }
+    // Without a slash, a line target can follow an ordinary file name such as main.rs.
     for ending in [".com", ".org", ".net", ".edu", ".io", ".dev", ".local", ".test", ".invalid", ".co", ".app"] {
         if name.ends_with(ending) { return true }
     }
@@ -116,8 +129,8 @@ priv fn allowed_path(reference: PathReference, source: ReferenceSource, windows:
     let name = parts[parts.len() - 1]
     if version_name(name) || path == "~" || path == "~/" || path == "./" || path == "../" ||
         path == "/" || (drive && path.len() == 3) { return false }
-    if parts.len() == 1 && reference.line.is_some() && looks_like_host(name) { return false }
-    if parts.len() > 1 && looks_like_host(parts[0]) { return false }
+    if parts.len() == 1 && reference.line.is_some() && looks_like_host(name, false) { return false }
+    if parts.len() > 1 && looks_like_host(parts[0], true) { return false }
     let known = path.starts_with("/") && parts.len() > 2 && known_folder(parts[1])
     if source is .Plain { return (known || drive) && (filename(name) || reference.line.is_some()) }
     if drive || path.starts_with("~/") || relative_path(path) { return true }

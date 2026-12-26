@@ -24,12 +24,14 @@ priv fn group_summary(rows: Vec<TimelineRow>, start: u64, end: u64, tail: bool) 
             .Request => group.requests += 1,
             .Reasoning => {
                 group.thoughts += 1
-                if tail { group.thought = tool.thought.clone() }
+                if tail && !tool.thought.is_empty() { group.thought = tool.thought.clone() }
             },
             _ => group.other += 1,
         }
         group.trailing = tool.state
-        if tail && tool.state is .Running { group.active_item = .Some(rows[i].item_id.clone()) }
+        if tail && tool.state is .Running && live_tool(rows[i]) {
+            group.active_item = .Some(rows[i].item_id.clone())
+        }
     }
     group.count = group.commands + group.changes + group.searches + group.other
     if group.count == 0 { group.count = if group.requests > 0 { group.requests } else { group.thoughts } }

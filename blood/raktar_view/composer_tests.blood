@@ -1,5 +1,22 @@
 namespace raktar_view
 
+test "a_draft_write_cannot_authorize_a_send_after_a_change_in_access" {
+    let draft = test_draft("d", "original", 1)
+    draft.choice = .Some(ModelChoice { provider_id: "agent", model_id: "fast" })
+    let ids = PromotionIds { thread_id: "t", message_id: "m", command_id: "c" }
+    let input = ComposerInput { machine: test_environment("local"), draft: true, provider_available: true }
+    let .Some(start) = start_draft(draft, ids, input) else {
+        assert false
+        return
+    }
+    assert start.persist() is .Persist(.SaveDraft(_))
+    let target = test_promotion_target()
+    target.catalog.environment.scopes = .None
+    let result = start.after_save(true, .Some(target), "")
+    assert result.intent == .Persist(.SaveDraft(draft))
+    assert result.notice is .Some(note) && note.message.contains("permission to change threads")
+}
+
 test "validation_trims_before_counting_utf16_and_reports_excess" {
     let limit = std.text.repeat("a", 120_000)
     let pair = std.text.from_scalar(0x1f343)
@@ -62,8 +79,10 @@ test "first_send_promotes_the_draft_and_keeps_later_text_on_success_or_failure" 
     }
     assert start.saved_draft().text == draft.text && start.saved_draft().phase == start.draft.phase
     assert start.persist() == .Persist(.SaveDraft(start.saved_draft()))
-    assert start.after_save(false) is .None
-    assert start.after_save(true) is .Some(.Promote { environment_id: "local", .. })
+    let failed_write = start.after_save(false, .Some(test_promotion_target()), "")
+    assert failed_write.intent == .Persist(.SaveDraft(draft.clone())) && failed_write.notice is .Some(_)
+    let saved = start.after_save(true, .Some(test_promotion_target()), "after")
+    assert saved.intent is .Promote { environment_id: "local", .. } && saved.notice is .None
     assert start_draft(start.draft, ids, input) is .None
     let success = start.accept("after")
     assert success.route == test_key("t").route() && success.text == "after"

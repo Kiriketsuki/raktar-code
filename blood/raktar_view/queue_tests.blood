@@ -1,5 +1,28 @@
 namespace raktar_view
 
+test "queued_edits_accept_the_send_limit_and_one_more_utf16_unit" {
+    let edit = queue_edit("")
+    let limit = std.text.repeat("a", 119_998)
+    limit.push(std.text.from_scalar(0x1f343))
+    for text in [limit.clone(), "$limit!"] {
+        edit.text = text.clone()
+        let sent = edit.submit(test_environment("local"))
+        assert sent.edit.sending && sent.command is .Some(ServerCommand {
+            body: .EditQueuedMessage { text: saved, .. }, ..
+        }) && saved == text
+    }
+}
+
+test "queued_edits_preserve_outer_spaces_tabs_and_line_breaks" {
+    let edit = queue_edit("")
+    edit.text = " \n  keep\tthis\t \r\n"
+    assert edit.submit(test_environment("local")).command is .Some(ServerCommand {
+        body: .EditQueuedMessage { text: " \n  keep\tthis\t \r\n", .. }, ..
+    })
+    edit.text = " \t\n "
+    assert edit.submit(test_environment("local")).command is .None
+}
+
 priv fn queue_edit(before: str) -> QueueEdit {
     let target = RunKey { thread: test_key("a"), run_id: "r2" }
     QueueEdit.new(target, "original", before)

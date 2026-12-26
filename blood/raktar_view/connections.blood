@@ -19,7 +19,10 @@ pub fn failure_help(reason: FailureReason, local: bool) -> str {
         .Clock => "Check the clocks on both machines. Correct the time and retry.",
         .SocketLimit => "Close an unused connection and retry.",
         .Incompatible => "Update the app and the server to compatible versions.",
-        .WrongEnvironment => "Check that the address belongs to this environment.",
+        .WrongEnvironment => {
+            if local { return "Another environment answers at the local address. Start the app again." }
+            "This route leads to another environment. Remove the route or environment entry and add it again."
+        },
         .MissingScope => "Request an invitation that grants access to read the environment.",
         .Network | .TimeLimit => "Check the network and retry.",
         .Unknown => "Check the connection details and retry.",
@@ -27,7 +30,7 @@ pub fn failure_help(reason: FailureReason, local: bool) -> str {
 }
 
 @derive(Copy, Eq)
-pub enum RetryAction { Retry, SwitchOn, Restart, NewInvitation }
+pub enum RetryAction { Retry, SwitchOn }
 
 @derive(Copy, Eq)
 pub struct ConnectionTiming {
@@ -45,6 +48,7 @@ pub struct ConnectionBanner {
     pub connection: Connection,
     pub reason: Option<FailureReason>,
     pub retry: RetryAction,
+    pub advice: Option<str>,
     pub disconnect: bool,
 }
 
@@ -53,16 +57,16 @@ pub fn connection_banner(machine: Environment, timing: ConnectionTiming) -> Opti
     let elapsed = timing.now.saturating_sub(timing.disconnected_at)
     if machine.connection is .Connecting | .Reconnecting && elapsed < CONNECTION_BANNER_DELAY_MS { return .None }
     let reason: Option<FailureReason> = if machine.connection is .Connecting | .Off { .None } else { timing.reason }
-    let retry: RetryAction = match reason {
-        .Some(.Revoked) | .Some(.Expired) | .Some(.Rejected) | .Some(.NoCredential) =>
-            if machine.local { .Restart } else { .NewInvitation },
-        _ => if machine.connection is .Off { .SwitchOn } else { .Retry },
+    let retry: RetryAction = if machine.connection is .Off { .SwitchOn } else { .Retry }
+    let advice: Option<str> = match reason {
+        .Some(cause) => .Some(failure_help(cause, machine.local)),
+        .None => .None,
     }
     let disconnect = !machine.local && machine.connection != .Off && !timing.switching_off &&
         elapsed >= DISCONNECT_DELAY_MS && timing.now.saturating_sub(timing.selected_at) >= DISCONNECT_DELAY_MS
     .Some(ConnectionBanner {
         environment_id: machine.environment_id.clone(), name: machine.display_name.clone(),
-        connection: machine.connection, reason, retry, disconnect,
+        connection: machine.connection, reason, retry, advice, disconnect,
     })
 }
 

@@ -66,6 +66,10 @@ pub fn inherited_choice(open: Option<ModelChoice>, last: Option<ModelChoice>) ->
     last.clone()
 }
 
+priv fn draft_provider_enabled(provider: ProviderOption, chosen: bool) -> bool {
+    provider.status != .Disabled && (provider.status != .Error || chosen)
+}
+
 priv fn chooser_for(provider: ProviderOption, choice: Option<ModelChoice>, source: ChoiceSource) -> ChooserState {
     let model_id = match choice {
         .Some(saved) if saved.provider_id == provider.provider_id &&
@@ -85,8 +89,7 @@ pub fn choose_model(options: Option<Vec<ProviderOption>>, choice: Option<ModelCh
     if choice is .Some(saved) {
         for provider in providers {
             if provider.provider_id != saved.provider_id { continue }
-            if source is .Started || (provider.status != .Disabled &&
-                (provider.status != .Error || source is .Chosen)) {
+            if source is .Started || draft_provider_enabled(provider, source is .Chosen) {
                 return chooser_for(provider, choice, source)
             }
         }

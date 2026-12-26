@@ -61,9 +61,58 @@ pub fn Promotion.persist(start: Promotion) -> ViewIntent {
     .Persist(.SaveDraft(start.saved_draft()))
 }
 
-pub fn Promotion.after_save(start: Promotion, saved: bool) -> Option<ViewIntent> {
-    if !saved { return .None }
-    .Some(.Promote { environment_id: start.thread.environment_id.clone(), command: start.command.clone() })
+@derive(Eq)
+pub struct PromotionTarget {
+    pub catalog: Catalog,
+    pub providers: Vec<ProviderOption>,
+}
+
+@derive(Eq)
+pub struct PromotionUpdate {
+    pub intent: ViewIntent,
+    pub notice: Option<Notice> = .None,
+}
+
+priv fn promotion_failure(start: Promotion, saved: bool, target: Option<PromotionTarget>) -> Option<str> {
+    if !saved { return .Some("The app could not save the draft. The message was not sent.") }
+    let .Some(view) = target else { return .Some("The environment is unavailable. The message was not sent.") }
+    let machine = view.catalog.environment
+    if machine.environment_id != start.thread.environment_id || machine.connection != .Connected {
+        return .Some("The environment is not connected. The message was not sent.")
+    }
+    if !machine.has_scope(STATE_OPERATE) {
+        return .Some("The session lacks permission to change threads. The message was not sent.")
+    }
+    let .CreateThread { project_id, provider_id, .. } = start.command.body else {
+        return .Some("The draft has no thread to create. The message was not sent.")
+    }
+    let available = for project in view.catalog.projects {
+        if project.project_id == project_id && project.deleted_at is .None { break true }
+    } else { false }
+    if !available { return .Some("The project is unavailable. The message was not sent.") }
+    for provider in view.providers {
+        if provider.provider_id == provider_id && draft_provider_enabled(provider, start.draft.chosen_by_person) {
+            return .None
+        }
+    }
+    .Some("The selected agent is unavailable. The message was not sent.")
+}
+
+pub fn Promotion.after_save(start: Promotion, saved: bool, target: Option<PromotionTarget>,
+    current: str) -> PromotionUpdate {
+    if promotion_failure(start, saved, target) is .Some(message) {
+        let restored = start.reject(current)
+        let notice = Notice { id: start.command.command_id.clone(), message: message.clone() }
+        if restored.copy is .Some(text) {
+            notice.copy = .UnsentText(text.clone())
+            notice.persistent = true
+        }
+        return PromotionUpdate { intent: .Persist(.SaveDraft(restored.draft)), notice: .Some(notice) }
+    }
+    let intent = ViewIntent.Promote {
+        environment_id: start.thread.environment_id.clone(), command: start.command.clone(),
+    }
+    PromotionUpdate { intent }
 }
 
 pub fn Promotion.accept(start: Promotion, current: str) -> StartedThread {

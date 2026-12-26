@@ -12,6 +12,10 @@ pub struct RunKey {
     pub run_id: str,
 }
 
+priv fn active_run(run: raktar_messages.RunRecord) -> bool {
+    run.status is .Preparing | .Starting | .Running
+}
+
 priv fn earlier_outlives(run: raktar_messages.RunRecord, runs: Vec<raktar_messages.RunRecord>,
     hidden: Vec<str>) -> bool {
     if run.status != .Cancelled || run.started_at is .Some(_) { return false }

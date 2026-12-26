@@ -1,5 +1,28 @@
 namespace raktar_view
 
+test "an_unlisted_domain_suffix_does_not_turn_a_host_into_a_folder" {
+    for text in ["example.uk/a.rs", "host.museum/dir/notes.md", "www.example.co.uk:8443"] {
+        assert path_reference(text, .Inline, false) is .None
+    }
+    for text in ["./example.uk/a.rs", "src.v2/file.rs", "src/main.rs:12", "lib.test.rs:42"] {
+        assert path_reference(text, .Inline, false) is .Some(_)
+    }
+}
+
+test "multi_label_hosts_are_inert_unless_an_explicit_path_prefix_precedes_them" {
+    for host in ["www.example.co.uk", "host.co.uk", "sub.domain.tld", "WWW.Example.XYZ", "www.example"] {
+        assert path_reference("$host/a.rs", .Inline, false) is .None
+        for prefix in ["./", "../", "~/", "/"] {
+            assert path_reference("$prefix$host/a.rs", .Inline, false) is .Some(_)
+        }
+    }
+    assert path_reference("api.service.io/v1/doc.md", .Inline, false) is .None
+    assert path_reference("C:\\www.example.co.uk\\a.rs", .Inline, true) is .Some(_)
+    for value in ["src/main.rs", "src/lib.test.rs", "lib.test.rs:3", "main.rs:12", ".config/sub/file.toml"] {
+        assert path_reference(value, .Inline, false) is .Some(_)
+    }
+}
+
 test "path_line_formats_extract_the_first_line_without_the_range_or_column" {
     for suffix in [":12", ":12:3", ":12-20", "#L12", "#L12-L20", "#L12C5", "#L12C5-L14C2"] {
         let reference = path_reference("src/file.rs$suffix", .Inline, false)

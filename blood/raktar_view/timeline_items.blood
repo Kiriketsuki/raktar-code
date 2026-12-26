@@ -48,7 +48,8 @@ priv fn timeline_kind(item: raktar_messages.ActivityItemRecord, input: TimelineI
             let state = tool_state(item, declined_call(item, input))
             let thought = if item.item_type is .Reasoning { thought_heading(text) } else { "" }
             .Tool(ToolRow {
-                kind: item.item_type, state, label: item.body.label.clone(), thought, active: state is .Running,
+                kind: item.item_type, state, label: item.body.label.clone(),
+                active: state is .Running && (item.item_type != .Reasoning || !thought.is_empty()), thought,
             })
         },
     }
@@ -59,7 +60,7 @@ priv fn timeline_item(item: raktar_messages.ActivityItemRecord, input: TimelineI
     let expandable = kind is .Tool(_) | .Plan(PlanSummary { expandable: true, .. })
     TimelineRow {
         item_id: item.item_id.clone(), run_id: item.run_id.clone() ?? "", attempt_id: item.attempt_id.clone() ?? "",
-        at: item.body.created_at ?? item.updated_at, status: item.status, kind,
+        ordinal: .Some(item.ordinal), at: item.body.created_at ?? item.updated_at, status: item.status, kind,
         toggle: if expandable { .Some(.Item(item.item_id.clone())) } else { .None },
     }
 }
@@ -68,12 +69,10 @@ priv fn person_message(row: TimelineRow) -> bool {
     row.kind is .Message(MessageRow { role: .User, .. })
 }
 
-priv fn is_queued_message(run: raktar_messages.RunRecord, item: raktar_messages.ActivityItemRecord) -> bool {
-    if item.item_type != .Message || item.body.role != .Some(.User) { return false }
-    if run.status is .Queued || (run.status is .Cancelled && run.started_at is .None) {
-        return run.queued_message is .Some(_) && item.body.message_id == .Some(run.user_message_id.clone())
-    }
-    false
+priv fn hidden_queue_message(run: raktar_messages.RunRecord, message_id: str) -> bool {
+    // Removal clears the queued text but retains the initiating message identifier.
+    run.user_message_id == message_id && (run.status is .Queued ||
+        (run.status is .Cancelled && run.started_at is .None))
 }
 
 priv fn run_items(input: TimelineInput, run: raktar_messages.RunRecord,
@@ -85,7 +84,8 @@ priv fn run_items(input: TimelineInput, run: raktar_messages.RunRecord,
     for i in indices {
         let item = input.items[i]
         if another && is_assistant(item) && item.status is .Completed && !has_response(item) { continue }
-        if is_queued_message(run, item) { continue }
+        if item.item_type is .Message && item.body.role is .Some(.User) &&
+            item.body.message_id is .Some(id) && hidden_queue_message(run, id) { continue }
         rows.push(timeline_item(item, input))
     }
     rows

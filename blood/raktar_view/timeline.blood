@@ -1,9 +1,5 @@
 namespace raktar_view
 
-priv fn active_run(run: raktar_messages.RunRecord) -> bool {
-    run.status is .Preparing | .Starting | .Running
-}
-
 priv fn timed_rows(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>, now: i64) -> Vec<TimelineRow> {
     let start = run.started_at ?? run.requested_at
     let elapsed = std.num.max(0i64, now.saturating_sub(start))
@@ -33,7 +29,7 @@ priv fn mark_final(mut rows: Vec<TimelineRow>, final: Option<u64>, ended: bool) 
 }
 
 priv fn project_run(input: TimelineInput, run: raktar_messages.RunRecord,
-    indices: Vec<u64>, presented: bool) -> Vec<TimelineRow> {
+    indices: Vec<u64>, presented: bool, mut standalone: StandaloneRows) -> Vec<TimelineRow> {
     let rows = run_items(input, run, indices)
     let final = final_answer(rows)
     let active = active_run(run)
@@ -48,6 +44,9 @@ priv fn project_run(input: TimelineInput, run: raktar_messages.RunRecord,
     let superseded = superseded_ids(run, input)
     if !superseded.is_empty() { rows = fold_attempts(rows, superseded) }
     if run.status is .Interrupted { rows.push(interruption(run)) }
+    if standalone.next < standalone.indices.len() {
+        rows = interleave_rows(input, rows, mut standalone)
+    }
     grouped_rows(rows, run.run_id, note)
 }
 
@@ -67,8 +66,7 @@ priv fn append_optimistic(input: TimelineInput, mut view: Timeline) -> () {
         if item.thread_id == input.key.thread_id && item.body.message_id == .Some(message.message_id.clone()) { return }
     }
     for run in input.runs {
-        if run.thread_id == input.key.thread_id && run.queued_message is .Some(queued) &&
-            queued.message_id == message.message_id { return }
+        if run.thread_id == input.key.thread_id && hidden_queue_message(run, message.message_id) { return }
     }
     let content = MessageRow {
         message_id: message.message_id.clone(), role: .User, text: message.text.clone(), optimistic: true,
@@ -82,6 +80,7 @@ pub fn timeline(input: TimelineInput) -> Timeline {
     let ordered = ordered_runs(input)
     let by_id = Map.new<str, u64>()
     let groups: Vec<Vec<u64>> = []
+    let standalone = StandaloneRows {}
     for i in ordered {
         by_id.insert(input.runs[i].run_id.clone(), groups.len())
         groups.push([])
@@ -96,15 +95,17 @@ pub fn timeline(input: TimelineInput) -> Timeline {
                 continue
             }
         }
-        view.rows.push(timeline_item(item, input))
+        standalone.indices.push(i)
     }
+    standalone.indices.sort_by { a, b => input.items[a].ordinal.cmp(input.items[b].ordinal) }
     for i in 0..ordered.len() {
         let run = input.runs[ordered[i]]
         let current = presented is .Some(top) && top.run_id == run.run_id
         groups[i].sort_by { a, b => input.items[a].ordinal.cmp(input.items[b].ordinal) }
-        let rows = project_run(input, run, groups[i], current)
+        let rows = project_run(input, run, groups[i], current, mut standalone)
         for row in move rows { view.rows.push(row) }
     }
+    append_standalone(input, mut standalone, .None, mut view.rows)
     append_optimistic(input, mut view)
     view
 }

@@ -42,6 +42,7 @@ pub fn JoinDialog.begin(dialog: JoinDialog, secure_storage: bool) -> JoinStart {
     let next = dialog.clone()
     next.address = origin.clone()
     next.code = fragment_code(raktar_messages.trim_text(dialog.address)) ?? raktar_messages.trim_text(dialog.code)
+    next.pending = .Some(PendingJoin { origin: origin.clone(), code: next.code.clone(), target: dialog.target.clone() })
     next.busy = true
     next.failure = .None
     let intent = ViewIntent.ReadEnvironmentCard(origin.clone())
@@ -50,10 +51,10 @@ pub fn JoinDialog.begin(dialog: JoinDialog, secure_storage: bool) -> JoinStart {
 
 pub fn JoinDialog.submit(dialog: JoinDialog, identity: str, local: str,
     entries: Vec<EnvironmentEntry>) -> Option<ViewIntent> {
-    if !dialog.busy || dialog.code.is_empty() || identity.is_empty() { return .None }
-    let .Some(origin) = environment_origin(dialog.address) else { return .None }
-    let kind = join_identity(identity, local, dialog.target, origin, entries)
+    let .Some(pending) = dialog.pending else { return .None }
+    if !dialog.busy || pending.code.is_empty() || identity.is_empty() { return .None }
+    let kind = join_identity(identity, local, pending.target, pending.origin, entries)
     if kind is .Local | .AlreadySaved | .DifferentMachine { return .None }
-    let action = EnvironmentIntent.Join { origin: origin.clone(), code: dialog.code.clone(), kind }
+    let action = EnvironmentIntent.Join { origin: pending.origin.clone(), code: pending.code.clone(), kind }
     .Some(.Environment { environment_id: identity.clone(), action })
 }

@@ -1,0 +1,35 @@
+namespace raktar_launch
+
+@derive(Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum ControlReport {
+    MigrationStartReport,
+    MigrationStepReport { step_number: u64, step_count: u64, is_long_step: bool },
+    MigrationFinishReport,
+    ReadinessReport { protocol_version: u64, state: str },
+}
+
+priv const READY_STATE: str = "ready"
+
+priv fn check_report(report: ControlReport) fails { LaunchError } {
+    match report {
+        .MigrationStartReport | .MigrationFinishReport => {},
+        .MigrationStepReport { step_number, step_count, .. } => {
+            if step_number == 0 || step_number > step_count { fail .InvalidStep }
+        },
+        .ReadinessReport { protocol_version, state } => {
+            if protocol_version == 0 || state != READY_STATE { fail .InvalidReadiness }
+        },
+    }
+}
+
+pub fn encode_control(report: ControlReport) -> str fails { LaunchError } {
+    check_report(report)?
+    encode_line(report)?
+}
+
+pub fn decode_control(bytes: [u8]) -> ControlReport fails { LaunchError } {
+    let report = decode_line<ControlReport>(bytes)?
+    check_report(report)?
+    move report
+}

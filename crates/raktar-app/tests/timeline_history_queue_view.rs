@@ -99,6 +99,18 @@ impl HistoryQueueHarness {
         }
     }
 
+    fn open_with_clock(
+        cx: &mut TestAppContext,
+        name: &str,
+        projection: Value,
+        seconds: i64,
+    ) -> Self {
+        cx.update(|cx| {
+            cx.set_global(AppClock(PresentTime::from_unix_seconds(seconds)));
+        });
+        Self::open(cx, name, projection)
+    }
+
     fn set_clock(&mut self, seconds: i64) {
         self.visual.update(|_window, cx| {
             cx.set_global(AppClock(PresentTime::from_unix_seconds(seconds)));
@@ -695,8 +707,8 @@ fn w2_empty_rows_empty_tail_gains_header_and_multiple_queue_items_in_one_update(
 fn w5f_queue_change_while_anchor_gap_still_settles_keeps_row_place(cx: &mut TestAppContext) {
     let items = page_items(21, 40);
     let initial = history_proj(many_queued_runs(25), items.clone(), true, Some("p1"));
-    let mut h = HistoryQueueHarness::open(cx, "w5f-gap-queue", initial);
-    h.set_clock(TEST_CLOCK_UNIX_SECONDS);
+    let mut h =
+        HistoryQueueHarness::open_with_clock(cx, "w5f-gap-queue", initial, TEST_CLOCK_UNIX_SECONDS);
 
     h.scroll_to_very_top();
     let req = h.history.last();

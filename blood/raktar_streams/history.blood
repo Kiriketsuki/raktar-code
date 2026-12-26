@@ -1,0 +1,39 @@
+namespace raktar_streams
+
+priv const HISTORY_NAME: str = "history-page"
+priv const OK: u64 = 200
+
+pub struct HistoryReply {
+    pub status: u64,
+    pub frame: raktar_wire.Envelope,
+}
+
+priv fn history_payload<S: ?Discard + StateSource>(mut source: S, scopes: [raktar_wire.Scope],
+    thread_id: str, cursor: str) -> str fails { raktar_wire.ErrorPayload } {
+    if !raktar_wire.has_scope(scopes, .StateRead) { fail denied(.StateRead) }
+    let id = raktar_wire.validate_id(thread_id)?
+    let page = try {
+        let view = source.projections(.Some(id.clone()))?
+        raktar_queries.read_thread_history(view, id, .Some(cursor.clone()))?
+    } catch { error => fail query_error(error) }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field("items", page.items)
+    out.field("next_cursor", page.next_cursor)
+    out.field_bool("has_older_items", page.has_older_items)
+    out.end_object()
+    out.finish()
+}
+
+pub fn history_page<S: ?Discard + StateSource>(mut source: S, scopes: [raktar_wire.Scope],
+    request_id: Option<str>, thread_id: str, cursor: str) -> HistoryReply {
+    let payload = try { history_payload(mut source, scopes, thread_id, cursor)? } catch {
+        error => return HistoryReply {
+            status: error.tag.http_status(), frame: error_frame(request_id, HISTORY_NAME, error),
+        },
+    }
+    HistoryReply {
+        status: OK,
+        frame: raktar_wire.Envelope { kind: .Reply, id: request_id.clone(), name: HISTORY_NAME, payload },
+    }
+}

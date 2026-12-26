@@ -1,0 +1,195 @@
+namespace raktar_queries
+
+priv fn history(count: u64, width: u64, people: bool) -> Projections {
+    let view = sample()
+    let at = 0u64
+    for run in 1..=count {
+        view.runs.push(run_row(run))
+        let start = message(at, run)
+        if !people {
+            start.body.maker = .Agent
+            start.body.sending_thread_id = .Some("source")
+        }
+        view.items.push(move start)
+        at += 1
+        for _ in 1..width {
+            let item = notice(at)
+            item.run_id = .Some("r$run")
+            view.items.push(move item)
+            at += 1
+        }
+    }
+    move view
+}
+
+test "ten personal starts fill the snapshot and forty fill each older page without gaps" {
+    let view = history(200, 4, true)
+    let first = read_thread_snapshot(view, "t")?
+    assert first.cursor == position() && first.runs.len() == 200
+    assert first.items.len() == 40 && first.items[0].ordinal == 760
+    assert first.items[39].ordinal == 799 && first.has_older_items
+    let before = first.older_page_token.clone()
+    let end = 760u64
+    while before.is_some() {
+        let page = read_thread_history(view, "t", before)?
+        assert page.items.len() == std.num.min(end, 160u64)
+        assert page.items[0].item_type == .Message
+        end -= page.items.len()
+        for i in 0..page.items.len() { assert page.items[i].ordinal == end + i }
+        assert page.cursor == position()
+        assert page.has_older_items == page.next_cursor.is_some()
+        before = page.next_cursor.clone()
+    }
+    assert end == 0
+}
+
+test "the first page keeps five hundred items if the oldest one starts the run" {
+    let view = history(1, 500, true)
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 500 && first.items[0].ordinal == 0
+    assert !first.has_older_items && first.next_cursor.is_none()
+    view.items.push(notice(500))
+    let clipped = read_thread_history(view, "t", .None)?
+    assert clipped.items.len() == 75 && clipped.items[0].ordinal == 426
+    let older = read_thread_history(view, "t", clipped.next_cursor)?
+    assert older.items.len() == 426 && older.items[425].ordinal == 425
+    assert !older.has_older_items && older.next_cursor.is_none()
+}
+
+test "a personal start far below the cursor permits one thousand older items" {
+    let view = history(1, 5000, true)
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 75
+    let older = read_thread_history(view, "t", first.next_cursor)?
+    assert older.items.len() == 1000 && older.items[0].ordinal == 3925
+    assert older.items[999].ordinal == 4924
+}
+
+test "without personal starts the page keeps only seventy five or one hundred fifty items" {
+    let view = history(1000, 2, false)
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 75 && first.items[0].ordinal == 1925
+    let older = read_thread_history(view, "t", first.next_cursor)?
+    assert older.items.len() == 150 && older.items[0].ordinal == 1775
+}
+
+test "both run caps count starting messages but exclude steers" {
+    let view = history(901, 2, false)
+    view.items[0] = message(0, 1)
+    view.items[1602] = message(1602, 802)
+    for i in 0..901 {
+        let steer = message(2 * i + 1, i + 1)
+        steer.body.message_id = .Some("steer$i")
+        view.items[2 * i + 1] = move steer
+    }
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 300 && first.items[0].ordinal == 1502
+    let older = read_thread_history(view, "t", first.next_cursor)?
+    assert older.items.len() == 600 && older.items[0].ordinal == 902
+}
+
+test "the newest item survives either byte limit and no item is skipped" {
+    let view = sample()
+    view.items = [notice(0), notice(1), notice(2)]
+    view.items[2].body.text = .Some(copies("a", 524_289))
+    view.items[1].body.text = .Some(copies("b", 2_097_153))
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 1 && first.items[0].ordinal == 2
+    let older = read_thread_history(view, "t", first.next_cursor)?
+    assert older.items.len() == 1 && older.items[0].ordinal == 1
+    let last = read_thread_history(view, "t", older.next_cursor)?
+    assert last.items.len() == 1 && last.items[0].ordinal == 0 && !last.has_older_items
+}
+
+test "the JSON byte limit counts escaped text once and accepts the exact boundary" {
+    let view = sample()
+    view.items = [notice(0), notice(1)]
+    view.items[0].body.text = .Some(copies("\n", 1000))
+    view.items[1].body.text = .Some("")
+    let used = std.json.encode(view.items[0]).len() + std.json.encode(view.items[1]).len()
+    view.items[1].body.text = .Some(copies("a", 524_288 - used))
+    assert read_thread_history(view, "t", .None)?.items.len() == 2
+    view.items[1].body.text = .Some(copies("a", 524_289 - used))
+    assert read_thread_history(view, "t", .None)?.items.len() == 1
+}
+
+test "malformed and cross thread tokens fail and another read can reuse the right token" {
+    let view = history(11, 1, true)
+    view.threads.push(topic("other"))
+    let first = read_thread_history(view, "t", .None)?
+    for bad in ["", "42", "%%%", "{}"] {
+        assert (try read_thread_history(view, "t", .Some(bad.clone()))) is .Err(.InvalidRequest(.InvalidCursor))
+    }
+    assert (try read_thread_history(view, "other", first.next_cursor)) is .Err(.InvalidRequest(.InvalidCursor))
+    let page = read_thread_history(view, "t", first.next_cursor)?
+    view.items.push(notice(11))
+    assert read_thread_history(view, "t", first.next_cursor)?.items == page.items
+}
+
+test "late updates stay with their run and the queue stays outside history" {
+    let view = history(3, 1, true)
+    view.runs[2].status = .Queued
+    view.runs[2].queued_message = .Some(raktar_messages.QueuedMessage {
+        message_id: "m3", text: "wait", created_at: 5, maker: .Agent, sending_thread_id: .Some("other"),
+    })
+    view.runs[1].status = .Interrupted
+    view.runs[1].stopped_by = .Some(.Agent)
+    view.runs[1].stop_reason = .Some("changed")
+    let late = notice(3)
+    late.run_id = .Some("r1")
+    view.items.push(move late)
+    let result = read_thread_snapshot(view, "t")?
+    assert result.items.len() == 3
+    assert result.items[1].ordinal == 3 && result.items[2].ordinal == 1
+    assert result.runs[1].stopped_by == .Some(.Agent) && result.runs[1].stop_reason == .Some("changed")
+    assert result.runs[2].queued_message is .Some(q) && q.sending_thread_id == .Some("other")
+}
+
+test "a removed queued message stays hidden but a cancelled run can have other items" {
+    let view = history(1, 2, true)
+    view.runs[0].status = .Cancelled
+    view.runs[0].started_at = .None
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items.len() == 1 && first.items[0].ordinal == 1
+}
+
+test "thread snapshots include attempts and both open and settled requests from the target" {
+    let view = history(1, 2, true)
+    view.attempts.push(raktar_messages.AttemptRecord {
+        attempt_id: "attempt", run_id: "r1", ordinal: 1, status: .Completed,
+        reason: .Initial, provider_conversation_id: "conversation",
+    })
+    view.requests = [pending(), raktar_messages.RequestRecord {
+        request_id: "closed", status: .Resolved, resolved_at: .Some(11), decision: .Some(.Approve), ..pending()
+    }]
+    view.requests.push(raktar_messages.RequestRecord { thread_id: "other", ..pending() })
+    let result = read_thread_snapshot(view, "t")?
+    assert result.attempts.len() == 1 && result.attempts[0].attempt_id == "attempt"
+    assert result.requests.len() == 2 && result.requests[1].status == .Resolved
+}
+
+test "plans and runs remain available outside the first page" {
+    let view = history(12, 2, true)
+    view.items[1].item_type = .Plan
+    let first = read_thread_snapshot(view, "t")?
+    assert first.items[0].ordinal == 4 && first.runs.len() == 12
+    assert first.plans.len() == 1 && first.plans[0].item_id == "i1"
+}
+
+test "an older page accepts two mebibytes exactly and defers the next byte" {
+    let view = sample()
+    view.items = [notice(0), notice(1), notice(2)]
+    view.items[0].body.text = .Some("")
+    view.items[1].body.text = .Some(copies("界", 250_000))
+    view.items[2].body.text = .Some(copies("a", 524_288))
+    let used = std.json.encode(view.items[0]).len() + std.json.encode(view.items[1]).len()
+    view.items[0].body.text = .Some(copies("x", 2_097_152 - used))
+    let first = read_thread_history(view, "t", .None)?
+    let exact = read_thread_history(view, "t", first.next_cursor)?
+    assert exact.items.len() == 2 && !exact.has_older_items
+    view.items[0].body.text = .Some(copies("x", 2_097_153 - used))
+    let split = read_thread_history(view, "t", first.next_cursor)?
+    assert split.items.len() == 1 && split.items[0].ordinal == 1 && split.has_older_items
+    let tail = read_thread_history(view, "t", split.next_cursor)?
+    assert tail.items.len() == 1 && tail.items[0].ordinal == 0 && !tail.has_older_items
+}

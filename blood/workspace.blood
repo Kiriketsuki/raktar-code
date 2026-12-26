@@ -2,7 +2,7 @@ Workspace {
     members: [
         "capture", "group_signal", "windows_host", "raktar_addresses", "raktar_wire", "raktar_crypto",
         "raktar_fake_agent", "raktar_messages", "raktar_core", "raktar_store", "raktar_tool_keys", "raktar_sessions",
-        "raktar_host", "raktar_paths", "raktar_transport", "raktar_launch", "raktar_values",
+        "raktar_host", "raktar_paths", "raktar_transport", "raktar_launch", "raktar_queries", "raktar_values",
     ]
     toolchain: "0.0.23"
     grants: [

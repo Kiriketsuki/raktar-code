@@ -1,0 +1,71 @@
+namespace raktar_queries
+
+test "empty catalog keeps the three independent committed positions" {
+    let view = Projections { cursor: position() }
+    let result = read_catalog(view)
+    assert result.cursor == position()
+    assert result.projects.is_empty() && result.threads.is_empty() && result.retired_threads.is_empty()
+}
+
+test "retired rows include every tie at the global cutoff and omit deleted rows" {
+    let view = sample()
+    view.projects.push(raktar_messages.ProjectRecord { deleted_at: .Some(42), ..project("old") })
+    view.threads.push(raktar_messages.ThreadRecord { deleted_at: .Some(42), ..topic("gone") })
+    for i in 0..28 {
+        let row = topic("t$i")
+        row.retired = true
+        row.retired_at = .Some(if i == 1 || i == 2 { 3 } else { i.to_i64() })
+        row.updated_at = 100 - i.to_i64()
+        view.threads.push(move row)
+    }
+    let result = read_catalog(view)
+    assert result.projects == [project("p")]
+    assert result.threads.len() == 1 && result.threads[0].thread.thread_id == "t"
+    assert result.retired_threads.len() == 27
+    assert result.retired_threads[0].thread.retired_at == .Some(27)
+    assert result.retired_threads[26].thread.retired_at == .Some(3)
+}
+
+test "activity uses user message time and run times before the rename fallback" {
+    let view = sample()
+    assert read_catalog(view).threads[0].latest_activity_at == 100
+    view.runs.push(run_row(1))
+    view.items.push(notice(2))
+    assert read_catalog(view).threads[0].latest_activity_at == 6
+    view.items.push(message(1, 1))
+    assert read_catalog(view).threads[0].latest_activity_at == 7
+    view.runs[0].completed_at = .Some(10)
+    assert read_catalog(view).threads[0].latest_activity_at == 10
+}
+
+test "a retired thread remains readable and deletion hides the thread and its history" {
+    let view = sample()
+    view.threads[0].retired = true
+    view.threads[0].retired_at = .Some(90)
+    assert read_thread_snapshot(view, " t ")?.thread.retired
+    view.threads[0].deleted_at = .Some(92)
+    assert (try read_thread_snapshot(view, "t")) is .Err(.NotFound(.UnknownThread))
+    assert (try read_thread_history(view, "t", .None)) is .Err(.NotFound(.UnknownThread))
+    assert (try read_thread_snapshot(view, "missing")) is .Err(.NotFound(.UnknownThread))
+    assert (try read_thread_snapshot(view, copies("a", 257))) is .Err(.InvalidRequest(.InvalidField))
+}
+
+test "the retirement limit spans projects and a recent rename cannot displace a newer retirement" {
+    let view = sample()
+    view.projects.push(project("another"))
+    for i in 0..27 {
+        let row = topic("retired$i")
+        row.retired = true
+        row.retired_at = .Some(i.to_i64())
+        if i % 2 == 0 { row.project_id = "another" }
+        row.updated_at = 1000 - i.to_i64()
+        view.threads.push(move row)
+    }
+    let catalog = read_catalog(view)
+    assert catalog.retired_threads.len() == 25
+    assert catalog.retired_threads[0].thread.thread_id == "retired26"
+    assert catalog.retired_threads[24].thread.thread_id == "retired2"
+    assert read_thread_snapshot(view, "retired0")?.thread.retired
+    let earlier = show_threads(view, caller(), ThreadFilter { every_project: true, retired: .Some(true) })?
+    assert earlier.value.total == 27
+}

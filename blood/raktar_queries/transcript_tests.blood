@@ -1,0 +1,169 @@
+namespace raktar_queries
+
+test "message pages retain activity positions and the newest run excludes queued text" {
+    let view = history(4, 2, true)
+    view.runs[3].status = .Queued
+    view.runs[3].on_hold = true
+    view.runs[3].queued_message = .Some(raktar_messages.QueuedMessage {
+        message_id: "m4", text: "waiting", created_at: 12,
+    })
+    view.requests.push(pending())
+    let options = Transcript { thread_id: " t ", limit: 2 }
+    let result = show_thread(view, caller(), options)?
+    let page = result.value
+    assert result.cursor == position() && page.thread.thread_id == "t"
+    assert page.thread.requests_pending == 1 && page.thread.items_total == 6
+    assert page.thread.run_total == 4 && page.thread.newest_run == .Some("r3")
+    assert page.items.len() == 2 && page.items[0].position == 2 && page.items[1].position == 4
+    assert !page.more && page.older_at == .Some(2) && page.last_at == .Some(4)
+    assert page.runs.len() == 1 && page.runs[0].run_id == "r4"
+    assert !std.json.encode(page).contains("waiting")
+    options.before = page.older_at
+    let rest = show_thread(view, caller(), options)?.value
+    assert rest.more && rest.items.len() == 1 && rest.older_at.is_none() && rest.runs.is_empty()
+}
+
+test "activity reads advance from the oldest item and use the newest part of a window" {
+    let view = history(4, 2, false)
+    let options = Transcript { thread_id: "t", view: .Activity, after: .Some(-1), limit: 2 }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.items.len() == 2 && page.items[0].position == 0 && page.last_at == .Some(1)
+    assert page.more && page.older_at.is_none() && page.runs.is_empty()
+    assert page.items[0].sending_thread_id == .Some("source")
+    options.after = .Some(1)
+    options.before = .Some(7)
+    let middle = show_thread(view, caller(), options)?.value
+    assert middle.items[0].position == 5 && middle.last_at == .Some(6) && middle.more
+    assert middle.older_at == .Some(5)
+    options.before = .Some(0)
+    let empty = show_thread(view, caller(), options)?.value
+    assert empty.items.is_empty() && empty.last_at.is_none() && empty.older_at.is_none() && empty.more
+}
+
+test "an item lookup ignores bounds and an unknown item returns no rows" {
+    let view = history(2, 1, true)
+    let options = Transcript { thread_id: "t", item_id: .Some(" i0 "), after: .Some(10) }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.items.len() == 1 && !page.more && page.older_at.is_none() && page.runs.is_empty()
+    options.before = .Some(0)
+    assert show_thread(view, caller(), options)?.value.more
+    options.item_id = .Some("other")
+    assert show_thread(view, caller(), options)?.value.items.is_empty()
+    options.item_id = .Some("i0")
+    view.runs[0].status = .Queued
+    assert show_thread(view, caller(), options)?.value.items.is_empty()
+}
+
+test "text cuts preserve surrogate pairs and offsets count UTF sixteen units" {
+    let view = history(1, 1, true)
+    view.items[0].body.text = .Some("a𐐀bc")
+    let options = Transcript { thread_id: "t", char_limit: 2, text_from: 4 }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.items[0].text == .Some("a𐐀") && page.items[0].is_cut
+    assert page.note.is_some() && page.items[0].next_text_from == .Some(3)
+    options.item_id = .Some("i0")
+    options.text_from = 3
+    let tail = show_thread(view, caller(), options)?.value
+    assert tail.items[0].text == .Some("bc") && !tail.items[0].is_cut
+    assert tail.note.is_none() && tail.items[0].next_text_from.is_none()
+    options.text_from = 77
+    assert show_thread(view, caller(), options)?.value.items[0].text == .Some("")
+}
+
+test "one oversized entry cuts the title and text to fit its JSON allowance" {
+    let view = history(1, 1, true)
+    view.items[0].item_type = .Notice
+    view.items[0].body.label = copies("title", 7000)
+    view.items[0].body.text = .Some(copies("界", 22_000))
+    let options = Transcript { thread_id: "t", view: .Activity, char_limit: 40_000 }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.items.len() == 1 && std.json.encode(page).len() <= 30_000
+    assert page.items[0].is_cut && page.items[0].next_text_from is .Some(at) && at > 1
+    assert page.items[0].title is .Some(title) && title.len() < 15_000
+    view.threads[0].title = copies("x", 30_000)
+    let large = show_thread(view, caller(), options)?.value
+    assert std.json.encode(large.items).len() <= 15_000
+    assert large.items.len() == 1 && large.items[0].is_cut
+}
+
+test "a command has one cut across both parts and one note per page" {
+    let view = sample()
+    let item = notice(0)
+    item.item_type = .Command
+    item.body.input = .Str(copies("x", 300))
+    item.body.output = .Str(copies("y", 1000))
+    view.items.push(item.clone())
+    item.ordinal = 1
+    item.item_id = "second"
+    view.items.push(move item)
+    let options = Transcript { thread_id: "t", view: .Activity }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.items.len() == 2 && page.note.is_some()
+    assert page.items[0].text is .Some(text) && text.len() == 500
+    assert page.items[0].shell_text is .Some(shell) && shell.len() == 300
+    assert page.items[0].terminal_out is .Some(output) && output.len() == 197
+    assert page.items[0].next_text_from == .Some(500)
+    options.item_id = .Some("second")
+    options.text_from = 500
+    let rest = show_thread(view, caller(), options)?.value
+    assert rest.items[0].shell_text.is_none() && rest.items[0].terminal_out == .Some(copies("y", 500))
+}
+
+test "explicit run caps apply on older pages and include stop attribution" {
+    let view = history(4, 1, true)
+    view.runs[3].status = .Interrupted
+    view.runs[3].stopped_by = .Some(.Agent)
+    view.runs[3].stop_reason = .Some("stop")
+    let options = Transcript { thread_id: "t", before: .Some(2), run_cap: .Some(2) }
+    let page = show_thread(view, caller(), options)?.value
+    assert page.runs.len() == 2 && page.runs[0].run_id == "r4" && page.runs[1].run_id == "r3"
+    assert page.runs[0].stopped_by == .Some(.Agent) && page.runs[0].stop_reason == .Some("stop")
+    options.run_cap = .Some(0)
+    assert (try show_thread(view, caller(), options)) is .Err(.InvalidCall)
+    options.run_cap = .None
+    options.after = .Some(-2)
+    assert (try show_thread(view, caller(), options)) is .Err(.InvalidCall)
+    options.after = .None
+    view.threads[0].deleted_at = .Some(10)
+    assert (try show_thread(view, caller(), options)) is .Err(.AbsentThread)
+}
+
+test "byte limited transcripts join at both reading ends without a duplicate" {
+    let view = history(20, 1, true)
+    for row in mut view.items { row.body.text = .Some(copies("\n", 3500)) }
+    let options = Transcript { thread_id: "t", limit: 200, char_limit: 4000 }
+    let expected = 20u64
+    while expected > 0 {
+        let page = show_thread(view, caller(), options)?.value
+        assert std.json.encode(page).len() <= 30_000 && !page.items.is_empty()
+        assert page.last_at == .Some(expected - 1)
+        expected -= page.items.len()
+        assert page.items[0].position == expected && page.older_at.is_some() == (expected > 0)
+        options.before = page.older_at
+    }
+    options.before = .None
+    options.after = .Some(-1)
+    while expected < 20 {
+        let page = show_thread(view, caller(), options)?.value
+        assert std.json.encode(page).len() <= 30_000 && !page.items.is_empty()
+        assert page.items[0].position == expected
+        expected += page.items.len()
+        assert page.last_at == .Some(expected - 1) && page.more == (expected < 20)
+        options.after = .Some(expected.to_i64() - 1)
+    }
+}
+
+test "the first page defaults and upper bounds apply after counting visible positions" {
+    let view = history(120, 1, true)
+    let options = Transcript { thread_id: "t", before: .Some(120) }
+    let latest = show_thread(view, caller(), options)?.value
+    assert latest.runs.len() == 1 && latest.items.len() == 10
+    options.limit = 101
+    options.run_cap = .Some(51)
+    let full = show_thread(view, caller(), options)?.value
+    assert full.runs.len() == 50 && full.items.len() <= 100
+    assert full.runs[0].run_id == "r120" && full.runs[49].run_id == "r71"
+    options.run_cap = .Some(1)
+    let bounded = show_thread(view, caller(), options)?.value
+    assert bounded.items.len() == 100 && bounded.older_at == .Some(20)
+}

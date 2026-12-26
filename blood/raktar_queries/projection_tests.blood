@@ -1,0 +1,152 @@
+namespace raktar_queries
+
+priv struct TestStore {
+    rows: Vec<raktar_store.ReadModel> = [],
+    events: Vec<raktar_store.Event> = [],
+    cursors: u64 = 0,
+    changed: bool = false,
+    busy: bool = false,
+    ignore_filter: bool = false,
+    last_filter: Option<raktar_store.EventRange> = .None,
+}
+
+impl StoreReader for TestStore {
+    fn read(mut s: Self, move request: raktar_store.Request) -> raktar_store.Reply
+        fails { raktar_store.StoreError } {
+        if s.busy { fail .Busy }
+        match move request {
+            .Cursor => {
+                s.cursors += 1
+                let cursor = position()
+                if s.changed { cursor.generation += (s.cursors - 1).to_i64() }
+                .Cursor(cursor)
+            },
+            .Models(kind) => .Models([r.clone() for r in s.rows if r.kind == kind]),
+            .Events(filter) => {
+                let found = [e.clone() for e in s.events if s.ignore_filter || matches_filter(e, filter)]
+                let end = std.num.min(found.len(), (filter.limit ?? std.i64.MAX).to_u64())
+                s.last_filter = .Some(move filter)
+                .Events(raktar_store.EventPage {
+                    events: found.slice(0, end), latest_sequence: position().latest_sequence,
+                    replay_boundary: position().replay_boundary,
+                })
+            },
+            .LatestStreamSequence(stream) => {
+                let latest = 0i64
+                for e in s.events { if e.stream == stream { latest = e.seq } }
+                .Number(latest)
+            },
+            .ReadModel { kind, key } => {
+                for row in s.rows {
+                    if row.kind == kind && row.key == key { return .Model(.Some(row.clone())) }
+                }
+                .Model(.None)
+            },
+            .ThreadModels { kind, thread } => {
+                let rows = [r.clone() for r in s.rows if r.kind == kind && r.thread_id == .Some(thread.clone())]
+                .Models(rows)
+            },
+            _ => fail .InvalidRequest,
+        }
+    }
+}
+
+priv fn matches_filter(e: raktar_store.Event, f: raktar_store.EventRange) -> bool {
+    if e.seq <= f.start_seq || e.seq > (f.end_seq ?? std.i64.MAX) { return false }
+    if f.stream is .Some(id) && id != e.stream { return false }
+    if f.event_type is .Some(kind) && kind != e.event_type { return false }
+    if f.command_id.is_some() && f.command_id != e.command_id { return false }
+    true
+}
+
+test "the store read decodes all domain rows and returns the checked generation" {
+    let store = TestStore { rows: [
+        stored(.Project(project("p")), "p", 0)?,
+        stored(.Thread(topic("t")), "t", 0)?,
+        stored(.Run(run_row(1)), "r1", 1)?,
+        stored(.ActivityItem(message(1, 1)), "i1", 1)?,
+        stored(.Request(pending()), "ask", 1)?,
+        stored(.Attempt(raktar_messages.AttemptRecord {
+            attempt_id: "a", run_id: "r1", ordinal: 1, status: .Completed, reason: .Initial,
+            provider_conversation_id: "conversation",
+        }), "a", 1)?,
+    ] }
+    let view = read_store(mut store)?
+    assert store.cursors == 2 && view.cursor == position()
+    assert view.projects == [project("p")] && view.threads == [topic("t")]
+    assert view.runs == [run_row(1)] && view.items == [message(1, 1)]
+    assert view.requests == [pending()] && view.attempts[0].attempt_id == "a"
+}
+
+test "settings keep keyboard order and expose stored problems and provider configuration" {
+    let store = TestStore { rows: [
+        stored(.ServerSettings(raktar_messages.ServerSettings { display_name: "Desk" }), "server", 0)?,
+        stored(.KeyboardBinding(raktar_messages.KeyboardBindingRule {
+            action: "stop_work", chord: "Escape",
+        }), "a", 2)?,
+        stored(.KeyboardBinding(raktar_messages.KeyboardBindingRule {
+            action: "new_thread", chord: "Ctrl+N",
+        }), "z", 0)?,
+        stored(.KeyboardBindingProblem(raktar_messages.KeyboardBindingProblem {
+            message: "Unknown rule.", place: 1,
+        }), "b", 1)?,
+        stored(.SettingsFileProblem(raktar_messages.SettingsFileProblem {
+            message: "Unreadable settings.",
+        }), "server", 0)?,
+        stored(.ProviderConfig(raktar_messages.ProviderConfig { provider_id: "local", driver: "acp" }), "local", 0)?,
+    ] }
+    let view = read_store(mut store)?
+    assert view.settings is .Some(value) && value.display_name == "Desk"
+    assert view.bindings.rules[0].chord == "Ctrl+N" && view.bindings.rules[1].chord == "Escape"
+    assert view.bindings.problems[0].place == 1 && view.settings_problem.is_some()
+    assert view.providers.len() == 1 && view.providers[0].provider_id == "local"
+}
+
+test "continuous generation changes stop a full read even when event positions match" {
+    let store = TestStore { changed: true }
+    assert (try read_store(mut store)) is .Err(.ChangedGeneration)
+    assert store.cursors == 6
+    store.busy = true
+    assert (try read_store(mut store)) is .Err(.Store(.Busy))
+}
+
+test "corrupt row text and inconsistent kind key or owner fail at the boundary" {
+    let store = TestStore { rows: [stored(.Run(run_row(1)), "wrong", 1)?] }
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    store.rows[0].key = "r1"
+    store.rows[0].kind = "thread"
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    store.rows[0].kind = "run"
+    store.rows[0].thread_id = .Some("other")
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    store.rows[0].record_text = "{"
+    assert (try read_store(mut store)) is .Err(.Codec(.MalformedJson))
+}
+
+test "a keyed lookup keeps tombstones and reports absence at the same position" {
+    let deleted = raktar_messages.ThreadRecord { deleted_at: .Some(99), ..topic("t") }
+    let store = TestStore { rows: [stored(.Thread(deleted.clone()), "t", 0)?] }
+    let found = lookup_store(mut store, .Thread, "t")?
+    assert found.cursor == position() && found.value == .Some(.Thread(deleted.clone()))
+    let missing = lookup_store(mut store, .Thread, "other")?
+    assert missing.cursor == found.cursor && missing.value.is_none()
+    assert (try lookup_store(mut store, .Thread, " ")) is .Err(.InvalidRequest(.InvalidField))
+}
+
+test "a scoped store read does not decode unrelated records and rejects a mixed generation" {
+    let run = stored(.Run(run_row(1)), "r1", 1)?
+    run.thread_id = .Some("t")
+    let item = stored(.ActivityItem(message(1, 1)), "i1", 1)?
+    item.thread_id = .Some("t")
+    let bad = stored(.Thread(topic("unrelated")), "unrelated", 0)?
+    bad.record_text = "bad"
+    let store = TestStore { rows: [stored(.Thread(topic("t")), "t", 0)?, run, item, bad] }
+    let view = store_thread(mut store, "t")?
+    assert read_thread_history(view, "t", .None)?.items == [message(1, 1)]
+    assert view.cursor == position() && view.runs == [run_row(1)]
+    assert (try store_thread(mut store, "missing")) is .Err(.NotFound(.UnknownThread))
+    store.changed = true
+    store.cursors = 0
+    assert (try store_thread(mut store, "t")) is .Err(.ChangedGeneration)
+    assert store.cursors == 6
+}

@@ -291,8 +291,8 @@ fn sample_light_and_ink(crop: &RgbImage) -> (f64, usize) {
     let mut light_hits = 0usize;
     let mut total = 0usize;
     let mut ink_pixels = 0usize;
-    for y in (0..crop.height()).step_by(4) {
-        for x in (0..crop.width()).step_by(4) {
+    for y in (0..crop.height()).step_by(2) {
+        for x in (0..crop.width()).step_by(2) {
             total += 1;
             let Some(p) = crop.pixel(x, y) else {
                 continue;

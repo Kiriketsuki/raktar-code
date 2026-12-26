@@ -55,6 +55,7 @@ fn shift_changes_and_modifier_release_keep_same_key_identity() {
     assert!(rule.on_key_down("1", false, 1660));
     rule.on_key_up("1", 1800);
     assert!(!rule.on_key_down("1", false, 1900));
+    rule.on_key_up("1", 1950);
     assert!(!rule.on_key_down("!", false, 2000));
 }
 

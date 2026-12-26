@@ -562,6 +562,8 @@ fn x11_window_blur_clears_lost_key_up_so_next_press_acts(cx: &mut TestAppContext
     support::activate(&mut f.visual);
     draw_frames(&mut f.visual);
 
+    // Reactivation returns focus to composer, so Tab back to Decline without touching Space.
+    tab_until_id(&mut f.visual, DECLINE_ID);
     // Fresh press after refocus must NOT be treated as held.
     support::press(&mut f.visual, "space");
     draw_frames(&mut f.visual);

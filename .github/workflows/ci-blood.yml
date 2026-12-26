@@ -98,12 +98,12 @@ jobs:
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 58 store tests and 43 tool key tests.
           # The sessions package adds 68 tests.
-          # The host package adds 46 tests on Linux.
+          # The host package adds 46 tests on Linux. The path package adds 57.
           # The query package adds 71 tests.
           store_tests=58
           tool_key_tests=43
           query_tests=71
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + query_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + query_tests))
           run_tests() {
             local expected=$1
             shift
@@ -273,6 +273,7 @@ jobs:
           Test-BloodPackage raktar_tool_keys 43
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 54
+          Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_queries 71
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood

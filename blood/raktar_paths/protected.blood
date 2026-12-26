@@ -1,0 +1,88 @@
+namespace raktar_paths
+
+/// The runtime chooses these names. Both directories are absolute paths.
+pub struct ServerFiles {
+    pub state_home: str,
+    pub database_suffix: str,
+    pub lock_file: str,
+    pub secrets_dir: str,
+}
+
+pub enum ReadScope {
+    Local,
+    Remote { roots: Vec<str> },
+}
+
+priv fn valid_leaf(name: str) -> bool {
+    valid_text(name) && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+}
+
+priv fn validate_server_files(host: std.os.Os, files: ServerFiles) fails { PathError } {
+    check_absolute(host, files.state_home)?
+    check_absolute(host, files.secrets_dir)?
+    if !valid_leaf(files.lock_file) || !valid_leaf(files.database_suffix) { fail .InvalidPath }
+}
+
+/// Compare resolved names, including the long names of existing Windows components.
+pub fn is_protected_in(host: std.os.Os, files: ServerFiles, path: str) -> bool fails { PathError } {
+    validate_server_files(host, files)?
+    check_absolute(host, path)?
+    if host is .MacOs && contains_path_in(host, "/dev/fd", path) { return true }
+    if contains_path_in(host, files.secrets_dir, path) { return true }
+    let clean = normalized(host, path)
+    let parent = std.path.parent_in(flavor(host), clean) ?? { return false }
+    if !same_path_in(host, parent, files.state_home) { return false }
+    let name = std.path.file_name_in(flavor(host), clean) ?? { return false }
+    if host is .Windows {
+        return std.text.eq_fold(name, files.lock_file)
+            || std.text.upper(name).contains(std.text.upper(files.database_suffix))
+    }
+    name == files.lock_file || name.contains(files.database_suffix)
+}
+
+priv fn protected_file(files: ServerFiles, path: str) -> bool
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let host = std.os.target()
+    validate_server_files(host, files)?
+    let home = resolve_path(files.state_home, files.state_home)?
+    let secrets = resolve_path(files.state_home, files.secrets_dir)?
+    let resolved = ServerFiles {
+        state_home: home.path.clone(),
+        secrets_dir: secrets.path.clone(),
+        database_suffix: files.database_suffix.clone(),
+        lock_file: files.lock_file.clone(),
+    }
+    is_protected_in(host, resolved, path)?
+}
+
+priv fn local_target(folder: str, home: str, path: str) -> ResolvedPath
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let full = file_path_in(std.os.target(), folder, home, path)?
+    resolve_path(folder, full)?
+}
+
+pub fn inspect_file(folder: str, home: str, path: str, scope: ReadScope, files: ServerFiles) -> InspectedFile
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    try { inspect_target(folder, home, path, scope, files)? } catch {
+        error => {
+            if scope is .Remote { .. } && error is .PathResolvesOutsideFolder { .. } {
+                fail network_escape("")
+            }
+            fail error
+        },
+    }
+}
+
+priv fn inspect_target(folder: str, home: str, path: str, scope: ReadScope, files: ServerFiles) -> InspectedFile
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let resolved = match scope {
+        .Local => local_target(folder, home, path)?,
+        .Remote { roots } => confined_preview(folder, home, path, roots)?,
+    }
+    if protected_file(files, resolved.path)? { fail .PathOutsideFolder }
+    let .Some(st) = resolved.entry else { fail .Io { kind: .NotFound } }
+    let identity = regular_identity(st)?
+    let base = resolve_path(folder, folder)?
+    let read_only = !contains_path_in(std.os.target(), base.path, resolved.path)
+    InspectedFile { path: resolved.path.clone(), identity, size: st.len, read_only }
+}

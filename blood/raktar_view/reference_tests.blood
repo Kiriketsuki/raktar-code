@@ -1,0 +1,202 @@
+namespace raktar_view
+
+priv fn reference_targets() -> Vec<str> {
+    [":12", ":12:3", ":12-20", "#L12", "#L12-L20", "#L12C5", "#L12C5-L14C2"]
+}
+
+priv fn reference_hosts() -> Vec<str> {
+    ["example.com", "host.co.uk", "host.xn--p1ai", "Host.Co.UK.", "sub.domain.tld", "lib.foo",
+        "localhost", "127.0.0.1", "host.co.uk/a.rs", "host.xn--p1ai/a.rs"]
+}
+
+test "a_line_target_never_turns_a_host_into_an_inline_path" {
+    for host in reference_hosts() {
+        for suffix in reference_targets() {
+            assert path_reference("$host$suffix", .Inline, false) is .None
+            assert path_reference("$host$suffix", .Inline, true) is .None
+        }
+    }
+}
+
+test "a_markdown_host_with_or_without_a_line_target_never_opens_a_file" {
+    let key = test_key("a")
+    for host in reference_hosts() {
+        assert path_reference(host, .Markdown, false) is .None
+        for suffix in reference_targets() {
+            let address = "$host$suffix"
+            assert path_reference(address, .Markdown, true) is .None
+            assert !(classify_link(address, false) is .File(_))
+            assert link_intent(address, key, false, []) is .None
+        }
+    }
+}
+
+test "file_links_check_the_host_after_decoding_the_line_target" {
+    for address in ["example.com#L12", "host.co.uk#L12-L20", "host.xn--p1ai#L12", "example.com:12:3",
+        "host.co.uk:12-20", "example.com#L12C5-L14C2", "example.com%23L12", "host.co.uk%3A12%3A3"] {
+        assert path_reference("file:$address", .Markdown, false) is .None
+        assert !(classify_link("file:$address", true) is .File(_))
+    }
+    assert classify_link("file:./example.com%23L12", false) == .File(PathReference {
+        path: "./example.com", line: .Some(12),
+    })
+}
+
+test "a_file_name_or_explicit_path_keeps_its_first_line_in_both_contexts" {
+    for path in ["main.rs", "lib.test.rs", "src/main.rs", "./example.com", "./host.co.uk/a.rs",
+        "../host.xn--p1ai", "~/host.co.uk", "/example.com", "C:\\host.co.uk\\a.rs", "./lib.foo"] {
+        for suffix in reference_targets() {
+            let expected = PathReference { path: path.clone(), line: .Some(12) }
+            let address = "$path$suffix"
+            assert path_reference(address, .Inline, true) == .Some(expected.clone())
+            assert path_reference(address, .Markdown, true) == .Some(expected.clone())
+            assert classify_link(address, true) == .File(expected.clone())
+        }
+    }
+}
+
+test "only_a_complete_line_target_can_follow_a_hash_in_a_path" {
+    for address in ["main.rs#tag", "main.rs?line=12", "./example.com#L12?x", "./a.rs#L1#L2",
+        "./a.rs#L12-L", "lib.test.rs#L12C0", "src/name#part/a.rs:12", "src/name?part/a.rs#L12"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, false) is .None
+    }
+}
+
+test "bare_host_names_with_ports_are_never_file_line_targets" {
+    for address in ["host.co.uk:8443", "sub.domain.tld:443", "host.domain:3000", "example.uk:80",
+        "sub.service.example:1", "Host.Co.UK:12", "server.local:9999", "host.xn--p1ai:8080"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, true) is .None
+        assert !(classify_link(address, false) is .File(_))
+    }
+}
+
+test "international_host_prefixes_do_not_open_a_file" {
+    for address in ["host.xn--p1ai/a.rs", "HOST.XN--P1AI/file.md", "api.xn--fiqs8s/doc.md:12",
+        "xn--bcher-kva.example/file.rs", "host.co.uk/a.rs", "host.co.uk./a.rs"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, false) is .None
+        assert !(classify_link(address, true) is .File(_))
+    }
+}
+
+test "file_lines_and_explicit_paths_survive_the_host_check" {
+    assert path_reference("main.rs:12", .Inline, false) == .Some(PathReference { path: "main.rs", line: .Some(12) })
+    assert path_reference("lib.test.rs:42", .Inline, false) == .Some(PathReference {
+        path: "lib.test.rs", line: .Some(42),
+    })
+    for path in ["./host.co.uk/a.rs", "../host.xn--p1ai/a.rs", "~/host.co.uk/a.rs", "/host.co.uk/a.rs",
+        "src.v2/file.rs", "C:\\host.co.uk\\lib.rs", "src/lib.test.rs", "src/host.co.uk"] {
+        assert path_reference(path, .Inline, true) == .Some(PathReference { path: path.clone() })
+    }
+    for text in ["index.test.ts:3", "app.config.blood:19", "docs.md:4", "main.py:22",
+        "./host.co.uk:8443", "README:8", "src/data.format:12", "./lib.foo:2:3", "./lib.foo#L7"] {
+        assert path_reference(text, .Inline, false) is .Some(_)
+    }
+}
+
+test "an_unlisted_domain_suffix_does_not_turn_a_host_into_a_folder" {
+    for text in ["example.uk/a.rs", "host.museum/dir/notes.md", "www.example.co.uk:8443"] {
+        assert path_reference(text, .Inline, false) is .None
+    }
+    for text in ["./example.uk/a.rs", "src.v2/file.rs", "src/main.rs:12", "lib.test.rs:42"] {
+        assert path_reference(text, .Inline, false) is .Some(_)
+    }
+}
+
+test "multi_label_hosts_are_inert_unless_an_explicit_path_prefix_precedes_them" {
+    for host in ["www.example.co.uk", "host.co.uk", "sub.domain.tld", "WWW.Example.XYZ", "www.example"] {
+        assert path_reference("$host/a.rs", .Inline, false) is .None
+        for prefix in ["./", "../", "~/", "/"] {
+            assert path_reference("$prefix$host/a.rs", .Inline, false) is .Some(_)
+        }
+    }
+    assert path_reference("api.service.io/v1/doc.md", .Inline, false) is .None
+    assert path_reference("C:\\www.example.co.uk\\a.rs", .Inline, true) is .Some(_)
+    for value in ["src/main.rs", "src/lib.test.rs", "lib.test.rs:3", "main.rs:12", ".config/sub/file.toml"] {
+        assert path_reference(value, .Inline, false) is .Some(_)
+    }
+}
+
+test "path_line_formats_extract_the_first_line_without_the_range_or_column" {
+    for suffix in reference_targets() {
+        let reference = path_reference("src/file.rs$suffix", .Inline, false)
+        assert reference == .Some(PathReference { path: "src/file.rs", line: .Some(12) })
+    }
+    assert path_reference("Makefile:3", .Inline, false) is .Some(PathReference { line: .Some(3), .. })
+    assert path_reference("C:\\src\\file.rs:9:2", .Inline, true) is .Some(PathReference { line: .Some(9), .. })
+    assert path_reference("C:\\src\\file.rs", .Inline, false) is .None
+}
+
+test "path_rejections_keep_versions_addresses_placeholders_and_roots_inert" {
+    for value in ["src/with spaces.txt", "example.com:8080", "localhost:3000", "127.0.0.1:443",
+        "https://site/file.md", "1.2.3", "doc/v1.2.3", "$$HOME/a.txt", "src/a?b.rs", "dir#tag/a.rs",
+        "src/.../a.rs", "/", "~/", "../", "C:\\", "folder/a=b.txt", "src/a.txt/", "./", "main.rs",
+        "src/file.rs:0", "src/file.rs:1:2:3", "src/file.rs#L1C", "src/file.rs#L2foo"] {
+        assert path_reference(value, .Inline, true) is .None
+    }
+}
+
+test "reference_context_changes_which_filenames_and_paths_qualify" {
+    assert path_reference("./notes", .Inline, false) is .Some(_)
+    assert path_reference("src/file.rs", .Inline, false) is .Some(_)
+    assert path_reference("/tmp/report.md", .Plain, false) is .Some(_)
+    assert path_reference("/fiction/report.md", .Plain, false) is .None
+    assert path_reference("/fiction/report.md", .Inline, false) is .Some(_)
+    assert path_reference("/tmp/report.md", .CodeBlock, false) is .None
+    assert path_reference("src/file.rs", .Plain, false) is .None
+    assert path_reference("notes.md", .Markdown, false) is .Some(_)
+    assert path_reference("folder/with spaces", .Markdown, false) is .Some(_)
+    assert path_reference("file:///home/me/a.txt", .Markdown, false) is .Some(PathReference {
+        path: "/home/me/a.txt", ..
+    })
+}
+
+test "duplicate_names_show_the_shortest_unique_folder_suffix" {
+    let left = PathReference { path: "a/src/main.rs", line: .Some(3) }
+    let right = PathReference { path: "b/src/main.rs" }
+    let paths: Vec<PathReference> = [left.clone(), right.clone()]
+    assert reference_label(left, paths) == "a/src/main.rs:3"
+    assert reference_label(right, paths) == "b/src/main.rs"
+    assert reference_label(left, [left.clone()]) == "main.rs:3"
+    assert reference_label(left, [left.clone(), left.clone()]) == "main.rs:3"
+}
+
+test "only_web_links_can_ask_to_open_a_browser" {
+    assert classify_link("https://host/a", false) == .Web("https://host/a")
+    assert classify_link("HTTP://host", false) is .Web(_)
+    for address in ["mailto:person", "irc:room", "ircs:room", "xmpp:chat", "#part", "plain"] {
+        assert classify_link(address, false) is .Inert
+    }
+    for address in ["javascript:run()", "data:text/plain,payload", "custom:read", "https:\nother"] {
+        assert classify_link(address, false) is .Text
+    }
+    assert classify_link("docs/guide.md", false) is .File(_)
+    assert classify_link("file:///tmp/report.md", false) is .File(_)
+}
+
+test "a_thread_link_uses_a_title_or_a_machine_specific_hint" {
+    let key = test_key("a")
+    let address = thread_address(key)
+    assert classify_link(address, false) == .Thread(key.clone())
+    let known = thread_link(key, "local", "words", [test_catalog("local")])
+    assert known.title == "Thread a" && known.hint is .None && known.open == .Some(key.clone())
+    assert thread_link(key, "local", "words", []).hint == .Some(.Missing)
+    let unknown = thread_link(key, "remote", "words", [])
+    assert unknown.hint == .Some(.OtherMachine) && unknown.open is .None
+    assert classify_link("raktar://thread/one", false) is .Text
+}
+
+test "code_fences_prefer_the_first_nonempty_named_field_over_a_filename_token" {
+    assert fence_info("") == FenceInfo { language: "text" }
+    assert fence_info("rust lib.rs file=src/main.rs").title == .Some("src/main.rs")
+    assert fence_info("rust title='   ' FILENAME=\"name with spaces.rs\" file=no").title == .Some("name with spaces.rs")
+    assert fence_info("rust ./src/lib.rs").title == .Some("./src/lib.rs")
+    assert fence_info("rust ../lib.rs").title == .Some("../lib.rs")
+    assert fence_info("rust /src/lib.rs").title is .None
+    assert fence_info("rust src\\lib.rs").title is .None
+    assert fence_info("src/main.rs") == FenceInfo { language: "src/main.rs" }
+    assert fence_info("rust x@2.rs title='first' file=last").title == .Some("first")
+    assert code_to_copy("first\nsecond\r\n") == "first\nsecond"
+}

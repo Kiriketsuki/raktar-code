@@ -1,0 +1,54 @@
+namespace raktar_files
+
+@derive(Copy, Eq, Show)
+pub enum SessionKind { LocalDesktop, Remote }
+
+pub fn allowed_roots_in(host: std.os.Os, session: SessionKind, projects: [str], start: Option<str>) -> Vec<str> {
+    let roots: Vec<str> = []
+    for root in projects {
+        if raktar_paths.allowed_workspace_root_in(host, root) && active_project_in(host, root, roots).is_none() {
+            roots.push(root.clone())
+        }
+    }
+    if session is .LocalDesktop && start is .Some(folder)
+        && raktar_paths.contains_path_in(host, folder, folder) && active_project_in(host, folder, roots).is_none() {
+        roots.push(folder.clone())
+    }
+    roots
+}
+
+priv fn directory(path: raktar_paths.ResolvedPath) -> bool {
+    path.entry is .Some(entry) && entry.kind is .Dir
+}
+
+priv fn under_root(folder: str, roots: [str]) -> bool {
+    for root in roots {
+        if raktar_paths.contains_path_in(std.os.target(), root, folder) { return true }
+    }
+    false
+}
+
+// The local start folder can grant a volume root. A project link to that root cannot.
+pub fn check_workspace_folder(folder: str, session: SessionKind, projects: [str], start: Option<str>)
+    -> str needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    let host = std.os.target()
+    let roots = allowed_roots_in(host, session, projects, start)
+    if raktar_paths.is_network_path(folder) && !under_root(folder, roots) { fail .FolderNotAllowed }
+    let .Ok(target) = try raktar_paths.resolve_path(folder, folder) else { fail .FolderNotAllowed }
+    if !directory(target) { fail .FolderNotAllowed }
+    for root in roots {
+        if raktar_paths.is_network_path(root) && !raktar_paths.contains_path_in(host, root, folder) { continue }
+        // An unavailable project grants no access and cannot disable another active project.
+        let .Ok(base) = try raktar_paths.resolve_path(root, root) else { continue }
+        if !directory(base) { continue }
+        let local_start = session is .LocalDesktop && start is .Some(name) && raktar_paths.same_path_in(host, root, name)
+        if !local_start && !raktar_paths.allowed_workspace_root_in(host, base.path) { continue }
+        if raktar_paths.contains_path_in(host, base.path, target.path) { return target.path.clone() }
+    }
+    fail .FolderNotAllowed
+}
+
+pub fn check_write_folder(folder: str, projects: [str])
+    -> str needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
+    check_workspace_folder(folder, .LocalDesktop, projects, .None)?
+}

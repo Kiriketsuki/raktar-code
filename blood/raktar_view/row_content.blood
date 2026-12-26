@@ -1,0 +1,117 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct PlanSummary {
+    pub done: u64,
+    pub total: u64,
+    pub current: Option<str>,
+    pub expandable: bool,
+}
+
+pub fn plan_summary(steps: Vec<raktar_messages.PlanStep>) -> PlanSummary {
+    let done: u64 = 0
+    let running: Option<str> = .None
+    let pending: Option<str> = .None
+    for step in steps {
+        if step.status is .Completed { done += 1 }
+        if step.status is .Running && running is .None { running = .Some(step.text.clone()) }
+        if step.status is .Pending && pending is .None { pending = .Some(step.text.clone()) }
+    }
+    let current = if running is .Some(_) { running } else { pending }
+    PlanSummary { done, total: steps.len(), current, expandable: !steps.is_empty() }
+}
+
+@derive(Eq)
+pub struct AgentMessage {
+    pub sender: str,
+    pub summary: str,
+    pub target: Option<ThreadKey>,
+    pub expanded: bool = false,
+}
+
+pub fn thread_title(key: ThreadKey, catalogs: Vec<Catalog>) -> Option<str> {
+    for catalog in catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        for row in catalog.threads {
+            if row.available() && row.record.thread_id == key.thread_id {
+                return .Some(raktar_messages.trim_text(row.record.title))
+            }
+        }
+    }
+    .None
+}
+
+priv fn sender_message(id: Option<str>, text: str, environment_id: str, catalogs: Vec<Catalog>) -> AgentMessage {
+    let message = AgentMessage { sender: "Agent", summary: first_line(text), target: .None }
+    if id is .Some(sender) && !raktar_messages.trim_text(sender).is_empty() {
+        let key = ThreadKey { environment_id: environment_id.clone(), thread_id: sender.clone() }
+        if thread_title(key, catalogs) is .Some(name) && !name.is_empty() { message.sender = name.clone() }
+        message.target = .Some(key)
+    }
+    message
+}
+
+pub fn agent_message(body: raktar_messages.ActivityBody, environment_id: str, catalogs: Vec<Catalog>) -> AgentMessage {
+    sender_message(body.sending_thread_id, body.text.clone() ?? "", environment_id, catalogs)
+}
+
+pub fn AgentMessage.toggle(row: AgentMessage) -> AgentMessage {
+    let next = row.clone()
+    next.expanded = !row.expanded
+    next
+}
+
+pub fn AgentMessage.open_target(row: AgentMessage) -> Option<ThreadKey> {
+    if row.expanded { return row.target.clone() }
+    .None
+}
+
+pub fn command_text(value: str) -> str {
+    let output = ""
+    for c in value.chars() {
+        if c < 32 && c != 9 && c != 10 && c != 13 {
+            output.push(std.text.from_scalar(0x2400 + c))
+        } else if c == 127 {
+            output.push(std.text.from_scalar(0x2421))
+        } else {
+            std.text.push_char(mut output, c)
+        }
+    }
+    output
+}
+
+@derive(Copy, Eq)
+pub enum ToolState { Running, Completed, Stopped, Failed, Declined }
+
+priv fn result_error(output: std.json.Value) -> bool {
+    let .Object { keys, values } = output else { return false }
+    for i in 0..std.num.min(keys.len(), values.len()) {
+        if keys[i] == "error" && values[i] is .Object { .. } { return true }
+        if (keys[i] == "isError" || keys[i] == "is_error") && values[i] is .Bool(true) { return true }
+    }
+    false
+}
+
+pub fn tool_state(item: raktar_messages.ActivityItemRecord, declined: bool) -> ToolState {
+    if declined { return .Declined }
+    if item.status is .Failed || result_error(item.body.output) { return .Failed }
+    if item.status is .Interrupted | .Cancelled { return .Stopped }
+    if item.status is .Completed { return .Completed }
+    .Running
+}
+
+priv fn thought_heading(text: str) -> str {
+    let line = first_line(text)
+    if line.starts_with("#") {
+        let i: u64 = 0
+        while i < line.len() && line.byte(i) == '#' { i += 1 }
+        return raktar_messages.trim_text(line[i..line.len()])
+    }
+    let thought = raktar_messages.trim_text(text)
+    for i in 0..thought.len() {
+        if thought.byte(i) == '.' || thought.byte(i) == '!' || thought.byte(i) == '?' {
+            return thought[0..i + 1].clone()
+        }
+    }
+    thought
+}

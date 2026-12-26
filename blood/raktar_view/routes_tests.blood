@@ -1,0 +1,90 @@
+namespace raktar_view
+
+test "history_starts_at_home_deduplicates_and_replaces_only_the_top" {
+    let start = RouteHistory.new()
+    assert start.entries.len() == 1 && start.current() is .Home
+    let draft = start.push(.Draft("d"))
+    assert draft.push(.Draft("d")) == draft
+    let thread = draft.replace(.Thread { environment_id: "local", thread_id: "a" })
+    assert thread.entries.len() == 2 && thread.entries[0] is .Home
+    assert thread.current() == test_key("a").route()
+    assert draft.current() is .Draft("d")
+    assert start.current() is .Home
+}
+
+test "window_title_needs_a_server_thread_and_a_nonblank_title" {
+    assert window_title("App", "Project", "Thread") == "Project / Thread"
+    assert window_title("App", " ", "Thread") == "Thread"
+    assert window_title("App", "Project", "  ") == "App"
+    assert window_title("App", "", "") == "App"
+}
+
+test "home_prefers_connected_projects_and_includes_retired_but_not_archived_activity" {
+    let local = test_catalog("local")
+    let away = test_catalog("far")
+    away.environment.connection = .Reconnecting
+    away.threads[0].latest_person_message = .Some(200)
+    local.threads[0].record.retired = true
+    local.threads[0].latest_person_message = .Some(50)
+    local.projects.push(test_project("two", 30))
+    let archived = test_thread("b", "two", 200)
+    archived.archived = true
+    local.threads.push(archived)
+    assert home_view([away.clone(), local.clone()], 0) == .OpenDraft(test_target("local"))
+    assert home_view([away.clone()], 0) == .OpenDraft(test_target("far"))
+    away.environment.connection = .Off
+    assert home_view([away], 0) is .Empty
+}
+
+test "home_ties_use_title_environment_then_project_identifier" {
+    let a = test_catalog("a")
+    let b = test_catalog("b")
+    b.projects[0].updated_at = 300
+    assert home_view([b.clone(), a.clone()], 0) == .OpenDraft(test_target("a"))
+    b.projects[0].title = "Alpha"
+    assert home_view([a, b.clone()], 0) == .OpenDraft(test_target("b"))
+    let extra = test_project("first", 10)
+    extra.title = "Alpha"
+    b.projects.push(extra)
+    assert home_view([b], 0) is .OpenDraft { project: ProjectKey { project_id: "first", .. } }
+}
+
+test "home_waits_five_seconds_for_local_but_empty_waits_for_first_catalogs" {
+    let local = Catalog { environment: test_environment("local") }
+    local.environment.connection = .Connecting
+    let remote = test_catalog("remote")
+    assert home_view([local.clone(), remote.clone()], 4_999) is .Waiting
+    assert home_view([local.clone(), remote], 5_000) == .OpenDraft(test_target("remote"))
+    assert home_view([local.clone()], 5_000) is .Waiting
+    local.environment.connection = .Reconnecting
+    local.environment.failed_attempts = 3
+    assert home_view([local], 5_001) is .Empty
+}
+
+test "thread_routes_wait_for_entries_and_keep_held_rows_while_off" {
+    let key = test_key("a")
+    assert thread_view(key, [], false) is .Waiting
+    assert thread_view(key, [], true) is .NoConnection
+    let local = test_catalog("local")
+    local.environment.connection = .Off
+    assert thread_view(key, [local.clone()], true) is .Show
+    local.threads = []
+    assert thread_view(key, [local.clone()], true) is .NoConnection
+    local.environment.connection = .Connected
+    local.live = false
+    assert thread_view(key, [local.clone()], true) is .Waiting
+    local.live = true
+    assert thread_view(key, [local], true) is .ReplaceHome
+}
+
+test "a_live_catalog_removes_deleted_or_archived_threads_but_retired_threads_still_open" {
+    let local = test_catalog("local")
+    let key = test_key("a")
+    local.threads[0].record.retired = true
+    assert thread_view(key, [local.clone()], true) is .Show
+    local.threads[0].archived = true
+    assert thread_view(key, [local.clone()], true) is .ReplaceHome
+    local.threads[0].archived = false
+    local.threads[0].record.deleted_at = .Some(100)
+    assert thread_view(key, [local], true) is .ReplaceHome
+}

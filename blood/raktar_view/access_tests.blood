@@ -1,0 +1,132 @@
+namespace raktar_view
+
+priv fn access_machine() -> Environment {
+    let machine = test_environment("local")
+    machine.scopes = .Some(["state-read", "state-operate", "settings-update", "providers-configure",
+        "files-read", "sessions-read", "sessions-manage"])
+    machine
+}
+
+test "access_visibility_treats_unknown_scopes_as_missing_and_separates_read_and_manage" {
+    let machine = test_environment("local")
+    machine.scopes = .None
+    assert !access_permissions(machine).section
+    machine.scopes = .Some(["sessions-read"])
+    let read = access_permissions(machine)
+    assert read.section && read.lists && !read.manage
+    machine.scopes = .Some(["sessions-manage"])
+    let manage = access_permissions(machine)
+    assert manage.section && !manage.lists && manage.manage
+    assert access_permissions(access_machine()).exposure
+    assert !access_permissions(test_environment("remote")).exposure
+}
+
+test "invitation_presets_intersect_the_session_and_never_add_unknown_scopes" {
+    let machine = access_machine()
+    let read = preset_scopes(.ReadOnly, machine)
+    assert read.len() == 2 && read.contains("state-read") && read.contains("files-read")
+    assert preset_scopes(.Standard, machine).len() == 7
+    machine.scopes = .Some(["state-read", "unknown", "settings-update"])
+    assert preset_scopes(.ReadOnly, machine).len() == 1
+    assert preset_scopes(.Standard, machine).len() == 2
+    assert !preset_help(.Standard, machine).contains("program")
+    assert preset_help(.Standard, access_machine()).contains("program")
+}
+
+test "invitation_warnings_follow_scope_selection_and_the_selected_address" {
+    let local = access_machine()
+    let lan = ReachableAddress { kind: .LocalNetwork, address: "http://192.168.1.20" }
+    let dialog = InvitationDialog.new(local)
+    let view = dialog.controls(local, .Some(lan.clone()))
+    assert view.create && view.manage_warning && view.operate_warning && view.plain_warning
+    let read = dialog.preset(.ReadOnly, local)
+    let quiet = read.controls(local, .None)
+    assert quiet.create && !quiet.manage_warning && !quiet.operate_warning && !quiet.plain_warning
+    let empty = read.toggle("files-read", local).toggle("state-read", local)
+    assert empty.controls(local, .None).empty && !empty.controls(local, .None).create
+    assert empty.toggle("future", local) == empty
+    dialog.busy = true
+    assert !dialog.controls(local, .None).create && dialog.preset(.ReadOnly, local) == dialog
+    let remote = local.clone()
+    remote.local = false
+    assert !read.controls(remote, .Some(lan)).plain_warning
+}
+
+test "exposure_uses_the_running_mode_and_selects_the_default_class_then_lan" {
+    let loopback = ReachableAddress { kind: .Loopback, address: "http://127.0.0.1" }
+    let tail = ReachableAddress { kind: .Tailnet, address: "http://100.64.0.1" }
+    let lan = ReachableAddress { kind: .LocalNetwork, address: "http://192.168.1.2" }
+    let all: Vec<ReachableAddress> = [loopback.clone(), tail.clone(), lan.clone()]
+    assert default_link_address(all, .Some(.Tailnet)) == .Some(tail.clone())
+    assert default_link_address(all, .Some(.Public)) == .Some(lan.clone())
+    assert default_link_address([loopback.clone()], .None) is .None
+    assert !tail.plain_warning() && !loopback.plain_warning() && lan.plain_warning()
+    lan.address = "https://host"
+    assert !lan.plain_warning()
+    let exposure = ExposureState { running: .Some(.Loopback), addresses: all }
+    assert !exposure.checked() && exposure.share_address(access_machine()) is .None
+    exposure.running = .Some(.Network)
+    assert exposure.checked() && exposure.share_address(access_machine()) is .Some(_)
+    assert exposure.share_address(test_environment("far")) is .None
+    assert exposure.confirm(.Loopback) is .Some(ExposureConfirmation { plain_warning: false, .. })
+}
+
+test "the_access_view_forgets_codes_when_switching_and_hides_them_without_read_scope" {
+    let local = access_machine()
+    let link = ReachableAddress { address: "https://host", kind: .Tailnet }
+    let page = AccessPage.new("local").created(local, "inv", "sample", .Some(link))
+    let code_only = AccessPage.new("local").created(local, "inv", "sample", .None)
+    assert code_only.sharing is .None && code_only.code("inv", local) == .Some("sample")
+    assert page.code("inv", local) == .Some("sample")
+    assert !page.expanded && page.sharing == .Some("inv")
+    let far = test_environment("far")
+    let next = page.select("far", [local.clone(), far.clone()])
+    assert next.environment_id == "far" && next.code("inv", far) is .None
+    assert next.select("unknown", [local.clone(), far]).environment_id == "local"
+    local.scopes = .Some(["sessions-manage"])
+    assert page.code("inv", local) is .None
+    assert AccessPage.new("local").created(local, "inv", "sample", .None).sharing is .None
+}
+
+test "invitation_rows_hide_spent_revoked_and_expired_records_before_the_next_update" {
+    let older = InvitationRecord { id: "older", created_at: 10, expires_at: 70 }
+    let newer = InvitationRecord { id: "newer", created_at: 20, expires_at: 100 }
+    let spent = InvitationRecord { id: "spent", created_at: 30, expires_at: 120, spent: true }
+    let revoked = InvitationRecord { id: "revoked", created_at: 40, expires_at: 120, revoked: true }
+    let data: Vec<InvitationRecord> = [older, newer, spent, revoked]
+    let rows = invitation_rows(data, access_machine(), 69)
+    assert rows.len() == 2 && rows[0].id == "newer" && rows[1].remaining_ms == 1
+    assert invitation_rows(data, access_machine(), 70).len() == 1
+    assert invitation_rows(data, access_machine(), 100).is_empty()
+    assert invitation_rows(data, test_environment("far"), 69).is_empty()
+}
+
+test "access_sessions_order_the_caller_then_live_sockets_then_issue_times" {
+    let own = SessionRecord { id: "me", issued_at: 1, kind: "Desktop", current: true }
+    let live = SessionRecord { id: "live", issued_at: 2, kind: "Remote", connected: true, last_connected: .Some(5) }
+    let old = SessionRecord { id: "old", issued_at: 3, kind: "Remote", os: "Linux" }
+    let recent = SessionRecord { id: "new", issued_at: 4, kind: "Remote", label: "Desk" }
+    let records: Vec<SessionRecord> = [old, own, recent, live]
+    let rows = session_rows(records, access_machine(), 18)
+    assert rows[0].id == "me" && rows[0].status is .Connected(_) && rows[0].revoke is .Hidden
+    assert rows[1].id == "live" && rows[1].status == .Connected(.Some(13))
+    assert rows[2].title == "Desk" && rows[3].title == "Linux" && rows[3].revoke is .Enabled
+    let read = test_environment("far")
+    read.scopes = .Some(["sessions-read"])
+    assert session_rows(records, read, 20)[1].revoke == .Disabled
+}
+
+test "access_snapshot_states_distinguish_loading_empty_and_missing_read_permission" {
+    let machine = access_machine()
+    let counts = AccessSnapshot {}
+    assert access_list(machine, counts) is .Loading
+    counts.loaded = true
+    assert access_list(machine, counts) is .Empty
+    assert !counts.revoke_others_enabled(machine)
+    counts.session_count = 2
+    counts.invitation_count = 3
+    assert counts.revoke_others_enabled(machine)
+    assert access_list(machine, counts) == .Rows { sessions: 2, invitations: 3 }
+    machine.scopes = .Some(["sessions-manage"])
+    assert access_list(machine, counts) is .CannotRead
+}

@@ -4,7 +4,7 @@ priv bundle WindowsPaths = { WindowsKernel, WindowsHandles }
 pub bundle NativePaths = { WindowsKernel, WindowsPrivate, WindowsHandles.Live, std.os.Libc }
 
 // A Blood layer can substitute failures without passing invalid pointers to Windows.
-priv service WindowsHandles {
+priv shareable service WindowsHandles {
     fn open(path: str, access: u32, share: u32) -> u64 fails { PathError };
     fn close(handle: u64) -> i32;
     fn last_error() -> u32;

@@ -1,0 +1,10 @@
+Package {
+    name: "raktar_files"
+    version: "0.1.0"
+    caps: [.Fs, .Clock, .Scheduler]
+    test_caps: [.Env, .Process]
+    deps: [
+        Dep { name: "raktar_paths", caps: [.Fs], allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

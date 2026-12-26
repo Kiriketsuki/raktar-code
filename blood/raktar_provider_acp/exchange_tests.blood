@@ -1,5 +1,77 @@
 namespace raktar_provider_acp
 
+priv fn annotated_frames(value: str) -> Vec<Frame> {
+    let block = "{\"type\":\"text\",\"text\":\"ok\",\"annotations\":$value}"
+    let entries = "[{\"type\":\"content\",\"content\":$block}]"
+    let change = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"kind\":\"read\",\"content\":$entries}"
+    let tool = "{\"toolCallId\":\"t\",\"kind\":\"edit\",\"content\":$entries,\"rawInput\":{\"path\":\"a\"}}"
+    let update = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":$change}}"
+    let options = r#"[{"optionId":"once","kind":"allow_once","name":"Allow"}]"#
+    let params = "{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$options}"
+    let ask = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/request_permission\",\"params\":$params}"
+    let reader = FrameDecoder.new()
+    reader.feed("$update\n$ask\n")
+}
+
+priv fn check_annotations(value: str, valid: bool) fails { ProtocolError } {
+    let frames = annotated_frames(value)
+    assert frames.len() == 2
+    let .Notification { notification } = frames[0] else { fail ProtocolError.InvalidReply }
+    let event = decode_update(notification)
+    if valid {
+        assert event is .ToolCallUpdate { call: ToolCall { paths_unknown: false, .. }, .. }
+    } else {
+        assert event is .UnreadableTool { session_id: .Some("s"), call_id: .Some("t"), .. }
+    }
+    let .Request { request } = frames[1] else { fail ProtocolError.InvalidPermission }
+    let permission = decode_permission(request)?
+    assert permission.tool_call.paths_unknown == !valid
+    assert permission.tool_call.kind is .Set { value: "edit" }
+    assert permission.tool_call.raw_input == .Some(r#"{"path":"a"}"#)
+    assert permission.tool_call.id == "t" && permission.options.len() == 1
+    assert permission.options[0].kind is .AllowOnce
+}
+
+test "an invalid annotation leaves permission options intact and paths unknown" {
+    for value in [r#"{"audience":7}"#, r#"{"audience":["invalid"]}"#, r#"{"priority":"bad"}"#, r#"{"lastModified":123}"#] {
+        let frames = annotated_frames(value)
+        assert frames.len() == 2
+        assert frames[1] is .Request { .. }
+        if frames[1] is .Request { request } {
+            let permission = decode_permission(request)?
+            assert permission.tool_call.paths_unknown
+            assert permission.tool_call.kind is .Set { value: "edit" }
+            assert select_option(permission.options, .Approve) is .Selected { option_id: "once" }
+        }
+    }
+}
+
+test "a damaged audience cannot replace an edit with a read" {
+    for audience in ["7", r#""user""#, r#"["invalid"]"#, r#"["user","invalid"]"#, "[null]", "[false]", "{}"] {
+        check_annotations("{\"audience\":$audience}", false)?
+    }
+}
+
+test "annotation priority requires a number and the modification date requires text" {
+    for value in [
+        r#"{"priority":"bad"}"#, r#"{"priority":false}"#, r#"{"priority":{}}"#, r#"{"priority":[]}"#,
+        r#"{"lastModified":123}"#, r#"{"lastModified":true}"#, r#"{"lastModified":[]}"#,
+    ] {
+        check_annotations(value, false)?
+    }
+}
+
+test "valid and absent annotation members preserve readable tool details" {
+    for value in [
+        r#"{"audience":["user"],"priority":0.5}"#,
+        r#"{"audience":["assistant","user"],"priority":1,"lastModified":"today"}"#,
+        r#"{"audience":[],"extra":{"name":"ok"}}"#,
+        r#"{"audience":null,"priority":null,"lastModified":null}"#, "null", "{}",
+    ] {
+        check_annotations(value, true)?
+    }
+}
+
 test "a prompt can receive an update and a permission request with its own id" {
     let ids = RequestIds.new()
     let id = ids.next()?

@@ -26,8 +26,9 @@ pub fn classify_error(code: i32, message: str) -> ErrorKind {
 }
 
 priv fn classify_message(message: str) -> ErrorKind {
-    let lower = message.ascii_lower_str().replace("_", " ").replace("-", " ")
-    if rejects_entry(lower) { return .InjectionRefused }
+    let text = message.ascii_lower_str().replace("_", " ")
+    if rejects_entry(text) { return .InjectionRefused }
+    let lower = text.replace("-", " ")
     for indicator in [
         "auth required", "authentication required", "authentication is required",
         "unauthenticated", "not authenticated", "please authenticate", "please sign in",
@@ -39,16 +40,47 @@ priv fn classify_message(message: str) -> ErrorKind {
     .Other
 }
 
+priv fn clause_end(message: str, start: u64) -> u64 {
+    let at = start
+    while at < message.len() {
+        let b = message.byte(at)
+        if b == '\u{003b}' || b == '\n' || b == '\r' || b == '!' || b == '?' || b == ',' { break }
+        if b == '.' {
+            // A dot in a field path is part of the same clause.
+            if at == start || at + 1 == message.len() { break }
+            let prev = message.byte(at - 1)
+            if prev != ']' && !std.text.is_ascii_alnum(prev) { break }
+            if !std.text.is_ascii_alnum(message.byte(at + 1)) { break }
+        }
+        at += 1
+    }
+    at
+}
+
 priv fn rejects_entry(message: str) -> bool {
+    // A refusal of session load in a different clause still permits a new session.
+    let start: u64 = 0
+    while start < message.len() {
+        let end = clause_end(message, start)
+        if end > start && refusal_clause(message[start..end]) { return true }
+        start = end + 1
+    }
+    false
+}
+
+priv fn refusal_clause(clause: str) -> bool {
+    if !clause.contains("mcp") && !clause.contains("tool") && !clause.contains("raktar-code") { return false }
+    let message = clause.replace("-", " ")
     let entry = message.contains("mcpservers") || message.contains("mcp server") ||
-        message.contains("mcp injection") || message.contains("mcp transport") || message.contains("tool endpoint")
+        message.contains("mcp injection") || message.contains("mcp transport") ||
+        clause.contains("raktar-code") || message.contains("tool endpoint")
     if !entry { return false }
     // A bad session id permits a new session even when the message also names the endpoint.
     let reason = message.replace("invalid sessionid", "sessionid").replace("invalid session id", "session id")
     for word in [
         "refus", "reject", "invalid", "unsupported", "not supported", "disabled", "denied",
-        "not allowed", "forbidden", "not permitted", "cannot use", "does not support",
-        "unknown field", "unknown property", "unrecognized field",
+        "not allowed", "disallowed", "forbidden", "not permitted", "cannot", "does not support",
+        "must be empty", "unexpected field", "unknown field", "unknown property", "unrecognized field",
     ] {
         if reason.contains(word) { return true }
     }

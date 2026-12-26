@@ -91,9 +91,21 @@ priv fn resource_text(node: std.json.DocNode) -> str fails { ProtocolError } {
     media_text(resource, "resource")?
 }
 
+priv fn valid_annotations(node: std.json.DocNode) -> bool {
+    let .Some(value) = field(node, "annotations") else { return true }
+    if !value.is_object() || bad_text(value, "lastModified") { return false }
+    if field(value, "priority") is .Some(priority) && !priority.is_number() { return false }
+    let .Some(audience) = field(value, "audience") else { return true }
+    if !audience.is_array() { return false }
+    let roles = audience.elems()
+    while roles.next(audience) is .Some(role) {
+        if !(role.as_str() is .Some("user") | .Some("assistant")) { return false }
+    }
+    true
+}
+
 priv fn content_block(node: std.json.DocNode, limit_text: bool) -> ContentBlock fails { ProtocolError } {
-    if !valid_meta(node) { fail ProtocolError.InvalidReply }
-    if field(node, "annotations") is .Some(value) && !value.is_object() { fail ProtocolError.InvalidReply }
+    if !valid_meta(node) || !valid_annotations(node) { fail ProtocolError.InvalidReply }
     let tag = require_text(node, "type")?
     let kind: BlockKind = match tag {
         "text" => BlockKind.Text,

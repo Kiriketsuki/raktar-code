@@ -2,6 +2,8 @@ namespace raktar_provider_acp
 
 priv const REDACTED: str = "[redacted]"
 priv const MESSAGE_UNITS: u64 = 4_096
+// A field can occur inside a JSON string that contains another JSON object.
+priv const KEY_ESCAPE_LAYERS: u64 = 2
 
 pub fn clean_message(message: str, credential: str) -> str {
     let input = if credential.is_empty() { message.clone() } else { message.replace(credential, REDACTED) }
@@ -43,6 +45,11 @@ priv fn word_byte(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '_' || b == '-'
 }
 
+// A quote in an escaped JSON string has one backslash. An embedded quote has three.
+priv fn boundary_quote(slashes: u64, opening: u64) -> bool {
+    slashes % (2 * (opening + 1)) == opening
+}
+
 // Read back from the assignment so that spaces and punctuation can belong to a key.
 priv fn field_name(text: str, end: u64) -> view str from { text } {
     let stop = end
@@ -54,29 +61,47 @@ priv fn field_name(text: str, end: u64) -> view str from { text } {
     if stop == 0 { return text[..0] }
     let quote = text.byte(stop - 1)
     let quoted = quote == '"' || quote == '\''
-    if quoted { stop -= 1 }
-    let escaped = stop > 0 && text.byte(stop - 1) == '\\'
+    let opening: u64 = 0
+    if quoted {
+        let end_quote = stop - 1
+        stop = text.rskip_bytes(end_quote) { b => b == '\\' }
+        opening = end_quote - stop
+    }
     let start = stop
     while start > 0 {
         let prev = text.char_start_before(start)
         let b = text.byte(prev)
-        if quoted {
-            if b == quote && (escaped || prev == 0 || text.byte(prev - 1) != '\\') { break }
-        } else if !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
+        if quoted && b == quote {
+            let before = text.rskip_bytes(prev) { ch => ch == '\\' }
+            if boundary_quote(prev - before, opening) { break }
+        }
+        if !quoted && !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
         start = prev
     }
     text[start..stop]
 }
 
 priv fn secret_field(text: str, end: u64) -> bool {
+    let key: view str = field_name(text, end)
+    if !key.contains("\\u") { return sensitive_name(key) }
+    let name = key.to_owned()
+    for _ in 0..KEY_ESCAPE_LAYERS {
+        let .Ok(decoded) = try std.json.decode<str>("\"$name\"") else { return true }
+        if !decoded.contains("\\u") { return sensitive_name(decoded) }
+        name = move decoded
+    }
+    true
+}
+
+priv fn sensitive_name(key: str) -> bool {
     let compact = ""
-    for ch in field_name(text, end).chars() {
+    for ch in key.chars() {
         if ch != '_' && ch != '-' && ch != '.' && !protocol_space(ch) { compact.push_char(ch) }
     }
     let name = compact.ascii_lower_str()
     if name == "bearer" || name == "basic" { return true }
-    for key in ["token", "apikey", "authorization", "credential", "password", "secret"] {
-        if name.contains(key) { return true }
+    for indicator in ["token", "apikey", "authorization", "credential", "password", "secret"] {
+        if name.contains(indicator) { return true }
     }
     false
 }
@@ -91,20 +116,51 @@ priv fn whitespace_end(text: str, start: u64) -> u64 {
     at
 }
 
+priv fn quoted_end(text: str, start: u64) -> u64 {
+    let opening = text.skip_bytes(start) { b => b == '\\' }
+    if opening == text.len() { return text.len() }
+    let quote = text.byte(opening)
+    if quote != '"' && quote != '\'' { return text.len() }
+    let at = opening + 1
+    let slashes: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == quote && boundary_quote(slashes, opening - start) { return at + 1 }
+        slashes = if b == '\\' { slashes + 1 } else { 0 }
+        at += 1
+    }
+    text.len()
+}
+
+// A broken container has no trustworthy end. Hide the rest of the field.
+priv fn container_end(text: str, start: u64) -> u64 {
+    let closing: Vec<u8> = []
+    let at = start
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '"' || b == '\'' || b == '\\' {
+            at = quoted_end(text, at)
+            continue
+        }
+        if b == '{' { closing.push('}') }
+        if b == '[' { closing.push(']') }
+        if b == '}' || b == ']' {
+            let .Ok(expected) = try closing.pop() else { return text.len() }
+            if expected != b { return text.len() }
+            if closing.is_empty() { return at + 1 }
+        }
+        at += 1
+    }
+    text.len()
+}
+
 priv fn token_end(text: str, start: u64) -> u64 {
     if start == text.len() { return start }
+    let b = text.byte(start)
+    if b == '{' || (b == '[' && !prefix_at(text, start, REDACTED)) { return container_end(text, start) }
+    if b == '"' || b == '\'' || b == '\\' { return quoted_end(text, start) }
     // A comma can be part of the user name in a web address.
     if web_address(text, start) { return url_end(text, start) }
-    let quote = text.byte(start)
-    if quote == '"' || quote == '\'' {
-        let at = start + 1
-        while at < text.len() {
-            if text.byte(at) == quote { return at + 1 }
-            if text.byte(at) == '\\' && at + 1 < text.len() { at += 1 }
-            at += 1
-        }
-        return at
-    }
     let at = start
     while at < text.len() {
         let scalar = text.decode_char(at)
@@ -132,11 +188,37 @@ priv fn web_address(text: str, start: u64) -> bool {
     prefix_at(text, start, "https://") || prefix_at(text, start, "http://")
 }
 
+priv fn closes_address(text: str, after: u64) -> bool {
+    let end = text.skip_bytes(after) { b =>
+        b == '.' || b == ',' || b == '!' || b == '?' || b == ':' || b == '\u{003b}'
+    }
+    if end == text.len() || web_address(text, end) { return true }
+    let next = text.decode_char(end).c
+    protocol_space(next) || next == '(' || next == '[' || next == ')' || next == ']' ||
+        next == '"' || next == '<' || next == '>'
+}
+
 priv fn url_end(text: str, start: u64) -> u64 {
     let at = start
+    let brackets: u64 = 0
+    let parentheses: u64 = 0
     while at < text.len() {
         let scalar = text.decode_char(at)
-        if protocol_space(scalar.c) || scalar.c == '"' || scalar.c == '<' || scalar.c == '>' { break }
+        let ch = scalar.c
+        if protocol_space(ch) || ch == '"' || ch == '<' || ch == '>' { break }
+        if at > start && (ch == 'h' || ch == 'H') && web_address(text, at) { break }
+        if (ch == '[' || ch == '(') && web_address(text, at + 1) { break }
+        // Keep pairs inside IPv6 hosts and query values. Leave enclosing marks outside the URL.
+        if ch == '[' { brackets += 1 }
+        if ch == '(' { parentheses += 1 }
+        if ch == ']' {
+            if brackets > 0 { brackets -= 1 }
+            else if closes_address(text, at + 1) { break }
+        }
+        if ch == ')' {
+            if parentheses > 0 { parentheses -= 1 }
+            else if closes_address(text, at + 1) { break }
+        }
         at += scalar.len
     }
     at

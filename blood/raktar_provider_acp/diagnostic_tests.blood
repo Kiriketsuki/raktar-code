@@ -1,0 +1,154 @@
+namespace raktar_provider_acp
+
+priv fn wire_diagnostic(message: str) -> AgentError fails { ProtocolError } {
+    wire_with_credential(message, "")?
+}
+
+priv fn wire_with_credential(message: str, credential: str) -> AgentError fails { ProtocolError } {
+    let reader = FrameDecoder.new()
+    let value = std.json.encode(message)
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":$value}}"
+    let frames = reader.feed_with_credential("$line\n", credential)
+    let .Ok(.Error { error, .. }) = try frames.pop() else { fail ProtocolError.InvalidReply }
+    error
+}
+
+test "a Markdown label and its destination each lose their private URL parts" {
+    let input = "[https://example.org/path](https://O'Brien:demo@example.net/p?q=private#hidden)"
+    let error = wire_diagnostic(input)?
+    assert error.message == "[https://example.org/path](https://example.net/p)"
+    let both = wire_diagnostic("[https://a:b@example.org/path?one](https://x:y@example.net/p#two)")?
+    assert both.message == error.message
+    let sentence = wire_diagnostic("Read $input. Next link: $input!")?
+    let visible = error.message
+    assert sentence.message == "Read $visible. Next link: $visible!"
+}
+
+test "URL boundaries preserve the enclosing text and remove each password" {
+    let url = "https://O'Brien:pass@example.net/p?q=a'b#frag"
+    let public = "https://example.net/p"
+    for input in ["($url)", "[$url]", "<$url>", "\"$url\"", "see $url next", "$url"] {
+        let error = wire_diagnostic(input)?
+        assert error.message == input.replace(url, public)
+    }
+    let pair = wire_diagnostic("https://example.org/pathhttps://user:demo@example.net/p?q=one")?
+    assert pair.message == "https://example.org/pathhttps://example.net/p"
+    let bad = wire_diagnostic("[https://example.org/path](https://user:demo@example.net:bad/p?q=one)")?
+    assert bad.message == "[https://example.org/path]([redacted])"
+}
+
+test "brackets inside addresses keep IPv6 hosts and hide query values" {
+    let error = wire_diagnostic("(https://a:b@[::1]:8080/p?q=[private](hidden)#value)")?
+    assert error.message == "(https://[::1]:8080/p)"
+    let nested = wire_diagnostic("https://a(b):demo@example.org/p?query=something(private)#hidden")?
+    assert nested.message == "https://example.org/p"
+}
+
+test "punctuation inside a URL cannot expose the rest of a password or query" {
+    for url in [
+        "https://a:one)private@example.org/p",
+        "https://example.org/p?q=one)private#hidden",
+        "https://example.org/p?q=one]private#hidden",
+        "https://a:one)private@example.org:bad/p#hidden",
+    ] {
+        let error = wire_diagnostic("before $url after")?
+        assert !error.message.contains("private") && !error.message.contains("hidden")
+        assert error.message.starts_with("before ") && error.message.ends_with(" after")
+    }
+}
+
+test "sensitive fields hide their entire object or array and keep the next field" {
+    for value in [
+        r#"{"value":"demo"}"#,
+        r#"{"value":{"list":[{"x":"first"},["second",1,true]]}}"#,
+        r#"["s1","s2"]"#,
+        r#"["close ] } inside text",{"note":"a \"quote\" and \\ slash"}]"#,
+    ] {
+        let error = wire_diagnostic("{\"credentials\":$value,\"public\":\"keep\"}")?
+        assert error.message == r#"{"credentials":[redacted],"public":"keep"}"#
+    }
+    let items = wire_diagnostic(r#"{"tokens":["s1","s2"]}"#)?
+    assert items.message == r#"{"tokens":[redacted]}"#
+}
+
+test "escaped field names and quoted values keep their boundaries" {
+    let error = wire_diagnostic(r#"{\"client secret key\":\"demo\"}"#)?
+    assert error.message == r#"{\"client secret key\":[redacted]}"#
+    let complex = wire_diagnostic(r#"{\"client secret key\":\"first \\\"quoted\\\" second\",\"visible\":\"keep\"}"#)?
+    assert complex.message == r#"{\"client secret key\":[redacted],\"visible\":\"keep\"}"#
+    let object = wire_diagnostic(r#"{\"credentials\":{\"value\":\"demo\"},\"visible\":\"keep\"}"#)?
+    assert object.message == r#"{\"credentials\":[redacted],\"visible\":\"keep\"}"#
+}
+
+test "escaped characters in field names still identify sensitive values" {
+    for input in [
+        r#"{"\u0063redentials":{"value":"demo"}}"#,
+        r#"{"client \u0073ecret key":["demo"]}"#,
+        r#"{\"api\u0020key\":\"demo\"}"#,
+        r#"{\"\\u0063redentials\":[\"demo\"]}"#,
+    ] {
+        let error = wire_diagnostic(input)?
+        assert !error.message.contains("demo") && error.message.contains("[redacted]")
+    }
+}
+
+test "a prior redaction cannot make a secret look like a complete array" {
+    let error = wire_with_credential("password=example-private next", "example")?
+    assert error.message == "password=[redacted] next"
+}
+
+test "truncated sensitive values never expose their remaining text" {
+    for value in [
+        r#"{"value":"demo""#,
+        r#"{"value":["one", "two"} tail"#,
+        r#"["one", "two"#,
+        r#"\"first \\\"second\\\" tail"#,
+        r#""first \"second\" tail"#,
+    ] {
+        let error = wire_diagnostic("credentials=$value")?
+        assert error.message == "credentials=[redacted]"
+    }
+}
+
+test "an unrelated refusal in another clause still permits a new session" {
+    for message in [
+        "session/load is not supported. mcpServers are supported.",
+        "session/load is not supported",
+        "mcpServers are supported",
+        "Unknown sessionId before mcpServers setup",
+        "Unsupported session/resume\u{003b} mcp_servers are available",
+        "MCP server accepted\nsession/load rejected",
+        "session/load disabled! MCP transport enabled",
+        "raktar-code works. Cannot resume the session",
+        "Raktar Code cannot resume the session",
+    ] {
+        let error = wire_diagnostic(message)?
+        assert error.kind is .Other
+    }
+}
+
+test "a member path inside one refusal remains in the same clause" {
+    for input in ["Invalid params.mcpServers", "mcpServers[0].type is unsupported", "Unexpected field params.mcp_servers"] {
+        let error = wire_diagnostic(input)?
+        assert error.kind is .InjectionRefused
+    }
+}
+
+test "an explicit endpoint constraint or field rejection blocks a new session" {
+    for message in [
+        "mcpServers must be empty",
+        "Unexpected field mcpServers",
+        "Unknown field mcp_servers",
+        "MCP server disallowed",
+        "raktar-code rejected",
+        "Cannot accept raktar-code",
+        "MCP server is not allowed. Session load works",
+        "Session loaded! MCP server forbidden",
+        "No other change\nThe client does not support mcpServers",
+        "Session resumed\u{003b} Invalid mcpServers",
+        "mcpServers refused",
+    ] {
+        let error = wire_diagnostic(message)?
+        assert error.kind is .InjectionRefused
+    }
+}

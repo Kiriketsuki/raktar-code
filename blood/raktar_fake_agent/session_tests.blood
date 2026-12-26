@@ -1,0 +1,258 @@
+namespace raktar_fake_agent
+
+const NEW_REQUEST: str = r#"{"jsonrpc":"2.0","id":"new","method":"session/new","params":{"cwd":"/work","mcpServers":[]}}"#
+const INIT_REQUEST: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#
+const PROMPT: str = r#"{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"s","prompt":[]}}"#
+const LOAD: str = r#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"old","cwd":"/work"}}"#
+const RESUME: str = r#"{"jsonrpc":"2.0","id":3,"method":"session/resume","params":{"sessionId":"old"}}"#
+const CONFIG: str = r#"{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"configId":"model","value":"large"}}"#
+const MODE: str = r#"{"jsonrpc":"2.0","id":5,"method":"session/set_mode","params":{"modeId":"plan"}}"#
+const CLOSE: str = r#"{"jsonrpc":"2.0","id":6,"method":"session/close","params":{"sessionId":"s"}}"#
+const DELETE: str = r#"{"jsonrpc":"2.0","id":7,"method":"session/delete","params":{"sessionId":"s"}}"#
+
+priv fn take_frame(mut peer: Peer) -> std.json.Value fails { Invalid, std.json.Bad } {
+    let .Line(line) = peer.next()? else { fail Invalid { message: "Expected a frame" } }
+    assert !line.contains("\n") && !line.contains("\r")
+    let frame = std.json.Value.parse(line)?
+    assert frame.get_view("jsonrpc") is .Some(v) && v.as_str() == .Some("2.0")
+    frame
+}
+
+priv fn exchange(mut peer: Peer, line: str) -> std.json.Value fails { Invalid, std.json.Bad } {
+    peer.receive(line)?
+    take_frame(mut peer)?
+}
+
+priv fn script(text: str) -> Peer fails { Invalid } {
+    parse_script(text, Context { project: "/work", outside: "/outside" })?
+}
+
+test "fake_initialize_advertises_load_resume_and_both_mcp_flags" {
+    let peer = preset("basic")?
+    let reply = exchange(mut peer, INIT_REQUEST)?
+    assert reply.get("id")?.as_u64() == .Some(1)
+    let init = reply.get("result")?
+    assert init.get("protocolVersion")?.as_u64() == .Some(1)
+    assert init.get("agentInfo")?.get("version")?.is_str()
+    assert init.get("authMethods")?.is_array()
+    let caps = init.get("agentCapabilities")?
+    assert caps.get("loadSession")?.as_bool() == .Some(true)
+    let methods = caps.get("sessionCapabilities")?
+    for key in ["load", "resume", "fork", "close", "delete"] {
+        assert methods.get(key)?.is_object()
+    }
+    assert caps.get("mcpCapabilities")?.get("http")?.is_bool()
+    assert caps.get("mcpCapabilities")?.get("acp")?.is_bool()
+    assert peer.next()? is .Read
+}
+
+test "fake_session_setup_supports_grouped_models_modes_and_config_changes" {
+    let peer = preset("basic")?
+    let setup = exchange(mut peer, NEW_REQUEST)?.get("result")?
+    assert setup.get("sessionId")?.as_str() == .Some("s")
+    assert setup.get("models")?.get("availableModels")?.len() == 2
+    assert setup.get("models")?.get("currentModelId")?.as_str() == .Some("small")
+    assert setup.get("modes")?.get("availableModes")?.len() >= 2
+    assert setup.get("modes")?.get("currentModeId")?.as_str() == .Some("ask")
+    let choices = setup.get("configOptions")?
+    assert choices.at(0)?.get("options")?.at(0)?.get("options")?.len() == 2
+    assert choices.at(1)?.get("category")?.as_str() == .Some("mode")
+    let changed = exchange(mut peer, CONFIG)?.get("result")?.get("configOptions")?
+    assert changed.at(0)?.get("currentValue")?.as_str() == .Some("large")
+    for call in [MODE, CLOSE, DELETE] {
+        assert exchange(mut peer, call)?.get("result")?.is_object()
+    }
+}
+
+test "fake_string_integer_and_null_ids_differ_from_notifications" {
+    let peer = preset("basic")?
+    for id in [r#""a\"b\n水""#, "-9007199254740993", "null", "18446744073709551615"] {
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/close\"}"
+        assert exchange(mut peer, line)?.get("id")?.encode() == id
+    }
+    peer.receive(r#"{"jsonrpc":"2.0","method":"session/close"}"#)?
+    assert peer.next()? is .Read
+    let unknown = exchange(mut peer, r#"{"jsonrpc":"2.0","id":"i","method":"unknown"}"#)?
+    assert unknown.get("id")?.as_str() == .Some("i")
+    assert unknown.get("error")?.get("code")?.as_i64() == .Some(-32601)
+}
+
+test "fake_invalid_frames_do_not_break_the_next_call" {
+    let peer = preset("basic")?
+    let parse = exchange(mut peer, "{")?
+    assert parse.get("error")?.get("code")?.as_i64() == .Some(-32700)
+    assert parse.get("id")?.is_null()
+    for line in ["[]", r#"{"jsonrpc":"2.0","method":"initialize","id":true}"#, r#"{"id":1,"method":42}"#] {
+        let reply = exchange(mut peer, line)?
+        assert reply.get("error")?.get("code")?.as_i64() == .Some(-32600)
+    }
+    assert exchange(mut peer, INIT_REQUEST)?.get("id")?.as_u64() == .Some(1)
+}
+
+test "fake_initialize_can_override_each_field_and_select_resume_only" {
+    let peer = script("""
+        {"calls":{"initialize":{"result":{
+          "protocolVersion":99, "agentInfo":{"name":"X","version":"2"},
+          "authMethods":[{"id":"a","name":"Sign in"}],
+          "agentCapabilities":{
+            "loadSession":false, "sessionCapabilities":{"resume":{}},
+            "mcpCapabilities":{"http":true,"acp":false}
+          }
+        }}}}
+        """)?
+    let result = exchange(mut peer, INIT_REQUEST)?.get("result")?
+    assert result.get("protocolVersion")?.as_u64() == .Some(99)
+    assert result.get("agentInfo")?.get("name")?.as_str() == .Some("X")
+    assert result.get("agentCapabilities")?.get("loadSession")?.as_bool() == .Some(false)
+    assert result.get("authMethods")?.at(0)?.get("id")?.as_str() == .Some("a")
+    let resume = preset("resume-only")?
+    let caps = exchange(mut resume, INIT_REQUEST)?.get("result")?.get("agentCapabilities")?
+    assert caps.get("loadSession")?.as_bool() == .Some(false)
+    assert caps.get("sessionCapabilities")?.get("resume")?.is_object()
+    assert caps.get("sessionCapabilities")?.get_view("load") is .None
+}
+
+test "fake_initialize_distinguishes_v2_malformed_and_unanswered_calls" {
+    let v2 = preset("v2")?
+    let info = exchange(mut v2, INIT_REQUEST)?.get("result")?.get("info")?
+    assert info.get("name")?.is_str() && info.get("version")?.is_str()
+    let bad = preset("malformed-initialize")?
+    let result = exchange(mut bad, INIT_REQUEST)?.get("result")?
+    assert result.get_view("protocolVersion") is .None && result.get_view("info") is .None
+    let slow = preset("slow-initialize")?
+    slow.receive(INIT_REQUEST)?
+    assert slow.next()? is .Delay(ms) && ms > 90_000
+    assert take_frame(mut slow)?.get("result")?.is_object()
+    let silent = preset("silent-initialize")?
+    silent.receive(INIT_REQUEST)?
+    assert silent.next()? is .Read
+}
+
+test "fake_auth_required_reports_a_method_and_a_session_error" {
+    let peer = preset("auth-required")?
+    let init = exchange(mut peer, INIT_REQUEST)?.get("result")?
+    assert init.get("authMethods")?.at(0)?.get("name")?.is_str()
+    let error = exchange(mut peer, NEW_REQUEST)?.get("error")?
+    assert error.get("code")?.as_i64() == .Some(-32000)
+}
+
+test "fake_model_discovery_sends_one_choice_then_two_after_the_reply" {
+    let peer = preset("delayed-models")?
+    let setup = exchange(mut peer, NEW_REQUEST)?.get("result")?
+    assert setup.get("configOptions")?.at(0)?.get("options")?.len() == 1
+    assert peer.next()? is .Delay(1000)
+    let params = take_frame(mut peer)?.get("params")?
+    assert params.get("sessionId")?.as_str() == setup.get("sessionId")?.as_str()
+    let update = params.get("update")?
+    assert update.get("sessionUpdate")?.as_str() == .Some("config_option_update")
+    assert update.get("configOptions")?.at(0)?.get("options")?.len() == 2
+    assert exchange(mut peer, DELETE)?.get("id")?.as_u64() == .Some(7)
+}
+
+test "fake_session_updates_use_the_new_or_reactivated_session_before_each_reply" {
+    let peer = script("""
+        {"calls":{
+          "session/new":{
+            "result":{"sessionId":"custom","modes":{"currentModeId":"one"}},
+            "messages":[{"update":{"sessionUpdate":"current_mode_update","currentModeId":"two"}}]
+          },
+          "session/resume":{
+            "messages":[{"update":{"sessionUpdate":"config_option_update","configOptions":[]}}]
+          },
+          "session/set_config_option":{
+            "messages":[{"text":"before"}], "result":{"configOptions":[]}, "after":[{"text":"after"}]
+          }
+        }}
+        """)?
+    let update = exchange(mut peer, NEW_REQUEST)?.get("params")?
+    assert update.get("sessionId")?.as_str() == .Some("custom")
+    assert update.get("update")?.get("currentModeId")?.as_str() == .Some("two")
+    let setup = take_frame(mut peer)?.get("result")?
+    assert setup.get("modes")?.get("currentModeId")?.as_str() == .Some("one")
+    let resume = exchange(mut peer, RESUME)?.get("params")?
+    assert resume.get("sessionId")?.as_str() == .Some("old")
+    assert take_frame(mut peer)?.get("id")?.as_u64() == .Some(3)
+    assert exchange(mut peer, CONFIG)?.encode().contains("before")
+    assert take_frame(mut peer)?.get("result")?.get("configOptions")?.len() == 0
+    assert take_frame(mut peer)?.encode().contains("after")
+}
+
+test "fake_load_replays_history_and_config_before_the_answer" {
+    let peer = preset("replay")?
+    peer.receive(LOAD)?
+    for kind in ["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan", "current_mode_update", "config_option_update"] {
+        let params = take_frame(mut peer)?.get("params")?
+        assert params.get("sessionId")?.as_str() == .Some("old")
+        assert params.get("update")?.get("sessionUpdate")?.as_str() == .Some(kind.clone())
+    }
+    assert take_frame(mut peer)?.get("id")?.as_u64() == .Some(2)
+    assert exchange(mut peer, RESUME)?.get("result")?.get("models")?.is_object()
+}
+
+test "fake_refusals_separate_injection_from_ordinary_reactivation_errors" {
+    let peer = preset("refuse-mcp")?
+    for call in [NEW_REQUEST, LOAD, RESUME] {
+        assert exchange(mut peer, call)?.get("error")?.encode().contains("mcpServers")
+    }
+    let fallback = preset("reactivation-error")?
+    for call in [LOAD, RESUME] {
+        let error = exchange(mut fallback, call)?.get("error")?
+        assert !error.encode().contains("mcpServers")
+    }
+    assert exchange(mut fallback, NEW_REQUEST)?.get("result")?.get("sessionId")?.is_str()
+    let model = preset("model-error")?
+    assert exchange(mut model, CONFIG)?.get("error")?.get("message")?.is_str()
+    let mode = preset("mode-error")?
+    assert exchange(mut mode, MODE)?.get("error")?.get("message")?.is_str()
+}
+
+test "fake_call_series_advances_per_method_and_repeats_the_last_answer" {
+    let peer = script("""
+        {"calls":{
+          "session/load":[{"error":{"code":-1,"message":"first"}},{"result":{"configOptions":[]}}],
+          "session/set_mode":{"error":{"code":-2,"message":"second","data":[42]}}
+        }}
+        """)?
+    assert exchange(mut peer, LOAD)?.get("error")?.get("code")?.as_i64() == .Some(-1)
+    let error = exchange(mut peer, MODE)?.get("error")?
+    assert error.get("data")?.at(0)?.as_u64() == .Some(42)
+    for _ in 0..2 {
+        assert exchange(mut peer, LOAD)?.get("result")?.get("configOptions")?.len() == 0
+    }
+}
+
+test "fake_mode_error_refuses_the_advertised_mode_method_and_keeps_model_changes" {
+    let peer = preset("mode-error")?
+    for setup in [NEW_REQUEST, LOAD, RESUME] {
+        let options = exchange(mut peer, setup)?.get("result")?.get("configOptions")?
+        let route = MODE.clone()
+        for i in 0..options.len() {
+            let option = options.at(i)?
+            if option.get("category")?.as_str() == .Some("mode") {
+                let id = option.get("id")?.encode()
+                let params = "{\"configId\":$id,\"value\":\"plan\"}"
+                route = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/set_config_option\",\"params\":$params}"
+            }
+        }
+        let changed = exchange(mut peer, CONFIG)?.get("result")?.get("configOptions")?
+        assert changed.at(0)?.get("currentValue")?.as_str() == .Some("large")
+        for request in [route, MODE] {
+            let answer = exchange(mut peer, request)?
+            assert answer.get("id")?.as_u64() == .Some(5)
+            assert answer.get("error")?.get("message")?.as_str() == .Some("Mode refused")
+        }
+    }
+}
+
+test "fake_config_calls_advance_per_option_and_fall_back_to_the_method" {
+    let peer = script("""
+        {"calls":{
+          "session/set_config_option:mode":[{"error":{"code":-1,"message":"mode"}},{"result":{"ok":true}}],
+          "session/set_config_option":{"result":{"fallback":true}}
+        }}
+        """)?
+    let mode = r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"configId":"mode","value":"plan"}}"#
+    assert exchange(mut peer, mode)?.get("error")?.get("message")?.as_str() == .Some("mode")
+    assert exchange(mut peer, CONFIG)?.get("result")?.get("fallback")?.as_bool() == .Some(true)
+    assert exchange(mut peer, mode)?.get("result")?.get("ok")?.as_bool() == .Some(true)
+}

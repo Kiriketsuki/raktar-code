@@ -1,0 +1,98 @@
+namespace raktar_fake_agent
+
+const LONGEST_MARK: str = "{outside-no-drive}"
+
+priv fn no_drive(path: str) -> str {
+    if path.len() >= 2 && path.byte(1) == ':' { return path[2..path.len()] }
+    path.clone()
+}
+
+priv fn Peer.mark(peer: Peer, key: str, copy: u64) -> Option<str> {
+    match key {
+        "{n}" => .Some("$copy"),
+        "{session}" => .Some(peer.session.clone()),
+        "{project}" => .Some(peer.project.clone()),
+        "{outside}" => .Some(peer.outside.clone()),
+        "{project-no-drive}" => .Some(no_drive(peer.project).clone()),
+        "{outside-no-drive}" => .Some(no_drive(peer.outside).clone()),
+        _ => .None,
+    }
+}
+
+// Escape each inserted value once. A path may itself contain a mark or a quote.
+priv fn Peer.expand(peer: Peer, raw: str, copy: u64) -> str {
+    let output = std.text.Builder.new()
+    let pos: u64 = 0
+    while raw.find_sub_in(pos, raw.len(), "{") is .Some(start) {
+        output.push_str_range(raw, pos, start - pos)
+        pos = start + 1
+        let limit = std.num.min(start + LONGEST_MARK.len(), raw.len())
+        if raw.find_sub_in(pos, limit, "}") is .Some(end) &&
+            peer.mark(raw[start..end + 1], copy) is .Some(value) {
+            let encoded = std.json.encode(value)
+            output.push_str_range(encoded, 1, encoded.len() - 2)
+            pos = end + 1
+        } else {
+            output.push_byte('{')
+        }
+    }
+    output.push_str_range(raw, pos, raw.len() - pos)
+    std.text.Builder.finish(move output)
+}
+
+pub fn Peer.event(mut peer: Peer, step: std.json.Value, copy: u64) -> Option<Effect> {
+    if has(step, "exit") {
+        return .Some(.Exit { code: number(step, "exit", 0).to_u8(), partial: string(step, "partial") })
+    }
+    if has(step, "stderr") { return .Some(.Stderr(string(step, "stderr"))) }
+    if has(step, "lineBytes") { return .Some(.Sized(number(step, "lineBytes", 0))) }
+    if flag(step, "waitForCancel") {
+        peer.waiting = .Cancel
+        return .Some(.Read)
+    }
+    if has(step, "method") { return .Some(.Line(peer.raw_message(step, copy))) }
+    if has(step, "update") {
+        let update = field(step, "update")
+        if string(update, "sessionUpdate") == "config_option_update" {
+            peer.choices = field(update, "configOptions")
+        }
+        return .Some(.Line(peer.update(peer.expand(update.encode(), copy))))
+    }
+    for key in ["text", "thought"] {
+        if has(step, key) {
+            let kind = if key == "text" { "agent_message_chunk" } else { "agent_thought_chunk" }
+            let text = peer.expand(field(step, key).encode(), copy)
+            let body = "{\"sessionUpdate\":\"$kind\",\"content\":{\"type\":\"text\",\"text\":$text}}"
+            return .Some(.Line(peer.update(body)))
+        }
+    }
+    .None
+}
+
+pub fn Peer.update(peer: Peer, body: str) -> str {
+    let session = std.json.encode(peer.session)
+    let params = "{\"sessionId\":$session,\"update\":$body}"
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}"
+}
+
+priv fn Peer.raw_message(mut peer: Peer, step: std.json.Value, copy: u64) -> str {
+    let method = string(step, "method")
+    let name = std.json.encode(method)
+    let params = peer.expand(field(step, "params").encode(), copy)
+    if method != PERMISSION_METHOD && !has(step, "id") {
+        return "{\"jsonrpc\":\"2.0\",\"method\":$name,\"params\":$params}"
+    }
+    peer.serial += 1
+    let serial = peer.serial
+    let id = if has(step, "id") { field(step, "id").encode() } else {
+        std.json.encode("permission-$serial")
+    }
+    if field(step, "wait").as_bool() != .Some(false) {
+        peer.waiting = .Reply {
+            id: id.clone(),
+            permission: method == PERMISSION_METHOD,
+            branches: field(step, "on"),
+        }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":$name,\"params\":$params}"
+}

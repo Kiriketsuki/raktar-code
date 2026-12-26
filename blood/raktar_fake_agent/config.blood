@@ -1,0 +1,89 @@
+namespace raktar_fake_agent
+
+priv struct Options {
+    scenario: str = "basic",
+    script: str = "",
+    log: str = "",
+    case_name: str = "",
+    outside: str = "",
+}
+
+priv fn options() -> Options needs { std.sys.Env } fails { Invalid } {
+    let config = Options {
+        scenario: std.sys.Env.var_non_empty("RAKTAR_FAKE_AGENT_SCENARIO") ?? "basic",
+        script: std.sys.Env.var_non_empty("RAKTAR_FAKE_AGENT_SCRIPT") ?? "",
+        log: std.sys.Env.var_non_empty("RAKTAR_FAKE_AGENT_LOG") ?? "",
+    }
+    let selected = false
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(arg) {
+        let .Some(value) = std.sys.Env.arg(i + 1) else { fail invalid("Missing option value") }
+        if value.is_empty() { fail invalid("Empty option value") }
+        if arg == "--script" || arg == "--scenario" {
+            if selected { fail invalid("Choose one scenario or script") }
+            selected = true
+        }
+        match arg {
+            "--scenario" => {
+                config.scenario = value.clone()
+                config.script = ""
+            },
+            "--script" => config.script = value.clone(),
+            "--log" => config.log = value.clone(),
+            "--case" => config.case_name = value.clone(),
+            "--outside" => config.outside = value.clone(),
+            _ => fail invalid("Unknown option"),
+        }
+        i += 2
+    }
+    if config.script.is_empty() && !config.case_name.is_empty() {
+        fail invalid("A case needs a script file")
+    }
+    config
+}
+
+priv fn load_peer(config: Options) -> Peer needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if config.script.is_empty() { return preset(config.scenario)? }
+    let source = try { std.sys.Fs.read_text(config.script)? } catch {
+        std.Malformed { .. } => fail invalid("The script must use UTF-8"),
+        _ => ?,
+    }
+    let cwd = std.sys.Fs.resolve(".")?
+    let outside = if !config.outside.is_empty() { config.outside.clone() } else {
+        std.path.join(std.path.parent(cwd) ?? cwd.clone(), "outside")
+    }
+    parse_script(source, Context { case_name: config.case_name.clone(), project: cwd, outside })?
+}
+
+priv fn append_log(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() { return }
+    let file = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(file, "$line\n")
+    let closed = try std.sys.Fs.close(move file)
+    if written is .Err(e) {
+        if closed is .Err(_) { fail std.sys.io(.Invalid, "write and close log") }
+        fail e.clone()
+    }
+    if closed is .Err(e) { fail e.clone() }
+}
+
+priv fn log_start(path: str, script_value: std.json.Value)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError }
+{
+    if path.is_empty() || !flag(script_value, "logStartup") { return }
+    let values = std.json.object()
+    if script_value.get_view("logEnv") is .Some(names) && names is .List { items } {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(name) && test_variable(name) {
+                let value = match std.sys.Env.var(name) {
+                    .Some(v) => std.json.Value.Str(v.clone()),
+                    .None => std.json.Value.Null,
+                }
+                values.push(name, value)
+            }
+        }
+    }
+    let vars = std.json.ObjectBuilder.finish(move values).encode()
+    let cwd = std.json.encode(std.sys.Fs.resolve(".")?)
+    append_log(path, "{\"cwd\":$cwd,\"env\":$vars}")?
+}

@@ -1,0 +1,137 @@
+namespace raktar_fake_agent
+
+const BAD_SCRIPT: u8 = 2
+const IO_FAILED: u8 = 10
+const QUEUE_SIZE: u64 = 2
+const NS_PER_MS: u64 = 1_000_000
+
+// A blocking read must not hold a timed message or hide a cancel behind a delay.
+priv fn read_lines(move out: std.sync.Sink<str>) -> u8 needs { std.sys.Stdio } {
+    defer std.sync.Sink.release(move out)
+    let frames = Frames {}
+    try {
+        while frames.read_line()? is .Some(line) {
+            if out.send(move line) is .Err(_) { return IO_FAILED }
+        }
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Could not read standard input at $path")
+            IO_FAILED
+        },
+    }
+}
+
+priv fn accept_line(mut peer: Peer, line: str, log: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, Invalid }
+{
+    if log.is_empty() { return peer.receive(line)? }
+    let parsed = try std.json.Value.parse(line)
+    if parsed is .Ok(_) { append_log(log, line)? }
+    peer.handle(parsed)?
+}
+
+priv fn pause(mut peer: Peer, inbox: std.sync.Channel<str>, log: str, ms: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Invalid }
+{
+    if peer.prompt_id.is_empty() {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+        return
+    }
+    let duration = ms * NS_PER_MS
+    let start = std.sys.Clock.now()
+    let closed = false
+    loop {
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= duration { return }
+        let remaining = duration - elapsed
+        if closed {
+            std.sys.Clock.sleep(std.time.Duration { ns: remaining.to_i64() })
+            return
+        }
+        match inbox.recv_timeout(remaining) {
+            .Err(.Timeout) => continue,
+            .Err(.Closed) => { closed = true },
+            .Ok(line) => {
+                accept_line(mut peer, line, log)?
+                if peer.prompt_id.is_empty() { return }
+                if peer.immediate is .Some(reply) {
+                    std.sys.Stdio.write_out("$reply\n")?
+                    peer.immediate = .None
+                }
+            },
+        }
+    }
+}
+
+priv fn drive(mut peer: Peer, inbox: std.sync.Channel<str>, log: str) -> Option<u8>
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, Invalid }
+{
+    loop {
+        match peer.next()? {
+            .Read => {
+                let line = try { inbox.recv()? } catch {
+                    std.sync.ChannelClosed { .. } => return .None,
+                }
+                accept_line(mut peer, line, log)?
+            },
+            .Line(line) => std.sys.Stdio.write_out("$line\n")?,
+            .Stderr(text) => std.sys.Stdio.write_err_bytes(text)?,
+            .Delay(ms) => pause(mut peer, inbox, log, ms)?,
+            .Sized(count) => sized_update(peer, count)?,
+            .Exit { code, partial } => {
+                if !partial.is_empty() { std.sys.Stdio.write_out(partial)? }
+                return .Some(code)
+            },
+        }
+    }
+}
+
+priv fn run_peer(mut peer: Peer, log: str) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Threads, std.sys.Process }
+{
+    let inbox = std.sync.Channel.new<str>(QUEUE_SIZE)
+    defer std.sync.Channel.release(move inbox)
+    match std.sys.Thread.spawn(inbox.sink(), std.sys.Thread.Options {}, read_lines) {
+        .Err(e) => {
+            std.sync.Sink.release(move e.arg)
+            std.sys.Stdio.eprintln("Could not start the input reader")
+            IO_FAILED
+        },
+        .Ok(reader) => {
+            let status: Option<u8> = try { drive(mut peer, inbox, log)? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Could not write a frame or log entry")
+                    .Some(IO_FAILED)
+                },
+                Invalid { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    .Some(BAD_SCRIPT)
+                },
+            }
+            // A scripted exit can occur while the client still holds stdin open.
+            if status is .Some(code) { std.sys.Process.exit(code) }
+            std.sys.Thread.join(move reader)
+        },
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Threads, std.sys.Process }
+{
+    try {
+        let config = options()?
+        let peer = load_peer(config)?
+        log_start(config.log, peer.script)?
+        run_peer(mut peer, config.log)
+    } catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln(message)
+            BAD_SCRIPT
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Could not load the script or open the log")
+            IO_FAILED
+        },
+    }
+}

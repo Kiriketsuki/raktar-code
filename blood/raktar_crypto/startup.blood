@@ -1,0 +1,33 @@
+namespace raktar_crypto
+
+pub const WINDOW_SECONDS: i64 = 43_200
+priv const STARTUP_DOMAIN: str = "raktar/startup/v1/"
+
+@derive(Copy, Eq)
+pub enum StartupError { EmptySecret }
+
+priv fn startup_message(window: i64) -> str {
+    "${STARTUP_DOMAIN}${window}"
+}
+
+pub fn startup_token(secret: str, now_secs: i64) -> str fails { StartupError } {
+    if secret.is_empty() { fail .EmptySecret }
+    let window = std.i64.div_floor(now_secs, WINDOW_SECONDS)
+    let tag = hmac_sha256(secret, startup_message(window))
+    defer std.mem.volatile_zero_slice(mut tag)
+    base64url(tag)
+}
+
+pub fn verify_startup_token(secret: str, candidate: str, now_secs: i64) -> bool {
+    if secret.is_empty() || candidate.len() != DIGEST_CHARS { return false }
+    let tag: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut tag)
+    let .Ok(count) = try std.enc.base64_decode_into(candidate, .UrlNoPad, mut tag) else { return false }
+    if count != DIGEST_BYTES { return false }
+    let window = std.i64.div_floor(now_secs, WINDOW_SECONDS)
+    // Run all three comparisons before combining the results to hide which window matched.
+    let current = hmac_sha256_verify(secret, startup_message(window), tag)
+    let previous = hmac_sha256_verify(secret, startup_message(window - 1), tag)
+    let next = hmac_sha256_verify(secret, startup_message(window + 1), tag)
+    current || previous || next
+}

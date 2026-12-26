@@ -1,0 +1,67 @@
+namespace raktar_crypto
+
+priv const COORD_BYTES: u64 = 32
+priv const COORD_CHARS: u64 = 43
+priv const Y_OFFSET: u64 = 33
+priv const POINT_BYTES: u64 = 65
+priv const UNCOMPRESSED: u8 = 0x04
+priv const CURVE: str = "P-256"
+priv const KEY_TYPE: str = "EC"
+
+// RFC 7638 requires this exact field order for the thumbprint.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PublicJwk {
+    crv: str,
+    kty: str,
+    x: str,
+    y: str,
+}
+
+// The caller owns the scalar and must wipe it after its last use.
+pub fn generate_key(mut key: [u8; 32]) needs { std.sys.Random } fails { std.os.Errno } {
+    errdefer std.mem.volatile_zero_slice(mut key)
+    loop {
+        let draw = entropy(COORD_BYTES)?
+        for i in 0..COORD_BYTES { key[i] = draw[i] }
+        std.mem.volatile_zero(mut draw[0..COORD_BYTES])
+        if tls.p256_scalar_valid(key) { break }
+        std.mem.volatile_zero_slice(mut key)
+    }
+}
+
+pub fn public_jwk(key: [u8; 32]) -> PublicJwk fails { ProofError } {
+    if !tls.p256_scalar_valid(key) { fail .WrongProof }
+    let point: [u8; 65] = [0; 65]
+    tls.p256_public_into(key, mut point)
+    PublicJwk {
+        crv: CURVE,
+        kty: KEY_TYPE,
+        x: base64url(point[1..Y_OFFSET]),
+        y: base64url(point[Y_OFFSET..POINT_BYTES]),
+    }
+}
+
+priv fn decode_point(jwk: PublicJwk) -> [u8; 65] fails { ProofError } {
+    if jwk.crv != CURVE || jwk.kty != KEY_TYPE { fail .WrongProof }
+    if jwk.x.len() != COORD_CHARS || jwk.y.len() != COORD_CHARS { fail .WrongProof }
+    let point: [u8; 65] = [0; 65]
+    point[0] = UNCOMPRESSED
+    let .Ok(x) = try std.enc.base64_decode_into(jwk.x, .UrlNoPad, mut point[1..Y_OFFSET]) else {
+        fail .WrongProof
+    }
+    let .Ok(y) = try std.enc.base64_decode_into(jwk.y, .UrlNoPad, mut point[Y_OFFSET..POINT_BYTES]) else {
+        fail .WrongProof
+    }
+    if x != COORD_BYTES || y != COORD_BYTES || !tls.ec_point_valid(.P256, point) { fail .WrongProof }
+    point
+}
+
+priv fn thumbprint(jwk: PublicJwk) -> str {
+    sha256_base64url(std.json.encode(jwk))
+}
+
+pub fn jwk_thumbprint(jwk: PublicJwk) -> str fails { ProofError } {
+    let _ = decode_point(jwk)?
+    thumbprint(jwk)
+}

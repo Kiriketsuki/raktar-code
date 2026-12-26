@@ -75,7 +75,7 @@ jobs:
           echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
-      - name: Fetch locked packages
+      - name: Fetch locked Blood packages
         working-directory: blood
         run: blood pkg fetch
       - name: Check Blood sources
@@ -95,9 +95,9 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests and 46 store tests.
+          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests, 53 crypto tests and 46 store tests.
           store_tests=46
-          expected_tests=$((22 + 2 + 44 + 80 + store_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + store_tests))
           run_tests() {
             local expected=$1
             shift
@@ -212,7 +212,7 @@ jobs:
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
-      - name: Fetch locked packages
+      - name: Fetch locked Blood packages
         working-directory: blood
         run: blood pkg fetch
       - name: Check and lint the Windows host package
@@ -249,6 +249,7 @@ jobs:
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44
           Test-BloodPackage raktar_wire 80
+          Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_store 46
       - name: Build capture on Windows
         working-directory: blood

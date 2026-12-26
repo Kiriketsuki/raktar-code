@@ -1,0 +1,199 @@
+namespace raktar_sessions
+
+test "scope names precede proof checks and code lookup" {
+    let state = invited()?
+    for names in [Vec.new<str>(), ["not-a-scope"]] {
+        let request = RemoteStart { invitation_code: CODE, url: START, scopes: .Some(names.clone()) }
+        let result = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        assert denied(result, .InvalidRequest, raktar_wire.BAD_SCOPE) && no_spend(result)
+    }
+    let missing = RemoteStart { invitation_code: "bad", url: START }
+    let refused = remote_session_start(state.clone(), NOW, missing, session_draw("remote"))
+    assert denied(refused, .Unauthenticated, raktar_wire.PROOF_REQUIRED) && no_spend(refused)
+    let bad = RemoteStart { proof: .Some("bad"), ..missing }
+    let wrong = remote_session_start(move state, NOW, bad, session_draw("remote"))
+    assert denied(wrong, .Unauthenticated, raktar_wire.WRONG_PROOF) && no_spend(wrong)
+}
+
+test "a wrong method address signature or digest leaves the code usable" {
+    let state = invited()?
+    let valid = sign(1, "POST", START, "start", NOW)?
+    for proof in [
+        sign(1, "GET", START, "start", NOW)?,
+        sign(1, "POST", RENEW, "start", NOW)?,
+        sign(1, "POST", START, "start", NOW, .Some(CODE))?,
+        "$valid!",
+        "",
+    ] {
+        let request = RemoteStart { invitation_code: CODE, url: START, proof: .Some(proof.clone()) }
+        let result = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        assert denied(result, .Unauthenticated, raktar_wire.WRONG_PROOF) && no_spend(result)
+    }
+    let wrong_route = RemoteStart { invitation_code: CODE, url: RENEW, proof: .Some(sign(1, "POST", RENEW, "r", NOW)?) }
+    let route = remote_session_start(move state, NOW, wrong_route, session_draw("remote"))
+    assert denied(route, .Unauthenticated, raktar_wire.WRONG_PROOF) && no_spend(route)
+}
+
+test "a proof may differ by exactly five minutes in either direction" {
+    let state = invited()?
+    for shift in [-301i64, -300, 300, 301] {
+        let proof = sign(1, "POST", START, "start", NOW + shift)?
+        let request = RemoteStart { invitation_code: CODE, url: START, proof: .Some(proof) }
+        let result = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        if shift == -301 || shift == 301 {
+            assert denied(result, .Unauthenticated, raktar_wire.PROOF_TIME_WINDOW) && no_spend(result)
+        } else {
+            assert result.reply is .Ok(_) && result.state.proofs.len() == 1
+        }
+    }
+}
+
+test "an invalid or expired invitation consumes no proof" {
+    let state = invited()?
+    for code in ["", "bad", SECOND_CODE] {
+        let request = start_request(code, 1, "fresh")?
+        let result = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        assert denied(result, .Unauthenticated, raktar_wire.INVALID_INVITATION) && no_spend(result)
+    }
+    let request = start_request(CODE, 1, "fresh")?
+    let expired = remote_session_start(move state, NOW + 300, request, session_draw("remote"))
+    assert denied(expired, .Unauthenticated, raktar_wire.INVALID_INVITATION)
+    assert expired.state.proofs.is_empty() && expired.updates.is_empty()
+}
+
+test "remote start accepts a typed code and grants only the distinct overlap" {
+    let state = invited()?
+    state.invitations[0].record.scopes = [.StateRead, .FilesRead]
+    let request = start_request(" abcd-2345 efgh ", 1, "start")?
+    request.scopes = .Some(["state-operate"])
+    let refused = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+    assert denied(refused, .InvalidRequest, raktar_wire.SCOPE_OUTSIDE_GRANT) && no_spend(refused)
+    request.scopes = .Some(["files-read", "bad", "files-read", "state-operate", "state-read"])
+    let started = remote_session_start(move state, NOW, request, session_draw("remote"))
+    let reply = started.reply?
+    assert reply.scopes.len() == 2 && reply.scopes[0] is .FilesRead && reply.scopes[1] is .StateRead
+    assert reply.token_expires_at == NOW + 3_600
+    assert started.state.sessions.len() == 2 && started.state.sessions[0].status is .Active
+    assert started.state.sessions[1].expires_at == NOW + 2_592_000
+    assert started.state.sessions[1].jkt is .Some(_) && started.close_sessions.is_empty()
+    assert started.state.invitations[0].status is .Spent && started.state.proofs.len() == 1
+    assert started.state.tokens[1].digest == raktar_crypto.sha256(reply.session_token)
+    assert started.updates.len() == 2 && started.updates[0].sequence == 4 && started.updates[1].sequence == 5
+    assert started.updates[0].change is .InvitationRemoved(id) && id == "offer"
+    assert started.updates[1].change is .SessionAdded(row) && row.device_kind is .Unknown
+}
+
+test "omitted scopes keep the invitation order and a lost reply does not restore its code" {
+    let state = invited()?
+    state.invitations[0].record.scopes = [.FilesRead, .StateRead]
+    let request = start_request(CODE, 1, "start")?
+    let started = remote_session_start(move state, NOW, request, session_draw("remote"))
+    assert started.reply is .Ok(reply) && reply.scopes.len() == 2 && reply.scopes[0] is .FilesRead
+    let retry = start_request(CODE, 1, "retry")?
+    let again = remote_session_start(move started.state, NOW, retry, session_draw("other"))
+    assert denied(again, .Unauthenticated, raktar_wire.INVALID_INVITATION)
+    assert again.state.sessions.len() == 2 && again.state.proofs.len() == 1 && again.updates.is_empty()
+}
+
+test "a replay spends a fresh invitation before refusal even across restart" {
+    let first = remote()?
+    let _ = first.reply?
+    let second = invitation(move first.state, "two", SECOND_CODE)
+    let third = invitation(move second.state, "three", THIRD_CODE)
+    let request = start_request(SECOND_CODE, 1, "start-remote")?
+    let replay = remote_session_start(move third.state, NOW, request, session_draw("second"))
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.sessions.len() == 2 && replay.state.invitations[1].status is .Spent
+    assert replay.updates.len() == 1 && replay.updates[0].change is .InvitationRemoved(id) && id == "two"
+    let retry = start_request(SECOND_CODE, 1, "retry")?
+    let bad = remote_session_start(move replay.state, NOW, retry, session_draw("second"))
+    assert denied(bad, .Unauthenticated, raktar_wire.INVALID_INVITATION)
+    let state = restart(move bad.state, NOW + 1)
+    let next = start_request(THIRD_CODE, 1, "retry")?
+    let accepted = remote_session_start(move state, NOW + 1, next, session_draw("third"))
+    assert accepted.reply is .Ok(_) && accepted.state.sessions.len() == 3
+    assert accepted.state.proofs.len() == 2
+}
+
+test "a concurrent revoke of other sessions keeps the code spent without opening a session" {
+    let state = invited()?
+    let request = start_request(CODE, 1, "start")?
+    let race = remote_session_start(move state, NOW, request, session_draw("remote"), .RevokeOthers)
+    assert denied(race, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+    assert race.state.sessions.len() == 1 && race.state.invitations[0].status is .Spent
+    assert race.state.proofs.len() == 1 && race.updates.len() == 1
+    assert race.updates[0].change is .InvitationRemoved(_)
+}
+
+test "client detail checks trim text and retain joiners and the observed address" {
+    let request = start_request(CODE, 1, "start")?
+    request.label = .Some("  A\u{200d}B ")
+    request.operating_system = .Some(" Linux\t")
+    request.device_kind = .Some("mobile")
+    request.ip_address = .Some("192.0.2.1")
+    let start = remote_session_start(invited()?, NOW, request, session_draw("remote"))
+    let _ = start.reply?
+    let view = access_snapshot(start.state, NOW, "desktop")?
+    let row = view.sessions[1]
+    assert row.label == .Some("A\u{200d}B") && row.operating_system == .Some("Linux")
+    assert row.ip_address == .Some("192.0.2.1") && row.device_kind is .Mobile
+    assert row.kind == "remote session" && !row.current && !row.connected
+    let max_text = std.text.repeat("a", 256)
+    request.label = .Some(max_text.clone())
+    request.operating_system = .Some(max_text)
+    assert remote_session_start(invited()?, NOW, request, session_draw("remote")).reply is .Ok(_)
+}
+
+test "bad client details leave the proof and invitation available" {
+    let state = invited()?
+    let request = start_request(CODE, 1, "start")?
+    for value in [" ", "a\nb", "a\u{202e}b", "a\u{2066}b", "a\u{0085}b", std.text.repeat("x", 257)] {
+        request.label = .Some(value.clone())
+        let label = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        assert label.reply is .Err(e) && e.tag is .InvalidRequest && no_spend(label)
+        request.label = .None
+        request.operating_system = .Some(value.clone())
+        let os = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+        assert os.reply is .Err(e) && e.tag is .InvalidRequest && no_spend(os)
+        request.operating_system = .None
+    }
+    request.device_kind = .Some("watch")
+    let kind = remote_session_start(move state, NOW, request, session_draw("remote"))
+    assert kind.reply is .Err(e) && e.tag is .InvalidRequest && no_spend(kind)
+}
+
+test "a desktop replacement leaves a remote session active" {
+    let started = remote()?
+    let remote_token = started.reply?.session_token
+    let startup = raktar_crypto.startup_token(SECRET, NOW)?
+    let next = session_start(move started.state, NOW, SECRET, startup, session_draw("second"))
+    assert next.state.sessions[1].status is .Active
+    let call = signed_request(remote_token, 1, COMMANDS, "after-replacement")?
+    let result = authenticate(move next.state, NOW, call, "POST", .Some(.StateRead))
+    assert result.reply is .Ok(_) && result.state.proofs.len() == 2
+}
+
+test "a client detail fault cannot mask the proof or invitation checks" {
+    let state = invited()?
+    let request = RemoteStart { url: START, invitation_code: "bad", label: .Some(" ") }
+    let missing = remote_session_start(state.clone(), NOW, request, session_draw("remote"))
+    assert denied(missing, .Unauthenticated, raktar_wire.PROOF_REQUIRED) && no_spend(missing)
+    request.proof = .Some(sign(1, "POST", START, "id", NOW)?)
+    let bad = remote_session_start(move state, NOW, request, session_draw("remote"))
+    assert denied(bad, .Unauthenticated, raktar_wire.INVALID_INVITATION) && no_spend(bad)
+}
+
+test "a repeated proof only spends a code after a valid scope overlap" {
+    let first = remote()?
+    let offer = invitation(move first.state, "second", SECOND_CODE)
+    offer.state.invitations[1].record.scopes = [.StateRead]
+    let request = start_request(SECOND_CODE, 1, "start-remote")?
+    request.scopes = .Some(["files-read"])
+    let mismatch = remote_session_start(move offer.state, NOW, request, session_draw("second"))
+    assert denied(mismatch, .InvalidRequest, raktar_wire.SCOPE_OUTSIDE_GRANT)
+    assert mismatch.state.invitations[1].status is .Open && mismatch.updates.is_empty()
+    request.scopes = .Some(["state-read"])
+    let replay = remote_session_start(move mismatch.state, NOW, request, session_draw("second"))
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.invitations[1].status is .Spent && replay.state.proofs.len() == 1
+}

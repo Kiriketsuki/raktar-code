@@ -1,0 +1,84 @@
+namespace raktar_host
+
+pub const AGENT_LIMIT: u64 = 16_777_216
+pub const CONTROL_LIMIT: u64 = 65_536
+
+@derive(Eq)
+pub enum Frame {
+    Message { text: str },
+    Timeout,
+    Closed,
+}
+
+priv struct Lines {
+    bytes: std.bytes.Bytes,
+    first: u64 = 0,
+    scanned: u64 = 0,
+    tail: u64 = 0,
+    limit: u64,
+}
+
+priv fn new_lines(limit: u64) -> Lines {
+    Lines { bytes: std.bytes.Bytes.new(), limit }
+}
+
+// Moving the tail after each short line makes a large batch quadratic.
+priv fn compact(mut input: Lines) {
+    if input.first == 0 { return }
+    input.bytes.consume(input.first)
+    input.scanned -= input.first
+    input.first = 0
+}
+
+// A final CR can be the first byte of a split line end.
+priv fn take_line(mut input: Lines) -> Option<str> fails { HostError } {
+    let size = input.bytes.len()
+    let end = std.bytes.find_byte(input.bytes.view_of(), input.scanned, size, '\n')
+    let has_cr = end > input.first && input.bytes.view_of()[end - 1] == '\r'
+    let stop = if has_cr { end - 1 } else { end }
+    if stop - input.first > input.limit { fail HostError.LineTooLong }
+    if end == size {
+        input.scanned = size
+        compact(mut input)
+        return .None
+    }
+    let text = try {
+        std.text.from_utf8_slice(input.bytes.view_range(input.first, stop))?
+    } catch {
+        std.Malformed { .. } => fail HostError.MalformedFrame,
+    }
+    input.first = end + 1
+    input.scanned = input.first
+    if input.first == size { compact(mut input) }
+    .Some(text)
+}
+
+priv fn finish_lines(mut input: Lines, control: bool) -> Frame fails { HostError } {
+    compact(mut input)
+    if input.bytes.len() > input.limit { fail HostError.LineTooLong }
+    if control && input.bytes.len() > 0 { fail HostError.MalformedFrame }
+    input.bytes.clear()
+    input.tail = 0
+    input.scanned = 0
+    .Closed
+}
+
+priv fn validate_object(text: str) fails { HostError } {
+    if text.len() > CONTROL_LIMIT { fail HostError.LineTooLong }
+    if text.contains("\n") || text.contains("\r") { fail HostError.MalformedFrame }
+    let doc = try {
+        std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject })?
+    } catch {
+        std.json.Bad { .. } => fail HostError.MalformedFrame,
+    }
+    if !(doc.root().kind() is .Object) { fail HostError.MalformedFrame }
+}
+
+pub fn control_line(text: str) -> str fails { HostError } {
+    validate_object(text)?
+    "$text\n"
+}
+
+pub fn write_control(text: str) needs { std.sys.Stdio } fails { HostError, std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe(control_line(text)?)?
+}

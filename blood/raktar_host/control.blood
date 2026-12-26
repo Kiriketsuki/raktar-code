@@ -1,0 +1,80 @@
+namespace raktar_host
+
+priv const STDIN: i32 = 0
+priv const POLL_INVALID: i16 = 32
+priv const CONTROL_CHUNK: u64 = 8192
+
+pub struct ControlInput {
+    priv lines: Lines,
+    priv closed: bool = false,
+}
+
+pub fn ControlInput.new() -> ControlInput {
+    ControlInput { lines: new_lines(CONTROL_LIMIT) }
+}
+
+priv fn unix_ready(limit: Deadline) -> bool needs { Posix, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.os.PollFd { fd: STDIN, events: std.os.POLLIN, revents: 0 }
+    loop {
+        let ms = std.os.remaining_ms(limit.end_ns, now_ns())
+        let count = try {
+            Posix.poll(mut fd, std.ffi.CNfds.from_u64(1), ms)?
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR && !limit.is_expired() { continue }
+                fail std.sys.io_of(code, "launch pipe")
+            },
+        }
+        if count == 0 { fail std.sys.io(.TimedOut, "launch pipe") }
+        break fd.revents & POLL_INVALID == 0
+    }
+}
+
+priv fn windows_ready(limit: Deadline) -> bool needs { Win, std.sys.Clock } fails { std.sys.IoError } {
+    let handle = Win.standard(STD_INPUT_HANDLE)
+    if handle == 0 || handle == WIN_INVALID { return false }
+    loop {
+        let count: u32 = 0
+        if Win.peek(handle, 0, 0, 0, mut count, 0) == 0 {
+            let code = Win.last_error()
+            if code == INVALID_HANDLE || code == BROKEN_PIPE || code == PIPE_DISCONNECTED { return false }
+            fail std.sys.win_error_to_io(code, "launch pipe")
+        }
+        if count > 0 { return true }
+        if limit.is_expired() { fail std.sys.io(.TimedOut, "launch pipe") }
+        sleep_ns(std.num.min(limit.remaining_ns(), POLL_NS))
+    }
+}
+
+priv fn launch_ready(limit: Deadline) -> bool
+    needs { NativeIO, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if std.sys.Stdio.is_tty(STDIN) { return false }
+    if std.os.target() is .Windows { return windows_ready(limit)? }
+    if std.os.target() is .Linux | .MacOs { return unix_ready(limit)? }
+    fail std.sys.io(.Invalid, "launch pipe")
+}
+
+pub fn ControlInput.read_within(mut input: ControlInput, timeout_ns: u64) -> Frame
+    needs { NativeIO, std.sys.Stdio, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let limit = Deadline.after(timeout_ns)
+    let polled = false
+    loop {
+        if take_line(mut input.lines)? is .Some(text) {
+            validate_object(text)?
+            return .Message(text)
+        }
+        if input.closed { return finish_lines(mut input.lines, true)? }
+        if polled && limit.is_expired() { return .Timeout }
+        let ready = try {
+            launch_ready(limit)?
+        } catch {
+            e => if e.kind is .TimedOut { return .Timeout } else { fail e },
+        }
+        input.closed = !ready || std.sys.Stdio.read_in_max(mut input.lines.bytes, CONTROL_CHUNK)? == 0
+        polled = true
+    }
+}

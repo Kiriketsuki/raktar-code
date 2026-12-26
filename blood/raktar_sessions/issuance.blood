@@ -1,0 +1,54 @@
+namespace raktar_sessions
+
+// A caller supplies fresh material before the writer enters a deterministic transition.
+pub struct FreshToken {
+    priv value: str
+}
+
+pub struct FreshSession {
+    priv id: str
+    priv token: FreshToken
+}
+
+pub struct FreshInvitation {
+    priv id: str
+    priv code: str
+}
+
+pub fn FreshToken.generate() -> FreshToken needs { std.sys.Random } fails { std.os.Errno } {
+    FreshToken { value: raktar_crypto.random_token()? }
+}
+
+pub fn FreshSession.generate() -> FreshSession needs { std.sys.Random } fails { std.os.Errno } {
+    FreshSession { id: raktar_crypto.uuid_v4()?.text(), token: FreshToken.generate()? }
+}
+
+pub fn FreshInvitation.generate() -> FreshInvitation needs { std.sys.Random } fails {
+    std.os.Errno, raktar_crypto.InvitationError,
+} {
+    FreshInvitation { id: raktar_crypto.uuid_v4()?.text(), code: raktar_crypto.invitation_code()? }
+}
+
+priv fn fresh_digest(state: AccessState, token: FreshToken) -> [u8; 32] fails { raktar_wire.ErrorPayload } {
+    let digest = raktar_crypto.sha256(token.value)
+    for entry in state.tokens {
+        if raktar_crypto.ct_eq_fixed(digest, entry.digest) { fail internal_error() }
+    }
+    for entry in state.passes {
+        if raktar_crypto.ct_eq_fixed(digest, entry.digest) { fail internal_error() }
+    }
+    digest
+}
+
+priv fn new_token(
+    state: AccessState, id: str, token: FreshToken, end: i64,
+) -> SessionToken fails { raktar_wire.ErrorPayload } {
+    SessionToken { digest: fresh_digest(state, token)?, access_session_id: id.clone(), expires_at: end }
+}
+
+priv fn add_session(mut changes: Changes, move session: Session, move token: SessionToken) {
+    let record = session_record(session, "")
+    changes.state.sessions.push(move session)
+    changes.state.tokens.push(move token)
+    emit(mut changes, .SessionAdded(record))
+}

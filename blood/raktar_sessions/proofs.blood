@@ -1,0 +1,51 @@
+namespace raktar_sessions
+
+priv const SCHEME_SEPARATOR: str = "://"
+
+// Use the observed address. Only the query and fragment lie outside the signed target.
+priv fn proof_target(
+    method: str, url: str, route: Option<raktar_wire.Route>,
+) -> raktar_crypto.ProofTarget fails { raktar_wire.ErrorPayload } {
+    let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
+    let address: view str = url[..end]
+    if route is .Some(expected) {
+        let .Ok(scheme) = try address.find(SCHEME_SEPARATOR) else { fail unauthenticated(raktar_wire.WRONG_PROOF) }
+        let path = address.find_byte_in(scheme + SCHEME_SEPARATOR.len(), end, '/')
+        let .Ok(actual) = try raktar_wire.match_route(method, address[path..end]) else {
+            fail unauthenticated(raktar_wire.WRONG_PROOF)
+        }
+        if actual.route != expected { fail unauthenticated(raktar_wire.WRONG_PROOF) }
+    }
+    raktar_crypto.ProofTarget { htm: method.clone(), htu: address.to_owned() }
+}
+
+priv fn verify(
+    compact: str, method: str, url: str, route: Option<raktar_wire.Route>,
+    now_seconds: i64, binding: raktar_crypto.ProofBinding,
+) -> raktar_crypto.VerifiedProof fails { raktar_wire.ErrorPayload } {
+    let target = proof_target(method, url, route)?
+    try { raktar_crypto.verify_proof(compact, target, now_seconds, binding)? } catch {
+        raktar_crypto.ProofError.WrongProof => fail unauthenticated(raktar_wire.WRONG_PROOF)
+        raktar_crypto.ProofError.ProofTimeWindow => fail unauthenticated(raktar_wire.PROOF_TIME_WINDOW)
+        raktar_crypto.ProofError.RenewalKeyMismatch => fail unauthenticated(raktar_wire.INVALID_SESSION)
+    }
+}
+
+priv fn spend_proof(mut state: AccessState, jti: str, now_seconds: i64) fails { raktar_wire.ErrorPayload } {
+    let id = raktar_crypto.sha256_base64url(jti)
+    if state.proofs.lookup(id) is .Some(used_at) && proof_retained(used_at, now_seconds) {
+        fail unauthenticated(raktar_wire.PROOF_REPLAYED)
+    }
+    state.proofs.insert(move id, now_seconds)
+}
+
+priv fn protected_proof(
+    mut state: AccessState, now_seconds: i64, index: u64, proof: Option<str>,
+    credential: str, method: str, url: str, route: Option<raktar_wire.Route>,
+) fails { raktar_wire.ErrorPayload } {
+    let .Some(key) = state.sessions[index].jkt else { return }
+    let .Some(compact) = proof else { fail unauthenticated(raktar_wire.WRONG_PROOF) }
+    let binding = raktar_crypto.ProofBinding.Protected { jkt: key.clone(), credential: credential.clone() }
+    let verified = verify(compact, method, url, route, now_seconds, binding)?
+    spend_proof(mut state, verified.jti, now_seconds)?
+}

@@ -25,7 +25,7 @@ priv enum Violation {
     TestOnly { name: str, target: str },
     ForbiddenModule { path: str, at: u64, module: str },
     Effect { path: str, at: u64, word: str },
-    ForeignDeclaration { path: str, at: u64, word: str },
+    Foreign { path: str, at: u64, word: str },
     Needs { path: str, at: u64 },
     Provide { path: str, at: u64 },
 }

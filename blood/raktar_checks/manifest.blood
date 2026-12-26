@@ -55,7 +55,10 @@ priv fn external_source(doc: Document, dep: Map<str, u64>, name: str) -> bool fa
     let .Some(at) = dep.lookup("source") else { return false }
     if token(doc, at) != "." { fail invalid(doc, "source") }
     match token(doc, at + 1) {
-        "Workspace" => false,
+        "Workspace" | "Blood" => {
+            tag_value(doc, at, "source")?
+            token(doc, at + 1) == "Blood"
+        },
         "Path" => {
             let record = fields(doc, at + 1, "Path")?
             let path = text_field(doc, record, "path")?
@@ -64,7 +67,10 @@ priv fn external_source(doc: Document, dep: Map<str, u64>, name: str) -> bool fa
             }
             false
         },
-        "Blood" | "Git" => true,
+        "Git" => {
+            let _ = fields(doc, at + 1, "Git")?
+            true
+        },
         _ => fail invalid(doc, "source"),
     }
 }

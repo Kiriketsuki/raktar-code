@@ -1,0 +1,98 @@
+namespace raktar_checks
+
+const CHECK_LIMIT_NS: u64 = 15_000_000_000
+
+priv struct Sample {
+    name: str,
+    body: str,
+    fields: str = EMPTY_CAPS,
+    tests: bool = false,
+}
+
+priv enum Expectation { Accepted, Rejected(str) }
+
+priv struct Evidence {
+    output: std.sys.Output,
+    inspection: std.Result<(), Violation>,
+}
+
+priv fn stage(root: str, samples: Vec<Sample>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for sample in samples {
+        let name = sample.name
+        names.push(name.clone())
+        let dir = "$root/$name"
+        std.sys.Fs.make_dir_all(dir)?
+        let manifest = "Package { name: \"$name\", ${sample.fields} }"
+        std.sys.write_text("$dir/package.blood", manifest)?
+        let file = if sample.tests { "sample_tests.blood" } else { "sample.blood" }
+        std.sys.write_text("$dir/$file", "namespace $name\n${sample.body}")?
+    }
+    let workspace = "Workspace { members: ${std.json.encode(names)}, toolchain: \"$TOOLCHAIN\" }"
+    std.sys.write_text("$root/workspace.blood", workspace)?
+}
+
+priv fn compiler_path() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let windows = std.os.target() is .Windows
+    let flavor = if windows { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    let program = if windows { "blood.exe" } else { "blood" }
+    let .Some(path) = std.sys.which_for(flavor, program, .BinaryOnly) else {
+        fail std.sys.io(std.sys.IoKind.NotFound, program)
+    }
+    path
+}
+
+priv fn compiler_settings(base: str) -> Vec<str> needs { std.sys.Env } {
+    let settings: Vec<str> = [
+        "BLOOD_DB=$base/db", "BLOOD_CACHE_DIR=$base/cache", "BLOOD_NO_VERDICT_CACHE=1",
+        "BLOOD_JOBS=1", "BLOOD_THREADS=1", "BLOOD_OFFLINE=1",
+    ]
+    for key in ["PATH", "HOME", "TMPDIR", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"] {
+        if std.sys.Env.var(key) is .Some(value) { settings.push("$key=$value") }
+    }
+    settings
+}
+
+priv fn collect_evidence(base: str, samples: Vec<Sample>) -> Evidence
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let root = "$base/workspace"
+    std.sys.Fs.make_dir_all("$base/db")?
+    std.sys.Fs.make_dir_all("$base/cache")?
+    stage(root, samples)?
+    let cmd = std.sys.command(compiler_path()?)
+    std.sys.arg(mut cmd, "check")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.timeout(mut cmd, CHECK_LIMIT_NS)
+    cmd.env = .Some(compiler_settings(base))
+    let output = std.sys.Process.run_status(cmd)?
+    Evidence { output, inspection: try inspect(root) }
+}
+
+priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { std.r#test.Asserts } {
+    let log = "${output.stdout}\n${output.stderr}"
+    std.r#test.assert_msg(!output.timed_out, "The compiler timed out.")
+    match expected {
+        .Accepted => std.r#test.assert_msg(output.status is .Code { code: 0 } && log.contains("ok: check"), log),
+        .Rejected(reason) => {
+            std.r#test.assert_msg(output.status is .Code { code: 1 }, "Expected a compiler rejection for $reason")
+            std.r#test.assert_msg(log.contains(reason), "Expected $reason\n$log")
+            for other in ["unbound_name", "type_mismatch", "syntax_error", "parse_error"] {
+                std.r#test.assert_msg(!log.contains(other), log)
+            }
+        },
+    }
+}
+
+priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> std.Result<(), Violation>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("workspace-guard")?
+    // Close the store before propagating a staging error or asserting a diagnostic.
+    let outcome = try collect_evidence(temp.path(), samples)
+    std.r#test.TempDir.close(move temp)?
+    let evidence = match outcome {
+        .Ok(result) => result,
+        .Err(error) => fail error,
+    }
+    check_diagnostic(evidence.output, expected)
+    evidence.inspection
+}

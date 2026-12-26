@@ -44,7 +44,7 @@ priv fn scan_directory(pkg: PackageInfo, dir: str, top: bool)
             scan_directory(pkg, path, false)?
         } else if entry.name.ends_with(".blood") && !(top && entry.name == "package.blood") {
             let doc = read_document(path)?
-            check_source(pkg, path, doc.tokens)?
+            check_source(pkg, path, move doc.tokens)?
         }
     }
 }

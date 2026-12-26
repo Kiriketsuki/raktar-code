@@ -167,3 +167,37 @@ test "malformed manifest fields cannot hide a violation" {
         }
     }
 }
+
+test "known optional fields must have the expected types" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host"])?
+        let fields: Vec<str> = [
+            "version: []", "entry: []", "src: []", "caps: false", "test_caps: false",
+            "ffi: []", "ffi: Ffi { symbols: true }", "batches: false", "unloaded: [false]",
+            "grants: true", "trust: []", "toolchain: []", "caps: [\"Fs\"]",
+            "deps: [Dep { name: \"raktar_paths\", allow_ffi: [] }]",
+            "deps: [Dep { name: \"other\", source: .Git { url: [] } }]",
+            "ffi: Ffi { common: Link { libs: false } }",
+            "batches: [Batch { name: \"tests\", marks: [\"Test\"] }]",
+            "grants: [Grant { via: false, caps: [.Clock] }]",
+            "test_caps: [.[]]", "trust: .[]",
+        ]
+        for field in fields {
+            let body = "Package { name: \"raktar_host\", $field }"
+            std.sys.write_text("$FIXTURE/raktar_host/package.blood", body)?
+            assert (try inspect(FIXTURE)) is .Err(.Manifest { .. })
+        }
+    }
+}
+
+test "typed batch and link settings remain valid" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host"])?
+        write_package("raktar_host", r#"
+            caps: [.Process], test_caps: [.Fs],
+            batches: [Batch { name: "tests", marks: [.Test], include: ["raktar_host/*_tests.blood"] }],
+            ffi: Ffi { common: Link { libs: [] } },
+        "#)?
+        inspect(FIXTURE)?
+    }
+}

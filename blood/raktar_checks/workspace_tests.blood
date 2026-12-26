@@ -164,6 +164,16 @@ test "a cycle takes precedence over the forbidden edge" {
     }
 }
 
+test "a disconnected two package cycle fails" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages", "raktar_core", "raktar_git", "raktar_paths"])?
+        with_import("raktar_core", "deps", "raktar_messages")?
+        with_import("raktar_git", "deps", "raktar_paths")?
+        with_import("raktar_paths", "deps", "raktar_git")?
+        assert (try inspect(FIXTURE)) is .Err(.Cycle { name: "raktar_git" })
+    }
+}
+
 test "the full architecture graph includes both slices and has no cycles" {
     let pending: Vec<str> = [
         "raktar_app", "raktar_server", "raktar_tool_helper", "raktar_fake_agent", "raktar_checks",

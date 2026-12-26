@@ -32,17 +32,29 @@ priv fn effect(word: str, next: str) -> bool {
     }
 }
 
+// A path can continue after any number of closing parentheses.
+priv fn following(tokens: Vec<Token>, i: u64) -> u64 {
+    let next = i + 1
+    while next < tokens.len() && tokens[next].text == ")" { next += 1 }
+    next
+}
+
+priv fn keyword(t: Token, word: str) -> bool {
+    !t.raw && t.text == word
+}
+
 priv fn check_pure_token(path: str, tokens: Vec<Token>, i: u64) fails { Violation } {
     let word = tokens[i].text
     let at = tokens[i].at
-    if word == "extern" || (i > 0 && tokens[i - 1].text == "@" && native_attribute(word)) {
-        fail Violation.ForeignDeclaration { path: path.clone(), at, word: word.clone() }
+    if keyword(tokens[i], "extern") || (i > 0 && tokens[i - 1].text == "@" && native_attribute(word)) {
+        fail Violation.Foreign { path: path.clone(), at, word: word.clone() }
     }
-    if word == "needs" { fail Violation.Needs { path: path.clone(), at } }
-    if word == "provide" { fail Violation.Provide { path: path.clone(), at } }
-    let next = if i + 1 < tokens.len() { tokens[i + 1].text.clone() } else { "" }
+    if keyword(tokens[i], "needs") { fail Violation.Needs { path: path.clone(), at } }
+    if keyword(tokens[i], "provide") { fail Violation.Provide { path: path.clone(), at } }
+    let after = following(tokens, i)
+    let next = if after < tokens.len() { tokens[after].text.clone() } else { "" }
     if next == "." && (word == "std" || word == "pkg") {
-        let module = if i + 2 < tokens.len() { tokens[i + 2].text.clone() } else { "" }
+        let module = if after + 1 < tokens.len() { tokens[after + 1].text.clone() } else { "" }
         if word == "pkg" || !audited(module) {
             fail Violation.ForbiddenModule { path: path.clone(), at, module: "$word.$module" }
         }
@@ -59,17 +71,22 @@ priv fn declares(deps: Vec<Dependency>, name: str) -> bool {
     false
 }
 
-priv fn check_source(pkg: PackageInfo, path: str, tokens: Vec<Token>) fails { Violation } {
+priv fn check_source(pkg: PackageInfo, path: str, move tokens: Vec<Token>) fails { Violation } {
     let allowed = allowed_imports(pkg.name)?
     let restricted = pure(pkg.name)
-    for i in 0..tokens.len() {
-        if restricted { check_pure_token(path, tokens, i)? }
-        let word = tokens[i].text
+    let code = index_code(path, move tokens)?
+    let scopes = source_scopes(code)
+    for i in 0..code.tokens.len() {
+        if restricted { check_pure_token(path, code.tokens, i)? }
+        let word = code.tokens[i].text
         if word == pkg.name || (!trial(word) && !word.starts_with("raktar_")) { continue }
-        let declared = i > 0 && tokens[i - 1].text == "namespace"
-        let qualified = i + 1 < tokens.len() && tokens[i + 1].text == "."
+        let range_end = i > 1 && at_word(code, i - 2, ".")
+        if i > 0 && at_word(code, i - 1, ".") && !range_end { continue }
+        let declared = i > 0 && at_word(code, i - 1, "namespace")
+        let qualified = at_word(code, following(code.tokens, i), ".")
         if declared || qualified {
-            let test_dep = declares(pkg.test_deps, word)
+            if !declared && shadowed(scopes, word, i) { continue }
+            let test_dep = test_context(scopes, i) && declares(pkg.test_deps, word)
             check_target(pkg.name, word, test_dep, allowed)?
             if declared || (!test_dep && !declares(pkg.deps, word)) {
                 fail Violation.Import { name: pkg.name.clone(), target: word.clone() }

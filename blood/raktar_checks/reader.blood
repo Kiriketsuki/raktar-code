@@ -46,12 +46,55 @@ priv fn fields(doc: Document, start: u64, kind: str) -> Map<str, u64> fails { Vi
     while token(doc, i) != "}" {
         let key = token(doc, i)
         if key == "" || token(doc, i + 1) != ":" || result.contains(key) { fail invalid(doc, key) }
+        validate_type(doc, key, i + 2)?
         result.insert(key, i + 2)
         i = after_value(doc, i + 2)?
         if token(doc, i) == "," { i += 1 }
     }
     if start == 0 && i + 1 != doc.tokens.len() { fail invalid(doc, kind) }
     result
+}
+
+priv fn quoted_value(doc: Document, at: u64, key: str) fails { Violation } {
+    if !string_literal(token(doc, at)) { fail invalid(doc, key) }
+}
+
+priv fn tag_value(doc: Document, at: u64, key: str) fails { Violation } {
+    let tag = token(doc, at + 1)
+    if token(doc, at) != "." || !std.text.is_ascii_upper(byte_at(tag, 0)) || token(doc, at + 2) == "{" {
+        fail invalid(doc, key)
+    }
+}
+
+priv fn validate_type(doc: Document, key: str, at: u64) fails { Violation } {
+    match key {
+        "name" | "version" | "entry" | "src" | "toolchain" | "url" | "path" | "rev" | "tag" |
+        "branch" => quoted_value(doc, at, key)?,
+        "allow_ffi" => {
+            if !(token(doc, at) is "true" | "false") { fail invalid(doc, key) }
+        },
+        "trust" => tag_value(doc, at, key)?,
+        "caps" | "test_caps" | "marks" => {
+            for item in elements(doc, at)? {
+                tag_value(doc, item, key)?
+            }
+        },
+        "default" | "unloaded" | "symbols" | "allow_callbacks" | "via" | "include" | "exclude" |
+        "c_sources" | "include_dirs" | "c_flags" | "libs" | "lib_dirs" | "frameworks" | "ld_flags" => {
+            for item in elements(doc, at)? {
+                quoted_value(doc, item, key)?
+            }
+        },
+        "grants" | "batches" => {
+            let kind = if key == "grants" { "Grant" } else { "Batch" }
+            for item in elements(doc, at)? {
+                let _ = fields(doc, item, kind)?
+            }
+        },
+        "ffi" => { let _ = fields(doc, at, "Ffi")? },
+        "common" | "macos" | "linux" | "windows" => { let _ = fields(doc, at, "Link")? },
+        _ => (),
+    }
 }
 
 priv fn elements(doc: Document, start: u64) -> Vec<u64> fails { Violation } {

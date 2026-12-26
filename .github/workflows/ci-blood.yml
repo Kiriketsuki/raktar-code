@@ -89,9 +89,9 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests and 42 workspace guards.
-          expected_tests=66
-          expected_guards=42
+          # Linux runs 22 capture tests, two group signal tests and 64 workspace guards.
+          expected_tests=88
+          expected_guards=64
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -248,7 +248,7 @@ jobs:
               throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 42
+          Test-BloodPackage raktar_checks 64
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
       - name: Build capture on Windows

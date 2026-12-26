@@ -53,9 +53,19 @@ test "pure code rejects host modules in production and test files" {
             "sys", "os", "fs", "io", "net", "time", "clock", "perf", "rand", "random", "sync",
             "task", "tasks", "thread", "process", "ffi", "crypto", "uuid", "Unsafe", "sim",
         ]
+        for module in modules {
+            assert !audited(module)
+        }
+        let bodies: Vec<str> = [
+            CLOCK_CALL,
+            "pub fn tick() -> u64 { std.perf.now_ns() }",
+            "pub fn thread() -> u64 { std.perf.thread_id() }",
+            "pub fn target() -> u8 { std.os.target_os() }",
+            "pub fn width() -> u64 { std.tasks.Tasks.width() }",
+        ]
         for name in ["raktar_messages", "raktar_core"] {
-            for module in modules {
-                source(name, "priv fn bad() { std . $module.call() }")?
+            for body in bodies {
+                source(name, body)?
                 assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
             }
             source(name, "")?
@@ -66,12 +76,11 @@ test "pure code rejects host modules in production and test files" {
 test "pure code rejects anonymous effects and entropy" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
-        let calls: Vec<str> = [
-            "Random.Live", "dbg(1)", "fork { work() }", "Mutex.new()", "Tasks.width()",
-            "scope { action() }", "race_ok { a(), b() }", "par_map(xs, f)", "with_timeout(d) {}",
-        ]
-        for call in calls {
-            source("raktar_core", "priv fn bad() { $call }")?
+        for name in ["Random", "Tasks", "fork", "scope", "race_ok", "par_map", "with_timeout"] {
+            assert effect(name, "(")
+        }
+        for body in ["pub fn trace(x: u64) -> u64 { dbg(x) }", "pub fn shared() -> Mutex<u64> { Mutex.new(1u64) }"] {
+            source("raktar_core", body)?
             assert (try inspect(FIXTURE)) is .Err(.Effect { .. })
         }
     }
@@ -80,8 +89,9 @@ test "pure code rejects anonymous effects and entropy" {
 test "pure modules cannot supply entropy or read a file descriptor" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
-        for call in ["std.json.decode_secure_map(s)", "bytes.read_from_fd(fd, n)", "Vec.read_at(mut v, fd, at, n)"] {
-            source("raktar_core", "priv fn bad() { $call }")?
+        assert effect("read_from_fd", "(")
+        for body in [SECURE_MAP, READ_AT] {
+            source("raktar_core", body)?
             assert (try inspect(FIXTURE)) is .Err(.Effect { .. })
         }
     }
@@ -90,13 +100,16 @@ test "pure modules cannot supply entropy or read a file descriptor" {
 test "pure code rejects native declarations and callbacks" {
     provide { std.sys.MemFs } {
         fixture(["raktar_messages"])?
+        for word in ["extern", "ffi", "c_fn", "export", "objc", "indirect", "intrinsic"] {
+            assert native_attribute(word)
+        }
         let declarations: Vec<str> = [
             r#"priv extern service Api { fn call() -> i32 = "call"; }"#,
-            "@extern", "@ffi", "@c_fn", "@export", "@objc", "@indirect", "@intrinsic",
+            r#"@export("hello") pub fn hello() -> i32 { 1 }"#,
         ]
         for declaration in declarations {
             source("raktar_messages", declaration)?
-            assert (try inspect(FIXTURE)) is .Err(.ForeignDeclaration { .. })
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
         }
     }
 }
@@ -104,9 +117,9 @@ test "pure code rejects native declarations and callbacks" {
 test "pure code cannot request or supply services" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
-        source("raktar_core", "priv fn bad() needs { Clock } {}")?
+        source("raktar_core", CLOCK_NEEDED)?
         assert (try inspect(FIXTURE)) is .Err(.Needs { .. })
-        source("raktar_core", "priv fn bad() { provide { Service } {} }")?
+        source("raktar_core", CLOCK_PROVIDER)?
         assert (try inspect(FIXTURE)) is .Err(.Provide { .. })
     }
 }
@@ -114,8 +127,10 @@ test "pure code cannot request or supply services" {
 test "pure code rejects external namespaces and raw identifiers" {
     provide { std.sys.MemFs } {
         fixture(["raktar_messages"])?
-        for call in ["pkg.http.get()", "r#std.r#sys.Clock.now()", "std // split\n .sys.Fs.read(path)"] {
-            source("raktar_messages", "priv fn bad() { $call }")?
+        let path = lex("path", "pkg.http")?
+        assert (try check_pure_token("path", path, 0)) is .Err(.ForbiddenModule { module: "pkg.http", .. })
+        for call in ["r#std.r#sys.Clock.now()", "std // split\n .perf.now_ns()"] {
+            source("raktar_messages", "pub fn tick() -> u64 { $call }")?
             assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
         }
     }
@@ -133,7 +148,7 @@ test "direct references must follow the package table" {
     provide { std.sys.MemFs } {
         fixture(["raktar_host", "raktar_core", "raktar_messages"])?
         for name in ["raktar_messages", "raktar_core"] {
-            source(name, "priv fn bad() { raktar_host.start() }")?
+            source(name, "pub fn fetch() -> u64 { raktar_host.sample() }")?
             assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_host", .. })
             source(name, "")?
         }
@@ -152,10 +167,10 @@ test "source references also require a declared dependency" {
 
 test "adapters and pure code cannot call trial packages" {
     provide { std.sys.MemFs } {
-        fixture(["raktar_paths", "raktar_core"])?
+        fixture(["raktar_paths", "raktar_core", "capture", "group_signal", "windows_host"])?
         for name in ["raktar_paths", "raktar_core"] {
             for trial in ["capture", "group_signal", "windows_host"] {
-                source(name, "priv fn bad() { $trial.run() }")?
+                source(name, "pub fn fetch() -> u64 { $trial.sample() }")?
                 assert (try inspect(FIXTURE)) is .Err(.Trial { .. })
             }
             source(name, "")?
@@ -163,10 +178,12 @@ test "adapters and pure code cannot call trial packages" {
     }
 }
 
-test "a broken literal cannot hide a forbidden call" {
+test "a broken literal or mismatched group fails closed" {
     provide { std.sys.MemFs } {
         fixture(["raktar_messages"])?
         source("raktar_messages", "const VALUE: str = \"broken\nstd.sys.Clock.now()")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        source("raktar_messages", "pub fn bad() { ([)] }")?
         assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
     }
 }

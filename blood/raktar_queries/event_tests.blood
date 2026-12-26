@@ -1,0 +1,170 @@
+namespace raktar_queries
+
+priv fn event(seq: i64) -> raktar_store.Event {
+    raktar_store.Event {
+        seq, event_id: "e$seq", command_id: .Some("command"), stream: "t",
+        stream_position: seq, event_type: "thread_retired", schema_version: 2,
+        occurred_at: 42, run_id: .None, turn_step_id: .None, payload: r#"{"thread_id":"t"}"#,
+    }
+}
+
+priv fn event_page(count: u64) -> raktar_store.EventPage {
+    let events: Vec<raktar_store.Event> = []
+    for i in 1..=count { events.push(event(i.to_i64())) }
+    raktar_store.EventPage { events, latest_sequence: count.to_i64(), replay_boundary: 0 }
+}
+
+test "range reads pass all filters to the store and preserve stream and environment positions" {
+    let store = TestStore { events: event_page(7).events }
+    store.events[1].stream = "unrelated"
+    store.events[2].command_id = .Some("different")
+    store.events[3].event_type = "thread_reactivated"
+    store.events[4].stream_position = 2
+    let filter = EventFilter {
+        after_seq: 1, end_seq: .Some(6), thread_id: .Some(" t "), event_type: .Some("thread_retired"),
+        command_id: .Some(" command "), limit: .Some(1),
+    }
+    let page = read_events(mut store, filter, .Internal)?
+    assert page.events.len() == 1 && page.events[0].event_sequence == 5
+    assert page.events[0].stream_position == 2 && page.events[0].payload is .ThreadRetired(_)
+    assert page.latest_sequence == 19 && page.replay_boundary == 3
+    assert store.last_filter is .Some(f) && f.end_seq == .Some(6) && f.limit == .Some(1)
+    assert latest_thread_sequence(mut store, "t")? == 7
+}
+
+test "empty and past end event reads report the current latest sequence" {
+    let empty = decode_events(event_page(0), .Client)?
+    assert empty.latest_sequence == 0 && empty.replay_boundary == 0 && empty.events.is_empty()
+    let store = TestStore { events: [event(1)] }
+    let past = read_events(mut store, EventFilter { after_seq: 20 }, .Client)?
+    assert past.events.is_empty() && past.latest_sequence == 19
+    assert read_events(mut store, EventFilter { limit: .Some(0) }, .Client)?.events.is_empty()
+    assert (try read_events(mut store, EventFilter { after_seq: -1 }, .Client)) is .Err(.InvalidRequest(_))
+    let mixed = EventFilter { thread_id: .Some("t"), stream: .Some("other") }
+    assert (try read_events(mut store, mixed, .Client)) is .Err(.InvalidRequest(_))
+}
+
+test "a store reply outside the requested stream or sequence range fails closed" {
+    let store = TestStore { events: [event(4)], ignore_filter: true }
+    let filter = EventFilter { stream: .Some("elsewhere") }
+    assert (try read_events(mut store, filter, .Client)) is .Err(.InvalidRecord)
+    assert (try read_replay(mut store, .Thread("elsewhere"), 3)) is .Err(.InvalidRecord)
+    assert (try read_events(mut store, EventFilter { after_seq: 4 }, .Internal)) is .Err(.InvalidRecord)
+    assert (try read_events(mut store, EventFilter { end_seq: .Some(3) }, .Client)) is .Err(.InvalidRecord)
+}
+
+test "unknown client events advance the cursor with warnings while internal reads fail" {
+    let page = event_page(3)
+    page.events[1].event_type = "future_change"
+    let result = decode_events(page, .Client)?
+    assert result.events.len() == 2 && result.events[1].event_sequence == 3
+    assert result.skipped.len() == 1 && result.skipped[0].seq == 2
+    assert result.skipped[0].event_type == "future_change"
+    assert (try decode_events(page, .Internal)) is .Err(.UnknownEvent { seq: 2, .. })
+    page.events[2].event_type = "future_change"
+    assert decode_events(page, .Client)?.scanned_to == 3
+}
+
+test "startup ignores unknown settings in place and only validates the last saved value" {
+    let page = event_page(3)
+    page.events[0].event_type = "settings.server"
+    page.events[0].payload = std.json.encode(raktar_messages.ServerSettings { display_name: copies("x", 65) })
+    page.events[1].event_type = "settings.future"
+    page.events[2].event_type = "settings.server"
+    page.events[2].payload = r#"{"display_name":"Desk"}"#
+    let result = startup_events(page)?
+    assert result.events.len() == 1 && result.events[0].event_sequence == 3
+    assert result.events[0].payload is .ServerSettingsSaved(s) && s.display_name == "Desk"
+    assert result.skipped.len() == 1 && result.skipped[0].seq == 2
+    assert page.events[1].stream_position == 2
+    page.events[2].payload = page.events[0].payload.clone()
+    assert (try startup_events(page)) is .Err(.Codec(_))
+    page.events[2].event_type = "settings.reset"
+    page.events[2].payload = "{}"
+    assert startup_events(page)?.events[0].payload is .ServerSettingsReset
+}
+
+test "the internal reader preserves future settings and rejects other unknown events on startup" {
+    let page = event_page(1)
+    page.events[0].event_type = "settings.extra"
+    let result = decode_events(page, .Internal)?
+    assert result.events[0].is_setting() && result.events[0].payload.is_unknown()
+    assert decode_events(page, .Client)?.skipped.len() == 1
+    page.events[0].event_type = "extra"
+    assert (try startup_events(page)) is .Err(.UnknownEvent { .. })
+}
+
+test "startup keeps each provider independently and a reset leaves keyboard rules intact" {
+    let page = event_page(4)
+    for i in 0..3 { page.events[i].event_type = "settings.provider_config" }
+    page.events[0].payload = r#"{"provider_id":"first","driver":3}"#
+    page.events[1].payload = r#"{"provider_id":"second","driver":"acp"}"#
+    page.events[2].payload = r#"{"provider_id":"first","driver":"acp"}"#
+    page.events[3].event_type = "settings.keyboard_bindings"
+    page.events[3].payload = r#"{"rules":[]}"#
+    let current = startup_events(page)?
+    assert current.events.len() == 3 && current.events[0].event_sequence == 2
+    let reset = event(5)
+    reset.event_type = "settings.reset"
+    reset.payload = "{}"
+    page.events.push(move reset)
+    page.latest_sequence = 5
+    let cleared = startup_events(page)?
+    assert cleared.events.len() == 2 && cleared.events[0].payload is .KeyboardBindingsSaved(_)
+}
+
+test "bad event bodies and unordered sequences never become valid replies" {
+    let page = event_page(2)
+    page.events[0].payload = r#"{},"event_id":"replacement""#
+    assert (try decode_events(page, .Client)) is .Err(.Codec(_))
+    page.events[0].payload = r#"{"thread_id":""}"#
+    assert (try decode_events(page, .Client)) is .Err(.Codec(_))
+    page.events[0] = event(2)
+    assert (try decode_events(page, .Internal)) is .Err(.InvalidRecord)
+}
+
+test "resume checks both ends of the replay window and uses one extra row to detect overflow" {
+    let store = TestStore { events: event_page(19).events }
+    assert (try read_replay(mut store, .Catalog, -1)) is .Err(.InvalidRequest(.InvalidCursor))
+    assert read_replay(mut store, .Catalog, 2)? is .FreshSnapshot
+    assert read_replay(mut store, .Catalog, 20)? is .FreshSnapshot
+    assert read_replay(mut store, .Catalog, 3)? is .Updates(p) && p.events.len() == 16
+    assert store.last_filter is .Some(f) && f.limit == .Some(1001) && f.stream.is_none()
+    assert read_replay(mut store, .Thread("t"), 19)? is .Updates(p) && p.events.is_empty()
+    assert store.last_filter is .Some(f) && f.limit == .Some(129) && f.stream == .Some("t")
+}
+
+test "a missing catalog sequence or thread position requires a fresh snapshot" {
+    let page = event_page(3)
+    page.events = [event(1), event(3)]
+    assert replay_page(page, .Catalog, 0)? is .FreshSnapshot
+    assert replay_page(page, .Thread("t"), 0)? is .FreshSnapshot
+    page.events[1].stream_position = 2
+    assert replay_page(page, .Thread("t"), 0)? is .Updates(batch) && batch.events.len() == 2
+    page.events = [event(1), event(2)]
+    assert replay_page(page, .Catalog, 0)? is .FreshSnapshot
+}
+
+test "event replay accepts the exact caps and returns a fresh snapshot above them" {
+    assert replay_page(event_page(1000), .Catalog, 0)? is .Updates(p) && p.events.len() == 1000
+    assert replay_page(event_page(1001), .Catalog, 0)? is .FreshSnapshot
+    assert replay_page(event_page(128), .Thread("t"), 0)? is .Updates(p) && p.events.len() == 128
+    assert replay_page(event_page(129), .Thread("t"), 0)? is .FreshSnapshot
+}
+
+priv fn exact_window(target: ReplayTarget, bytes: u64) -> () fails { QueryError } {
+    let page = event_page(1)
+    let row = event(1)
+    let fixed = envelope_text(row)?.len() - 1
+    row.payload = std.json.encode(raktar_messages.ThreadRef { thread_id: copies("x", bytes - fixed) })
+    page.events[0] = row.clone()
+    assert replay_page(page, target, 0)? is .Updates(_)
+    row.payload = std.json.encode(raktar_messages.ThreadRef { thread_id: copies("x", bytes - fixed + 1) })
+    page.events[0] = move row
+    assert replay_page(page, target, 0)? is .FreshSnapshot
+}
+
+test "the byte caps accept one and eight mebibytes then reject one more byte" {
+    exact_window(.Thread("t"), 1_048_576)?
+    exact_window(.Catalog, 8_388_608)?
+}

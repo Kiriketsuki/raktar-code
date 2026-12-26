@@ -1,0 +1,70 @@
+namespace raktar_queries
+
+@derive(Copy, Eq, std.Name)
+pub enum InvalidReason {
+    @std.Name(text: "invalid-field")
+    InvalidField,
+    @std.Name(text: "invalid-cursor")
+    InvalidCursor,
+}
+
+pub enum QueryError {
+    InvalidRequest(InvalidReason),
+    NotFound(raktar_messages.ErrorReason),
+    InvalidRecord,
+    ChangedGeneration,
+    UnexpectedReply,
+    Codec(raktar_messages.CodecError),
+    Store(raktar_store.StoreError),
+    UnknownEvent { seq: i64, event_type: str },
+    InvalidCall,
+    AbsentThread,
+    AbsentRun,
+}
+
+@derive(Copy)
+pub struct Committed<T> {
+    pub cursor: raktar_store.Cursor,
+    pub value: T,
+}
+
+// The owner of the request queue supplies the round trip. Queries never open a connection.
+pub trait StoreReader {
+    fn read(mut s: Self, move request: raktar_store.Request) -> raktar_store.Reply
+        fails { raktar_store.StoreError }
+}
+
+priv fn request<S: ?Discard + StoreReader>(mut store: S, move read: raktar_store.Request)
+    -> raktar_store.Reply fails { QueryError } {
+    try { store.read(move read)? } catch { cause => fail QueryError.Store(cause) }
+}
+
+pub fn read_position<S: ?Discard + StoreReader>(mut store: S) -> raktar_store.Cursor fails { QueryError } {
+    let .Cursor(cursor) = request(mut store, .Cursor)? else { fail .UnexpectedReply }
+    validate_cursor(cursor)?
+    cursor
+}
+
+priv fn validate_cursor(cursor: raktar_store.Cursor) fails { QueryError } {
+    if cursor.generation < 0 || cursor.projection_position < 0 || cursor.replay_boundary < 0 ||
+        cursor.projection_position > cursor.latest_sequence || cursor.replay_boundary > cursor.latest_sequence {
+        fail .InvalidRecord
+    }
+}
+
+priv fn id_value(text: str) -> str fails { QueryError } {
+    try {
+        raktar_messages.checked_id(text)?
+    } catch {
+        _ => fail QueryError.InvalidRequest(.InvalidField),
+    }
+}
+
+pub fn latest_thread_sequence<S: ?Discard + StoreReader>(mut store: S, thread_id: str) -> i64
+    fails { QueryError } {
+    let .Number(seq) = request(mut store, .LatestStreamSequence(id_value(thread_id)?))? else {
+        fail .UnexpectedReply
+    }
+    if seq < 0 { fail .InvalidRecord }
+    seq
+}

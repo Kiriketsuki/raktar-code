@@ -1,0 +1,74 @@
+namespace raktar_queries
+
+@derive(std.Json)
+pub struct RunState {
+    pub thread_id: str,
+    pub run_id: Option<str>,
+    pub status: raktar_messages.ThreadStatus,
+}
+
+priv fn as_thread_status(status: raktar_messages.RunStatus) -> raktar_messages.ThreadStatus {
+    match status {
+        .Queued => .Queued,
+        .Preparing => .Preparing,
+        .Starting => .Starting,
+        .Running => .Running,
+        .Completed => .Completed,
+        .Interrupted => .Interrupted,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+    }
+}
+
+priv fn presented(runs: Vec<raktar_messages.RunRecord>) -> Option<u64> {
+    let newest: Option<u64> = .None
+    let finished: Option<i64> = .None
+    let working = false
+    for i in 0..runs.len() {
+        let run = runs[i]
+        if run.status == .Queued {
+            if !run.on_hold { newest = .Some(i) }
+            continue
+        }
+        let cancelled = run.status == .Cancelled && run.started_at.is_none()
+        let outlived = working || (finished is .Some(end) && end >= (run.completed_at ?? std.i64.MAX))
+        if !cancelled || !outlived { newest = .Some(i) }
+        if run.completed_at is .Some(end) { finished = .Some(std.num.max(end, finished ?? end)) }
+        else { working = true }
+    }
+    newest
+}
+
+priv fn active_thread(view: Projections, raw: str) -> raktar_messages.ThreadRecord fails { QueryError } {
+    let thread = find_thread(view, call_id(raw)?) ?? fail QueryError.AbsentThread
+    if thread.deleted_at.is_some() { fail .AbsentThread }
+    move thread
+}
+
+priv fn chosen_run(runs: Vec<raktar_messages.RunRecord>, run_id: Option<str>) -> Option<u64> fails { QueryError } {
+    let .Some(raw) = run_id else { return presented(runs) }
+    let id = call_id(raw)?
+    for i in 0..runs.len() { if runs[i].run_id == id { return .Some(i) } }
+    fail .AbsentRun
+}
+
+pub fn get_run_status(view: Projections, thread_id: str, run_id: Option<str>) -> Committed<RunState>
+    fails { QueryError } {
+    let thread = active_thread(view, thread_id)?
+    let runs = thread_runs(view, thread.thread_id)
+    let value = RunState { thread_id: thread.thread_id, run_id: .None, status: .Idle }
+    if chosen_run(runs, run_id)? is .Some(index) {
+        value.run_id = .Some(runs[index].run_id.clone())
+        value.status = as_thread_status(runs[index].status)
+    }
+    Committed { cursor: view.cursor, value }
+}
+
+priv fn pending_count(view: Projections, thread: raktar_messages.ThreadRecord) -> u64 {
+    let count = 0u64
+    for q in view.requests {
+        if q.thread_id == thread.thread_id && q.status == .Pending { count += 1 }
+    }
+    if count == 0 && thread.pending_request.is_some() { return 1 }
+    count
+}

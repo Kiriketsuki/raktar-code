@@ -1,0 +1,79 @@
+namespace raktar_queries
+
+priv fn answer(n: u64, run: u64, text: str) -> raktar_messages.ActivityItemRecord {
+    let item = message(n, run)
+    item.body.role = .Some(.Assistant)
+    item.body.message_id = .Some("answer$n")
+    item.body.text = .Some(text.clone())
+    move item
+}
+
+priv fn answered() -> Projections {
+    let view = history(1, 1, true)
+    view.items.push(answer(1, 1, "  \t"))
+    view.items.push(answer(2, 1, "reply"))
+    view.items.push(answer(3, 1, ""))
+    move view
+}
+
+test "thread history and counts omit completed blanks next to a reply in the same run" {
+    let view = answered()
+    let spaces = std.json.decode<str>(r#""\ufeff\u2028\u3000\u00a0\n""#)?
+    view.items.push(answer(4, 1, spaces))
+    let expected = [message(0, 1), answer(2, 1, "reply")]
+    assert read_thread_history(view, "t", .None)?.items == expected
+    assert read_thread_snapshot(view, "t")?.items == expected
+    assert show_threads(view, caller(), ThreadFilter {})?.value.threads[0].items_total == 2
+}
+
+test "both transcript views skip hidden answers by position and by item id" {
+    let view = answered()
+    for kind in [TranscriptView.Messages, TranscriptView.Activity] {
+        let options = Transcript { thread_id: "t", view: kind }
+        let page = show_thread(view, caller(), options)?.value
+        assert page.thread.items_total == 2 && page.items.len() == 2
+        assert page.items[1].item_id == "i2" && page.items[1].position == 1
+        assert page.last_at == .Some(1) && !page.more
+        options.item_id = .Some("i1")
+        assert show_thread(view, caller(), options)?.value.items.is_empty()
+        options.item_id = .Some("i3")
+        assert show_thread(view, caller(), options)?.value.items.is_empty()
+    }
+}
+
+test "a growing answer hides a finished blank but an empty response in another run stays" {
+    let view = history(2, 1, true)
+    view.items.push(answer(2, 1, " "))
+    let growing = answer(3, 1, "")
+    growing.status = .Running
+    growing.body.streaming = .Some(true)
+    view.items.push(growing.clone())
+    view.items.push(answer(4, 2, " "))
+    let visible = read_thread_snapshot(view, "t")?
+    assert visible.items == [message(0, 1), growing, message(1, 2), answer(4, 2, " ")]
+    view.items[3].body.streaming = .Some(false)
+    view.items[3].status = .Failed
+    let failed = read_thread_history(view, "t", .None)?
+    assert failed.items.len() == 5
+}
+
+test "next line counts as text while a lone empty response stays visible" {
+    let view = history(1, 1, true)
+    let empty = answer(1, 1, "")
+    empty.body.text = .None
+    view.items.push(empty.clone())
+    assert read_thread_snapshot(view, "t")?.items == [message(0, 1), empty]
+    let text = std.json.decode<str>(r#""\u0085""#)?
+    view.items.push(answer(2, 1, text))
+    assert read_thread_snapshot(view, "t")?.items == [message(0, 1), answer(2, 1, text)]
+}
+
+test "older history uses all answers in the run before it chooses a page boundary" {
+    let view = history(1, 1, true)
+    view.items.push(answer(1, 1, " "))
+    view.items.push(answer(2, 1, copies("x", 524_289)))
+    let first = read_thread_snapshot(view, "t")?
+    assert first.items.len() == 1 && first.has_older_items
+    let rest = read_thread_history(view, "t", first.older_page_token)?
+    assert rest.items == [message(0, 1)] && !rest.has_older_items
+}

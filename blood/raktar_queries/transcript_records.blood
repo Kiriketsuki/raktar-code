@@ -1,0 +1,123 @@
+namespace raktar_queries
+
+@derive(Copy, Eq)
+pub enum TranscriptView { Messages, Activity }
+
+pub struct Transcript {
+    pub thread_id: str,
+    pub view: TranscriptView = .Messages,
+    pub item_id: Option<str> = .None,
+    pub text_from: u64 = 0,
+    pub after: Option<i64> = .None,
+    pub before: Option<u64> = .None,
+    pub limit: u64 = DEFAULT_ROWS,
+    pub run_cap: Option<u64> = .None,
+    pub char_limit: u64 = 500,
+}
+
+@derive(std.Json)
+pub struct ThreadDetail {
+    pub thread_id: str,
+    pub project_id: str,
+    pub title: str,
+    pub link: str,
+    pub maker: raktar_messages.Maker,
+    pub status: raktar_messages.ThreadStatus,
+    pub newest_run: Option<str>,
+    pub in_flight_run: Option<str>,
+    pub provider: str,
+    pub model: str,
+    pub permission_mode: raktar_messages.PermissionMode,
+    pub work_style: raktar_messages.WorkStyle,
+    pub retired: bool,
+    pub retired_at: Option<i64>,
+    pub requests_pending: u64,
+    pub run_total: u64,
+    pub items_total: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+@derive(std.Json)
+pub struct RunEntry {
+    pub run_id: str,
+    pub ordinal: u64,
+    pub status: raktar_messages.RunStatus,
+    pub provider: str,
+    pub model: str,
+    pub requested_at: i64,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+    @std.Json(omit_empty)
+    pub stopped_by: Option<raktar_messages.StopMaker>,
+    @std.Json(omit_empty)
+    pub stop_reason: Option<str>,
+}
+
+@derive(std.Json)
+pub struct ItemEntry {
+    pub position: u64,
+    pub item_id: str,
+    @std.Json(rename: "type")
+    pub item_type: raktar_messages.ActivityItemType,
+    pub status: raktar_messages.ActivityItemStatus,
+    pub run_id: Option<str>,
+    pub message_id: Option<str>,
+    pub title: Option<str>,
+    pub maker: Option<raktar_messages.Maker>,
+    @std.Json(omit_empty)
+    pub sending_thread_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub change_kind: Option<str> = .None,
+    pub text: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub shell_text: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub terminal_out: Option<str> = .None,
+    pub is_cut: bool = false,
+    @std.Json(omit_empty)
+    pub next_text_from: Option<u64> = .None,
+    pub updated_at: i64,
+}
+
+@derive(std.Json)
+pub struct TranscriptPage {
+    pub thread: ThreadDetail,
+    pub runs: Vec<RunEntry>,
+    pub items: Vec<ItemEntry> = [],
+    pub last_at: Option<u64> = .None,
+    pub more: bool = false,
+    @std.Json(omit_empty)
+    pub older_at: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub note: Option<str> = .None,
+}
+
+priv fn thread_detail(view: Projections, environment: str, thread: raktar_messages.ThreadRecord,
+    source: Timeline) -> ThreadDetail {
+    let row = thread_entry(view, environment, thread, source)
+    let in_flight_run: Option<str> = .None
+    for run in source.runs {
+        if run.status is .Starting | .Preparing | .Running { in_flight_run = .Some(run.run_id.clone()) }
+    }
+    ThreadDetail {
+        thread_id: row.thread_id, project_id: row.project_id, title: row.title, link: row.link,
+        maker: row.maker, status: row.status, newest_run: row.newest_run, in_flight_run,
+        provider: row.provider, model: row.model, permission_mode: row.permission_mode, work_style: row.work_style,
+        retired: row.retired, retired_at: row.retired_at, requests_pending: pending_count(view, thread),
+        run_total: source.runs.len(), items_total: row.items_total, created_at: row.created_at, updated_at: row.updated_at,
+    }
+}
+
+priv fn run_entries(source: Timeline, cap: u64) -> Vec<RunEntry> {
+    let rows: Vec<RunEntry> = []
+    for i in 0..std.num.min(cap, source.runs.len()) {
+        let r = source.runs[source.runs.len() - 1 - i]
+        rows.push(RunEntry {
+            run_id: r.run_id.clone(), ordinal: r.ordinal, status: r.status, provider: r.provider_id.clone(),
+            model: r.model.clone(), requested_at: r.requested_at, started_at: r.started_at, completed_at: r.completed_at,
+            stopped_by: r.stopped_by, stop_reason: r.stop_reason.clone(),
+        })
+    }
+    move rows
+}

@@ -1,13 +1,10 @@
 //! Linux desktop walk and HiDPI scale proof program for issue #704 step 2 part B.
 
-#[path = "../window_picture_check/checks.rs"]
-#[allow(dead_code)]
+#[path = "../window_picture_check/checks_shared.rs"]
 mod checks;
 #[path = "../window_picture_check/image.rs"]
-#[allow(dead_code)]
 mod image;
-#[path = "../window_picture_check/window_checks.rs"]
-#[allow(dead_code)]
+#[path = "../window_picture_check/walk_shared.rs"]
 mod window_checks;
 
 mod backend;

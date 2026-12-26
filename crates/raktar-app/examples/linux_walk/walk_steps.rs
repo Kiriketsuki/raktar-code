@@ -9,9 +9,7 @@ use raktar_app::preferences::ClockFormat;
 use crate::backend::{DisplayBackend, Key, WindowInfo};
 use crate::checks::check_welcome;
 use crate::load_png;
-use crate::picture_checks::{
-    check_settings_open, find_welcome_button_scaled, theme_control_points,
-};
+use crate::picture_checks::{check_settings_open, theme_control_points};
 use crate::store_probe::{
     check_agent_ready, check_answer_completed, check_approval_resolved,
     check_device_preferences_json, check_draft_text_json, check_pending_approval,
@@ -181,7 +179,10 @@ fn step_configure_fake_agent(
         if !rep.ok {
             return Err(rep.format_status_line());
         }
-        find_welcome_button_scaled(&img, win.rect, 100, 0)
+        rep.button_centers
+            .first()
+            .copied()
+            .ok_or_else(|| "welcome gate has no first button".to_string())
     });
     let (bx, by) = match btn0 {
         Ok(pt) => pt,

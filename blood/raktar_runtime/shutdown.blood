@@ -78,6 +78,13 @@ priv fn begin_stop(cause: StopCause, mut stop: Stop) needs { Server, Supervisor,
     }
 }
 
+priv fn stop_requested(mut stop: Stop) -> bool
+    needs { Supervisor, Server, std.sys.Stdio } fails { Failure } {
+    let .Some(cause) = check_stop()? else { return false }
+    begin_stop(cause, mut stop)
+    true
+}
+
 priv fn drain(mut stop: Stop) needs { Server, std.sys.Clock, std.sys.Stdio } {
     if stop.report is .Some(report) && !report.limits.end.is_expired() {
         if (try Server.drain(report.limits)).is_err() {

@@ -95,7 +95,7 @@ priv fn acquire(files: StateHome) -> raktar_host.HomeLock
     prepare_home(files)?
     let (lock, created) = claim_lock(files)?
     if (try secure_locked_home(files)) is .Err(error) {
-        discard_sentinel(files, created)
+        discard_sentinel(files, created, true)
         if (try release(move lock)).is_err() { secondary(.Lock) }
         fail error
     }

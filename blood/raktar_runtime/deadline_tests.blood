@@ -35,7 +35,7 @@ priv fn force_deadline(scenario: Scenario, signal: bool) -> bool
         let .Message(line) = local_frame(files.home, "localhost", 30400)? else {
             fail std.sys.io(.Invalid, "test launch")
         }
-        assert child.send_control(line)? == line.len() + 1
+        send_frame(mut child, line, raktar_host.Deadline.after(TEST_WAIT))?
         wait_for_bind(files.home)?
         assert is_locked(files.home) && !std.sys.Fs.exists(files.database)?
     } else if !(scenario is .BlockedRejection) {
@@ -45,7 +45,7 @@ priv fn force_deadline(scenario: Scenario, signal: bool) -> bool
     if signal {
         std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
     } else if scenario is .BlockedRejection {
-        assert child.send_control("{}")? == 3
+        send_frame(mut child, "{}", raktar_host.Deadline.from_start(start, PARENT_WAIT))?
     } else {
         child.close_stdin()?
     }

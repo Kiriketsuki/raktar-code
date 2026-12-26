@@ -2,8 +2,10 @@ namespace raktar_runtime
 
 priv const EVENT_CAPACITY: u64 = 4
 priv const REQUEST_CAPACITY: u64 = 1
+priv const PENDING_ONLY: bool = true
 
 priv enum Notice {
+    Start(std.sync.Sink<()>),
     Migration(raktar_store.MigrationReport),
     Publish(Publication),
     Ready(StoreReady),
@@ -31,6 +33,10 @@ priv linear struct Writer {
 
 priv fn release_notice(move event: Notice) {
     match move event {
+        .Start(ack) => {
+            ack.close()
+            ack.release()
+        },
         .Publish(snapshot) => snapshot.release(),
         .Migration(_) | .Ready(_) | .Reply(_) => (),
     }
@@ -50,7 +56,15 @@ priv fn notify<V>(mut session: Bridge<V>, move event: Notice) {
 
 impl<V: ActionCheck> raktar_store.Session for Bridge<V> {
     fn report(mut s: Self, step: raktar_store.MigrationReport) {
-        notify(mut s, .Migration(step.clone()))
+        if step is .Started {
+            // The event queue alone does not order the shell write before the first transaction.
+            let ack = std.sync.Channel.new<()>(1)
+            defer ack.release()
+            notify(mut s, .Start(ack.sink()))
+            if (try ack.recv()).is_err() { s.closed = true }
+        } else {
+            notify(mut s, .Migration(step.clone()))
+        }
     }
 
     fn action_error(s: Self, action: raktar_store.Action) -> Option<str> {
@@ -93,7 +107,7 @@ priv fn store_failure(error: raktar_store.StoreError) -> Failure {
 priv fn serve_store<V: ActionCheck>(move session: Bridge<V>) -> Result<(), Failure> needs { std.sys.Clock, std.sys.Fs } {
     defer release_bridge(move session)
     let path = session.path.clone()
-    match try raktar_store.open(path, session.now_ms, mut session) {
+    match try raktar_store.open(path, session.now_ms, mut session, PENDING_ONLY) {
         .Ok(()) => .Ok(()),
         .Err(error) => .Err(store_failure(error)),
     }

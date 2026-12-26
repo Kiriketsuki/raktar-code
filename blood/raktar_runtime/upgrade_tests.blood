@@ -1,13 +1,14 @@
 namespace raktar_runtime
 
 priv linear struct FirstStep {
+    version: i64,
     committed: std.sync.Sink<()>,
     hold: std.sync.Channel<()>,
 }
 
 impl raktar_store.Session for FirstStep {
     fn report(mut s: Self, report: raktar_store.MigrationReport) {
-        if report is .Step(step) && step.version == 1 {
+        if report is .Step(step) && step.version == s.version {
             assert s.committed.send(()).is_ok()
             // Keep the writer between transactions until the test process exits.
             assert s.hold.recv_timeout(TEST_WAIT) is .Ok(())
@@ -33,11 +34,11 @@ priv fn release_first_step(move session: FirstStep) {
     hold.release()
 }
 
-priv fn interrupt_upgrade(files: StateHome)
+priv fn interrupt_upgrade(files: StateHome, version: i64 = 1)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.sys.Process }
     fails { Failure, raktar_store.StoreError } {
     let gate = std.sync.Channel.new<()>(1)
-    let first = FirstStep { committed: gate.sink(), hold: std.sync.Channel.new<()>(1) }
+    let first = FirstStep { version, committed: gate.sink(), hold: std.sync.Channel.new<()>(1) }
     match std.sys.Thread.spawn(move gate, std.sys.Thread.Options {}, exit_after_commit) {
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             arg.release()
@@ -86,6 +87,65 @@ test "restart after a hard exit recovers the journal and reports only pending mi
                     .ReadinessReport { protocol_version: 1, state: "ready" },
                 ]
             }
+            check_released(files)?
+        }
+    }
+}
+
+priv const CLEANUP_TABLE: str = "redaction_cleanup"
+
+priv fn contains_table(files: StateHome, marker: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in [files.database.clone(), files.wal.clone()] {
+        if std.sys.Fs.exists(path)? {
+            let data = std.sys.Fs.read(path)?
+            if std.bytes.find(data, 0, data.len(), marker) < data.len() { return true }
+        }
+    }
+    false
+}
+
+priv layer ObserveStart(move files: StateHome): Control needs { Control, std.sys.Fs, std.sys.Clock } {
+    fn send(report: raktar_launch.ControlReport) fails { StreamProblem } {
+        if report is .MigrationStartReport {
+            // A queued notification alone could let the writer commit before the shell sees it.
+            raktar_host.sleep_ns(200_000_000)
+            assert (try contains_table(files, CLEANUP_TABLE)) is .Ok(false)
+        }
+        Control.send(report)?
+    }
+    ..
+}
+
+@timeout(secs: 45)
+test "the shell receives migration start before the first pending transaction commits" {
+    provide { BootTests, raktar_host.NativeIO } {
+        if std.sys.Env.var(TEST_HOME) is .Some(home) {
+            let files = state_home(home)?
+            let lock = acquire(files)?
+            defer lock.release()?
+            interrupt_upgrade(files, 2)?
+        } else {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let child = raktar_host.spawn(peer(dir.path(), "before-commit")?)?
+            defer child.dispose()?
+            assert child.wait_until(raktar_host.Deadline.after(TEST_WAIT))? is .Code(0)
+            assert !contains_table(files, CLEANUP_TABLE)?
+            let frame = local_frame(files.home, "localhost", 31000)?
+            provide { Scripted(frame, .Stop, files.clone()) } {
+                provide { ObserveStart(files.clone()) } {
+                    let report = run(options_for(files.home), KnownActions {})?
+                    assert !report.forced
+                }
+                assert Evidence.trace().reports == [
+                    .MigrationStartReport,
+                    .MigrationStepReport { step_number: 1, step_count: 1, is_long_step: true },
+                    .MigrationFinishReport,
+                    .ReadinessReport { protocol_version: 1, state: "ready" },
+                ]
+            }
+            assert contains_table(files, CLEANUP_TABLE)?
             check_released(files)?
         }
     }

@@ -1,13 +1,13 @@
 namespace raktar_runtime
 
-priv const PROBE_RETRIES: u64 = 8
+priv const REMOVE_RETRIES: u64 = 8
 priv const FIRST_PAUSE_NS: u64 = 1_000_000
 priv const MAX_PAUSE_NS: u64 = 50_000_000
 
-priv fn retry_probe(path: str, original: std.sys.FileId)
+priv fn retry_removal(path: str, original: std.sys.FileId)
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let delay = FIRST_PAUSE_NS
-    for _ in 0..PROBE_RETRIES {
+    for _ in 0..REMOVE_RETRIES {
         raktar_host.sleep_ns(delay)
         delay = std.num.min(delay * 2, MAX_PAUSE_NS)
         match try std.sys.Fs.lstat(path) {
@@ -46,7 +46,7 @@ priv layer ProbeCleanup: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
         if (try std.sys.Fs.remove(path)) is .Err(error) {
             if !(error.kind is .WouldBlock) { fail error }
             let .Some(id) = probe.with({ file => file.id }) else { fail error }
-            retry_probe(path, id)?
+            retry_removal(path, id)?
         }
     }
     ..

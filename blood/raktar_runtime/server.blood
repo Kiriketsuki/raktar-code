@@ -43,7 +43,8 @@ pub shareable service Server {
 @derive(Copy)
 pub enum StreamProblem { Invalid, Broken }
 
-pub service Control {
+// A blocked report must leave the input side free to detect a stop or a lost parent.
+pub shareable service Control {
     fn read(wait_ns: u64) -> raktar_host.Frame fails { StreamProblem };
     fn send(report: raktar_launch.ControlReport) fails { StreamProblem };
 }

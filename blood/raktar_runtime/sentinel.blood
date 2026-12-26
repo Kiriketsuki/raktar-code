@@ -44,8 +44,8 @@ priv fn take_lock(files: StateHome) -> raktar_host.HomeLock
     }
 }
 
-priv fn discard_sentinel(files: StateHome, created: Creation)
-    needs { std.sys.Fs, std.sys.Stdio } {
+priv fn discard_sentinel(files: StateHome, created: Creation, locked: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let .Some(id) = created.id else { return }
     match try std.sys.Fs.lstat(files.lock) {
         .Ok(st) => if !(st.kind is .File) || st.file_id() != .Some(id) { return },
@@ -54,7 +54,12 @@ priv fn discard_sentinel(files: StateHome, created: Creation)
             return
         },
     }
-    if (try std.sys.Fs.remove(files.lock)) is .Err(e) && !(e.kind is .NotFound) { secondary(.Sentinel) }
+    if (try std.sys.Fs.remove(files.lock)) is .Err(error) {
+        if error.kind is .NotFound { return }
+        // A failed lock claim cannot protect a later retry against a new owner.
+        if locked && error.kind is .WouldBlock && (try retry_removal(files.lock, id)).is_ok() { return }
+        secondary(.Sentinel)
+    }
 }
 
 priv fn open_sentinel(files: StateHome, created: view std.sync.Mutex<Creation>) -> raktar_host.HomeLock
@@ -63,7 +68,7 @@ priv fn open_sentinel(files: StateHome, created: view std.sync.Mutex<Creation>) 
 }
 
 priv fn claim_lock(files: StateHome) -> (raktar_host.HomeLock, Creation)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let created = std.sync.Mutex.new(Creation {})
     let result = try open_sentinel(files, created)
     let mark = created.into_inner()
@@ -71,7 +76,7 @@ priv fn claim_lock(files: StateHome) -> (raktar_host.HomeLock, Creation)
         .Ok(lock) => (move lock, mark),
         .Err(error) => {
             // Contention means another server may already hold the file we created.
-            if !(error is .OwnedHome(_)) { discard_sentinel(files, mark) }
+            if !(error is .OwnedHome(_)) { discard_sentinel(files, mark, false) }
             fail error
         },
     }

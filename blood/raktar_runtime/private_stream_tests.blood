@@ -4,13 +4,15 @@ priv const TEST_HOME: str = "RAKTAR_RUNTIME_TEST_HOME"
 priv const TEST_END: str = "RAKTAR_RUNTIME_TEST_END"
 priv const TEST_WAIT: u64 = 20_000_000_000
 priv const PARENT_WAIT: u64 = 6_000_000_000
+// Slow startup must not consume the time reserved for checking the stop.
+priv const PEER_LIMIT: u64 = TEST_WAIT + PARENT_WAIT
 
 priv fn peer(home: str, ending: str) -> raktar_host.SpawnSpec
     needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
     raktar_host.SpawnSpec {
         program: std.sys.Process.self_path()?, arguments: [selector],
-        working_folder: std.sys.temp_dir(), timeout_ns: .Some(TEST_WAIT),
+        working_folder: std.sys.temp_dir(), timeout_ns: .Some(PEER_LIMIT),
         environment: [
             raktar_host.Variable { name: TEST_HOME, value: home.clone() },
             raktar_host.Variable { name: TEST_END, value: ending.clone() },
@@ -18,11 +20,29 @@ priv fn peer(home: str, ending: str) -> raktar_host.SpawnSpec
     }
 }
 
-priv fn expect_report(mut child: raktar_host.Child, expected: raktar_launch.ControlReport)
+priv fn send_frame(mut child: raktar_host.Child, text: str, limit: raktar_host.Deadline)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    let line = raktar_host.control_line(text)?
+    write_frame(mut child, line, limit)?
+}
+
+priv fn write_frame(mut child: raktar_host.Child, bytes: [u8], limit: raktar_host.Deadline)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    let offset = 0u64
+    while offset < bytes.len() {
+        let written = child.write_until(bytes[offset..bytes.len()], limit)?
+        if written == 0 { fail std.sys.io(.TimedOut, "test stream write") }
+        offset += written
+    }
+}
+
+priv fn expect_report(mut child: raktar_host.Child, expected: raktar_launch.ControlReport, limit: raktar_host.Deadline)
     needs { raktar_host.ProcessHost, std.sys.Clock }
     fails { std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError } {
-    let .Message(text) = child.read_control_within(TEST_WAIT)? else {
-        fail std.sys.io(.UnexpectedEof, "test stream")
+    let text = match child.read_control_within(limit.remaining_ns())? {
+        .Message(value) => value,
+        .Timeout => fail std.sys.io(.TimedOut, "test stream read"),
+        .Closed => fail std.sys.io(.UnexpectedEof, "test stream"),
     }
     assert raktar_launch.decode_control(text)? == expected
 }
@@ -33,13 +53,14 @@ priv fn start_peer(home: str, mut child: raktar_host.Child)
     let .Message(text) = local_frame(home, "localhost", 30400)? else {
         fail std.sys.io(.Invalid, "test launch")
     }
-    assert child.send_control(text)? == text.len() + 1
-    expect_report(mut child, .MigrationStartReport)?
-    expect_report(mut child, .MigrationFinishReport)?
-    expect_report(mut child, .ReadinessReport { protocol_version: 1, state: "ready" })?
+    let limit = raktar_host.Deadline.after(TEST_WAIT)
+    send_frame(mut child, text, limit)?
+    expect_report(mut child, .MigrationStartReport, limit)?
+    expect_report(mut child, .MigrationFinishReport, limit)?
+    expect_report(mut child, .ReadinessReport { protocol_version: 1, state: "ready" }, limit)?
 }
 
-@timeout(secs: 60)
+@timeout(secs: 90)
 test "a real inherited stream distinguishes a stop request and parent death from a signal" {
     provide { BootTests, raktar_host.NativeIO } {
         if std.sys.Env.var(TEST_HOME) is .Some(home) {
@@ -70,7 +91,7 @@ test "a real inherited stream distinguishes a stop request and parent death from
                 let limit = raktar_host.Deadline.after(PARENT_WAIT)
                 if ending == "stop" {
                     let line = raktar_launch.encode_launch(.StopRequest)?
-                    assert child.send_control(line)? == line.len() + 1
+                    send_frame(mut child, line, limit)?
                 } else if ending == "signal" {
                     std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
                 } else {

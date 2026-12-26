@@ -94,7 +94,7 @@ priv fn clear_record(files: StateHome, original: OwnerReceipt, lock: raktar_host
 }
 
 priv fn remove_owner(files: StateHome, original: OwnerReceipt, lock: raktar_host.HomeLock)
-    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let .Ok(status) = try lock.status() else { fail .Shutdown }
     if status is .Held { return clear_record(files, original, lock)? }
     // A replacement may already protect the next server during its bind.
@@ -104,7 +104,7 @@ priv fn remove_owner(files: StateHome, original: OwnerReceipt, lock: raktar_host
         .Ok(pair) => {
             let (replacement, created) = move pair
             let removed = try clear_record(files, original, replacement)
-            discard_sentinel(files, created)
+            discard_sentinel(files, created, true)
             release(move replacement)?
             removed?
         },

@@ -128,3 +128,48 @@ test "a probe retry leaves another file at the same name untouched" {
         assert std.sys.Fs.read_text(dir.join(names[0].name)?)? == "keep"
     }
 }
+
+priv layer BusySentinel(move files: StateHome, replace: bool): std.sys.Fs needs { std.sys.Fs } {
+    let busy: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path == files.lock {
+            assert is_locked(files.home)
+            if busy.swap(false, .SeqCst) {
+                if replace {
+                    std.sys.Fs.remove(path)?
+                    std.sys.write_text(path, "replacement")?
+                }
+                fail std.sys.io(.WouldBlock, path)
+            }
+        }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+priv fn check_busy_sentinel(replace: bool)
+    needs { HomeTests } fails { Failure, std.sys.IoError, std.Malformed } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let files = state_home(dir.path())?
+    std.sys.write_text(files.database, "unchanged")?
+    set_mode(files.database, 0o400)?
+    defer set_mode(files.database, 0o600)?
+    let refusal = provide { BusySentinel(files.clone(), replace) } { refused(files)? }
+    assert refusal.exit_code() == 1
+    assert refusal is .UnwritablePaths(paths) && paths == [files.database.clone()]
+    assert std.sys.Fs.read_text(files.database)? == "unchanged"
+    if replace {
+        assert std.sys.Fs.read_text(files.lock)? == "replacement"
+    } else {
+        assert std.sys.Fs.list(files.home)?.len() == 1
+    }
+}
+
+test "a busy new lock file is removed under lock after a preflight refusal" {
+    provide { HomeTests } { check_busy_sentinel(false)? }
+}
+
+test "a new lock file at the same name survives a busy cleanup retry" {
+    provide { HomeTests } { check_busy_sentinel(true)? }
+}

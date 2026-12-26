@@ -8,7 +8,8 @@ It returns an error for unreadable work and `None` for work that can run.
 Provide `RuntimeHost`, a `Server` layer and one `Control` layer.
 Use `Control.Inherited` with `raktar_host.NativeIO` for the private streams.
 `RuntimeHost` supplies standard error and the task pool.
-The `Server` layer and the action check must be safe to share between threads.
+The `Server` and `Control` layers and the action check must be safe to share between threads.
+Keep `Control.read` independent of `Control.send` so a blocked write cannot hide a stop request.
 Use `Control.Manual` when the server has no launch stream.
 An inherited stream that closes before the first message also selects the manual defaults.
 
@@ -32,6 +33,8 @@ Use `StateHome.server_files()` for protected file checks.
 The runtime checks write access to the directory, database and existing journal files before it creates an identity.
 Only the server that holds the lock can create a write probe.
 A refusal lists all blocked paths.
+If a new lock file is busy after a refusal, the runtime checks its identity before each retry.
+It keeps the lock during those retries and leaves a replacement file alone.
 The runtime reports cleanup errors on standard error and keeps the original refusal.
 Return `Failure.exit_code()` and print `Failure.message()` on standard error.
 An owned home returns 10. An incompatible migration history returns 11. Other failures return 1.
@@ -46,14 +49,15 @@ An owned home returns 10. An incompatible migration history returns 11. Other fa
 6. Handle `StoreReply.result` in `Server.reply`. The runtime keeps one request in flight.
 7. Log each `Server.warning` as a lock integrity error.
 
-The opening thread watches signals and the private stream while the server handles callbacks on a worker.
+After launch, the opening thread watches signals and the private stream.
+A worker checks the state home, binds the listener, writes the owner record and sends reports.
 A separate thread runs the store.
 Only a shell launch sends migration and readiness reports.
 Keep `MIGRATION_HEAD` and `LONG_STEPS` in sync with the store migrations.
 A new database sends start and finish without step reports.
 A current database sends only readiness.
-For an existing database, the store confirms pending work with the first committed step.
-The runtime sends the start report just before that step report.
+The runtime opens the store with `pending_only` to check the migration history before it sends a start report.
+For a shell launch, the store waits for the runtime to send that report before it starts the first migration transaction.
 An upgrade numbers only the pending steps. Step three can rewrite the database, so its report marks it as long.
 
 Build the environment profile from current settings and storage on every read.
@@ -69,5 +73,6 @@ The runtime closes the store and calls `Server.drain` with the same limits.
 Use only the remaining time. The final 250 milliseconds allow for cleanup.
 The runtime removes its own record and releases the lock before it reports the final phase.
 If the lock changed, the runtime checks the new lock and keeps any successor record.
-The deadline stays active through the final phase callback.
+The first stop starts one deadline, even during a file operation or a report write.
+The deadline stays active through the final phase callback on the opening thread.
 The live deadline ends the server process after five seconds even if a hook blocks.

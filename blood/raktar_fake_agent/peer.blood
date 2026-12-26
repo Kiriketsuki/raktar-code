@@ -1,0 +1,236 @@
+namespace raktar_fake_agent
+
+const PROMPT_METHOD: str = "session/prompt"
+const PERMISSION_METHOD: str = "session/request_permission"
+const PARSE_ERROR: i64 = -32700
+const INVALID_REQUEST: i64 = -32600
+const METHOD_NOT_FOUND: i64 = -32601
+const CALL_IN_PROGRESS: i64 = -32001
+
+priv enum Effect {
+    Read,
+    Line(str),
+    Stderr(str),
+    Delay(u64),
+    Sized(u64),
+    Exit { code: u8, partial: str },
+}
+
+priv enum Step {
+    Event { event: std.json.Value, copy: u64 },
+    Reply { line: str, prompt: bool },
+    Delay(u64),
+}
+
+priv enum Waiting {
+    None,
+    Cancel,
+    Reply { id: str, permission: bool, branches: std.json.Value },
+}
+
+pub struct Peer {
+    script: std.json.Value,
+    project: str,
+    outside: str,
+    session: str = "s",
+    choices: std.json.Value = .Null,
+    calls: Map<str, u64> = Map.new<str, u64>(),
+    steps: Vec<Step> = [],
+    waiting: Waiting = .None,
+    immediate: Option<str> = .None,
+    prompt_id: str = "",
+    ignore_cancel: bool = false,
+    serial: u64 = 0,
+}
+
+// The JSON parser checks the sign and leading zeros. Keep integers wider than i64.
+priv fn json_integer(number: std.json.Value) -> bool {
+    let .Number { value } = number else { return false }
+    !value.text.contains(".") && !value.text.contains("e") && !value.text.contains("E")
+}
+
+priv fn valid_id(id: std.json.Value) -> bool {
+    id.is_null() || id.is_str() || json_integer(id)
+}
+
+priv fn valid_error(error: std.json.Value) -> bool {
+    json_integer(field(error, "code")) && field(error, "message").is_str()
+}
+
+priv fn response(id: str, key: str, body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"$key\":$body}"
+}
+
+priv fn rpc_error(id: str, code: i64, message: str) -> str {
+    let text = std.json.encode(message)
+    response(id, "error", "{\"code\":$code,\"message\":$text}")
+}
+
+priv fn Peer.cancel(mut peer: Peer, params: std.json.Value) {
+    if peer.prompt_id.is_empty() || peer.ignore_cancel { return }
+    let .Some(session) = field(params, "sessionId").as_str() else { return }
+    if session != peer.session { return }
+    peer.waiting = .None
+    peer.steps.clear()
+    peer.immediate = .Some(response(peer.prompt_id, "result", r#"{"stopReason":"cancelled"}"#))
+    peer.prompt_id = ""
+}
+
+priv fn valid_answer(reply: std.json.Value, permission: bool) -> bool {
+    if has(reply, "error") == has(reply, "result") { return false }
+    if reply.get_view("error") is .Some(error) { return valid_error(error) }
+    if !permission { return true }
+    let outcome = field(field(reply, "result"), "outcome")
+    match string(outcome, "outcome") {
+        "selected" => field(outcome, "optionId").is_str(),
+        "cancelled" => true,
+        _ => false,
+    }
+}
+
+priv fn outcome_branch(branches: std.json.Value, reply: std.json.Value) -> std.json.Value {
+    if has(reply, "error") { return field(branches, "error") }
+    let outcome = field(field(reply, "result"), "outcome")
+    if string(outcome, "outcome") == "selected" {
+        let option = string(outcome, "optionId")
+        let key = "option:$option"
+        if has(branches, key) { return field(branches, key) }
+        return field(branches, "selected")
+    }
+    field(branches, "cancelled")
+}
+
+priv fn Peer.answer(mut peer: Peer, reply: std.json.Value) {
+    let .Reply { id, permission, branches } = peer.waiting else { return }
+    if !has(reply, "id") || field(reply, "id").encode() != id { return }
+    if !valid_answer(reply, permission) { return }
+    let follow = outcome_branch(branches, reply)
+    peer.waiting = .None
+    peer.schedule(follow)
+}
+
+pub fn Peer.receive(mut peer: Peer, line: str) fails { Invalid } {
+    peer.handle(try std.json.Value.parse(line))?
+}
+
+pub fn Peer.handle(mut peer: Peer, parsed: Result<std.json.Value, std.json.Bad>) fails { Invalid } {
+    let .Ok(message) = parsed else {
+        peer.immediate = .Some(rpc_error("null", PARSE_ERROR, "Parse error"))
+        return
+    }
+    let id = field(message, "id")
+    if string(message, "jsonrpc") != "2.0" || !valid_id(id) {
+        peer.immediate = .Some(rpc_error("null", INVALID_REQUEST, "Invalid request"))
+        return
+    }
+    if !has(message, "method") && (has(message, "result") || has(message, "error")) {
+        peer.answer(message)
+        return
+    }
+    let method = string(message, "method")
+    if method.is_empty() {
+        peer.immediate = .Some(rpc_error("null", INVALID_REQUEST, "Invalid request"))
+        return
+    }
+    if method == "session/cancel" {
+        peer.cancel(field(message, "params"))
+        return
+    }
+    if !has(message, "id") { return }
+    if !(peer.waiting is .None) || !peer.prompt_id.is_empty() {
+        peer.immediate = .Some(rpc_error(id.encode(), CALL_IN_PROGRESS, "Call in progress"))
+        return
+    }
+    if message.get_view("params") is .Some(params) {
+        peer.start(method, id.encode(), params)?
+    } else {
+        peer.start(method, id.encode(), .Null)?
+    }
+}
+
+// Copy only the selected call. Long turn lists stay in the script.
+priv fn next_call(mut calls: Map<str, u64>, method: str, series: std.json.Value) -> std.json.Value {
+    let .List { items } = series else { return series.clone() }
+    let index = calls.lookup_str(method) ?? 0
+    if index + 1 < items.len() { calls.insert(method.clone(), index + 1) }
+    items[index].clone()
+}
+
+priv fn Peer.select_call(mut peer: Peer, method: str, params: std.json.Value) -> std.json.Value {
+    if method == PROMPT_METHOD && peer.script.get_view("turns") is .Some(turns) {
+        return next_call(mut peer.calls, method, turns)
+    }
+    let .Some(calls) = peer.script.get_view("calls") else { return .Null }
+    if method == "session/set_config_option" && field(params, "configId").as_str() is .Some(id) {
+        let key = "session/set_config_option:$id"
+        if calls.get_view(key) is .Some(series) { return next_call(mut peer.calls, key, series) }
+    }
+    if calls.get_view(method) is .Some(series) { return next_call(mut peer.calls, method, series) }
+    .Null
+}
+
+priv fn Peer.start(mut peer: Peer, method: str, id: str, params: std.json.Value) fails { Invalid } {
+    let call = peer.select_call(method, params)
+    let prompt = method == PROMPT_METHOD
+    if prompt {
+        peer.prompt_id = id.clone()
+        peer.ignore_cancel = flag(call, "ignoreCancel")
+    }
+    if method == "session/load" || method == "session/resume" || prompt {
+        if field(params, "sessionId").as_str() is .Some(session) { peer.session = session.clone() }
+    }
+    if method == "session/new" || method == "session/load" || method == "session/resume" {
+        if field(params, "cwd").as_str() is .Some(cwd) { peer.project = cwd.clone() }
+    }
+    // The stack runs earlier messages first. A cancel discards the whole turn.
+    peer.schedule(field(call, "after"))
+    if !flag(call, "silent") {
+        let line = peer.reply(method, id, call, params)?
+        peer.steps.push(.Reply { line, prompt })
+    }
+    if prompt && call.is_null() {
+        peer.schedule(parse_json(r#"[{"text":"Hello"}]"#)?)
+    }
+    peer.schedule(field(call, "messages"))
+}
+
+pub fn Peer.schedule(mut peer: Peer, steps: std.json.Value) {
+    let .List { items } = steps else { return }
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        peer.schedule_copy(items[i], 1)
+    }
+}
+
+priv fn Peer.schedule_copy(mut peer: Peer, event: std.json.Value, copy: u64) {
+    peer.steps.push(.Event { event: event.clone(), copy })
+    let ms = number(event, "delayMs", 0)
+    if ms > 0 { peer.steps.push(.Delay(ms)) }
+}
+
+pub fn Peer.next(mut peer: Peer) -> Effect fails { Invalid } {
+    if peer.immediate is .Some(line) {
+        let next = line.clone()
+        peer.immediate = .None
+        return .Line(next)
+    }
+    if !(peer.waiting is .None) { return .Read }
+    while !peer.steps.is_empty() {
+        let step = try { peer.steps.pop()? } catch {
+            std.NotFound { .. } => fail invalid("Missing script step"),
+        }
+        match step {
+            .Reply { line, prompt } => {
+                if prompt { peer.prompt_id = "" }
+                return .Line(line.clone())
+            },
+            .Delay(ms) => return .Delay(ms),
+            .Event { event, copy } => {
+                if copy < number(event, "times", 1) { peer.schedule_copy(event, copy + 1) }
+                if peer.event(event, copy) is .Some(effect) { return effect }
+            },
+        }
+    }
+    .Read
+}

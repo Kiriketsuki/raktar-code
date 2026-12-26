@@ -1,0 +1,7 @@
+Package {
+    name: "raktar_fake_agent"
+    version: "0.2.0"
+    entry: "raktar_fake_agent.main"
+    caps: [.Stdio, .Env, .Clock, .Fs, .Scheduler, .Process]
+    test_caps: []
+}

@@ -1,0 +1,155 @@
+namespace raktar_fake_agent
+
+test "fake_cli_arguments_override_defaults_and_inherited_settings" {
+    provide { std.sys.Env.Test } {
+        assert options()?.scenario == "basic" && options()?.log == ""
+        std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_SCENARIO", "wait")
+        std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_LOG", "first")
+        assert options()?.scenario == "wait" && options()?.log == "first"
+        std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_SCRIPT", "inherited")
+        assert options()?.script == "inherited"
+        for arg in ["--scenario", "stream", "--log", "other"] { std.sys.Env.Test.push_arg(arg) }
+        let named = options()?
+        assert named.scenario == "stream" && named.log == "other" && named.script == ""
+        std.sys.Env.Test.clear_args()
+        for arg in ["--script", "cases.json", "--case", "one", "--outside", "/other"] {
+            std.sys.Env.Test.push_arg(arg)
+        }
+        let cfg = options()?
+        assert cfg.script == "cases.json" && cfg.case_name == "one" && cfg.outside == "/other"
+    }
+}
+
+test "fake_cli_and_script_refuse_unknown_or_ambiguous_inputs" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.push_arg("--script")
+        assert (try options()) is .Err(_)
+        for arg in ["input", "--scenario", "wait"] { std.sys.Env.Test.push_arg(arg) }
+        assert (try options()) is .Err(_)
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--bad")
+        std.sys.Env.Test.push_arg("value")
+        assert (try options()) is .Err(_)
+    }
+    assert (try preset("missing")) is .Err(_)
+    for bad in ["{", "[]", r#"{"calls":[]}"#, r#"{"turns":{}}"#, r#"{"turns":[]}"#,
+        r#"{"calls":{"initialize":42}}"#, r#"{"turns":[{"result":{},"error":{"code":-1,"message":"no"}}]}"#,
+        r#"{"turns":[{"error":{"code":"x"}}]}"#, r#"{"turns":[{"stopReason":"maybe"}]}"#] {
+        assert (try script(bad)) is .Err(_)
+    }
+}
+
+test "fake_script_checks_each_step_and_nested_outcome_before_start" {
+    for step in ["null", "{}", r#"{"delayMs":-1}"#, r#"{"delayMs":18446744073709551615}"#,
+        r#"{"delayMs":"slow"}"#, r#"{"exit":256}"#, r#"{"text":true}"#, r#"{"lineBytes":1}"#,
+        r#"{"method":"test","times":0}"#, r#"{"text":"x","thought":"y"}"#,
+        r#"{"method":"session/request_permission","on":{"selected":[{"bad":1}]}}"#] {
+        let json = "{\"turns\":[{\"messages\":[$step]}]}"
+        assert (try script(json)) is .Err(_)
+    }
+}
+
+test "fake_frame_reader_keeps_coalesced_frames_and_drops_an_incomplete_tail" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$INIT_REQUEST\r\n$NEW_REQUEST\n$PROMPT\n{")
+        let reader = Frames {}
+        assert reader.read_line()? == .Some(INIT_REQUEST)
+        assert reader.read_line()? == .Some(NEW_REQUEST)
+        assert reader.read_line()? == .Some(PROMPT)
+        assert reader.read_line()? is .None
+    }
+}
+
+test "fake_frame_reader_keeps_split_unicode_and_counts_bytes_before_crlf" {
+    let reader = Frames {}
+    let rune = "水"
+    reader.pending.push_byte(rune.byte(0))
+    reader.pending.push_byte(rune.byte(1))
+    assert reader.take(3)? is .None
+    reader.pending.push_byte(rune.byte(2))
+    reader.pending.push_byte('\r')
+    assert reader.take(3)? is .None
+    reader.pending.push_str("\nnext\n")
+    assert reader.take(3)? == .Some("水")
+    assert (try reader.take(3)) is .Err(_)
+    let long = Frames {}
+    long.pending.push_str("1234")
+    assert (try long.take(3)) is .Err(_)
+    assert LINE_LIMIT == 16_777_216
+}
+
+test "fake_transport_presets_preserve_final_lines_partial_byte_and_exit_code" {
+    let early = preset("early-exit")?
+    assert early.next()? is .Stderr(text) && !text.is_empty()
+    assert early.next()? is .Exit { code: 3, .. }
+    let mid = preset("mid-exit")?
+    mid.receive(PROMPT)?
+    assert take_frame(mut mid)?.get("method")?.as_str() == .Some("session/update")
+    assert mid.next()? is .Exit { code: 7, partial } && partial == "{"
+    let final_reply = preset("final-reply")?
+    final_reply.receive(PROMPT)?
+    check_stop(mut final_reply, "end_turn")?
+    assert final_reply.next()? is .Exit { code: 0, .. }
+}
+
+test "fake_transport_can_fill_stderr_and_cross_the_line_limit" {
+    let noisy = preset("stderr-flood")?
+    noisy.receive(PROMPT)?
+    let bytes: u64 = 0
+    while noisy.next()? is .Stderr(s) { bytes += s.len() }
+    assert bytes >= 1_048_576
+    let long = preset("oversized")?
+    long.receive(PROMPT)?
+    assert long.next()? is .Sized(n) && n == 16_777_217
+    let exact = script(r#"{"turns":[{"messages":[{"lineBytes":16777216}]}]}"#)?
+    exact.receive(PROMPT)?
+    assert exact.next()? is .Sized(n) && n == 16_777_216
+    check_stop(mut exact, "end_turn")?
+}
+
+test "fake_slow_and_silent_close_and_delayed_exit" {
+    let slow = preset("slow-close")?
+    slow.receive(CLOSE)?
+    assert slow.next()? is .Delay(ms) && ms > 10_000
+    assert take_frame(mut slow)?.get("id")?.as_u64() == .Some(6)
+    let silent = preset("silent-close")?
+    silent.receive(CLOSE)?
+    assert silent.next()? is .Read
+    let peer = script(r#"{"startup":[{"stderr":"start\n"}],"turns":[{"messages":[{"delayMs":20,"exit":23,"partial":"["}]}]}"#)?
+    assert peer.next()? is .Stderr(s) && s == "start\n"
+    peer.receive(PROMPT)?
+    assert peer.next()? is .Delay(20)
+    assert peer.next()? is .Exit { code: 23, partial } && partial == "["
+}
+
+test "fake_log_appends_original_frames_and_records_only_requested_startup_data" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("raktar-fake")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("in.jsonl")?
+        let input = dir.join("script.json")?
+        std.sys.Fs.write_atomic(input, r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR"],"turns":[{"stopReason":"refusal"}]}"#)?
+        let cfg = Options { script: input, log: path.clone() }
+        let peer = load_peer(cfg)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_TEST_COLOR", "teal")
+            std.sys.Env.Test.set("RAKTAR_FAKE_AGENT_TEST_OTHER", "absent")
+            log_start(path, peer.script)?
+        }
+        let http = r#"{"name":"raktar-code","type":"http","url":"http://127.0.0.1/mcp"}"#
+        let stdio = r#"{"name":"raktar-code","command":"fixture","args":[],"env":[]}"#
+        let params = "{\"cwd\":\"/work\",\"mcpServers\":[$http,$stdio]}"
+        let frame = "{\"jsonrpc\":\"2.0\", \"id\":1,\"method\":\"session/new\",\"params\":$params}"
+        append_log("", frame)?
+        append_log(path, frame)?
+        append_log(path, SELECTED)?
+        let lines = std.sys.Fs.read_text(path)?.lines()
+        assert lines.len() == 3 && lines[1] == frame && lines[2] == SELECTED
+        let started = std.json.Value.parse(lines[0])?
+        assert started.get("cwd")?.as_str() == .Some(std.sys.Fs.resolve(".")?)
+        assert started.get("env")?.get("RAKTAR_FAKE_AGENT_TEST_COLOR")?.as_str() == .Some("teal")
+        assert !lines[0].contains("absent")
+        peer.receive(PROMPT)?
+        check_stop(mut peer, "refusal")?
+    }
+}

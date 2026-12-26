@@ -1,0 +1,98 @@
+namespace raktar_messages
+
+@derive(Eq, Show)
+pub enum CodecError {
+    MalformedJson,
+    UnsupportedVersion(u64),
+    InvalidShape,
+    InvalidField(str),
+}
+
+@derive(Copy, Eq, TextChoice)
+pub enum ErrorTag {
+    @std.Name(text: "invalid-request")
+    InvalidRequest,
+    @std.Name(text: "conflict")
+    Conflict,
+    @std.Name(text: "not-found")
+    NotFound,
+    @std.Name(text: "scope-denied")
+    ScopeDenied,
+    @std.Name(text: "internal-error")
+    InternalError,
+}
+
+@derive(Copy, Eq, TextChoice)
+pub enum ErrorReason {
+    @std.Name(text: "invalid-field")
+    InvalidField,
+    @std.Name(text: "unknown-project")
+    UnknownProject,
+    @std.Name(text: "unknown-thread")
+    UnknownThread,
+    @std.Name(text: "unknown-provider")
+    UnknownProvider,
+    @std.Name(text: "unknown-model")
+    UnknownModel,
+    @std.Name(text: "unknown-run")
+    UnknownRun,
+    @std.Name(text: "unknown-request")
+    UnknownRequest,
+    @std.Name(text: "retire-blocked")
+    RetireBlocked,
+    @std.Name(text: "binding-list-full")
+    BindingListFull,
+    @std.Name(text: "settings-file-rejected")
+    SettingsFileRejected,
+    @std.Name(text: "settings-file-not-rejected")
+    SettingsFileNotRejected,
+    @std.Name(text: "permission-limit-exceeded")
+    PermissionLimitExceeded,
+    @std.Name(text: "policy-limit-exceeded")
+    PolicyLimitExceeded,
+    @std.Name(text: "inactive-caller")
+    InactiveCaller,
+    @std.Name(text: "repeat-conflict")
+    RepeatConflict,
+    @std.Name(text: "command-conflict")
+    CommandConflict,
+    @std.Name(text: "message-id-in-use")
+    MessageIdInUse,
+    @std.Name(text: "request-not-pending")
+    RequestNotPending,
+    @std.Name(text: "answer-unavailable")
+    AnswerUnavailable,
+    @std.Name(text: "pending-question")
+    PendingQuestion,
+    @std.Name(text: "steer-unavailable")
+    SteerUnavailable,
+    @std.Name(text: "stop-requested")
+    StopRequested,
+    @std.Name(text: "not-queued")
+    NotQueued,
+    @std.Name(text: "superseded")
+    Superseded,
+    @std.Name(text: "missing-scope")
+    MissingScope,
+    @std.Name(text: "internal-error")
+    InternalError,
+}
+
+@derive(Eq, std.Json)
+pub struct ErrorDetails {
+    pub reason: ErrorReason,
+    pub field: Option<str> = .None,
+    pub required_scope: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+    pub permission_mode: Option<PermissionMode> = .None,
+    pub work_style: Option<WorkStyle> = .None,
+    pub permission_limit: Option<PermissionMode> = .None,
+    pub work_style_limit: Option<WorkStyle> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct DomainError {
+    pub tag: ErrorTag,
+    pub message: str,
+    pub details: ErrorDetails,
+}

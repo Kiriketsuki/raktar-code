@@ -1,0 +1,200 @@
+namespace raktar_fake_agent
+
+const STREAM: str = """
+    [
+      {"thought":"Read the request."},
+      {"text":"First paragraph.\\n\\n"},
+      {"delayMs":500,"text":"## Plan\\n\\nTake one step."},
+      {"update":{"sessionUpdate":"agent_message_chunk","content":{
+        "type":"resource_link","uri":"file:///test.txt","name":"test.txt"
+      }}}
+    ]
+    """
+
+const PLAN: str = """
+    {"update":{"sessionUpdate":"plan","entries":[
+      {"content":"Read","priority":"high","status":"completed"},
+      {"content":"Edit","priority":"medium","status":"in_progress"},
+      {"content":"Check","priority":"low","status":"pending"}
+    ]}}
+    """
+
+const CHOICES: str = """
+    [{"id":"model","name":"Model","category":"model","type":"select","currentValue":"small",
+      "options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"}]}]
+    """
+
+const PERMISSION_OPTIONS: str = """
+    [
+      {"optionId":"allow","name":"Allow once","kind":"allow_once"},
+      {"optionId":"always","name":"Always allow","kind":"allow_always"},
+      {"optionId":"reject","name":"Reject once","kind":"reject_once"},
+      {"optionId":"never","name":"Always reject","kind":"reject_always"}
+    ]
+    """
+
+priv fn permission_script(name: str) -> str {
+    let session = if name == "wrong-session" { "other" } else { "{session}" }
+    let choices = match name {
+        "empty-options" => "[]",
+        "partial-options" => r#"[{"optionId":"always","name":"Always allow","kind":"allow_always"}]"#,
+        _ => PERMISSION_OPTIONS,
+    }
+    let wait = name != "pending-approval"
+    let branches = if name == "approval" {
+        """
+        ,"on":{
+          "option:allow":[{"text":"allowed"}], "option:always":[{"text":"allowed"}],
+          "option:reject":[{"text":"rejected"}], "option:never":[{"text":"rejected"}],
+          "selected":[{"text":"selected"}], "cancelled":[{"text":"cancelled"}], "error":[{"text":"error"}]
+        }
+        """
+    } else { "" }
+    """
+    {"turns":[{"messages":[{
+      "method":"session/request_permission","wait":$wait,
+      "params":{"sessionId":"$session","options":$choices,"toolCall":{
+        "toolCallId":"run","kind":"execute","title":"Run tests","rawInput":{"command":"test"}
+      }}$branches
+    }]}]}
+    """
+}
+
+priv fn replay_script() -> str {
+    """
+    {"calls":{"session/load":{"messages":[
+      {"text":"old text"},{"thought":"old thought"},
+      {"update":{"sessionUpdate":"tool_call","toolCallId":"old","kind":"read","title":"Read"}},
+      $PLAN,
+      {"update":{"sessionUpdate":"current_mode_update","currentModeId":"code"}},
+      {"update":{"sessionUpdate":"config_option_update","configOptions":$CHOICES}}
+    ]}}}
+    """
+}
+
+priv fn pre_reply_script() -> str {
+    let updates = """
+        {"messages":[
+          {"update":{"sessionUpdate":"current_mode_update","currentModeId":"code"}},
+          {"update":{"sessionUpdate":"config_option_update","configOptions":$CHOICES}}
+        ]}
+        """
+    """
+    {"calls":{
+      "session/new":$updates, "session/load":$updates, "session/resume":$updates,
+      "session/set_config_option":$updates, "session/set_mode":$updates
+    }}
+    """
+}
+
+priv fn legacy_script() -> str fails { Invalid } {
+    let setup = parse_json(SESSION)?
+    let models = field(setup, "models").encode()
+    let modes = field(setup, "modes").encode()
+    let load = "{\"result\":{\"models\":$models,\"modes\":$modes}}"
+    """
+    {"calls":{
+      "session/new":{"result":{"sessionId":"s","models":$models,"modes":$modes}},
+      "session/load":$load,"session/resume":$load
+    }}
+    """
+}
+
+priv fn delayed_models() -> str {
+    """
+    {"calls":{"session/new":{
+      "result":{"sessionId":"s","configOptions":[
+        {"id":"model","name":"Model","category":"model","type":"select",
+         "currentValue":"small","options":[{"value":"small","name":"Small"}]}
+      ]},
+      "after":[{"delayMs":1000,"update":{"sessionUpdate":"config_option_update","configOptions":$CHOICES}}]
+    }}}
+    """
+}
+
+priv fn initialize_script(name: str) -> str {
+    match name {
+        "v2" => r#"{"calls":{"initialize":{"result":{"info":{"name":"Test peer","version":"2"}}}}}"#,
+        "malformed-initialize" => r#"{"calls":{"initialize":{"result":{"agentInfo":7}}}}"#,
+        "slow-initialize" => r#"{"calls":{"initialize":{"messages":[{"delayMs":91000}]}}}"#,
+        "silent-initialize" => r#"{"calls":{"initialize":{"silent":true}}}"#,
+        "minimal" => r#"{"calls":{"initialize":{"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}}}"#,
+        "resume-only" => """
+            {"calls":{"initialize":{"result":{
+              "protocolVersion":1, "agentInfo":{"name":"Test peer","version":"1"},
+              "agentCapabilities":{"loadSession":false,"sessionCapabilities":{"resume":{}}},"authMethods":[]
+            }}}}
+            """,
+        _ => """
+            {"calls":{
+              "initialize":{"result":{
+                "protocolVersion":1, "agentInfo":{"name":"Test peer","version":"1"},
+                "agentCapabilities":{},"authMethods":[{"id":"login","name":"Sign in"}]
+              }},
+              "session/new":{"error":{"code":-32000,"message":"Authentication required"}}
+            }}
+            """,
+    }
+}
+
+priv fn session_errors(name: str) -> str {
+    let missing = r#"{"error":{"code":-32002,"message":"Session not found"}}"#
+    let refused = r#"{"error":{"code":-32602,"message":"Refused mcpServers entry"}}"#
+    let mode = r#"{"error":{"code":-32602,"message":"Mode refused"}}"#
+    match name {
+        "refuse-mcp" => """
+            {"calls":{"session/new":$refused,"session/load":$refused,"session/resume":$refused}}
+            """,
+        "reactivation-error" => """
+            {"calls":{"session/load":$missing,"session/resume":$missing}}
+            """,
+        "model-error" => """
+            {"calls":{"session/set_config_option":{"error":{"code":-32602,"message":"Model refused"}}}}
+            """,
+        _ => """
+            {"calls":{"session/set_config_option:mode":$mode,"session/set_mode":$mode}}
+            """,
+    }
+}
+
+priv fn one_turn(messages: str) -> str {
+    "{\"turns\":[{\"messages\":$messages}]}"
+}
+
+priv fn preset(name: str) -> Peer fails { Invalid } {
+    let source = match name {
+        "basic" => "{}",
+        "v2" | "malformed-initialize" | "slow-initialize" | "silent-initialize" |
+            "minimal" | "resume-only" | "auth-required" => initialize_script(name),
+        "legacy" => legacy_script()?,
+        "no-models" => r#"{"calls":{"session/new":{"result":{"sessionId":"s"}}}}"#,
+        "pre-reply" => pre_reply_script(),
+        "refuse-mcp" | "reactivation-error" | "model-error" | "mode-error" => session_errors(name),
+        "delayed-models" => delayed_models(),
+        "replay" => replay_script(),
+        "stream" => one_turn(STREAM),
+        "tools" | "mcp" => one_turn(tool_steps(name)),
+        "plan" => one_turn("[$PLAN]"),
+        "malformed-update" => one_turn(r#"[{"text":"before"},{"update":7},{"text":"after"}]"#),
+        "approval" | "pending-approval" | "empty-options" | "partial-options" | "wrong-session" =>
+            permission_script(name),
+        "cancelled" | "refusal" | "max_tokens" | "max_turn_requests" =>
+            "{\"turns\":[{\"stopReason\":\"$name\"}]}",
+        "prompt-error" => r#"{"turns":[{"error":{"code":-32003,"message":"Turn failed","data":{"detail":"test"}}}]}"#,
+        "wait" => one_turn(r#"[{"waitForCancel":true}]"#),
+        "ignore-cancel" => r#"{"turns":[{"ignoreCancel":true,"messages":[{"waitForCancel":true}]}]}"#,
+        "early-exit" => r#"{"startup":[{"stderr":"Startup failed\n"},{"exit":3}]}"#,
+        "mid-exit" => one_turn(r#"[{"text":"last"},{"exit":7,"partial":"{"}]"#),
+        "final-reply" => r#"{"turns":[{"after":[{"exit":0}]}]}"#,
+        "slow-close" => r#"{"calls":{"session/close":{"messages":[{"delayMs":11000}]}}}"#,
+        "silent-close" => r#"{"calls":{"session/close":{"silent":true}}}"#,
+        "slow-exit" => r#"{"turns":[{"after":[{"delayMs":6000,"exit":0}]}]}"#,
+        "oversized" => one_turn(r#"[{"lineBytes":16777217}]"#),
+        "stderr-flood" => {
+            let chunk = "x".repeat(4096)
+            one_turn("[{\"stderr\":\"$chunk\",\"times\":256}]")
+        },
+        _ => fail invalid("Unknown scenario"),
+    }
+    parse_script(source, Context {})?
+}

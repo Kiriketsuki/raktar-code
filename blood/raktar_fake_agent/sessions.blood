@@ -1,0 +1,117 @@
+namespace raktar_fake_agent
+
+const INITIALIZE: str = """
+    {
+      "protocolVersion": 1,
+      "agentInfo": {"name": "Test peer", "version": "1.0"},
+      "authMethods": [],
+      "agentCapabilities": {
+        "loadSession": true,
+        "sessionCapabilities": {"load": {}, "resume": {}, "fork": {}, "close": {}, "delete": {}},
+        "mcpCapabilities": {"http": true, "acp": true}
+      }
+    }
+    """
+
+const SESSION: str = """
+    {
+      "sessionId": "s",
+      "models": {
+        "currentModelId": "small",
+        "availableModels": [{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]
+      },
+      "modes": {
+        "currentModeId": "ask",
+        "availableModes": [{"id":"ask","name":"Ask"},{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]
+      },
+      "configOptions": [
+        {
+          "id": "model", "category": "model", "type": "select", "name": "Model",
+          "currentValue": "small",
+          "options": [{"group":"Sizes","name":"Sizes","options":[
+            {"value":"small","name":"Small"},{"value":"large","name":"Large"}
+          ]}]
+        },
+        {
+          "id": "mode", "category": "mode", "type": "select", "name": "Mode",
+          "currentValue": "ask",
+          "options": [{"value":"ask","name":"Ask"},{"value":"code","name":"Code"},{"value":"plan","name":"Plan"}]
+        }
+      ]
+    }
+    """
+
+priv fn with_field(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let result = std.json.object()
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { result.push(keys[i], values[i]) }
+        }
+    }
+    result.push(key, value)
+    std.json.ObjectBuilder.finish(move result)
+}
+
+priv fn changed_options(options: std.json.Value, id: str, value: std.json.Value) -> std.json.Value {
+    let list = std.buf.new<std.json.Value>()
+    if options is .List { items } {
+        for i in 0..items.len() {
+            if string(items[i], "id") == id {
+                list.push(with_field(items[i], "currentValue", value))
+            } else {
+                list.push(items[i].clone())
+            }
+        }
+    }
+    .List { items: list }
+}
+
+priv fn Peer.defaults(mut peer: Peer, method: str, params: std.json.Value) -> std.json.Value fails { Invalid } {
+    match method {
+        "initialize" => parse_json(INITIALIZE)?,
+        "session/new" | "session/fork" => parse_json(SESSION)?,
+        "session/load" | "session/resume" => {
+            let session = std.json.Value.Str(peer.session.clone())
+            with_field(parse_json(SESSION)?, "sessionId", session)
+        },
+        "session/set_config_option" => {
+            let id = string(params, "configId")
+            let choices = changed_options(peer.choices, id, field(params, "value"))
+            with_field(.Null, "configOptions", choices)
+        },
+        "session/set_mode" | "session/set_model" => {
+            let mode = method == "session/set_mode"
+            let id = if mode { "mode" } else { "model" }
+            let key = if mode { "modeId" } else { "modelId" }
+            peer.choices = changed_options(peer.choices, id, field(params, key))
+            parse_json("{}")?
+        },
+        "session/close" | "session/delete" | "authenticate" => parse_json("{}")?,
+        "session/prompt" => parse_json(r#"{"stopReason":"end_turn"}"#)?,
+        _ => .Null,
+    }
+}
+
+pub fn Peer.reply(mut peer: Peer, method: str, id: str, call: std.json.Value, params: std.json.Value)
+    -> str fails { Invalid }
+{
+    if call.get_view("error") is .Some(error) { return response(id, "error", error.encode()) }
+    let result = if has(call, "result") {
+        field(call, "result")
+    } else if has(call, "stopReason") {
+        with_field(.Null, "stopReason", field(call, "stopReason"))
+    } else {
+        peer.defaults(method, params)?
+    }
+    if result.is_null() && !has(call, "result") {
+        return rpc_error(id, METHOD_NOT_FOUND, "Method not found")
+    }
+    if method == "session/new" || method == "session/fork" {
+        if field(result, "sessionId").as_str() is .Some(session) { peer.session = session.clone() }
+    }
+    if method == "session/new" || method == "session/load" || method == "session/resume" ||
+        method == "session/set_config_option" || method == "session/fork" {
+        peer.choices = field(result, "configOptions")
+    }
+    response(id, "result", result.encode())
+}

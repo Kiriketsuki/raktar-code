@@ -1,0 +1,105 @@
+namespace raktar_tools
+
+priv fn read_value(intent: Intent, data: Snapshot) -> std.json.Value fails { Failure, FixtureError } {
+    let .Answer(value) = plan(caller(), intent, data)? else { fail FixtureError.Shape }
+    value
+}
+
+test "22 A9 project pages use creation order and expose only five fields" {
+    let data = snapshot()
+    data.projects = [project("c", 2), project("b"), project("a"), project("d", 0)]
+    data.projects[3].deleted_at = .Some(1)
+    data.threads[0].runs.clear()
+    let first = read_value(.Projects(Page { limit: 2 }), data)?
+    assert first.len() == 2 && first.get("next_cursor")?.as_u64() == .Some(2)
+    let projects = first.get("projects")?
+    assert projects.len() == 2 && projects.at(0)?.get("project_id")?.as_str() == .Some("a")
+    let single = read_value(.Project("b"), data)?
+    assert projects.at(1)? == single && single.len() == 5
+    assert single.get("title")?.as_str() == .Some("Project b") && single.get("workspace_root")?.as_str() == .Some("/work/b")
+    assert single.get("created_at")?.as_i64() == .Some(1) && single.get("updated_at")?.as_i64() == .Some(1)
+    let last = read_value(.Projects(Page { cursor: 2 }), data)?
+    assert last.get("projects")?.len() == 1 && last.get("next_cursor")?.is_null()
+    assert (try plan(caller(), .Project("d"), data)) is .Err(e) && e.code == .InvalidCall
+    data.threads[0].record.deleted_at = .Some(3)
+    assert (try plan(caller(), .Project("d"), data)) is .Err(e) && e.code == .AbsentThread
+    assert (try plan(caller(), .Projects(Page {}), data)) is .Err(e) && e.code == .AbsentThread
+}
+
+test "22 A6 reads can use a deleted caller record and never cross environments" {
+    let data = snapshot()
+    data.threads[0].record.deleted_at = .Some(3)
+    data.threads[1].record.permission_mode = .Unrestricted
+    let reads: Vec<Intent> = [.Models(""), .Threads(ThreadQuery {}), .Thread(TimelineQuery { thread_id: "target" }),
+                              .Wait(Wait { thread_id: "target" })]
+    for intent in reads { assert plan(caller(), intent, data)? is .Answer(_) }
+    data.environment_id = "other"
+    for intent in reads {
+        assert (try plan(caller(), intent, data)) is .Err(e) && e.code == .AbsentThread
+    }
+}
+
+test "22 A11 thread pages filter then sort with descending id ties" {
+    let data = snapshot()
+    data.threads.push(thread("z"))
+    data.threads[2].record.retired = true
+    data.threads[2].record.retired_at = .Some(7)
+    data.threads[1].record.title = "Café"
+    data.threads[1].record.permission_mode = .Unrestricted
+    data.threads[1].requests_pending = 2
+    data.threads[1].items_total = 8
+    let rows = read_value(.Threads(ThreadQuery {}), data)?.get("threads")?
+    assert rows.len() == 3 && rows.at(0)?.get("thread_id")?.as_str() == .Some("z")
+    assert rows.at(1)?.get("needs_answer")?.as_bool() == .Some(true)
+    assert rows.at(1)?.get("items_total")?.as_u64() == .Some(8) && rows.at(1)?.len() == 17
+    let accent = std.text.from_scalar(0x301)
+    let query = ThreadQuery { retired: .Some(false), statuses: [.Idle], title_has: "FE$accent" }
+    let filtered = read_value(.Threads(query), data)?
+    assert filtered.get("total")?.as_u64() == .Some(1) && filtered.get("next_cursor")?.is_null()
+    let plain = read_value(.Threads(ThreadQuery { title_has: "cafe" }), data)?
+    assert plain.get("total")?.as_u64() == .Some(0)
+    data.threads[1].record.deleted_at = .Some(7)
+    data.threads[2].record.project_id = "q"
+    let named = ThreadQuery { project_id: .Some("q") }
+    assert (try plan(caller(), .Threads(named.clone()), data)) is .Err(e) && e.code == .InvalidCall
+    named.every_project = true
+    named.retired = .Some(true)
+    let all = read_value(.Threads(named), data)?
+    assert all.get("project_id")?.is_null() && all.get("total")?.as_u64() == .Some(1)
+    assert all.get("caller")?.as_str() == .Some("sender")
+}
+
+test "22 E42 thread list measures escaped UTF8 and starts the next page at the first excluded row" {
+    let data = snapshot()
+    data.threads.clear()
+    for i in 0..40 {
+        let row = thread("t$i")
+        row.record.updated_at = i.to_i64()
+        row.record.title = repeat_text("界\"\\", 320)
+        data.threads.push(row)
+    }
+    let query = ThreadQuery { every_project: true, page: Page { limit: 100 } }
+    let page = read_value(.Threads(query.clone()), data)?
+    let rows = page.get("threads")?
+    assert page.encode().len() <= 30_000 && rows.len() > 1 && rows.len() < 40
+    assert page.get("total")?.as_u64() == .Some(40) && page.get("next_cursor")?.as_u64() == .Some(rows.len())
+    query.page.cursor = rows.len()
+    let next = read_value(.Threads(query.clone()), data)?.get("threads")?.at(0)?
+    assert next.get("thread_id")?.as_str() == .Some("t${39 - rows.len()}")
+    assert page.encode().len() + next.encode().len() > 30_000
+    data.threads[39].record.title = repeat_text("界", 10_000)
+    query.page.cursor = 0
+    let huge = read_value(.Threads(query), data)?
+    assert huge.get("threads")?.len() == 1 && huge.get("next_cursor")?.as_u64() == .Some(1)
+}
+
+test "22 B149 held queues do not replace the presented run in a thread row" {
+    let data = snapshot()
+    data.threads[1].runs = [run("target", 1, .Completed), run("target", 2, .Queued)]
+    data.threads[1].runs[1].on_hold = true
+    let page = read_value(.Threads(ThreadQuery { statuses: [.Completed] }), data)?
+    let row = page.get("threads")?.at(0)?
+    assert row.get("newest_run")?.as_str() == .Some("target-1")
+    assert row.get("status")?.as_str() == .Some("completed")
+    assert thread_link("a/b", "a?# x") == "[Thread](raktar://thread/a%2Fb/a%3F%23%20x)"
+}

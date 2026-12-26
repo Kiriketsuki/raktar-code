@@ -1,0 +1,132 @@
+namespace raktar_tools
+
+test "22 A27 caller existence then configured provider then target" {
+    let data = snapshot()
+    data.threads.pop()?
+    data.threads[0].runs[0].provider_id = "another"
+    for intent in [begin(), write_intent(), halt()] {
+        let message = refusal(intent, data, .CallerInactive)?
+        assert message == "The tool caller has no active run on its configured provider."
+    }
+    data.threads[0].runs[0].provider_id = "local"
+    for status in [raktar_messages.RunStatus.Preparing, .Starting, .Running] {
+        data.threads[0].runs[0].status = status
+        let _ = refusal(write_intent(), data, .AbsentThread)?
+    }
+    data.threads[0].record.deleted_at = .Some(12)
+    data.threads[0].runs.clear()
+    for intent in [begin(), write_intent(), halt()] { let _ = refusal(intent, data, .AbsentThread)? }
+}
+
+test "22 A7 check permission before style and compare stored target modes" {
+    let data = snapshot()
+    let wide = Intent.Begin(Begin {
+        title: "Wide", permission_mode: .Some(.Unrestricted), work_style: .Some(.NormalWork),
+    })
+    let why = refusal(wide, data, .PermissionAboveLimit)?
+    assert why.contains("unrestricted") && why.contains("accept_edits")
+    let normal = Intent.Begin(Begin { title: "Normal", work_style: .Some(.NormalWork) })
+    let _ = refusal(normal, data, .WorkStyleAboveLimit)?
+    data.threads[1].record.permission_mode = .RoutineActions
+    data.threads[1].record.work_style = .NormalWork
+    for intent in [write_intent(), halt()] {
+        let message = refusal(intent, data, .PermissionAboveLimit)?
+        assert message.contains("target") && message.contains("routine_actions") && message.contains("normal_work")
+        assert message.contains("accept_edits") && message.contains("plan_only") && message.contains("Use")
+    }
+    data.threads[1].record.permission_mode = .AskFirst
+    let _ = refusal(halt(), data, .WorkStyleAboveLimit)?
+}
+
+test "22 A34 an unsupported mode passes on ask first and allows self commands" {
+    let data = snapshot()
+    data.threads[0].record.permission_mode = .RoutineActions
+    let begin_call = planned(begin(), data)?
+    assert begin_call.body is .ToolCreateThread { permission_mode: .Some(.AskFirst), .. }
+    let new_thread = Intent.Begin(Begin { title: "n", permission_mode: .Some(.AcceptEdits) })
+    let _ = refusal(new_thread, data, .PermissionAboveLimit)?
+    let send = planned(.Write(Write { thread_id: "sender", text: "hello" }), data)?
+    assert send.body is .ToolSendMessage { thread_id, caller: author, .. } && thread_id == "sender"
+        && author.thread_id == "sender" && author.provider_id == "local"
+    let stop = planned(.Halt(Halt { thread_id: "sender" }), data)?
+    assert stop.body is .ToolStopThread { thread_id, .. } && thread_id == "sender"
+    assert recheck(stop, data)? is .Execute(_)
+}
+
+test "22 A8 and A25 commit checks fresh modes on both threads and holds the inherited choices" {
+    let data = snapshot()
+    let create = planned(begin(), data)?
+    let send = planned(write_intent(), data)?
+    let stop = planned(halt(), data)?
+    data.threads[0].record.permission_mode = .AskFirst
+    data.threads[1].record.permission_mode = .AcceptEdits
+    for command in [create, send, stop] {
+        assert (try recheck(command, data)) is .Err(e) && e.code == .PermissionAboveLimit
+    }
+    assert planned(begin(), data)?.body is .ToolCreateThread { permission_mode: .Some(.AskFirst), .. }
+    data.threads[0].record.work_style = .NormalWork
+    let work = planned(begin(), data)?
+    data.threads[0].record.work_style = .PlanOnly
+    assert (try recheck(work, data)) is .Err(e) && e.code == .WorkStyleAboveLimit
+    data.threads[1].record.permission_mode = .AskFirst
+    let narrow = planned(write_intent(), data)?
+    data.threads[1].record.work_style = .NormalWork
+    assert (try recheck(narrow, data)) is .Err(e) && e.code == .WorkStyleAboveLimit
+}
+
+test "22 A28 check caller life once and handle target deletion at commit" {
+    let data = snapshot()
+    let send = planned(write_intent(), data)?
+    let stop = planned(halt(), data)?
+    data.threads[0].record.deleted_at = .Some(20)
+    data.threads[0].runs.clear()
+    assert recheck(send, data)? is .Execute(_)
+    data.threads[1].record.deleted_at = .Some(21)
+    assert (try recheck(send, data)) is .Err(e) && e.code == .AbsentThread
+    let .Answer(value) = recheck(stop, data)? else { fail FixtureError.Shape }
+    assert value.get("status")?.as_str() == .Some("none") && value.get("run_id")?.is_null()
+    assert !send.continue_after_disconnect(false)
+    assert stop.continue_after_disconnect(false)
+    assert send.continue_after_disconnect(true)
+}
+
+test "22 A15 and A16 named project model provider and support checks are ordered" {
+    let data = snapshot()
+    data.threads[0].record.permission_mode = .Unrestricted
+    let named = Intent.Begin(Begin {
+        title: "Named", provider: .Some("local"), model: .Some("M"), permission_mode: .Some(.RoutineActions),
+    })
+    data.projects[0].deleted_at = .Some(1)
+    data.providers[0].enabled = false
+    assert refusal(named, data, .InvalidCall)?.contains("project")
+    data.projects[0].deleted_at = .None
+    let message = refusal(named, data, .ModelNotOffered)?
+    assert message.contains("local") && message.contains("m")
+    data.providers[0].models[0].id = "M"
+    assert refusal(named, data, .ProviderNotUsable)?.contains("disabled")
+    data.providers[0].enabled = true
+    let support = refusal(named, data, .InvalidCall)?
+    assert support.contains("ask_first") && support.contains("accept_edits") && support.contains("unrestricted")
+    data.providers[0].status = .Error
+    data.providers[0].found = false
+    data.providers[0].models.clear()
+    let command = planned(begin(), data)?
+    assert command.body is .ToolCreateThread { project_id: .Some(project_id), provider_id: .Some(provider_id),
+        model: .Some(model), .. } && project_id == "p" && provider_id == "local" && model == "m"
+    data.providers.clear()
+    let _ = refusal(named, data, .ProviderNotUsable)?
+}
+
+test "22 A17 steer needs a running turn untouched by Stop" {
+    let data = snapshot()
+    let steer = write_intent(.Steer)
+    let message = refusal(steer, data, .CannotSteer)?
+    assert message.contains("automatic") && message.contains("queue")
+    data.threads[1].runs.push(run("target", 1, .Running))
+    let _ = refusal(steer, data, .CannotSteer)?
+    data.threads[1].turn_running = true
+    assert planned(steer, data)?.body is .ToolSendMessage { delivery: .Steer, .. }
+    data.threads[1].stop_requested = true
+    let _ = refusal(steer, data, .CannotSteer)?
+    assert planned(write_intent(), data)?.body is .ToolSendMessage { delivery: .Automatic, .. }
+}

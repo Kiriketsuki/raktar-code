@@ -1,0 +1,94 @@
+namespace raktar_tools
+
+pub struct Endpoint {
+    priv sessions: Sessions,
+    priv history: HistoryGate,
+    priv definitions: mcp.Catalog,
+    priv queued: Map<u64, Call>,
+    priv serial: u64 = 0,
+}
+
+pub fn Endpoint.new() -> Endpoint fails { mcp.Error } {
+    Endpoint {
+        sessions: Sessions.new(), history: HistoryGate.new(), definitions: catalog()?, queued: Map.new<u64, Call>(),
+    }
+}
+
+pub struct Call {
+    ticket: u64,
+    caller: raktar_tool_keys.AuthenticatedCredential,
+    intent: Intent,
+    priv id: jsonrpc.Id,
+    priv guard: raktar_tool_keys.CredentialFilter,
+    priv session: Option<Lease>,
+}
+
+pub enum Action { Reply(Response), Dispatch(Call), Queued(u64) }
+
+pub struct Trace { method: str, tool: Tool }
+
+pub fn Call.trace(call: Call) -> Trace {
+    Trace { method: METHOD_CALL, tool: call.intent.tool() }
+}
+
+priv fn unique_parameters(params: std.json.Value) -> bool {
+    let .Object { keys, .. } = params else { return false }
+    let seen = Set.new<str>()
+    for i in 0..keys.len() {
+        if !seen.insert(keys.get(i).clone()) { return false }
+    }
+    true
+}
+
+priv fn admit_call(
+    mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
+    id: jsonrpc.Id, params: std.json.Value, move guard: raktar_tool_keys.CredentialFilter,
+) -> Action {
+    if !unique_parameters(params) {
+        return .Reply(protocol_error(200, id, INVALID_PARAMS, "Each tool call parameter must appear only once."))
+    }
+    let name = optional_text(params, "name") ?? ""
+    let tool: Option<Tool> = std.FromName.from_name(name)
+    let .Some(kind) = tool else { return .Reply(protocol_error(200, id, INVALID_PARAMS, "Tool not found.")) }
+    let args = params.get("arguments") ?? std.json.object().finish()
+    let intent = match try intent_for(kind, args) {
+        .Ok(checked) => checked,
+        .Err(error) => return .Reply(protocol_error(200, id, INVALID_PARAMS, error.message)),
+    }
+    let session_id = field_value(request.headers, "Mcp-Session-Id").to_owned()
+    let session = endpoint.sessions.start(session_id, caller.credential_id)
+    if !session_id.is_empty() && session is .None { return .Reply(missing_session()) }
+    endpoint.serial += 1
+    let call = Call { ticket: endpoint.serial, id: id.clone(), caller, intent, session, guard }
+    if kind is .ShowThreads | .ShowThread {
+        if !endpoint.history.admit(call.ticket) {
+            endpoint.queued.insert(endpoint.serial, move call)
+            return .Queued(endpoint.serial)
+        }
+    }
+    .Dispatch(call)
+}
+
+priv fn route_method(
+    mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
+    rpc: jsonrpc.Request, params: std.json.Value, fresh_id: str, move guard: raktar_tool_keys.CredentialFilter,
+) -> Action {
+    let modern = field_value(request.headers, "MCP-Protocol-Version") == STATELESS
+    if !params.is_object() {
+        let implemented = match rpc.method {
+            "tools/list" | "tools/call" | "ping" => true,
+            "initialize" => !modern,
+            "server/discover" => modern,
+            _ => false,
+        }
+        if implemented { return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Supply named parameters.")) }
+    }
+    match rpc.method {
+        "initialize" if !modern => .Reply(initialize(mut endpoint, rpc, params, fresh_id, caller.credential_id)),
+        "server/discover" if modern => .Reply(discover(endpoint.definitions, request.body, rpc.id)),
+        "tools/list" => .Reply(listing(endpoint.definitions, rpc.id)),
+        "tools/call" => admit_call(mut endpoint, request, move caller, rpc.id, params, move guard),
+        "ping" => .Reply(encoded(200, jsonrpc.Response.ok(rpc.id.clone(), std.json.object().finish()))),
+        _ => .Reply(protocol_error(if modern { 404 } else { 200 }, rpc.id, UNKNOWN_METHOD, "Method not found.")),
+    }
+}

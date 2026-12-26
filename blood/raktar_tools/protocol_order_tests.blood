@@ -1,0 +1,106 @@
+namespace raktar_tools
+
+priv fn endpoint_reply(move req: Request) -> Response
+    needs { std.sys.Random } fails { FixtureError, raktar_tool_keys.IssueError, mcp.Error }
+{
+    let keys = raktar_tool_keys.CredentialStore.new()
+    defer keys.close()
+    let id = issue_key(mut keys)?
+    let auth = bearer(mut keys, id)?
+    defer std.text.zeroize(mut auth)
+    let endpoint = Endpoint.new()?
+    reply(sample(mut endpoint, mut keys, auth, move req))?
+}
+
+test "22 B141 check headers, session and method before positional parameters" {
+    provide { std.sys.Random.Live } {
+        rpc_failure(endpoint_reply(stateless("tools/list", "[]"))?, 400, -32602)?
+        rpc_failure(endpoint_reply(stateless("not/a/method", "[]"))?, 404, -32601)?
+        let wrong = stateless("tools/list", "[]")
+        wrong.headers[3].value = "tools/call"
+        rpc_failure(endpoint_reply(move wrong)?, 400, -32020)?
+        let raw = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":[]}"#
+        let missing = Request { peer_is_loopback: true, headers: media(), body: raw.clone() }
+        rpc_failure(endpoint_reply(move missing)?, 400, -32600)?
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let start = Request { peer_is_loopback: true, headers: media(), body: START }
+        assert reply(sample(mut endpoint, mut keys, auth, move start))?.status == 200
+        let unknown = legacy_request(raw.replace("tools/list", "missing"))
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move unknown))?, 200, -32601)?
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, legacy_request(raw)))?, 200, -32602)?
+    }
+}
+
+priv fn target_request(method: str, fields_text: str, target: str) -> Request {
+    let req = stateless(method, "{\"_meta\":$META,$fields_text}")
+    req.headers.push(header("Mcp-Name", target))
+    req
+}
+
+test "22 B6 match name and URI targets before returning method not found" {
+    provide { std.sys.Random.Live } {
+        for key in ["name", "uri"] {
+            let fields_text = "\"$key\":\"target\""
+            rpc_failure(endpoint_reply(target_request("unknown", fields_text, "target"))?, 404, -32601)?
+            rpc_failure(endpoint_reply(target_request("unknown", fields_text, "different"))?, 400, -32020)?
+            let missing = stateless("unknown", "{\"_meta\":$META,$fields_text}")
+            rpc_failure(endpoint_reply(move missing)?, 400, -32020)?
+        }
+        for reference in [r#"{"type":"ref/prompt","name":"x"}"#, r#"{"type":"ref/resource","uri":"x"}"#] {
+            let fields_text = "\"ref\":$reference,\"argument\":{\"name\":\"arg\",\"value\":\"b\"}"
+            rpc_failure(endpoint_reply(target_request("completion/complete", fields_text, "x"))?, 404, -32601)?
+            rpc_failure(endpoint_reply(target_request("completion/complete", fields_text, "arg"))?, 400, -32020)?
+        }
+    }
+}
+
+test "22 E6 reject duplicate metadata, revision and client details in either order" {
+    provide { std.sys.Random.Live } {
+        for pair in ["\"_meta\":{},\"_meta\":$META", "\"_meta\":$META,\"_meta\":{}"] {
+            rpc_failure(endpoint_reply(stateless("tools/list", "{$pair}"))?, 400, -32602)?
+        }
+        for field in [r#""io.modelcontextprotocol/clientInfo":{}"#, r#""io.modelcontextprotocol/clientCapabilities":{}"#] {
+            let inner = META[1..META.len() - 1]
+            for meta in ["{$field,$inner}", "{$inner,$field}"] {
+                rpc_failure(endpoint_reply(stateless("tools/list", "{\"_meta\":$meta}"))?, 400, -32602)?
+            }
+        }
+        let conflict = r#""io.modelcontextprotocol/protocolVersion":"other""#
+        let version = r#""io.modelcontextprotocol/protocolVersion":"2026-07-28""#
+        for fields_text in ["$conflict,$version", "$version,$conflict"] {
+            let meta = META.replace(version, fields_text)
+            rpc_failure(endpoint_reply(stateless("tools/list", "{\"_meta\":$meta}"))?, 400, -32020)?
+        }
+        for key in ["name", "version"] {
+            let original = if key == "name" { "fixture" } else { "1" }
+            let field = "\"$key\":\"$original\""
+            let extra = "\"$key\":\"duplicate\""
+            for pair in ["$field,$extra", "$extra,$field"] {
+                let meta = META.replace(field, pair)
+                rpc_failure(endpoint_reply(stateless("tools/list", "{\"_meta\":$meta}"))?, 400, -32602)?
+            }
+        }
+    }
+}
+
+test "22 B6 reject duplicate targets and conflicting completion references before selection" {
+    provide { std.sys.Random.Live } {
+        for key in ["name", "uri"] {
+            for pair in ["\"$key\":\"a\",\"$key\":\"b\"", "\"$key\":\"b\",\"$key\":\"a\""] {
+                rpc_failure(endpoint_reply(target_request("unknown", pair, "b"))?, 400, -32020)?
+                let nested = "\"ref\":{\"type\":\"ref/prompt\",$pair}"
+                rpc_failure(endpoint_reply(target_request("completion/complete", nested, "b"))?, 400, -32020)?
+            }
+        }
+        for pair in [r#""name":"a","uri":"b""#, r#""uri":"b","name":"a""#] {
+            rpc_failure(endpoint_reply(target_request("unknown", pair, "a"))?, 400, -32020)?
+        }
+        let refs = r#""ref":{"type":"ref/prompt","name":"a"},"ref":{"type":"ref/prompt","name":"b"}"#
+        rpc_failure(endpoint_reply(target_request("completion/complete", refs, "b"))?, 400, -32020)?
+    }
+}

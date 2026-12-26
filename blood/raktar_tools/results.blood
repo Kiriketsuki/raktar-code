@@ -1,0 +1,115 @@
+namespace raktar_tools
+
+@derive(Copy, Eq, Show, std.Name)
+pub enum FailureCode {
+    @std.Name(text: "invalid-call")
+    InvalidCall,
+    @std.Name(text: "caller-inactive")
+    CallerInactive,
+    @std.Name(text: "permission-above-limit")
+    PermissionAboveLimit,
+    @std.Name(text: "work-style-above-limit")
+    WorkStyleAboveLimit,
+    @std.Name(text: "absent-thread")
+    AbsentThread,
+    @std.Name(text: "absent-run")
+    AbsentRun,
+    @std.Name(text: "provider-not-usable")
+    ProviderNotUsable,
+    @std.Name(text: "model-not-offered")
+    ModelNotOffered,
+    @std.Name(text: "cannot-steer")
+    CannotSteer,
+    @std.Name(text: "repeat-conflict")
+    RepeatConflict,
+    @std.Name(text: "endpoint-fault")
+    EndpointFault,
+}
+
+@derive(Show)
+pub struct Failure {
+    code: FailureCode,
+    priv message: str,
+}
+
+priv fn failure(code: FailureCode, message: str) -> Failure {
+    Failure { code, message: message.clone() }
+}
+
+pub fn endpoint_fault() -> Failure {
+    failure(.EndpointFault, "The server could not complete this call. Try again.")
+}
+
+priv fn call_result(outcome: Result<std.json.Value, Failure>, modern: bool) -> std.json.Value {
+    let value = std.json.object()
+    if modern { value.push("resultType", .Str("complete")) }
+    value.push("isError", .Bool(outcome is .Err(_)))
+    let text = match outcome {
+        .Ok(data) => {
+            value.push("structuredContent", data)
+            data.encode()
+        },
+        .Err(error) => {
+            let problem = std.json.object()
+            problem.push("code", .Str(std.Name.name(error.code).clone()))
+            problem.push("message", .Str(error.message.clone()))
+            problem.finish().encode()
+        },
+    }
+    let block = std.json.object()
+    block.push("type", .Str("text"))
+    block.push("text", .Str(text))
+    value.push("content", json_array([block.finish()]))
+    value.finish()
+}
+
+pub struct Completion {
+    response: Response,
+    wake: Option<Call>,
+}
+
+pub fn Endpoint.cancel_queued(mut endpoint: Endpoint, ticket: u64) -> bool {
+    let .Some(call) = endpoint.queued.remove(ticket) else { return false }
+    if call.session is .Some(lease) { endpoint.sessions.finish(lease) }
+    endpoint.history.leave(ticket) is .None
+}
+
+pub fn Endpoint.abandon(mut endpoint: Endpoint, move call: Call) -> Option<Call> {
+    if call.session is .Some(lease) { endpoint.sessions.finish(lease) }
+    if !(call.intent is .Threads(_) | .Thread(_)) { return .None }
+    let ticket = endpoint.history.leave(call.ticket)?
+    endpoint.queued.remove(ticket)
+}
+
+priv fn sensitive(call: Call, current: Option<raktar_tool_keys.CredentialFilter>, text: str) -> bool {
+    if call.guard.detects(text) { return true }
+    current is .Some(filter) && filter.detects(text)
+}
+
+pub fn Endpoint.complete(
+    mut endpoint: Endpoint, move call: Call, outcome: Result<std.json.Value, Failure>,
+    current: Option<raktar_tool_keys.CredentialFilter> = .None,
+) -> Completion {
+    let result = call_result(outcome, call.session is .None)
+    let response = encoded(200, jsonrpc.Response.ok(call.id.clone(), result))
+    if sensitive(call, current, response.body) {
+        std.text.zeroize(mut response.body)
+        let safe = call_result(.Err(endpoint_fault()), call.session is .None)
+        let id = if call.id is .Str(value) && sensitive(call, current, value) { jsonrpc.Id.Null } else { call.id.clone() }
+        response = encoded(200, jsonrpc.Response.ok(id, safe))
+    }
+    Completion { response, wake: endpoint.abandon(move call) }
+}
+
+pub struct StopWarning {
+    thread_id: str,
+    cause: raktar_messages.ErrorReason,
+}
+
+pub fn Call.stop_warning(
+    call: Call, cause: raktar_messages.ErrorReason, current: Option<raktar_tool_keys.CredentialFilter> = .None,
+) -> Option<StopWarning> {
+    let .Halt(stop) = call.intent else { return .None }
+    if sensitive(call, current, stop.thread_id) { return .None }
+    .Some(StopWarning { thread_id: stop.thread_id.clone(), cause })
+}

@@ -1,0 +1,103 @@
+namespace raktar_tools
+
+test "22 B82 the page budget counts JSON escapes from the selected reading end" {
+    let data = history()
+    data.threads[1].items.clear()
+    for i in 1..=12 {
+        data.threads[1].items.push(item(i, .Message, repeat_text("界\n\"", 1_000)))
+    }
+    let page = timeline(data, thread_id: "target", char_limit: 10_000)?
+    assert page.encode().len() <= 30_000 && page.get("last_at")?.as_u64() == .Some(11)
+    assert page.get("items")?.len() == 4 && page.get("older_at")?.as_u64() == .Some(8)
+    let forward = timeline(data, thread_id: "target", char_limit: 10_000, after: .Some(-1))?
+    assert forward.get("items")?.len() == 4 && forward.get("last_at")?.as_u64() == .Some(3)
+    assert forward.get("more")?.as_bool() == .Some(true)
+}
+
+test "22 A13 a single huge command shrinks its title and keeps useful text" {
+    let data = history()
+    let command = item(1, .Command, repeat_text("界", 20_000))
+    command.body.label = repeat_text("界", 15_000)
+    data.threads[1].items = [command]
+    let page = timeline(data, thread_id: "target", view_kind: .Activity, char_limit: 20_000)?
+    assert page.encode().len() <= 30_000 && page.get("items")?.len() == 1
+    let entry = page.get("items")?.at(0)?
+    assert (entry.get("title")?.as_str() ?? "").len() < 15_000
+    assert (entry.get("text")?.as_str() ?? "").len() > 4_000
+    assert entry.get("is_cut")?.as_bool() == .Some(true) && page.get_view("note") is .Some(_)
+    assert entry.get_view("terminal_out") is .None
+}
+
+test "22 E47 large run records leave the minimum item budget intact" {
+    let data = history()
+    data.threads[1].items = [item(1, .Message, repeat_text("界", 20_000))]
+    data.threads[1].runs.clear()
+    for i in 1..=10 {
+        let stopped = run("target", i, .Interrupted)
+        stopped.stopped_by = .Some(.Agent)
+        stopped.stop_reason = .Some(repeat_text("界", 1_000))
+        data.threads[1].runs.push(stopped)
+    }
+    let page = timeline(data, thread_id: "target", run_cap: .Some(10), char_limit: 20_000)?
+    assert page.encode().len() > 30_000 && page.get("runs")?.len() == 10
+    let amount = page.get("items")?.encode().len()
+    assert amount <= 15_000 && amount >= 14_995
+}
+
+test "22 B145 messages reasoning plans file changes notices requests and errors have distinct text" {
+    let data = history()
+    let plan = item(1, .Plan, "Steps")
+    plan.body.steps = [raktar_messages.PlanStep { text: "Do work", status: .Running }]
+    let file = item(2, .FileChange, "new")
+    file.body.changed_files = ["a.txt"]
+    file.body.detail = std.json.Value.parse(r#"{"added":2,"removed":1,"diff":"patch","change_kind":"edit"}"#)?
+    let request = item(3, .Request, "Card")
+    request.body.reason = .Some("Reason")
+    let notice = item(4, .Notice, "Done")
+    notice.body.detail = .Str("Details")
+    let error = item(5, .Error, "Safe message")
+    error.body.output = .Str("private output")
+    data.threads[1].items = [plan, file, request, notice, error, item(6, .Reasoning, "Thought"),
+                             item(7, .Plan, "## Plan"), item(8, .Message, "Hi")]
+    let rows = timeline(data, thread_id: "target", view_kind: .Activity)?.get("items")?
+    let expected = ["Steps\n[running] Do work", "a.txt\n+2 -1\npatch", "Card\nReason", "Done\nDetails",
+                    "Safe message", "Thought", "## Plan", "Hi"]
+    for i in 0..expected.len() { assert rows.at(i)?.get("text")?.as_str() == .Some(expected[i].clone()) }
+    assert rows.at(1)?.get("change_kind")?.as_str() == .Some("edit")
+    assert rows.at(5)?.get("title")?.is_null() && rows.at(7)?.get("title")?.is_null()
+    assert !rows.encode().contains("private output")
+}
+
+test "22 B146 all item type and status words appear in the description" {
+    let kinds: Vec<raktar_messages.ActivityItemType> = [
+        .Message, .Reasoning, .FileChange, .Command, .Search, .WebSearch, .OtherToolCall,
+        .Plan, .Notice, .Error, .Request,
+    ]
+    let states: Vec<raktar_messages.ActivityItemStatus> = [.Pending, .Running, .Waiting, .Completed, .Failed, .Interrupted, .Cancelled]
+    let description = history_description()
+    for kind in kinds { assert description.contains(std.Name.name(kind)) }
+    for state in states { assert description.contains(std.Name.name(state)) }
+}
+
+test "22 B145 search results and tool calls use JSON text without internal fields" {
+    let data = history()
+    let search = item(1, .Search, "needle")
+    search.body.input = std.json.Value.parse(r#"{"pattern":"needle","private":"hidden"}"#)?
+    search.body.output = std.json.Value.parse(r#"["match"]"#)?
+    let web = item(2, .WebSearch, "")
+    web.body.input = std.json.Value.parse(r#"{"patterns":["here","there"]}"#)?
+    let tool = item(3, .OtherToolCall, "")
+    tool.body.label = "lookup"
+    tool.body.input = .Str("query")
+    tool.body.output = .Str("result")
+    data.threads[1].items = [search, web, tool]
+    let rows = timeline(data, thread_id: "target", view_kind: .Activity)?.get("items")?
+    let one = std.json.Value.parse(rows.at(0)?.get("text")?.as_str() ?? "")?
+    assert one.get("pattern")?.as_str() == .Some("needle") && one.get("results")?.len() == 1
+    assert !one.encode().contains("hidden")
+    let two = std.json.Value.parse(rows.at(1)?.get("text")?.as_str() ?? "")?
+    assert two.get("patterns")?.len() == 2
+    let three = std.json.Value.parse(rows.at(2)?.get("text")?.as_str() ?? "")?
+    assert three.get("tool")?.as_str() == .Some("lookup") && three.get("input")?.as_str() == .Some("query")
+    assert three.get("output")?.as_str() == .Some("result")
+}

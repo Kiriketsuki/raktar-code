@@ -1,0 +1,30 @@
+namespace raktar_tools
+
+pub fn Call.plan(call: Call, data: Snapshot, previous: Option<Prior> = .None) -> Plan fails { Failure } {
+    plan(call.caller, call.intent, data, previous)?
+}
+
+priv fn plan(
+    caller: raktar_tool_keys.AuthenticatedCredential, intent: Intent, data: Snapshot, previous: Option<Prior> = .None,
+) -> Plan fails { Failure } {
+    if data.environment_id != caller.environment_id { fail absent_thread() }
+    match intent {
+        .Projects(page) => {
+            let _ = live_thread(data, caller.thread_id)?
+            .Answer(show_projects(data, page))
+        },
+        .Project(project_id) => {
+            let _ = live_thread(data, caller.thread_id)?
+            .Answer(show_project(data, project_id)?)
+        },
+        .Models(query) => {
+            // The projection retains the original choices on a deleted caller.
+            let .Some(sender) = data.find_thread(caller.thread_id) else { fail endpoint_fault() }
+            .Answer(show_models(data, sender, query))
+        },
+        .Threads(query) => .Answer(show_threads(data, caller.thread_id, query)?),
+        .Thread(query) => .Answer(show_thread(data, query)?),
+        .Wait(request) => wait_for(request, data)?,
+        .Begin(_) | .Write(_) | .Halt(_) => command_plan(caller, intent, data, previous)?,
+    }
+}

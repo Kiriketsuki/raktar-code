@@ -19,7 +19,14 @@ test "only structured server fields and known failure prefixes enter the log" {
     for line in ["prompt text", "file contents", "some tool output", "Authorization: Bearer secret"] {
         assert server_text(line) == "Server diagnostic"
     }
-    assert server_text("The server could not start the listener.") == "The server could not start the listener."
+    for failure in ["The server could not start the listener.", "The server lost the private stream.",
+        "This server cannot use the migration history in the state database.",
+        "The server could not open or recover the state database.", "Another server uses the state home."] {
+        assert server_text(failure) == failure
+        assert server_text("$failure \"private\"") == failure
+        assert server_text("$failure private") == "Server diagnostic"
+    }
+    assert server_text("Make these paths writable.\n/private") == "Make these paths writable."
     assert server_text("Server failure \"private\"") == "Server failure"
     let key = "a".repeat(43)
     let disguised = "{\"level\":\"info\",\"component\":\"worker\",\"event\":\"$key\"}"

@@ -57,6 +57,15 @@ priv fn server_text(line: str) -> str {
     let failure = safe_failure(line)
     match failure {
         "Server failure" | "The server could not start the listener." |
+        "The server could not read a valid launch message." |
+        "The server could not secure or lock the state home." |
+        "Another server uses the state home." | "Make these paths writable." |
+        "The server could not read or create the environment identity." |
+        "The server could not build the environment profile." |
+        "The server could not save the owner record." |
+        "This server cannot use the migration history in the state database." |
+        "The server could not open or recover the state database." |
+        "The server lost the private stream." | "The server could not finish shutdown cleanly." |
         "The state home is in use." | "The server could not start." => failure,
         _ => UNKNOWN_SERVER,
     }

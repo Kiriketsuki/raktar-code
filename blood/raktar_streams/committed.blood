@@ -1,0 +1,97 @@
+namespace raktar_streams
+
+priv const VIEW_ATTEMPTS: u64 = 3
+
+priv struct Cut {
+    view: raktar_queries.Projections,
+    head: u64,
+    position: Option<u64>,
+    batch: Option<raktar_queries.EventBatch>,
+}
+
+priv fn thread_exists(view: raktar_queries.Projections, id: str) -> bool {
+    for thread in view.threads {
+        if thread.thread_id == id { return thread.deleted_at.is_none() }
+    }
+    false
+}
+
+priv fn head_sequence<S: ?Discard + StateSource>(mut source: S, view: raktar_queries.Projections,
+    thread: Option<str>) -> i64 fails { raktar_queries.QueryError } {
+    let .Some(id) = thread else { return view.cursor.latest_sequence }
+    if !thread_exists(view, id) { fail .NotFound(.UnknownThread) }
+    source.latest(id)?
+}
+
+priv fn requested_replay<S: ?Discard + StateSource>(mut source: S, sub: Subscription, head: i64,
+    boundary: i64) -> Option<raktar_queries.EventBatch> fails { raktar_queries.QueryError } {
+    let .Some(cursor) = sub.input.cursor else { return .None }
+    if cursor.sequence > head.to_u64() || cursor.sequence < boundary.to_u64() { return .None }
+    let target: raktar_queries.ReplayTarget = match sub.input.thread_id {
+        .Some(id) => .Thread(id.clone()),
+        .None => .Catalog,
+    }
+    match source.replay(target, cursor.sequence.to_i64())? {
+        .FreshSnapshot => .None,
+        .Updates(batch) => .Some(move batch),
+    }
+}
+
+priv fn missed<S: ?Discard + StateSource>(mut source: S, sub: Subscription, head: i64)
+    -> raktar_queries.EventBatch fails { raktar_queries.QueryError } {
+    if sub.cursor > head.to_u64() { fail .InvalidRecord }
+    let filter = raktar_queries.EventFilter {
+        after_seq: sub.cursor.to_i64(), end_seq: .Some(head), thread_id: sub.input.thread_id.clone(),
+    }
+    source.events(filter)?
+}
+
+// A thread can skip unrelated global sequences. Its own position detects a dropped first live event.
+priv fn last_position<S: ?Discard + StateSource>(mut source: S, thread: Option<str>, head: i64, boundary: i64)
+    -> Option<u64> fails { raktar_queries.QueryError } {
+    if thread.is_none() { return .None }
+    if head == 0 { return .Some(0) }
+    if head <= boundary { return .None }
+    let tail = source.events(.{ after_seq: head - 1, end_seq: .Some(head), thread_id: thread.clone() })?
+    if tail.events.len() == 1 && tail.events[0].event_sequence == head.to_u64() {
+        return .Some(tail.events[0].stream_position)
+    }
+    if !tail.skipped.is_empty() { return .None }
+    fail .InvalidRecord
+}
+
+priv fn one_cut<S: ?Discard + StateSource>(mut source: S, sub: Subscription, lag: bool)
+    -> Cut fails { raktar_queries.QueryError } {
+    let view = source.projections(sub.input.thread_id)?
+    let cursor = view.cursor
+    let head = head_sequence(mut source, view, sub.input.thread_id)?
+    if head < 0 || cursor.replay_boundary < 0 || cursor.replay_boundary > cursor.latest_sequence {
+        fail .InvalidRecord
+    }
+    let batch = if lag {
+        Option.Some(missed(mut source, sub, head)?)
+    } else {
+        requested_replay(mut source, sub, head, cursor.replay_boundary)?
+    }
+    let position = if lag { sub.position } else {
+        last_position(mut source, sub.input.thread_id, head, cursor.replay_boundary)?
+    }
+    // A commit can change the rows without changing the latest event sequence.
+    if !source.current(view)? { fail .ChangedGeneration }
+    if head > cursor.latest_sequence { fail .InvalidRecord }
+    if batch is .Some(page) && (page.latest_sequence != cursor.latest_sequence ||
+        page.replay_boundary != cursor.replay_boundary) { fail .ChangedGeneration }
+    Cut { view, head: head.to_u64(), position, batch }
+}
+
+priv fn committed<S: ?Discard + StateSource>(mut source: S, sub: Subscription, lag: bool)
+    -> Cut fails { raktar_queries.QueryError } {
+    for _ in 0..VIEW_ATTEMPTS {
+        let cut = try { one_cut(mut source, sub, lag)? } catch {
+            raktar_queries.QueryError.ChangedGeneration => continue,
+            _ => ?,
+        }
+        return move cut
+    }
+    fail .ChangedGeneration
+}

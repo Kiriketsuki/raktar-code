@@ -38,6 +38,7 @@ use raktar_app::{
     composer_host::CreateThreadCall,
     main_window::shell_live_connection,
     route_view::Route,
+    send_machine::SendState,
     shell_runner::{ShellEvent, ShellHandle},
     storage::{FileStateStore, LocalStateStore},
     thread_rename_model::RenameTarget,
@@ -170,6 +171,7 @@ fn open_case1_draft_window(
             .save_drafts(&drafts)
             .expect("save draft");
     });
+    support::activate(&mut visual);
     let env = env_a.to_string();
     composer::with_main_view(&mut visual, window, |v, _, cx| {
         v.apply_shell_event(support::connected_snapshot(&env), Duration::ZERO, cx);
@@ -230,6 +232,9 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     servers.server_a = None;
     wait_client_disconnected(&updates);
     support::press(&mut visual, "enter");
+    composer::with_main_view(&mut visual, window, |v, _, _| {
+        assert!(matches!(v.draft_send_state(DRAFT_ID_A), SendState::Sent(_)));
+    });
     assert!(rx.recv_timeout(WAIT_HOLD_CHECK).is_err());
     client
         .set_server_ready_at(&servers.server_b.base_url())

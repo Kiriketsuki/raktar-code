@@ -1,0 +1,48 @@
+namespace raktar_git
+
+test "NUL records preserve tabs and newlines and skip only rename origins" {
+    let list = status_files("RM new\0old\0?? tab\tand\nline\0 M last\0")?
+    assert list.origins.lookup_str("old") == .Some(0)
+    let files = move list.files
+    assert files.len() == 3
+    assert files[0].path == "new" && files[1].path == "tab\tand\nline" && files[2].path == "last"
+    let text = "1\t2\t\0old\0new\0-\t-\ttab\tand\nline\0"
+    let at = 0u64
+    let first = next_stat(text, mut at)?
+    assert first.previous == .Some("old") && first.file == ChangedFile { path: "new", added_lines: 1, removed_lines: 2 }
+    let second = next_stat(text, mut at)?
+    assert second.previous.is_none() && second.file == ChangedFile { path: "tab\tand\nline" }
+    assert at == text.len
+}
+
+test "an incomplete path or invalid count cannot produce a partial file list" {
+    for bad in [" M name", " M \0", "xx\0", "xx bad\0", "   clean\0", "R  new\0", " M one\0?? two"] {
+        assert (try status_files(bad)) is .Err(.GitError)
+    }
+    for bad in ["", "1\t2", "1\t2\tname", "-\t2\tpath\0", "a\tb\tfile\0", "1\t2\t\0old\0"] {
+        let at = 0u64
+        assert (try next_stat(bad, mut at)) is .Err(.GitError)
+    }
+}
+
+test "read errors carry only their public reason" {
+    assert ReadError.IndexLocked.reason() == "index-locked"
+    assert ReadError.GitError.reason() == "git-error"
+    assert ReadError.FolderNotAllowed.reason() == "folder-not-allowed"
+    assert ReadError.PathOutsideFolder.reason() == "path-outside-folder"
+    assert ReadError.PathOutsideRepository.reason() == "path-outside-repository"
+}
+
+test "raw status keeps the exact type and both literal names before line counts" {
+    let text = ":100644 120000 abcd 0000 T\0a\nb\0:100644 100644 abc abc R100\0from\there\0to\0"
+    let at = 0u64
+    let changed = next_raw(text, mut at)?
+    assert changed.kind is .Changed && changed.path == "a\nb" && changed.previous.is_none()
+    let renamed = next_raw(text, mut at)?
+    assert renamed.kind is .Renamed && renamed.path == "to" && renamed.previous == .Some("from\there")
+    assert at == text.len
+    for bad in [":100644\0file\0", ":100644 100644 a b X\0file\0", ":100644 100644 a b R100\0old\0"] {
+        let offset = 0u64
+        assert (try next_raw(bad, mut offset)) is .Err(.GitError)
+    }
+}

@@ -1,0 +1,178 @@
+namespace raktar_git
+
+test "a staged rename keeps its old content after a large unstaged rewrite" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("old[1]")?, "one\ntwo\nthree\nfour\nfive\n")?
+        std.sys.write_text(dir.join("old1")?, "unrelated\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "old[1]", "new[2]"])?
+        std.sys.write_text(dir.join("new[2]")?, "one\nchanged\n")?
+        std.sys.write_text(dir.join("old[1]")?, "untracked reuse\n")?
+        setting(root, "diff.renames", "false")?
+        let index = fixture(root, ["ls-files", "--stage"])?
+        let git = Git.system()
+        let workspace = remote(root)
+        let request = DiffRequest { file_path: "new[2]", previous_path: .Some("old[1]") }
+        let renamed = git.file_diff(workspace, request)?
+        assert renamed.file_change == .Some(FileChange {
+            path: "new[2]", previous_path: .Some("old[1]"), change_kind: .Renamed, added_lines: 1, removed_lines: 4,
+        })
+        assert renamed.patch.contains("--- a/old[1]\n+++ b/new[2]\n")
+        assert renamed.patch.contains("-five\n+changed\n") && !renamed.patch.contains("untracked reuse")
+        let added = git.file_diff(workspace, diff("new[2]"))?
+        assert added.file_change == .Some(FileChange { path: "new[2]", change_kind: .Added, added_lines: 2 })
+        let other = DiffRequest { file_path: "new[2]", previous_path: .Some("old1") }
+        assert git.file_diff(workspace, other)? == added
+        assert fixture(root, ["ls-files", "--stage"])? == index
+    }
+}
+
+test "an untracked file that reuses a staged rename source is a separate addition" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("old")?, "original\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "old", "new"])?
+        std.sys.write_text(dir.join("old")?, "separate\n")?
+        let result = Git.system().file_diff(remote(root), diff("old"))?
+        assert result.file_change == .Some(FileChange { path: "old", change_kind: .Added, added_lines: 1 })
+        assert result.patch.contains("+separate\n") && !result.patch.contains("original")
+    }
+}
+
+test "an unstaged working copy of a cached deletion compares with its committed file" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let doc = dir.join("doc[1]")?
+        std.sys.write_text(doc, "keep\nold\n")?
+        std.sys.write_text(dir.join("doc1")?, "unrelated\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["--literal-pathspecs", "rm", "-q", "--cached", "doc[1]"])?
+        let git = Git.system()
+        let workspace = remote(root)
+        let request = diff("doc[1]")
+        assert_empty(git.file_diff(workspace, request)?)
+        std.sys.write_text(doc, "keep\nrevised\n")?
+        let result = git.file_diff(workspace, request)?
+        assert result.file_change == .Some(FileChange {
+            path: "doc[1]", change_kind: .Changed, added_lines: 1, removed_lines: 1,
+        })
+        assert result.patch.contains("--- a/doc[1]\n+++ b/doc[1]\n")
+        assert result.patch.contains("-old\n+revised\n") && !result.patch.contains("unrelated")
+        std.sys.write_text(doc, "keep\n o ld \n")?
+        let ignore = DiffRequest { file_path: "doc[1]", ignore_white_space: true }
+        assert_empty(git.file_diff(workspace, ignore)?)
+        std.sys.write_text(doc, "changed\0binary")?
+        let binary = git.file_diff(workspace, request)?
+        assert binary.file_change == .Some(FileChange { path: "doc[1]", change_kind: .Changed })
+        assert binary.patch.contains("Binary files a/doc[1] and b/doc[1] differ")
+        std.sys.write_text(dir.join(".gitattributes")?, "* filter=recorded\n")?
+        setting(root, "filter.recorded.clean", "printf 'keep\\nold\\n'")?
+        assert_empty(git.file_diff(workspace, request)?)
+        assert fixture(root, ["--literal-pathspecs", "ls-files", "--", "doc[1]"])?.is_empty()
+    }
+}
+
+test "a staged change from a regular file to a symbolic link is a type change" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        setting(root, "core.symlinks", "false")?
+        std.sys.write_text(dir.join("doc")?, "original\n")?
+        commit_all(root)?
+        std.sys.write_text(dir.join("doc")?, "target")?
+        let blob = fixture(root, ["hash-object", "-w", "--", "doc"])?
+        let _ = fixture(root, ["update-index", "--cacheinfo", "120000,$blob,doc"])?
+        let result = Git.system().file_diff(remote(root), diff("doc"))?
+        assert result.file_change == .Some(FileChange {
+            path: "doc", change_kind: .Changed, added_lines: 1, removed_lines: 1,
+        })
+        assert result.patch.contains("deleted file mode 100644") && result.patch.contains("new file mode 120000")
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "both directions of a symbolic link type change work before and after staging" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        setting(root, "core.symlinks", "true")?
+        std.sys.write_text(dir.join("target")?, "same\n")?
+        std.sys.write_text(dir.join("file")?, "original\n")?
+        std.sys.Fs.symlink("target", dir.join("link")?)?
+        commit_all(root)?
+        std.sys.Fs.remove(dir.join("file")?)?
+        std.sys.Fs.symlink("target", dir.join("file")?)?
+        std.sys.Fs.remove(dir.join("link")?)?
+        std.sys.write_text(dir.join("link")?, "replaced\n")?
+        for stage in [false, true] {
+            if stage { let _ = fixture(root, ["add", "--all"])? }
+            for name in ["file", "link"] {
+                let result = Git.system().file_diff(remote(root), diff(name))?
+                assert result.file_change == .Some(FileChange {
+                    path: name.clone(), change_kind: .Changed, added_lines: 1, removed_lines: 1,
+                })
+                assert result.patch.contains("deleted file mode ") && result.patch.contains("new file mode ")
+            }
+        }
+    }
+}
+
+test "a staged gitlink update has a short patch even when its checkout is empty" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "one\n")?
+        commit_all(root)?
+        let first = fixture(root, ["rev-parse", "HEAD"])?
+        std.sys.write_text(file, "two\n")?
+        commit_all(root)?
+        let second = fixture(root, ["rev-parse", "HEAD"])?
+        let _ = fixture(root, ["update-index", "--add", "--cacheinfo", "160000,$first,module[1]"])?
+        let _ = fixture(root, ["commit", "-q", "-m", "module"])?
+        std.sys.Fs.create_dir(dir.join("module[1]")?)?
+        let _ = fixture(root, ["update-index", "--cacheinfo", "160000,$second,module[1]"])?
+        for workspace in [project(root), remote(root)] {
+            let result = Git.system().file_diff(workspace, diff("module[1]"))?
+            assert result.file_change == .Some(FileChange {
+                path: "module[1]", change_kind: .Changed, added_lines: 1, removed_lines: 1,
+            })
+            assert result.patch.contains("-Subproject commit $first\n+Subproject commit $second\n")
+        }
+    }
+}
+
+test "an ordinary folder with nested Git metadata cannot expose a deleted file" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let path = dir.join("node")?
+        std.sys.write_text(path, "before\n")?
+        commit_all(root)?
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.create_dir(path)?
+        init_repo(path)?
+        std.sys.write_text(dir.join("node/nested")?, "child\n")?
+        commit_all(path)?
+        assert_empty(Git.system().file_diff(remote(root), diff("node"))?)
+    }
+}

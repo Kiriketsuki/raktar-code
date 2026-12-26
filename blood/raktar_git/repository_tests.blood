@@ -1,0 +1,153 @@
+namespace raktar_git
+
+test "a clean checkout reports the root from a subfolder and distinguishes a detached head" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.Fs.create_dir(dir.join("inside")?)?
+        std.sys.write_text(dir.join("inside/notes")?, "first\n")?
+        commit_all(dir.path())?
+        let workspace = Workspace { folder: dir.join("inside")? }
+        let state = Git.system().repository_state(workspace)?
+        assert state.is_repository && state.branch_name == .Some("topic/branch")
+        assert state.repository_root == .Some(raktar_paths.resolve_path(dir.path(), dir.path())?.path)
+        assert !state.has_working_tree_changes && state.changed_files.is_empty()
+        let _ = fixture(dir.path(), ["checkout", "--detach", "-q"])?
+        let detached = Git.system().repository_state(workspace)?
+        assert detached.is_repository && detached.branch_name.is_none()
+        assert !detached.has_working_tree_changes
+    }
+}
+
+test "combined edits count once and both reads preserve the index and checkout" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.path()
+        let name = dir.join("a.txt")?
+        init_repo(folder)?
+        std.sys.write_text(name, "old\nkeeper\n")?
+        std.sys.write_text(dir.join("clean")?, "unchanged\n")?
+        commit_all(folder)?
+        std.sys.write_text(name, "stage\nkeeper\n")?
+        let _ = fixture(folder, ["add", "a.txt"])?
+        std.sys.write_text(name, "stage\nkeeper\nwork\n")?
+        std.sys.write_text(dir.join("z")?, "untracked\n")?
+        let head = fixture(folder, ["rev-parse", "HEAD"])?
+        let index = std.sys.Fs.read(dir.join(".git/index")?)?
+        let state = Git.system().repository_state(project(folder))?
+        assert state.has_working_tree_changes && state.changed_files.len() == 2
+        assert state.changed_files[0] == ChangedFile { path: "a.txt", added_lines: 2, removed_lines: 1 }
+        assert state.changed_files[1] == ChangedFile { path: "z" }
+        assert state.added_lines == 2 && state.removed_lines == 1
+        let edit = Git.system().file_diff(project(folder), diff("a.txt"))?
+        assert edit.file_change == .Some(FileChange { path: "a.txt", change_kind: .Changed, added_lines: 2, removed_lines: 1 })
+        assert edit.patch.contains("-old\n+stage\n keeper\n+work\n") && !edit.is_truncated
+        assert std.sys.Fs.read(dir.join(".git/index")?)? == index
+        assert std.sys.Fs.read_text(name)? == "stage\nkeeper\nwork\n"
+        assert fixture(folder, ["rev-parse", "HEAD"])? == head
+        assert fixture(folder, ["symbolic-ref", "HEAD"])? == "refs/heads/topic/branch"
+    }
+}
+
+test "an unborn branch lists staged and untracked files and compares against the empty tree" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("staged")?, "one\ntwo\n")?
+        let _ = fixture(dir.path(), ["add", "staged"])?
+        std.sys.write_text(dir.join("other")?, "new\n")?
+        let workspace = project(dir.path())
+        let state = Git.system().repository_state(workspace)?
+        assert state.branch_name == .Some("topic/branch") && state.has_working_tree_changes
+        assert state.changed_files.len() == 2 && state.changed_files[0].path == "other"
+        assert state.changed_files[1] == ChangedFile { path: "staged", added_lines: 2 }
+        assert state.added_lines == 2 && state.removed_lines == 0
+        let staged = Git.system().file_diff(workspace, diff("staged"))?
+        assert staged.file_change == .Some(FileChange { path: "staged", change_kind: .Added, added_lines: 2 })
+        assert staged.patch.contains("+one\n+two\n")
+        let other = Git.system().file_diff(workspace, diff("other"))?
+        assert other.file_change == .Some(FileChange { path: "other", change_kind: .Added, added_lines: 1 })
+        assert other.patch.contains("+++ b/other\n") && other.patch.contains("+new\n")
+    }
+}
+
+test "an untracked directory stays grouped unless Git requests all of its files" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.Fs.create_dir(dir.join("folder")?)?
+        std.sys.write_text(dir.join("folder/b")?, "b")?
+        std.sys.write_text(dir.join("folder/a")?, "a")?
+        std.sys.write_text(dir.join("doc")?, "file")?
+        let workspace = project(dir.path())
+        let _ = fixture(dir.path(), ["config", "status.showUntrackedFiles", "no"])?
+        let normal = Git.system().repository_state(workspace)?
+        assert normal.changed_files.len() == 2 && normal.changed_files[0].path == "doc"
+        assert normal.changed_files[1] == ChangedFile { path: "folder/" }
+        let _ = fixture(dir.path(), ["config", "status.showUntrackedFiles", "all"])?
+        let all = Git.system().repository_state(workspace)?
+        assert all.changed_files.len() == 3
+        assert all.changed_files[1].path == "folder/a" && all.changed_files[2].path == "folder/b"
+    }
+}
+
+test "missing folders and nonrepositories give complete empty values" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        for folder in [dir.path(), dir.join("missing")?] {
+            let workspace = Workspace { folder: folder.clone(), roots: [dir.path()] }
+            assert_outside(Git.system().repository_state(workspace)?)
+            assert_empty(Git.system().file_diff(workspace, diff("name"))?)
+        }
+    }
+}
+
+test "an unavailable program fails repository state and gives an empty file diff" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let workspace = project(dir.path())
+        let git = Git.at(dir.join("missing-program.exe")?)
+        assert (try git.repository_state(workspace)) is .Err(.GitError)
+        assert_empty(git.file_diff(workspace, diff("file"))?)
+    }
+}
+
+test "a held index lock rejects the entire state read" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join(".git/index.lock")?, "busy")?
+        assert (try Git.system().repository_state(project(dir.path()))) is .Err(.IndexLocked)
+        assert std.sys.Fs.read_text(dir.join(".git/index.lock")?)? == "busy"
+    }
+}
+
+test "a staged rename followed by a rewrite counts the old removals once" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("old")?, "one\ntwo\nthree\nfour\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "old", "new"])?
+        std.sys.write_text(dir.join("new")?, "rewrite\n")?
+        let state = Git.system().repository_state(project(root))?
+        assert state.changed_files.len() == 1
+        assert state.changed_files[0] == ChangedFile { path: "new", added_lines: 1, removed_lines: 4 }
+        assert state.added_lines == 1 && state.removed_lines == 4
+        std.sys.write_text(dir.join("old")?, "untracked\n")?
+        let again = Git.system().repository_state(project(root))?
+        assert again.changed_files.len() == 2 && again.changed_files[0] == state.changed_files[0]
+        assert again.changed_files[1] == ChangedFile { path: "old" }
+        assert again.added_lines == 1 && again.removed_lines == 4
+    }
+}

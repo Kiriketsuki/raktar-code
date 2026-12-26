@@ -1,0 +1,144 @@
+namespace raktar_git
+
+test "linked worktrees use the worktree index for lock checks" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("main")?
+        let checkout = dir.join("linked tree")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        std.sys.write_text(dir.join("main/doc")?, "source\n")?
+        commit_all(repo)?
+        let _ = fixture(repo, ["worktree", "add", "-q", "--detach", checkout.clone()])?
+        let index = fixture(checkout, ["rev-parse", "--path-format=absolute", "--git-path", "index"])?
+        std.sys.write_text(dir.join("linked tree/doc")?, "linked\n")?
+        std.sys.write_text(dir.join("main/.git/index.lock")?, "busy")?
+        let workspace = remote(checkout)
+        let state = Git.system().repository_state(workspace)?
+        assert state.branch_name.is_none() && state.changed_files.len() == 1
+        assert state.changed_files[0] == ChangedFile { path: "doc", added_lines: 1, removed_lines: 1 }
+        assert Git.system().file_diff(workspace, diff("doc"))?.patch.contains("+linked\n")
+        std.sys.write_text("$index.lock", "busy")?
+        assert (try Git.system().repository_state(workspace)) is .Err(.IndexLocked)
+    }
+}
+
+test "a literal hyphen as an untracked name is a file instead of standard input" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("-")?, "a/./- b/./-\n")?
+        let result = Git.system().file_diff(remote(dir.path()), diff("-"))?
+        assert result.file_change == .Some(FileChange { path: "-", change_kind: .Added, added_lines: 1 })
+        assert result.patch.starts_with("diff --git a/- b/-\n")
+        assert result.patch.contains("+++ b/-\n") && result.patch.contains("+a/./- b/./-\n")
+    }
+}
+
+@target(os: "windows")
+test "a deleted Windows file keeps its Git spelling for an uppercase absolute request" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let file = dir.join("Name[1].txt")?
+        std.sys.write_text(file, "gone\n")?
+        std.sys.write_text(dir.join("Name1.txt")?, "other\n")?
+        commit_all(dir.path())?
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.remove(dir.join("Name1.txt")?)?
+        let result = Git.system().file_diff(remote(dir.path()), diff(std.text.upper(file)))?
+        assert result.file_change == .Some(FileChange { path: "Name[1].txt", change_kind: .Deleted, removed_lines: 1 })
+        assert result.patch.contains("-gone\n") && !result.patch.contains("other")
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "an allowed dangling relative link has its own untracked patch" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.Fs.symlink("missing", dir.join("link")?)?
+        let link = Git.system().file_diff(remote(dir.path()), diff("link"))?
+        assert link.file_change == .Some(FileChange { path: "link", change_kind: .Added, added_lines: 1 })
+        assert link.patch.contains("+missing") && !link.is_truncated
+    }
+}
+
+test "a remote diff cannot return data if its project moves during the comparison" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        let sub = dir.join("project")?
+        std.sys.Fs.create_dir(sub)?
+        init_repo(root)?
+        std.sys.write_text(dir.join("project/doc")?, "before\n")?
+        commit_all(root)?
+        std.sys.write_text(dir.join("project/doc")?, "after\n")?
+        let workspace = remote(sub)
+        let git = Git.system()
+        provide { MoveFolder(sub, dir.join("moved")?) } {
+            let result = try git.file_diff(workspace, diff("project/doc"))
+            assert result is .Err(.FolderNotAllowed) | .Err(.PathOutsideFolder)
+        }
+    }
+}
+
+priv layer MoveFolder(folder: str, moved: str): GitProcess
+    needs { GitProcess, std.sys.Fs }
+{
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { std.sys.IoError, raktar_host.HostError }
+    {
+        if command_is(spec.arguments, "--numstat") {
+            std.sys.Fs.rename(folder, moved)?
+        }
+        GitProcess.launch(move spec)?
+    }
+}
+
+@target(os: "windows")
+test "missing absolute Windows names match Unicode Git spelling before and after staging" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("école[2].txt")?
+        std.sys.write_text(file, "removed\n")?
+        std.sys.write_text(dir.join("école2.txt")?, "other\n")?
+        commit_all(root)?
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.remove(dir.join("école2.txt")?)?
+        let request = diff(dir.join("ÉCOLE[2].TXT")?)
+        let workspace = remote(root)
+        let first = Git.system().file_diff(workspace, request)?
+        assert first.file_change == .Some(FileChange { path: "école[2].txt", change_kind: .Deleted, removed_lines: 1 })
+        assert first.patch.contains("-removed\n") && !first.patch.contains("other")
+        let _ = fixture(root, ["add", "--all"])?
+        assert Git.system().file_diff(workspace, request)? == first
+    }
+}
+
+@target(os: "windows")
+test "a missing absolute Unicode rename source keeps its original Git spelling" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("école")?, "one\ntwo\nthree\n")?
+        commit_all(root)?
+        let _ = fixture(root, ["mv", "école", "new"])?
+        let request = DiffRequest { file_path: "new", previous_path: .Some(dir.join("ÉCOLE")?) }
+        let renamed = Git.system().file_diff(remote(root), request)?
+        assert renamed.file_change == .Some(FileChange {
+            path: "new", previous_path: .Some("école"), change_kind: .Renamed,
+        })
+        assert renamed.patch.contains("rename to new\n")
+    }
+}

@@ -1,0 +1,303 @@
+namespace raktar_git
+
+// The native test binary accepts one selector. Send the query identity separately.
+priv layer StandIn(target: str, action: str): GitProcess
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock }
+{
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        assert command_is(spec.arguments, "core.fsmonitor=false")
+        assert command_is(spec.arguments, "safe.bareRepository=explicit")
+        if command_is(spec.arguments, "--stage") {
+            assert command_is(spec.arguments, ":(literal)file")
+            assert command_is(spec.arguments, ":(exclude,glob)file/**")
+        } else if !command_is(spec.arguments, "diff") {
+            assert command_is(spec.arguments, "--literal-pathspecs")
+        }
+        if command_is(spec.arguments, "--numstat") || command_is(spec.arguments, "--patch") {
+            if command_is(spec.arguments, "--") {
+                assert command_is(spec.arguments, "--no-ext-diff") && command_is(spec.arguments, "--no-textconv")
+                if command_is(spec.arguments, "diff") {
+                    assert command_is(spec.arguments, "--no-color") && command_is(spec.arguments, "-M")
+                    assert command_is(spec.arguments, ":(literal)file")
+                    assert command_is(spec.arguments, "--patch") || command_is(spec.arguments, "--raw")
+                }
+            }
+        }
+        let stage = stage_of(spec.arguments)
+        let mode = if target == stage { action.clone() } else { "pass" }
+        if target == "staged" && stage == "untracked" { mode = "new-file" }
+        // Keep setup and recovery queries on the normal deadline on a busy host.
+        if mode == "wait" { spec.timeout_ns = .Some(500_000_000) }
+        spec.environment.push(raktar_host.Variable { name: "RK_QUERY", value: stage })
+        spec.environment.push(raktar_host.Variable { name: "RK_ACTION", value: mode })
+        spec.environment.push(raktar_host.Variable { name: "RK_REPO", value: spec.working_folder.clone() })
+        let selector = std.sys.Env.arg(0) ?? { fail std.sys.io(.Invalid, "test selector") }
+        spec.arguments = [selector]
+        raktar_host.spawn(spec)?
+    }
+}
+
+priv fn peer() -> Git needs { std.sys.Process } fails { std.sys.IoError } {
+    Git.at(std.sys.Process.self_path()?)
+}
+
+priv fn command_is(args: [str], option: str) -> bool {
+    for arg in args { if arg == option { return true } }
+    false
+}
+
+priv fn stage_of(args: [str]) -> str {
+    if command_is(args, "--show-toplevel") { return "root" }
+    if command_is(args, "--git-path") { return "index" }
+    if command_is(args, "symbolic-ref") { return "branch" }
+    if command_is(args, "config") { return "config" }
+    if command_is(args, "rev-parse") { return "commit" }
+    if command_is(args, "status") { return "status" }
+    if command_is(args, "--stage") { return "gitlink" }
+    if command_is(args, "--cached") { return "staged" }
+    if command_is(args, "diff-index") { return "state-counts" }
+    if command_is(args, "ls-files") { return "untracked" }
+    if command_is(args, "--numstat") { return "diff-counts" }
+    "patch"
+}
+
+priv fn stand_in_output(stage: str, root: str) -> str {
+    match stage {
+        "root" => "$root\n",
+        "index" => std.path.join(root, "index").clone(),
+        "commit" => "1234567890123456789012345678901234567890\n",
+        "branch" => "refs/heads/test\n",
+        "config" => "normal\n",
+        "status" => " M file\0",
+        "state-counts" => "1\t1\tfile\0",
+        "diff-counts" => ":100644 100644 1234567 0000000 M\0file\01\t1\tfile\0",
+        "untracked" => "",
+        _ => "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+current\n",
+    }
+}
+
+priv fn simulated_bytes(count: u64, stream: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.repeat("x", count)
+    if stream != "stderr" { std.sys.Stdio.write_out(text)? }
+    if stream != "stdout" { std.sys.Stdio.write_err_bytes(text)? }
+}
+
+priv fn simulate_failure(stage: str, action: str) needs { GitHost, std.sys.Stdio } fails { std.sys.IoError } {
+    let limit = match stage {
+        "root" | "index" | "branch" | "commit" | "config" => 1_000_000u64,
+        "patch" => 1_048_576u64,
+        _ => 16_777_216u64,
+    }
+    match action {
+        "new-file" => std.sys.Stdio.write_out("file\0")?,
+        "exact" => simulated_bytes(limit, "both")?,
+        "overflow" => simulated_bytes(limit + 1, "stdout")?,
+        "hold" => {
+            simulated_bytes(limit + 1, "stderr")?
+            raktar_host.sleep_ns(20_000_000_000)
+        },
+        "error-overflow" => simulated_bytes(limit + 1, "stderr")?,
+        "split" => {
+            simulated_bytes(limit - 1, "stdout")?
+            std.sys.Stdio.write_out("€")?
+        },
+        "malformed" => {
+            let bytes = std.bytes.Bytes.new()
+            bytes.resize(limit, 255)
+            std.sys.Stdio.write_out(bytes.view_of())?
+        },
+        "fail" => std.sys.Process.exit(2),
+        "lock" => {
+            std.sys.Stdio.write_err_bytes("fatal: Unable to create 'index.lock': File exists.")?
+            std.sys.Process.exit(128)
+        },
+        "wait" => raktar_host.sleep_ns(20_000_000_000),
+        _ => fail std.sys.io(.Invalid, "fixture action"),
+    }
+    std.sys.Process.exit(0)
+}
+
+@timeout(secs: 35)
+test "excess output stops a live query before the default deadline" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        assert Git.system().timeout_ns == 30_000_000_000
+        let end = raktar_host.Deadline.after(5_000_000_000)
+        assert (try bounded(dir.path(), "--show-toplevel", .Short, "hold")) is .Err(.GitError)
+        assert !end.is_expired()
+    }
+}
+
+test "every repository selector is absent from the child process" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let vars = std.sys.EnvPatch.new()
+        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_OPTIONAL_LOCKS",
+            "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_KEY_733", "GIT_CONFIG_VALUE_733"] {
+            vars = vars.set(key, "other")?
+        }
+        provide { std.sys.Env.Overlay(move vars), StandIn("none", "pass") } {
+            let workspace = project(dir.path())
+            let git = peer()?
+            let state = git.repository_state(workspace)?
+            assert state.branch_name == .Some("test") && state.changed_files.len() == 1
+            let result = git.file_diff(workspace, diff("file"))?
+            assert result.patch.contains("+current\n")
+        }
+    }
+}
+
+priv fn run_peer() needs { GitHost, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(stage) = std.sys.Env.var("RK_QUERY") else { return }
+    let action = std.sys.Env.var("RK_ACTION") ?? ""
+    let root = std.sys.Env.var("RK_REPO") ?? ""
+    assert std.sys.Env.var("GIT_OPTIONAL_LOCKS") == .Some("0")
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX",
+        "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_KEY_733", "GIT_CONFIG_VALUE_733"] {
+        assert std.sys.Env.var(key).is_none()
+    }
+    if action != "pass" { simulate_failure(stage, action)? }
+    std.sys.Stdio.write_out(stand_in_output(stage, root))?
+    std.sys.Process.exit(0)
+}
+
+priv fn bounded(folder: str, arg: str, kind: Query, action: str) -> Reply
+    needs { GitHost } fails { ReadError }
+{
+    let .Ok(git) = try peer() else { fail .GitError }
+    provide { StandIn(stage_of([arg.clone()]), action) } {
+        query(git, folder, [arg.clone()], kind)?
+    }
+}
+
+@timeout(secs: 120)
+test "all required query types accept both full streams and stop on either extra byte" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.path()
+        for kind in [Query.Short, Query.Status, Query.StateCounts, Query.DiffCounts, Query.Untracked] {
+            let arg = match kind {
+                .Short => "--show-toplevel",
+                .Status => "status",
+                .StateCounts => "diff-index",
+                .DiffCounts => "--numstat",
+                _ => "ls-files",
+            }
+            let count = if kind is .Short { 1_000_000u64 } else { 16_777_216u64 }
+            let exact = bounded(folder, arg, kind, "exact")?
+            assert exact.code == 0
+            assert exact.output.len == count && exact.error.len == count && !exact.truncated
+            for action in ["overflow", "error-overflow"] {
+                assert (try bounded(folder, arg, kind, action)) is .Err(ReadError.GitError)
+            }
+        }
+    }
+}
+
+@timeout(secs: 65)
+test "patch bounds distinguish exact output separate diagnostic overflow and a split scalar" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.path()
+        let exact = bounded(folder, "diff", .Patch, "exact")?
+        assert exact.code == 0
+        assert exact.output.len == 1_048_576 && exact.error.len == 1_048_576 && !exact.truncated
+        let larger = bounded(folder, "diff", .Patch, "overflow")?
+        assert larger.output.len == 1_048_576 && larger.truncated
+        let diagnostic = bounded(folder, "diff", .Patch, "error-overflow")?
+        assert diagnostic.error.len == 1_048_576 && diagnostic.output.is_empty() && !diagnostic.truncated
+        let split = bounded(folder, "diff", .Patch, "split")?
+        assert split.output.len == 1_048_575 && split.truncated
+        let malformed = bounded(folder, "diff", .Patch, "malformed")?
+        assert malformed.output.len <= 1_048_576 && malformed.truncated
+    }
+}
+
+@timeout(secs: 90)
+test "state fails atomically on a bounded query failure and translates index lock diagnostics" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let workspace = project(dir.path())
+        for stage in ["root", "index", "status", "state-counts"] {
+            for action in ["fail", "overflow", "wait"] {
+                let git = peer()?
+                provide { StandIn(stage, action) } {
+                    assert (try git.repository_state(workspace)) is .Err(.GitError)
+                }
+            }
+        }
+        let locked = peer()?
+        provide { StandIn("status", "lock") } {
+            assert (try locked.repository_state(workspace)) is .Err(.IndexLocked)
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "a failed scan keeps only the tracked patch and other diff errors return no data" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let workspace = project(dir.path())
+        for action in ["fail", "overflow", "wait"] {
+            for stage in ["root", "diff-counts", "patch", "untracked"] {
+                let git = peer()?
+                let result = provide { StandIn(stage, action) } {
+                    try git.file_diff(workspace, diff("file"))
+                }
+                if stage == "untracked" {
+                    let partial = result?
+                    assert partial.patch.contains("+current\n") && partial.is_truncated && partial.file_change.is_none()
+                } else if stage == "patch" && action == "overflow" {
+                    let cut = result?
+                    assert cut.is_truncated && cut.patch.len == 1_048_576
+                } else {
+                    assert result is .Err(.GitError)
+                }
+            }
+        }
+    }
+}
+
+@timeout(secs: 60)
+test "index metadata failures cannot turn a folder or a committed file into an addition" {
+    provide { GitHost, std.sys.SystemStdio } {
+        run_peer()?
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("file")?
+        let workspace = project(dir.path())
+        std.sys.Fs.create_dir(path)?
+        for stage in ["gitlink", "staged"] {
+            if stage == "staged" {
+                std.sys.Fs.remove_tree(path)?
+                std.sys.write_text(path, "current\n")?
+            }
+            for action in ["fail", "overflow", "wait"] {
+                let git = peer()?
+                provide { StandIn(stage, action) } {
+                    assert (try git.file_diff(workspace, diff("file"))) is .Err(.GitError)
+                }
+            }
+        }
+    }
+}

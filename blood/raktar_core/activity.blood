@@ -75,11 +75,12 @@ pub fn conversation_replaced(
     if attempt.provider_conversation_id == conversation_id { return out }
     attempt.provider_conversation_id = supplied_id(conversation_id, "conversation_id")?
     emit(mut out, .AttemptStatusChanged(attempt), input.now)?
-    if slot.record.ordinal >= ITEM_STRIDE { fail missing_fact("activity ordinal") }
+    if slot.record.ordinal >= ITEM_STRIDE || slot.notice_count >= NOTICE_SPACE { fail missing_fact("activity ordinal") }
+    let place = slot.record.ordinal * ITEM_STRIDE + slot.notice_count
     let notice = raktar_messages.ActivityItemRecord {
-        item_id: "conversation:$run_id", thread_id: slot.record.thread_id.clone(),
+        item_id: "conversation:${slot.notice_count}:$run_id", thread_id: slot.record.thread_id.clone(),
         run_id: .Some(run_id.clone()), attempt_id: .Some(attempt_id.clone()),
-        ordinal: slot.record.ordinal * ITEM_STRIDE, item_type: .Notice, status: .Completed, updated_at: input.now,
+        ordinal: place, item_type: .Notice, status: .Completed, updated_at: input.now,
         body: raktar_messages.ActivityBody {
             label: "New conversation", maker: .System, created_at: .Some(input.now),
             text: .Some("The provider could not open its earlier conversation. It has no earlier messages from this thread."),

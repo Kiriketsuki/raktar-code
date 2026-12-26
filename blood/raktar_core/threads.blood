@@ -51,7 +51,7 @@ priv fn retire(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fa
 priv fn delete_thread(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
     let thread = thread_for(out.state, id)?
     if thread.deleted_at is .None {
-        close_requests(mut out, id, false, input)?
+        close_requests(mut out, id, .Closed, input)?
         let runs = out.state.runs.clone()
         for slot in runs {
             if slot.record.thread_id != id { continue }

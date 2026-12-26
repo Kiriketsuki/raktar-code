@@ -84,13 +84,13 @@ priv fn latest_work(state: CoreState, run: raktar_messages.RunRecord) -> bool {
 }
 
 priv fn next_queued(state: CoreState, id: str) -> Option<RunSlot> {
-    let first: Option<RunSlot> = .None
+    // The fold keeps slots in send order. Promotion changes the display ordinal, even if recovery puts the run back.
     for slot in state.runs {
-        if slot.record.thread_id != id || slot.record.status != .Queued || slot.record.on_hold { continue }
-        if first is .Some(previous) && previous.record.ordinal <= slot.record.ordinal { continue }
-        first = .Some(slot.clone())
+        if slot.record.thread_id == id && slot.record.status == .Queued && !slot.record.on_hold {
+            return .Some(slot.clone())
+        }
     }
-    first
+    .None
 }
 
 // A failed start must not leave the next message waiting behind a terminal run.

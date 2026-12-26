@@ -113,3 +113,22 @@ test "queue_edits_reject_blank_text_unknown_runs_and_active_runs" {
     let unknown = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: "t", run_id: "missing" }
     assert rejection(state, unknown, facts(6))?.error.details.reason == .UnknownRun
 }
+
+test "a_disabled_or_removed_provider_fails_the_queued_start_after_the_current_turn_ends" {
+    let state = queued_state()?
+    for removed in [false, true] {
+        let input = queued_facts(6)
+        if removed { input.providers.clear() }
+        else { input.providers[0].enabled = false }
+        let ended = turn_ended(state, "run-3", turn(.Completed), input)?
+        let first = run_for(ended.state, "run-3")?
+        let next = run_for(ended.state, "run-5")?
+        assert first.record.status == .Completed && require_attempt(first)?.status == .Completed
+        assert first.turn is .Some(raktar_messages.TurnState { status: .Completed, .. })
+        assert ended.events[0] is .TurnChanged(raktar_messages.TurnState { status: .Completed, .. })
+        assert next.record.status == .Failed && require_attempt(next)?.status == .Failed
+        assert activity(ended)[1].run_id == .Some("run-5") && activity(ended)[1].item_type == .Error
+        assert ended.actions.is_empty() && active_run(ended.state, "t") is .None
+        assert_projection(state, ended, input)?
+    }
+}

@@ -13,6 +13,7 @@ pub struct RunSlot {
     pub stop_requested_at: Option<i64> = .None,
     pub unanswered: bool = false,
     pub has_message_item: bool = false,
+    pub notice_count: u64 = 0,
     pub last_item: u64 = 0,
 }
 
@@ -80,11 +81,22 @@ pub fn active_run(state: CoreState, thread_id: str) -> Option<RunSlot> {
     .None
 }
 
-priv fn provider_for(input: DecisionFacts, id: str) -> ProviderFacts fails { DecisionError } {
+priv fn provider_entry(input: DecisionFacts, id: str) -> Option<ProviderFacts> {
     for provider in input.providers {
-        if provider.provider_id == id && provider.enabled { return provider.clone() }
+        if provider.provider_id == id { return .Some(provider.clone()) }
     }
-    fail missing(.UnknownProvider, "The provider is missing or disabled.")
+    .None
+}
+
+priv fn configured_provider(input: DecisionFacts, id: str) -> ProviderFacts fails { DecisionError } {
+    let .Some(provider) = provider_entry(input, id) else { fail missing(.UnknownProvider, "The provider is missing.") }
+    provider
+}
+
+priv fn provider_for(input: DecisionFacts, id: str) -> ProviderFacts fails { DecisionError } {
+    let provider = configured_provider(input, id)?
+    if !provider.enabled { fail missing(.UnknownProvider, "The provider is disabled.") }
+    provider
 }
 
 pub fn supports_mode(provider: ProviderFacts, mode: raktar_messages.PermissionMode) -> bool {

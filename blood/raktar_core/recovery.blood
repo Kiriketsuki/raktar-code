@@ -5,7 +5,7 @@ pub fn recover_on_startup(state: CoreState, input: DecisionFacts) -> DecisionOut
     out.cancellations.push(.OldProcess)
     for thread in state.threads {
         let id = thread.thread_id
-        close_requests(mut out, id, true, input)?
+        close_requests(mut out, id, .Restart, input)?
         let count = out.events.len()
         holds(mut out, id, .Hold, input)?
         if active_run(state, id) is .Some(slot) {

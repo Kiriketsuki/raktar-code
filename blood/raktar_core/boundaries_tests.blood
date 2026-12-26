@@ -34,6 +34,20 @@ test "an_unresolved_workspace_or_the_wrong_kind_of_folder_fails_before_commit" {
     assert rejection(CoreState {}, cmd, input)?.error.tag == .InvalidRequest
 }
 
+test "the_root_limit_applies_to_the_trimmed_input_before_home_expansion" {
+    let home = copies("/folder", 600)
+    let resolved = "${home}/work"
+    let input = facts(1)
+    input.workspace_root = .Some(resolved.clone())
+    let short = raktar_messages.CommandBody.CreateProject { project_id: "p", title: "P", workspace_root: "  ~/work  ", create_folder: false }
+    let result = command(CoreState {}, short, input)?
+    assert result.state.projects[0].workspace_root == resolved
+    assert_projection(CoreState {}, result, input)?
+    let long = raktar_messages.CommandBody.CreateProject { project_id: "p", title: "P", workspace_root: resolved, create_folder: false }
+    input.workspace_root = .Some("/short")
+    assert rejection(CoreState {}, long, input)?.error.details.field == .Some("workspace_root")
+}
+
 test "windows_roots_compare_drive_case_and_separators_and_refuse_wsl_shares" {
     let cmd = raktar_messages.CommandBody.CreateProject {
         project_id: "p", title: "P", workspace_root: r#"C:\Repo"#, create_folder: false,

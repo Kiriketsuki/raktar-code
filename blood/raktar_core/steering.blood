@@ -2,17 +2,21 @@ namespace raktar_core
 
 priv fn join_waiting(mut out: DecisionOutcome, run: raktar_messages.RunRecord, input: DecisionFacts) -> () fails { DecisionError } {
     if input.pending_question { return }
+    let .Some(provider) = provider_entry(input, run.provider_id) else { return }
+    if !provider.enabled || !provider.ready || provider.steering == .None { return }
     let runs = out.state.runs.clone()
     for wait in runs {
         if wait.record.thread_id != run.thread_id || wait.record.status != .Queued || wait.record.on_hold ||
             wait.steer_target != .Some(run.run_id.clone()) { continue }
-        let steering = provider_for(input, run.provider_id)?.steering
-        if steering == .None { return }
         let slot = run_for(out.state, run.run_id)?
         let message = original_message(wait, input)?
+        if message_problem(message) is .Some(reason) {
+            fail_start(mut out, wait, reason, input)?
+            continue
+        }
         finish(mut out, wait, .Cancelled, .None, input)?
-        join(mut out, slot, message, steering, input)?
-        if steering == .Restart { return }
+        join(mut out, slot, message, provider.steering, input)?
+        if provider.steering == .Restart { return }
     }
 }
 
@@ -44,7 +48,7 @@ priv fn restart_turn(
     let thread = live_thread(out.state, run.thread_id)?
     let id = supplied_id(input.attempt_id, "attempt_id")?
     if out.state.attempt_ids.contains(id) || old.ordinal == std.u64.MAX { fail missing_fact("next attempt") }
-    close_requests(mut out, run.thread_id, false, input)?
+    close_requests(mut out, run.thread_id, .Closed, input)?
     end_activity(mut out, run.run_id, .Interrupted, input)?
     let request = raktar_messages.StopTurn {
         run_id: run.run_id.clone(), conversation_id: turn.conversation_id.clone(), turn_id: turn.turn_id.clone(),

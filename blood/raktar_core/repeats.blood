@@ -74,7 +74,7 @@ priv fn repeat_creation(
     if run_id is .None && plan.command.body is .ToolCreateThread { first_message: .Some(text), .. } {
         let target = live_thread(out.state, id)?
         let caller = thread_for(out.state, plan.caller.thread_id)?
-        let limit = effective_mode(provider_for(input, caller.provider_id)?, caller.permission_mode)
+        let limit = effective_mode(configured_provider(input, caller.provider_id)?, caller.permission_mode)
         check_choices(.Some(id.clone()), target.permission_mode, target.work_style, limit, caller.work_style)?
         let message = caller_message(plan, text, input)?
         if next_ordinal(out.state, id)? == 1 {

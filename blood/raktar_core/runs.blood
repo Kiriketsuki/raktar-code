@@ -2,6 +2,7 @@ namespace raktar_core
 
 priv const FIRST_ATTEMPT: u64 = 1
 priv const ITEM_STRIDE: u64 = 4_294_967_296
+priv const NOTICE_SPACE: u64 = ITEM_STRIDE / 2
 
 priv fn new_run(
     mut out: DecisionOutcome, thread: raktar_messages.ThreadRecord, message: raktar_messages.QueuedMessage,
@@ -47,7 +48,11 @@ priv fn start_action(
     attempt: raktar_messages.AttemptRecord, message: raktar_messages.QueuedMessage, input: DecisionFacts,
 ) -> () fails { DecisionError } {
     let project = project_for(out.state, thread.project_id)?
-    let provider = provider_for(input, thread.provider_id)?
+    let .Some(provider) = provider_entry(input, thread.provider_id) else {
+        let slot = run_for(out.state, run.run_id)?
+        fail_start(mut out, slot, "The provider is missing.", input)?
+        return
+    }
     let failure = start_problem(provider, run.model, message, input)
     if failure is .Some(reason) {
         let slot = run_for(out.state, run.run_id)?
@@ -66,15 +71,21 @@ priv fn start_action(
 
 priv fn start_problem(provider: ProviderFacts, model: str, message: raktar_messages.QueuedMessage, input: DecisionFacts) -> Option<str> {
     if input.workspace_error is .Some(error) { return .Some(error.clone()) }
-    if !provider.ready { return .Some("The provider is unavailable.") }
+    if !provider.enabled || !provider.ready { return .Some("The provider is unavailable.") }
     if !provider.models.is_empty() && !provider.models.contains(model) && model != "default" && model != "auto" {
         return .Some("The provider no longer offers $model. Start a thread with another choice or use a provider that offers $model.")
     }
-    if raktar_messages.utf16_length(message.text) > raktar_messages.MAX_MESSAGE_UNITS { return .Some("The message exceeds the length limit.") }
+    message_problem(message)
+}
+
+priv fn message_problem(message: raktar_messages.QueuedMessage) -> Option<str> {
+    if raktar_messages.utf16_length(message.text) > raktar_messages.MAX_MESSAGE_UNITS {
+        return .Some("The message exceeds the length limit.")
+    }
     .None
 }
 
-// A run owns a range so late items stay before the next run. Its first place is for a lost conversation.
+// Each run needs room for more notices before its first message.
 priv fn next_item(slot: RunSlot) -> u64 fails { DecisionError } {
     following_place(slot.record.ordinal, slot.last_item)?
 }
@@ -83,7 +94,7 @@ priv fn following_place(ordinal: u64, last: u64) -> u64 fails { DecisionError } 
     if ordinal >= ITEM_STRIDE { fail missing_fact("activity ordinal") }
     let start = ITEM_STRIDE * ordinal
     if last >= start + (ITEM_STRIDE - 1) { fail missing_fact("activity ordinal") }
-    std.num.max(last, start) + 1
+    std.num.max(last + 1, start + NOTICE_SPACE)
 }
 
 priv fn write_message(

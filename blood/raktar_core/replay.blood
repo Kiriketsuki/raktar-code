@@ -154,6 +154,10 @@ priv fn fold_item(mut state: CoreState, item: raktar_messages.ActivityItemRecord
     for run in mut state.runs {
         if run.record.run_id != id { continue }
         run.last_item = std.num.max(run.last_item, item.ordinal)
+        if item.item_type == .Notice && item.ordinal / ITEM_STRIDE == run.record.ordinal {
+            let place = item.ordinal % ITEM_STRIDE
+            if place < NOTICE_SPACE { run.notice_count = std.num.max(run.notice_count, place + 1) }
+        }
         if item.body.message_id == .Some(run.record.user_message_id.clone()) {
             run.maker = item.body.maker
             run.sender = item.body.sending_thread_id.clone()

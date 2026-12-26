@@ -98,6 +98,30 @@ test "provider_and_model_must_be_paired_and_the_id_must_match_exactly" {
     assert rejection(state, supported, input)?.error.details.reason == .UnknownProvider
 }
 
+test "new_calls_check_the_named_model_before_provider_availability_and_mode_support" {
+    let state = running_state()?
+    let input = facts(5)
+    input.providers.push(ProviderFacts { provider_id: "second", enabled: false, models: ["exact"], modes: [.AskFirst] })
+    let absent = raktar_messages.CommandBody.ToolCreateThread {
+        caller: caller(), project_id: .Some("missing"), title: "Child", provider_id: .Some("second"), model: .Some("Exact"),
+        permission_mode: .Some(.AcceptEdits), work_style: .None, first_message: .None,
+    }
+    assert rejection(state, absent, input)?.error.details.reason == .UnknownProject
+    let wrong = named_call(.Some("second"), .Some("Exact"), .Some(.AcceptEdits))
+    assert rejection(state, wrong, input)?.error.details.reason == .UnknownModel
+    let first = command(state, create_call(.None), facts(6))?
+    let saved = stored_call(first, "p", true)
+    let repeated = repeat_call(first.state, admitted(first.state, wrong, input)?, saved, input)?
+    assert repeated.reply == first.reply && repeated.events.is_empty()
+    let exact = named_call(.Some("second"), .Some("exact"), .Some(.AcceptEdits))
+    assert rejection(state, exact, input)?.error.details.reason == .UnknownProvider
+    input.providers[1].enabled = true
+    assert rejection(state, exact, input)?.error.details.field == .Some("permission_mode")
+    input.providers[0].enabled = false
+    let own = named_call(.Some("local"), .Some("wrong"), .None)
+    assert rejection(state, own, input)?.error.details.reason == .UnknownModel
+}
+
 test "a_caller_send_trims_before_count_and_reactivates_a_retired_thread" {
     let retired = command(paired()?, .RetireThread("other"), facts(6))?
     let text = copies("𝄞", 60_000)
@@ -126,6 +150,26 @@ test "a_caller_steers_only_a_running_turn_and_never_steers_after_stop" {
     let wait = command(stop.state, caller_send("t"), facts(7))?
     assert wait.reply is .Some(.ToolSendMessage { outcome: .Queued, .. })
     assert wait.state.runs[1].record.on_hold
+}
+
+test "a_caller_steer_replaces_the_attempt_even_if_the_provider_can_steer_the_active_turn" {
+    let state = running_state()?
+    let input = facts(6)
+    input.providers[0].steering = .Active
+    let result = command(state, write_call("t", " Change ", .Steer), input)?
+    let slot = run_for(result.state, "run-3")?
+    assert slot.record.status == .Starting && slot.record.current_attempt == .Some("attempt-6")
+    assert require_attempt(slot)?.ordinal == 2 && require_attempt(slot)?.reason == .SteerRestart
+    assert result.actions.len() == 2 && result.actions[0].kind() == .StopTurn && result.actions[1].kind() == .StartTurn
+    assert result.reply is .Some(.ToolSendMessage { run_id: "run-3", outcome: .Steered, .. })
+    let item = activity(result)[0]
+    assert item.attempt_id == .Some("attempt-6") && item.body.sending_thread_id == .Some("t")
+    let ended = false
+    for event in result.events {
+        if event is .AttemptStatusChanged(old) && old.attempt_id == "attempt-3" && old.status == .Superseded { ended = true }
+    }
+    assert ended
+    assert_commit(state, result, 6)?
 }
 
 test "a_caller_stop_preserves_its_mark_and_reason_and_rejects_a_deleted_target" {

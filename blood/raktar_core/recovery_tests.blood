@@ -86,3 +86,38 @@ test "a_preparing_run_and_a_replacement_attempt_get_a_restart_notice" {
         assert_commit(state, result, 6)?
     }
 }
+
+test "recovery_preserves_send_order_when_the_first_queued_run_already_got_a_new_ordinal" {
+    let project = command(CoreState {}, project_input(), facts(1))?
+    let thread = command(project.state, create_input("t", .None), facts(2))?
+    let initial = command(thread.state, send_input("one", .Automatic), facts(3))?
+    let active = turn_started(initial.state, "run-3", turn(.Running), facts(4))?
+    let first = command(active.state, send_input("wait", .Queue), facts(5))?
+    let later = command(first.state, send_input("later", .Queue), facts(6))?
+    let both = next_facts(later, 7)
+    both.messages.push(queued_facts(7).messages[0].clone())
+    let promoted = turn_ended(later.state, "run-3", turn(.Completed), both)?
+    assert require_start(promoted)?.message.message_id == "wait"
+    assert run_for(promoted.state, "run-5")?.record.ordinal > run_for(promoted.state, "run-6")?.record.ordinal
+    let recovery = next_facts(promoted, 8)
+    recovery.messages = next_facts(later, 8).messages
+    let recovered = recover_on_startup(promoted.state, recovery)?
+    assert run_for(recovered.state, "run-5")?.record.on_hold && run_for(recovered.state, "run-6")?.record.on_hold
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    let time: i64 = 1
+    for step in [project, thread, initial, active, first, later.clone(), promoted.clone(), recovered.clone()] {
+        append_events(mut events, step, time)
+        time += 1
+    }
+    let restored = replay_events(events)?
+    assert restored == recovered.state
+    let sent = command(restored, send_input("fresh", .Automatic), next_facts(recovered, 9))?
+    assert require_start(sent)?.message.message_id == "fresh"
+    let input = next_facts(sent, 10)
+    let resumed = turn_start_failed(sent.state, "run-9", "attempt-9", "Unavailable.", input)?
+    assert require_start(resumed)?.message.message_id == "wait"
+    let last = turn_start_failed(resumed.state, "run-5", "attempt-5", "Unavailable.", next_facts(later, 11))?
+    assert require_start(last)?.message.message_id == "later"
+    assert_projection(promoted.state, recovered, recovery)?
+    assert_projection(sent.state, resumed, input)?
+}

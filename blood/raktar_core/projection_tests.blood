@@ -90,3 +90,28 @@ test "a_lost_conversation_has_a_single_notice_before_its_initial_message" {
     assert repeated.events.is_empty()
     assert_projection(state, result, facts(4))?
 }
+
+test "each_conversation_replacement_keeps_its_own_notice_before_the_message" {
+    let state = starting_state()?
+    let first = conversation_replaced(state, "run-3", "attempt-3", "new", facts(4))?
+    let second = conversation_replaced(first.state, "run-3", "attempt-3", "another", facts(5))?
+    let one = activity(first)[0]
+    let two = activity(second)[0]
+    assert one.item_id != two.item_id && one.ordinal < two.ordinal
+    assert two.ordinal < state.runs[0].last_item && second.state.runs[0].last_item == state.runs[0].last_item
+    assert first.changes[1] is .Upsert { key, place: .Some(position), .. } && key == one.item_id && position == one.ordinal
+    assert second.changes[1] is .Upsert { key, place: .Some(position), .. } && key == two.item_id && position == two.ordinal
+    let same = conversation_replaced(second.state, "run-3", "attempt-3", "another", facts(6))?
+    assert same.changes.is_empty() && same.events.is_empty()
+    let current = turn(.Running)
+    current.conversation_id = "another"
+    let active = turn_started(same.state, "run-3", current, facts(7))?
+    let replaced = command(active.state, send_input("steer", .Steer), facts(8))?
+    let third = conversation_replaced(replaced.state, "run-3", "attempt-8", "latest", facts(9))?
+    let three = activity(third)[0]
+    assert three.ordinal > two.ordinal && three.ordinal < state.runs[0].last_item
+    assert three.item_id != two.item_id && three.item_id != one.item_id
+    assert_projection(replaced.state, third, facts(9))?
+    assert_projection(state, first, facts(4))?
+    assert_projection(first.state, second, facts(5))?
+}

@@ -52,7 +52,11 @@ priv fn answer_request(
     request.status = .Resolved
     request.resolved_at = .Some(input.now)
     emit(mut out, .RequestResolved(request), input.now)?
-    finish_card(mut out, id, .Completed, input)?
+    let status: raktar_messages.ActivityItemStatus = match decision {
+        .Approve => .Completed,
+        .Decline => .Cancelled,
+    }
+    finish_card(mut out, id, status, input)?
     let answer = raktar_messages.AnswerRequest { request_id: id.clone(), decision }
     enqueue(mut out, thread_id, .AnswerRequest(answer), input.now)
 }
@@ -70,19 +74,27 @@ priv fn finish_card(
     }
 }
 
-priv fn close_requests(mut out: DecisionOutcome, id: str, expire: bool, input: DecisionFacts) -> () fails { DecisionError } {
+@derive(Copy, Eq)
+priv enum RequestEnd { Closed, Stopped, Restart, ConnectionFailed }
+
+priv fn close_requests(mut out: DecisionOutcome, id: str, cause: RequestEnd, input: DecisionFacts) -> () fails { DecisionError } {
+    let status: raktar_messages.ActivityItemStatus = match cause {
+        .Closed | .Restart => .Cancelled,
+        .Stopped => .Interrupted,
+        .ConnectionFailed => .Failed,
+    }
     let pending = out.state.pending.clone()
     for request in move pending {
         if request.thread_id != id { continue }
         request.resolved_at = .Some(input.now)
         let key = request.request_id.clone()
-        if expire {
+        if cause is .Restart | .ConnectionFailed {
             request.status = .Expired
             emit(mut out, .RequestExpired(request), input.now)?
         } else {
             request.status = .Cancelled
             emit(mut out, .RequestCancelled(request), input.now)?
         }
-        finish_card(mut out, key, .Cancelled, input)?
+        finish_card(mut out, key, status, input)?
     }
 }

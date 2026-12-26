@@ -13,7 +13,7 @@ priv fn stop_thread(
     if maker == .Agent {
         out.reply = .Some(.ToolStopThread { run_id: run_id.clone(), stop_requested: active is .Some(_) })
     }
-    close_requests(mut out, id, false, input)?
+    close_requests(mut out, id, .Stopped, input)?
     let before_count = out.events.len()
     holds(mut out, id, .Hold, input)?
     if out.events.len() != before_count { update_status(mut out, id, input.now)? }
@@ -52,7 +52,7 @@ priv fn emergency(mut out: DecisionOutcome, id: str, run_id: Option<str>, input:
     if deleted { return }
     let target = emergency_target(out.state, id)
     if run_id is .Some(_) && run_id != target { fail stale() }
-    close_requests(mut out, id, false, input)?
+    close_requests(mut out, id, .Closed, input)?
     holds(mut out, id, .Hold, input)?
     let notice = raktar_messages.StopNotice { thread_id: id.clone(), run_id: target }
     emit(mut out, .EmergencyStopped(notice.clone()), input.now)?

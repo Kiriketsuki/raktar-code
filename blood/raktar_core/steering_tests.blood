@@ -47,6 +47,62 @@ test "a_steer_before_the_turn_joins_after_start_and_cancels_its_queued_run" {
     assert_commit(waiting.state, result, 5)?
 }
 
+test "a_disabled_provider_does_not_hide_a_turn_start_or_accept_a_waiting_steer" {
+    let waiting = command(starting_state()?, send_input("early", .Steer), facts(4))?
+    let input = next_facts(waiting, 5)
+    input.providers[0].enabled = false
+    let started = turn_started(waiting.state, "run-3", turn(.Running), input)?
+    assert started.actions.is_empty() && recorded_status(started.state, "run-3")? == .Running
+    assert recorded_status(started.state, "run-4")? == .Queued
+    assert_projection(waiting.state, started, input)?
+    let next = next_facts(waiting, 6)
+    next.providers.clear()
+    let ended = turn_ended(started.state, "run-3", turn(.Completed), next)?
+    assert recorded_status(ended.state, "run-3")? == .Completed
+    assert recorded_status(ended.state, "run-4")? == .Failed && ended.actions.is_empty()
+    assert_projection(started.state, ended, next)?
+}
+
+test "an_oversize_edited_steer_fails_its_own_run_before_joining_either_kind_of_turn" {
+    let waiting = command(starting_state()?, send_input("early", .Steer), facts(4))?
+    let text = copies("𝄞", 60_000)
+    let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-4", text: "${text}x" }
+    let edited = command(waiting.state, edit, facts(5))?
+    let input = next_facts(edited, 6)
+    assert raktar_messages.utf16_length(input.messages[0].text) == 120_001
+    for kind in [Steering.Active, .Restart] {
+        input.providers[0].steering = kind
+        let result = turn_started(edited.state, "run-3", turn(.Running), input)?
+        assert result.actions.is_empty()
+        let active = run_for(result.state, "run-3")?
+        assert active.record.status == .Running && require_attempt(active)?.attempt_id == "attempt-3"
+        let bad = run_for(result.state, "run-4")?
+        assert bad.record.status == .Failed && require_attempt(bad)?.status == .Failed
+        let rows = activity(result)
+        assert rows.len() == 1 && rows[0].run_id == .Some("run-4") && rows[0].item_type == .Error
+        for event in result.events { assert !(event is .MessageSteered(_)) }
+        assert_projection(edited.state, result, input)?
+    }
+}
+
+test "an_invalid_early_steer_does_not_block_a_valid_one_at_the_utf16_boundary" {
+    let waiting = command(starting_state()?, send_input("early", .Steer), facts(4))?
+    let bad = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-4", text: copies("x", 120_001) }
+    let edited = command(waiting.state, bad, facts(5))?
+    let other = command(edited.state, send_input("other", .Steer), facts(6))?
+    let good = raktar_messages.CommandBody.EditQueuedMessage { thread_id: "t", run_id: "run-6", text: copies("𝄞", 60_000) }
+    let final_edit = command(other.state, good, facts(7))?
+    let input = next_facts(edited, 8)
+    input.messages.push(next_facts(final_edit, 8).messages[0].clone())
+    input.providers[0].steering = .Active
+    let result = turn_started(final_edit.state, "run-3", turn(.Running), input)?
+    assert result.actions.len() == 1
+    let .SteerTurn(steer) = result.actions[0].request else { fail raktar_messages.CodecError.InvalidShape }
+    assert steer.message.message_id == "other" && raktar_messages.utf16_length(steer.message.text) == 120_000
+    assert recorded_status(result.state, "run-4")? == .Failed && recorded_status(result.state, "run-6")? == .Cancelled
+    assert_commit(final_edit.state, result, 8)?
+}
+
 test "a_provider_without_steering_can_only_fall_back_to_queue_during_a_turn" {
     let input = facts(5)
     input.providers[0].steering = .None

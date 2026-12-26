@@ -31,7 +31,7 @@ priv fn admit_checked(state: CoreState, command: raktar_messages.Command, input:
     if !(run is .Some(slot) && slot.record.provider_id == caller.provider_id) {
         fail conflict(.InactiveCaller, "The caller has no active run on its configured provider.")
     }
-    let provider = provider_for(input, thread.provider_id)?
+    let provider = configured_provider(input, thread.provider_id)?
     let plan = CallPlan {
         command: command.clone(), caller, kind: .Create, target: thread.project_id.clone(),
         mode: effective_mode(provider, thread.permission_mode), style: thread.work_style,
@@ -58,7 +58,7 @@ priv fn admit_checked(state: CoreState, command: raktar_messages.Command, input:
 
 priv fn check_limit(state: CoreState, plan: CallPlan, input: DecisionFacts, commit: bool) -> () fails { DecisionError } {
     let caller = thread_for(state, plan.caller.thread_id)?
-    let limit = effective_mode(provider_for(input, caller.provider_id)?, caller.permission_mode)
+    let limit = effective_mode(configured_provider(input, caller.provider_id)?, caller.permission_mode)
     if plan.kind == .Create {
         check_choices(.None, plan.mode, plan.style, limit, caller.work_style)?
         return
@@ -122,10 +122,10 @@ priv fn caller_create(mut out: DecisionOutcome, plan: CallPlan, input: DecisionF
     let _ = project_for(out.state, plan.target)?
     let caller = thread_for(out.state, plan.caller.thread_id)?
     let selected = provider_id.clone() ?? caller.provider_id.clone()
-    let provider = provider_for(input, selected)?
-    if model is .Some(name) && !provider.models.contains(name) {
+    if model is .Some(name) && provider_entry(input, selected) is .Some(entry) && !entry.models.contains(name) {
         fail refusal(.InvalidRequest, raktar_messages.ErrorDetails { reason: .UnknownModel }, "Choose an id from the provider list.")
     }
+    let provider = provider_for(input, selected)?
     if permission_mode is .Some(mode) && !supports_mode(provider, mode) { fail invalid_field("permission_mode") }
     let id = supplied_id(input.thread_id, "thread_id")?
     let thread = raktar_messages.ThreadRecord {

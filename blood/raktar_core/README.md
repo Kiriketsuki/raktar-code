@@ -26,7 +26,7 @@ Times count signed milliseconds since the Unix epoch.
 | --- | --- |
 | `workspace_root` | Supply the absolute folder after home expansion, relative path resolution and folder checks. |
 | `workspace_error` | Supply a safe failure message if the host cannot use the folder. |
-| `providers` | Supply current readiness, choices and delivery support for each relevant provider. |
+| `providers` | Supply current readiness, choices and delivery support. Include disabled providers so a named choice can be checked first. |
 | `messages` | Supply queued messages for hold changes, joins and promotions in send order. |
 | `items` | Supply the previous rows for text changes, approval endings, interrupted work and a first message that awaits its workspace. |
 | `checks` | Supply the results of a completed provider check. |
@@ -37,9 +37,15 @@ For a single envelope, call `project_event` on the prior state and then call `ap
 Both paths use the same fold as a new decision.
 
 Call `workspace_ready`, `turn_started`, `turn_ended` and `turn_start_failed` with the observed ids.
+For a failed worker connection during a turn, call `worker_connection_failed` with the run id and attempt id.
+It expires pending approvals and marks their rows failed. A prior Stop keeps its interruption and holds the queue.
+For a process exit, use `turn_ended` with the failed status. This cancels pending approvals and their rows.
 Use `refresh_start` before dispatch so a waiting start takes the current permission mode.
 Use `provider_message_text` for the outgoing text. Keep the original text for display.
 Apply `cancels` to existing actions before adding the new actions. Pass actions to `action_eligible` in queue order.
+
+Run slots stay in send order through promotion and recovery. The run ordinal gives the display order at each start.
+Each run reserves space before its first message for conversation notices. Each replacement keeps its own id and position.
 
 ## Caller limits and repeats
 

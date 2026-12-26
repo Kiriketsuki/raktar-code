@@ -15,9 +15,8 @@ priv fn same_root(left: str, right: str, windows: bool) -> bool {
 }
 
 priv fn check_root(path: str, windows: bool) -> () fails { DecisionError } {
-    if raktar_messages.trim_text(path).is_empty() || raktar_messages.utf16_length(path) > raktar_messages.MAX_WORKSPACE_ROOT_UNITS {
-        fail invalid_field("workspace_root")
-    }
+    // The command checks the bound before the host expands the home folder.
+    if raktar_messages.trim_text(path).is_empty() { fail invalid_field("workspace_root") }
     let normalized = if windows { path.replace("\\", "/") } else { path.clone() }
     if windows {
         let lower = std.text.ascii_lower_str(normalized)

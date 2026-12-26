@@ -53,7 +53,8 @@ priv fn send(
     let outcome: raktar_messages.DeliveryOutcome = .Started
     if active is .Some(slot) {
         if slot.record.status == .Running && choice == .Steer {
-            join(mut out, slot, message, provider.steering, input)?
+            let steering = if caller { Steering.Restart } else { provider.steering }
+            join(mut out, slot, message, steering, input)?
             run_id = slot.record.run_id.clone()
             outcome = .Steered
         } else {

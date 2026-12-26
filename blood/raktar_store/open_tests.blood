@@ -1,0 +1,155 @@
+namespace raktar_store
+
+priv struct Observe {
+    reports: Vec<MigrationReport> = [],
+    visits: i64 = 0,
+    requeued: i64 = 0,
+    requests: Vec<Request> = [],
+    results: Vec<Result<Reply, StoreError>> = [],
+    published: Vec<Cursor> = [],
+    counts: Vec<u64> = [],
+}
+
+impl Session for Observe {
+    fn report(mut s: Self, step: MigrationReport) {
+        s.reports.push(step.clone())
+    }
+
+    fn ready(mut s: Self, settings: Settings, recovery: Recovery) {
+        assert settings.journal_mode == "wal"
+        assert settings.foreign_keys == 1
+        assert settings.busy_timeout == 5_000
+        s.visits += 1
+        s.requeued = recovery.requeued
+    }
+
+    fn action_error(_s: Self, action: Action) -> Option<str> {
+        if action.kind == "unknown" { .Some("Unknown action kind.") } else { .None }
+    }
+
+    fn publish(mut s: Self, snapshot: Snapshot) {
+        s.published.push(snapshot.cursor)
+        s.counts.push(snapshot.records("activity").len())
+    }
+
+    fn next(mut s: Self) -> Option<Request> {
+        s.requests.get_cloned(s.results.len())
+    }
+
+    fn reply(mut s: Self, move result: Result<Reply, StoreError>) {
+        s.results.push(move result)
+    }
+}
+
+test "open verifies settings and runs each migration once before work" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("state.db")?
+        let first = Observe {}
+        open(path, 10, mut first)?
+        assert first.reports.len() == 4
+        assert first.reports[0] is .Started
+        assert first.reports[1] is .Step(a) && a.version == 1
+        assert first.reports[2] is .Step(b) && b.version == 2
+        assert first.reports[3] is .Finished
+        assert first.visits == 1
+
+        let second = Observe {}
+        open(path, 20, mut second)?
+        assert second.reports.len() == 2
+        assert second.reports[0] is .Started
+        assert second.reports[1] is .Finished
+        assert second.visits == 1
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let rows = db.query("SELECT max(applied_at) FROM schema_migrations")?
+        assert rows.cell(0, 0) is .Some(v) && v.as_i64() == .Some(10)
+    }
+}
+
+test "a missing or changed migration and a later schema prevent work without changing records" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cases: Vec<str> = [
+            "UPDATE schema_migrations SET checksum='bad' WHERE version=1",
+            "UPDATE schema_migrations SET name='changed' WHERE version=2",
+            "DELETE FROM schema_migrations WHERE version=1",
+            "INSERT INTO schema_migrations VALUES(3,'later','other',3)",
+        ]
+        for i in 0..cases.len() {
+            let path = dir.join("history-$i.db")?
+            let first = Observe {}
+            open(path, 1, mut first)?
+            {
+                let db = bsqlite.Database.open_rw(path)?
+                defer bsqlite.Database.close(move db)
+                let _ = db.exec(cases[i])?
+                let _ = db.exec("INSERT INTO dpop_used_proofs VALUES('kept',88)")?
+            }
+            let next = Observe {}
+            assert (try open(path, 2, mut next)) is .Err(.IncompatibleSchema)
+            assert next.visits == 0
+            let db = bsqlite.Database.open(path)?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query("SELECT expires_at FROM dpop_used_proofs")?
+            assert rows.cell(0, 0) is .Some(v) && v.as_i64() == .Some(88)
+        }
+    }
+}
+
+test "an older schema keeps its stored events when the next migration runs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("older.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            let _ = sql.exec(MIGRATIONS_TABLE, [])?
+            apply_migration(steps()[0], 1)?
+            let _ = sql.exec("""
+                INSERT INTO events(event_id,stream,stream_position,event_type,schema_version,occurred_at,payload)
+                VALUES('a','one',1,'old',1,9,'kept')
+                """, [])?
+        }
+        let next = Observe {}
+        open(path, 2, mut next)?
+        assert next.reports.len() == 3
+        assert next.reports[1] is .Step(step) && step.version == 2
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let rows = db.query("SELECT seq,payload FROM events")?
+        assert rows.cell(0, 0) is .Some(v) && v.as_i64() == .Some(1)
+        assert rows.cell(0, 1) is .Some(v) && v.as_str() == .Some("kept")
+    }
+}
+
+@timeout(ms: 20_000)
+test "an external writer exhausts one lock budget without a partial migration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("busy.db")?
+        {
+            let db = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("PRAGMA journal_mode=WAL")?
+            let _ = db.exec("CREATE TABLE marker(value INTEGER)")?
+            let _ = db.exec("BEGIN IMMEDIATE")?
+            let session = Observe {}
+            let start = std.sys.Clock.now()
+            assert (try open(path, 1, mut session)) is .Err(.Busy)
+            let elapsed = std.sys.Clock.now() - start
+            assert elapsed >= std.time.millis(4_900).ns.to_u64()
+            assert elapsed < std.time.millis(9_000).ns.to_u64()
+            assert session.visits == 0
+            let _ = db.exec("ROLLBACK")?
+            assert !db.is_in_transaction()
+            let rows = db.query("SELECT count(*) FROM sqlite_master WHERE name='schema_migrations'")?
+            assert rows.cell(0, 0) is .Some(v) && v.as_i64() == .Some(0)
+        }
+        let free = Observe {}
+        open(path, 2, mut free)?
+        assert free.visits == 1
+    }
+}

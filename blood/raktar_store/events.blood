@@ -1,0 +1,100 @@
+namespace raktar_store
+
+/// The start is exclusive and the end is inclusive. An absent limit returns every matching event.
+pub struct EventRange {
+    pub start_seq: i64 = 0,
+    pub end_seq: Option<i64> = .None,
+    pub stream: Option<str> = .None,
+    pub event_type: Option<str> = .None,
+    pub command_id: Option<str> = .None,
+    pub limit: Option<i64> = .None,
+}
+
+pub struct EventPage {
+    pub events: Vec<Event>,
+    pub latest_sequence: i64,
+    pub replay_boundary: i64,
+}
+
+priv fn latest_sequence() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<i64>("SELECT max(seq) FROM events", [])? ?? 0
+}
+
+priv fn latest_stream_sequence(stream: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<i64>("SELECT max(seq) FROM events WHERE stream=?", [sql.text(stream)])? ?? 0
+}
+
+priv fn event_query(filter: EventRange) -> (str, Vec<sql.Val>) fails { StoreError } {
+    if filter.start_seq < 0 { fail .InvalidRequest }
+    let statement = "SELECT * FROM events WHERE seq>?"
+    let values: Vec<sql.Val> = [sql.int(filter.start_seq)]
+    if filter.end_seq is .Some(end) {
+        if end < 0 { fail .InvalidRequest }
+        statement.push(" AND seq<=?")
+        values.push(sql.int(end))
+    }
+    if filter.stream is .Some(stream) {
+        if blank(stream) { fail .InvalidRequest }
+        statement.push(" AND stream=?")
+        values.push(sql.text(stream))
+    }
+    if filter.event_type is .Some(kind) {
+        if blank(kind) { fail .InvalidRequest }
+        statement.push(" AND event_type=?")
+        values.push(sql.text(kind))
+    }
+    if filter.command_id is .Some(id) {
+        statement.push(" AND command_id=?")
+        values.push(sql.text(checked_id(id)?))
+    }
+    statement.push(" ORDER BY seq ASC")
+    if filter.limit is .Some(limit) {
+        if limit < 0 { fail .InvalidRequest }
+        statement.push(" LIMIT ?")
+        values.push(sql.int(limit))
+    }
+    (move statement, move values)
+}
+
+pub fn read_events(filter: EventRange) -> EventPage needs { sql.Db } fails { StoreError } {
+    let (statement, values) = event_query(filter)?
+    try {
+        sql.tx { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } {
+                EventPage {
+                    events: sql.query_as<Event>(statement, values.view_of())?,
+                    latest_sequence: latest_sequence()?,
+                    replay_boundary: replay_boundary()?,
+                }
+            }
+        }?
+    } catch { e => fail database_error(e) }
+}
+
+priv const INSERT_EVENT: str = """
+    INSERT INTO events
+        (event_id,command_id,stream,stream_position,event_type,schema_version,occurred_at,run_id,turn_step_id,payload)
+    VALUES(?,?,?,?,?,?,?,?,?,?)
+    """
+
+priv fn append_event(id: str, event: NewEvent) needs { sql.Db } fails { sql.Error } {
+    let previous = sql.scalar_opt<i64>("SELECT max(stream_position) FROM events WHERE stream=?", [
+        sql.text(event.stream),
+    ])? ?? 0
+    if previous == std.i64.MAX { fail .Constraint }
+    let _ = sql.exec(INSERT_EVENT, [
+        sql.text(event.event_id), sql.text(id), sql.text(event.stream), sql.int(previous + 1),
+        sql.text(event.event_type), sql.int(event.schema_version), sql.int(event.occurred_at),
+        text_param(event.run_id), text_param(event.turn_step_id), sql.text(event.payload),
+    ])?
+}
+
+pub fn redact_event_payload(event_id: str, replacement: str) needs { sql.Db } fails { StoreError } {
+    if blank(event_id) { fail .InvalidRequest }
+    try {
+        let count = sql.exec("UPDATE events SET payload=? WHERE event_id=?", [
+            sql.text(replacement), sql.text(event_id),
+        ])?
+        if count != 1 { fail sql.Error.NotFound }
+    } catch { e => fail database_error(e) }
+}

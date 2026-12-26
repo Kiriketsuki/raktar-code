@@ -1,0 +1,61 @@
+namespace raktar_store
+
+pub const BUSY_MS: i64 = 5_000
+
+pub enum StoreError {
+    InvalidRequest,
+    UnwritablePaths(AccessProblem),
+    IncompatibleSchema,
+    InvalidSettings,
+    Conflict,
+    LostOwnership,
+    Busy,
+    Database(sql.Error),
+}
+
+pub struct Settings {
+    pub journal_mode: str,
+    pub foreign_keys: i64,
+    pub busy_timeout: i64,
+}
+
+priv struct Refusal {
+    reason: StoreError,
+}
+
+priv fn database_error(cause: sql.Error) -> StoreError {
+    if cause is .Busy | .Timeout { return .Busy }
+    .Database(cause)
+}
+
+priv fn read_settings() -> Settings needs { sql.sqlite.Sqlite } fails { sql.Error, Refusal } {
+    let settings = Settings {
+        journal_mode: sql.sqlite.Sqlite.pragma_str("journal_mode")?,
+        foreign_keys: sql.sqlite.Sqlite.pragma_i64("foreign_keys")?,
+        busy_timeout: sql.sqlite.Sqlite.pragma_i64("busy_timeout")?,
+    }
+    if settings.journal_mode != "wal" || settings.foreign_keys != 1 || settings.busy_timeout != BUSY_MS {
+        fail Refusal { reason: .InvalidSettings }
+    }
+    move settings
+}
+
+// The adapter shares one timeout across open and setup. A second Windows handle would block on the first.
+priv fn options() -> sql.sqlite.OpenOptions {
+    sql.sqlite.OpenOptions { readers: 0, busy_ms: BUSY_MS.to_u64() }
+}
+
+pub fn open<S: ?Discard + Session>(path: str, now_ms: i64, mut session: S)
+    needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    check_write_access(path)?
+    try {
+        provide { sql.sqlite.Open(path, options()) } {
+            let settings = read_settings()?
+            migrate(now_ms, mut session)?
+            serve(mut session, settings, now_ms)?
+        }
+    } catch {
+        Refusal { reason } => fail reason,
+        e => fail database_error(e),
+    }
+}

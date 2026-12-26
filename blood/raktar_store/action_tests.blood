@@ -1,0 +1,184 @@
+namespace raktar_store
+
+priv fn queue_for(thread: str, move items: Vec<NewAction>) needs { sql.Db } fails { StoreError } {
+    let cmd = command("command-$thread")
+    cmd.target = thread.clone()
+    let _ = commit(Commit { command: cmd, actions: items })?
+}
+
+priv fn claimed(thread: str, worker: str, now: i64) -> Action needs { sql.Db } fails { StoreError } {
+    claim_next(thread, worker, now)? ?? fail StoreError.InvalidRequest
+}
+
+priv fn saved_action(id: str) -> Action needs { sql.Db } fails { StoreError } {
+    read_action(id)? ?? fail StoreError.InvalidRequest
+}
+
+test "one owner can claim per thread and stale outcomes change nothing" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("a", "answer_request"), action("b", "answer_request")])?
+        queue_for("two", [action("c", "answer_request")])?
+        assert claim_next("one", "first", 79)? is .None
+        let a = claimed("one", "first", 80)?
+        assert a.action_id == "a" && a.status == "running"
+        assert a.attempt_count == 1 && a.owner == .Some("first")
+        assert a.updated_at == 80 && a.created_at == 80
+        assert a.request_body == "body a"
+        assert claim_next("one", "second", 81)? is .None
+        assert claimed("two", "second", 81)?.action_id == "c"
+        assert (try complete_action("a", "other", 82)) is .Err(.LostOwnership)
+        assert (try fail_action("a", "other", "no", 82)) is .Err(.LostOwnership)
+        assert (try cancel_action("a", .Some("other"), "no", 82)) is .Err(.LostOwnership)
+        assert (try mark_action_unreadable("a", .None, "no", 82)) is .Err(.LostOwnership)
+        assert saved_action("a")? == a
+        complete_action("a", "first", 83)?
+        assert saved_action("a")?.completed_at == .Some(83)
+        assert saved_action("a")?.owner is .None
+        assert (try complete_action("a", "first", 84)) is .Err(.LostOwnership)
+        assert claimed("one", "second", 85)?.action_id == "b"
+    }
+}
+
+test "a delayed head blocks later actions and the fifth ordinary failure releases the queue" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("first", "answer_request"), action("next", "stop_turn")])?
+        let now = 80i64
+        let delays: Vec<i64> = [100, 200, 400, 800]
+        for index in 0..delays.len() {
+            let a = claimed("one", "worker", now)?
+            assert a.attempt_count == index.to_i64() + 1
+            fail_action("first", "worker", "retry", now)?
+            now += delays[index]
+            let row = saved_action("first")?
+            assert row.status == "pending" && row.owner is .None
+            assert row.available_at == now && row.last_error == .Some("retry")
+            assert claim_next("one", "worker", now - 1)? is .None
+        }
+        assert claimed("one", "worker", now)?.attempt_count == 5
+        fail_action("first", "worker", "final", now)?
+        let done = saved_action("first")?
+        assert done.status == "failed" && done.last_error == .Some("final")
+        assert done.completed_at == .Some(now) && done.owner is .None
+        assert claimed("one", "worker", now)?.action_id == "next"
+    }
+}
+
+test "start run retries past five claims and stops increasing the delay at thirty seconds" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let start = action("start", "start_turn")
+        start.is_start_run = true
+        queue_for("one", [start])?
+        let now = 80i64
+        let delays: Vec<i64> = [100, 200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600, 30_000, 30_000]
+        for delay in delays {
+            let _ = claimed("one", "worker", now)?
+            fail_action("start", "worker", "later", now)?
+            now += delay
+            let row = saved_action("start")?
+            assert row.status == "pending" && row.available_at == now
+            assert row.owner is .None && row.completed_at is .None
+        }
+        assert claimed("one", "worker", now)?.attempt_count == 12
+        complete_action("start", "worker", now)?
+        assert saved_action("start")?.status == "succeeded"
+    }
+}
+
+test "stop passes a pending steer without cancelling it and only passes steers" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let steer = action("steer", "steer_turn")
+        steer.available_at = 100
+        queue_for("one", [steer.clone(), action("stop", "stop_turn")])?
+        assert claimed("one", "worker", 80)?.action_id == "stop"
+        assert saved_action("steer")?.status == "pending"
+        assert claim_next("one", "second", 100)? is .None
+        complete_action("stop", "worker", 101)?
+        assert claimed("one", "second", 102)?.action_id == "steer"
+
+        steer.action_id = "wait"
+        queue_for("two", [steer, action("middle", "answer_request"), action("later", "stop_turn")])?
+        assert claim_next("two", "worker", 90)? is .None
+        assert claimed("two", "worker", 100)?.action_id == "wait"
+        assert claim_next("two", "other", 101)? is .None
+    }
+}
+
+test "stop takes the running steer slot atomically and invalidates its old owner" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("steer", "steer_turn")])?
+        assert claimed("one", "old", 80)?.action_id == "steer"
+        let _ = commit(Commit { command: command("new"), actions: [action("stop", "stop_turn")] })?
+        assert claimed("one", "next", 81)?.action_id == "stop"
+        let steer = saved_action("steer")?
+        assert steer.status == "cancelled" && steer.cancel_reason.is_some() && steer.owner is .None
+        assert (try complete_action("steer", "old", 82)) is .Err(.LostOwnership)
+        assert sql.scalar<i64>("SELECT count(*) FROM follow_up_actions WHERE status='running'", [])? == 1
+    }
+}
+
+test "a ready steer waits behind a stop in retry delay" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("stop", "stop_turn"), action("steer", "steer_turn")])?
+        assert claimed("one", "first", 80)?.action_id == "stop"
+        fail_action("stop", "first", "delay", 80)?
+        assert claim_next("one", "second", 179)? is .None
+        assert claimed("one", "second", 180)?.action_id == "stop"
+        assert claim_next("one", "third", 181)? is .None
+        complete_action("stop", "second", 182)?
+        assert claimed("one", "third", 183)?.action_id == "steer"
+    }
+}
+
+test "the queue ignores duplicate action ids and applies only the selected thread cancellations once" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("running", "answer_request"), action("pending", "answer_request")])?
+        queue_for("two", [action("other", "start_turn")])?
+        let _ = claimed("one", "worker", 80)?
+        let cmd = Commit {
+            command: command("cancel"),
+            actions: [action("running", "stop_turn")],
+            cancellations: [
+                Cancellation { action_id: "running", reason: "end" },
+                Cancellation { action_id: "pending", reason: "end" },
+                Cancellation { action_id: "other", reason: "end" },
+            ],
+        }
+        assert commit(cmd)?.cancelled_count == 2
+        assert commit(cmd)?.cancelled_count == 0
+        assert saved_action("running")?.command_id == "command-one"
+        assert saved_action("running")?.kind == "answer_request"
+        assert saved_action("running")?.owner is .None
+        assert saved_action("pending")?.cancel_reason == .Some("end")
+        assert saved_action("other")?.status == "pending"
+        assert claim_next("one", "worker", 81)? is .None
+    }
+}
+
+test "explicit cancellation and unreadable work release the queue without another attempt" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [
+            action("a", "answer_request"), action("b", "answer_request"),
+            action("c", "unknown"), action("d", "bad_body"), action("e", "stop_turn"),
+        ])?
+        let _ = claimed("one", "worker", 80)?
+        cancel_action("a", .Some("worker"), "stop", 81)?
+        cancel_action("b", .None, "stop", 81)?
+        mark_action_unreadable("c", .None, "unknown kind", 82)?
+        assert claimed("one", "reader", 83)?.action_id == "d"
+        mark_action_unreadable("d", .Some("reader"), "bad body", 84)?
+        assert saved_action("a")?.status == "cancelled"
+        assert saved_action("a")?.cancel_reason == .Some("stop")
+        assert saved_action("b")?.attempt_count == 0
+        assert saved_action("c")?.status == "failed" && saved_action("c")?.last_error == .Some("unknown kind")
+        assert saved_action("d")?.owner is .None && saved_action("d")?.status == "failed"
+        assert claimed("one", "reader", 85)?.action_id == "e"
+    }
+}

@@ -1,0 +1,134 @@
+namespace raktar_store
+
+priv const MIGRATIONS_TABLE: str = """
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL
+    )
+    """
+
+priv const EVENTS_TABLE: str = """
+    CREATE TABLE events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        command_id TEXT,
+        stream TEXT NOT NULL,
+        stream_position INTEGER NOT NULL,
+        event_type TEXT NOT NULL,
+        schema_version INTEGER NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        run_id TEXT,
+        turn_step_id TEXT,
+        payload TEXT NOT NULL
+    )
+    """
+
+priv const MODELS_TABLE: str = """
+    CREATE TABLE read_models (
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        record_text TEXT NOT NULL,
+        thread_id TEXT,
+        place INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY(kind, key)
+    ) WITHOUT ROWID
+    """
+
+priv const META_TABLE: str = """
+    CREATE TABLE projection_meta (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        projection_position INTEGER NOT NULL,
+        replay_boundary INTEGER NOT NULL,
+        generation INTEGER NOT NULL
+    )
+    """
+
+priv const COMMANDS_TABLE: str = """
+    CREATE TABLE command_records (
+        command_id TEXT PRIMARY KEY,
+        target_kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        command_name TEXT NOT NULL,
+        accepted_at INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('accepted','rejected')),
+        outcome_sequence INTEGER NOT NULL,
+        error_text TEXT,
+        stored_reply TEXT
+    ) WITHOUT ROWID
+    """
+
+priv const ACTIONS_TABLE: str = """
+    CREATE TABLE follow_up_actions (
+        action_id TEXT PRIMARY KEY,
+        command_id TEXT NOT NULL REFERENCES command_records(command_id),
+        thread_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        request_body TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed','cancelled')),
+        attempt_count INTEGER NOT NULL,
+        available_at INTEGER NOT NULL,
+        owner TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        last_error TEXT,
+        cancel_reason TEXT,
+        is_repeatable INTEGER NOT NULL,
+        is_start_run INTEGER NOT NULL,
+        enqueue_seq INTEGER NOT NULL UNIQUE
+    )
+    """
+
+priv const TOOL_TABLE: str = """
+    CREATE TABLE tool_repeat_records (
+        credential_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        repeat_id TEXT NOT NULL,
+        target TEXT NOT NULL,
+        stored_reply TEXT NOT NULL,
+        PRIMARY KEY(credential_id, operation, repeat_id)
+    ) WITHOUT ROWID
+    """
+
+priv const PROOFS_TABLE: str = """
+    CREATE TABLE dpop_used_proofs (
+        proof_id TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+    ) WITHOUT ROWID
+    """
+
+priv fn steps() -> Vec<Migration> {
+    [
+        Migration {
+            version: 1,
+            name: "durable state",
+            objects: [
+                "events", "events_stream", "events_command", "events_type", "read_models", "models_thread",
+                "projection_meta", "command_records", "follow_up_actions", "actions_thread",
+            ],
+            statements: [
+                EVENTS_TABLE,
+                "CREATE UNIQUE INDEX events_stream ON events(stream, stream_position)",
+                "CREATE INDEX events_command ON events(command_id)",
+                "CREATE INDEX events_type ON events(event_type)",
+                MODELS_TABLE,
+                "CREATE INDEX models_thread ON read_models(kind, thread_id, place DESC)",
+                META_TABLE,
+                "INSERT INTO projection_meta VALUES(1,0,0,0)",
+                COMMANDS_TABLE,
+                ACTIONS_TABLE,
+                "CREATE INDEX actions_thread ON follow_up_actions(thread_id, enqueue_seq)",
+            ],
+        },
+        Migration {
+            version: 2,
+            name: "repeat keys and proof expiry",
+            objects: ["tool_repeat_records", "dpop_used_proofs", "proof_expiry"],
+            statements: [
+                TOOL_TABLE,
+                PROOFS_TABLE,
+                "CREATE INDEX proof_expiry ON dpop_used_proofs(expires_at)",
+            ],
+        },
+    ]
+}

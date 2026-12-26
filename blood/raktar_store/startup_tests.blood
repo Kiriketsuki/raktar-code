@@ -1,0 +1,52 @@
+namespace raktar_store
+
+priv layer FirstRemovalBlocked: std.sys.Fs needs { std.sys.Fs } {
+    let first: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+    fn remove(path: str) fails { std.sys.IoError } {
+        if first.swap(false, .SeqCst) {
+            fail std.sys.IoError { path: path.clone(), kind: .WouldBlock }
+        }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a transient probe cleanup error leaves no probe on a refused start" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("blocked.db")?
+        std.sys.write_text(path, "old")?
+        provide { DenyWrites([path.clone()], false), FirstRemovalBlocked } {
+            assert (try check_write_access(path)) is .Err(.UnwritablePaths(_))
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+        assert std.sys.Fs.read_text(path)? == "old"
+    }
+}
+
+test "startup fails unreadable work before the first claim and preserves terminal rows" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("unknown.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            queue_for("one", [
+                action("done", "unknown"), action("old", "unknown"), action("next", "answer_request"),
+            ])?
+            let _ = claimed("one", "before", 80)?
+            complete_action("done", "before", 81)?
+            let _ = claimed("one", "before", 82)?
+        }
+        let session = Observe { requests: [
+            .Claim { thread: "one", owner: "new", now_ms: 100 },
+            .ReadAction("old"), .ReadAction("done"),
+        ] }
+        open(path, 100, mut session)?
+        assert session.results[0] is .Ok(.Action(.Some(row))) && row.action_id == "next"
+        assert session.results[1] is .Ok(.Action(.Some(row))) && row.status == "failed"
+            && row.owner is .None && row.last_error == .Some("Unknown action kind.")
+        assert session.results[2] is .Ok(.Action(.Some(row))) && row.status == "succeeded"
+    }
+}

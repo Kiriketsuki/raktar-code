@@ -1,0 +1,117 @@
+namespace raktar_store
+
+priv fn populated() -> Commit {
+    let input = sample("many")
+    input.changes = []
+    for i in 0..(PAGE_ROWS * 3) {
+        input.changes.push(.Upsert(model("record-$i", "one", i.to_i64())))
+    }
+    move input
+}
+
+test "cold pages share unchanged data and release old generations with the last reader" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(populated())?
+        let old = load_snapshot()?
+        defer Snapshot.release(move old)
+        assert old.pages.len() == 3
+        assert old.cursor.latest_sequence == 2 && old.cursor.projection_position == 2
+        assert old.records("activity").len() == PAGE_ROWS * 3
+        {
+            let pinned = old.share()
+            defer Snapshot.release(move pinned)
+            let input = sample("update")
+            input.changes = [.Upsert(model("record-0", "two", 999))]
+            let result = commit(input)?
+            let next = updated(old, input.changes, result.cursor)
+            defer Snapshot.release(move next)
+            assert next.lookup("activity", "record-0") is .Some(r) && r.place == 999
+            assert pinned.lookup("activity", "record-0") is .Some(r) && r.place == 0
+            assert pinned.cursor.generation == 1 && next.cursor.generation == 2
+            assert pinned.cursor.latest_sequence == 2 && next.cursor.latest_sequence == 4
+            assert old.pages[0].strong_count() == 2
+            assert old.pages[2].strong_count() == 3
+            assert next.records("activity") == list_models("activity")?
+        }
+        assert old.pages[0].strong_count() == 1
+        assert old.pages[2].strong_count() == 1
+    }
+}
+
+test "mixed deletes and repeated upserts give the same snapshot as a fresh read" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let empty = load_snapshot()?
+        defer Snapshot.release(move empty)
+        let batch = populated()
+        let result = commit(batch)?
+        let initial = updated(empty, batch.changes, result.cursor)
+        defer Snapshot.release(move initial)
+        let update = Commit { command: command("mixed"), changes: [
+            .Delete { kind: "activity", key: "record-100" },
+            .Upsert(model("first", "one", 1)), .Upsert(model("last", "one", 2)),
+            .Upsert(model("record-0", "one", 500)), .Delete { kind: "activity", key: "record-0" },
+            .Delete { kind: "activity", key: "record-98" }, .Upsert(model("record-98", "one", 100)),
+            .Upsert(model("z", "three", 100)),
+        ] }
+        let saved = commit(update)?
+        let next = updated(initial, update.changes, saved.cursor)
+        defer Snapshot.release(move next)
+        let cold = load_snapshot()?
+        defer Snapshot.release(move cold)
+        assert next.records("activity") == cold.records("activity")
+        assert next.lookup("activity", "record-0") is .None
+        assert next.lookup("activity", "record-98") is .Some(row) && row.place == 100
+        assert next.cursor == cold.cursor
+        assert next.cursor.generation == 2
+        assert next.cursor.latest_sequence == 2
+    }
+}
+
+priv fn close_readers(move queue: std.sync.Channel<Snapshot>) {
+    std.sync.Channel.close_drain(move queue) { move held => Snapshot.release(move held) }
+}
+
+priv fn read_pinned(queue: std.sync.Channel<Snapshot>) -> (Cursor, Option<ReadModel>)
+    fails { std.sync.ChannelClosed } {
+    let held = queue.recv()?
+    defer Snapshot.release(move held)
+    (held.cursor, held.lookup("activity", "a"))
+}
+
+test "an outstanding reader sees committed rows and cursor during an uncommitted write" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.tasks.PoolTasks } {
+        create_tables()?
+        let _ = commit(sample("a"))?
+        let snapshot = load_snapshot()?
+        defer Snapshot.release(move snapshot)
+        let tx = sql.Db.begin(.Immediate)?
+        provide { sql.InTx(tx) } {
+            let _ = sql.exec("DELETE FROM read_models", [])?
+            let _ = sql.exec("UPDATE projection_meta SET generation=2,projection_position=77", [])?
+            scope {
+                let queue = std.sync.Channel.new<Snapshot>(1)
+                defer close_readers(move queue)
+                match queue.send(snapshot.share()) {
+                    .Ok(()) => (),
+                    .Err(error) => {
+                        let item = match move error {
+                            .Closed { item } => move item,
+                            .Full { item } => move item,
+                        }
+                        Snapshot.release(move item)
+                        assert false
+                    },
+                }
+                let reader = fork { read_pinned(queue)? }
+                let (position, item) = std.tasks.Task.join(move reader)?
+                assert position.generation == 1 && position.projection_position == 2
+                assert item is .Some(row) && row.record_text == "text a"
+            }
+        }
+        sql.Db.rollback(tx)?
+        assert cursor()? == snapshot.cursor
+        assert snapshot.records("activity") == list_models("activity")?
+    }
+}

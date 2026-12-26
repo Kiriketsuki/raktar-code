@@ -1,0 +1,178 @@
+namespace raktar_store
+
+test "a thread repeat returns the same record and events across reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("repeat.db")?
+        let first = Observe {}
+        open(path, 1, mut first)?
+        provide { sql.sqlite.Open(path, options()) } {
+            let result = commit(sample("cmd"))?
+            assert !result.repeated && result.record.outcome_sequence == 2
+            assert result.record.status == "accepted"
+            assert result.events.len() == 2
+            assert result.events[1].event_id == "second-cmd"
+            assert result.events[1].stream_position == 2
+            assert result.events[1].command_id == .Some("cmd")
+            assert result.events[0].run_id == .Some("run")
+            assert result.events[0].turn_step_id == .Some("step")
+            assert result.events[0].payload == "value 'first-cmd'"
+            assert result.events[0].occurred_at == 80
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            let result = commit(Commit { command: command(" cmd ") })?
+            assert result.repeated && result.events.len() == 2
+            assert result.record.outcome_sequence == 2
+            assert result.events[0].seq == 1 && result.events[1].seq == 2
+            assert read_model("activity", "cmd")? is .Some(r) && r.record_text == "text cmd"
+            assert read_action("work-cmd")? is .Some(a) && a.command_id == "cmd"
+            assert latest_sequence()? == 2
+            assert cursor()?.generation == 1
+        }
+    }
+}
+
+test "another target or command name conflicts without a second write" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(sample("same"))?
+        let change = sample("same")
+        change.command.target = "two"
+        assert (try commit(change)) is .Err(.Conflict)
+        change.command.target = "one"
+        change.command.command_name = "retire"
+        assert (try commit(change)) is .Err(.Conflict)
+        change.command.command_name = "rename"
+        change.command.target_kind = "project"
+        assert (try commit(change)) is .Err(.Conflict)
+        assert (try commit_rejection(change.command, "bad")) is .Err(.Conflict)
+        assert commit(sample("same"))?.repeated
+        assert latest_sequence()? == 2
+        assert cursor()?.generation == 1
+    }
+}
+
+test "a stored rejection survives restart and a transient refusal leaves its id free" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("rejection.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            let rejected = commit_rejection(command("cmd"), "closed")?
+            assert !rejected.repeated
+            assert rejected.record.status == "rejected"
+            assert rejected.record.error_text == .Some("closed")
+            assert rejected.events.is_empty()
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            let same = commit(sample("cmd"))?
+            assert same.repeated && same.record.error_text == .Some("closed")
+            let retry = commit_rejection(command("cmd"), "other")?
+            assert retry.repeated && retry.record.error_text == .Some("closed")
+            assert latest_sequence()? == 0
+            assert read_command("transient")? is .None
+            assert !commit(sample("transient"))?.repeated
+            assert latest_sequence()? == 2
+        }
+    }
+}
+
+test "a late constraint error rolls back events models actions command and projection" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = sql.exec("CREATE UNIQUE INDEX force_failure ON follow_up_actions(kind)", [])?
+        let input = sample("cmd")
+        input.actions.push(action("different", "answer_request"))
+        assert (try commit(input)) is .Err(.Database(.UniqueViolation | .Constraint))
+        assert_empty()?
+        let valid = commit(sample("cmd"))?
+        assert valid.events[0].seq == 1
+        assert valid.record.outcome_sequence == 2
+        assert read_action("different")? is .None
+    }
+}
+
+test "a duplicate event id rolls back the entire batch and leaves the writer usable" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let input = sample("cmd")
+        input.events.push(event("first-cmd", "two"))
+        assert (try commit(input)) is .Err(.Database(.UniqueViolation | .Constraint))
+        assert_empty()?
+        assert !commit(sample("cmd"))?.repeated
+    }
+}
+
+test "only thread events advance the projection and eventless commands use their stream sequence" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(sample("first"))?
+        assert projection_position()? == 2
+        let project = Commit { command: command("project"), events: [event("p", "project-1")] }
+        project.command.target_kind = "project"
+        project.command.target = "project-1"
+        project.changes.push(.Upsert(model("p", "one", 90)))
+        assert commit(project)?.events.is_empty()
+        let repeat = commit(project)?
+        assert repeat.repeated && repeat.events.is_empty()
+        assert repeat.record.outcome_sequence == 3
+        assert projection_position()? == 2
+        assert latest_sequence()? == 3
+        let no_events = commit(Commit { command: command("quiet") })?
+        assert no_events.record.outcome_sequence == 2
+        assert projection_position()? == 2
+        assert latest_stream_sequence("project-1")? == 3
+        assert latest_stream_sequence("one")? == 2
+        assert replay_boundary()? == 0
+    }
+}
+
+test "environment repeats replay the redacted reply and only the requested event changes" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let input = Commit { command: command("setting"), stored_reply: .Some("old reply") }
+        input.command.target_kind = "environment"
+        input.events = [event("a", "settings"), event("b", "settings")]
+        let saved = commit(input)?
+        assert saved.record.stored_reply == .Some("old reply")
+        input.stored_reply = .Some("changed")
+        assert commit(input)?.record.stored_reply == .Some("old reply")
+        assert projection_position()? == 0
+        let before = read_events(EventRange {})?
+        redact_event_payload("a", "hidden")?
+        redact_command_reply("setting", "safe reply")?
+        let after = read_events(EventRange {})?
+        assert after.events.len() == 2
+        assert after.events[0].payload == "hidden"
+        assert after.events[0].event_id == before.events[0].event_id
+        assert after.events[0].seq == before.events[0].seq
+        assert after.events[0].stream_position == before.events[0].stream_position
+        assert after.events[0].occurred_at == before.events[0].occurred_at
+        assert after.events[0].event_type == before.events[0].event_type
+        assert after.events[0].command_id == before.events[0].command_id
+        assert after.events[1] == before.events[1]
+        let replay = commit(input)?
+        assert replay.repeated && replay.record.stored_reply == .Some("safe reply")
+        assert replay.record.command_id == "setting"
+        assert replay.record.outcome_sequence == 2
+        assert latest_sequence()? == 2
+    }
+}
+
+test "command ids trim Unicode whitespace and count UTF-16 units" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let pair = "𐐀"
+        let id = ""
+        for _ in 0..128 { id.push(pair) }
+        assert (try commit(Commit { command: command("　 \t\n") })) is .Err(.InvalidRequest)
+        assert (try commit(Commit { command: command("${id}x") })) is .Err(.InvalidRequest)
+        assert (try commit_rejection(command(" "), "bad")) is .Err(.InvalidRequest)
+        assert_empty()?
+        let valid = commit(Commit { command: command("　$id \t") })?
+        assert valid.record.command_id == id
+        assert commit(Commit { command: command(id) })?.repeated
+    }
+}

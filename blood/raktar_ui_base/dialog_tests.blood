@@ -1,0 +1,230 @@
+namespace raktar_ui_base
+
+priv enum DialogMessage { Start, Background, Modal(DialogEvent) }
+
+priv struct DialogModel {
+    pub spec: Dialog = Dialog { title: "Delete project?", accept: "Delete", danger: true },
+    pub focus: ModalStack = ModalStack.new(),
+    pub outcome: DialogOutcome = .Pending,
+    pub background: u64 = 0,
+}
+
+priv fn opener() -> ui.Id { ui.key("window").child("main").child("open") }
+priv fn modal() -> ui.Id { ui.key("window").child("modal") }
+
+priv fn dialog_draw(app: DialogModel, mut v: ui.View<DialogMessage>) {
+    v.stack("window", ui.Box.fill()) { mut v =>
+        let open = app.focus.active(modal())
+        modal_background(mut v, "main", open, |mut v| {
+            v.key(.Escape, ui.Mods {}, .Background)
+            v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Background)
+            button(mut v, "open", "Open", light(), .Start)
+            button(mut v, "other", "Background", light(), .Background)
+        })
+        if open { dialog(mut v, "modal", app.spec, light(), |move event| .Modal(move event)) }
+    }
+}
+
+priv fn dialog_update(mut app: DialogModel, move msg: DialogMessage,
+    move cmds: ui.Cmds<DialogMessage>) -> ui.Cmds<DialogMessage> {
+    match move msg {
+        .Start => {
+            let initial = app.spec.initial_focus(modal())
+            assert app.focus.open(mut cmds, modal(), opener(), initial)
+        },
+        .Background => { app.background += 1 },
+        .Modal(event) => {
+            app.outcome = app.spec.handle(mut cmds, modal(), move event)
+            if !(app.outcome is .Pending) { assert app.focus.close(mut cmds, modal()) }
+        },
+    }
+    move cmds
+}
+
+priv fn dialog_frame(mut scene: ui.Scene<DialogMessage>, app: DialogModel) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, dialog_draw)
+}
+
+priv fn dialog_input(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel, move input: ui.Input) {
+    scene.input_with(mut app, input, dialog_draw, dialog_update)
+    dialog_frame(mut scene, app)
+    if !app.focus.active(modal()) { return }
+    for _ in 0..2 {
+        let .Some(next) = app.spec.focus_input(scene, modal()) else { break }
+        scene.input_with(mut app, next, dialog_draw, dialog_update)
+        dialog_frame(mut scene, app)
+    }
+}
+
+priv fn open_dialog(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    scene.prefer(.Instant)
+    dialog_frame(mut scene, app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == opener()
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.focus.active(modal())
+}
+
+test "a modal traps tab in both directions and escape restores the invoking control" {
+    let scene = ui.Scene.open<DialogMessage>(128, 600.0, 400.0)
+    defer scene.close()
+    let app = DialogModel {}
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    assert scene.a11y.speak(panel).contains("dialog")
+    assert scene.a11y.speak(panel.child("title")) == "Delete project?, heading"
+    let cancel = panel.child("buttons").child("cancel")
+    let accept = panel.child("buttons").child("accept")
+    assert scene.focused() == cancel
+    for reverse in [false, true] {
+        for id in [accept, cancel, accept, cancel] {
+            dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: reverse } })
+            assert scene.focused() == id
+        }
+    }
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && !app.focus.active(modal())
+    assert scene.focused() == opener() && app.background == 0
+}
+
+test "direct focus activation and window shortcuts cannot reach controls behind a modal" {
+    let scene = ui.Scene.open<DialogMessage>(128, 600.0, 400.0)
+    defer scene.close()
+    let app = DialogModel {}
+    open_dialog(mut scene, mut app)
+    let blocked = ui.key("window").child("main").child("other")
+    let initial = scene.focused()
+    dialog_input(mut scene, mut app, .Focus { id: blocked })
+    assert scene.focused() == initial
+    dialog_input(mut scene, mut app, .Activate { id: blocked })
+    dialog_input(mut scene, mut app, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+    assert app.background == 0 && app.focus.active(modal())
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    dialog_input(mut scene, mut app, .Key { key: .Space })
+    assert app.outcome == .Accept && scene.focused() == opener()
+}
+
+test "backdrop dismissal needs both ends of a click outside the panel" {
+    let scene = ui.Scene.open<DialogMessage>(128, 600.0, 400.0)
+    defer scene.close()
+    let app = DialogModel {}
+    open_dialog(mut scene, mut app)
+    let r = scene.rect_of(dialog_panel(modal())).unwrap_or(ui.Rect.zero())
+    assert r.w > 0.0 && r.h > 0.0
+    for outside in [true, false] {
+        let x = if outside { 10.0 } else { r.x + 8.0 }
+        let y = if outside { 10.0 } else { r.y + 8.0 }
+        dialog_input(mut scene, mut app, .Down { x, y })
+        dialog_input(mut scene, mut app, .Up { x: r.x + 8.0, y: r.y + 8.0 })
+        assert app.focus.active(modal())
+    }
+    dialog_input(mut scene, mut app, .Down { x: r.x + 8.0, y: r.y + 8.0 })
+    dialog_input(mut scene, mut app, .Up { x: 10.0, y: 10.0 })
+    assert app.focus.active(modal())
+    dialog_input(mut scene, mut app, .Down { x: 10.0, y: 10.0 })
+    dialog_input(mut scene, mut app, .Up { x: 10.0, y: 10.0 })
+    assert app.outcome == .Dismiss && app.background == 0
+}
+
+test "a form focuses the first enabled input and refuses an invalid submit" {
+    let scene = ui.Scene.open<DialogMessage>(160, 400.0, 360.0)
+    defer scene.close()
+    let app = DialogModel { spec: Dialog {
+        title: "Add project", accept: "Add",
+        fields: [
+            DialogField { key: "parent", label: "Folder", state: FieldState { disabled: true } },
+            DialogField { key: "name", label: "Name", state: FieldState { error: "Required" } },
+        ],
+    } }
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let field = panel.child("fields").child("name").child("field")
+    assert scene.focused() == field
+    assert scene.rect_of(panel).unwrap_or(ui.Rect.zero()).w <= 400.0
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Pending
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == panel.child("buttons").child("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == field
+    dialog_input(mut scene, mut app, .Commit { text: "Harbor" })
+    assert app.spec.fields[1].value.value == "Harbor"
+    app.spec.fields[1].state.error = ""
+    scene.invalidate()
+    dialog_frame(mut scene, app)
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Accept && scene.focused() == opener()
+}
+
+test "long forms keep every tab stop in the scroll area or the action row" {
+    let scene = ui.Scene.open<DialogMessage>(200, 400.0, 360.0)
+    defer scene.close()
+    let app = DialogModel {}
+    for key in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        app.spec.fields.push(DialogField { key: key.clone(), label: key.clone() })
+    }
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let scroll = panel.child("fields")
+    for i in 0..app.spec.fields.len() {
+        let id = scroll.child(app.spec.fields[i].key).child("field")
+        assert scene.focused() == id
+        let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+        let viewport = scene.rect_of(scroll).unwrap_or(ui.Rect.zero())
+        assert rect.h > 0.0 && rect.bottom() > viewport.y && rect.y < viewport.bottom()
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+    }
+    assert scene.focused() == panel.child("buttons").child("cancel")
+    assert scene.rect_of(panel).unwrap_or(ui.Rect.zero()).bottom() <= 360.0
+    assert scene.scroll_of(scroll) > 0.0
+    for i in 0..app.spec.fields.len() {
+        dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        let key = app.spec.fields[app.spec.fields.len() - i - 1].key
+        assert scene.focused() == scroll.child(key).child("field")
+    }
+    assert scene.scroll_of(scroll) == 0.0
+}
+
+test "dialog composition child popup and pending work suppress dismissal" {
+    let scene = ui.Scene.open<DialogMessage>(128, 600.0, 400.0)
+    defer scene.close()
+    let app = DialogModel {}
+    open_dialog(mut scene, mut app)
+    for state in [DialogGuard.Composing, .Popup, .Busy] {
+        app.spec.guard = state
+        scene.invalidate()
+        dialog_frame(mut scene, app)
+        dialog_input(mut scene, mut app, .Key { key: .Escape })
+        assert app.focus.active(modal()) && app.background == 0
+    }
+    dialog_input(mut scene, mut app, .Activate { id: dialog_panel(modal()).child("buttons").child("accept") })
+    assert app.outcome == .Pending
+}
+
+test "nested modal focus unwinds in order and supports a fallback for a removed opener" {
+    let stack = ModalStack.new()
+    let cmds = ui.Cmds.new<DialogMessage>()
+    let first = ui.key("first")
+    let second = ui.key("second")
+    let parent = first.child("open")
+    assert stack.open(mut cmds, first, opener(), parent)
+    assert stack.open(mut cmds, second, parent, second.child("cancel"))
+    assert !stack.open(mut cmds, second, parent, second.child("cancel"))
+    assert !stack.close(mut cmds, first)
+    assert stack.close(mut cmds, second)
+    assert stack.active(first)
+    let .Some(.Focus { key }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert key == parent
+    let fallback = ui.key("next")
+    assert stack.close(mut cmds, first, fallback)
+    assert !stack.active(first)
+    let .Some(.Focus { key: restored }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert restored == fallback
+}

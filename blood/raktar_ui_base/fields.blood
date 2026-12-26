@@ -1,0 +1,105 @@
+namespace raktar_ui_base
+
+pub struct FieldState {
+    pub error: str = "",
+    pub disabled: bool = false,
+    pub composing: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum FieldMode { Normal, Composer, Selectable }
+
+priv fn field_style(p: Palette, id: ui.Id, state: FieldState, mode: FieldMode) -> ui.Style {
+    if mode is .Selectable {
+        return ui.Style { bg: .Some(ui.Color.clear()), focus_for: id, pad: ui.Insets.zero() }
+    }
+    let invalid = !state.error.is_empty()
+    let edge = if invalid { p.danger } else { p.border }
+    let highlight = if invalid { p.danger } else { p.focus }
+    ui.Style {
+        bg: .Some(color(p.raised)), color: .Some(color(p.text)), font: font(.Body),
+        border: .Some(color(edge)), border_w: if invalid { 2.0 } else { 1.0 },
+        hover_border: .Some(color(highlight)), pressed_border: .Some(color(highlight)),
+        pad: ui.Insets.xy(SPACE_MEDIUM, SPACE_SMALL), radius: RADIUS_CONTROL,
+        focus_for: if mode is .Composer { ui.Id.none() } else { id }, opacity: opacity(state.disabled),
+    }
+}
+
+priv fn validation<Msg>(mut v: ui.View<Msg>, state: FieldState, p: Palette) {
+    if state.error.is_empty() { return }
+    let ink = v.style(ui.Style { color: .Some(color(p.danger)), font: font(.Caption) })
+    v.text_box("error", state.error, .Fill, .Hug, ink)
+}
+
+priv fn line_field<Msg>(mut v: ui.View<Msg>, label: str, field: ui.TextField, p: Palette,
+    state: FieldState, send: |move ui.FieldChange| -> Msg) {
+    let style = v.style(field_style(p, v.scope_id().child("field"), state, .Normal))
+    let spec = ui.FieldSpec { style, h: .Fixed(CONTROL_HEIGHT) }
+    v.text_field("field", label, field, spec, send)
+    if state.disabled { v.describe(ui.DISABLED, "") }
+}
+
+pub fn text_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, field: ui.TextField,
+    p: Palette, state: FieldState, send: |move ui.FieldChange| -> Msg) {
+    v.col(key, ui.Box { gap: SPACE_SMALL }) { mut v =>
+        line_field(mut v, label, field, p, state, send)
+        validation(mut v, state, p)
+    }
+}
+
+pub enum RenameEvent { Edit(ui.FieldChange), Accept, Blur, Cancel }
+
+@derive(Eq)
+pub enum RenameOutcome { Pending, Submit(str), Cancel }
+
+pub struct RenameEditor {
+    pub field: ui.TextField,
+    pub active: bool = true,
+}
+
+pub fn RenameEditor.begin(title: str) -> RenameEditor {
+    let field = ui.TextField {}
+    field.set(title)
+    field.select_all()
+    RenameEditor { field: move field }
+}
+
+// Submit and blur can arrive in the same turn. The first terminal event owns the result.
+pub fn RenameEditor.apply(mut editor: RenameEditor, move event: RenameEvent) -> RenameOutcome {
+    if !editor.active { return .Pending }
+    match move event {
+        .Edit(change) => {
+            let _ = editor.field.apply_change(change)
+            .Pending
+        },
+        .Accept | .Blur => {
+            editor.active = false
+            .Submit(editor.field.value.clone())
+        },
+        .Cancel => {
+            editor.active = false
+            .Cancel
+        },
+    }
+}
+
+pub fn inline_rename<Msg>(mut v: ui.View<Msg>, key: str, label: str, editor: RenameEditor,
+    p: Palette, state: FieldState, send: |move RenameEvent| -> Msg) {
+    if !editor.active { return }
+    v.col(key, ui.Box { gap: SPACE_SMALL }) { mut v =>
+        line_field(mut v, label, editor.field, p, state, |move edit| send(.Edit(move edit)))
+        v.on_input(|move ev| {
+            match ev.kind {
+                .Blur => .Send(send(.Blur)),
+                .Key { key: pressed, repeat } => {
+                    let plain = ui.Mods {}
+                    if !(pressed is .Enter | .Escape) || ev.mods != plain { return .Pass }
+                    if repeat || state.composing { return .Take }
+                    .Send(send(if pressed is .Enter { .Accept } else { .Cancel }))
+                },
+                _ => .Pass,
+            }
+        })
+        validation(mut v, state, p)
+    }
+}

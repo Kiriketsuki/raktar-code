@@ -1,0 +1,155 @@
+namespace raktar_ui_base
+
+@derive(Copy, Eq)
+pub enum DialogGuard { Ready, Composing, Popup, Busy }
+
+@derive(Copy, Eq)
+pub enum DialogOutcome { Pending, Accept, Dismiss }
+
+@derive(Copy, Eq)
+pub enum DialogFocus { Idle, Requested(ui.Id), Revealing(ui.Id) }
+
+pub enum DialogEvent {
+    Focus(ui.Id),
+    Edit { key: str, change: ui.FieldChange },
+    Accept,
+    Dismiss,
+}
+
+pub struct DialogField {
+    pub key: str,
+    pub label: str,
+    pub value: ui.TextField = ui.TextField {},
+    pub state: FieldState = FieldState {},
+}
+
+pub struct Dialog {
+    pub title: str,
+    pub detail: str = "",
+    pub accept: str,
+    pub cancel: str = "Cancel",
+    pub danger: bool = false,
+    pub valid: bool = true,
+    pub dismiss_on_backdrop: bool = true,
+    pub guard: DialogGuard = .Ready,
+    pub fields: Vec<DialogField> = [],
+    pub focus: DialogFocus = .Idle,
+}
+
+@derive(Copy)
+priv struct ModalLevel { root: ui.Id, opener: ui.Id }
+
+pub struct ModalStack {
+    priv levels: Vec<ModalLevel> = [],
+}
+
+pub fn ModalStack.new() -> ModalStack { ModalStack {} }
+
+pub fn ModalStack.active(stack: ModalStack, root: ui.Id) -> bool {
+    let depth = stack.levels.len()
+    depth > 0 && stack.levels[depth - 1].root == root
+}
+
+pub fn ModalStack.open<Msg>(mut stack: ModalStack, mut cmds: ui.Cmds<Msg>,
+    root: ui.Id, opener: ui.Id, initial: ui.Id) -> bool {
+    if root.is_none() { return false }
+    for level in stack.levels {
+        if level.root == root { return false }
+    }
+    stack.levels.push(ModalLevel { root, opener })
+    cmds.focus(initial)
+    true
+}
+
+pub fn ModalStack.close<Msg>(mut stack: ModalStack, mut cmds: ui.Cmds<Msg>,
+    root: ui.Id, replacement: ui.Id = ui.Id.none()) -> bool {
+    if !stack.active(root) { return false }
+    let level = stack.levels.pop() catch { NotFound {} => return false }
+    cmds.focus(if replacement.is_none() { level.opener } else { replacement })
+    true
+}
+
+pub fn dialog_panel(root: ui.Id) -> ui.Id { root.child("center").child("panel") }
+
+pub fn Dialog.can_submit(spec: Dialog) -> bool {
+    if !spec.valid || !(spec.guard is .Ready) { return false }
+    for field in spec.fields {
+        if !field.state.disabled && (!field.state.error.is_empty() || field.state.composing) { return false }
+    }
+    true
+}
+
+priv fn can_dismiss(spec: Dialog) -> bool {
+    if !(spec.guard is .Ready) { return false }
+    for field in spec.fields {
+        if !field.state.disabled && field.state.composing { return false }
+    }
+    true
+}
+
+priv fn dialog_stops(spec: Dialog, panel: ui.Id) -> Vec<ui.Id> {
+    let ids: Vec<ui.Id> = []
+    if spec.guard is .Busy { return ids }
+    for field in spec.fields {
+        if field.state.disabled { continue }
+        ids.push(panel.child("fields").child(field.key).child("field"))
+    }
+    if can_dismiss(spec) { ids.push(panel.child("buttons").child("cancel")) }
+    if spec.can_submit() { ids.push(panel.child("buttons").child("accept")) }
+    ids
+}
+
+pub fn Dialog.initial_focus(mut spec: Dialog, root: ui.Id) -> ui.Id {
+    let ids = dialog_stops(spec, dialog_panel(root))
+    spec.focus = if ids.is_empty() { .Idle } else { .Requested(ids[0]) }
+    if ids.is_empty() { ui.Id.none() } else { ids[0] }
+}
+
+// A clipped field has no live focus route. Scroll once and wait for the next displayed frame.
+pub fn Dialog.focus_input<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let target = match spec.focus {
+        .Idle => return .None,
+        .Requested(id) | .Revealing(id) => id,
+    }
+    let scrolling = spec.focus is .Revealing
+    let panel = dialog_panel(root)
+    spec.focus = .Idle
+    if !dialog_stops(spec, panel).contains(target) { return .None }
+    let fields = panel.child("fields")
+    if !scrolling && target != panel.child("buttons").child("accept")
+        && target != panel.child("buttons").child("cancel") {
+        if reveal_input(scene, fields, target) is .Some(wheel) {
+            spec.focus = .Revealing(target)
+            return .Some(wheel)
+        }
+    }
+    if scene.focused() == target { return .None }
+    if scene.control(target) is .Some(_) { return .Some(.Focus { id: target }) }
+    if scrolling && scene.wants_frame() { spec.focus = .Revealing(target) }
+    .None
+}
+
+// Recheck the current state because an action may follow a validation or busy-state change.
+pub fn Dialog.handle<Msg>(mut spec: Dialog, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    move event: DialogEvent) -> DialogOutcome {
+    match move event {
+        .Focus(id) => {
+            if dialog_stops(spec, dialog_panel(root)).contains(id) {
+                spec.focus = .Requested(id)
+                cmds.focus(id)
+            }
+        },
+        .Edit { key, change } => {
+            if spec.guard is .Busy { return .Pending }
+            for field in mut spec.fields {
+                if field.key == key && !field.state.disabled {
+                    let _ = field.value.apply_change(change)
+                    break
+                }
+            }
+        },
+        .Accept => if spec.can_submit() { return .Accept },
+        .Dismiss => if can_dismiss(spec) { return .Dismiss },
+    }
+    .Pending
+}

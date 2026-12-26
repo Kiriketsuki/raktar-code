@@ -1,0 +1,226 @@
+namespace raktar_ui_base
+
+@derive(Copy, Eq)
+pub struct EditTarget {
+    pub revision: u64,
+    pub selection: ui.doc.Selection,
+}
+
+@derive(Eq)
+pub enum TextAction {
+    Handled, Changed, Submit,
+    Copy(str),
+    Cut { text: str, target: EditTarget },
+    Paste(EditTarget),
+}
+
+pub struct TextArea {
+    priv document: ui.doc.Document,
+    priv selection: ui.doc.Selection,
+    priv marked: str = "",
+    priv clause: u64 = 0,
+    priv dragging: bool = false,
+    pub focused: bool = false,
+    pub read_only: bool = false,
+}
+
+pub fn TextArea.new(text: str) -> TextArea {
+    let value = normalized_lines(text)
+    let end = value.len()
+    TextArea {
+        document: ui.doc.Document.new(move value, ui.doc.HistoryLimit {}),
+        selection: ui.doc.Selection { anchor: end, caret: end },
+    }
+}
+
+priv fn normalized_lines(text: str) -> str {
+    if !text.contains("\r") { return text.clone() }
+    text.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+pub fn TextArea.value(area: TextArea) -> str { area.document.to_str() }
+
+pub fn TextArea.target(area: TextArea) -> EditTarget {
+    EditTarget { revision: area.document.rev(), selection: area.selection }
+}
+
+pub fn TextArea.composing(area: TextArea) -> bool { !area.marked.is_empty() }
+
+priv fn edges(s: ui.doc.Selection) -> (u64, u64) {
+    if s.anchor <= s.caret { (s.anchor, s.caret) } else { (s.caret, s.anchor) }
+}
+
+pub fn TextArea.selected(area: TextArea) -> str {
+    let (start, end) = edges(area.selection)
+    area.document.text()[start..end].clone()
+}
+
+pub fn TextArea.display(area: TextArea) -> str {
+    if !area.composing() { return area.value() }
+    let (start, end) = edges(area.selection)
+    let text = area.document.text()
+    let shown = text[0..start].clone()
+    shown.push(area.marked)
+    shown.push(text[end..text.len()])
+    shown
+}
+
+pub fn TextArea.select(mut area: TextArea, anchor: u64, caret: u64) {
+    let text = area.document.text()
+    area.selection = ui.doc.Selection {
+        anchor: ui.doc.boundary(text, anchor, .Before),
+        caret: ui.doc.boundary(text, caret, .Before),
+    }
+    area.marked = ""
+}
+
+priv fn apply_edit(mut area: TextArea, move edit: ui.doc.Edit) -> bool {
+    if area.read_only { return false }
+    let base = area.document.rev()
+    let .Some(delta) = area.document.apply(base, edit) else { return false }
+    let end = ui.doc.boundary(area.document.text(), delta.at + delta.inserted_len, .After)
+    area.select(end, end)
+    true
+}
+
+// A delayed clipboard reply must still refer to the same text and selection.
+pub fn TextArea.replace(mut area: TextArea, target: EditTarget, text: str) -> bool {
+    if area.target() != target || area.composing() { return false }
+    apply_edit(mut area, .Replace { selection: target.selection, text: normalized_lines(text) })
+}
+
+priv fn changed(wrote: bool) -> TextAction {
+    if wrote { .Changed } else { .Handled }
+}
+
+priv fn insert_text(mut area: TextArea, text: str) -> TextAction {
+    area.marked = ""
+    let target = area.target()
+    changed(area.replace(target, text))
+}
+
+priv fn move_caret(mut area: TextArea, spec: AreaSpec, key: ui.KeyIn, mods: ui.Mods,
+    unit: ui.CaretUnit, right: bool, extend: bool) {
+    let s = area.selection
+    let text = area.document.text()
+    let (lo, hi) = edges(s)
+    let to = if unit is .Line && mods.cmd && (key is .Home | .End) {
+        if right { text.len() } else { 0u64 }
+    } else if unit is .Line {
+        let line = area_row(spec, text, s.caret)
+        if right { line.end } else { line.start }
+    } else if !extend && unit is .Grapheme && lo != hi {
+        if right { hi } else { lo }
+    } else { ui.edit_step(text, 0, text.len(), s.caret, right, unit) }
+    area.select(if extend { s.anchor } else { to }, to)
+}
+
+priv fn erase(mut area: TextArea, unit: ui.CaretUnit, right: bool, spec: AreaSpec) -> TextAction {
+    let selection = area.selection
+    if selection.caret == selection.anchor {
+        let text = area.document.text()
+        let at = selection.caret
+        if unit is .Line {
+            let row = area_row(spec, text, at)
+            selection.caret = if right { row.end } else { row.start }
+        } else {
+            selection.caret = ui.edit_step(text, 0, text.len(), at, right, unit)
+        }
+    }
+    changed(apply_edit(mut area, .Replace { selection, text: "" }))
+}
+
+priv fn enter(mut area: TextArea, mods: ui.Mods, spec: AreaSpec, repeat: bool) -> TextAction {
+    if area.read_only || area.composing() || repeat { return .Handled }
+    if spec.mode is .Normal { return insert_text(mut area, "\n") }
+    let key = raktar_view.SendKey {
+        focused: area.focused, primary: mods.cmd, shift: mods.shift, alt: mods.opt,
+    }
+    match raktar_view.send_key(spec.shortcut, key, area.document.text()) {
+        .LineBreak => insert_text(mut area, "\n"),
+        .Send => .Submit,
+        .Ignore => .Handled,
+    }
+}
+
+pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
+    spec: AreaSpec, repeat: bool = false) -> TextAction {
+    if area.composing() {
+        if key is .Escape { area.marked = "" }
+        return .Handled
+    }
+    if spec.mode is .Selectable || area.read_only {
+        if !(key is .Up | .Down) && !(ui.edit_key(key, mods) is .SelectAll | .Copy | .Move) {
+            return .Handled
+        }
+    }
+    if key is .Enter { return enter(mut area, mods, spec, repeat) }
+    if key is .Space && !mods.cmd && !mods.ctrl { return insert_text(mut area, " ") }
+    if key is .Up | .Down {
+        let to = vertical_move(spec, area.document.text(), area.selection.caret, key is .Down)
+        area.select(if mods.shift { area.selection.anchor } else { to }, to)
+        return .Handled
+    }
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            move_caret(mut area, spec, key, mods, unit, right, extend)
+            .Handled
+        },
+        .SelectAll => {
+            let end = area.document.len()
+            area.select(0, end)
+            .Handled
+        },
+        .Copy => .Copy(area.selected()),
+        .Cut => if area.read_only { .Handled } else { .Cut { text: area.selected(), target: area.target() } },
+        .Paste => if area.read_only { .Handled } else { .Paste(area.target()) },
+        .Undo => changed(apply_edit(mut area, .Undo)),
+        .Redo => changed(apply_edit(mut area, .Redo)),
+        .Delete { unit, right } => erase(mut area, unit, right, spec),
+        .Pass => .Handled,
+    }
+}
+
+priv fn press_text(mut area: TextArea, event: ui.InputEvent, clicks: u32, spec: AreaSpec) {
+    let text = area.document.text()
+    let at = area_hit(spec, text, event.x, event.y)
+    let (start, end) = if clicks >= 3 {
+        let row = area_row(spec, text, at)
+        (row.start, row.end)
+    } else if clicks == 2 { ui.edit_run(text, 0, text.len(), at) }
+    else { (if event.mods.shift { area.selection.anchor } else { at }, at) }
+    area.select(start, end)
+    area.dragging = true
+}
+
+pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) -> TextAction {
+    match event.kind {
+        .Focus => { area.focused = true },
+        .Blur => {
+            area.focused = false
+            area.marked = ""
+            area.dragging = false
+        },
+        .Key { key, repeat } => return area.key(key, event.mods, spec, repeat),
+        .Composing { text, caret } => {
+            if !area.read_only && !(spec.mode is .Selectable) {
+                area.marked = text.clone()
+                area.clause = ui.doc.boundary(text, caret, .Before)
+            }
+        },
+        .Text { text } => {
+            if !area.read_only && !(spec.mode is .Selectable) { return insert_text(mut area, text) }
+        },
+        .Down { button: .Left, clicks } => press_text(mut area, event, clicks, spec),
+        .Move => {
+            if area.dragging {
+                let to = area_hit(spec, area.document.text(), event.x, event.y)
+                let anchor = area.selection.anchor
+                area.select(anchor, to)
+            }
+        },
+        .Up { .. } | .Cancel => { area.dragging = false },
+        _ => (),
+    }
+    .Handled
+}

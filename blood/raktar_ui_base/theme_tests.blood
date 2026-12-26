@@ -1,0 +1,49 @@
+namespace raktar_ui_base
+
+test "system follows the observation and explicit appearances override it" {
+    let auto = raktar_view.Preferences {}
+    assert palette(auto, .Light) == light()
+    assert palette(auto, .Dark) == dark()
+    assert palette(raktar_view.Preferences { appearance: .Dark }, .Light) == dark()
+    assert palette(raktar_view.Preferences { appearance: .Light }, .Dark) == light()
+    assert light().canvas != light().panel && light().panel != light().raised
+    assert dark().canvas != dark().panel && dark().panel != dark().raised
+}
+
+test "focus marks meet three to one on every interactive surface and state" {
+    assert color(light().text) == ui.Theme.light().text
+    assert color(dark().text) == ui.Theme.dark().text
+    for colors in [light(), dark()] {
+        for surface in colors.surfaces() {
+            assert ui.tokens.contrast_ratio(colors.focus, surface) >= 3.0
+            assert colors.ring_contrast(surface) >= 3.0
+        }
+    }
+    assert ui.tokens.contrast_ratio(0x000000, 0xffffff) == 21.0
+    assert light().ring_contrast(light().focus) < 3.0
+}
+
+test "control labels and status inks meet normal text contrast" {
+    for colors in [light(), dark()] {
+        for surface in colors.surfaces() {
+            assert ui.tokens.meets_aa(colors.text, surface)
+        }
+        for surface in [colors.canvas, colors.panel, colors.raised] {
+            for tone in [Tone.Neutral, .Info, .Success, .Warning, .Danger] {
+                assert ui.tokens.meets_aa(colors.ink(tone), surface)
+            }
+            assert ui.tokens.meets_aa(colors.muted, surface)
+        }
+        for surface in [colors.destructive, colors.hover, colors.pressed] {
+            assert ui.tokens.meets_aa(colors.danger, surface)
+        }
+    }
+}
+
+test "typography and space form an ordered scale" {
+    assert font(.Caption).effective_pt() < font(.Body).effective_pt()
+    assert font(.Body).effective_pt() < font(.Heading).effective_pt()
+    assert font(.Heading).effective_pt() < font(.Title).effective_pt()
+    assert SPACE_SMALL < SPACE_MEDIUM && SPACE_MEDIUM < SPACE_LARGE
+    assert RADIUS_SMALL < RADIUS_CONTROL && RADIUS_CONTROL < RADIUS_PANEL
+}

@@ -1,0 +1,114 @@
+namespace raktar_ui_base
+
+pub struct Choice {
+    pub key: str,
+    pub label: str,
+    pub disabled: bool = false,
+}
+
+pub struct ChoiceGroup {
+    pub choices: Vec<Choice>,
+    pub selected: str = "",
+    pub active: str = "",
+    pub tab: TabLinks = TabLinks {},
+}
+
+pub struct ChoiceEvent {
+    pub target: ui.Id,
+    pub selection: Option<str> = .None,
+}
+
+pub fn ChoiceGroup.tab_stop(group: ChoiceGroup, parent: ui.Id) -> ui.Id {
+    let first = ui.Id.none()
+    let selected = ui.Id.none()
+    for item in group.choices {
+        if item.disabled { continue }
+        let id = parent.child(item.key)
+        if item.key == group.active { return id }
+        if item.key == group.selected { selected = id }
+        if first.is_none() { first = id }
+    }
+    if selected.is_none() { first } else { selected }
+}
+
+@derive(Copy)
+pub struct RowState {
+    pub selected: bool = false,
+    pub active: bool = false,
+    pub disabled: bool = false,
+}
+
+pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: RowState,
+    p: Palette, move msg: Msg) {
+    let base = button_style(p, v.scope_id().child(key), Button { kind: .Subtle, disabled: state.disabled })
+    let style = v.style(ui.Style {
+        font: font(.Body),
+        bg: .Some(if state.selected { color(p.selected) } else { ui.Color.clear() }),
+        border_w: if state.active { 1.0 } else { 0.0 }, border: .Some(color(p.focus)), ..base
+    })
+    v.button_box(key, label, .Fill, .Fixed(CONTROL_HEIGHT), style, move msg)
+    v.describe(selection_flags(state.selected, state.disabled), if state.active { "Active" } else { "" })
+}
+
+priv fn segment<Msg>(mut v: ui.View<Msg>, item: Choice, state: RowState, p: Palette, move msg: Msg) {
+    let base = button_style(p, v.scope_id().child(item.key), Button { disabled: item.disabled })
+    let style = v.style(ui.Style {
+        bg: .Some(color(if state.selected { p.selected } else { p.panel })),
+        border: .Some(color(if state.selected { p.focus } else { p.border })),
+        radius: RADIUS_SMALL, ..base
+    })
+    v.button_box(item.key, item.label, .Fill, .Fixed(CONTROL_HEIGHT), style, move msg)
+    v.describe(selection_flags(state.selected, item.disabled), "")
+}
+
+priv fn choice_event(parent: ui.Id, item: Choice, select: bool) -> ChoiceEvent {
+    ChoiceEvent {
+        target: parent.child(item.key),
+        selection: if select { .Some(item.key.clone()) } else { .None },
+    }
+}
+
+priv fn choices<Msg>(mut v: ui.View<Msg>, group: ChoiceGroup, p: Palette, horizontal: bool,
+    send: |move ChoiceEvent| -> Msg) {
+    let enabled: Vec<u64> = []
+    for index in 0..group.choices.len() {
+        if !group.choices[index].disabled { enabled.push(index) }
+    }
+    let parent = v.scope_id()
+    let pos: u64 = 0
+    let count = enabled.len()
+    for item in group.choices {
+        let state = RowState {
+            active: group.active == item.key, selected: group.selected == item.key, disabled: item.disabled,
+        }
+        let msg = send(choice_event(parent, item, true))
+        if horizontal { segment(mut v, item, state, p, move msg) }
+        else { list_row(mut v, item.key, item.label, state, p, move msg) }
+        if item.disabled { continue }
+        let prev = group.choices[enabled[(pos + count - 1) % count]]
+        let next = group.choices[enabled[(pos + 1) % count]]
+        let first = group.choices[enabled[0]]
+        let last = group.choices[enabled[count - 1]]
+        let mods = ui.Mods {}
+        v.on_key(if horizontal { .Left } else { .Up }, mods, send(choice_event(parent, prev, horizontal)))
+        v.on_key(if horizontal { .Right } else { .Down }, mods, send(choice_event(parent, next, horizontal)))
+        v.on_key(.Home, mods, send(choice_event(parent, first, horizontal)))
+        v.on_key(.End, mods, send(choice_event(parent, last, horizontal)))
+        tab_links(mut v, group.tab, |id| send(ChoiceEvent { target: id }))
+        pos += 1
+    }
+}
+
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, group: ChoiceGroup, p: Palette,
+    send: |move ChoiceEvent| -> Msg) {
+    v.row(key, ui.Box { gap: SPACE_SMALL }) { mut v =>
+        choices(mut v, group, p, true, send)
+    }
+}
+
+pub fn choice_list<Msg>(mut v: ui.View<Msg>, key: str, group: ChoiceGroup, p: Palette,
+    send: |move ChoiceEvent| -> Msg) {
+    v.col(key, ui.Box { gap: SPACE_SMALL }) { mut v =>
+        choices(mut v, group, p, false, send)
+    }
+}

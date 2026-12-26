@@ -1,0 +1,108 @@
+namespace raktar_ui_base
+
+test "typed inbox dispatches in completion order and makes space only after a drain" {
+    let inbox = IntentInbox.new(1, 2)
+    let .Some(window) = inbox.open() else {
+        assert false
+        return
+    }
+    assert inbox.open() is .None
+    let .Ok(first) = inbox.reserve(window) else {
+        assert false
+        return
+    }
+    let .Ok(second) = inbox.reserve(window) else {
+        assert false
+        return
+    }
+    assert inbox.complete(second, .CloseNotice("detail")) == .Accepted
+    assert inbox.complete(first, .ReloadStartup) == .Accepted
+    assert inbox.complete(second, .CloseSettings) == .Duplicate
+    assert inbox.reserve(window) is .Err(.Full)
+    let cmds = ui.Cmds.new<IntentEvent>()
+    assert inbox.dispatch(mut cmds, 0, |move event| move event) == 0
+    assert cmds.is_empty()
+    assert inbox.dispatch(mut cmds, 1, |move event| move event) == 1
+    let .Some(.Send { msg }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert msg.endpoint == window && msg.ticket == second && msg.intent == .CloseNotice("detail")
+    assert inbox.complete(second, .CloseSettings) == .Stale
+    assert inbox.dispatch(mut cmds, 2, |move event| move event) == 1
+    let .Some(.Send { msg: last }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert last.ticket == first && last.intent == .ReloadStartup && cmds.is_empty()
+}
+
+test "a closed window discards its pending work and isolates the next generation" {
+    let inbox = IntentInbox.new(2, 3)
+    let .Some(old) = inbox.open() else {
+        assert false
+        return
+    }
+    let .Some(other) = inbox.open() else {
+        assert false
+        return
+    }
+    let .Ok(late) = inbox.reserve(old) else {
+        assert false
+        return
+    }
+    let .Ok(ready) = inbox.reserve(old) else {
+        assert false
+        return
+    }
+    let .Ok(live) = inbox.reserve(other) else {
+        assert false
+        return
+    }
+    assert inbox.complete(ready, .CloseSettings) == .Accepted
+    assert inbox.complete(live, .ReloadSettings) == .Accepted
+    assert inbox.close(old) == 2
+    assert inbox.close(old) == 0
+    let .Some(reopened) = inbox.open() else {
+        assert false
+        return
+    }
+    assert old != reopened && inbox.reserve(old) is .Err(.StaleEndpoint)
+    assert inbox.complete(late, .CloseNotice("late")) == .Cancelled
+    assert inbox.complete(ready, .CloseSettings) == .Stale
+    let cmds = ui.Cmds.new<raktar_view.ViewIntent>()
+    assert inbox.dispatch(mut cmds, 3, |move event| move event.intent) == 1
+    let .Some(.Send { msg }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert msg == .ReloadSettings && cmds.is_empty()
+}
+
+test "cancellation waits for the worker and refuses stale tickets after reuse" {
+    let inbox = IntentInbox.new(1, 1)
+    let .Some(endpoint) = inbox.open() else {
+        assert false
+        return
+    }
+    let .Ok(ticket) = inbox.reserve(endpoint) else {
+        assert false
+        return
+    }
+    assert inbox.cancel(ticket) && !inbox.cancel(ticket)
+    assert inbox.reserve(endpoint) is .Err(.Full)
+    assert inbox.complete(ticket, .CloseSettings) == .Cancelled
+    let .Ok(next) = inbox.reserve(endpoint) else {
+        assert false
+        return
+    }
+    assert next != ticket && inbox.complete(ticket, .ReloadSettings) == .Stale
+    assert inbox.complete(next, .CloseNotice("current")) == .Accepted
+    let cmds = ui.Cmds.new<raktar_view.ViewIntent>()
+    assert inbox.dispatch(mut cmds, 1, |move event| move event.intent) == 1
+    let .Some(.Send { msg }) = cmds.pop() else {
+        assert false
+        return
+    }
+    assert msg == .CloseNotice("current")
+}

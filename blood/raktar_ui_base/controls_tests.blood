@@ -1,0 +1,129 @@
+namespace raktar_ui_base
+
+@derive(Copy)
+priv enum Press { Save, Remove, Bell, Pin, Filter }
+
+@derive(Copy)
+priv struct Controls {
+    pub activated: u64 = 0,
+    pub sound: bool = false,
+    pub pinned: bool = false,
+    pub filtered: bool = true,
+}
+
+priv fn controls(app: Controls, mut v: ui.View<Press>) {
+    let p = light()
+    let root = v.open_col("controls", ui.Box { h: .Fill, gap: SPACE_MEDIUM, pad: ui.Insets.all(SPACE_MEDIUM) })
+    button(mut v, "save", "Save", p, .Save, Button { kind: .Primary })
+    button(mut v, "remove", "Delete", p, .Remove, Button { kind: .Danger, disabled: true })
+    toggle(mut v, "bell", "Sound", app.sound, p, .Bell)
+    icon_button(mut v, "pin", "Pin thread", "+", p, .Pin)
+    chip(mut v, "filter", "Recent", app.filtered, p, .Filter)
+    badge(mut v, "count", "3 new", .Info, p)
+    key_hint(mut v, "shortcut", "Ctrl+B", p)
+    v.end(move root)
+}
+
+priv fn press(mut app: Controls, move msg: Press, move cmds: ui.Cmds<Press>) -> ui.Cmds<Press> {
+    match msg {
+        .Save => { app.activated += 1 },
+        .Remove => { assert false },
+        .Bell => { app.sound = !app.sound },
+        .Pin => { app.pinned = !app.pinned },
+        .Filter => { app.filtered = !app.filtered },
+    }
+    move cmds
+}
+
+priv fn control_frame(mut scene: ui.Scene<Press>, app: Controls) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, controls)
+}
+
+test "headless controls expose names roles values and disabled state" {
+    let scene = ui.Scene.open<Press>(128, 460.0, 440.0)
+    defer scene.close()
+    control_frame(mut scene, Controls {})
+    let root = ui.key("controls")
+    assert scene.a11y.speak(root.child("save")) == "Save, button"
+    assert scene.a11y.speak(root.child("remove")) == "Delete, button, dimmed"
+    assert scene.a11y.speak(root.child("bell").child("action")) == "Sound, switch"
+    assert scene.a11y.speak(root.child("pin").child("action")) == "Pin thread, button"
+    assert scene.a11y.speak(root.child("pin").child("glyph")).is_empty()
+    assert scene.a11y.speak(root.child("filter")) == "Recent, button, selected"
+    assert scene.a11y.speak(root.child("count")) == "3 new, text"
+    assert scene.a11y.speak(root.child("shortcut")) == "Ctrl+B, text"
+}
+
+test "tab wraps in visual order and skips disabled and decorative controls" {
+    let scene = ui.Scene.open<Press>(128, 460.0, 440.0)
+    defer scene.close()
+    let app = Controls {}
+    control_frame(mut scene, app)
+    let root = ui.key("controls")
+    let save = root.child("save")
+    let bell = root.child("bell").child("action")
+    let pin = root.child("pin").child("action")
+    let filter = root.child("filter")
+    for expected in [save, bell, pin, filter, save] {
+        scene.input_with(mut app, .Key { key: .Tab }, controls, press)
+        control_frame(mut scene, app)
+        assert scene.focused() == expected && scene.focus_visible()
+        assert scene.slab.shown.focus_anchor != ui.NO_NODE
+    }
+    for expected in [filter, pin, bell, save] {
+        scene.input_with(mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } }, controls, press)
+        control_frame(mut scene, app)
+        assert scene.focused() == expected && scene.focus_visible()
+    }
+}
+
+test "button hit testing separates hover press cancellation and activation" {
+    let scene = ui.Scene.open<Press>(128, 460.0, 440.0)
+    defer scene.close()
+    let app = Controls {}
+    control_frame(mut scene, app)
+    let id = ui.key("controls").child("save")
+    let .Some(r) = scene.rect_of(id) else {
+        assert false
+        return
+    }
+    assert r.w > 0.0 && r.h == CONTROL_HEIGHT
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    scene.input_with(mut app, .Move { x, y }, controls, press)
+    assert scene.hovered() == id
+    assert pointer_cursor(scene) is .Pointer
+    scene.input_with(mut app, .Down { x, y }, controls, press)
+    assert scene.pressed() == id
+    scene.input_with(mut app, .Up { x: 455.0, y: 430.0 }, controls, press)
+    assert app.activated == 0
+    scene.input_with(mut app, .Down { x, y }, controls, press)
+    scene.input_with(mut app, .Up { x, y }, controls, press)
+    control_frame(mut scene, app)
+    assert app.activated == 1 && !scene.focus_visible()
+    assert scene.slab.shown.focus_anchor == ui.NO_NODE
+    scene.input_with(mut app, .Activate { id: ui.key("controls").child("remove") }, controls, press)
+    assert app.activated == 1
+}
+
+test "switch chip and icon route one action for each activation" {
+    let scene = ui.Scene.open<Press>(128, 460.0, 440.0)
+    defer scene.close()
+    let app = Controls {}
+    control_frame(mut scene, app)
+    let root = ui.key("controls")
+    let bell = root.child("bell").child("action")
+    scene.input_with(mut app, .Focus { id: bell }, controls, press)
+    scene.input_with(mut app, .Key { key: .Space }, controls, press)
+    control_frame(mut scene, app)
+    assert app.sound && scene.a11y.speak(bell) == "Sound, switch, checked"
+    scene.input_with(mut app, .Key { key: .Enter }, controls, press)
+    control_frame(mut scene, app)
+    assert !app.sound
+    scene.input_with(mut app, .Activate { id: root.child("pin").child("action") }, controls, press)
+    scene.input_with(mut app, .Activate { id: root.child("filter") }, controls, press)
+    control_frame(mut scene, app)
+    assert app.pinned && !app.filtered
+    assert scene.a11y.speak(root.child("filter")) == "Recent, button"
+}

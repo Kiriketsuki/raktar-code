@@ -1,0 +1,118 @@
+namespace raktar_ui_base
+
+priv const DIALOG_WIDTH: f32 = 420.0
+
+// The scrim stops pointer hits. Disabling the covered subtree also blocks direct accessibility actions.
+pub fn modal_background<Msg>(mut v: ui.View<Msg>, key: str, blocked: bool,
+    body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box.fill()) { mut v =>
+        if blocked { v.describe(ui.DISABLED, "") }
+        body(mut v)
+    }
+}
+
+priv fn trap_keys<Msg>(mut v: ui.View<Msg>, ids: Vec<ui.Id>, field: bool,
+    send: |move DialogEvent| -> Msg from {}) {
+    let current = v.last_id()
+    let count = ids.len()
+    for index in 0..count {
+        if ids[index] != current { continue }
+        let next = ids[(index + 1) % count]
+        let previous = ids[(index + count - 1) % count]
+        tab_links(mut v, TabLinks { before: previous, after: next }, |id| send(.Focus(id)))
+        break
+    }
+    v.on_input(|move event| {
+        if event.kind is .Key { key, repeat } {
+            if repeat && (key is .Escape | .Enter | .Space) { return .Take }
+            if field && key is .Enter && event.mods == (ui.Mods {}) { return .Send(send(.Accept)) }
+        }
+        .Pass
+    })
+}
+
+priv fn dialog_field<Msg>(mut v: ui.View<Msg>, item: DialogField, p: Palette, ids: Vec<ui.Id>,
+    send: |move DialogEvent| -> Msg from {}) {
+    v.col(item.key, ui.Box { gap: SPACE_SMALL }) { mut v =>
+        line_field(mut v, item.label, item.value, p, item.state, |move change| {
+            send(.Edit { key: item.key.clone(), change: move change })
+        })
+        trap_keys(mut v, ids, true, send)
+        validation(mut v, item.state, p)
+    }
+}
+
+priv fn dialog_fields<Msg>(mut v: ui.View<Msg>, spec: Dialog, p: Palette, ids: Vec<ui.Id>,
+    send: |move DialogEvent| -> Msg from {}) {
+    if spec.fields.is_empty() { return }
+    let available = std.f32.max(CONTROL_HEIGHT, v.height() - 180.0)
+    v.scroll("fields", ui.Box { gap: SPACE_MEDIUM, max_h: available }) { mut v =>
+        if spec.guard is .Busy { v.describe(ui.DISABLED, "") }
+        for i in 0..spec.fields.len() {
+            dialog_field(mut v, spec.fields[i], p, ids, send)
+        }
+    }
+}
+
+priv fn dialog_actions<Msg>(mut v: ui.View<Msg>, spec: Dialog, p: Palette, ids: Vec<ui.Id>,
+    send: |move DialogEvent| -> Msg from {}) {
+    v.row("buttons", ui.Box { justify: .End, gap: SPACE_MEDIUM }) { mut v =>
+        let cancel = Button { disabled: !can_dismiss(spec) }
+        button(mut v, "cancel", spec.cancel, p, send(.Dismiss), cancel)
+        trap_keys(mut v, ids, false, send)
+        let accept = Button {
+            kind: if spec.danger { .Danger } else { .Primary },
+            disabled: !spec.can_submit(),
+        }
+        button(mut v, "accept", spec.accept, p, send(.Accept), accept)
+        trap_keys(mut v, ids, false, send)
+    }
+}
+
+priv fn dialog_contents<Msg>(mut v: ui.View<Msg>, spec: Dialog, p: Palette,
+    send: |move DialogEvent| -> Msg from {}) {
+    let ids = dialog_stops(spec, v.scope_id())
+    v.describe_dialog()
+    if can_dismiss(spec) { v.key(.Escape, ui.Mods {}, send(.Dismiss)) }
+    if !ids.is_empty() {
+        v.key(.Tab, ui.Mods {}, send(.Focus(ids[0])))
+        v.key(.Tab, ui.Mods { shift: true }, send(.Focus(ids[ids.len() - 1])))
+    }
+    let heading = v.style(ui.Style { color: .Some(color(p.text)), font: font(.Heading) })
+    v.text_box("title", spec.title, .Fill, .Hug, heading)
+    v.describe_heading()
+    if !spec.detail.is_empty() {
+        let style = v.style(ui.Style { color: .Some(color(p.muted)), font: font(.Body) })
+        v.text_box("detail", spec.detail, .Fill, .Hug, style)
+    }
+    dialog_fields(mut v, spec, p, ids, send)
+    dialog_actions(mut v, spec, p, ids, send)
+}
+
+pub fn dialog<Msg>(mut v: ui.View<Msg>, key: str, spec: Dialog, p: Palette,
+    send: |move DialogEvent| -> Msg from {}) {
+    let width = std.f32.min(DIALOG_WIDTH, ui.nonneg_f32(v.width() - SPACE_LARGE * 2.0))
+    let shade = if p.theme() is .Dark { 0.58 } else { 0.36 }
+    let scrim = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, shade)),
+    })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(color(p.raised)), radius: RADIUS_PANEL,
+        border: .Some(color(p.border)), border_w: 1.0, pad: ui.Insets.all(SPACE_LARGE),
+    })
+    v.stack(key, ui.Box { style: scrim, h: .Fill }) { mut v =>
+        if spec.dismiss_on_backdrop && can_dismiss(spec) {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.rect("backdrop", ui.Box { style: clear, h: .Fill })
+            v.on_click(send(.Dismiss))
+            v.decorative()
+        }
+        let center = ui.Box { h: .Fill, align: .Center, justify: .Center }
+        v.col("center", center) { mut v =>
+            let box = ui.Box { w: .Fixed(width), style: panel, gap: SPACE_LARGE }
+            v.col("panel", box) { mut v =>
+                dialog_contents(mut v, spec, p, send)
+            }
+        }
+    }
+}

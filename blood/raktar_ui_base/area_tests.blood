@@ -1,0 +1,163 @@
+namespace raktar_ui_base
+
+priv struct Draft {
+    pub area: TextArea = TextArea.new(""),
+    pub spec: AreaSpec = AreaSpec { width: 320.0 },
+    pub submitted: u64 = 0,
+}
+
+priv fn draw_draft(draft: Draft, mut v: ui.View<ui.InputEvent>) {
+    multi_line(mut v, "body", "Message", draft.area, light(), draft.spec, FieldState {}, |move ev| move ev)
+}
+
+priv fn draft_edit(mut draft: Draft, move event: ui.InputEvent,
+    move cmds: ui.Cmds<ui.InputEvent>) -> ui.Cmds<ui.InputEvent> {
+    if draft.area.input(event, draft.spec) is .Submit { draft.submitted += 1 }
+    move cmds
+}
+
+priv fn draft_frame(mut scene: ui.Scene<ui.InputEvent>, draft: Draft) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, draw_draft)
+}
+
+priv fn draft_input(mut scene: ui.Scene<ui.InputEvent>, mut draft: Draft, move ev: ui.Input) {
+    scene.input_with(mut draft, ev, draw_draft, draft_edit)
+    draft_frame(mut scene, draft)
+}
+
+test "a multiline native field retains line breaks and marks composition without committing it" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 320.0, 220.0)
+    defer scene.close()
+    let draft = Draft {}
+    draft_frame(mut scene, draft)
+    let field = ui.key("body").child("editor").child("field")
+    draft_input(mut scene, mut draft, .Key { key: .Tab })
+    assert scene.focused() == field && draft.area.focused
+    assert scene.a11y.speak(field).contains("Message, text field")
+    draft_input(mut scene, mut draft, .Commit { text: "One" })
+    draft_input(mut scene, mut draft, .Key { key: .Enter })
+    draft_input(mut scene, mut draft, .Preedit { text: "東", cursor_end: 3 })
+    assert draft.area.value() == "One\n" && draft.area.display() == "One\n東"
+    draft_input(mut scene, mut draft, .Key { key: .Enter })
+    assert draft.area.value() == "One\n"
+    draft_input(mut scene, mut draft, .Commit { text: "東京", composed: true })
+    assert draft.area.value() == "One\n東京" && !draft.area.composing()
+    draft_input(mut scene, mut draft, .Key { key: .Backspace })
+    assert draft.area.value() == "One\n東"
+    draft_input(mut scene, mut draft, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert draft.area.value() == "One\n東京"
+    draft_input(mut scene, mut draft, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true, shift: true } })
+    assert draft.area.value() == "One\n東"
+}
+
+test "the composer uses view shortcuts and ignores enter during composition" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 320.0, 220.0)
+    defer scene.close()
+    let draft = Draft { spec: AreaSpec { width: 320.0, mode: .Composer, shortcut: .Multiline } }
+    draft_frame(mut scene, draft)
+    draft_input(mut scene, mut draft, .Key { key: .Tab })
+    assert draft.area.focused && scene.slab.shown.focus_anchor == ui.NO_NODE
+    draft_input(mut scene, mut draft, .Commit { text: "First" })
+    draft_input(mut scene, mut draft, .Key { key: .Enter })
+    assert draft.submitted == 1 && draft.area.value() == "First"
+    draft_input(mut scene, mut draft, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+    draft_input(mut scene, mut draft, .Key { key: .Enter })
+    assert draft.area.value() == "First\n\n" && draft.submitted == 1
+    draft_input(mut scene, mut draft, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert draft.submitted == 2
+    draft_input(mut scene, mut draft, .Preedit { text: "あ" })
+    draft_input(mut scene, mut draft, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert draft.submitted == 2 && draft.area.value() == "First\n\n"
+}
+
+test "selectable text allows copy and selection but rejects editing and submission" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 320.0, 220.0)
+    defer scene.close()
+    let draft = Draft {
+        area: TextArea.new("Read this"),
+        spec: AreaSpec { width: 320.0, mode: .Selectable },
+    }
+    draft_frame(mut scene, draft)
+    draft_input(mut scene, mut draft, .Move { x: 12.0, y: 12.0 })
+    assert pointer_cursor(scene) is .Text
+    draft_input(mut scene, mut draft, .Key { key: .Tab })
+    let primary = ui.Mods { cmd: true }
+    draft_input(mut scene, mut draft, .Key { key: .Char { ch: 'a' }, mods: primary })
+    assert draft.area.key(.Char { ch: 'c' }, primary, draft.spec) == .Copy("Read this")
+    assert draft.area.key(.Char { ch: 'x' }, primary, draft.spec) is .Handled
+    assert draft.area.key(.Char { ch: 'v' }, primary, draft.spec) is .Handled
+    draft_input(mut scene, mut draft, .Key { key: .Backspace })
+    draft_input(mut scene, mut draft, .Key { key: .Space })
+    draft_input(mut scene, mut draft, .Key { key: .Enter })
+    draft_input(mut scene, mut draft, .Preedit { text: "東" })
+    assert !draft.area.composing()
+    draft_input(mut scene, mut draft, .Commit { text: "changed" })
+    assert draft.area.value() == "Read this" && draft.submitted == 0
+}
+
+test "multiline editing moves by grapheme word row and document edge" {
+    let area = TextArea.new("zoo café\n東山")
+    let spec = AreaSpec { width: 400.0 }
+    let mods = ui.Mods {}
+    assert area.key(.Home, mods, spec) is .Handled
+    let end = "zoo café\n".len()
+    assert area.target().selection.caret == end
+    let _ = area.key(.Up, mods, spec)
+    assert area.target().selection.caret == 0
+    let _ = area.key(.End, mods, spec)
+    let _ = area.key(.Left, ui.Mods { shift: true }, spec)
+    assert area.selected() == "é"
+    let _ = area.key(.Left, ui.Mods { shift: true, cmd: true }, spec)
+    assert area.selected() == "café"
+    let _ = area.key(.End, ui.Mods { cmd: true }, spec)
+    assert area.target().selection.caret == area.value().len()
+    let _ = area.key(.Home, ui.Mods { cmd: true }, spec)
+    assert area.target().selection.caret == 0
+    let _ = area.key(.Down, mods, spec)
+    assert area.target().selection.caret == end
+}
+
+test "clipboard commands retain their revision and refuse stale or read only replacements" {
+    let area = TextArea.new("first\nsecond")
+    let spec = AreaSpec { width: 320.0 }
+    let primary = ui.Mods { cmd: true }
+    let _ = area.key(.Char { ch: 'a' }, primary, spec)
+    assert area.key(.Char { ch: 'c' }, primary, spec) == .Copy("first\nsecond")
+    let .Paste(target) = area.key(.Char { ch: 'v' }, primary, spec) else {
+        assert false
+        return
+    }
+    assert area.replace(target, "新しい\nname")
+    assert !area.replace(target, "late")
+    let _ = area.key(.Char { ch: 'a' }, primary, spec)
+    let .Cut { text, target: cut } = area.key(.Char { ch: 'x' }, primary, spec) else {
+        assert false
+        return
+    }
+    assert text == "新しい\nname" && area.value() == text
+    assert area.replace(cut, "") && area.value().is_empty()
+    let _ = area.key(.Char { ch: 'z' }, primary, spec)
+    area.read_only = true
+    let _ = area.key(.Char { ch: 'a' }, primary, spec)
+    assert area.selected() == text
+    assert !area.replace(area.target(), "overwrite")
+    assert area.key(.Backspace, ui.Mods {}, spec) == .Handled
+    assert area.value() == text
+}
+
+test "multiline hit testing selects a word and then a full line" {
+    let area = TextArea.new("red blue\nlast")
+    let spec = AreaSpec { width: 300.0, advance: 8.0 }
+    let event = ui.InputEvent {
+        kind: .Down { button: .Left, clicks: 2 }, x: 50.0, y: 12.0,
+        rect: ui.Rect.new(0.0, 0.0, 300.0, 80.0), mods: ui.Mods {}, time_ns: 0,
+    }
+    let _ = area.input(event, spec)
+    assert area.selected() == "blue"
+    let _ = area.input(ui.InputEvent { kind: .Down { button: .Left, clicks: 3 }, ..event }, spec)
+    assert area.selected() == "red blue"
+    let narrow = AreaSpec { width: 56.0, advance: 8.0 }
+    assert narrow.lines("red blue\nlast").len() == 3
+    assert narrow.lines("one\n").len() == 2
+}

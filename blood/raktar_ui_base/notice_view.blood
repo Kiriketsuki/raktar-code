@@ -1,0 +1,62 @@
+namespace raktar_ui_base
+
+priv fn notice_actions<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle, p: Palette,
+    send: |move NoticeEvent| -> Msg from {}) {
+    let has_remedy = resolve_notice(spec.remedy) is .Some(_)
+    if !has_remedy && row.copy is .None && !spec.dismissible { return }
+    v.row("actions", ui.Box { gap: SPACE_SMALL, justify: .End }) { mut v =>
+        if has_remedy {
+            let label = if spec.remedy is .SwitchOn { "Switch on" } else { "Retry" }
+            let remedy = NoticeEvent.Resolve { id: row.id.clone(), remedy: spec.remedy.clone() }
+            button(mut v, "remedy", label, p, send(move remedy), Button { kind: .Primary })
+        }
+        if !(row.copy is .None) {
+            let copy = if row.copy is .UnsentText { "Copy text" } else { "Copy details" }
+            let label = if row.copied_ms > 0 { "Copied" } else { copy }
+            button(mut v, "copy", label, p, send(.Copy(row.id.clone())))
+        }
+        if spec.dismissible {
+            let quiet = Button { kind: .Subtle }
+            button(mut v, "dismiss", "Dismiss", p, send(.Dismiss(row.id.clone())), quiet)
+        }
+    }
+}
+
+pub fn notice_banner<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle,
+    selection: NoticeSelection, p: Palette, width: f32, send: |move NoticeEvent| -> Msg from {}) {
+    let shell = v.style(ui.Style {
+        bg: .Some(color(p.raised)), border_w: 1.0, border: .Some(color(p.ink(spec.tone))),
+        radius: RADIUS_PANEL, pad: ui.Insets.all(SPACE_MEDIUM),
+    })
+    let bounds = ui.Box { style: shell, w: .Fixed(width), gap: SPACE_SMALL }
+    v.col(row.id, bounds) { mut v =>
+        let body = AreaSpec { mode: .Selectable, width: ui.nonneg_f32(width - 2.0 * SPACE_MEDIUM) }
+        let text = if selection.id == row.id && selection.area.value() == row.message {
+            selection.area.clone()
+        } else { notice_text(row.message) }
+        multi_line(mut v, "message", "Notice", text, p, body, FieldState {}, |move input| {
+            send(.Select { id: row.id.clone(), input: move input })
+        })
+        notice_actions(mut v, row, spec, p, send)
+    }
+}
+
+pub fn notice_stack<Msg>(mut v: ui.View<Msg>, key: str, queue: raktar_view.NoticeQueue,
+    styles: Vec<NoticeStyle>, selection: NoticeSelection, p: Palette, top: f32,
+    send: |move NoticeEvent| -> Msg from {}) {
+    if queue.notices.is_empty() { return }
+    let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - SPACE_LARGE))
+    let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pad = ui.Insets { top: ui.nonneg_f32(top) + SPACE_MEDIUM, right: SPACE_MEDIUM }
+    let box = ui.Box { style: overlay, pad, gap: SPACE_MEDIUM, align: .End }
+    v.col(key, box) { mut v =>
+        let count = std.num.min(queue.notices.len(), raktar_view.MAX_VISIBLE_NOTICES)
+        for i in 0..count {
+            let spec = for style in styles {
+                if style.id == queue.notices[i].id { break style.clone() }
+            } else { NoticeStyle { id: queue.notices[i].id.clone() } }
+            spec.dismissible = true
+            notice_banner(mut v, queue.notices[i], spec, selection, p, width, send)
+        }
+    }
+}

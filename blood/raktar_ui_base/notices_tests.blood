@@ -1,0 +1,172 @@
+namespace raktar_ui_base
+
+priv fn notifications() -> raktar_view.NoticeQueue {
+    let queue = raktar_view.NoticeQueue {}
+    queue.post(raktar_view.Notice { id: "old", message: "Older" })
+        .post(raktar_view.Notice { id: "stop", message: "Inactive", persistent: true })
+        .post(raktar_view.Notice { id: "recover", message: "Recover text", copy: .UnsentText("Draft") })
+        .post(raktar_view.Notice { id: "lost", message: "Lost connection", copy: .Reason("Network details") })
+}
+
+priv struct NoticeModel {
+    pub queue: raktar_view.NoticeQueue = notifications(),
+    pub selection: NoticeSelection = NoticeSelection.new(),
+    pub sent: Vec<raktar_view.ViewIntent> = [],
+    pub background: u64 = 0,
+}
+
+priv enum Delivery { Notice(NoticeEvent), Background }
+
+priv fn notices_draw(app: NoticeModel, mut v: ui.View<Delivery>) {
+    v.stack("window", ui.Box.fill()) { mut v =>
+        button(mut v, "background", "Home", light(), .Background)
+        let options: Vec<NoticeStyle> = [
+            NoticeStyle { id: "lost", tone: .Danger, remedy: .Retry("remote") },
+            NoticeStyle { id: "stop", tone: .Warning, remedy: .SwitchOn("local") },
+        ]
+        notice_stack(mut v, "alerts", app.queue, options, app.selection,
+            light(), 40.0, |move event| .Notice(move event))
+    }
+}
+
+priv fn acknowledge(mut app: NoticeModel, move msg: Delivery, move cmds: ui.Cmds<Delivery>) -> ui.Cmds<Delivery> {
+    match move msg {
+        .Notice(event) => {
+            if app.selection.handle(app.queue, move event) is .Some(intent) {
+                if intent is .CloseNotice(id) { app.queue = app.queue.close(id) }
+                app.sent.push(move intent)
+            }
+        },
+        .Background => { app.background += 1 },
+    }
+    move cmds
+}
+
+priv fn notice_frame(mut scene: ui.Scene<Delivery>, app: NoticeModel) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, notices_draw)
+}
+
+priv fn notice_input(mut scene: ui.Scene<Delivery>, mut app: NoticeModel, move event: ui.Input) {
+    scene.input_with(mut app, event, notices_draw, acknowledge)
+    notice_frame(mut scene, app)
+}
+
+test "toast layout shows the newest three below the bar and keeps the rest of the window usable" {
+    let scene = ui.Scene.open<Delivery>(192, 720.0, 620.0)
+    defer scene.close()
+    let app = NoticeModel {}
+    notice_frame(mut scene, app)
+    let stack = ui.key("window").child("alerts")
+    let first = scene.rect_of(stack.child("lost")).unwrap_or(ui.Rect.zero())
+    let second = scene.rect_of(stack.child("recover")).unwrap_or(ui.Rect.zero())
+    let third = scene.rect_of(stack.child("stop")).unwrap_or(ui.Rect.zero())
+    assert first.w == 360.0 && first.right() > 700.0 && first.y >= 40.0
+    assert first.bottom() < second.y && second.bottom() < third.y && third.h > 0.0
+    assert scene.rect_of(stack.child("old")) is .None
+    notice_input(mut scene, mut app, .Down { x: 10.0, y: 10.0 })
+    notice_input(mut scene, mut app, .Up { x: 10.0, y: 10.0 })
+    assert app.background == 1
+    notice_input(mut scene, mut app, .Activate { id: stack.child("lost").child("actions").child("dismiss") })
+    assert app.sent[0] == .CloseNotice("lost")
+    assert scene.rect_of(stack.child("old")) is .Some(_)
+    assert scene.rect_of(stack.child("lost")) is .None
+}
+
+test "notice actions route retry switch and the one applicable copy intent" {
+    let scene = ui.Scene.open<Delivery>(192, 720.0, 620.0)
+    defer scene.close()
+    let app = NoticeModel {}
+    notice_frame(mut scene, app)
+    let stack = ui.key("window").child("alerts")
+    let lost = stack.child("lost").child("actions")
+    let stop = stack.child("stop").child("actions")
+    let recover = stack.child("recover").child("actions")
+    assert scene.a11y.speak(lost.child("copy")) == "Copy details, button"
+    assert scene.a11y.speak(recover.child("copy")) == "Copy text, button"
+    assert scene.rect_of(stop.child("copy")) is .None
+    for id in [lost.child("remedy"), stop.child("remedy"), lost.child("copy"), recover.child("copy")] {
+        notice_input(mut scene, mut app, .Activate { id })
+    }
+    assert app.sent.len() == 4
+    assert app.sent[0] == .Environment { environment_id: "remote", action: .Retry }
+    assert app.sent[1] == .Environment { environment_id: "local", action: .Switch(true) }
+    assert app.sent[2] == .Copy { target: .Notice("lost"), text: "Network details" }
+    assert app.sent[3] == .Copy { target: .Notice("recover"), text: "Draft" }
+    assert scene.a11y.speak(lost.child("copy")) == "Copy details, button"
+    app.queue = app.queue.copied("lost")
+    scene.invalidate()
+    notice_frame(mut scene, app)
+    assert scene.a11y.speak(lost.child("copy")) == "Copied, button"
+    app.queue = notice_tick(app.queue, scene, stack, raktar_view.COPIED_MS, true, .None)
+    scene.invalidate()
+    notice_frame(mut scene, app)
+    assert scene.a11y.speak(lost.child("copy")) == "Copy details, button"
+}
+
+priv fn banner_draw(app: NoticeModel, mut v: ui.View<Delivery>) {
+    let style = NoticeStyle { id: "stop", tone: .Warning, remedy: .SwitchOn("") }
+    v.col("inline", ui.Box.fill()) { mut v =>
+        notice_banner(mut v, app.queue.notices[2], style, app.selection, dark(), 300.0, |move event| .Notice(move event))
+    }
+}
+
+test "persistent inline notices omit the close control and actions with no target" {
+    let scene = ui.Scene.open<Delivery>(64, 320.0, 180.0)
+    defer scene.close()
+    let app = NoticeModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, banner_draw)
+    let id = ui.key("inline").child("stop")
+    assert scene.rect_of(id).unwrap_or(ui.Rect.zero()).w == 300.0
+    assert scene.rect_of(id.child("actions")) is .None
+    let stale = NoticeEvent.Resolve { id: "gone", remedy: .Retry("local") }
+    assert app.selection.handle(app.queue, move stale) is .None
+    let missing = NoticeEvent.Resolve { id: "stop", remedy: .SwitchOn("") }
+    assert app.selection.handle(app.queue, move missing) is .None
+    let later = app.queue.advance(10_000, true, "", "")
+    assert later.notices[0].id == "stop"
+}
+
+test "notice timers pause under the pointer during keyboard focus and outside the active window" {
+    let scene = ui.Scene.open<Delivery>(192, 720.0, 620.0)
+    defer scene.close()
+    let app = NoticeModel {}
+    notice_frame(mut scene, app)
+    let stack = ui.key("window").child("alerts")
+    let lost = scene.rect_of(stack.child("lost")).unwrap_or(ui.Rect.zero())
+    let copy = stack.child("recover").child("actions").child("copy")
+    notice_input(mut scene, mut app, .Focus { id: copy })
+    let still = notice_tick(app.queue, scene, stack, 5000, true, .Some((lost.x + 1.0, lost.y + 1.0)))
+    assert still == app.queue
+    assert notice_tick(still, scene, stack, 5000, false, .None) == still
+    let next = notice_tick(still, scene, stack, 5000, true, .None)
+    assert next.notices.len() == 3 && next.notices[0].id == "recover"
+    assert next.notices[1].id == "stop" && next.notices[2].id == "old"
+}
+
+test "announcement text excludes private copy payloads and unchanged notices" {
+    let empty = raktar_view.NoticeQueue {}
+    let queue = notifications()
+    let alerts = announcements(empty, queue)
+    assert alerts.len() == 3 && alerts[0] == "Lost connection" && alerts[1] == "Recover text"
+    assert announcements(queue, queue.copied("lost")).is_empty()
+    let newly_visible = announcements(queue, queue.close("lost"))
+    assert newly_visible.len() == 1 && newly_visible[0] == "Older"
+}
+
+test "selecting notice text copies the visible words independently of error details" {
+    let scene = ui.Scene.open<Delivery>(192, 720.0, 620.0)
+    defer scene.close()
+    let app = NoticeModel {}
+    notice_frame(mut scene, app)
+    let lost = ui.key("window").child("alerts").child("lost")
+    let field = lost.child("message").child("editor").child("field")
+    notice_input(mut scene, mut app, .Focus { id: field })
+    let keys: [u32; 2] = ['a', 'c']
+    for ch in keys {
+        notice_input(mut scene, mut app, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+    }
+    assert app.sent.len() == 1
+    assert app.sent[0] == .Copy { target: .Other("lost"), text: "Lost connection" }
+}

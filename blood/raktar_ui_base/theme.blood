@@ -1,0 +1,99 @@
+namespace raktar_ui_base
+
+pub const SPACE_SMALL: f32 = 4.0
+pub const SPACE_MEDIUM: f32 = 8.0
+pub const SPACE_LARGE: f32 = 16.0
+pub const RADIUS_SMALL: f32 = 4.0
+pub const RADIUS_CONTROL: f32 = 7.0
+pub const RADIUS_PANEL: f32 = 12.0
+pub const CONTROL_HEIGHT: f32 = 32.0
+
+@derive(Copy, Eq)
+pub enum TypeSize { Caption, Body, Heading, Title, Code }
+
+pub fn font(size: TypeSize) -> ui.Font {
+    match size {
+        .Caption => ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        .Body => ui.Font.sized(14.0, ui.FACE_REGULAR),
+        .Heading => ui.Font.sized(16.0, ui.FACE_SEMIBOLD),
+        .Title => ui.Font.sized(20.0, ui.FACE_BOLD),
+        .Code => ui.Font.sized(13.0, ui.FACE_MONO),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Tone { Neutral, Info, Success, Warning, Danger }
+
+@derive(Copy, Eq)
+pub struct Palette {
+    pub canvas: u32,
+    pub panel: u32,
+    pub raised: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub selected: u32,
+    pub primary: u32,
+    pub destructive: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub focus: u32,
+    pub info: u32,
+    pub success: u32,
+    pub warning: u32,
+    pub danger: u32,
+}
+
+pub fn light() -> Palette {
+    Palette {
+        canvas: 0xf1f4f6, panel: 0xf9fafb, raised: 0xffffff,
+        hover: 0xe6ecef, pressed: 0xcfdce3, selected: 0xd9ebff,
+        primary: 0x92e0cc, destructive: 0xffd8d4, border: 0x74818d,
+        text: 0x18181b, muted: 0x485767, focus: 0x0049a8,
+        info: 0x174f9d, success: 0x005342, warning: 0x713e03, danger: 0x91172b,
+    }
+}
+
+pub fn dark() -> Palette {
+    Palette {
+        canvas: 0x10151b, panel: 0x181f27, raised: 0x212b36,
+        hover: 0x293847, pressed: 0x35495b, selected: 0x203e63,
+        primary: 0x115747, destructive: 0x602634, border: 0x8294a5,
+        text: 0xf4f4f5, muted: 0xb9c6d4, focus: 0xa6d6ff,
+        info: 0xa6d6ff, success: 0x96efd8, warning: 0xffd496, danger: 0xffb4be,
+    }
+}
+
+pub fn palette(prefs: raktar_view.Preferences, system: raktar_view.Appearance) -> Palette {
+    if prefs.resolved(system) is .Dark { dark() } else { light() }
+}
+
+pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn Palette.theme(p: Palette) -> ui.tokens.Theme {
+    if ui.tokens.relative_luminance(p.canvas) < ui.tokens.relative_luminance(p.text) {
+        .Dark
+    } else { .Light }
+}
+
+pub fn Palette.ink(p: Palette, tone: Tone) -> u32 {
+    match tone {
+        .Neutral => p.text,
+        .Info => p.info,
+        .Success => p.success,
+        .Warning => p.warning,
+        .Danger => p.danger,
+    }
+}
+
+pub fn Palette.surfaces(p: Palette) -> [u32; 8] {
+    [p.canvas, p.panel, p.raised, p.hover, p.pressed, p.selected, p.primary, p.destructive]
+}
+
+// The native focus ring blends the window text color at 80 percent in linear light.
+pub fn Palette.ring_contrast(p: Palette, surface: u32) -> f32 {
+    let background = ui.tokens.relative_luminance(surface)
+    let ring = 0.8 * ui.tokens.relative_luminance(p.text) + 0.2 * background
+    if ring > background { (ring + 0.05) / (background + 0.05) }
+    else { (background + 0.05) / (ring + 0.05) }
+}

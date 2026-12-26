@@ -1,0 +1,159 @@
+namespace raktar_ui_base
+
+priv const CARET_WIDTH: f32 = 1.5
+priv const CLAUSE_HEIGHT: f32 = 2.0
+
+// The shell supplies the advance and line height of the current monospace face.
+@derive(Copy)
+pub struct AreaSpec {
+    pub width: f32,
+    pub advance: f32 = 8.0,
+    pub line_height: f32 = 20.0,
+    pub mode: FieldMode = .Normal,
+    pub shortcut: raktar_view.SendShortcut = .Enter,
+}
+
+priv fn cell(spec: AreaSpec) -> f32 { std.f32.max(1.0, ui.nonneg_f32(spec.advance)) }
+
+priv fn row_height(spec: AreaSpec) -> f32 {
+    std.f32.max(font(.Code).effective_pt(), ui.nonneg_f32(spec.line_height))
+}
+
+pub fn AreaSpec.lines(spec: AreaSpec, text: str) -> Vec<ui.tokens.TextLine> {
+    let width = ui.nonneg_f32(spec.width - 2.0 * SPACE_MEDIUM)
+    let columns = std.f32.clamp(std.f32.floor(width / cell(spec)), 1.0, 1_000_000.0).to_u64()
+    let rows: Vec<ui.tokens.TextLine> = []
+    let at: u64 = 0
+    while at <= text.len() {
+        rows.push(ui.tokens.next_wrapped_line(text, columns, mut at))
+    }
+    rows
+}
+
+priv fn row_index(rows: Vec<ui.tokens.TextLine>, caret: u64) -> u64 {
+    for i in 1..rows.len() {
+        if caret < rows[i].start { return i - 1 }
+    }
+    rows.len() - 1
+}
+
+priv fn area_row(spec: AreaSpec, text: str, caret: u64) -> ui.tokens.TextLine {
+    let rows = spec.lines(text)
+    rows[row_index(rows, caret)]
+}
+
+priv fn x_at(text: str, row: ui.tokens.TextLine, at: u64, advance: f32) -> f32 {
+    let end = std.num.clamp(at, row.start, row.end)
+    ui.tokens.str_width_range_with(text, row.start, end, .Unicode, 0).to_f32() * advance
+}
+
+priv fn byte_at(text: str, row: ui.tokens.TextLine, x: f32, advance: f32) -> u64 {
+    let at = row.start
+    let left = 0.0
+    while at < row.end {
+        let end = std.text.next_grapheme(text, at)
+        let width = ui.tokens.cluster_width_with(text, at, end, .Unicode).to_f32() * advance
+        if x < left + width * 0.5 { return at }
+        left += width
+        at = end
+    }
+    row.end
+}
+
+priv fn area_hit(spec: AreaSpec, text: str, x: f32, y: f32) -> u64 {
+    let rows = spec.lines(text)
+    let index = std.f32.floor(ui.nonneg_f32(y - SPACE_SMALL) / row_height(spec))
+    let row = rows[std.f32.min(index, (rows.len() - 1).to_f32()).to_u64()]
+    byte_at(text, row, x - SPACE_MEDIUM, cell(spec))
+}
+
+priv fn vertical_move(spec: AreaSpec, text: str, caret: u64, down: bool) -> u64 {
+    let rows = spec.lines(text)
+    let current = row_index(rows, caret)
+    let next = if down { std.num.min(current + 1, rows.len() - 1) } else { current.saturating_sub(1) }
+    let x = x_at(text, rows[current], caret, cell(spec))
+    byte_at(text, rows[next], x, cell(spec))
+}
+
+priv fn takes_input(area: TextArea, event: ui.InputEvent) -> bool {
+    match event.kind {
+        .Key { key, .. } => {
+            if area.composing() && key is .Escape { return true }
+            if key is .Enter | .Up | .Down { return true }
+            if key is .Space && !event.mods.cmd && !event.mods.ctrl { return true }
+            !(ui.edit_key(key, event.mods) is .Pass)
+        },
+        .Down { button: .Left, .. } | .Focus | .Blur | .Text | .Composing => true,
+        .Move | .Up | .Cancel => area.dragging,
+        _ => false,
+    }
+}
+
+priv fn paint_selection<Msg>(mut v: ui.View<Msg>, area: TextArea, text: str,
+    row: ui.tokens.TextLine, caret_row: bool, spec: AreaSpec, p: Palette) {
+    let (lo, hi) = edges(area.selection)
+    let start = x_at(text, row, lo, cell(spec))
+    let end = x_at(text, row, if area.composing() { lo + area.marked.len() } else { hi }, cell(spec))
+    let h = row_height(spec)
+    if end > start {
+        let ink = if area.composing() { p.focus } else { p.selected }
+        let y = if area.composing() { h - CLAUSE_HEIGHT } else { 0.0 }
+        let rect = ui.Rect.new(start, y, end - start, h - y)
+        let _ = v.paint_rect(ui.PaintRect { at: rect, fill: color(ink) })
+    }
+    if caret_row && area.focused && !area.read_only && !(spec.mode is .Selectable) {
+        let at = if area.composing() { lo + area.clause } else { area.selection.caret }
+        let x = x_at(text, row, at, cell(spec))
+        let rect = ui.Rect.new(x, 0.0, CARET_WIDTH, h)
+        let _ = v.paint_rect(ui.PaintRect { at: rect, fill: color(p.text) })
+    }
+}
+
+// Native multiline fields supply the role and hit area. Their selection paint belongs to the editor.
+priv fn area_rows<Msg>(mut v: ui.View<Msg>, area: TextArea, text: str, rows: Vec<ui.tokens.TextLine>,
+    spec: AreaSpec, state: FieldState, p: Palette) {
+    let (start, _) = edges(area.selection)
+    let caret = if area.composing() { start + area.clause } else { area.selection.caret }
+    let current = row_index(rows, caret)
+    let ink = v.style(ui.Style { color: .Some(color(p.text)), font: font(.Code) })
+    let clip = v.style(ui.Style { clip_children: true, opacity: opacity(state.disabled) })
+    let pad = ui.Insets.xy(SPACE_MEDIUM, SPACE_SMALL)
+    v.col("lines", ui.Box { style: clip, h: .Fill, pad }) { mut v =>
+        v.decorative()
+        for i in 0..rows.len() {
+            let row = rows[i]
+            v.row_ix(i, ui.Box { h: .Fixed(row_height(spec)) }) { mut v =>
+                paint_selection(mut v, area, text, row, i == current, spec, p)
+                v.text_box("line", text[row.start..row.end], .Fill, .Fill, ink)
+            }
+        }
+    }
+}
+
+pub fn multi_line<Msg>(mut v: ui.View<Msg>, key: str, label: str, area: TextArea, p: Palette,
+    spec: AreaSpec, state: FieldState, send: |move ui.InputEvent| -> Msg) {
+    let text = area.display()
+    let rows = spec.lines(text)
+    let minimum = if spec.mode is .Selectable { 1u64 } else { 2u64 }
+    let height = row_height(spec) * std.num.max(minimum, rows.len()).to_f32() + 2.0 * SPACE_SMALL
+    let width = ui.nonneg_f32(spec.width)
+    v.col(key, ui.Box { w: .Fixed(width), gap: SPACE_SMALL }) { mut v =>
+        v.stack("editor", ui.Box.fixed(width, height)) { mut v =>
+            let base = field_style(p, v.scope_id().child("field"), state, spec.mode)
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(0.0, ui.FACE_MONO), color: .Some(ui.Color.clear()), ..base
+            })
+            let field = ui.FieldSpec { style, h: .Fill }
+            let selection = ui.FieldSelection { anchor: area.selection.anchor, caret: area.selection.caret }
+            v.platform_field_with_hint("field", label, "", area.document.text(), selection,
+                area.document.rev(), true, field)
+            if state.disabled { v.describe(ui.DISABLED, "") }
+            if area.read_only || spec.mode is .Selectable { v.describe(ui.READ_ONLY, "") }
+            v.on_input(|move event| {
+                if !state.disabled && takes_input(area, event) { .Send(send(move event)) } else { .Pass }
+            })
+            area_rows(mut v, area, text, rows, spec, state, p)
+        }
+        validation(mut v, state, p)
+    }
+}

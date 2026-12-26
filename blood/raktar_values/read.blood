@@ -1,0 +1,94 @@
+namespace raktar_values
+
+pub enum ValueRead {
+    Present(str),
+    Missing,
+    Unreadable(ValueError),
+}
+
+pub struct ProviderValue {
+    pub name: str,
+    pub value: str,
+}
+
+priv struct Snapshot {
+    identity: raktar_paths.FileIdentity,
+    bytes: Option<std.bytes.Bytes>,
+}
+
+priv fn close_file(move fd: std.os.Fd) needs { std.sys.Fs } fails { ValueError } {
+    try { std.sys.Fs.close(move fd)? } catch { _ => fail ValueError.Directory }
+}
+
+priv fn read_complete(dir: std.os.DirFd, leaf: str, expected: raktar_paths.FileIdentity, length: u64)
+    -> Option<std.bytes.Bytes>
+    needs { std.os.Libc, std.sys.Fs } fails { ValueError } {
+    let flags = std.sys.open_flags(.ReadNonBlockNoFollow)
+    let fd = try { dir.open_at_bytes(leaf, flags, 0)? } catch {
+        error => {
+            if error.code == std.os.EACCES { return .None }
+            fail ValueError.Directory
+        },
+    }
+    defer close_file(move fd)?
+    let actual = try { raktar_paths.file_identity_of_open_file(fd)? } catch { _ => fail ValueError.Directory }
+    if actual != expected { fail .Directory }
+    let bytes = std.bytes.Bytes.new()
+    let .Ok(count) = try std.sys.Fs.read_at(fd, 0, length, mut bytes) else { return .None }
+    if count != length { return .None }
+    let .Ok(size) = try std.sys.Fs.size(fd) else { fail ValueError.Directory }
+    if size != length { fail .Directory }
+    .Some(bytes)
+}
+
+// Keep the original bytes for rollback even when they do not form valid text.
+priv fn snapshot(directory: str, key: Key) -> Option<Snapshot>
+    needs { Storage } fails { ValueError } {
+    let dir = open_directory(directory)?
+    defer close_directory(move dir)?
+    if !has_exact_name(dir, key.leaf)? { return .None }
+    let .Some(info) = file_at(dir, key.leaf)? else { return .None }
+    let .Some(id) = info.file_id() else { fail ValueError.Directory }
+    let identity = raktar_paths.FileIdentity { device: id.dev, index: id.low, index_high: id.high }
+    let path = std.path.join(directory, key.leaf)
+    let bytes: Option<std.bytes.Bytes> = match try raktar_paths.enforce_owner_file(path) {
+        .Ok(_) => read_complete(dir, key.leaf, identity, info.len)?,
+        .Err(.Io { kind: .Denied }) => .None,
+        .Err(_) => fail ValueError.Directory,
+    }
+    .Some(Snapshot { identity, bytes })
+}
+
+pub fn read_value(root: str, key: Key) -> ValueRead needs { Storage } {
+    let error = ValueError.Unreadable { variable: key.variable.clone() }
+    let result = try { snapshot(private_directory(root)?, key)? }
+    match result {
+        .Err(_) => .Unreadable(error),
+        .Ok(.None) => .Missing,
+        .Ok(.Some(Snapshot { bytes: .None, .. })) => .Unreadable(error),
+        .Ok(.Some(Snapshot { bytes: .Some(bytes), .. })) => {
+            if bytes.len() == 0 { return .Unreadable(error) }
+            match try std.bytes.Bytes.into_str(move bytes) {
+                .Ok(value) => .Present(value),
+                .Err(_) => .Unreadable(error),
+            }
+        },
+    }
+}
+
+/// An unreadable record stops this provider before it receives a partial environment.
+pub fn read_provider(root: str, provider_id: str, active_keys: [Key]) -> Vec<ProviderValue>
+    needs { Storage } fails { ValueError } {
+    let provider = provider_name(provider_id)?
+    let values: Vec<ProviderValue> = []
+    for key in active_keys {
+        if key.provider != provider { continue }
+        let value = match read_value(root, key) {
+            .Present(text) => text,
+            .Missing => "",
+            .Unreadable(error) => fail error,
+        }
+        values.push(ProviderValue { name: key.variable.clone(), value })
+    }
+    values
+}

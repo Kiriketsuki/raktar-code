@@ -1,0 +1,183 @@
+namespace raktar_values
+
+test "the_server_file_policy_covers_the_value_and_its_partial_sibling" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "private")?
+        let files = raktar_paths.ServerFiles {
+            state_home: root.clone(), secrets_dir: values_directory(root)?, database_suffix: ".sqlite", lock_file: "lock",
+        }
+        let path = record_path(root, key)?
+        std.sys.write_text(partial_path(root)?, "piece")?
+        for target in [path, partial_path(root)?] {
+            let result = try raktar_paths.inspect_file(root, root, target, .Local, files)
+            assert result is .Err(.PathOutsideFolder)
+        }
+    }
+}
+
+priv fn make_alias(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command(r"C:\Windows\System32\cmd.exe")
+        for arg in ["/d", "/c", "mklink", "/J", "alias", "real"] { std.sys.arg(mut cmd, arg) }
+        std.sys.in_dir(mut cmd, root)
+        let _ = std.sys.Process.run(cmd)?
+    } else {
+        std.sys.Fs.symlink("real", std.path.join(root, "alias"))?
+    }
+}
+
+test "a_linked_parent_cannot_redirect_a_read_write_or_sweep" {
+    provide { TestFiles, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.join("real")?
+        let alias = dir.join("alias")?
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "keep")?
+        make_alias(dir.path())?
+        assert read_value(alias, key) is .Unreadable(_)
+        assert (try write_migrated_value(alias, key, "replace")).is_err()
+        assert (try prepare_save(alias, [key.clone()], [changed("local", "ONE", "replace")?])).is_err()
+        assert sweep(alias, [], false).len() == 1
+        assert delete_all_for_reset(alias).len() == 1
+        assert read_value(root, key) is .Present("keep")
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "unix_owner_only_modes_cover_migration_replacement_and_existing_files" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "before")?
+        let directory = values_directory(root)?
+        let path = record_path(root, key)?
+        assert (std.sys.Fs.lstat(directory)?.mode & 0o777) == 0o700
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
+        let _ = try {
+            let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0o644)?
+        } catch { e => fail e }
+        assert read_value(root, key) is .Present("before")
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
+        let _ = try {
+            let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0)?
+        } catch { e => fail e }
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0
+        let plan = prepare_save(root, [key.clone()], [changed("local", "ONE", "after")?])?
+        assert finish_save(move plan).is_empty()
+        assert read_value(root, key) is .Present("after")
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a_link_in_place_of_a_value_cannot_reach_its_target" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        let target = dir.join("outside")?
+        std.sys.write_text(target, "keep")?
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        std.sys.Fs.symlink(target, record_path(root, key)?)?
+        assert read_value(root, key) is .Unreadable(_)
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
+        assert (try write_migrated_value(root, key, "deny")).is_err()
+        assert sweep(root, [], false).len() == 1
+        assert std.sys.Fs.read_text(target)? == "keep"
+    }
+}
+
+const VERIFY_PRIVATE: str = r#"
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$entries = [System.IO.Directory]::GetFileSystemEntries('.')
+if ($entries.Length -ne 1) { exit 10 }
+$directory = [System.IO.Directory]::GetAccessControl('.')
+$file = [System.IO.File]::GetAccessControl($entries[0])
+$base = 10
+foreach ($acl in $directory, $file) {
+    $base += 10
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if (!$acl.AreAccessRulesProtected) { exit ($base + 1) }
+    if ($rules.Count -ne 1) { exit ($base + 2) }
+    if ($rules[0].IdentityReference -ne $user) { exit ($base + 3) }
+    if ($rules[0].AccessControlType -ne 'Allow') { exit ($base + 4) }
+    if ($rules[0].FileSystemRights -ne 'FullControl') { exit ($base + 5) }
+}
+"#
+
+@target(os: "windows")
+test "windows_only_the_server_account_can_read_the_directory_and_value" {
+    provide { TestFiles, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let plan = prepare_save(root, [], [changed("local", "ONE", "private")?])?
+        assert finish_save(move plan).is_empty()
+        let cmd = std.sys.command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        for arg in ["-NoProfile", "-NonInteractive", "-Command", VERIFY_PRIVATE] { std.sys.arg(mut cmd, arg) }
+        std.sys.in_dir(mut cmd, values_directory(root)?)
+        let result = std.sys.Process.run_status(cmd)?
+        assert result.status is .Code { code: 0 }
+    }
+}
+
+@target(os: "windows")
+test "a_junction_in_place_of_a_value_cannot_redirect_cleanup" {
+    provide { TestFiles, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        let outside = dir.join("outside")?
+        std.sys.Fs.create_dir(outside)?
+        let target = dir.join("outside/keep")?
+        std.sys.write_text(target, "keep")?
+        let directory = values_directory(root)?
+        raktar_paths.create_owner_directory(directory)?
+        let cmd = std.sys.command(r"C:\Windows\System32\cmd.exe")
+        for arg in ["/d", "/c", "mklink", "/J", key.leaf.clone(), "..\\outside"] {
+            std.sys.arg(mut cmd, arg)
+        }
+        std.sys.in_dir(mut cmd, directory)
+        let _ = std.sys.Process.run(cmd)?
+        assert read_value(root, key) is .Unreadable(_)
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
+        assert (try write_migrated_value(root, key, "deny")).is_err()
+        assert sweep(root, [], false).len() == 1
+        assert std.sys.Fs.read_text(target)? == "keep"
+    }
+}
+
+test "a_hard_link_cannot_make_an_unrelated_file_private" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let path = record_path(root, key)?
+        let outside = dir.join("outside")?
+        std.sys.write_text(outside, "leave alone")?
+        let before = std.sys.Fs.lstat(outside)?.mode
+        std.sys.Fs.link_os(std.path.OsPath.from_str(outside), std.path.OsPath.from_str(path))?
+        assert read_value(root, key) is .Unreadable(_)
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
+        assert (try write_migrated_value(root, key, "deny")).is_err()
+        assert sweep(root, [key], false).len() == 1
+        assert std.sys.Fs.lstat(outside)?.mode == before
+        assert std.sys.Fs.read_text(outside)? == "leave alone"
+    }
+}

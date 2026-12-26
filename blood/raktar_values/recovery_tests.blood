@@ -1,0 +1,177 @@
+namespace raktar_values
+
+const PARTIAL_PID: i32 = 4321
+const PARTIAL_SEED: u64 = 9876
+
+priv fn partial_path(root: str) -> str fails { ValueError } {
+    std.os.temp_name_in(std.path.host_flavor(), values_directory(root)?, "raktar-value", PARTIAL_PID, PARTIAL_SEED)
+}
+
+priv fn commit_existing(root: str) -> Vec<Key> needs { Storage } fails { ValueError } {
+    let plan = prepare_save(root, [], [changed("local", "EXISTING", "before")?])?
+    let committed = [plan.active_keys()[0].clone()]
+    assert finish_save(move plan).is_empty()
+    committed
+}
+
+test "stop_after_replacement_before_commit_keeps_new_bytes_with_the_old_settings" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let committed = commit_existing(root)?
+        let path = record_path(root, committed[0])?
+        let original = raktar_paths.file_identity_of_path(path)?
+        let _ = prepare_save(root, committed, [changed("local", "EXISTING", "after")?])?
+        assert sweep(root, committed, false).is_empty()
+        let values = read_provider(root, "local", committed)?
+        assert values.len() == 1 && values[0].name == "EXISTING" && values[0].value == "after"
+        let directory = values_directory(root)?
+        assert std.sys.Fs.list(directory)?.len() == 1
+        assert raktar_paths.file_identity_of_path(path)? != original
+        assert std.sys.Fs.read_text(path)? == "after"
+    }
+}
+
+test "stop_after_add_before_commit_leaves_an_orphan_for_startup" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let committed = commit_existing(root)?
+        let added = value_key("local", "NEW")?
+        let proposed = [kept("local", "EXISTING", "")?, changed("local", "NEW", "pending")?]
+        let _ = prepare_save(root, committed, proposed)?
+        assert read_value(root, added) is .Present("pending")
+        assert sweep(root, committed, false).is_empty()
+        assert read_value(root, added) is .Missing
+        let values = read_provider(root, "local", committed)?
+        assert values.len() == 1 && values[0].name == "EXISTING" && values[0].value == "before"
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "stop_after_commit_before_delete_keeps_the_removal" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let prior = commit_existing(root)?
+        let plan = prepare_save(root, prior, [])?
+        let committed = plan.active_keys()
+        assert committed.is_empty()
+        assert read_value(root, prior[0]) is .Present("before")
+        assert sweep(root, committed, false).is_empty()
+        assert read_provider(root, "local", committed)?.is_empty()
+        assert read_value(root, prior[0]) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.is_empty()
+    }
+}
+
+// Retain the partial file under the next sibling name so ordinary error cleanup cannot remove it.
+priv layer InterruptedWrite(move temp: str, move saved: str): std.sys.Fs needs { std.sys.Fs } {
+    fn temp_seed(leaf: str) -> (i32, u64) { (PARTIAL_PID, PARTIAL_SEED) }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes[0..5])?
+        fail std.sys.io(.Denied, "")
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        std.sys.Fs.close(move fd)?
+        if std.sys.Fs.exists(temp)? { std.sys.Fs.rename(temp, saved)? }
+    }
+    ..
+}
+
+test "stop_during_write_keeps_the_complete_value_and_no_partial_sibling" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let committed = commit_existing(root)?
+        let path = record_path(root, committed[0])?
+        let original = raktar_paths.file_identity_of_path(path)?
+        let directory = values_directory(root)?
+        let saved = std.os.temp_name_in(std.path.host_flavor(), directory, "raktar-value", PARTIAL_PID, PARTIAL_SEED + 1)
+        provide { InterruptedWrite(partial_path(root)?, saved.clone()) } {
+            let proposed = [changed("local", "EXISTING", "piece-unpublished")?]
+            assert (try prepare_save(root, committed, proposed)) is .Err(.Write { variable: "EXISTING" })
+        }
+        assert std.sys.Fs.read_text(saved)? == "piece"
+        assert std.sys.Fs.read_text(path)? == "before"
+        assert sweep(root, committed, false).is_empty()
+        assert !std.sys.Fs.exists(saved)?
+        assert raktar_paths.file_identity_of_path(path)? == original
+        let values = read_provider(root, "local", committed)?
+        assert values.len() == 1 && values[0].value == "before"
+        assert std.sys.Fs.list(directory)?.len() == 1
+        assert std.sys.Fs.read_text(path)? == "before"
+    }
+}
+
+test "rejected_settings_suspend_cleanup_until_a_successful_reset" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        write_migrated_value(root, key, "keep")?
+        write_migrated_value(root, value_key("other", "TWO")?, "also keep")?
+        std.sys.write_text(partial_path(root)?, "piece")?
+        for _ in 0..2 {
+            assert sweep(root, [], true).is_empty()
+            assert std.sys.Fs.list(values_directory(root)?)?.len() == 3
+        }
+        assert delete_all_for_reset(root).is_empty()
+        assert std.sys.Fs.list(values_directory(root)?)?.is_empty()
+        assert delete_all_for_reset(root).is_empty()
+    }
+}
+
+test "a_blocked_delete_warns_without_stopping_other_deletes_and_retries" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "ONE")?
+        let other = value_key("local", "TWO")?
+        write_migrated_value(root, key, "private")?
+        write_migrated_value(root, other, "obsolete")?
+        let plan = prepare_save(root, [key.clone(), other.clone()], [])?
+        let path = record_path(root, key)?
+        let parked = dir.join("held")?
+        std.sys.Fs.rename(path, parked)?
+        std.sys.Fs.create_dir(path)?
+        let warnings = finish_save(move plan)
+        assert warnings.len() == 1
+        assert warnings[0].message() == "Cannot delete a private value file."
+        assert read_value(root, other) is .Missing
+        std.sys.write_text(partial_path(root)?, "piece")?
+        assert sweep(root, [], false).len() == 1
+        assert !std.sys.Fs.exists(partial_path(root)?)?
+        assert delete_all_for_reset(root).len() == 1
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename(parked, path)?
+        assert sweep(root, [], false).is_empty()
+        assert read_value(root, key) is .Missing
+    }
+}
+
+test "sweep_recognizes_only_value_files_and_the_exact_private_temp_pattern" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let directory = values_directory(root)?
+        raktar_paths.create_owner_directory(directory)?
+        let unrelated = ["notes", ".other.blood-tmp-1-2", ".raktar-value.blood-tmp-1-",
+            ".raktar-value.blood-tmp-x-3", ".raktar-value.blood-tmp-1-2.old", ".raktar-value.blood-tmp-1-2-3",
+            ".raktar-value.blood-tmp-01-2", ".raktar-value.blood-tmp-1-00", ".raktar-value.blood-tmp-2147483648-1",
+            ".raktar-value.blood-tmp-1-18446744073709551616", ".RAKTAR-VALUE.blood-tmp-3-4"]
+        for leaf in unrelated { std.sys.write_text(std.path.join(directory, leaf), "keep")? }
+        std.sys.write_text(partial_path(root)?, "piece")?
+        std.sys.write_text(std.os.temp_name_in(std.path.host_flavor(), directory, "raktar-value", 1, 0), "x")?
+        assert sweep(root, [], false).is_empty()
+        assert std.sys.Fs.list(directory)?.len() == unrelated.len()
+        for leaf in unrelated { assert std.sys.Fs.read_text(std.path.join(directory, leaf))? == "keep" }
+    }
+}

@@ -1,0 +1,145 @@
+namespace raktar_values
+
+pub struct Variable {
+    pub key: Key,
+    pub sensitive: bool,
+    pub redacted: bool,
+    pub value: str,
+}
+
+priv struct Backup {
+    leaf: str,
+    previous: Option<Snapshot>,
+}
+
+pub struct SavePlan {
+    priv directory: str,
+    priv active: Vec<Key>,
+    priv obsolete: Vec<str>,
+    priv backups: Vec<Backup>,
+}
+
+pub fn SavePlan.active_keys(plan: view SavePlan) -> [Key] from { plan } {
+    plan.active.view_of()
+}
+
+priv fn checked_active(variables: [Variable]) -> Vec<Key> fails { ValueError } {
+    let seen = std.Set.new<str>()
+    let active: Vec<Key> = []
+    for item in variables {
+        if !seen.insert(item.key.leaf.clone()) { fail .Duplicate { variable: item.key.variable.clone() } }
+        if item.sensitive && (item.redacted || !item.value.is_empty()) { active.push(item.key.clone()) }
+    }
+    active
+}
+
+priv fn check_destination(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
+    let dir = open_directory(directory)?
+    defer close_directory(move dir)?
+    if file_at(dir, leaf)?.is_some() && !has_exact_name(dir, leaf)? { fail .Directory }
+}
+
+// Windows can resolve a new case alias between creation of the sibling and the final rename.
+priv layer ExactDestination(move directory: str, move leaf: str): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        match try std.sys.Fs.lstat(to) {
+            .Err(error) => if !(error.kind is .NotFound) { fail error },
+            .Ok(info) => {
+                if !(info.kind is .File) || info.nlink > 1 { fail std.sys.io(.Denied, "") }
+                if !includes_leaf(std.sys.Fs.list(directory)?, leaf) { fail std.sys.io(.Denied, "") }
+            },
+        }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
+    check_destination(directory, leaf)?
+    provide { ExactDestination(directory.clone(), leaf.clone()) } {
+        try { raktar_paths.atomic_write_bytes(std.path.join(directory, leaf), bytes)? } catch {
+            _ => fail ValueError.Directory,
+        }
+    }
+}
+
+priv fn write_record(directory: str, key: Key, value: str) needs { Storage } fails { ValueError } {
+    try { replace_bytes(directory, key.leaf, value)? } catch {
+        _ => fail ValueError.Write { variable: key.variable.clone() },
+    }
+}
+
+pub fn write_migrated_value(root: str, key: Key, value: str) needs { Storage } fails { ValueError } {
+    if value.is_empty() { return }
+    write_record(private_directory(root)?, key, value)?
+}
+
+priv fn delete_record(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
+    if !delete_files(directory, [leaf.clone()]).is_empty() { fail .Directory }
+}
+
+priv fn stage(mut plan: SavePlan, prior: std.Set<str>, item: Variable) needs { Storage } fails { ValueError } {
+    if !item.sensitive { return }
+    if item.redacted {
+        // Retry a prior removal before this key can become active again, even across a hard stop.
+        if !prior.contains(item.key.leaf) {
+            try { delete_record(plan.directory, item.key.leaf)? } catch {
+                _ => fail ValueError.Write { variable: item.key.variable.clone() },
+            }
+        }
+        return
+    }
+    if item.value.is_empty() { return }
+    let previous = try { snapshot(plan.directory, item.key)? } catch {
+        _ => fail ValueError.Unreadable { variable: item.key.variable.clone() },
+    }
+    let result = try write_record(plan.directory, item.key, item.value)
+    // A failed close can follow publication. Skip recovery only if the old file still has its name.
+    if result.is_err() && previous is .Some(old) {
+        let path = std.path.join(plan.directory, item.key.leaf)
+        let .Ok(id) = try raktar_paths.file_identity_of_path(path) else { fail ValueError.Rollback }
+        if id == old.identity { return result? }
+    }
+    plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
+    result?
+}
+
+/// Pass the committed redacted keys and all proposed variables across all providers.
+pub fn prepare_save(root: str, prior_committed_keys: [Key], variables: [Variable])
+    -> SavePlan needs { Storage } fails { ValueError } {
+    let active = checked_active(variables)?
+    let prior = names(prior_committed_keys)
+    let directory = private_directory(root)?
+    let obsolete = obsolete_files(directory, active)?
+    let plan = SavePlan { directory, active, obsolete, backups: [] }
+    for item in variables {
+        try { stage(mut plan, prior, item)? } catch {
+            error => {
+                rollback_save(move plan)?
+                fail error
+            },
+        }
+    }
+    plan
+}
+
+priv fn restore(directory: str, backup: Backup) needs { Storage } fails { ValueError } {
+    if backup.previous is .Some(Snapshot { bytes: .Some(bytes), .. }) {
+        return replace_bytes(directory, backup.leaf, bytes)?
+    }
+    // No complete backup exists for a new record or an unreadable original.
+    delete_record(directory, backup.leaf)?
+}
+
+pub fn rollback_save(move plan: SavePlan) needs { Storage } fails { ValueError } {
+    let failed = false
+    for backup in plan.backups {
+        if (try restore(plan.directory, backup)).is_err() { failed = true }
+    }
+    if failed { fail .Rollback }
+}
+
+/// A failed delete cannot reverse a committed change. A later sweep retries it.
+pub fn finish_save(move plan: SavePlan) -> Vec<Warning> needs { std.os.Libc } {
+    delete_files(plan.directory, plan.obsolete)
+}

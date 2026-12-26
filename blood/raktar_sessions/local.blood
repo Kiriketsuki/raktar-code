@@ -1,0 +1,47 @@
+namespace raktar_sessions
+
+@derive(std.Json)
+pub struct LocalReply {
+    pub session_token: str
+    pub scopes: Vec<raktar_wire.Scope>
+    pub expires_at: i64
+}
+
+priv fn replace_desktop(mut changes: Changes, now_seconds: i64) fails { raktar_wire.ErrorPayload } {
+    let targets: Vec<u64> = []
+    for i in 0u64..changes.state.sessions.len() {
+        let session = changes.state.sessions[i]
+        if session.jkt is .None && session.status_at(now_seconds) is .Active { targets.push(i) }
+    }
+    reserve_updates(changes.state, targets.len() + 1)?
+    for i in targets { end_session(mut changes, i, .Replaced) }
+}
+
+priv fn start_desktop(
+    mut changes: Changes, now_seconds: i64, secret: str, startup_token: str, move fresh: FreshSession,
+) -> LocalReply fails { raktar_wire.ErrorPayload } {
+    if !raktar_crypto.verify_startup_token(secret, startup_token, now_seconds) {
+        fail raktar_wire.ErrorPayload { tag: .Unauthenticated, message: "The startup token is invalid." }
+    }
+    if session_index(changes.state, fresh.id) is .Some(_) { fail internal_error() }
+    let end = deadline(now_seconds, SESSION_SECONDS)?
+    let token = new_token(changes.state, fresh.id, fresh.token, end)?
+    let scopes: Vec<raktar_wire.Scope> = [scope for scope in raktar_wire.STANDARD_GRANT_SCOPES]
+    let session = Session {
+        access_session_id: fresh.id
+        scopes: scopes.clone()
+        issued_at: now_seconds
+        expires_at: end
+    }
+    replace_desktop(mut changes, now_seconds)?
+    add_session(mut changes, move session, move token)
+    LocalReply { session_token: fresh.token.value, scopes, expires_at: end }
+}
+
+pub fn session_start(
+    move state: AccessState, now_seconds: i64, secret: str, startup_token: str, move fresh: FreshSession,
+) -> Decision<LocalReply> {
+    let changes = Changes { state }
+    let reply = try start_desktop(mut changes, now_seconds, secret, startup_token, move fresh)
+    finish(move changes, move reply)
+}

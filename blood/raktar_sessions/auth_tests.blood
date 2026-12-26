@@ -1,0 +1,122 @@
+namespace raktar_sessions
+
+test "missing and unknown credentials never authenticate" {
+    let state = invited()?
+    for token in ["", "unknown"] {
+        let request = credentials(token)
+        let result = authenticate(state.clone(), NOW, request, "POST", .None)
+        assert denied(result, .Unauthenticated, raktar_wire.INVALID_SESSION)
+        assert result.state.proofs.is_empty() && result.updates.is_empty()
+        assert !own_session_read(state.clone(), NOW, request).reply?.authenticated
+        let pass = connection_pass(state.clone(), NOW, request, token_draw("pass"))
+        assert denied(pass, .Unauthenticated, raktar_wire.INVALID_SESSION) && pass.state.passes.is_empty()
+    }
+}
+
+test "remote credentials require a fresh proof for the method address key and exact token" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let request = credentials(token)
+    request.url = COMMANDS
+    let plain = authenticate(started.state.clone(), NOW, request, "POST", .None)
+    assert denied(plain, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    for proof in [
+        "malformed",
+        sign(2, "POST", COMMANDS, "id", NOW, .Some(token.clone()))?,
+        sign(1, "GET", COMMANDS, "id", NOW, .Some(token.clone()))?,
+        sign(1, "POST", PASS, "id", NOW, .Some(token.clone()))?,
+        sign(1, "POST", COMMANDS, "id", NOW, .Some("wrong"))?,
+        sign(1, "POST", COMMANDS, "id", NOW)?,
+    ] {
+        request.proof = .Some(proof.clone())
+        let call = authenticate(started.state.clone(), NOW, request, "POST", .None)
+        assert denied(call, .Unauthenticated, raktar_wire.WRONG_PROOF) && call.state.proofs.len() == 1
+    }
+    let stale = signed_request(token, 1, COMMANDS, "id", NOW - 301)?
+    let rejected = authenticate(started.state.clone(), NOW, stale, "POST", .None)
+    assert denied(rejected, .Unauthenticated, raktar_wire.PROOF_TIME_WINDOW)
+    let valid = signed_request(token, 1, COMMANDS, "id")?
+    valid.url = "$COMMANDS?request=1#part"
+    let ok = authenticate(move started.state, NOW, valid, "POST", .Some(.StateOperate))
+    assert ok.reply is .Ok(grant) && grant.access_session_id == "remote"
+    assert ok.state.sessions[1].expires_at == NOW + 2_592_000
+}
+
+test "denial spends a valid proof before scope and payload checks" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    started.state.sessions[1].scopes = [.StateRead, .SessionsManage]
+    let request = signed_request(token, 1, COMMANDS, "scope")?
+    let result = authenticate(move started.state, NOW, request, "POST", .Some(.FilesRead))
+    assert result.reply is .Err(e) && e.tag is .ScopeDenied && e.tag.http_status() == 403 &&
+        e.details.required_scope == .Some(.FilesRead)
+    assert result.state.proofs.len() == 2 && result.updates.is_empty()
+    let replay = authenticate(move result.state, NOW, request, "POST", .Some(.StateRead))
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    let creation = signed_request(token, 1, INVITE, "payload")?
+    let empty = InvitationInput { scopes: .Some([]) }
+    let result = access_invitation_create(move replay.state, NOW, creation, empty, invitation_draw("two", SECOND_CODE))
+    assert denied(result, .InvalidRequest, raktar_wire.BAD_SCOPE)
+    let again = access_invitation_create(move result.state, NOW, creation, InvitationInput {}, invitation_draw("two", SECOND_CODE))
+    assert denied(again, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert again.state.invitations.len() == 1 && again.updates.is_empty()
+}
+
+test "own read returns only false for all authentication failures" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let valid = signed_request(token, 1, OWN, "read")?
+    let plain = credentials(token)
+    let wrong = signed_request(token, 2, OWN, "other")?
+    let stale = signed_request(token, 1, OWN, "stale", NOW - 301)?
+    let missing = Credentials {}
+    for request in [plain, wrong, stale, missing] {
+        let read = own_session_read(started.state.clone(), NOW, request)
+        assert std.json.encode(read.reply?) == r#"{"authenticated":false}"#
+        assert read.state.proofs.len() == 1 && read.updates.is_empty()
+    }
+    let expired = own_session_read(started.state.clone(), NOW + 3_600, valid)
+    assert !expired.reply?.authenticated && expired.state.proofs.len() == 1
+    let read = own_session_read(move started.state, NOW, valid)
+    let reply = read.reply?
+    assert reply.authenticated && reply.access_session_id == .Some("remote")
+    assert reply.scopes is .Some(scopes) && scopes.len() == 7
+    assert reply.token_expires_at == .Some(NOW + 3_600) && read.state.proofs.len() == 2
+    let replay = own_session_read(move read.state, NOW, valid)
+    assert !replay.reply?.authenticated && replay.state.proofs.len() == 2
+    let revoked = access_session_revoke(move replay.state, NOW, desktop_call(), "remote")
+    let after = signed_request(token, 1, OWN, "after")?
+    assert !own_session_read(move revoked.state, NOW, after).reply?.authenticated
+}
+
+test "own read accepts local tokens and remote sessions with no read scope" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let local = own_session_read(started.state.clone(), NOW, desktop_call())
+    let reply = local.reply?
+    assert reply.authenticated && reply.access_session_id == .Some("desktop")
+    assert reply.token_expires_at == .Some(NOW + 2_592_000)
+    started.state.sessions[1].scopes = [.FilesRead]
+    let request = signed_request(token, 1, OWN, "read")?
+    let narrow = own_session_read(move started.state, NOW, request)
+    assert narrow.reply?.authenticated
+}
+
+test "proof use survives restart for one day from acceptance" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let request = signed_request(token, 1, COMMANDS, "recorded", NOW - 250)?
+    let result = authenticate(move started.state, NOW + 20, request, "POST", .None)
+    let _ = result.reply?
+    let restored = restart(move result.state, NOW + 21)
+    let replay = authenticate(move restored, NOW + 21, request, "POST", .None)
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    let fresh = signed_request(token, 1, COMMANDS, "fresh", NOW + 21)?
+    let next = authenticate(move replay.state, NOW + 21, fresh, "POST", .None)
+    assert next.reply is .Ok(_) && next.state.proofs.len() == 3
+    let just_before = prune(move next.state, NOW + 86_419)
+    assert just_before.proofs.len() == 2
+    let boundary = prune(move just_before, NOW + 86_420)
+    assert boundary.proofs.len() == 1
+    assert prune(move boundary, NOW + 86_421).proofs.is_empty()
+}

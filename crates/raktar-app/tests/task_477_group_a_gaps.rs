@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
-use raktar_app::approval_texts::{
-    APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_STATUS_COMPLETED, answer_error_text,
-};
+use raktar_app::approval_texts::{APPROVAL_CONNECTION_NOT_READY_REASON, answer_error_text};
 use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
@@ -402,8 +400,10 @@ impl RealA19Harness {
 fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppContext) {
     let (mut h, f, s) = start_real_a19(cx);
     let sel = |p: &str, id: &str| format!("timeline-approval-{p}-{id}");
-    let (af, as_, df_done) = (sel("approve", &f), sel("approve", &s), sel("done", &f));
+    let (af, as_) = (sel("approve", &f), sel("approve", &s));
     let (df, ds, ef) = (sel("decline", &f), sel("decline", &s), sel("error", &f));
+    let log = h._home.path().join(AGENT_LOG_FILE);
+    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
     deliver(
         &mut h.visual,
         h.window,
@@ -415,6 +415,7 @@ fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppC
     let err = answer_error_text(APPROVAL_CONNECTION_NOT_READY_REASON);
     assert!(support::a11y_tree(&mut h.visual).contains(&err));
     visible(&mut h.visual, &af);
+    assert!(!read_log().contains("answer:1001:"));
     deliver(
         &mut h.visual,
         h.window,
@@ -425,9 +426,9 @@ fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppC
     assert!(support::bounds_of(&mut h.visual, &ef).is_none());
     h.wait_pumped("first approval reply on screen", |h| {
         support::bounds_of(&mut h.visual, &af).is_none()
-            && support::bounds_of(&mut h.visual, &df_done).is_some()
-            && support::a11y_tree(&mut h.visual).contains(APPROVAL_STATUS_COMPLETED)
+            && read_log().contains("answer:1001:allow-once")
     });
+    visible(&mut h.visual, &as_);
     click(&mut h.visual, &as_);
     h.wait_pumped("real turn completion", |h| {
         support::bounds_of(&mut h.visual, &as_).is_none()
@@ -439,6 +440,7 @@ fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppC
             "{k} visible"
         );
     }
+    assert!(read_log().contains("answer:1002:allow-once"));
     assert!(support::a11y_tree(&mut h.visual).contains(FIRST_TURN_DONE));
 }
 

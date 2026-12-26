@@ -179,6 +179,9 @@ fn open_seeded_draft(
     let (dir, window, mut visual) = open_window(cx, name, move |dir| {
         save_draft(dir.path(), seeded);
     });
+    if let Some(recorder) = recorder {
+        recorder.clear();
+    }
     with_main_view(&mut visual, window, |view, _window, cx| {
         view.apply_shell_event(
             support::connected_snapshot(ENVIRONMENT_ID),
@@ -193,9 +196,6 @@ fn open_seeded_draft(
         }
     });
     draw_settled(&mut visual);
-    if let Some(recorder) = recorder {
-        recorder.clear();
-    }
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(
             Route::Draft {

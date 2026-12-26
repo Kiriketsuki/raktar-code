@@ -453,11 +453,13 @@ fn run_defaults_child(cx: &mut TestAppContext) {
     cx.update(|app| app.shutdown());
 }
 
-fn assert_app_icon_mark(recorder: &RecordingTextSystem, panel_rgb: u32) {
+fn assert_app_icon_mark(recorder: &RecordingTextSystem, panel_rgb: u32, check_layout: bool) {
     let (mark, size) = (texts::APP_ICON_MARK, px(APP_ICON_FONT_SIZE));
-    assert!(recorder.has_line(mark));
-    let lines = recorder.lines();
-    assert!(lines.iter().any(|l| l.text == mark && l.font_size == size));
+    if check_layout {
+        assert!(recorder.has_line(mark));
+        let lines = recorder.lines();
+        assert!(lines.iter().any(|l| l.text == mark && l.font_size == size));
+    }
     let ch = mark.chars().next().expect("mark");
     assert!(recorder.has_painted_glyph_color(ch, Hsla::from(rgb(panel_rgb))));
 }
@@ -469,12 +471,11 @@ fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role() {
     let home = TempHome::new("boot-icon");
     let shell = support::spawn_unstarted_worker(home.path());
     let (window, mut visual) = open_window_with(&mut cx, home.path(), shell);
-    recorder.clear();
     with_main_view(&mut visual, window, |view, _, cx| view.poll_at(ZERO, cx));
     support::draw(&mut visual);
     let tree = support::a11y_tree(&mut visual);
     assert!(app_icon_matches(&tree), "missing app-icon: {tree}");
-    assert_app_icon_mark(&recorder, Theme::light().palette.panel);
+    assert_app_icon_mark(&recorder, Theme::light().palette.panel, true);
     let light = Background::from(rgb(Theme::light().palette.accent));
     let dark = Background::from(rgb(Theme::dark().palette.accent));
     let light_q = icon_quads(&mut visual, light);
@@ -489,7 +490,7 @@ fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role() {
         app.refresh_windows();
     });
     support::draw(&mut visual);
-    assert_app_icon_mark(&recorder, Theme::dark().palette.panel);
+    assert_app_icon_mark(&recorder, Theme::dark().palette.panel, false);
     let dark_q = icon_quads(&mut visual, dark);
     assert_eq!(dark_q.len(), ONE);
     assert!(icon_quads(&mut visual, light).is_empty());

@@ -1,0 +1,85 @@
+namespace raktar_host
+
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const MILLISECOND_NS: u64 = 1_000_000
+priv const WINDOW_SECONDS: i64 = 43_200
+priv const MAX_SLEEP_NS: u64 = 9_223_372_036_854_775_807
+priv const CLEANUP_RESERVE_NS: u64 = 250_000_000
+priv const STOP_NS: u64 = 5_000_000_000
+priv const DRAIN_NS: u64 = 5_000_000_000
+priv const POLL_NS: u64 = 5_000_000
+
+pub fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+pub fn sleep_ns(ns: u64) needs { std.sys.Clock } {
+    let left = ns
+    while left > 0 {
+        let step = std.num.min(left, MAX_SLEEP_NS)
+        std.sys.Clock.sleep(std.time.Duration { ns: step.to_i64() })
+        left -= step
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Deadline { pub end_ns: u64 }
+
+pub fn Deadline.from_start(start_ns: u64, budget_ns: u64) -> Deadline {
+    Deadline { end_ns: start_ns.saturating_add(budget_ns) }
+}
+
+pub fn Deadline.after(budget_ns: u64) -> Deadline needs { std.sys.Clock } {
+    Deadline.from_start(now_ns(), budget_ns)
+}
+
+pub fn Deadline.remaining_at(limit: Deadline, now: u64) -> u64 {
+    limit.end_ns.saturating_sub(now)
+}
+
+pub fn Deadline.remaining_ns(limit: Deadline) -> u64 needs { std.sys.Clock } {
+    limit.remaining_at(now_ns())
+}
+
+pub fn Deadline.is_expired(limit: Deadline) -> bool needs { std.sys.Clock } {
+    limit.remaining_ns() == 0
+}
+
+pub fn Deadline.earlier(limit: Deadline, other: Deadline) -> Deadline {
+    if limit.end_ns <= other.end_ns { limit } else { other }
+}
+
+@derive(Copy)
+pub struct Shutdown {
+    pub force: Deadline,
+    pub end: Deadline,
+}
+
+pub fn Shutdown.at(start_ns: u64) -> Shutdown {
+    Shutdown {
+        force: Deadline.from_start(start_ns, STOP_NS - CLEANUP_RESERVE_NS),
+        end: Deadline.from_start(start_ns, STOP_NS),
+    }
+}
+
+pub fn Shutdown.start() -> Shutdown needs { std.sys.Clock } { Shutdown.at(now_ns()) }
+
+priv fn whole_units(value: i64, unit: i64) -> i64 {
+    let quotient = value / unit
+    if value % unit < 0 { quotient - 1 } else { quotient }
+}
+
+pub fn unix_seconds() -> i64 needs { std.sys.Clock } {
+    whole_units(std.sys.Clock.wall().ns, SECOND_NS.to_i64())
+}
+
+pub fn unix_millis() -> i64 needs { std.sys.Clock } {
+    whole_units(std.sys.Clock.wall().ns, MILLISECOND_NS.to_i64())
+}
+
+pub fn window_index(seconds: i64) -> i64 {
+    whole_units(seconds, WINDOW_SECONDS)
+}
+
+pub fn window_matches(seconds: i64, candidate: i64) -> bool {
+    let current = window_index(seconds)
+    candidate >= current - 1 && candidate <= current + 1
+}

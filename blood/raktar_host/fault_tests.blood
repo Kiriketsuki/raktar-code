@@ -1,0 +1,71 @@
+namespace raktar_host
+
+@target(os: "windows")
+test "invalid Windows handles cannot report data or a successful job operation" {
+    provide { ProcessHost, std.sys.Clock.Live } {
+        assert std.mem.size_of<StartupInfo>() == 112
+        assert std.mem.size_of<ProcessInfo>() == 24
+        assert std.mem.size_of<ProcessEntry>() == 568
+        assert std.mem.size_of<JobLimits>() == 144
+        let data = std.bytes.Bytes.new()
+        assert (try read_windows_pipe(0, mut data, 0)) is .Err(_)
+        assert (try read_available(0, mut data, 1)) is .Err(_)
+        assert data.len() == 0
+        assert (try windows_write(0, "x")) is .Err(_)
+        assert (try poll_windows(0)) is .Err(_)
+        assert (try lifetime(0)) is .Err(_)
+        assert Win.inherit(0, HANDLE_INHERIT, HANDLE_INHERIT) == 0
+        let flags = PIPE_NOWAIT
+        assert Win.mode(0, mut flags, 0, 0) == 0
+        let limits = JobLimits { flags: JOB_KILL_ON_CLOSE }
+        assert Win.job_limits(0, JOB_EXTENDED_LIMITS, limits, JOB_LIMIT_SIZE) == 0
+        assert Win.end_job(0, WIN_KILLED) == 0
+        assert Win.resume(0) == RESUME_FAILED
+        let entry = ProcessEntry {}
+        assert Win.first(0, mut entry) == 0
+        assert Win.next(0, mut entry) == 0
+    }
+}
+
+@target(os: "windows")
+test "process snapshot entries outside the parent lifetime cannot be stopped" {
+    provide { ProcessHost, std.sys.Clock.Live } {
+        let pid = std.sys.Process.pid()
+        let parent = Lifetime { start: 0, end: 0 }
+        assert stop_descendant(Descendant { pid, parent }, Deadline.after(0))? is .None
+        assert owner_alive(pid.to_u64())?
+        assert stop_descendant(Descendant { pid: 0, parent }, Deadline.after(0))? is .None
+    }
+}
+
+test "zero launch budget starts no child" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let spec = script_spec("exit 0", "exit 0")
+        spec.timeout_ns = .Some(0)
+        let refused = try {
+            let child = spawn(spec)?
+            child.dispose()?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .TimedOut,
+            e => fail e,
+        }
+        assert refused
+    }
+}
+
+test "closed child input returns a broken pipe" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("cat", "[Console]::In.ReadToEnd()"))?
+        defer child.dispose()?
+        child.close_stdin()?
+        child.close_stdin()?
+        let closed = try {
+            let _ = child.write("data")?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .BrokenPipe,
+        }
+        assert closed
+    }
+}

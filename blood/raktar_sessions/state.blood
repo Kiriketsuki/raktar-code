@@ -1,0 +1,120 @@
+namespace raktar_sessions
+
+priv const SESSION_SECONDS: i64 = 2_592_000
+priv const REMOTE_TOKEN_SECONDS: i64 = 3_600
+priv const PASS_SECONDS: i64 = 300
+priv const INVITATION_SECONDS: i64 = 300
+priv const PROOF_RETENTION_SECONDS: i64 = 86_400
+
+@derive(Copy, Eq)
+pub enum SessionStatus { Active, Replaced, Revoked, Expired }
+
+@derive(Copy, Eq)
+pub enum InvitationStatus { Open, Spent, Revoked, Expired }
+
+pub struct Session {
+    pub access_session_id: str
+    pub jkt: Option<str> = .None
+    pub scopes: Vec<raktar_wire.Scope>
+    pub issued_at: i64
+    pub expires_at: i64
+    pub status: SessionStatus = .Active
+    pub label: Option<str> = .None
+    pub device_kind: raktar_wire.DeviceKind = .Desktop
+    pub operating_system: Option<str> = .None
+    pub ip_address: Option<str> = .None
+    pub open_socket_count: u64 = 0
+    pub last_connected_at: Option<i64> = .None
+}
+
+pub struct SessionToken {
+    pub digest: [u8; 32]
+    pub access_session_id: str
+    pub expires_at: i64
+}
+
+pub struct ConnectionPass {
+    pub digest: [u8; 32]
+    pub access_session_id: str
+    pub scopes: Vec<raktar_wire.Scope>
+    pub jkt: Option<str>
+    pub expires_at: i64
+}
+
+pub struct Invitation {
+    pub digest: [u8; 32]
+    pub record: InvitationRecord
+    pub status: InvitationStatus = .Open
+}
+
+pub struct AccessState {
+    pub sessions: Vec<Session> = []
+    pub tokens: Vec<SessionToken> = []
+    pub invitations: Vec<Invitation> = []
+    pub passes: Vec<ConnectionPass> = []
+    // Bound the stored size of each client supplied proof ID with its digest.
+    pub proofs: Map<str, i64> = Map.new<str, i64>()
+    pub revision: u64 = 1
+}
+
+// The writer must commit changes even on refusal. Some checks follow a durable spend.
+pub struct Decision<T> {
+    pub state: AccessState
+    pub reply: Result<T, raktar_wire.ErrorPayload>
+    pub updates: Vec<AccessUpdate>
+    pub close_sessions: Vec<str>
+}
+
+priv struct Changes {
+    state: AccessState
+    updates: Vec<AccessUpdate> = []
+    close_sessions: Vec<str> = []
+}
+
+priv fn finish<T>(move changes: Changes, move reply: Result<T, raktar_wire.ErrorPayload>) -> Decision<T> {
+    Decision {
+        state: changes.state
+        updates: changes.updates
+        close_sessions: changes.close_sessions
+        reply
+    }
+}
+
+pub fn Session.status_at(session: Session, now_seconds: i64) -> SessionStatus {
+    if session.status is .Active && now_seconds >= session.expires_at { return .Expired }
+    session.status
+}
+
+pub fn Invitation.status_at(invitation: Invitation, now_seconds: i64) -> InvitationStatus {
+    if invitation.status is .Open && now_seconds >= invitation.record.expires_at { return .Expired }
+    invitation.status
+}
+
+priv fn session_index(state: AccessState, id: str) -> Option<u64> {
+    for i in 0u64..state.sessions.len() {
+        if state.sessions[i].access_session_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn proof_retained(used_at: i64, now_seconds: i64) -> bool {
+    std.i64.saturating_sub(now_seconds, used_at) < PROOF_RETENTION_SECONDS
+}
+
+// Expired tokens still identify a renewable session.
+// A caller can still revoke expired invitations.
+pub fn prune(move state: AccessState, now_seconds: i64) -> AccessState {
+    state.proofs.retain { _, used_at => proof_retained(used_at, now_seconds) }
+    state.passes.retain { pass => pass.expires_at > now_seconds }
+    state
+}
+
+pub fn restart(move state: AccessState, now_seconds: i64) -> AccessState {
+    for session in mut state.sessions { session.open_socket_count = 0 }
+    prune(move state, now_seconds)
+}
+
+priv fn deadline(now_seconds: i64, seconds: i64) -> i64 fails { raktar_wire.ErrorPayload } {
+    let .Ok(end) = try std.i64.checked_add(now_seconds, seconds) else { fail internal_error() }
+    end
+}

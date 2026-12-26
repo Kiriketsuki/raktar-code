@@ -1,0 +1,145 @@
+namespace raktar_host
+
+@target(os: "linux", os: "macos")
+test "unix codes and signals remain distinct" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let code = spawn(script_spec("exit 15", ""))?
+        defer code.dispose()?
+        assert code.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(15)
+        let signal = spawn(script_spec(r"kill -TERM $$", ""))?
+        defer signal.dispose()?
+        assert signal.wait_until(Deadline.after(TEST_WAIT_NS))? is .Signal(15)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "group signals guard every unsafe identifier" {
+    provide { ProcessHost } {
+        for pid in [0i32, 1i32, -1i32, -2i32] {
+            assert (try signal_group(pid, 0)) is .Err(_)
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "shutdown closes stdin and reaches the complete process group" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("sleep 30 & echo $!; wait", ""))?
+        defer child.dispose()?
+        let descendant = descendant_pid(mut child)?
+        assert owner_alive(descendant)?
+        let start = now_ns()
+        child.stop_until(Deadline.after(5_000_000_000))?
+        assert child.stdin_closed()
+        assert wait_gone(child.pid())? && wait_gone(descendant)?
+        assert now_ns() - start < 4_000_000_000
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "an observed exit signals the remaining group immediately" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r#"(trap 'echo got-term; exit 0' TERM; echo ready; while :; do :; done) & read -r gate; exit 7"#,
+            "",
+        ))?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+        assert child.write(LEAVE)? == LEAVE.len()
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("got-term")
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a shared stop deadline shortens escalation for stubborn groups" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let script = "trap '' TERM; echo ready; exec sleep 30"
+        let first = spawn(script_spec(script, ""))?
+        defer first.dispose()?
+        let second = spawn(script_spec(script, ""))?
+        defer second.dispose()?
+        assert first.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+        assert second.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+        let start = now_ns()
+        let deadline = Deadline.after(200_000_000)
+        first.begin_stop(deadline)?
+        second.begin_stop(deadline)?
+        assert first.stdin_closed() && second.stdin_closed()
+        first.stop_until(deadline)?
+        second.stop_until(deadline)?
+        let elapsed = now_ns() - start
+        assert elapsed >= 200_000_000 && elapsed < 2_000_000_000
+        assert first.try_wait()? is .Some(.Signal(9))
+        assert second.try_wait()? is .Some(.Signal(9))
+        assert wait_gone(first.pid())? && wait_gone(second.pid())?
+    }
+}
+
+@target(os: "linux", os: "macos")
+@timeout(secs: 30)
+test "stdout times out once despite late data from a surviving group member" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r#"sh -c 'trap "" TERM; echo $$; sleep 2; head -c 2097152 /dev/zero >&2; printf "late\nx"; sleep 20' & read -r gate; exit 7"#,
+            "",
+        ))?
+        defer child.dispose()?
+        let writer = descendant_pid(mut child)?
+        assert child.write(LEAVE)? == LEAVE.len()
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+        let start = now_ns()
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("late")
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+        let elapsed = now_ns() - start
+        assert elapsed >= 4_900_000_000 && elapsed < 6_000_000_000
+        child.stop_until(Deadline.after(1_000_000_000))?
+        assert wait_gone(writer)?
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a shorter stop interrupts the exit drain when the group holds stdout" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r#"sh -c 'trap "" TERM; echo $$; exec sleep 20' & read -r gate; exit 0"#,
+            "",
+        ))?
+        defer child.dispose()?
+        let writer = descendant_pid(mut child)?
+        assert child.write(LEAVE)? == LEAVE.len()
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        let start = now_ns()
+        child.begin_stop(Deadline.after(200_000_000))?
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+        assert now_ns() - start < 2_000_000_000
+        assert wait_gone(writer)?
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "release lets a signalled descendant close in order" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live, std.sys.SystemFs } {
+        let home = std.test.TempDir.with_prefix("cleanup")?
+        defer home.close()?
+        let spec = script_spec(
+            r#"(trap 'sleep 0.2; printf done > marker; exit' TERM; echo ready; while :; do :; done) & read -r gate"#,
+            "",
+        )
+        spec.working_folder = home.path()
+        observe_and_release(spec)?
+        assert std.sys.Fs.read_text(home.join("marker")?)? == "done"
+    }
+}
+
+priv fn observe_and_release(spec: SpawnSpec)
+    needs { std.sys.Env, ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let child = spawn(spec)?
+    defer child.dispose()?
+    assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+    assert child.write(LEAVE)? == LEAVE.len()
+    assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+}

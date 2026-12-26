@@ -2,7 +2,8 @@
 
 `raktar_host` owns the state home lock, private pipes, child processes and clocks.
 It has no workspace imports.
-The package uses `Fs`, `Env`, `Process`, `Clock` and `Stdio`.
+The package uses `Fs`, `Env`, `Process`, `Clock`, `Stdio` and `Scheduler`.
+Only the Windows fallback needs a dedicated thread.
 Tests need no additional capabilities.
 
 ## Ownership
@@ -30,15 +31,26 @@ Only a message can request a stop.
 A timeout preserves partial input.
 A closed pipe gives `Closed`, and a partial control line at EOF gives `MalformedFrame`.
 
+`Child.write` makes one nonblocking attempt and returns the accepted byte count.
+`write_until` waits for progress up to an absolute deadline.
+It returns zero when the deadline expires or pending stdout needs a reader.
+After each call, advance by the returned count and retry only the unsent bytes.
+Keep the same deadline across retries.
+`send_control` counts the line end too.
+After a short control write, resume with the remaining bytes of `control_line(text)`.
+The [write tests](write_tests.blood) check exact delivery after backpressure.
+
 Read agent output with `read_stdout_within`.
 A line over 16,777,216 bytes fails with `LineTooLong` before the reader needs a line end.
 Read complete lines until `Closed`.
 The first observed exit starts one five-second drain.
-Later data cannot extend it.
+An earlier stop deadline still applies when the group is gone and another process holds the pipe open.
+Later data and repeated stops cannot extend the drain.
 The reader drops an incomplete final agent line.
-Reads, waits and blocked writes discard stderr.
+Reads, waits and `write_until` discard stderr between short polls.
+This also bounds [stderr buffering after exit](shutdown_tests.blood).
 Call `drain_stderr` when polling separately.
-During a wait or blocked write, consume pending stdout on `WouldBlock`.
+If `wait_until` reports `WouldBlock`, consume pending stdout before waiting again.
 The host stops reading ahead at 32 MiB of pending output.
 
 Drive timeouts by reading, writing, waiting or calling `try_wait`.
@@ -74,11 +86,21 @@ Only the three child pipe handles cross the launch.
 The host reads all 32 exit bits before releasing the process handle.
 Closing the job on observed exit ends its remaining members.
 
-Only a refused job assignment permits one silent launch without a job.
+Only a refused job assignment permits one silent retry without a job.
 The first process must stop before its primary thread runs.
 The host confirms that exit before it retries.
-While the second process lives, a stop takes a snapshot for each generation and checks creation times before termination.
-Descendants can survive a natural exit without a job.
+The retry starts with `DEBUG_PROCESS` on a dedicated thread.
+Windows delivers events for the new tree even when an intermediate parent exits between reads.
+The child can detect a debugger.
+The host reads no child memory and forwards exceptions after the initial breakpoint.
+A stop ends the observer thread and its attached tree.
+A natural leader exit detaches surviving descendants.
+If the thread cannot start, the host reports a launch error before running the program.
+
+An explicit `own_group: false` instead requests a direct launch.
+This preserves an existing parent group or event chain.
+A direct stop checks creation times and follows the parent links still visible in process snapshots.
+Use the default ownership mode for agents.
 
 | Symbol | Purpose | Failure test |
 | --- | --- | --- |
@@ -88,7 +110,7 @@ Descendants can survive a natural exit without a job.
 | `GetStdHandle` | Locate inherited stdin | [Closed launch pipe](inherited_tests.blood) |
 | `PeekNamedPipe` | Check for bytes or EOF before reading | [Invalid pipe](fault_tests.blood) |
 | `ReadFile` | Read available output | [Failed read preserves the buffer](fault_tests.blood) |
-| `WriteFile` | Write to child stdin | [Invalid handle and closed input](fault_tests.blood) |
+| `WriteFile` | Write to child stdin | [Closed input](fault_tests.blood) and [partial writes](write_tests.blood) |
 | `LocalAlloc`, `LocalFree` | Own the process attribute list | [Missing executable after allocation](spawn_tests.blood) |
 | `InitializeProcThreadAttributeList` | Query the required size and initialise the list | [Failed launch after the size probe](spawn_tests.blood) |
 | `UpdateProcThreadAttribute` | Restrict inherited handles | [Missing executable after handle setup](spawn_tests.blood) |
@@ -100,9 +122,12 @@ Descendants can survive a natural exit without a job.
 | `ResumeThread` | Run the selected child once | [Invalid thread](fault_tests.blood) and [single start marker](windows_tests.blood) |
 | `WaitForSingleObject` | Confirm termination before retry or status read | [Invalid process](windows_tests.blood) |
 | `GetExitCodeProcess` | Preserve the raw exit code, including 259 | [Invalid handle and high exit codes](windows_tests.blood) |
-| `TerminateProcess` | Stop a suspended or ungrouped process | [Unconfirmed exit](windows_tests.blood) and [live tree after refusal](tree_tests.blood) |
+| `TerminateProcess` | Stop a suspended or directly launched process | [Unconfirmed exit and direct stop](windows_tests.blood) |
 | `TerminateJobObject` | Stop the whole job | [Invalid job](fault_tests.blood) |
-| `CreateToolhelp32Snapshot` | Find a generation without a job | [Three generations after refusal](tree_tests.blood) |
+| `WaitForDebugEventEx` | Track the fallback tree from launch | [Exited intermediate parent](win_ancestry_tests.blood) and [denied observer](win_event_tests.blood) |
+| `ContinueDebugEvent` | Resume after each event and forward exceptions | [Later breakpoints and event handle cleanup](win_event_tests.blood) |
+| `DebugSetProcessKillOnExit` | Release survivors on natural exit | [Late writer](win_orphan_tests.blood) and [forced tree stop](tree_tests.blood) |
+| `CreateToolhelp32Snapshot` | Find a generation for an explicit direct launch | [Direct stop without a job](windows_tests.blood) |
 | `Process32FirstW`, `Process32NextW` | Walk parent and child identifiers | [Invalid snapshot](fault_tests.blood) |
 | `OpenProcess` | Open a candidate descendant for query and termination | [Missing process](fault_tests.blood) |
 | `GetProcessTimes` | Exclude unrelated processes after identifier reuse | [Creation outside the parent lifetime](fault_tests.blood) |

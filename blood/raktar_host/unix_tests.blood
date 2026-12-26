@@ -45,7 +45,7 @@ test "an observed exit signals the remaining group immediately" {
         ))?
         defer child.dispose()?
         assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
-        child.write("leave\n")?
+        assert child.write(LEAVE)? == LEAVE.len()
         assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
         assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("got-term")
         assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
@@ -87,7 +87,7 @@ test "stdout times out once despite late data from a surviving group member" {
         ))?
         defer child.dispose()?
         let writer = descendant_pid(mut child)?
-        child.write("leave\n")?
+        assert child.write(LEAVE)? == LEAVE.len()
         assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
         let start = now_ns()
         assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("late")
@@ -108,7 +108,7 @@ test "a shorter stop interrupts the exit drain when the group holds stdout" {
         ))?
         defer child.dispose()?
         let writer = descendant_pid(mut child)?
-        child.write("leave\n")?
+        assert child.write(LEAVE)? == LEAVE.len()
         assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
         let start = now_ns()
         child.begin_stop(Deadline.after(200_000_000))?
@@ -140,6 +140,6 @@ priv fn observe_and_release(spec: SpawnSpec)
     let child = spawn(spec)?
     defer child.dispose()?
     assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
-    child.write("leave\n")?
+    assert child.write(LEAVE)? == LEAVE.len()
     assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
 }

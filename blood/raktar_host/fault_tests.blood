@@ -61,11 +61,10 @@ test "closed child input returns a broken pipe" {
         child.close_stdin()?
         child.close_stdin()?
         let closed = try {
-            child.write("data")?
+            let _ = child.write("data")?
             false
         } catch {
             std.sys.IoError { kind, .. } => kind is .BrokenPipe,
-            e => fail e,
         }
         assert closed
     }

@@ -55,6 +55,9 @@ priv struct ProcessEntry {
 
 @target(os: "windows")
 priv shareable extern service Win {
+    fn next_event(mut event: ProcessEvent, timeout: u32) -> i32 = "WaitForDebugEventEx";
+    fn advance(pid: u32, tid: u32, reply: u32) -> i32 = "ContinueDebugEvent";
+    fn kill_on_exit(enable: i32) -> i32 = "DebugSetProcessKillOnExit";
     fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
     fn first(snapshot: u64, mut entry: ProcessEntry) -> i32 = "Process32FirstW";
     fn next(snapshot: u64, mut entry: ProcessEntry) -> i32 = "Process32NextW";
@@ -101,7 +104,7 @@ priv shareable extern service Posix {
 }
 
 pub bundle NativeIO = { Win, Posix }
-pub bundle ProcessHost = { std.sys.SystemProcess, NativeIO }
+pub bundle ProcessHost = { std.sys.SystemProcess, std.sys.Threads.Live, NativeIO }
 
 priv const WIN_WAIT_DONE: u32 = 0
 priv const WIN_WAIT_TIMEOUT: u32 = 258

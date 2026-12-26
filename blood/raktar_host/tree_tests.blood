@@ -59,7 +59,8 @@ test "a writer pumps stderr while the peer waits to read" {
         } else {
             let child = spawn(peer_spec("duplex")?)?
             defer child.dispose()?
-            child.write(std.text.repeat("a", 1_048_576))?
+            let payload = std.text.repeat("a", WRITE_SIZE)
+            assert pump_input(mut child, payload, 0, Deadline.after(TEST_WAIT_NS))? == payload.len()
             child.close_stdin()?
             assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("read")
             assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)

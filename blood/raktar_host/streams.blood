@@ -36,9 +36,7 @@ priv fn read_stdout_within(mut child: Child, ns: u64) -> u64
     fails { std.sys.IoError }
 {
     if std.os.target() is .Windows {
-        // A surviving writer can fill stderr before its last line reaches stdout.
-        let wait = if child.stderr_closed { ns } else { std.num.min(ns, POLL_NS) }
-        read_windows_pipe(child.win.output, mut child.lines.bytes, wait)?
+        read_windows_pipe(child.win.output, mut child.lines.bytes, ns)?
     } else {
         std.sys.IoChild.read_stdout_within(mut child.unix[0], mut child.lines.bytes, ns)?
     }
@@ -88,15 +86,10 @@ priv fn fill_stdout(mut child: Child, ns: u64) -> bool
 }
 
 priv fn read_budget(child: Child, request: Deadline) -> u64 needs { std.sys.Clock } {
-    if child.drain is .Some(drain) {
-        let limit = drain.earlier(request)
-        if !child.group_done && child.force is .Some(force) {
-            return force.earlier(limit).remaining_ns()
-        }
-        return limit.remaining_ns()
-    }
-    let stop = child.run ?? request
-    std.num.min(stop.earlier(request).remaining_ns(), POLL_NS)
+    // The runtime buffers sibling stderr during a stdout wait, even after exit.
+    let run = child.run ?? request
+    let drain = child.drain ?? request
+    std.num.min(POLL_NS, request.earlier(run).earlier(drain).remaining_ns())
 }
 
 priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
@@ -134,40 +127,4 @@ pub fn Child.read_control_within(mut child: Child, timeout_ns: u64) -> Frame
     fails { std.sys.IoError, HostError }
 {
     next_frame(mut child, timeout_ns, true)?
-}
-
-priv fn write_some(mut child: Child, bytes: [u8]) -> u64 needs { ProcessHost } fails { std.sys.IoError } {
-    if child.input_closed { fail std.sys.io(.BrokenPipe, "stdin") }
-    try {
-        if std.os.target() is .Windows {
-            windows_write(child.win.input, bytes)?
-        } else {
-            std.sys.IoChild.write_some(mut child.unix[0], bytes)?
-        }
-    } catch {
-        e => if e.kind is .WouldBlock { 0u64 } else { fail e },
-    }
-}
-
-pub fn Child.write(mut child: Child, bytes: [u8])
-    needs { ProcessHost, std.sys.Clock }
-    fails { std.sys.IoError, HostError }
-{
-    let at: u64 = 0
-    while at < bytes.len() {
-        if child.try_wait()?.is_some() { fail std.sys.io(.BrokenPipe, "stdin") }
-        let written = write_some(mut child, bytes[at..bytes.len()])?
-        at += written
-        if written > 0 { continue }
-        let progress = child.drain_stderr()?
-        if !child.stdout_closed && fill_stdout(mut child, 0)? { continue }
-        if !progress { sleep_ns(POLL_NS) }
-    }
-}
-
-pub fn Child.send_control(mut child: Child, text: str)
-    needs { ProcessHost, std.sys.Clock }
-    fails { std.sys.IoError, HostError }
-{
-    child.write(control_line(text)?)?
 }

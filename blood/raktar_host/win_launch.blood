@@ -12,6 +12,13 @@ priv const JOB_EXTENDED_LIMITS: u32 = 9
 priv const JOB_LIMIT_SIZE: u32 = 144
 priv const RESUME_FAILED: u32 = 0xffffffff
 
+@derive(Copy)
+priv enum LaunchMode {
+    Job { limits: u32 },
+    Direct,
+    Watch,
+}
+
 priv fn wide(text: str) -> Vec<u16> {
     let words = std.utf16.utf8_to_utf16(text)
     words.push(0)
@@ -31,7 +38,7 @@ priv fn allocate_attributes(mut size: u64) -> u64 needs { Win } fails { std.sys.
     address
 }
 
-priv fn create_suspended(cmd: std.sys.Command, ends: ChildEnds, address: u64, mut info: ProcessInfo)
+priv fn create_suspended(cmd: std.sys.Command, ends: ChildEnds, address: u64, mut info: ProcessInfo, observed: bool)
     needs { Win }
     fails { std.sys.IoError }
 {
@@ -46,16 +53,18 @@ priv fn create_suspended(cmd: std.sys.Command, ends: ChildEnds, address: u64, mu
         .None => [],
     }
     let env: Option<[u16]> = if block.is_empty() { .None } else { .Some(block.view_of()) }
-    let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
+    let event_flag = if observed { DEBUG_PROCESS } else { 0u32 }
+    let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
+    let extended = flags | EXTENDED_STARTUPINFO_PRESENT | event_flag
     let ok = Win.create(
-        program.view_of(), mut line.view_of_mut(), 0, 0, 1, flags, env,
+        program.view_of(), mut line.view_of_mut(), 0, 0, 1, extended, env,
         directory.view_of(), startup, mut info,
     )
     if ok == 0 { fail win_error("create process") }
 }
 
 // A concurrent launch must never inherit the other server's private pipes.
-priv fn launch_piped(cmd: std.sys.Command, mut parent: WinChild, mut info: ProcessInfo)
+priv fn launch_piped(cmd: std.sys.Command, mut parent: WinChild, mut info: ProcessInfo, observed: bool)
     needs { Win }
     fails { std.sys.IoError }
 {
@@ -73,7 +82,7 @@ priv fn launch_piped(cmd: std.sys.Command, mut parent: WinChild, mut info: Proce
     if Win.handles(address, 0, ATTRIBUTE_HANDLE_LIST, handles, handles.len() * HANDLE_BYTES, 0, 0) == 0 {
         fail win_error("inherited handles")
     }
-    create_suspended(cmd, ends, address, mut info)?
+    create_suspended(cmd, ends, address, mut info, observed)?
 }
 
 priv fn create_job(flags: u32) -> u64 needs { Win } fails { std.sys.IoError } {
@@ -97,16 +106,16 @@ priv fn abandon_launch(parent: WinChild, info: ProcessInfo) needs { Win } fails 
 }
 
 // Assignment is the sole retry point. The primary thread cannot run before it succeeds.
-priv fn launch_attempt(cmd: std.sys.Command, grouped: bool, flags: u32) -> Option<WinChild>
+priv fn launch_attempt(cmd: std.sys.Command, mode: LaunchMode) -> Option<WinChild>
     needs { Win }
     fails { std.sys.IoError }
 {
     let parent = WinChild {}
     let info = ProcessInfo {}
     let ready = try {
-        if grouped { parent.job = create_job(flags)? }
-        launch_piped(cmd, mut parent, mut info)?
-        if grouped && Win.assign(parent.job, info.process) == 0 {
+        if mode is .Job(limits) { parent.job = create_job(limits)? }
+        launch_piped(cmd, mut parent, mut info, mode is .Watch)?
+        if parent.job != 0 && Win.assign(parent.job, info.process) == 0 {
             false
         } else {
             if Win.resume(info.thread) == RESUME_FAILED { fail win_error("resume process") }
@@ -128,12 +137,14 @@ priv fn launch_attempt(cmd: std.sys.Command, grouped: bool, flags: u32) -> Optio
     .Some(parent)
 }
 
-priv fn launch_windows(cmd: std.sys.Command, grouped: bool, flags: u32) -> WinChild
+priv fn launch_windows(cmd: std.sys.Command, grouped: bool, flags: u32) -> WinLaunch
     needs { ProcessHost }
     fails { std.sys.IoError }
 {
     if !std.sys.allows_native_spawn() { fail std.sys.io(.Denied, "spawn") }
-    if launch_attempt(cmd, grouped, flags)? is .Some(child) { return child }
-    let .Some(fallback) = launch_attempt(cmd, false, 0)? else { fail std.sys.io(.Denied, "spawn") }
-    fallback
+    let mode: LaunchMode = if grouped { .Job(flags) } else { .Direct }
+    if launch_attempt(cmd, mode)? is .Some(child) {
+        return WinLaunch { raw: child, watch: .None }
+    }
+    launch_tree(cmd)?
 }

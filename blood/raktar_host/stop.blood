@@ -55,18 +55,28 @@ priv fn start_group_stop(mut child: Child, deadline: Deadline)
     child.force = .Some(force)
 }
 
+// A writer outside the group can keep stdout open past either stop or exit.
+priv fn bound_drain(mut child: Child, deadline: Deadline) {
+    let current = child.drain ?? deadline
+    child.drain = .Some(current.earlier(deadline))
+}
+
 // Separate the signal from the wait so one server can start all stops together.
 pub fn Child.begin_stop(mut child: Child, deadline: Deadline)
     needs { ProcessHost, std.sys.Clock }
     fails { std.sys.IoError }
 {
     child.run = .None
+    bound_drain(mut child, deadline)
     observe_exit(mut child)?
     if child.group_done { return }
+    request_stop(child.watch)
     child.close_stdin()?
     if std.os.target() is .Windows {
         let limit = deadline.earlier(Deadline.after(STOP_NS))
-        stop_windows(child.win, Deadline.from_start(limit.end_ns, REAP_NS))?
+        if child.watch.is_none() {
+            stop_windows(child.win, Deadline.from_start(limit.end_ns, REAP_NS))?
+        }
         child.group_done = true
     } else {
         start_group_stop(mut child, deadline)?
@@ -97,7 +107,7 @@ pub fn Child.stop_until(mut child: Child, deadline: Deadline)
         sleep_ns(std.num.min(limit.remaining_ns(), POLL_NS))
     }
     // A killed leader remains visible to signal zero until its parent reaps it.
-    let limit = child.force ?? deadline
+    let limit = (child.force ?? deadline).earlier(deadline)
     let reap = Deadline.from_start(limit.end_ns, REAP_NS)
     while child.exit.is_none() {
         observe_exit(mut child)?

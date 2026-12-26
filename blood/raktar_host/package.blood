@@ -1,7 +1,7 @@
 Package {
     name: "raktar_host"
     version: "0.1.0"
-    caps: [.Fs, .Env, .Process, .Clock, .Stdio]
+    caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler]
     test_caps: []
     ffi: Ffi {
         symbols: [
@@ -13,7 +13,8 @@ Package {
             "SetHandleInformation", "SetNamedPipeHandleState", "GetStdHandle",
             "PeekNamedPipe", "ReadFile", "WriteFile", "LocalAlloc", "LocalFree",
             "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute",
-            "DeleteProcThreadAttributeList", "CreateProcessW", "kill", "poll",
+            "DeleteProcThreadAttributeList", "CreateProcessW", "WaitForDebugEventEx",
+            "ContinueDebugEvent", "DebugSetProcessKillOnExit", "kill", "poll",
         ]
     }
 }

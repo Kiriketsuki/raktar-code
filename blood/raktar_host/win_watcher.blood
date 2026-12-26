@@ -1,0 +1,92 @@
+namespace raktar_host
+
+priv const WATCH_RUNNING: u32 = 0
+priv const WATCH_STOP: u32 = 1
+
+priv linear struct TreeStart {
+    command: std.sys.Command,
+    report: std.sync.Sink<WinChild>,
+    stop: std.sync.Shared<std.sync.Atomic<u32>>,
+}
+
+priv linear struct TreeWatch {
+    thread: std.sys.Thread<Option<std.sys.IoError>>,
+    stop: std.sync.Shared<std.sync.Atomic<u32>>,
+}
+
+priv linear struct WinLaunch {
+    raw: WinChild,
+    watch: Option<TreeWatch>,
+}
+
+priv fn run_tree(start: TreeStart) needs { Win } fails { std.sys.IoError } {
+    let .Some(child) = launch_attempt(start.command, .Watch)? else {
+        fail std.sys.io(.Denied, "start process tree")
+    }
+    if start.report.send(child) is .Err(_) {
+        dispose_windows(child)?
+        fail std.sys.io(.BrokenPipe, "report process")
+    }
+    watch_events(child.pid, start.stop)?
+}
+
+priv fn release_start(move start: TreeStart) {
+    let TreeStart { stop, report, .. } = move start
+    report.close()
+    report.release()
+    stop.release_atomic()
+}
+
+priv fn tree_entry(move start: TreeStart) -> Option<std.sys.IoError> needs { Win } {
+    defer release_start(move start)
+    match try run_tree(start) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.clone()),
+    }
+}
+
+// Only the thread that starts this tree can receive its Windows events.
+priv fn launch_tree(command: std.sys.Command) -> WinLaunch
+    needs { std.sys.Threads, Win }
+    fails { std.sys.IoError }
+{
+    let ch: std.sync.Channel<WinChild> = std.sync.Channel.new(1)
+    defer ch.release()
+    let stop: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic(WATCH_RUNNING)
+    errdefer stop.release_atomic()
+    let start = TreeStart { command: command.clone(), report: ch.sink(), stop: stop.share() }
+    let thread = match std.sys.Thread.spawn(move start, std.sys.Thread.Options {}, tree_entry) {
+        .Ok(handle) => handle,
+        .Err(std.sys.Thread.SpawnError { arg, error }) => {
+            release_start(move arg)
+            fail error
+        },
+    }
+    let raw = try {
+        ch.recv()?
+    } catch {
+        std.sync.ChannelClosed {} => {
+            let error = thread.join() ?? std.sys.io(.BrokenPipe, "process launch")
+            fail error
+        },
+    }
+    let watch = TreeWatch { thread: move thread, stop: move stop }
+    WinLaunch { raw, watch: .Some(move watch) }
+}
+
+priv fn request_stop(watch: Option<TreeWatch>) {
+    if watch is .Some(worker) {
+        worker.stop.with({ value => value.store(WATCH_STOP, .Release) })
+    }
+}
+
+priv fn finish_watch(move watch: Option<TreeWatch>) fails { std.sys.IoError } {
+    match move watch {
+        .None => (),
+        .Some(worker) => {
+            let TreeWatch { thread, stop } = move worker
+            stop.release_atomic()
+            if thread.join() is .Some(e) { fail e }
+        },
+    }
+}

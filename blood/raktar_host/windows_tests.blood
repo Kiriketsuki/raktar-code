@@ -10,7 +10,7 @@ priv fn spawn_refused(spec: SpawnSpec) -> Child
     let cmd = command_for(spec)?
     let limit = run_limit(spec.timeout_ns)?
     let win = launch_windows(cmd, true, JOB_KILL_ON_CLOSE | JOB_ACTIVE_PROCESS)?
-    assert win.job == 0
+    assert win.raw.job == 0
     windows_child(win, limit)
 }
 
@@ -90,6 +90,21 @@ test "a refused job still stops the whole live tree" {
         let descendant = descendant_pid(mut child)?
         assert owner_alive(descendant)?
         child.stop_until(Deadline.after(5_000_000_000))?
+        assert wait_gone(child.pid())? && wait_gone(descendant)?
+    }
+}
+
+@target(os: "windows")
+test "an explicit launch without a group stops its live child" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let spec = script_spec("", "${START_DESCENDANT}$$p.WaitForExit()")
+        spec.own_group = false
+        let child = spawn(spec)?
+        defer child.dispose()?
+        assert child.win.job == 0 && child.watch.is_none()
+        let descendant = descendant_pid(mut child)?
+        assert owner_alive(descendant)?
+        child.stop_until(Shutdown.start().force)?
         assert wait_gone(child.pid())? && wait_gone(descendant)?
     }
 }

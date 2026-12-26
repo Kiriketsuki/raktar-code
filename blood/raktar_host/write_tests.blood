@@ -1,0 +1,108 @@
+namespace raktar_host
+
+priv const PRESSURE_LINES: u64 = 520
+priv const LINE_BYTES: u64 = 65_535
+priv const WRITE_SIZE: u64 = 1_048_576
+
+priv fn pump_input(mut child: Child, bytes: [u8], start: u64, limit: Deadline) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let offset = start
+    while offset < bytes.len() {
+        let count = child.write_until(bytes[offset..bytes.len()], limit)?
+        if count == 0 { break }
+        offset += count
+    }
+    offset
+}
+
+@timeout(secs: 35)
+test "a full input pipe yields to a short write deadline and shutdown" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if std.sys.Env.var(PEER_MODE) == .Some("silent") {
+            std.sys.Stdio.write_out("ready\n")?
+            sleep_ns(TEST_WAIT_NS)
+        } else {
+            let spec = peer_spec("silent")?
+            spec.timeout_ns = .None
+            let child = spawn(spec)?
+            defer child.dispose()?
+            assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+            let bytes = std.text.repeat("a", WRITE_SIZE)
+            let deadline = Deadline.after(SHORT_STOP_NS)
+            let start = now_ns()
+            let first = child.write(bytes)?
+            assert first > 0 && first < bytes.len()
+            let sent = pump_input(mut child, bytes, first, deadline)?
+            assert sent >= first && sent < bytes.len()
+            assert deadline.is_expired()
+            assert child.write("x")? == 0
+            child.stop_until(Deadline.after(SHORT_STOP_NS))?
+            assert now_ns() - start < SLOW_STOP_NS
+            assert wait_gone(child.pid())?
+        }
+    }
+}
+
+priv fn check_resume(payload: str)
+    needs { ProcessHost, std.sys.Clock, std.sys.Env }
+    fails { HostError, std.sys.IoError }
+{
+    let child = spawn(peer_spec("pressure")?)?
+    defer child.dispose()?
+    let deadline = Deadline.after(TEST_WAIT_NS)
+    let sent = pump_input(mut child, payload, 0, deadline)?
+    assert sent > 0 && sent < payload.len() && !deadline.is_expired()
+    for _ in 0..PRESSURE_LINES {
+        let .Message(line) = child.read_stdout_within(TEST_WAIT_NS)? else { fail HostError.MalformedFrame }
+        assert line.len() == LINE_BYTES
+    }
+    assert pump_input(mut child, payload, sent, deadline)? == payload.len()
+    child.close_stdin()?
+    assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("exact")
+    assert child.wait_until(deadline)? is .Code(0)
+}
+
+@timeout(secs: 45)
+test "write progress resumes at the first unsent byte after stdout fills" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let payload = std.text.repeat("0123456789abcdefg", 61_681)
+        if std.sys.Env.var(PEER_MODE) == .Some("pressure") {
+            let text = std.text.repeat("x", LINE_BYTES)
+            let line = "$text\n"
+            for _ in 0..PRESSURE_LINES { std.sys.Stdio.write_out(line)? }
+            let input = std.sys.Stdio.read_all_bytes(2 * WRITE_SIZE)?
+            assert input.to_str()? == payload
+            std.sys.Stdio.write_out("exact\n")?
+        } else {
+            check_resume(payload)?
+        }
+    }
+}
+
+@timeout(secs: 35)
+test "a maximum control frame resumes with its line end exactly once" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let empty = r#"{"s":""}"#
+        let padding = std.text.repeat("x", CONTROL_LIMIT - empty.len())
+        let message = "{\"s\":\"$padding\"}"
+        assert message.len() == CONTROL_LIMIT
+        if std.sys.Env.var(PEER_MODE) == .Some("control") {
+            let input = ControlInput.new()
+            assert input.read_within(TEST_WAIT_NS)? == .Message(message)
+            assert input.read_within(TEST_WAIT_NS)? is .Closed
+            write_control(READY)?
+        } else {
+            let child = spawn(peer_spec("control")?)?
+            defer child.dispose()?
+            let frame = control_line(message)?
+            let first = child.send_control(message)?
+            let deadline = Deadline.after(TEST_WAIT_NS)
+            assert pump_input(mut child, frame, first, deadline)? == frame.len()
+            child.close_stdin()?
+            assert child.read_control_within(TEST_WAIT_NS)? == .Message(READY)
+            assert child.wait_until(deadline)? is .Code(0)
+        }
+    }
+}

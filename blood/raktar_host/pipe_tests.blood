@@ -1,5 +1,7 @@
 namespace raktar_host
 
+priv const LEAVE: str = "leave\n"
+
 test "private pipes distinguish an idle peer a message and EOF" {
     provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
         let child = spawn(script_spec(
@@ -9,7 +11,7 @@ test "private pipes distinguish an idle peer a message and EOF" {
         defer child.dispose()?
         assert child.read_control_within(5_000_000)? is .Timeout
         let message = r#"{"kind":"stop"}"#
-        child.send_control(message)?
+        assert child.send_control(message)? == message.len() + 1
         assert child.read_control_within(TEST_WAIT_NS)? == .Message(message)
         assert child.read_control_within(TEST_WAIT_NS)? is .Closed
     }

@@ -35,8 +35,8 @@ test "private launch peer distinguishes timeout stop and closed input" {
             let child = spawn(peer_spec("launch")?)?
             defer child.dispose()?
             assert child.read_control_within(TEST_WAIT_NS)? == .Message(START)
-            child.send_control(READY)?
-            child.send_control(STOP)?
+            assert child.send_control(READY)? == READY.len() + 1
+            assert child.send_control(STOP)? == STOP.len() + 1
             child.close_stdin()?
             assert child.read_control_within(TEST_WAIT_NS)? == .Message(READY)
             assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)

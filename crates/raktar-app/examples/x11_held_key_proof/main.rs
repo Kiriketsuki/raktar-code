@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use cases::{
     ProofReport, check_held_after_focus_change, check_held_letter_and_space_repeat,
-    check_held_return_gives_one_send, check_held_space_on_approve_gives_one_approval,
+    check_held_return_on_waiting_approval, check_held_space_moved_to_approve,
 };
 use driver::{StoreCounts, X11Driver, seed_state_home};
 
@@ -75,13 +75,17 @@ fn run_main() -> Result<(), String> {
 
     let mut app_child = launch_app(&config, &xdg_dir, &logs_dir)?;
     let run_result = drive_checks(&x11, &mut app_child, &state_home, &mut report);
-    stop_app(&x11, &mut app_child);
+    let stop_result = stop_app(&x11, &mut app_child);
 
     if let Err(err) = run_result {
         report.note(format!("FAIL: {err}"));
+        if let Err(stop_err) = stop_result {
+            report.note(format!("Shutdown error: {stop_err}"));
+        }
         write_outputs(&config, &report)?;
         return Err(err);
     }
+    stop_result?;
     report.note("PASS: all four X11 held-key checks passed.");
     write_outputs(&config, &report)
 }
@@ -99,8 +103,8 @@ fn drive_checks(
 
     check_held_letter_and_space_repeat(x11, &win_id, state_home, report)?;
     check_held_after_focus_change(x11, &win_id, state_home, &store, report)?;
-    check_held_return_gives_one_send(x11, &win_id, &store, report)?;
-    check_held_space_on_approve_gives_one_approval(x11, &win_id, &store, report)?;
+    check_held_return_on_waiting_approval(x11, &win_id, &store, report)?;
+    check_held_space_moved_to_approve(x11, &win_id, &store, report)?;
     Ok(())
 }
 
@@ -154,17 +158,27 @@ fn wait_for_window(x11: &X11Driver, child: &mut Child) -> Result<String, String>
     Err("timed out waiting for app X11 window".to_string())
 }
 
-fn stop_app(x11: &X11Driver, child: &mut Child) {
-    let _ = x11.key("alt+F4");
+fn stop_app(x11: &X11Driver, child: &mut Child) -> Result<(), String> {
+    let close_err = x11.key("alt+F4").err();
     let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_WAIT_MILLIS);
     while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
+        if child
+            .try_wait()
+            .map_err(|err| format!("poll app exit: {err}"))?
+            .is_some()
+        {
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(POLL_MILLIS));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    child.kill().map_err(|err| format!("kill app: {err}"))?;
+    child
+        .wait()
+        .map_err(|err| format!("wait app exit: {err}"))?;
+    if let Some(err) = close_err {
+        return Err(format!("close app window: {err}"));
+    }
+    Ok(())
 }
 
 fn write_outputs(config: &ProofConfig, report: &ProofReport) -> Result<(), String> {

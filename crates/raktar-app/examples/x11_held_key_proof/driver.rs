@@ -222,8 +222,10 @@ pub(crate) struct DraftEntry {
 
 pub(crate) fn read_latest_draft(state_home: &Path) -> Result<Option<DraftEntry>, String> {
     let path = state_home.join("drafts.json");
-    let Ok(content) = fs::read_to_string(&path) else {
-        return Ok(None);
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("read drafts.json: {err}")),
     };
     let parsed: Value =
         serde_json::from_str(&content).map_err(|err| format!("parse drafts.json: {err}"))?;

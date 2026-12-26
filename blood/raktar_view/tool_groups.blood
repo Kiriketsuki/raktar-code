@@ -1,0 +1,122 @@
+namespace raktar_view
+
+priv fn join_group(first: TimelineRow, next: TimelineRow) -> bool {
+    next.kind is .Tool(_) && !next.separate && next.attempt_id == first.attempt_id &&
+        next.run_id == first.run_id && next.parents == first.parents
+}
+
+priv fn group_end(rows: Vec<TimelineRow>, start: u64) -> u64 {
+    let first = rows[start]
+    let end = start + 1
+    if first.separate || !(first.kind is .Tool(_)) { return end }
+    while end < rows.len() && join_group(first, rows[end]) { end += 1 }
+    end
+}
+
+priv fn group_summary(rows: Vec<TimelineRow>, start: u64, end: u64, tail: bool) -> ToolGroup {
+    let group = ToolGroup {}
+    for i in start..end {
+        let .Tool(tool) = rows[i].kind else { continue }
+        match tool.kind {
+            .Command => group.commands += 1,
+            .FileChange => group.changes += 1,
+            .Search | .WebSearch => group.searches += 1,
+            .Request => group.requests += 1,
+            .Reasoning => {
+                group.thoughts += 1
+                if tail { group.thought = tool.thought.clone() }
+            },
+            _ => group.other += 1,
+        }
+        group.trailing = tool.state
+        if tail && tool.state is .Running { group.active_item = .Some(rows[i].item_id.clone()) }
+    }
+    group.count = group.commands + group.changes + group.searches + group.other
+    if group.count == 0 { group.count = if group.requests > 0 { group.requests } else { group.thoughts } }
+    group
+}
+
+priv fn action_count(count: u64, singular: str, plural: str, mut lines: Vec<str>) -> () {
+    if count == 1 { lines.push("1 $singular") }
+    if count > 1 { lines.push("$count $plural") }
+}
+
+pub fn ToolGroup.speech(group: ToolGroup) -> str {
+    let lines: Vec<str> = []
+    action_count(group.commands, "command", "commands", mut lines)
+    action_count(group.changes, "file change", "file changes", mut lines)
+    action_count(group.searches, "search", "searches", mut lines)
+    action_count(group.other, "call", "calls", mut lines)
+    if lines.is_empty() { action_count(group.requests, "request", "requests", mut lines) }
+    if lines.is_empty() { action_count(group.thoughts, "thought", "thoughts", mut lines) }
+    if group.trailing is .Failed { lines.push("last call failed") }
+    if group.trailing is .Declined { lines.push("last call declined") }
+    std.text.join(lines, ", ")
+}
+
+priv fn live_tool(row: TimelineRow) -> bool {
+    if !row.parents.is_empty() { return false }
+    let .Tool(tool) = row.kind else { return false }
+    if tool.kind is .Request || (tool.kind is .Reasoning && tool.thought.is_empty()) { return false }
+    tool.state is .Running | .Completed
+}
+
+priv fn activity_note(input: TimelineInput, run: raktar_messages.RunRecord,
+    rows: Vec<TimelineRow>) -> Option<ActivityNote> {
+    if input.turn_ended { return .None }
+    for row in rows {
+        if row.kind is .Message(MessageRow { streaming: true, .. }) | .Waiting(_) { return .None }
+    }
+    if !input.agent_running && run.status is .Preparing | .Starting { return .Some(.Starting) }
+    .Some(.Working)
+}
+
+priv fn add_group(rows: Vec<TimelineRow>, start: u64, end: u64,
+    group: ToolGroup, mut output: Vec<TimelineRow>) -> () {
+    let first = rows[start]
+    let key = FoldKey.Group(first.item_id.clone())
+    output.push(TimelineRow {
+        kind: .Group(group.clone()), toggle: .Some(key.clone()), run_id: first.run_id.clone(),
+        attempt_id: first.attempt_id.clone(), at: first.at, parents: first.parents.clone(),
+    })
+    for i in start..end {
+        let child = rows[i].clone()
+        child.parents.push(key.clone())
+        output.push(child)
+    }
+}
+
+priv fn grouped_rows(rows: Vec<TimelineRow>, run_id: str, note: Option<ActivityNote>) -> Vec<TimelineRow> {
+    let output: Vec<TimelineRow> = []
+    let start: u64 = 0
+    let show_note = note.is_some()
+    while start < rows.len() {
+        let end = group_end(rows, start)
+        let tail = note.is_some() && end == rows.len()
+        if end == start + 1 {
+            let row = rows[start].clone()
+            if tail && live_tool(row) && row.kind is .Tool(tool) {
+                let active = tool.clone()
+                active.active = true
+                row.kind = .Tool(active)
+                show_note = false
+            }
+            output.push(row)
+        } else {
+            let group = group_summary(rows, start, end, tail)
+            if tail && (group.active_item.is_some() || live_tool(rows[end - 1])) {
+                if group.active_item is .None { group.active_item = .Some(rows[end - 1].item_id.clone()) }
+                show_note = false
+            } else if tail && group.trailing is .Failed {
+                group.activity = note
+                show_note = false
+            }
+            add_group(rows, start, end, group, mut output)
+        }
+        start = end
+    }
+    if show_note && note is .Some(activity) {
+        output.push(TimelineRow { run_id: run_id.clone(), kind: .Activity(activity) })
+    }
+    output
+}

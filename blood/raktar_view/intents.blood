@@ -1,0 +1,110 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum HistoryChange { Push, Replace }
+
+@derive(Eq)
+pub enum CopyTarget {
+    Notice(str),
+    Message { key: ThreadKey, item_id: str },
+    Command { key: ThreadKey, item_id: str },
+    Path { key: ThreadKey, path: str },
+    Contents { key: ThreadKey, path: str },
+    InvitationLink(str),
+    InvitationCode(str),
+    ConnectionDetails(str),
+    Other(str),
+}
+
+@derive(Eq)
+pub enum DeviceChange {
+    FinishWelcome,
+    SaveDraft(Draft),
+    RemoveDraft(str),
+    SaveThreadText(ThreadText),
+    SavePendingText { message_id: str, composer: ThreadText },
+    RemovePendingText { key: ThreadKey, message_id: str },
+    Preferences(Preferences),
+    ResetPreference(PreferenceKey),
+    ResetPreferences,
+    SidebarOpen(bool),
+    WorkPanelOpen { key: ThreadKey, open: bool },
+    DefaultLinkAddress(AddressKind),
+    LastChoice(ModelChoice),
+}
+
+@derive(Eq)
+pub enum EnvironmentIntent {
+    Pin(bool),
+    Switch(bool),
+    Retry,
+    Remove,
+    Join { origin: str, code: str, kind: JoinIdentity },
+    RemoveRoute { address: str },
+    MoveRoute { address: str, position: u64 },
+}
+
+@derive(Eq)
+pub enum AccessIntent {
+    CreateInvitation { label: str, scopes: Vec<str> },
+    RevokeInvitation(str),
+    RevokeSession(str),
+    RevokeOthers,
+}
+
+@derive(Eq)
+pub enum ViewIntent {
+    Navigate { route: Route, change: HistoryChange },
+    NewDraft { project: ProjectKey, change: HistoryChange },
+    OpenSettings { page: SettingsPage, target: Option<SettingsTarget> = .None },
+    CloseSettings,
+    ReloadSettings,
+    ReloadStartup,
+    Notify(Notice),
+    CloseNotice(str),
+    Copy { target: CopyTarget, text: str },
+    OpenWeb(str),
+    FolderDialog { environment_id: str, start: Option<str> },
+    Persist(DeviceChange),
+    Dispatch(ServerCommand),
+    Promote { environment_id: str, command: raktar_messages.Command },
+    LoadHistory { key: ThreadKey, token: str, generation: u64 },
+    RefreshThread(ThreadKey),
+    OpenPreview { key: ThreadKey, target: PathReference },
+    OpenDiff { key: ThreadKey, path: str },
+    ReadPanel(PanelRead),
+    ChangeExposure(ExposureMode),
+    ReadEnvironmentCard(str),
+    Environment { environment_id: str, action: EnvironmentIntent },
+    Access { environment_id: str, action: AccessIntent },
+}
+
+pub fn ServerCommand.intent(command: ServerCommand, machine: Environment) -> Option<ViewIntent> {
+    if command.environment_id != machine.environment_id || machine.connection != .Connected { return .None }
+    let scope = match command.body {
+        .ToolCreateThread { .. } | .ToolSendMessage { .. } | .ToolStopThread { .. } => return .None,
+        .SaveServerSettings { .. } | .ResetServerSettings | .SaveKeyboardBinding { .. } |
+            .ResetKeyboardBinding { .. } => SETTINGS_UPDATE,
+        .SaveProviderConfig { .. } => PROVIDERS_CONFIGURE,
+        // The queue keeps its remove control for read-only sessions. The server decides.
+        .RemoveQueuedMessage { .. } => return .Some(.Dispatch(command.clone())),
+        _ => STATE_OPERATE,
+    }
+    if !machine.has_scope(scope) { return .None }
+    .Some(.Dispatch(command.clone()))
+}
+
+@derive(Eq)
+pub struct CopyMark {
+    pub target: CopyTarget,
+    pub copied_at: i64,
+}
+
+pub fn CopyMark.shown(mark: CopyMark, target: CopyTarget, now: i64) -> bool {
+    mark.target == target && now >= mark.copied_at && now.saturating_sub(mark.copied_at) < COPIED_MS.to_i64()
+}
+
+pub fn NoticeQueue.copy_intent(queue: NoticeQueue, id: str) -> Option<ViewIntent> {
+    let .Some(text) = queue.copy_text(id) else { return .None }
+    .Some(.Copy { target: .Notice(id.clone()), text: text.clone() })
+}

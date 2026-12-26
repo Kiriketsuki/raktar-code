@@ -1,0 +1,66 @@
+namespace raktar_view
+
+priv fn queue_edit(before: str) -> QueueEdit {
+    let target = RunKey { thread: test_key("a"), run_id: "r2" }
+    QueueEdit.new(target, "original", before)
+}
+
+test "queued_edits_preserve_prior_text_on_cancel_and_success" {
+    let edit = queue_edit("before")
+    assert edit.text == "original"
+    edit.text = "change"
+    let sent = edit.submit(test_environment("local"))
+    assert sent.command is .Some(ServerCommand {
+        body: .EditQueuedMessage { thread_id: "a", run_id: "r2", text: "change" }, ..
+    })
+    assert sent.edit.submit(test_environment("local")).command is .None
+    assert sent.edit.reply(.None) == .Closed { text: "before", notice: .None }
+    assert edit.cancel() == .Closed { text: "before", notice: .None }
+}
+
+test "a_removed_queued_item_restores_changed_text_only_into_an_empty_composer" {
+    let edit = queue_edit("")
+    assert edit.removed() == .Closed { text: "", notice: .None }
+    edit.text = "new"
+    assert edit.removed() == .Closed { text: "new", notice: .Restored }
+    edit.before = "original draft"
+    assert edit.removed() == .Closed { text: "original draft", notice: .Dropped }
+    edit.text = " "
+    assert edit.removed() == .Closed { text: "original draft", notice: .Dropped }
+}
+
+test "removal_during_an_update_waits_for_its_result" {
+    let edit = queue_edit("")
+    edit.text = "changed"
+    let sending = edit.submit(test_environment("local")).edit
+    let .Editing(waiting) = sending.removed() else {
+        assert false
+        return
+    }
+    assert waiting.reply(.Some("Gone")) == .Closed { text: "changed", notice: .Restored }
+    assert waiting.reply(.None) == .Closed { text: "", notice: .None }
+    let .Editing(failed) = sending.reply(.Some("Busy")) else {
+        assert false
+        return
+    }
+    assert failed.failure == .Some("Busy") && failed.text == "changed" && !failed.sending
+    assert failed.dismiss().failure is .None
+}
+
+test "an_edit_needs_scope_and_text_but_a_connected_remove_still_reaches_the_server" {
+    let local = test_environment("local")
+    let edit = queue_edit("")
+    edit.text = " "
+    assert edit.submit(local).command is .None
+    local.scopes = .None
+    edit.text = "new"
+    assert edit.submit(local).command is .None
+    assert remove_queued(edit.target, local) is .Some(ServerCommand { body: .RemoveQueuedMessage { .. }, .. })
+    let .Some(command) = remove_queued(edit.target, local) else {
+        assert false
+        return
+    }
+    assert command.intent(local) is .Some(.Dispatch(_))
+    local.connection = .Reconnecting
+    assert remove_queued(edit.target, local) is .None
+}

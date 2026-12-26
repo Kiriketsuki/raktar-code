@@ -1,0 +1,79 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct PromotionIds {
+    pub thread_id: str,
+    pub message_id: str,
+    pub command_id: str,
+}
+
+@derive(Eq)
+pub struct Promotion {
+    pub draft: Draft,
+    pub command: raktar_messages.Command,
+    priv original: str,
+    priv thread: ThreadKey,
+}
+
+@derive(Eq)
+pub struct StartedThread {
+    pub route: Route,
+    pub text: str,
+}
+
+@derive(Eq)
+pub struct RejectedDraft {
+    pub draft: Draft,
+    pub copy: Option<str>,
+}
+
+pub fn start_draft(draft: Draft, ids: PromotionIds, input: ComposerInput) -> Option<Promotion> {
+    if !input.draft || input.machine.environment_id != draft.project.environment_id ||
+        draft.phase != .Saved || composer_action(input, draft.text) != .Send { return .None }
+    let .Some(choice) = draft.choice else { return .None }
+    let text = raktar_messages.trim_text(draft.text)
+    let title = first_title(text)
+    let command = raktar_messages.Command {
+        command_id: ids.command_id.clone(),
+        body: .CreateThread {
+            thread_id: .Some(ids.thread_id.clone()), project_id: draft.project.project_id.clone(),
+            title, provider_id: choice.provider_id.clone(), model: choice.model_id.clone(),
+            permission_mode: draft.permission_mode, work_style: .NormalWork,
+            first_message: .Some(raktar_messages.FirstMessage { message_id: .Some(ids.message_id.clone()), text }),
+        },
+    }
+    let next = draft.clone()
+    next.phase = .Promoting {
+        thread_id: ids.thread_id.clone(), message_id: ids.message_id.clone(), command_id: ids.command_id.clone(),
+    }
+    next.text = ""
+    let thread = ThreadKey { environment_id: draft.project.environment_id.clone(), thread_id: ids.thread_id.clone() }
+    .Some(Promotion { draft: next, command, thread, original: draft.text.clone() })
+}
+
+pub fn Promotion.saved_draft(start: Promotion) -> Draft {
+    let draft = start.draft.clone()
+    draft.text = start.original.clone()
+    draft
+}
+
+pub fn Promotion.persist(start: Promotion) -> ViewIntent {
+    .Persist(.SaveDraft(start.saved_draft()))
+}
+
+pub fn Promotion.after_save(start: Promotion, saved: bool) -> Option<ViewIntent> {
+    if !saved { return .None }
+    .Some(.Promote { environment_id: start.thread.environment_id.clone(), command: start.command.clone() })
+}
+
+pub fn Promotion.accept(start: Promotion, current: str) -> StartedThread {
+    StartedThread { route: start.thread.route(), text: current.clone() }
+}
+
+pub fn Promotion.reject(start: Promotion, current: str) -> RejectedDraft {
+    let result = failed_send(start.original, current)
+    let draft = start.draft.clone()
+    draft.phase = .Saved
+    draft.text = result.text
+    RejectedDraft { draft, copy: result.copy }
+}

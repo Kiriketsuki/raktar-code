@@ -1,0 +1,179 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum ReferenceSource { Inline, Markdown, Plain, CodeBlock }
+
+@derive(Eq)
+pub struct PathReference {
+    pub path: str,
+    pub line: Option<u64> = .None,
+}
+
+priv fn decimal(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn positive_number(text: str) -> Option<u64> {
+    if !decimal(text) { return .None }
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 { return .None }
+    .Some(n)
+}
+
+priv fn hash_line(value: str) -> Option<u64> {
+    if !value.starts_with("L") { return .None }
+    let parts = value[1..value.len()].clone().split("C")
+    if parts.len() > 2 || (parts.len() == 2 && positive_number(parts[1]) is .None) { return .None }
+    positive_number(parts[0])
+}
+
+priv fn parse_target(value: str, hash: bool) -> Option<u64> {
+    let delimiter = if !hash && value.contains(":") { ":" } else { "-" }
+    let parts = value.split(delimiter)
+    if parts.is_empty() || parts.len() > 2 { return .None }
+    if parts.len() == 2 {
+        let last = if hash { hash_line(parts[1]) } else { positive_number(parts[1]) }
+        if last is .None { return .None }
+    }
+    if hash { hash_line(parts[0]) } else { positive_number(parts[0]) }
+}
+
+priv fn split_target(text: str) -> Option<PathReference> {
+    let start = if drive_path(text) { 2u64 } else { 0u64 }
+    for i in start..text.len() {
+        let hash = text.byte(i) == '#'
+        if !hash && text.byte(i) != ':' { continue }
+        let line = parse_target(text[i + 1..text.len()], hash)
+        if line is .None { return .None }
+        return .Some(PathReference { path: text[0..i].clone(), line })
+    }
+    .Some(PathReference { path: text.clone() })
+}
+
+priv fn version_name(value: str) -> bool {
+    let name = if value.starts_with("v") || value.starts_with("V") { value[1..value.len()].clone() } else { value.clone() }
+    let parts = name.split(".")
+    if parts.len() < 2 { return false }
+    for part in parts {
+        if !decimal(part) { return false }
+    }
+    true
+}
+
+priv fn looks_like_host(value: str) -> bool {
+    let name = std.text.lower(value)
+    if name == "localhost" || name.starts_with("[") || version_name(name) { return true }
+    for ending in [".com", ".org", ".net", ".edu", ".io", ".dev", ".local", ".test", ".invalid", ".co", ".app"] {
+        if name.ends_with(ending) { return true }
+    }
+    false
+}
+
+priv fn known_folder(folder: str) -> bool {
+    for known in ["home", "opt", "tmp", "usr", "etc", "var", "root", "mnt", "src", "srv", "run",
+        "Users", "Volumes", "Applications", "private", "workspace", "workspaces", "media"] {
+        if folder == known { return true }
+    }
+    false
+}
+
+priv fn filename(name: str) -> bool {
+    for known in ["Makefile", "Dockerfile", "LICENSE", "README", "Gemfile", "Procfile", "Justfile", "CMakeLists.txt"] {
+        if name == known { return true }
+    }
+    let parts = name.split(".")
+    if parts.len() < 2 { return false }
+    let extension = parts[parts.len() - 1]
+    if extension.is_empty() { return false }
+    for c in extension.chars() {
+        if !std.text.is_alphanumeric(c) { return false }
+    }
+    true
+}
+
+priv fn bad_relative(path: str) -> bool {
+    if path.ends_with("/") { return true }
+    for sign in ["&", "'", ",", "!", "%", "="] {
+        if path.contains(sign) { return true }
+    }
+    false
+}
+
+priv fn allowed_path(reference: PathReference, source: ReferenceSource, windows: bool) -> bool {
+    let path = reference.path.replace("\\", "/")
+    if path.is_empty() || path.starts_with("$$") || path.contains("#") || path.contains("?") { return false }
+    let drive = drive_path(path)
+    if drive && (!windows || path.len() < 3 || path.byte(2) != '/') { return false }
+    if path.starts_with("//") && !windows { return false }
+    let parts = path.split("/")
+    for part in parts {
+        if part == "..." { return false }
+    }
+    let name = parts[parts.len() - 1]
+    if version_name(name) || path == "~" || path == "~/" || path == "./" || path == "../" ||
+        path == "/" || (drive && path.len() == 3) { return false }
+    if parts.len() == 1 && reference.line.is_some() && looks_like_host(name) { return false }
+    if parts.len() > 1 && looks_like_host(parts[0]) { return false }
+    let known = path.starts_with("/") && parts.len() > 2 && known_folder(parts[1])
+    if source is .Plain { return (known || drive) && (filename(name) || reference.line.is_some()) }
+    if drive || path.starts_with("~/") || relative_path(path) { return true }
+    if path.starts_with("/") { return known || filename(name) || reference.line.is_some() }
+    if bad_relative(path) { return false }
+    if source is .Markdown { return filename(name) || parts.len() > 1 }
+    filename(name) && (parts.len() > 1 || reference.line.is_some())
+}
+
+pub fn path_reference(value: str, source: ReferenceSource, windows: bool) -> Option<PathReference> {
+    if source is .CodeBlock || value.is_empty() { return .None }
+    for c in value.chars() {
+        if c < 32 || (source != .Markdown && std.text.is_whitespace(c)) { return .None }
+    }
+    let path = value.clone()
+    let file = source is .Markdown && std.text.lower(path).starts_with("file:")
+    if file {
+        let .Some(decoded) = decode_segment(path[5..path.len()]) else { return .None }
+        path = decoded.clone()
+        if path.starts_with("///") { path = path[2..path.len()].clone() }
+        if windows && path.starts_with("/") && drive_path(path[1..path.len()]) {
+            path = path[1..path.len()].clone()
+        }
+    }
+    let .Some(reference) = split_target(path) else { return .None }
+    if allowed_path(reference, source, windows) { return .Some(reference) }
+    if file && path.starts_with("/") && path.len() > 1 && !path.contains("?") &&
+        !path.contains("#") && !path.contains("/.../") { return .Some(reference) }
+    .None
+}
+
+priv fn unique_suffix(path: str, paths: Vec<PathReference>) -> str {
+    let full = path.replace("\\", "/")
+    let start = full.len()
+    while start > 0 {
+        start -= 1
+        if full.byte(start) != '/' { continue }
+        let suffix = full[start..full.len()].clone()
+        let duplicate = for other in paths {
+            let normalized = other.path.replace("\\", "/")
+            if normalized != full && (normalized.ends_with(suffix) ||
+                normalized == suffix[1..suffix.len()]) { break true }
+        } else { false }
+        if !duplicate { return full[start + 1..full.len()].clone() }
+    }
+    full
+}
+
+pub fn PathReference.link_label(reference: PathReference, words: str,
+    paths: Vec<PathReference>, windows: bool) -> str {
+    if !words.is_empty() && path_reference(words, .Markdown, windows) is .None { return words.clone() }
+    reference_label(reference, paths)
+}
+
+pub fn reference_label(reference: PathReference, paths: Vec<PathReference>) -> str {
+    let label = unique_suffix(reference.path, paths)
+    if reference.line is .Some(line) { return "$label:$line" }
+    label
+}

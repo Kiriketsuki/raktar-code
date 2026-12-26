@@ -1,0 +1,119 @@
+namespace raktar_view
+
+test "sidebar_uses_both_ids_and_orders_by_revival_then_thread_then_environment" {
+    let z = test_catalog("z")
+    let a = test_catalog("a")
+    let off = test_catalog("off")
+    off.environment.connection = .Off
+    z.environment.connection = .Reconnecting
+    z.threads.push(test_thread("z", "one", 1))
+    z.threads[1].revived_at = .Some(15)
+    z.threads.push(test_thread("gone", "one", 50))
+    z.threads[2].record.retired = true
+    z.threads[0].record.updated_at = 200
+    let rows = thread_rows([z, a, off], .None, [], 300)
+    assert rows.len() == 3 && rows[0].key.thread_id == "z"
+    assert rows[1].key.environment_id == "a" && rows[2].key.environment_id == "z"
+    assert rows[1].key.thread_id == rows[2].key.thread_id
+}
+
+test "working_rows_keep_pending_marks_during_reconnect_and_exclude_machine_from_speech" {
+    let catalog = test_catalog("local")
+    catalog.threads[0].record.status = .Preparing
+    catalog.threads[0].work_started = .Some(0)
+    let setup = thread_rows([catalog.clone()], .None, [], 62_000)
+    assert setup[0].label == "Setting up" && setup[0].time == "1m"
+    assert setup[0].project == "one" && setup[0].title == "Thread a"
+    assert setup[0].environment_name == "Machine local" && !setup[0].speech.contains("Machine")
+    catalog.threads[0].record.pending_request = .Some(raktar_messages.PendingRequest {
+        request_id: "req", kind: .Command, created_at: 0,
+    })
+    let pending = thread_rows([catalog.clone()], .None, [], 62_000)
+    assert pending[0].pending && pending[0].label.is_empty() && pending[0].time.is_empty()
+    catalog.environment.connection = .Reconnecting
+    let away = thread_rows([catalog], .None, [], 62_000)
+    assert away[0].pending && away[0].label == "Reconnecting"
+}
+
+test "compact_times_use_the_latest_known_activity_and_handle_clock_skew" {
+    assert elapsed_work(0, 59_999) == "59s"
+    assert elapsed_work(0, 60_000) == "1m"
+    assert elapsed_work(0, 3_720_000) == "1h 2m"
+    assert relative_time(100, 0) == "now"
+    assert relative_time(0, 59_999) == "now"
+    assert relative_time(0, 60_000) == "1m"
+    assert relative_time(0, 3_600_000) == "1h"
+    assert relative_time(0, 86_400_000) == "1d"
+    let row = test_thread("a", "one", 200)
+    assert latest_activity(row) == 200
+    row.latest_user_message = .Some(10)
+    row.run_requested = .Some(15)
+    row.run_started = .Some(22)
+    row.run_finished = .Some(20)
+    assert latest_activity(row) == 22
+}
+
+test "away_idle_rows_keep_unread_state_and_only_closed_composers_show_a_draft_mark" {
+    let local = test_catalog("local")
+    local.environment.connection = .Failed
+    local.threads[0].record.status = .Failed
+    local.threads[0].run_finished = .Some(20)
+    let text = ThreadText { key: test_key("a"), text: "unsent" }
+    let failed = thread_rows([local.clone()], .None, [text.clone()], 21)
+    assert failed[0].label == "Failed" && failed[0].draft_mark
+    local.threads[0].record.status = .Completed
+    local.threads[0].record.last_visit_at = .Some(10)
+    let done = thread_rows([local.clone()], .Some(test_key("a")), [text], 21)
+    assert done[0].label == "Done" && !done[0].draft_mark
+    local.threads[0].record.status = .Running
+    assert thread_rows([local], .None, [], 21)[0].label == "Offline"
+}
+
+test "rename_selects_the_title_and_checks_changes_scope_and_connection_at_commit" {
+    let local = test_environment("local")
+    let edit = RenameState.begin(test_key("a"), "Old", local)
+    let .Editing(field) = edit else {
+        assert false
+        return
+    }
+    assert field.text == "Old"
+    assert field.commit(" ", local) is .Blank
+    assert field.commit(" Old ", local) is .Closed
+    assert field.commit(" New ", local) is .Send(ServerCommand {
+        body: .RenameThread { thread_id: "a", title: "New" }, ..
+    })
+    local.scopes = .None
+    assert field.commit("New", local) is .Closed
+    assert RenameState.begin(test_key("a"), "Old", local) is .Closed
+    assert delete_thread(test_key("a"), "Title", local, false) is .Closed
+}
+
+test "delete_requires_confirmation_and_falls_back_only_in_the_same_project_and_machine" {
+    let local = test_catalog("local")
+    let remote = test_catalog("other")
+    assert delete_thread(test_key("a"), "Title", local.environment, true) is .Confirm { title: "Title", .. }
+    assert delete_thread(test_key("a"), "Title", local.environment, false) is .Send(ServerCommand {
+        body: .DeleteThread("a"), ..
+    })
+    local.threads.push(test_thread("b", "one", 5))
+    local.threads.push(test_thread("c", "one", 8))
+    local.threads[1].latest_person_message = .Some(8)
+    local.threads.push(test_thread("d", "two", 100))
+    local.threads.push(test_thread("e", "one", 200))
+    local.threads[4].record.retired = true
+    assert after_delete(test_key("a"), "one", [local, remote.clone()]) == test_key("c").route()
+    assert after_delete(test_key("a"), "one", [remote]) is .Home
+}
+
+test "new_thread_uses_an_open_project_then_the_saved_order_and_accepts_away_projects" {
+    let a = test_catalog("a")
+    let b = test_catalog("b")
+    b.environment.connection = .Failed
+    let entries = project_entries([a, b])
+    assert new_thread_target(entries, .Some(test_target("a")), [test_target("b")]) == .Some(test_target("a"))
+    assert new_thread_target(entries, .None, [test_target("b")]) == .Some(test_target("b"))
+    assert new_thread_target(entries, .None, []) == .Some(test_target("a"))
+    assert new_thread_target([], .None, []) is .None
+    assert sidebar_empty([], []) == "No projects yet"
+    assert sidebar_empty([], entries) == "No threads yet"
+}

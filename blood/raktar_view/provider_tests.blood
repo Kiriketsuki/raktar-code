@@ -1,0 +1,40 @@
+namespace raktar_view
+
+test "provider_settings_gate_configuration_and_checks_independently" {
+    let local = test_catalog("local")
+    local.threads[0].record.status = .Running
+    let read = provider_controls(local, "agent", false)
+    assert read.form && !read.edit && read.check && read.affected_runs == 1
+    local.environment.scopes = .Some(["providers-configure"])
+    let configure = provider_controls(local, "agent", true)
+    assert configure.edit && !configure.check
+    local.environment.connection = .Reconnecting
+    assert !provider_controls(local, "agent", false).form
+}
+
+test "stored_sensitive_variables_have_no_value_and_require_a_replacement_before_rename" {
+    let input = variable_field(.Sensitive { name: "PRIVATE", redacted: true })
+    assert input.redacted && input.sensitive && input.value.is_empty()
+    assert !input.can_relabel()
+    assert input.to_input() is .Some(raktar_messages.VariableInput { redacted: true, value: .None, .. })
+    let replacement = input.replace_value("example")
+    assert replacement.can_relabel() && !replacement.redacted
+    assert replacement.to_input() is .Some(raktar_messages.VariableInput { value: .Some("example"), .. })
+    let blank = VariableField {}
+    assert blank.sensitive && blank.to_input() is .None
+}
+
+test "provider_list_validation_marks_invalid_names_and_keeps_refused_edits" {
+    let edit = ProviderLists { variables: [VariableField { name: "9bad", value: "changed" }] }
+    assert edit.invalid_names().len() == 1 && edit.inputs() is .None
+    let clean = ProviderLists { variables: [VariableField {}, VariableField { name: " OK ", value: "" }] }
+    let .Some(inputs) = clean.inputs() else {
+        assert false
+        return
+    }
+    assert inputs.len() == 1 && inputs[0].name == "OK" && inputs[0].value == .Some("")
+    let failed = edit.saved(.Variables, .Some("Busy"))
+    assert failed.variables == edit.variables && failed.variable_failure == .Some("Busy")
+    let accepted = failed.saved(.Variables, .None)
+    assert accepted.variable_failure is .None
+}

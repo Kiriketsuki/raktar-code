@@ -1,0 +1,80 @@
+namespace raktar_view
+
+priv fn binding(chord: str, condition: Option<str>) -> raktar_messages.KeyboardBindingRule {
+    raktar_messages.KeyboardBindingRule { action: "new_thread", chord: chord.clone(), condition: condition.clone() }
+}
+
+test "binding_conflicts_compare_platform_modifiers_unicode_and_redundant_brackets" {
+    let a = binding("Primary+Shift+Ö", .Some("!terminal"))
+    let b = binding("shift+Control+ö", .Some(" (! (terminal)) "))
+    assert binding_conflict(a, b, .Windows)
+    assert !binding_conflict(a, b, .Mac)
+    assert binding_conflict(a, binding("Command+Shift+ö", .None), .Mac)
+    assert !binding_conflict(a, binding("Control+Shift+ö", .Some("terminal")), .Windows)
+}
+
+test "binding_conditions_keep_operand_order_and_precedence" {
+    let one = binding("Primary+N", .Some("a && (b || c)"))
+    let equal = binding("Control+N", .Some("((a) and ((b) or c))"))
+    assert binding_conflict(one, equal, .Linux)
+    assert !binding_conflict(one, binding("Control+N", .Some("a && b || c")), .Linux)
+    assert !binding_conflict(one, binding("Control+N", .Some("a && (c || b)")), .Linux)
+    assert !binding_conflict(one, binding("Control+N", .Some("a &&")), .Linux)
+}
+
+test "invalid_chords_and_overdeep_conditions_cannot_trigger_a_conflict" {
+    let valid = binding("Primary+N", .None)
+    assert !binding_conflict(valid, binding("Control+N+R", .None), .Windows)
+    assert !binding_conflict(valid, binding("Control+", .None), .Windows)
+    let deep = "${std.text.repeat("!", 65)}terminal"
+    assert !binding_conflict(valid, binding("Control+N", .Some(deep)), .Windows)
+    let nested = "${std.text.repeat("(", 65)}x${std.text.repeat(")", 65)}"
+    assert !binding_conflict(valid, binding("Control+N", .Some(nested)), .Windows)
+}
+
+test "recording_ignores_a_modifier_and_escape_restores_the_previous_binding" {
+    let old = binding("Primary+N", .Some("!terminal"))
+    let recording = ShortcutEdit.begin(old)
+    assert recording.press("Shift").recording
+    assert !recording.press("Escape").recording && !recording.press("Escape").save_enabled()
+    let changed = recording.press("Control+K")
+    assert changed.save_enabled() && changed.rule.condition == old.condition
+    assert !recording.press(" ").save_enabled()
+    assert reset_binding([binding("Primary+N", .Some("!terminal"))]).chord == "Primary+Shift+O"
+}
+
+test "a_reset_uses_the_first_missing_default_by_key_and_condition" {
+    let same = binding("primary+n", .Some(" !(terminal) "))
+    assert reset_binding([same.clone()]).chord == "Primary+Shift+O"
+    let other = binding("Shift+PRIMARY+o", .Some("not terminal"))
+    assert reset_binding([same.clone(), other]).chord == "Primary+N"
+    let different = binding("Primary+N", .None)
+    assert reset_binding([different]).chord == "Primary+N"
+    assert !ShortcutEdit.begin(same).press("Primary+N").save_enabled()
+}
+
+test "effective_bindings_replace_only_defaults_of_the_saved_action_and_keep_the_tail" {
+    let saved = binding("Control+K", .None)
+    let active = effective_bindings([saved.clone()])
+    assert active.len() == 5 && active[4] == saved
+    let many: Vec<raktar_messages.KeyboardBindingRule> = []
+    for i in 0..256 { many.push(binding("Key$i", .None)) }
+    let trimmed = effective_bindings(many)
+    assert trimmed.len() == 256 && trimmed[0].chord == "Key0" && trimmed[255].chord == "Key255"
+}
+
+test "the_last_fitting_rule_wins_and_modals_block_thread_shortcuts" {
+    let rules = default_bindings()
+    assert rules.len() == 6
+    let input = ShortcutContext { platform: .Windows }
+    assert resolve_shortcut(rules, "Control+n", input) == .Some("new_thread")
+    input.terminal = true
+    assert resolve_shortcut(rules, "Control+n", input) is .None
+    input.terminal = false
+    input.settings = true
+    assert resolve_shortcut(rules, "Control+n", input) is .None
+    assert resolve_shortcut(rules, "Control+b", input) == .Some("sidebar_show_hide")
+    input.settings = false
+    rules.push(raktar_messages.KeyboardBindingRule { action: "work_panel_show_hide", chord: "Control+N" })
+    assert resolve_shortcut(rules, "Control+n", input) == .Some("work_panel_show_hide")
+}

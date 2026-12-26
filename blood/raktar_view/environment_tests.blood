@@ -1,0 +1,91 @@
+namespace raktar_view
+
+test "connection_banners_delay_temporary_states_and_show_off_or_failed_at_once" {
+    let machine = test_environment("far")
+    let input = ConnectionTiming { disconnected_at: 100, selected_at: 100, now: 2_099 }
+    assert connection_banner(machine, input) is .None
+    machine.connection = .Connecting
+    assert connection_banner(machine, input) is .None
+    input.now = 2_100
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: false, .. })
+    input.now = 20_100
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: true, .. })
+    input.selected_at = 19_000
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: false, .. })
+    machine.connection = .Failed
+    input.now = 100
+    assert connection_banner(machine, input) is .Some(_)
+    machine.connection = .Off
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { retry: .SwitchOn, .. })
+}
+
+test "a_local_revocation_asks_for_restart_and_never_offers_disconnect" {
+    let local = test_environment("local")
+    local.connection = .Failed
+    let input = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 90_000, reason: .Some(.Revoked) }
+    let banner = connection_banner(local, input)
+    assert banner is .Some(ConnectionBanner { disconnect: false, retry: .Restart, .. })
+    assert !failure_help(.Revoked, true).contains("invitation")
+    assert failure_help(.Revoked, false).contains("invitation")
+}
+
+test "disconnect_completion_returns_home_only_if_the_same_thread_is_still_open" {
+    let current = test_key("a")
+    assert after_disconnect(current, current.route(), true) == Route.Home
+    assert after_disconnect(current, test_key("b").route(), true) == test_key("b").route()
+    assert after_disconnect(current, current.route(), false) == current.route()
+}
+
+test "the_environment_page_skips_local_and_preserves_insertion_order_within_pin_groups" {
+    let local = EnvironmentEntry { machine: test_environment("local") }
+    let b = EnvironmentEntry { machine: test_environment("b") }
+    let a = EnvironmentEntry { machine: test_environment("a") }
+    let c = EnvironmentEntry { machine: test_environment("c"), removing: true }
+    c.machine.pinned = true
+    a.machine.connection = .Off
+    let rows = environment_rows([local, b, a, c], 0)
+    assert rows.len() == 3 && rows[0].environment_id == "c" && !rows[0].controls_enabled
+    assert rows[1].environment_id == "b" && rows[2].dimmed
+    assert rows[0].group == .Pinned && rows[1].group == .Remaining
+}
+
+test "route_marks_and_removal_respect_the_live_and_last_saved_routes" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "https://first", kind: .Public, refused: true },
+            RouteEntry { address: "https://second", kind: .Public, reported: true, active: true },
+        ],
+    }
+    let row = environment_rows([entry.clone()], 0)
+    assert row[0].subtitle == "second" && row[0].routes.len() == 2
+    assert row[0].routes[0].refused && !row[0].routes[0].can_remove
+    assert row[0].routes[1].active && !row[0].routes[1].can_remove
+    entry.routes.push(RouteEntry { address: "https://third", kind: .Public })
+    entry.machine.connection = .Failed
+    let failed = environment_rows([entry], 0)
+    assert failed[0].routes[0].can_remove && !failed[0].routes[0].refused
+}
+
+test "rename_needs_a_distinct_trimmed_name_a_ready_session_and_permission" {
+    let machine = test_environment("far")
+    assert rename_environment(machine, "Name", false) is .NoScope
+    machine.scopes = .Some(["settings-update"])
+    assert rename_environment(machine, " Machine far ", false) is .Unchanged
+    assert rename_environment(machine, " New ", false) == .Ready("New")
+    assert rename_environment(machine, std.text.repeat("x", 65), false) is .TooLong
+    assert rename_environment(machine, "New", true) is .Busy
+    machine.connection = .Reconnecting
+    assert rename_environment(machine, "New", false) is .Offline
+}
+
+test "failure_details_show_attempt_and_seconds_and_do_not_invent_unknown_facts" {
+    let machine = test_environment("far")
+    machine.connection = .Reconnecting
+    machine.failed_attempts = 3
+    let failure = ConnectionFailure { reason: .NoAnswer, retry_at: .Some(5_001), http_status: .Some(503) }
+    let details = failure_details(machine, failure, 3_000)
+    assert details.retry_seconds == .Some(3) && details.attempt == 3
+    assert details.copy.contains("Machine far") && details.copy.contains("503")
+    assert details.copy.contains("server") && !details.copy.contains("Version")
+}

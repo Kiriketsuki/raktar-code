@@ -1,0 +1,83 @@
+namespace raktar_view
+
+test "path_line_formats_extract_the_first_line_without_the_range_or_column" {
+    for suffix in [":12", ":12:3", ":12-20", "#L12", "#L12-L20", "#L12C5", "#L12C5-L14C2"] {
+        let reference = path_reference("src/file.rs$suffix", .Inline, false)
+        assert reference == .Some(PathReference { path: "src/file.rs", line: .Some(12) })
+    }
+    assert path_reference("Makefile:3", .Inline, false) is .Some(PathReference { line: .Some(3), .. })
+    assert path_reference("C:\\src\\file.rs:9:2", .Inline, true) is .Some(PathReference { line: .Some(9), .. })
+    assert path_reference("C:\\src\\file.rs", .Inline, false) is .None
+}
+
+test "path_rejections_keep_versions_addresses_placeholders_and_roots_inert" {
+    for value in ["src/with spaces.txt", "example.com:8080", "localhost:3000", "127.0.0.1:443",
+        "https://site/file.md", "1.2.3", "doc/v1.2.3", "$$HOME/a.txt", "src/a?b.rs", "dir#tag/a.rs",
+        "src/.../a.rs", "/", "~/", "../", "C:\\", "folder/a=b.txt", "src/a.txt/", "./", "main.rs",
+        "src/file.rs:0", "src/file.rs:1:2:3", "src/file.rs#L1C", "src/file.rs#L2foo"] {
+        assert path_reference(value, .Inline, true) is .None
+    }
+}
+
+test "reference_context_changes_which_filenames_and_paths_qualify" {
+    assert path_reference("./notes", .Inline, false) is .Some(_)
+    assert path_reference("src/file.rs", .Inline, false) is .Some(_)
+    assert path_reference("/tmp/report.md", .Plain, false) is .Some(_)
+    assert path_reference("/fiction/report.md", .Plain, false) is .None
+    assert path_reference("/fiction/report.md", .Inline, false) is .Some(_)
+    assert path_reference("/tmp/report.md", .CodeBlock, false) is .None
+    assert path_reference("src/file.rs", .Plain, false) is .None
+    assert path_reference("notes.md", .Markdown, false) is .Some(_)
+    assert path_reference("folder/with spaces", .Markdown, false) is .Some(_)
+    assert path_reference("file:///home/me/a.txt", .Markdown, false) is .Some(PathReference {
+        path: "/home/me/a.txt", ..
+    })
+}
+
+test "duplicate_names_show_the_shortest_unique_folder_suffix" {
+    let left = PathReference { path: "a/src/main.rs", line: .Some(3) }
+    let right = PathReference { path: "b/src/main.rs" }
+    let paths: Vec<PathReference> = [left.clone(), right.clone()]
+    assert reference_label(left, paths) == "a/src/main.rs:3"
+    assert reference_label(right, paths) == "b/src/main.rs"
+    assert reference_label(left, [left.clone()]) == "main.rs:3"
+    assert reference_label(left, [left.clone(), left.clone()]) == "main.rs:3"
+}
+
+test "only_web_links_can_ask_to_open_a_browser" {
+    assert classify_link("https://host/a", false) == .Web("https://host/a")
+    assert classify_link("HTTP://host", false) is .Web(_)
+    for address in ["mailto:person", "irc:room", "ircs:room", "xmpp:chat", "#part", "plain"] {
+        assert classify_link(address, false) is .Inert
+    }
+    for address in ["javascript:run()", "data:text/plain,payload", "custom:read", "https:\nother"] {
+        assert classify_link(address, false) is .Text
+    }
+    assert classify_link("docs/guide.md", false) is .File(_)
+    assert classify_link("file:///tmp/report.md", false) is .File(_)
+}
+
+test "a_thread_link_uses_a_title_or_a_machine_specific_hint" {
+    let key = test_key("a")
+    let address = thread_address(key)
+    assert classify_link(address, false) == .Thread(key.clone())
+    let known = thread_link(key, "local", "words", [test_catalog("local")])
+    assert known.title == "Thread a" && known.hint is .None && known.open == .Some(key.clone())
+    assert thread_link(key, "local", "words", []).hint == .Some(.Missing)
+    let unknown = thread_link(key, "remote", "words", [])
+    assert unknown.hint == .Some(.OtherMachine) && unknown.open is .None
+    assert classify_link("raktar://thread/one", false) is .Text
+}
+
+test "code_fences_prefer_the_first_nonempty_named_field_over_a_filename_token" {
+    assert fence_info("") == FenceInfo { language: "text" }
+    assert fence_info("rust lib.rs file=src/main.rs").title == .Some("src/main.rs")
+    assert fence_info("rust title='   ' FILENAME=\"name with spaces.rs\" file=no").title == .Some("name with spaces.rs")
+    assert fence_info("rust ./src/lib.rs").title == .Some("./src/lib.rs")
+    assert fence_info("rust ../lib.rs").title == .Some("../lib.rs")
+    assert fence_info("rust /src/lib.rs").title is .None
+    assert fence_info("rust src\\lib.rs").title is .None
+    assert fence_info("src/main.rs") == FenceInfo { language: "src/main.rs" }
+    assert fence_info("rust x@2.rs title='first' file=last").title == .Some("first")
+    assert code_to_copy("first\nsecond\r\n") == "first\nsecond"
+}

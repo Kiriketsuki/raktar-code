@@ -1,0 +1,41 @@
+namespace raktar_view
+
+test "thread_links_escape_each_identifier_once_and_require_two_valid_segments" {
+    let key = ThreadKey { environment_id: "a/b %", thread_id: "字?x#2" }
+    let address = thread_address(key)
+    assert address == "raktar://thread/a%2Fb%20%25/%E5%AD%97%3Fx%232"
+    assert classify_link(address, false) == .Thread(key.clone())
+    assert classify_link("raktar://thread/far/a%252Fb", false) == .Thread(ThreadKey {
+        environment_id: "far", thread_id: "a%2Fb",
+    })
+    for value in ["one/%", "one/%0", "one/%GG", "one/%00", "one/%FE", "one/%20", "one/a/b", "one/a?b"] {
+        assert classify_link("$THREAD_ADDRESS_PREFIX$value", false) is .Text
+    }
+}
+
+test "plain_absolute_files_with_a_line_target_can_end_without_an_extension" {
+    assert path_reference("/opt/app/script:23", .Plain, false) is .Some(PathReference { line: .Some(23), .. })
+    assert path_reference("C:\\work\\build:9", .Plain, true) is .Some(PathReference { line: .Some(9), .. })
+    assert path_reference("src/app:23", .Plain, false) is .None
+    assert path_reference("file:///home/me/report%20one.txt#L7", .Markdown, false) ==
+        .Some(PathReference { path: "/home/me/report one.txt", line: .Some(7) })
+    assert path_reference("file:///home/me/a%00.txt", .Markdown, false) is .None
+    assert path_reference("C:/", .Markdown, true) is .None
+    assert path_reference("/tmp/...", .Inline, false) is .None
+}
+
+test "an_origin_ignores_nested_links_in_its_path_or_query_and_checks_address_literals" {
+    assert environment_origin("host/join?next=http://other") == .Some("https://host")
+    assert environment_origin("http://[2001:db8::1]:4321") == .Some("http://[2001:db8::1]:4321")
+    assert environment_origin("[::ffff:192.0.2.4]") == .Some("https://[::ffff:192.0.2.4]")
+    for bad in ["[:::]", "[1:2:3]", "[::1::2]", "[12345::1]", "[::ffff:192.0.2.300]", "999.2.3.4", "host:0"] {
+        assert environment_origin(bad) is .None
+    }
+}
+
+test "a_file_reference_keeps_descriptive_link_words_and_uses_a_path_label_for_path_words" {
+    let file = PathReference { path: "/work/src/lib.blood", line: .Some(7) }
+    assert file.link_label("Read the file", [], false) == "Read the file"
+    assert file.link_label("lib.blood", [], false) == "lib.blood:7"
+    assert file.link_label("", [], false) == "lib.blood:7"
+}

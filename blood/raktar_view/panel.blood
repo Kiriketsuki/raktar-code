@@ -1,0 +1,185 @@
+namespace raktar_view
+
+pub fn WorkPanelState.toggle(state: WorkPanelState, project_open: bool) -> WorkPanelState {
+    let next = state.clone()
+    if project_open { next.open = !next.open }
+    next
+}
+
+pub fn WorkPanelState.reveal(state: WorkPanelState, machine: Environment) -> PanelUpdate {
+    if state.key.environment_id != machine.environment_id { return PanelUpdate { state: state.clone() } }
+    if state.active_tab is .Some(index) { return state.activate(index, machine) }
+    let next = state.clone()
+    next.open = true
+    PanelUpdate { state: next, focus: .Panel }
+}
+
+priv fn request_preview(state: WorkPanelState, tab: PreviewTab,
+    machine: Environment) -> (PanelTab, Option<PanelRead>) {
+    let file = tab.clone()
+    if !machine.has_scope(FILES_READ) {
+        file.state = .ScopeDenied
+        file.pending = .None
+        return (PanelTab.Preview(file), Option.None)
+    }
+    if machine.connection != .Connected {
+        if !(file.state is .Loaded { .. } | .Empty) { file.state = .Failed("No connection") }
+        file.pending = .None
+        return (PanelTab.Preview(file), Option.None)
+    }
+    if !(file.state is .Loaded { .. } | .Empty) { file.state = .Loading }
+    file.pending = .Some(state.generation)
+    let read = PanelRead.Preview {
+        key: state.key.clone(), generation: state.generation, path: file.path.clone(), folder: state.folder.clone(),
+    }
+    (PanelTab.Preview(file), Option.Some(read))
+}
+
+priv fn request_diff(state: WorkPanelState, tab: DiffTab,
+    machine: Environment) -> (PanelTab, Option<PanelRead>) {
+    let diff = tab.clone()
+    if !machine.has_scope(FILES_READ) {
+        diff.state = .ScopeDenied
+        diff.pending = .None
+        return (PanelTab.Diff(diff), Option.None)
+    }
+    if machine.connection != .Connected {
+        diff.state = .Failed("No connection")
+        diff.pending = .None
+        return (PanelTab.Diff(diff), Option.None)
+    }
+    diff.state = .Loading
+    diff.pending = .Some(state.generation)
+    let read = PanelRead.Diff {
+        key: state.key.clone(), generation: state.generation, path: diff.path.clone(), folder: state.folder.clone(),
+        ignore_whitespace: diff.ignore_whitespace,
+    }
+    (PanelTab.Diff(diff), Option.Some(read))
+}
+
+pub fn WorkPanelState.permissions(state: WorkPanelState, machine: Environment) -> PanelUpdate {
+    let next = state.clone()
+    if state.key.environment_id != machine.environment_id { return PanelUpdate { state: next } }
+    if !machine.has_scope(FILES_READ) {
+        for i in 0..state.tabs.len() {
+            next.tabs[i] = match state.tabs[i] {
+                .Preview(tab) => request_preview(state, tab, machine).0,
+                .Diff(tab) => request_diff(state, tab, machine).0,
+            }
+        }
+    } else if state.open && state.active_tab is .Some(i) && i < state.tabs.len() {
+        let denied = match state.tabs[i] {
+            .Preview(tab) => tab.state is .ScopeDenied,
+            .Diff(tab) => tab.state is .ScopeDenied,
+        }
+        if denied { return state.activate(i, machine) }
+    }
+    PanelUpdate { state: next }
+}
+
+pub fn WorkPanelState.activate(state: WorkPanelState, index: u64, machine: Environment) -> PanelUpdate {
+    let next = state.clone()
+    if index >= state.tabs.len() || state.key.environment_id != machine.environment_id {
+        return PanelUpdate { state: next }
+    }
+    next.active_tab = .Some(index)
+    next.open = true
+    next.generation += 1
+    let request = match state.tabs[index] {
+        .Preview(tab) => request_preview(next, tab, machine),
+        .Diff(tab) => request_diff(next, tab, machine),
+    }
+    next.tabs[index] = request.0
+    PanelUpdate { state: next, read: request.1, focus: .Panel }
+}
+
+pub fn WorkPanelState.preview(state: WorkPanelState, target: PathReference, machine: Environment) -> PanelUpdate {
+    if target.path.is_empty() || state.key.environment_id != machine.environment_id {
+        return PanelUpdate { state: state.clone() }
+    }
+    let next = state.clone()
+    for i in 0..state.tabs.len() {
+        if state.tabs[i] is .Preview(tab) && tab.path == target.path {
+            let file = tab.clone()
+            file.line = target.line
+            next.tabs[i] = .Preview(file)
+            return next.activate(i, machine)
+        }
+    }
+    next.tabs.push(.Preview(PreviewTab { path: target.path.clone(), line: target.line }))
+    next.activate(state.tabs.len(), machine)
+}
+
+pub fn WorkPanelState.diff(state: WorkPanelState, file: str, machine: Environment) -> PanelUpdate {
+    if file.is_empty() || state.key.environment_id != machine.environment_id {
+        return PanelUpdate { state: state.clone() }
+    }
+    let flavor = platform_path(machine.windows)
+    let path = if std.path.is_abs_in(flavor, file) { file.clone() } else { std.path.join_in(flavor, state.folder, file) }
+    let next = state.clone()
+    for i in 0..state.tabs.len() {
+        if state.tabs[i] is .Diff(old) {
+            let tab = old.clone()
+            tab.path = path
+            tab.body_open = true
+            next.tabs[i] = .Diff(tab)
+            return next.activate(i, machine)
+        }
+    }
+    next.tabs.push(.Diff(DiffTab { path }))
+    next.activate(state.tabs.len(), machine)
+}
+
+pub fn WorkPanelState.close(state: WorkPanelState, index: u64, machine: Environment) -> PanelUpdate {
+    if index >= state.tabs.len() || state.key.environment_id != machine.environment_id {
+        return PanelUpdate { state: state.clone() }
+    }
+    let next = state.clone()
+    next.tabs = []
+    for i in 0..state.tabs.len() {
+        if i != index { next.tabs.push(state.tabs[i].clone()) }
+    }
+    if next.tabs.is_empty() {
+        next.open = false
+        next.active_tab = .None
+        return PanelUpdate { state: next, focus: .Composer }
+    }
+    let active = state.active_tab ?? 0
+    if active == index { return next.activate(std.num.min(index, next.tabs.len() - 1), machine) }
+    if active > index { next.active_tab = .Some(active - 1) }
+    PanelUpdate { state: next }
+}
+
+pub fn WorkPanelState.close_shortcut(state: WorkPanelState, input: PanelShortcut, machine: Environment) -> PanelUpdate {
+    if state.open && !input.terminal && !input.repeat && !input.popup && state.active_tab is .Some(index) {
+        return state.close(index, machine)
+    }
+    PanelUpdate { state: state.clone() }
+}
+
+pub fn WorkPanelState.toggle_option(state: WorkPanelState, option: PanelOption, machine: Environment) -> PanelUpdate {
+    let next = state.clone()
+    let .Some(i) = state.active_tab else { return PanelUpdate { state: next } }
+    if i >= state.tabs.len() || state.key.environment_id != machine.environment_id {
+        return PanelUpdate { state: next }
+    }
+    match state.tabs[i] {
+        .Preview(file) => {
+            let tab = file.clone()
+            if option is .Wrap { tab.wrap = !tab.wrap }
+            next.tabs[i] = .Preview(tab)
+        },
+        .Diff(diff) => {
+            let tab = diff.clone()
+            match option {
+                .Wrap => tab.wrap = !tab.wrap,
+                .Split => tab.split = !tab.split,
+                .Body => tab.body_open = !tab.body_open,
+                .IgnoreWhitespace => tab.ignore_whitespace = !tab.ignore_whitespace,
+            }
+            next.tabs[i] = .Diff(tab)
+            if option is .IgnoreWhitespace { return next.activate(i, machine) }
+        },
+    }
+    PanelUpdate { state: next }
+}

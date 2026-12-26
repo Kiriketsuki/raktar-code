@@ -1,0 +1,129 @@
+namespace raktar_view
+
+pub const SIDEBAR_WIDTH: u64 = 256
+pub const SIDEBAR_INLINE_MIN_WIDTH: u64 = 768
+pub const SIDEBAR_OVERLAY_RIGHT_GAP: u64 = 12
+
+@derive(Copy, Eq)
+pub struct SidebarState {
+    pub inline_open: bool = true,
+    pub overlay_open: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum SidebarLayout {
+    Hidden,
+    Inline { open: bool, width: u64 },
+    Overlay { open: bool, width: u64 },
+}
+
+pub fn SidebarState.layout(state: SidebarState, width: u64, available: bool) -> SidebarLayout {
+    if !available { return .Hidden }
+    if width < SIDEBAR_INLINE_MIN_WIDTH {
+        return .Overlay { open: state.overlay_open, width: width.saturating_sub(SIDEBAR_OVERLAY_RIGHT_GAP) }
+    }
+    .Inline { open: state.inline_open, width: SIDEBAR_WIDTH }
+}
+
+pub fn SidebarState.show_control(state: SidebarState, width: u64, available: bool) -> bool {
+    available && (width >= SIDEBAR_INLINE_MIN_WIDTH || !state.overlay_open)
+}
+
+pub fn SidebarState.toggle(state: SidebarState, width: u64, available: bool) -> SidebarState {
+    if !available { return state }
+    if width < SIDEBAR_INLINE_MIN_WIDTH {
+        return SidebarState { overlay_open: !state.overlay_open, ..state }
+    }
+    SidebarState { inline_open: !state.inline_open }
+}
+
+pub fn SidebarState.close_overlay(state: SidebarState) -> SidebarState {
+    SidebarState { inline_open: state.inline_open }
+}
+
+@derive(Copy, Eq)
+pub enum FocusTarget { Other, Composer, Editable, Terminal, WorkPanel }
+
+@derive(Copy, Eq)
+pub struct EscapeContext {
+    pub composing: bool = false,
+    pub recording: bool = false,
+    pub popup: bool = false,
+    pub search_text: bool = false,
+    pub search_overlay: bool = false,
+    pub settings: bool = false,
+    pub sidebar_overlay: bool = false,
+    pub work_overlay: bool = false,
+    pub focus: FocusTarget = .Other,
+    pub composer_empty: bool = false,
+    pub can_stop: bool = false,
+    pub repeat: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum EscapeAction {
+    Composition, Recording, Popup, ClearSearch, CloseSearch, Settings, Sidebar, WorkPanel, Stop, Ignore,
+}
+
+pub fn escape_action(input: EscapeContext) -> EscapeAction {
+    if input.composing { return .Composition }
+    if input.repeat { return .Ignore }
+    if input.recording { return .Recording }
+    if input.popup { return .Popup }
+    if input.search_text { return .ClearSearch }
+    if input.search_overlay { return .CloseSearch }
+    if input.settings { return .Settings }
+    if input.sidebar_overlay { return .Sidebar }
+    if input.work_overlay { return .WorkPanel }
+    if !input.can_stop { return .Ignore }
+    if input.focus is .Other || (input.focus is .Composer && input.composer_empty) { return .Stop }
+    .Ignore
+}
+
+@derive(Eq)
+pub struct FocusControl {
+    pub id: str,
+    pub enabled: bool = true,
+    pub modal: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum TabDirection { Forward, Backward }
+
+@derive(Copy, Eq)
+pub enum FocusArea { Main, Modal, Timeline }
+
+pub fn tab_focus(controls: Vec<FocusControl>, current: str, direction: TabDirection, modal: bool) -> Option<str> {
+    let reverse = direction is .Backward
+    let count = controls.len()
+    if count == 0 { return .None }
+    let index = if reverse { 0u64 } else { count - 1 }
+    for i in 0..count {
+        if controls[i].id == current { index = i }
+    }
+    for _ in 0..count {
+        index = if reverse { (index + count - 1) % count } else { (index + 1) % count }
+        let target = controls[index]
+        if target.enabled && target.modal == modal { return .Some(target.id.clone()) }
+    }
+    .None
+}
+
+pub fn restore_focus(controls: Vec<FocusControl>, current: str, old_index: u64,
+    area: FocusArea) -> Option<str> {
+    let modal = area is .Modal
+    let nearest: Option<str> = .None
+    let distance = std.u64.MAX
+    for i in 0..controls.len() {
+        let target = controls[i]
+        if !target.enabled || target.modal != modal { continue }
+        if target.id == current { return .Some(current.clone()) }
+        let delta = if i < old_index { old_index - i } else { i - old_index }
+        if delta <= distance {
+            nearest = .Some(target.id.clone())
+            distance = delta
+        }
+    }
+    if area is .Timeline { return .Some("composer") }
+    nearest
+}

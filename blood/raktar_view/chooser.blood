@@ -1,0 +1,99 @@
+namespace raktar_view
+
+pub const DEFAULT_MODEL_ID: str = "default"
+
+@derive(Eq)
+pub struct ProviderOption {
+    pub provider_id: str,
+    pub name: str,
+    pub status: raktar_messages.ProviderStatus,
+    pub sign_in: raktar_messages.SignInStatus = .Unknown,
+    pub message: str = "",
+    pub models: Vec<raktar_messages.ModelEntry> = [],
+}
+
+pub fn provider_option(name: str, check: raktar_messages.ProviderCheckResult) -> ProviderOption {
+    ProviderOption {
+        provider_id: check.provider_id.clone(), name: name.clone(), status: check.status,
+        sign_in: check.sign_in_status, message: check.message.clone() ?? "", models: check.models.clone(),
+    }
+}
+
+@derive(Eq)
+pub struct AgentNotice {
+    pub environment_id: str,
+    pub provider_id: str,
+    pub status: raktar_messages.ProviderStatus,
+    pub sign_in: raktar_messages.SignInStatus,
+    pub message: str,
+}
+
+pub fn ProviderOption.notice(provider: ProviderOption, environment_id: str,
+    dismissed: Option<AgentNotice>) -> Option<AgentNotice> {
+    if provider.status is .Ready | .Disabled { return .None }
+    let notice = AgentNotice {
+        environment_id: environment_id.clone(), provider_id: provider.provider_id.clone(),
+        status: provider.status, sign_in: provider.sign_in, message: provider.message.clone(),
+    }
+    if dismissed is .Some(old) && old == notice { return .None }
+    .Some(notice)
+}
+
+@derive(Copy, Eq)
+pub enum ChoiceSource { Draft, Chosen, Started }
+
+@derive(Eq)
+pub struct ModelChooser {
+    pub provider: ProviderOption,
+    pub choice: ModelChoice,
+    pub unavailable: bool,
+    pub read_only: bool,
+}
+
+@derive(Eq)
+pub enum ChooserState { Loading, Setup, Active(ModelChooser) }
+
+pub fn default_model(models: Vec<raktar_messages.ModelEntry>) -> Option<str> {
+    for model in models {
+        if model.is_default { return .Some(model.id.clone()) }
+    }
+    if models.is_empty() { return .None }
+    .Some(models[0].id.clone())
+}
+
+pub fn inherited_choice(open: Option<ModelChoice>, last: Option<ModelChoice>) -> Option<ModelChoice> {
+    if open is .Some(_) { return open.clone() }
+    last.clone()
+}
+
+priv fn chooser_for(provider: ProviderOption, choice: Option<ModelChoice>, source: ChoiceSource) -> ChooserState {
+    let model_id = match choice {
+        .Some(saved) if saved.provider_id == provider.provider_id &&
+            (saved.model_id != DEFAULT_MODEL_ID || source is .Started) => saved.model_id.clone(),
+        _ => default_model(provider.models) ?? DEFAULT_MODEL_ID,
+    }
+    let unavailable = for model in provider.models {
+        if model.id == model_id { break false }
+    } else { true }
+    let selected = ModelChoice { provider_id: provider.provider_id.clone(), model_id }
+    .Active(ModelChooser { provider: provider.clone(), choice: selected, unavailable, read_only: source is .Started })
+}
+
+pub fn choose_model(options: Option<Vec<ProviderOption>>, choice: Option<ModelChoice>,
+    source: ChoiceSource) -> ChooserState {
+    let .Some(providers) = options else { return .Loading }
+    if choice is .Some(saved) {
+        for provider in providers {
+            if provider.provider_id != saved.provider_id { continue }
+            if source is .Started || (provider.status != .Disabled &&
+                (provider.status != .Error || source is .Chosen)) {
+                return chooser_for(provider, choice, source)
+            }
+        }
+    }
+    if source is .Started { return .Setup }
+    for provider in providers {
+        if provider.status is .Warning | .Ready { return chooser_for(provider, .None, source) }
+    }
+    .Setup
+}

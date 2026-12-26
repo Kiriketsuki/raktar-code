@@ -1,0 +1,60 @@
+namespace raktar_view
+
+test "origins_map_socket_schemes_default_to_https_and_drop_extra_url_components" {
+    assert environment_origin(" ws://Machine:8080/path?q=a#x ") == .Some("http://machine:8080")
+    assert environment_origin("wss://host:443/path") == .Some("https://host")
+    assert environment_origin("machine:9090/join") == .Some("https://machine:9090")
+    assert environment_origin("http://127.0.0.1:80") == .Some("http://127.0.0.1")
+    assert environment_origin("https://[::1]:4210") == .Some("https://[::1]:4210")
+    for bad in ["", "https://", "ssh://host", "host:not-a-port", "host:65536", "a b", "a@host", "https://:80"] {
+        assert environment_origin(bad) is .None
+    }
+}
+
+test "join_links_keep_the_code_in_the_fragment_only" {
+    let code = "sample"
+    assert invitation_link("wss://host:7000/extra", code) == .Some("https://host:7000/join#code=sample")
+    assert parse_invitation("  host/join#code=sample  ") == .Some(InvitationLink {
+        origin: "https://host", code: "sample",
+    })
+    assert parse_invitation("host/join?code=sample") is .None
+    assert parse_invitation("host/join#other=sample") is .None
+    assert parse_invitation("host/join#code=") is .None
+    assert invitation_link("host", "") is .None
+}
+
+test "join_preflight_tests_secure_storage_then_address_then_code_then_address_form" {
+    let dialog = JoinDialog {}
+    assert dialog.check(false) is .NoStorage
+    assert dialog.check(true) is .MissingAddress
+    dialog.address = "bad address"
+    assert dialog.check(true) is .MissingCode
+    dialog.code = "sample"
+    assert dialog.check(true) is .InvalidAddress
+    let filled = dialog.paste("ws://host/join#code=example")
+    assert filled.address == "http://host" && filled.code == "example"
+    assert filled.check(true) is .ReadCard(_)
+}
+
+test "an_identity_mismatch_or_local_card_stops_a_join_before_submission" {
+    let saved = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [RouteEntry { address: "https://host/", kind: .Public }],
+    }
+    assert join_identity("local", "local", .None, "https://host", []) is .Local
+    assert join_identity("other", "local", .Some("far"), "https://host", []) is .DifferentMachine
+    assert join_identity("far", "local", .None, "https://next", [saved.clone()]) is .AlreadySaved
+    assert join_identity("far", "local", .None, "https://HOST:443", [saved]) is .ReplaceRoute
+    assert join_identity("far", "local", .Some("far"), "https://next", []) is .AddRoute
+}
+
+test "closing_the_add_dialog_keeps_a_running_call_and_hides_only_its_success_notice" {
+    let dialog = JoinDialog { address: "host", code: "sample", busy: true }
+    let dismissed = dialog.close()
+    assert dismissed.busy && !dismissed.open
+    assert !dismissed.finish(.None).notify
+    let failure = dialog.finish(.Some("No answer"))
+    assert failure.notify && failure.dialog.open && !failure.dialog.busy
+    assert failure.dialog.address == "host" && failure.dialog.code == "sample"
+    assert dismissed.finish(.Some("No answer")).notify
+}

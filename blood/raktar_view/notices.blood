@@ -1,0 +1,83 @@
+namespace raktar_view
+
+pub const MAX_VISIBLE_NOTICES: u64 = 3
+pub const NOTICE_TIMEOUT_MS: u64 = 5_000
+pub const COPIED_MS: u64 = 2_000
+pub const NOTICE_MAX_WIDTH: u64 = 360
+
+@derive(Eq)
+pub enum NoticeCopy {
+    None,
+    Reason(str),
+    UnsentText(str),
+}
+
+@derive(Eq)
+pub struct Notice {
+    pub id: str,
+    pub message: str,
+    pub persistent: bool = false,
+    pub remaining_ms: u64 = NOTICE_TIMEOUT_MS,
+    pub copy: NoticeCopy = .None,
+    pub copied_ms: u64 = 0,
+}
+
+@derive(Eq)
+pub struct NoticeQueue {
+    pub notices: Vec<Notice> = [],
+}
+
+pub fn NoticeQueue.visible(queue: NoticeQueue) -> Vec<Notice> {
+    queue.notices.slice(0, std.num.min(MAX_VISIBLE_NOTICES, queue.notices.len()))
+}
+
+pub fn NoticeQueue.post(queue: NoticeQueue, notice: Notice) -> NoticeQueue {
+    let notices: Vec<Notice> = [notice.clone()]
+    for prior in queue.notices {
+        if prior.id != notice.id { notices.push(prior.clone()) }
+    }
+    NoticeQueue { notices }
+}
+
+pub fn NoticeQueue.close(queue: NoticeQueue, id: str) -> NoticeQueue {
+    let notices: Vec<Notice> = []
+    for row in queue.notices {
+        if row.id != id { notices.push(row.clone()) }
+    }
+    NoticeQueue { notices }
+}
+
+pub fn NoticeQueue.copy_text(queue: NoticeQueue, id: str) -> Option<str> {
+    for row in queue.notices {
+        if row.id == id {
+            return match row.copy {
+                .Reason(text) | .UnsentText(text) => .Some(text.clone()),
+                .None => .None,
+            }
+        }
+    }
+    .None
+}
+
+pub fn NoticeQueue.copied(queue: NoticeQueue, id: str) -> NoticeQueue {
+    let next = queue.clone()
+    for row in mut next.notices {
+        if row.id == id && row.copy != .None { row.copied_ms = COPIED_MS }
+    }
+    next
+}
+
+pub fn NoticeQueue.advance(queue: NoticeQueue, elapsed_ms: u64, active: bool,
+    hovered: str, focused: str) -> NoticeQueue {
+    let notices: Vec<Notice> = []
+    for i in 0..queue.notices.len() {
+        let row = queue.notices[i].clone()
+        row.copied_ms = row.copied_ms.saturating_sub(elapsed_ms)
+        if i < MAX_VISIBLE_NOTICES && active && !row.persistent && row.id != hovered && row.id != focused {
+            row.remaining_ms = row.remaining_ms.saturating_sub(elapsed_ms)
+            if row.remaining_ms == 0 { continue }
+        }
+        notices.push(row)
+    }
+    NoticeQueue { notices }
+}

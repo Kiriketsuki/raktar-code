@@ -1,0 +1,110 @@
+namespace raktar_view
+
+priv fn active_run(run: raktar_messages.RunRecord) -> bool {
+    run.status is .Preparing | .Starting | .Running
+}
+
+priv fn timed_rows(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>, now: i64) -> Vec<TimelineRow> {
+    let start = run.started_at ?? run.requested_at
+    let elapsed = std.num.max(0i64, now.saturating_sub(start))
+    let status = TimelineRow { kind: .WorkTime(elapsed), run_id: run.run_id.clone(), at: start }
+    let result: Vec<TimelineRow> = []
+    let after_message = !rows.is_empty() && person_message(rows[0])
+    if !after_message { result.push(status.clone()) }
+    for i in 0..rows.len() {
+        result.push(rows[i].clone())
+        if after_message && i == 0 { result.push(status.clone()) }
+    }
+    result
+}
+
+priv fn mark_final(mut rows: Vec<TimelineRow>, final: Option<u64>, ended: bool) -> () {
+    let .Some(at) = final else { return }
+    if ended && rows[at].kind is .Message(answer) && !answer.empty_response && !answer.streaming {
+        let message = answer.clone()
+        message.can_copy = !message.text.is_empty()
+        rows[at].kind = .Message(message)
+    }
+    if ended {
+        for i in at + 1..rows.len() {
+            if late_failure(rows[i]) { rows[i].separate = true }
+        }
+    }
+}
+
+priv fn project_run(input: TimelineInput, run: raktar_messages.RunRecord,
+    indices: Vec<u64>, presented: bool) -> Vec<TimelineRow> {
+    let rows = run_items(input, run, indices)
+    let final = final_answer(rows)
+    let active = active_run(run)
+    mark_final(mut rows, final, !active && run.status != .Queued)
+    let note: Option<ActivityNote> = .None
+    if active {
+        note = activity_note(input, run, rows)
+        rows = timed_rows(run, rows, input.now)
+    } else if foldable_run(run, rows, presented) {
+        rows = fold_ended(run, rows, final)
+    }
+    let superseded = superseded_ids(run, input)
+    if !superseded.is_empty() { rows = fold_attempts(rows, superseded) }
+    if run.status is .Interrupted { rows.push(interruption(run)) }
+    grouped_rows(rows, run.run_id, note)
+}
+
+priv fn ordered_runs(input: TimelineInput) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..input.runs.len() {
+        let run = input.runs[i]
+        if run.thread_id == input.key.thread_id && !input.hidden_runs.contains(run.run_id) { indices.push(i) }
+    }
+    indices.sort_by { a, b => input.runs[a].ordinal.cmp(input.runs[b].ordinal) }
+    indices
+}
+
+priv fn append_optimistic(input: TimelineInput, mut view: Timeline) -> () {
+    let .Some(message) = input.optimistic else { return }
+    for item in input.items {
+        if item.thread_id == input.key.thread_id && item.body.message_id == .Some(message.message_id.clone()) { return }
+    }
+    for run in input.runs {
+        if run.thread_id == input.key.thread_id && run.queued_message is .Some(queued) &&
+            queued.message_id == message.message_id { return }
+    }
+    let content = MessageRow {
+        message_id: message.message_id.clone(), role: .User, text: message.text.clone(), optimistic: true,
+    }
+    view.rows.push(TimelineRow { kind: .Message(content), at: message.created_at })
+}
+
+pub fn timeline(input: TimelineInput) -> Timeline {
+    let view = Timeline {}
+    let presented = presented_run(input.key.thread_id, input.runs, input.hidden_runs)
+    let ordered = ordered_runs(input)
+    let by_id = Map.new<str, u64>()
+    let groups: Vec<Vec<u64>> = []
+    for i in ordered {
+        by_id.insert(input.runs[i].run_id.clone(), groups.len())
+        groups.push([])
+    }
+    for i in 0..input.items.len() {
+        let item = input.items[i]
+        if item.thread_id != input.key.thread_id { continue }
+        if item.run_id is .Some(id) {
+            if input.hidden_runs.contains(id) { continue }
+            if by_id.lookup(id) is .Some(at) {
+                groups[at].push(i)
+                continue
+            }
+        }
+        view.rows.push(timeline_item(item, input))
+    }
+    for i in 0..ordered.len() {
+        let run = input.runs[ordered[i]]
+        let current = presented is .Some(top) && top.run_id == run.run_id
+        groups[i].sort_by { a, b => input.items[a].ordinal.cmp(input.items[b].ordinal) }
+        let rows = project_run(input, run, groups[i], current)
+        for row in move rows { view.rows.push(row) }
+    }
+    append_optimistic(input, mut view)
+    view
+}

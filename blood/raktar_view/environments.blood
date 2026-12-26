@@ -1,0 +1,129 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum AddressKind { Loopback, LocalNetwork, Tailnet, Public, Tunnel, Other }
+
+@derive(Eq)
+pub struct RouteEntry {
+    pub address: str,
+    pub kind: AddressKind,
+    pub active: bool = false,
+    pub refused: bool = false,
+    pub reported: bool = false,
+}
+
+@derive(Eq)
+pub struct EnvironmentEntry {
+    pub machine: Environment,
+    pub routes: Vec<RouteEntry> = [],
+    pub removing: bool = false,
+    pub failure: Option<ConnectionFailure> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum EntryGroup { None, Pinned, Remaining }
+
+@derive(Eq)
+pub struct RouteRow {
+    pub address: str,
+    pub kind: AddressKind,
+    pub active: bool,
+    pub refused: bool,
+    pub reported: bool,
+    pub can_remove: bool,
+}
+
+@derive(Eq)
+pub struct EnvironmentRow {
+    pub environment_id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub connection: Connection,
+    pub group: EntryGroup,
+    pub dimmed: bool,
+    pub controls_enabled: bool,
+    pub routes: Vec<RouteRow>,
+    pub failure: Option<FailureDetails>,
+}
+
+priv fn route_subtitle(route: RouteEntry) -> str {
+    match route.kind {
+        .Loopback => "Loopback",
+        .LocalNetwork => "Local network",
+        .Tailnet => "Tailnet",
+        .Tunnel => "Tunnel",
+        .Other => "Other",
+        .Public => {
+            let .Some(origin) = environment_origin(route.address) else { return route.address.clone() }
+            let parts = origin.split("://")
+            let host = parts[1].split(":")
+            host[0].clone()
+        },
+    }
+}
+
+priv fn route_rows(entry: EnvironmentEntry) -> Vec<RouteRow> {
+    let saved: u64 = 0
+    let active = false
+    for route in entry.routes {
+        if !route.reported { saved += 1 }
+        if route.active { active = true }
+    }
+    let rows: Vec<RouteRow> = []
+    let live = entry.machine.connection is .Connected
+    for route in entry.routes {
+        rows.push(RouteRow {
+            address: route.address.clone(), kind: route.kind, active: live && route.active,
+            refused: live && active && !route.active && route.refused, reported: route.reported,
+            can_remove: !route.reported && saved > 1 && !entry.removing,
+        })
+    }
+    rows
+}
+
+priv fn environment_row(entry: EnvironmentEntry, group: EntryGroup, now: i64) -> EnvironmentRow {
+    let machine = entry.machine
+    let subtitle = ""
+    if entry.routes.len() == 1 { subtitle = entry.routes[0].address.clone() }
+    if entry.routes.len() > 1 {
+        let index = for i in 0..entry.routes.len() {
+            if entry.routes[i].active && machine.connection is .Connected { break i }
+        } else { 0u64 }
+        subtitle = route_subtitle(entry.routes[index])
+    }
+    let failure: Option<FailureDetails> = match entry.failure {
+        .Some(value) if machine.connection is .Reconnecting | .Failed => .Some(failure_details(machine, value, now)),
+        _ => .None,
+    }
+    EnvironmentRow {
+        environment_id: machine.environment_id.clone(), title: machine.display_name.clone(), subtitle,
+        group, connection: machine.connection, dimmed: machine.connection is .Off,
+        controls_enabled: !entry.removing, routes: route_rows(entry), failure,
+    }
+}
+
+pub fn environment_rows(entries: Vec<EnvironmentEntry>, now: i64) -> Vec<EnvironmentRow> {
+    let rows: Vec<EnvironmentRow> = []
+    for pinned in [true, false] {
+        let header: EntryGroup = if pinned { .Pinned } else if !rows.is_empty() { .Remaining } else { .None }
+        for entry in entries {
+            if entry.machine.local || entry.machine.pinned != pinned { continue }
+            rows.push(environment_row(entry, header, now))
+            header = .None
+        }
+    }
+    rows
+}
+
+@derive(Eq)
+pub enum RenameEnvironment { NoScope, Offline, Unchanged, TooLong, Busy, Ready(str) }
+
+pub fn rename_environment(machine: Environment, input: str, busy: bool) -> RenameEnvironment {
+    if busy { return .Busy }
+    if machine.connection != .Connected { return .Offline }
+    if !machine.has_scope(SETTINGS_UPDATE) { return .NoScope }
+    let name = raktar_messages.trim_text(input)
+    if name == machine.display_name { return .Unchanged }
+    if raktar_messages.utf16_length(name) > raktar_messages.MAX_DISPLAY_NAME_UNITS { return .TooLong }
+    .Ready(name)
+}

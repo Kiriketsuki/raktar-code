@@ -1,0 +1,114 @@
+namespace raktar_view
+
+test "home_reuses_empty_drafts_and_a_late_reply_cannot_replace_a_newer_route" {
+    let home = RouteHistory.new()
+    let view = HomeView.OpenDraft(test_target("local"))
+    assert view.intent(home, []) is .Some(.NewDraft { change: .Replace, .. })
+    let drafts: Vec<Draft> = [test_draft("written", "unsent", 2), test_draft("empty", "", 1)]
+    let .Some(intent) = view.intent(home, drafts) else {
+        assert false
+        return
+    }
+    let history = home.apply(intent)
+    assert history.current() == .Draft("empty") && history.entries.len() == 1
+    assert view.intent(history, drafts) is .None
+    assert history.after_draft(.Replace, "late") == history
+    assert home.after_draft(.Replace, "first").current() == .Draft("first")
+    assert history.after_draft(.Push, "next").entries.len() == 2
+}
+
+test "settings_and_no_connection_controls_leave_the_route_alone" {
+    let history = RouteHistory.new().push(test_key("a").route())
+    let .Some(action) = ThreadView.NoConnection.action() else {
+        assert false
+        return
+    }
+    assert action is .OpenSettings { page: .Environments, .. } && history.apply(action) == history
+    assert ThreadView.Failed("Busy").action() is .None
+    let .Some(replace) = ThreadView.ReplaceHome.action() else {
+        assert false
+        return
+    }
+    assert history.apply(replace).current() is .Home && history.apply(replace).entries.len() == 2
+    let missing = history.push(.Draft("gone"))
+    assert missing.reconcile_drafts([], false) == missing
+    assert missing.reconcile_drafts([], true).current() is .Home
+    assert history.push(.Unknown("bad")).apply(return_home()).current() is .Home
+}
+
+test "links_open_only_resolved_threads_web_addresses_or_internal_previews" {
+    let key = test_key("a")
+    assert link_intent("https://host/file", key, false, []) == .Some(.OpenWeb("https://host/file"))
+    assert link_intent("mailto:abc", key, false, []) is .None
+    assert link_intent("javascript:alert(1)", key, false, []) is .None
+    assert link_intent(thread_address(key), key, false, []) is .None
+    let target = link_intent(thread_address(key), key, false, [test_catalog("local")])
+    assert target == .Some(.Navigate { route: key.route(), change: .Push })
+    assert link_intent("src/lib.blood:12", key, false, []) is .Some(.OpenPreview { .. })
+}
+
+test "history_and_file_requests_carry_their_thread_and_generation_only_once" {
+    let key = test_key("a")
+    let initial = HistoryState.snapshot(.Some("before"), 2)
+    let update = initial.load(key, .NearTop)
+    assert update.intent == .Some(.LoadHistory { key: key.clone(), token: "before", generation: 2 })
+    assert update.state.load(key, .Button).intent is .None
+    let denied = update.state.fail_page("before", 2, "Busy")
+    assert denied.load(key, .NearTop).intent is .None
+    assert denied.load(key, .Button).intent == update.intent
+    let panel = WorkPanelState { key, folder: "/work" }
+    let diff = panel.diff("lib.blood", test_environment("local"))
+    assert diff.intent() is .Some(.ReadPanel(.Diff { generation: 1, folder: "/work", path: "/work/lib.blood", .. }))
+}
+
+test "dispatch_checks_environment_scopes_and_rejects_disconnected_destinations" {
+    let local = test_environment("local")
+    let command = ServerCommand { environment_id: "local", body: .DeleteThread { thread_id: "x" } }
+    assert command.intent(local) == .Some(.Dispatch(command.clone()))
+    assert command.intent(test_environment("far")) is .None
+    let reset = ServerCommand { environment_id: "local", body: .ResetServerSettings }
+    assert reset.intent(local) is .None
+    local.scopes = .Some(["settings-update"])
+    assert command.intent(local) is .None && reset.intent(local) is .Some(.Dispatch(_))
+    local.connection = .Off
+    assert reset.intent(local) is .None
+}
+
+test "invitation_commands_respect_composition_busy_state_and_updated_scopes" {
+    let local = access_machine()
+    let form = InvitationDialog.new(local)
+    assert form.submit(local, true) is .None
+    assert form.submit(local, false) is .Some(.Access { action: .CreateInvitation { .. }, .. })
+    form.busy = true
+    assert form.submit(local, false) is .None
+    form.busy = false
+    local.scopes = .Some(["sessions-manage"])
+    assert form.submit(local, false) is .None
+    let state = ExposureState { running: .Some(.Loopback) }
+    assert state.change(local, .Network) == .Some(.ChangeExposure(.Network))
+    assert state.change(test_environment("remote"), .Network) is .None
+    state.changing = true
+    assert state.change(local, .Network) is .None
+}
+
+test "the_join_intent_requests_a_card_before_it_can_send_a_code" {
+    let dialog = JoinDialog { target: .Some("far") }.paste("host/join#code=example")
+    assert dialog.begin(false).intent is .None
+    let start = dialog.begin(true)
+    assert start.intent == .Some(.ReadEnvironmentCard("https://host")) && start.dialog.busy
+    assert start.dialog.begin(true).intent is .None
+    assert start.dialog.submit("wrong", "local", []) is .None
+    assert start.dialog.submit("far", "local", []) is .Some(.Environment {
+        environment_id: "far", action: .Join { origin: "https://host", code: "example", kind: .AddRoute },
+    })
+}
+
+test "notice_copies_and_access_copy_marks_are_bound_to_one_control" {
+    let queue = NoticeQueue {}.post(Notice { id: "n", message: "Failed", copy: .Reason("Busy") })
+    assert queue.copy_intent("missing") is .None
+    assert queue.copy_intent("n") == .Some(.Copy { target: .Notice("n"), text: "Busy" })
+    let mark = CopyMark { target: .InvitationCode("one"), copied_at: 1 }
+    assert mark.shown(.InvitationCode("one"), 2_000)
+    assert !mark.shown(.InvitationLink("one"), 2_000)
+    assert !mark.shown(.InvitationCode("one"), 2_001)
+}

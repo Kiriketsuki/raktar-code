@@ -98,9 +98,11 @@ jobs:
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 58 store tests and 43 tool key tests.
           # The sessions package adds 68 tests.
+          # The 192 view tests bring the Linux total to 728.
           store_tests=58
           tool_key_tests=43
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68))
+          view_tests=192
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + view_tests))
           run_tests() {
             local expected=$1
             shift
@@ -117,6 +119,7 @@ jobs:
           else
             run_tests "$store_tests" raktar_store
             run_tests "$tool_key_tests" raktar_tool_keys
+            run_tests "$view_tests" raktar_view
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -268,6 +271,7 @@ jobs:
           Test-BloodPackage raktar_store 58
           Test-BloodPackage raktar_tool_keys 43
           Test-BloodPackage raktar_sessions 68
+          Test-BloodPackage raktar_view 192
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

@@ -1,0 +1,56 @@
+namespace raktar_view
+
+priv const UPPER_HEX: str = "0123456789ABCDEF"
+priv const PERCENT: u8 = 37
+priv const HEX_BASE: u8 = 16
+priv const FIRST_PRINTABLE: u8 = 32
+priv const DELETE_BYTE: u8 = 127
+
+priv fn unreserved(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~'
+}
+
+priv fn encode_segment(value: str) -> str {
+    let result = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if unreserved(b) {
+            result.push(value[i..i + 1])
+        } else {
+            result.push("%")
+            let high = (b / HEX_BASE).to_u64()
+            let low = (b % HEX_BASE).to_u64()
+            result.push(UPPER_HEX[high..high + 1])
+            result.push(UPPER_HEX[low..low + 1])
+        }
+    }
+    result
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    .None
+}
+
+priv fn decode_segment(value: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        i += 1
+        if b == PERCENT {
+            if value.len() - i < 2 { return .None }
+            let .Some(high) = hex_digit(value.byte(i)) else { return .None }
+            let .Some(low) = hex_digit(value.byte(i + 1)) else { return .None }
+            b = high * HEX_BASE + low
+            i += 2
+        }
+        if b < FIRST_PRINTABLE || b == DELETE_BYTE { return .None }
+        bytes.push(b)
+    }
+    let .Ok(text) = try std.text.from_utf8(bytes) else { return .None }
+    if raktar_messages.trim_text(text).is_empty() { return .None }
+    .Some(text.clone())
+}

@@ -1,0 +1,167 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ThreadKey {
+    pub environment_id: str,
+    pub thread_id: str,
+}
+
+@derive(Eq)
+pub struct ProjectKey {
+    pub environment_id: str,
+    pub project_id: str,
+}
+
+@derive(Copy, Eq)
+pub enum Connection {
+    Off,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Failed,
+}
+
+@derive(Eq)
+pub struct Environment {
+    pub environment_id: str,
+    pub display_name: str,
+    pub local: bool = false,
+    pub windows: bool = false,
+    pub pinned: bool = false,
+    pub connection: Connection = .Connecting,
+    pub failed_attempts: u64 = 0,
+    pub scopes: Option<Vec<str>> = .None,
+}
+
+pub const STATE_OPERATE: str = "state-operate"
+pub const STATE_READ: str = "state-read"
+pub const FILES_READ: str = "files-read"
+pub const SETTINGS_UPDATE: str = "settings-update"
+pub const PROVIDERS_CONFIGURE: str = "providers-configure"
+pub const SESSIONS_READ: str = "sessions-read"
+pub const SESSIONS_MANAGE: str = "sessions-manage"
+
+pub fn Environment.has_scope(machine: Environment, scope: str) -> bool {
+    let .Some(scopes) = machine.scopes else { return false }
+    scopes.contains(scope)
+}
+
+pub fn Environment.can_operate(machine: Environment) -> bool {
+    machine.connection is .Connected && machine.has_scope(STATE_OPERATE)
+}
+
+@derive(Eq)
+pub struct CatalogThread {
+    pub record: raktar_messages.ThreadRecord,
+    pub archived: bool = false,
+    pub revived_at: Option<i64> = .None,
+    pub latest_person_message: Option<i64> = .None,
+    pub latest_user_message: Option<i64> = .None,
+    pub run_requested: Option<i64> = .None,
+    pub run_started: Option<i64> = .None,
+    pub run_finished: Option<i64> = .None,
+    pub work_started: Option<i64> = .None,
+}
+
+pub fn CatalogThread.available(row: CatalogThread) -> bool {
+    !row.archived && row.record.deleted_at is .None
+}
+
+pub fn CatalogThread.active(row: CatalogThread) -> bool {
+    row.available() && !row.record.retired
+}
+
+pub fn CatalogThread.person_activity(row: CatalogThread) -> i64 {
+    row.latest_person_message ?? row.record.created_at
+}
+
+@derive(Eq)
+pub struct Catalog {
+    pub environment: Environment,
+    pub first_catalog: bool = false,
+    pub live: bool = false,
+    pub projects: Vec<raktar_messages.ProjectRecord> = [],
+    pub threads: Vec<CatalogThread> = [],
+}
+
+priv const AWAY_ATTEMPTS: u64 = 3
+
+pub fn Catalog.settled(catalog: Catalog) -> bool {
+    let machine = catalog.environment
+    catalog.first_catalog || catalog.live || machine.connection is .Failed | .Off ||
+        (machine.connection is .Reconnecting && machine.failed_attempts >= AWAY_ATTEMPTS)
+}
+
+pub fn Catalog.project_title(catalog: Catalog, project_id: str) -> str {
+    for project in catalog.projects {
+        if project.project_id == project_id && project.deleted_at is .None {
+            return project.title.clone()
+        }
+    }
+    ""
+}
+
+pub fn Catalog.newest_thread(catalog: Catalog, project_id: str) -> Option<CatalogThread> {
+    let best: Option<CatalogThread> = .None
+    for row in catalog.threads {
+        if !row.available() || row.record.project_id != project_id { continue }
+        if best is .Some(old) {
+            if row.person_activity() < old.person_activity() { continue }
+            if row.person_activity() == old.person_activity() &&
+                row.record.thread_id <= old.record.thread_id { continue }
+        }
+        best = .Some(row.clone())
+    }
+    best
+}
+
+@derive(Eq)
+pub struct ProjectEntry {
+    pub key: ProjectKey,
+    pub title: str,
+    pub workspace_root: str,
+    pub environment_name: str,
+    pub local: bool,
+    pub connected: bool,
+    pub activity: i64,
+}
+
+pub fn project_entries(catalogs: Vec<Catalog>) -> Vec<ProjectEntry> {
+    let entries: Vec<ProjectEntry> = []
+    for catalog in catalogs {
+        let machine = catalog.environment
+        if machine.connection is .Off { continue }
+        let times = Map.new<str, i64>()
+        for row in catalog.threads {
+            if !row.available() { continue }
+            let id = row.record.project_id
+            let at = row.person_activity()
+            if times.lookup(id) is .Some(prior) && at <= prior { continue }
+            times.insert(id.clone(), at)
+        }
+        for project in catalog.projects {
+            if project.deleted_at is .Some(_) { continue }
+            let key = ProjectKey {
+                environment_id: machine.environment_id.clone(), project_id: project.project_id.clone(),
+            }
+            entries.push(ProjectEntry {
+                key, title: project.title.clone(), workspace_root: project.workspace_root.clone(),
+                local: machine.local, environment_name: machine.display_name.clone(),
+                connected: machine.connection is .Connected || (machine.local && machine.connection is .Connecting),
+                activity: times.lookup(project.project_id) ?? project.updated_at,
+            })
+        }
+    }
+    entries
+}
+
+priv fn project_order(a: ProjectEntry, b: ProjectEntry, home: bool) -> Ordering {
+    if home && a.connected != b.connected { return if a.connected { .Less } else { .Greater } }
+    if a.activity != b.activity { return b.activity.cmp(a.activity) }
+    if a.title != b.title { return std.text.cmp(a.title, b.title) }
+    if a.key.environment_id != b.key.environment_id {
+        return std.text.cmp(a.key.environment_id, b.key.environment_id)
+    }
+    if home { return std.text.cmp(a.key.project_id, b.key.project_id) }
+    std.text.cmp(a.workspace_root, b.workspace_root)
+}

@@ -1,0 +1,61 @@
+namespace raktar_view
+
+pub const TILE_PALETTE_SIZE: u64 = 12
+priv const TILE_MIX: u64 = 31
+priv const FALLBACK_SIGNS: str = "RK"
+
+@derive(Eq)
+pub struct ProjectTile {
+    pub signs: str,
+    pub color: u64,
+}
+
+priv fn joined_letters(sign: str) -> bool {
+    let letters: u64 = 0
+    for c in sign.chars() {
+        if std.text.is_alphabetic(c) && std.text.char_width(c) != 0 { letters += 1 }
+    }
+    letters > 1
+}
+
+priv fn tile_signs(title: str) -> str {
+    let first = ""
+    let second = ""
+    let new_word = true
+    let first_word = true
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < title.len() {
+        let start = i
+        i = std.text.next_grapheme(title, i)
+        let c = std.text.decode_char(title, start).c
+        if !std.text.is_alphabetic(c) && !within_ranges(c, DECIMAL_RANGES) {
+            new_word = true
+            continue
+        }
+        count += 1
+        let sign = std.text.upper(title[start..i])
+        if count == 1 {
+            if within_ranges(c, EAST_ASIAN_RANGES) || (c >= HANGUL_BASE && c < HANGUL_BASE + SYLLABLE_COUNT) { return sign }
+            first = sign.clone()
+        } else if new_word {
+            first_word = false
+        } else if first_word && within_ranges(c, DECIMAL_RANGES) {
+            return "$first$sign"
+        }
+        if first_word || new_word { second = sign.clone() }
+        new_word = false
+    }
+    if count == 0 { return FALLBACK_SIGNS }
+    if count == 1 && joined_letters(first) { return first }
+    "$first$second"
+}
+
+pub fn project_tile(title: str) -> ProjectTile {
+    let trimmed = raktar_messages.trim_text(title)
+    let color: u64 = 0
+    for c in trimmed.chars() {
+        color = (color * TILE_MIX + std.text.fold_char(c).to_u64()) % TILE_PALETTE_SIZE
+    }
+    ProjectTile { signs: tile_signs(trimmed), color }
+}

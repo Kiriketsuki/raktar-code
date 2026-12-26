@@ -1,0 +1,144 @@
+namespace raktar_view
+
+priv fn test_run(ordinal: u64, status: raktar_messages.RunStatus) -> raktar_messages.RunRecord {
+    raktar_messages.RunRecord {
+        run_id: "r$ordinal", thread_id: "a", ordinal, user_message_id: "u$ordinal", status,
+        provider_id: "agent", model: "default", requested_at: ordinal.to_i64(),
+    }
+}
+
+test "presentation_excludes_held_queued_hidden_and_other_threads" {
+    let first = test_run(1, .Running)
+    let held = test_run(2, .Queued)
+    held.on_hold = true
+    let hidden = test_run(3, .Failed)
+    let other = test_run(4, .Completed)
+    other.thread_id = "other"
+    let shown = presented_run("a", [held, first.clone(), hidden, other], ["r3"])
+    assert shown == .Some(first)
+    assert thread_status(shown) is .Running
+    assert thread_status(.None) is .Idle
+    assert thread_status(presented_run("a", [test_run(1, .Running), test_run(2, .Queued)], [])) == .Queued
+}
+
+test "only_an_earlier_visible_nonqueued_run_can_outlive_a_prestart_cancel" {
+    let older = test_run(1, .Completed)
+    older.completed_at = .Some(100)
+    let later = test_run(2, .Cancelled)
+    later.completed_at = .Some(100)
+    assert presented_run("a", [later.clone(), older.clone()], []) == .Some(older.clone())
+    assert presented_run("a", [older.clone(), later.clone()], ["r1"]) == .Some(later.clone())
+    later.completed_at = .Some(101)
+    assert presented_run("a", [older.clone(), later.clone()], []) == .Some(later.clone())
+    later.started_at = .Some(50)
+    later.completed_at = .Some(90)
+    assert presented_run("a", [older, later.clone()], []) == .Some(later)
+}
+
+test "unread_depends_on_finish_status_and_presence_of_the_visit" {
+    assert unread(.Completed, .Some(60), .None) is .None
+    assert unread(.Completed, .Some(60), .Some(59)) is .CompletionUnread
+    assert unread(.Failed, .Some(60), .None) is .FailureUnread
+    assert unread(.Failed, .Some(60), .Some(60)) is .None
+    assert unread(.Completed, .None, .Some(60)) is .None
+    assert unread(.Interrupted, .Some(60), .Some(50)) is .None
+    assert unread(.Cancelled, .Some(60), .Some(50)) is .None
+}
+
+test "visit_waits_for_focus_and_connection_then_reports_the_server_time_once" {
+    let observation = VisitInput {
+        key: test_key("a"), visible: true, focused: false, connected: false,
+        changed_at: 25, now: 5_000, connection_id: 1,
+    }
+    let state = VisitState.new(test_key("a"))
+    assert state.schedule(observation).command is .None
+    observation.focused = true
+    assert state.schedule(observation).command is .None
+    observation.connected = true
+    let first = state.schedule(observation)
+    assert first.command is .Some(ServerCommand { body: .RecordThreadVisit { visited_at: 25, .. }, .. })
+    observation.now = 100_000
+    assert first.state.schedule(observation).command is .None
+    observation.last_visit = .Some(25)
+    assert state.schedule(observation).command is .None
+}
+
+test "visit_throttles_changes_but_reports_an_unseen_run_end_at_once" {
+    let input = VisitInput {
+        key: test_key("a"), visible: true, focused: true, connected: true,
+        changed_at: 10, now: 100, connection_id: 1,
+    }
+    let state = VisitState.new(test_key("a")).schedule(input).state
+    input.changed_at = 30
+    input.now = 60_099
+    assert state.schedule(input).command is .None
+    input.now = 60_100
+    assert state.schedule(input).command is .Some(_)
+    input.now = 101
+    input.run_finished = .Some(25)
+    let end = state.schedule(input)
+    assert end.command is .Some(_)
+    input.changed_at = 31
+    assert end.state.schedule(input).command is .None
+}
+
+test "a_refused_visit_needs_reopen_or_a_new_connection_after_ten_seconds" {
+    let key = test_key("a")
+    let input = VisitInput {
+        key: key.clone(), visible: true, focused: true, connected: true,
+        changed_at: 45, now: 40, connection_id: 1,
+    }
+    let state = VisitState.new(key).schedule(input).state.refused(45, 1)
+    input.now = 100_000
+    assert state.schedule(input).command is .None
+    assert VisitState.new(key).schedule(input).command is .Some(_)
+    input.connection_id = 2
+    input.now = 10_039
+    assert state.schedule(input).command is .None
+    input.now = 10_040
+    assert state.schedule(input).command is .Some(_)
+    input.last_visit = .Some(45)
+    assert state.schedule(input).command is .None
+}
+
+test "pending_stop_blocks_repeats_until_emergency_is_available_and_then_restarts" {
+    let machine = test_environment("local")
+    let target = RunKey { thread: test_key("a"), run_id: "r1" }
+    let start = StopState.Idle.request(target, .Running, machine, 50)
+    assert start.command is .Some(ServerCommand { body: .StopThread(_), .. })
+    assert start.state.request(target, .Running, machine, 10_049).command is .None
+    let overdue = start.state.observe(.Some(target.clone()), 10_050)
+    assert overdue is .Unanswered { .. }
+    assert overdue.emergency(target, machine) is .Some(ServerCommand {
+        body: .EmergencyStop { run_id: .Some("r1"), .. }, ..
+    })
+    let retry = overdue.request(target, .Running, machine, 10_051)
+    assert retry.state is .Pending { .. } && retry.command is .Some(_)
+    assert retry.state.observe(.None, 10_052) is .Idle
+}
+
+test "stop_checks_the_session_and_the_run_again_before_an_emergency" {
+    let local = test_environment("local")
+    let target = RunKey { thread: test_key("a"), run_id: "r1" }
+    let different = RunKey { thread: test_key("a"), run_id: "r2" }
+    let agent_stop = StopState.Pending { target: target.clone(), since: 0 }
+    let overdue = agent_stop.observe(.Some(target.clone()), 10_000)
+    assert overdue.emergency(different, local) is .None
+    assert overdue.observe(.Some(different), 10_001) is .Idle
+    assert StopState.Idle.request(target, .Completed, local, 0).command is .None
+    local.scopes = .None
+    assert overdue.emergency(target, local) is .None
+    assert StopState.Idle.request(target, .Running, local, 0).command is .None
+}
+
+test "failure_notice_dismissal_belongs_to_one_run_of_one_environment" {
+    let target = RunKey { thread: test_key("a"), run_id: "r1" }
+    let dismissed = FailureDismissals {}.dismiss(target)
+    assert !dismissed.show(target, .Failed)
+    assert !dismissed.show(target, .Running)
+    target.run_id = "r2"
+    assert dismissed.show(target, .Failed)
+    target.run_id = "r1"
+    target.thread.environment_id = "remote"
+    assert dismissed.show(target, .Failed)
+}

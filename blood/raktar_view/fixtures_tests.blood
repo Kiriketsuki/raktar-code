@@ -1,0 +1,39 @@
+namespace raktar_view
+
+priv fn test_environment(id: str) -> Environment {
+    Environment {
+        environment_id: id.clone(), display_name: "Machine $id", local: id == "local",
+        connection: .Connected, scopes: .Some(["state-read", "state-operate", "files-read"]),
+    }
+}
+
+priv fn test_project(id: str, updated: i64) -> raktar_messages.ProjectRecord {
+    raktar_messages.ProjectRecord {
+        project_id: id.clone(), title: id.clone(), workspace_root: "/work/$id",
+        created_at: 1, updated_at: updated,
+    }
+}
+
+priv fn test_thread(id: str, project_id: str, created: i64) -> CatalogThread {
+    let record = raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: project_id.clone(), title: "Thread $id", status: .Idle,
+        provider_id: "agent", model: "default", permission_mode: .Unrestricted,
+        work_style: .NormalWork, created_at: created, updated_at: created,
+    }
+    CatalogThread { record }
+}
+
+priv fn test_catalog(id: str) -> Catalog {
+    Catalog {
+        environment: test_environment(id), first_catalog: true, live: true,
+        projects: [test_project("one", 5)], threads: [test_thread("a", "one", 10)],
+    }
+}
+
+priv fn test_key(id: str) -> ThreadKey {
+    ThreadKey { environment_id: "local", thread_id: id.clone() }
+}
+
+priv fn test_target(id: str) -> ProjectKey {
+    ProjectKey { environment_id: id.clone(), project_id: "one" }
+}

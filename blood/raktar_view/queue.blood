@@ -1,0 +1,94 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct QueueEdit {
+    pub target: RunKey,
+    pub before: str,
+    pub original: str,
+    pub text: str,
+    pub sending: bool = false,
+    pub gone: bool = false,
+    pub failure: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct QueueSubmission {
+    pub edit: QueueEdit,
+    pub command: Option<ServerCommand> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum QueueNotice { None, Restored, Dropped }
+
+@derive(Eq)
+pub enum QueueResult {
+    Editing(QueueEdit),
+    Closed { text: str, notice: QueueNotice },
+}
+
+pub fn QueueEdit.new(target: RunKey, original: str, before: str) -> QueueEdit {
+    QueueEdit {
+        target: target.clone(), before: before.clone(), original: original.clone(), text: original.clone(),
+    }
+}
+
+pub fn QueueEdit.submit(edit: QueueEdit, machine: Environment) -> QueueSubmission {
+    let next = edit.clone()
+    let text = raktar_messages.trim_text(edit.text)
+    if edit.sending || edit.gone || !machine.can_operate() || text.is_empty() ||
+        raktar_messages.utf16_length(text) > raktar_messages.MAX_MESSAGE_UNITS ||
+        machine.environment_id != edit.target.thread.environment_id {
+        return QueueSubmission { edit: next }
+    }
+    next.sending = true
+    next.failure = .None
+    let command = ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .EditQueuedMessage {
+            thread_id: edit.target.thread.thread_id.clone(), run_id: edit.target.run_id.clone(), text,
+        },
+    }
+    QueueSubmission { edit: next, command: .Some(command) }
+}
+
+pub fn QueueEdit.cancel(edit: QueueEdit) -> QueueResult {
+    if edit.sending { return .Editing(edit.clone()) }
+    .Closed { text: edit.before.clone(), notice: .None }
+}
+
+pub fn QueueEdit.removed(edit: QueueEdit) -> QueueResult {
+    if edit.sending {
+        let next = edit.clone()
+        next.gone = true
+        return .Editing(next)
+    }
+    if edit.text == edit.original { return edit.cancel() }
+    if raktar_messages.trim_text(edit.before).is_empty() && !raktar_messages.trim_text(edit.text).is_empty() {
+        return .Closed { text: edit.text.clone(), notice: .Restored }
+    }
+    .Closed { text: edit.before.clone(), notice: .Dropped }
+}
+
+pub fn QueueEdit.reply(edit: QueueEdit, failure: Option<str>) -> QueueResult {
+    if !edit.sending { return .Editing(edit.clone()) }
+    let next = edit.clone()
+    next.sending = false
+    if failure is .None { return next.cancel() }
+    if next.gone { return next.removed() }
+    next.failure = failure.clone()
+    .Editing(next)
+}
+
+pub fn QueueEdit.dismiss(edit: QueueEdit) -> QueueEdit {
+    let next = edit.clone()
+    next.failure = .None
+    next
+}
+
+pub fn remove_queued(target: RunKey, machine: Environment) -> Option<ServerCommand> {
+    if machine.connection != .Connected || machine.environment_id != target.thread.environment_id { return .None }
+    .Some(ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .RemoveQueuedMessage { thread_id: target.thread.thread_id.clone(), run_id: target.run_id.clone() },
+    })
+}

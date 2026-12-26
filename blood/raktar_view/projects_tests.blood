@@ -1,0 +1,93 @@
+namespace raktar_view
+
+test "project_tiles_use_word_edges_and_prefer_a_digit_in_the_first_word" {
+    assert project_tile("Harbor").signs == "HR"
+    assert project_tile("harbor lights").signs == "HL"
+    assert project_tile("Harbor Light Works").signs == "HW"
+    assert project_tile("map7 tools").signs == "M7"
+    assert project_tile("q").signs == "QQ"
+    assert project_tile("---").signs == "RK"
+    assert project_tile("élan-vital").signs == "ÉV"
+    assert project_tile("élan").signs == "ÉN"
+}
+
+test "project_tiles_keep_a_single_joined_sign_and_each_east_asian_initial" {
+    assert project_tile("海港").signs == "海"
+    assert project_tile("あいう").signs == "あ"
+    assert project_tile("カタ").signs == "カ"
+    assert project_tile("한글").signs == "한"
+    assert project_tile("क्त").signs == "क्त"
+    assert project_tile("A3é").color == project_tile("  a3É  ").color
+}
+
+test "folder_titles_keep_a_drive_root_and_use_the_share_name" {
+    assert project_title("/home/bay/") == "bay"
+    assert project_title("/") == "/"
+    assert project_title("C:\\") == "C:\\"
+    assert project_title("\\\\host\\share\\") == "share"
+    assert project_title("C:\\repo\\work") == "work"
+}
+
+test "add_input_requires_an_explicit_path_for_the_target_platform" {
+    for path in ["~", "~/repo", "/", "./work", "../work", ".\\work", "..\\work"] {
+        assert is_project_path(path, false)
+    }
+    for path in ["", "  ", "repo", "..", "C:\\work", "\\\\host\\share"] {
+        assert !is_project_path(path, false)
+    }
+    assert is_project_path("  C:\\work ", true)
+    assert is_project_path("\\\\host\\share", true)
+    assert !is_project_path("\\\\host", true)
+    assert !is_project_path("C:\\work", false)
+}
+
+test "relative_add_needs_a_project_in_the_right_environment" {
+    let local = test_catalog("local")
+    let missing = add_project_field(local.environment, "../dock", .None, true)
+    assert missing.show && !missing.enabled && missing.needs_project
+    let other = ProjectFolder { environment_id: "remote", root: "/here" }
+    assert add_project_field(local.environment, "..", .Some(other), false).needs_project
+    let open = ProjectFolder { environment_id: "local", root: "/work/one" }
+    let field = add_project_field(local.environment, " ../dock ", .Some(open.clone()), true)
+    assert field.create_note && field.enabled && field.folder_dialog
+    assert add_project(local, "../dock", .Some(open), false) is .Create { path: "/work/dock", title: "dock", .. }
+    assert add_project(local, "C:\\work", .None, true) is .Refused(.WrongPlatform)
+    assert add_project(local, "/work/trailing ", .None, true) is .Refused(.TrailingSpace)
+}
+
+test "a_matching_folder_reopens_the_latest_thread_or_a_draft_instead_of_creating" {
+    let local = test_catalog("local")
+    assert add_project(local, " /work/one/ ", .None, false) == .OpenThread(test_key("a"))
+    local.threads[0].record.retired = true
+    assert add_project(local, "/work/one", .None, false) == .OpenDraft(test_target("local"))
+    local.environment.windows = true
+    local.projects[0].workspace_root = "C:\\Work\\One"
+    assert add_project(local, "c:/work/one/", .None, false) == .OpenDraft(test_target("local"))
+}
+
+test "the_add_step_gates_create_by_scope_and_local_controls_by_machine" {
+    let far = test_environment("far")
+    let online = add_project_field(far, "~/new", .None, true)
+    assert online.enabled && !online.create_note && !online.folder_dialog
+    far.scopes = .None
+    let denied = add_project_field(far, "~/new", .None, true)
+    assert !denied.enabled && denied.scope_denied
+    far.connection = .Connecting
+    assert !add_project_field(far, "~/new", .None, false).enabled
+}
+
+test "the_add_step_freezes_order_removes_lost_connections_and_goes_back" {
+    let local = test_environment("local")
+    let z = test_environment("z")
+    let a = test_environment("a")
+    z.pinned = true
+    let step = AddProjectStep.new([a.clone(), local.clone(), z.clone()])
+    assert step.choices[0].environment_id == "z" && step.choices[1].local
+    let selected = step.choose("a")
+    assert selected.path == "~" && selected.selected == .Some("a")
+    assert selected.back() == step
+    assert !step.back().open
+    assert step.retain_connected([a, local]).choices[0].local
+    assert AddProjectStep.new([]).open_environments()
+    assert AddProjectStep.new([z]).selected == .Some("z")
+}

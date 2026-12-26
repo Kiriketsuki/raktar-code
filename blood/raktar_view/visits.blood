@@ -1,0 +1,78 @@
+namespace raktar_view
+
+pub const VISIT_INTERVAL_MS: i64 = 60_000
+pub const VISIT_RETRY_MS: i64 = 10_000
+
+@derive(Eq)
+pub struct VisitInput {
+    pub key: ThreadKey,
+    pub visible: bool,
+    pub focused: bool,
+    pub connected: bool,
+    pub connection_id: u64,
+    pub changed_at: i64,
+    pub last_visit: Option<i64> = .None,
+    pub run_finished: Option<i64> = .None,
+    pub now: i64,
+}
+
+@derive(Eq)
+pub struct VisitState {
+    pub key: ThreadKey,
+    pub reported: Option<i64> = .None,
+    pub covered: Option<i64> = .None,
+    pub tried_at: i64 = 0,
+    pub connection_id: u64 = 0,
+    pub paused: bool = false,
+}
+
+@derive(Eq)
+pub struct VisitUpdate {
+    pub state: VisitState,
+    pub command: Option<ServerCommand> = .None,
+}
+
+pub fn VisitState.new(key: ThreadKey) -> VisitState {
+    VisitState { key: key.clone() }
+}
+
+pub fn VisitState.refused(state: VisitState, changed_at: i64, connection_id: u64) -> VisitState {
+    let next = state.clone()
+    if next.reported == .Some(changed_at) && next.connection_id == connection_id { next.paused = true }
+    next
+}
+
+priv fn due_visit(state: VisitState, input: VisitInput) -> bool {
+    if !input.visible || !input.focused || !input.connected { return false }
+    if state.covered is .Some(visit) && visit >= input.changed_at { return false }
+    let .Some(previous) = state.reported else { return true }
+    let elapsed = input.now.saturating_sub(state.tried_at)
+    if state.paused { return input.connection_id != state.connection_id && elapsed >= VISIT_RETRY_MS }
+    if input.changed_at <= previous { return false }
+    if input.run_finished is .Some(at) && at > previous {
+        if input.last_visit is .None { return true }
+        if input.last_visit is .Some(visit) && at > visit { return true }
+    }
+    elapsed >= VISIT_INTERVAL_MS
+}
+
+pub fn VisitState.schedule(state: VisitState, input: VisitInput) -> VisitUpdate {
+    let next = state.clone()
+    if state.key != input.key { return VisitUpdate { state: next } }
+    if input.last_visit is .Some(last) && last >= input.changed_at {
+        next.covered = .Some(std.num.max(next.covered ?? input.changed_at, input.changed_at))
+    }
+    if state.reported is .Some(at) && input.last_visit is .Some(visit) && visit >= at {
+        next.paused = false
+    }
+    if !due_visit(next, input) { return VisitUpdate { state: next } }
+    next.reported = .Some(input.changed_at)
+    next.tried_at = input.now
+    next.connection_id = input.connection_id
+    next.paused = false
+    let command = ServerCommand {
+        environment_id: input.key.environment_id.clone(),
+        body: .RecordThreadVisit { thread_id: input.key.thread_id.clone(), visited_at: input.changed_at },
+    }
+    VisitUpdate { state: next, command: .Some(command) }
+}

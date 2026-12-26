@@ -1,0 +1,59 @@
+namespace raktar_view
+
+priv fn can_revoke(id: str, control: RevokeControl, machine: Environment) -> bool {
+    id == machine.environment_id && machine.has_scope(SESSIONS_READ) &&
+        control == .Enabled && revoke_control(machine, false) == .Enabled
+}
+
+pub fn InvitationRow.revoke_intent(row: InvitationRow, machine: Environment, now: i64) -> Option<ViewIntent> {
+    if row.expires_at <= now || !can_revoke(row.environment_id, row.revoke, machine) { return .None }
+    .Some(.Access { environment_id: row.environment_id.clone(), action: .RevokeInvitation(row.id.clone()) })
+}
+
+pub fn SessionRow.revoke_intent(row: SessionRow, machine: Environment) -> Option<ViewIntent> {
+    if row.record.current || !can_revoke(row.environment_id, row.revoke, machine) { return .None }
+    .Some(.Access { environment_id: row.environment_id.clone(), action: .RevokeSession(row.id.clone()) })
+}
+
+pub fn InvitationDialog.submit(dialog: InvitationDialog, machine: Environment,
+    composing: bool) -> Option<ViewIntent> {
+    if composing || !dialog.controls(machine, .None).create { return .None }
+    let action = AccessIntent.CreateInvitation {
+        label: raktar_messages.trim_text(dialog.label), scopes: dialog.selected.clone(),
+    }
+    .Some(.Access { environment_id: machine.environment_id.clone(), action })
+}
+
+pub fn ExposureState.change(state: ExposureState, machine: Environment, mode: ExposureMode) -> Option<ViewIntent> {
+    if !machine.local || state.confirm(mode) is .None { return .None }
+    .Some(.ChangeExposure(mode))
+}
+
+@derive(Eq)
+pub struct JoinStart {
+    pub dialog: JoinDialog,
+    pub check: JoinCheck,
+    pub intent: Option<ViewIntent> = .None,
+}
+
+pub fn JoinDialog.begin(dialog: JoinDialog, secure_storage: bool) -> JoinStart {
+    let check = dialog.check(secure_storage)
+    let .ReadCard(origin) = check else { return JoinStart { dialog: dialog.clone(), check } }
+    let next = dialog.clone()
+    next.address = origin.clone()
+    next.code = fragment_code(raktar_messages.trim_text(dialog.address)) ?? raktar_messages.trim_text(dialog.code)
+    next.busy = true
+    next.failure = .None
+    let intent = ViewIntent.ReadEnvironmentCard(origin.clone())
+    JoinStart { dialog: next, check, intent: .Some(intent) }
+}
+
+pub fn JoinDialog.submit(dialog: JoinDialog, identity: str, local: str,
+    entries: Vec<EnvironmentEntry>) -> Option<ViewIntent> {
+    if !dialog.busy || dialog.code.is_empty() || identity.is_empty() { return .None }
+    let .Some(origin) = environment_origin(dialog.address) else { return .None }
+    let kind = join_identity(identity, local, dialog.target, origin, entries)
+    if kind is .Local | .AlreadySaved | .DifferentMachine { return .None }
+    let action = EnvironmentIntent.Join { origin: origin.clone(), code: dialog.code.clone(), kind }
+    .Some(.Environment { environment_id: identity.clone(), action })
+}

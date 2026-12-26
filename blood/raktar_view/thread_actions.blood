@@ -1,0 +1,89 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct RenameField {
+    pub key: ThreadKey,
+    pub text: str,
+}
+
+@derive(Eq)
+pub enum RenameState {
+    Closed,
+    Editing(RenameField),
+    Blank,
+    TooLong,
+    Send(ServerCommand),
+}
+
+priv fn can_change(key: ThreadKey, machine: Environment) -> bool {
+    machine.environment_id == key.environment_id && machine.can_operate()
+}
+
+pub fn RenameState.begin(key: ThreadKey, title: str, machine: Environment) -> RenameState {
+    if !can_change(key, machine) { return .Closed }
+    .Editing(RenameField { key: key.clone(), text: title.clone() })
+}
+
+pub fn RenameField.commit(field: RenameField, input: str, machine: Environment) -> RenameState {
+    if !can_change(field.key, machine) { return .Closed }
+    let title = raktar_messages.trim_text(input)
+    if title.is_empty() { return .Blank }
+    if title == field.text { return .Closed }
+    if raktar_messages.utf16_length(title) > raktar_messages.MAX_TITLE_UNITS { return .TooLong }
+    .Send(ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .RenameThread { thread_id: field.key.thread_id.clone(), title },
+    })
+}
+
+@derive(Eq)
+pub enum DeleteState {
+    Closed,
+    Confirm { key: ThreadKey, title: str },
+    Send(ServerCommand),
+}
+
+pub fn delete_thread(key: ThreadKey, title: str, machine: Environment, confirm: bool) -> DeleteState {
+    if !can_change(key, machine) { return .Closed }
+    if confirm { return .Confirm { key: key.clone(), title: title.clone() } }
+    .Send(ServerCommand {
+        environment_id: machine.environment_id.clone(), body: .DeleteThread(key.thread_id.clone()),
+    })
+}
+
+pub fn after_delete(deleted: ThreadKey, project_id: str, catalogs: Vec<Catalog>) -> Route {
+    let next = Route.Home
+    let latest: Option<i64> = .None
+    for catalog in catalogs {
+        if catalog.environment.environment_id != deleted.environment_id ||
+            catalog.environment.connection is .Off { continue }
+        for row in catalog.threads {
+            if !row.active() || row.record.project_id != project_id ||
+                row.record.thread_id == deleted.thread_id { continue }
+            let at = row.person_activity()
+            if latest is .Some(prior) {
+                if at < prior { continue }
+                if at == prior && next is .Thread { thread_id, .. } && thread_id >= row.record.thread_id { continue }
+            }
+            latest = .Some(at)
+            next = .Thread { environment_id: deleted.environment_id.clone(), thread_id: row.record.thread_id.clone() }
+        }
+    }
+    next
+}
+
+pub fn new_thread_target(projects: Vec<ProjectEntry>, open: Option<ProjectKey>,
+    saved_order: Vec<ProjectKey>) -> Option<ProjectKey> {
+    if open is .Some(key) {
+        for entry in projects {
+            if entry.key == key { return .Some(key.clone()) }
+        }
+    }
+    for key in saved_order {
+        for entry in projects {
+            if entry.key == key { return .Some(key.clone()) }
+        }
+    }
+    if projects.is_empty() { return .None }
+    .Some(projects[0].key.clone())
+}

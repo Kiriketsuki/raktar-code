@@ -1,0 +1,107 @@
+namespace raktar_view
+
+pub const CONNECTION_BANNER_DELAY_MS: i64 = 2_000
+pub const DISCONNECT_DELAY_MS: i64 = 20_000
+
+@derive(Copy, Eq)
+pub enum FailureReason {
+    NoAnswer, Network, TimeLimit, SocketLimit, NoCredential, Expired, Revoked,
+    Rejected, Clock, WrongEnvironment, Incompatible, MissingScope, Unknown,
+}
+
+pub fn failure_help(reason: FailureReason, local: bool) -> str {
+    match reason {
+        .Revoked | .Expired | .NoCredential | .Rejected => {
+            if local { return "Start the app again." }
+            "Get a new invitation and connect again."
+        },
+        .NoAnswer => "Check the address and network. Check that the server runs on the other machine.",
+        .Clock => "Check the clocks on both machines. Correct the time and retry.",
+        .SocketLimit => "Close an unused connection and retry.",
+        .Incompatible => "Update the app and the server to compatible versions.",
+        .WrongEnvironment => "Check that the address belongs to this environment.",
+        .MissingScope => "Request an invitation that grants access to read the environment.",
+        .Network | .TimeLimit => "Check the network and retry.",
+        .Unknown => "Check the connection details and retry.",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RetryAction { Retry, SwitchOn, Restart, NewInvitation }
+
+@derive(Copy, Eq)
+pub struct ConnectionTiming {
+    pub disconnected_at: i64,
+    pub selected_at: i64,
+    pub now: i64,
+    pub reason: Option<FailureReason> = .None,
+    pub switching_off: bool = false,
+}
+
+@derive(Eq)
+pub struct ConnectionBanner {
+    pub environment_id: str,
+    pub name: str,
+    pub connection: Connection,
+    pub reason: Option<FailureReason>,
+    pub retry: RetryAction,
+    pub disconnect: bool,
+}
+
+pub fn connection_banner(machine: Environment, timing: ConnectionTiming) -> Option<ConnectionBanner> {
+    if machine.connection is .Connected { return .None }
+    let elapsed = timing.now.saturating_sub(timing.disconnected_at)
+    if machine.connection is .Connecting | .Reconnecting && elapsed < CONNECTION_BANNER_DELAY_MS { return .None }
+    let reason: Option<FailureReason> = if machine.connection is .Connecting | .Off { .None } else { timing.reason }
+    let retry: RetryAction = match reason {
+        .Some(.Revoked) | .Some(.Expired) | .Some(.Rejected) | .Some(.NoCredential) =>
+            if machine.local { .Restart } else { .NewInvitation },
+        _ => if machine.connection is .Off { .SwitchOn } else { .Retry },
+    }
+    let disconnect = !machine.local && machine.connection != .Off && !timing.switching_off &&
+        elapsed >= DISCONNECT_DELAY_MS && timing.now.saturating_sub(timing.selected_at) >= DISCONNECT_DELAY_MS
+    .Some(ConnectionBanner {
+        environment_id: machine.environment_id.clone(), name: machine.display_name.clone(),
+        connection: machine.connection, reason, retry, disconnect,
+    })
+}
+
+pub fn after_disconnect(requested: ThreadKey, current: Route, success: bool) -> Route {
+    if success && requested.route() == current { return .Home }
+    current.clone()
+}
+
+@derive(Eq)
+pub struct ConnectionFailure {
+    pub reason: FailureReason,
+    pub http_status: Option<u64> = .None,
+    pub retry_at: Option<i64> = .None,
+    pub app_version: Option<str> = .None,
+    pub server_version: Option<str> = .None,
+    pub safe_message: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct FailureDetails {
+    pub reason: FailureReason,
+    pub retry_seconds: Option<i64>,
+    pub attempt: u64,
+    pub copy: str,
+}
+
+pub fn failure_details(machine: Environment, failure: ConnectionFailure, now: i64) -> FailureDetails {
+    let lines: Vec<str> = [machine.display_name.clone(), failure_help(failure.reason, machine.local)]
+    let attempt = machine.failed_attempts
+    let seconds: Option<i64> = .None
+    if failure.http_status is .Some(status) { lines.push("HTTP $status") }
+    if attempt > 0 { lines.push("Attempt $attempt") }
+    if failure.retry_at is .Some(at) {
+        let left = std.num.max(0i64, at.saturating_sub(now))
+        seconds = .Some(left.saturating_add(SECOND_MS - 1) / SECOND_MS)
+        lines.push("Next attempt $at")
+    }
+    if failure.app_version is .Some(version) { lines.push("App version $version") }
+    if failure.server_version is .Some(version) { lines.push("Server version $version") }
+    if failure.safe_message is .Some(message) { lines.push(message.clone()) }
+    FailureDetails { reason: failure.reason, retry_seconds: seconds, attempt, copy: std.text.join(lines, "\n") }
+}

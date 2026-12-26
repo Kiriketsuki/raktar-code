@@ -1,0 +1,77 @@
+namespace raktar_view
+
+test "follow_requires_a_trip_outside_the_end_band_after_release_at_the_end" {
+    let start = FollowState.Following
+    let held = start.release(true)
+    assert held.reached(true) == held
+    assert !held.show_end_control()
+    let away = held.reached(false)
+    assert away.show_end_control()
+    assert away.reached(true) is .Following
+    assert away.go_to_end() is .Following
+    assert start.reached(false) is .Following
+}
+
+test "the_scroll_cache_refreshes_recency_and_keeps_one_hundred_thread_views" {
+    let cache = TimelineCache {}
+    for i in 0..100 {
+        let key = test_key("t$i")
+        let view = TimelineMemory { offset: i.to_i64(), open_folds: [.Run("r")] }
+        cache = cache.leave(key, view)
+    }
+    let first = cache.restore(test_key("t0"))
+    cache = first.cache
+    assert first.memory.open_folds.contains(.Run("r"))
+    cache = cache.leave(test_key("new"), TimelineMemory {})
+    assert cache.entries.len() == 100
+    assert cache.restore(test_key("t1")).memory.open_folds.is_empty()
+    assert cache.restore(test_key("t0")).memory.open_folds.len() == 1
+    let other = ThreadKey { environment_id: "far", thread_id: "t0" }
+    assert cache.restore(other).memory.follow is .Following
+}
+
+test "a_new_presented_run_closes_only_the_first_fold_of_its_predecessor" {
+    let memory = TimelineMemory { open_folds: [.Run("old"), .Segment { run_id: "old", message_id: "m" }] }
+    let next = memory.presented(.Some("old"), .Some("new"))
+    assert next.open_folds.len() == 1 && next.open_folds[0] is .Segment { .. }
+    assert next.toggle(.Run("old")).open_folds.len() == 2
+    assert memory.presented(.Some("old"), .Some("old")) == memory
+}
+
+test "one_page_load_at_a_time_and_manual_retry_after_a_failure" {
+    let initial = HistoryState.snapshot(.Some("p"), 2)
+    let loading = initial.request(.NearTop)
+    assert loading is .Loading { .. }
+    assert loading.request(.Button) == loading
+    let failed = loading.fail_page("p", 2, "Bad token")
+    assert failed is .Failed { .. } && failed.request(.NearTop) == failed
+    assert failed.request(.Button) == loading
+    assert loading.finish("p", 2, .None) is .Hidden
+    assert loading.finish("p", 2, .Some("older")) == HistoryState.snapshot(.Some("older"), 2)
+}
+
+test "replacing_a_snapshot_rejects_old_pages_even_when_a_token_repeats" {
+    let current = HistoryState.snapshot(.Some("p"), 4).request(.Button)
+    assert !current.accepts("p", 3)
+    assert !current.accepts("other", 4)
+    assert current.finish("p", 3, .None) == current
+    assert current.accepts("p", 4)
+}
+
+test "older_items_merge_before_current_rows_without_replacing_live_edits" {
+    let early = test_item(1, .Command, .Completed, "early")
+    let old = test_item(2, .Command, .Running, "old")
+    let live = test_item(2, .Command, .Completed, "new")
+    let result = merge_history([old, early], [live.clone()])
+    assert result.len() == 2 && result[0].ordinal == 1 && result[1] == live
+}
+
+test "stream_chunks_need_the_existing_target_and_its_utf16_offset" {
+    let item = test_item(1, .Reasoning, .Running, std.text.from_scalar(0x1f343))
+    let update = TextChunk { item_id: "i1", thread_id: "a", offset: 2, text: "ok" }
+    assert apply_chunk(item, update) is .Applied(raktar_messages.ActivityItemRecord { item_id: "i1", .. })
+    update.offset = 1
+    assert apply_chunk(item, update) is .Refresh
+    update.item_id = "other"
+    assert apply_chunk(item, update) is .Refresh
+}

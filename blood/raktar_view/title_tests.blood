@@ -1,0 +1,37 @@
+namespace raktar_view
+
+test "titles_normalize_accents_whitespace_and_hangul" {
+    assert first_title(" \t Fix   a\n broken   build \r\n ") == "Fix a broken build"
+    assert first_title("  Café  ") == "Café"
+    assert first_title("한글") == "한글"
+    assert first_title("ạ́") == "ạ́"
+    assert first_title("ᾄ") == "ᾄ"
+    assert first_title("Å") == "Å"
+}
+
+test "titles_count_unicode_scalars_but_never_split_a_grapheme" {
+    let leaf = std.text.from_scalar(0x1f343)
+    let fifty = std.text.repeat(leaf, 50)
+    assert first_title(fifty) == fifty
+    assert first_title("$fifty$leaf") == "$fifty..."
+    let prefix = std.text.repeat("a", 49)
+    assert first_title("$prefix then") == "$prefix..."
+    let joined = "$leaf${std.text.from_scalar(0x200d)}$leaf"
+    assert first_title("$prefix$joined") == "$prefix..."
+    assert first_title("${std.text.repeat("é", 50)}!") == "${std.text.repeat("é", 50)}..."
+}
+
+test "canonical_search_matches_composed_and_decomposed_spellings" {
+    assert matches_text("Project Café", "  CAFÉ  ")
+    assert matches_text("Café", "café")
+    assert !matches_text("Café", "cave")
+    assert matches_text("Project", "   ")
+}
+
+test "unicode_tables_cover_fractional_marks_singletons_and_nonlatin_digits" {
+    assert composed_text("Ǻ") == "Ǻ"
+    assert composed_text("가") == "가"
+    assert composed_text("각") == "각"
+    assert project_tile("port٢ ship").signs == "P٢"
+    assert project_tile("port² ship").signs == "PS"
+}

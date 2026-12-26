@@ -96,11 +96,12 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests and 58 store tests.
+          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 58 store tests and 43 tool key tests.
           store_tests=58
+          tool_key_tests=43
           # Count the 99 workspace guards separately so extra tests cannot hide a missing guard.
           expected_guards=99
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + expected_guards))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + expected_guards))
           run_tests() {
             local expected=$1
             shift
@@ -121,6 +122,7 @@ jobs:
           else
             run_tests "$expected_guards" raktar_checks
             run_tests "$store_tests" raktar_store
+            run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -274,6 +276,7 @@ jobs:
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 58
+          Test-BloodPackage raktar_tool_keys 43
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

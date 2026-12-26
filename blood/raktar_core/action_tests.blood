@@ -1,0 +1,17 @@
+namespace raktar_core
+
+test "retry_delay_doubles_from_the_first_failure_and_saturates" {
+    assert retry_delay_ms(1) == 100
+    assert retry_delay_ms(2) == 200
+    assert retry_delay_ms(9) == 25_600
+    assert retry_delay_ms(10) == 30_000
+    assert retry_delay_ms(std.u64.MAX) == 30_000
+}
+
+test "only_a_start_can_retry_after_five_failures" {
+    assert should_retry(.StopTurn, 4)
+    assert !should_retry(.StopTurn, 5)
+    assert should_retry(.StartTurn, 5)
+    assert should_retry(.StartTurn, 100)
+    assert !should_retry(.Unknown("later"), 1)
+}

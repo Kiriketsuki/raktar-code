@@ -1,0 +1,91 @@
+namespace raktar_core
+
+test "stop_keeps_an_early_steer_behind_a_later_user_message" {
+    let early = command(starting_state()?, send_input("early", .Steer), facts(4))?
+    let stopped = command(early.state, .StopThread("t"), next_facts(early, 5))?
+    let fresh = command(stopped.state, send_input("fresh", .Automatic), next_facts(stopped, 6))?
+    let changed = raktar_messages.TurnState {
+        attempt_id: "attempt-6", conversation_id: "conversation", turn_id: "new", status: .Running,
+    }
+    let started = turn_started(fresh.state, "run-6", changed, next_facts(fresh, 7))?
+    assert started.actions.is_empty() && run_for(started.state, "run-4")?.record.status == .Queued
+    changed.status = .Completed
+    let end = turn_ended(started.state, "run-6", changed, next_facts(fresh, 8))?
+    assert require_start(end)?.message.message_id == "early"
+    assert activity(end)[0].ordinal > activity(fresh)[0].ordinal
+}
+
+test "a_replacement_that_cannot_start_also_promotes_the_queue" {
+    let state = queued_state()?
+    let input = queued_facts(6)
+    input.providers[0].ready = false
+    let result = command(state, send_input("steer", .Steer), input)?
+    assert run_for(result.state, "run-3")?.record.status == .Failed
+    assert run_for(result.state, "run-5")?.record.status == .Failed
+    assert active_run(result.state, "t") is .None
+    assert_commit(state, result, 6)?
+}
+
+test "a_provider_that_lost_a_named_choice_fails_the_start_and_allows_its_default" {
+    let input = facts(3)
+    input.providers[0].models = ["different"]
+    let state = idle_state()?
+    let result = command(state, send_input("changed", .Automatic), input)?
+    assert result.state.threads[0].status == .Failed && result.actions.is_empty()
+    assert activity(result)[1].body.text is .Some(text) && text.contains("plain")
+    for id in ["default", "auto"] {
+        state.threads[0].model = id.clone()
+        assert command(state, send_input("send", .Queue), input)?.state.threads[0].status == .Starting
+    }
+}
+
+test "a_clean_end_closes_running_calls_and_keeps_the_last_plan_state" {
+    let call = pending_row("call", .Command, .Running)
+    let opened = record_activity(running_state()?, call, facts(5))?
+    let plan = pending_row("plan", .Plan, .Running)
+    let planned = record_activity(opened.state, plan, facts(6))?
+    let input = next_facts(opened, 7)
+    input.items.push(activity(planned)[0].clone())
+    let ended = turn_ended(planned.state, "run-3", turn(.Completed), input)?
+    assert activity(ended).len() == 1 && activity(ended)[0].item_id == "call"
+    assert activity(ended)[0].status == .Completed
+    assert ended.state.open_items.is_empty()
+    assert_commit(planned.state, ended, 7)?
+}
+
+test "a_repeated_first_message_rechecks_the_old_target_after_caller_inheritance_changes" {
+    let created = command(running_state()?, create_call(.None), facts(5))?
+    let record = stored_call(created, "p", true)
+    let changed = command(created.state, lowered(), facts(6))?
+    let plan = admitted(changed.state, create_call(.Some("message")), facts(7))?
+    let .Err(error) = try repeat_call(changed.state, plan, record, facts(7)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert !error.storable && error.error.details.thread_id == .Some("thread-5")
+}
+
+test "a_repeated_first_message_waits_behind_work_that_arrived_after_creation" {
+    let created = command(running_state()?, create_call(.None), facts(5))?
+    let other = command(created.state, caller_send("thread-5"), facts(6))?
+    let record = stored_call(created, "p", true)
+    let plan = admitted(other.state, create_call(.Some("  second  ")), facts(7))?
+    let joined = repeat_call(other.state, plan, record, facts(7))?
+    assert joined.reply is .Some(.ToolCreateThread { run_id: .Some("run-7"), status: .Queued, .. })
+    assert next_facts(joined, 8).messages[0].text == "  second  "
+    assert_commit(other.state, joined, 7)?
+}
+
+test "terminal_activity_cannot_be_updated_with_a_second_message_id" {
+    let item = pending_row("a", .Message, .Running)
+    item.body.message_id = .Some("one")
+    item.body.role = .Some(.Assistant)
+    item.body.created_at = .Some(4)
+    item.body.streaming = .Some(true)
+    assert (try record_activity(running_state()?, item, facts(5))) is .Err(_)
+}
+
+test "a_stop_does_not_wait_behind_a_steer_but_cannot_jump_a_release" {
+    let release = queued_action("release", "a", .ReleaseWorker(raktar_messages.ReleaseWorker { provider_id: "p" }))
+    let actions: Vec<raktar_messages.FollowUpAction> = [steer_action(), release, stop_action("stop", "a")]
+    assert action_eligible(actions, 0, 10)
+    assert !action_eligible(actions, 1, 10)
+    assert !action_eligible(actions, 2, 10)
+}

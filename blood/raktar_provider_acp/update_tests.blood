@@ -126,6 +126,34 @@ test "invalid resource links and media cannot change an earlier tool kind" {
     assert message_from(link) is .Message { .. }
 }
 
+priv fn block_change(block: str) -> SessionUpdate {
+    let entry = "{\"type\":\"content\",\"content\":$block}"
+    update_from("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"kind\":\"read\",\"content\":[$entry]}")
+}
+
+test "a resource needs a text URI before an update can change a tool kind" {
+    for resource in [r#"{"text":"file"}"#, r#"{"uri":null,"text":"file"}"#, r#"{"uri":7,"blob":"data"}"#, r#"{"blob":"data"}"#] {
+        let block = "{\"type\":\"resource\",\"resource\":$resource}"
+        assert block_change(block) is .UnreadableTool { session_id: .Some("s"), call_id: .Some("t"), .. }
+        assert message_from(block) is .Ignored
+    }
+    let good = r#"{"type":"resource","resource":{"uri":"file:///a","blob":"data"}}"#
+    assert block_change(good) is .ToolCallUpdate { call: ToolCall { paths_unknown: false, .. }, .. }
+}
+
+test "a block accepts only an object or null for optional annotations" {
+    for value in ["false", "1", r#""text""#, "[]"] {
+        let block = "{\"type\":\"text\",\"text\":\"x\",\"annotations\":$value}"
+        assert block_change(block) is .UnreadableTool { call_id: .Some("t"), .. }
+        assert message_from(block) is .Ignored
+    }
+    for value in ["null", "{}"] {
+        let block = "{\"type\":\"text\",\"text\":\"x\",\"annotations\":$value}"
+        assert block_change(block) is .ToolCallUpdate { call: ToolCall { paths_unknown: false, .. }, .. }
+        assert message_from(block) is .Message { .. }
+    }
+}
+
 test "unreadable tool changes leave only a mark for the right call" {
     for part in [
         r#""locations":[{"path":"a","line":-1}]"#, r#""locations":[{}]"#, r#""name":1"#,

@@ -75,6 +75,23 @@ test "unreadable details make paths unknown but keep a readable permission reque
     assert invalid.tool_call.invalid_kind && invalid.tool_call.paths_unknown
 }
 
+test "damaged resources and annotations keep permission details with unknown paths" {
+    for block in [
+        r#"{"type":"resource","resource":{"text":"file"}}"#,
+        r#"{"type":"resource","resource":{"uri":null,"text":"file"}}"#,
+        r#"{"type":"resource","resource":{"blob":"data"}}"#,
+        r#"{"type":"text","text":"x","annotations":false}"#,
+        r#"{"type":"resource_link","name":"a","uri":"file:///a","annotations":[]}"#,
+    ] {
+        let entry = "{\"type\":\"content\",\"content\":$block}"
+        let tool = "{\"toolCallId\":\"t\",\"kind\":\"edit\",\"content\":[$entry],\"rawInput\":{\"path\":\"a\"}}"
+        let request = ask("{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$OPTIONS}")?
+        assert request.tool_call.paths_unknown && request.tool_call.kind is .Set { value: "edit" }
+        assert request.tool_call.id == "t" && request.tool_call.raw_input == .Some(r#"{"path":"a"}"#)
+        assert request.options.len() == 4 && request.session_id == "s"
+    }
+}
+
 test "unknown and damaged options never authorize a tool call" {
     let request = ask("""
         {"sessionId":"s","toolCall":{"toolCallId":"1"},

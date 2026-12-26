@@ -6,21 +6,26 @@ pub const AUTH_REQUIRED: i32 = -32000
 pub enum ErrorKind { AuthRequired, InjectionRefused, Other }
 
 pub struct AgentError {
-    pub code: i32,
+    pub code: str,
     pub message: str,
     pub kind: ErrorKind,
 }
 
 pub fn agent_error(error: jsonrpc.RpcError, credential: str) -> AgentError {
-    AgentError {
-        code: error.code,
-        message: clean_message(error.message, credential),
-        kind: classify_error(error.code, error.message),
-    }
+    let code = error.code
+    diagnostic("$code", error.message, credential, classify_error(code, error.message))
+}
+
+priv fn diagnostic(move code: str, message: str, credential: str, kind: ErrorKind) -> AgentError {
+    AgentError { code: move code, message: clean_message(message, credential), kind }
 }
 
 pub fn classify_error(code: i32, message: str) -> ErrorKind {
     if code == AUTH_REQUIRED { return .AuthRequired }
+    classify_message(message)
+}
+
+priv fn classify_message(message: str) -> ErrorKind {
     let lower = message.ascii_lower_str().replace("_", " ").replace("-", " ")
     if rejects_entry(lower) { return .InjectionRefused }
     for indicator in [
@@ -35,15 +40,17 @@ pub fn classify_error(code: i32, message: str) -> ErrorKind {
 }
 
 priv fn rejects_entry(message: str) -> bool {
-    if message.contains("mcpservers") { return true }
-    let entry = message.contains("mcp server") || message.contains("mcp injection") ||
-        message.contains("mcp transport") || message.contains("tool endpoint")
+    let entry = message.contains("mcpservers") || message.contains("mcp server") ||
+        message.contains("mcp injection") || message.contains("mcp transport") || message.contains("tool endpoint")
     if !entry { return false }
+    // A bad session id permits a new session even when the message also names the endpoint.
+    let reason = message.replace("invalid sessionid", "sessionid").replace("invalid session id", "session id")
     for word in [
         "refus", "reject", "invalid", "unsupported", "not supported", "disabled", "denied",
         "not allowed", "forbidden", "not permitted", "cannot use", "does not support",
+        "unknown field", "unknown property", "unrecognized field",
     ] {
-        if message.contains(word) { return true }
+        if reason.contains(word) { return true }
     }
     false
 }

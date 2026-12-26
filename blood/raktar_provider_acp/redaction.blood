@@ -9,10 +9,16 @@ pub fn clean_message(message: str, credential: str) -> str {
     let out = ""
     let at: u64 = 0
     while at < text.len() {
-        if word_byte(text.byte(at)) {
+        let b = text.byte(at)
+        if (b == ':' || b == '=') && secret_field(text, at) {
+            let value = whitespace_end(text, at + 1)
+            out.push(text[at..value])
+            out.push(REDACTED)
+            at = value_end(text, value)
+        } else if word_byte(b) {
             at = clean_word(text, at, mut out)
         } else {
-            let next = at + std.text.scalar_len(text.byte(at))
+            let next = at + std.text.scalar_len(b)
             out.push(text[at..next])
             at = next
         }
@@ -37,8 +43,38 @@ priv fn word_byte(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '_' || b == '-'
 }
 
-priv fn secret_field(word: str) -> bool {
-    let name = word.replace("_", "").replace("-", "")
+// Read back from the assignment so that spaces and punctuation can belong to a key.
+priv fn field_name(text: str, end: u64) -> view str from { text } {
+    let stop = end
+    while stop > 0 {
+        let prev = text.char_start_before(stop)
+        if !protocol_space(text.decode_char(prev).c) { break }
+        stop = prev
+    }
+    if stop == 0 { return text[..0] }
+    let quote = text.byte(stop - 1)
+    let quoted = quote == '"' || quote == '\''
+    if quoted { stop -= 1 }
+    let escaped = stop > 0 && text.byte(stop - 1) == '\\'
+    let start = stop
+    while start > 0 {
+        let prev = text.char_start_before(start)
+        let b = text.byte(prev)
+        if quoted {
+            if b == quote && (escaped || prev == 0 || text.byte(prev - 1) != '\\') { break }
+        } else if !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
+        start = prev
+    }
+    text[start..stop]
+}
+
+priv fn secret_field(text: str, end: u64) -> bool {
+    let compact = ""
+    for ch in field_name(text, end).chars() {
+        if ch != '_' && ch != '-' && ch != '.' && !protocol_space(ch) { compact.push_char(ch) }
+    }
+    let name = compact.ascii_lower_str()
+    if name == "bearer" || name == "basic" { return true }
     for key in ["token", "apikey", "authorization", "credential", "password", "secret"] {
         if name.contains(key) { return true }
     }
@@ -46,19 +82,19 @@ priv fn secret_field(word: str) -> bool {
 }
 
 priv fn whitespace_end(text: str, start: u64) -> u64 {
-    text.skip_bytes(start) { b => std.text.is_ascii_space(b) }
-}
-
-priv fn value_start(text: str, end: u64) -> Option<u64> {
-    let at = end
-    if at < text.len() && (text.byte(at) == '"' || text.byte(at) == '\'') { at += 1 }
-    at = whitespace_end(text, at)
-    if at >= text.len() || (text.byte(at) != ':' && text.byte(at) != '=') { return .None }
-    .Some(whitespace_end(text, at + 1))
+    let at = start
+    while at < text.len() {
+        let scalar = text.decode_char(at)
+        if !protocol_space(scalar.c) { break }
+        at += scalar.len
+    }
+    at
 }
 
 priv fn token_end(text: str, start: u64) -> u64 {
     if start == text.len() { return start }
+    // A comma can be part of the user name in a web address.
+    if web_address(text, start) { return url_end(text, start) }
     let quote = text.byte(start)
     if quote == '"' || quote == '\'' {
         let at = start + 1
@@ -69,7 +105,13 @@ priv fn token_end(text: str, start: u64) -> u64 {
         }
         return at
     }
-    text.skip_bytes(start) { b => !std.text.is_ascii_space(b) && b != ',' && b != '}' && b != '"' && b != '\'' }
+    let at = start
+    while at < text.len() {
+        let scalar = text.decode_char(at)
+        if protocol_space(scalar.c) || scalar.c == ',' || scalar.c == '}' || scalar.c == '"' { break }
+        at += scalar.len
+    }
+    at
 }
 
 priv fn value_end(text: str, start: u64) -> u64 {
@@ -81,35 +123,43 @@ priv fn value_end(text: str, start: u64) -> u64 {
     end
 }
 
-priv fn follows_api(text: str, start: u64) -> bool {
-    let end = text.rskip_bytes(start) { b => std.text.is_ascii_space(b) }
-    if end < 3 || !text.is_char_boundary(end - 3) { return false }
-    text[end - 3..end].eq_ignore_ascii_case("api")
+priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
+    let end = start + prefix.len()
+    end <= text.len() && std.bytes.eq_ignore_ascii_case(text, start, end, prefix)
+}
+
+priv fn web_address(text: str, start: u64) -> bool {
+    prefix_at(text, start, "https://") || prefix_at(text, start, "http://")
+}
+
+priv fn url_end(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let scalar = text.decode_char(at)
+        if protocol_space(scalar.c) || scalar.c == '"' || scalar.c == '<' || scalar.c == '>' { break }
+        at += scalar.len
+    }
+    at
 }
 
 priv fn clean_word(text: str, start: u64, mut out: str) -> u64 {
-    let end = text.skip_bytes(start) { b => word_byte(b) }
-    let original: view str = text[start..end]
-    let word = original.to_owned().ascii_lower_str()
-    let rest: view str = text[end..]
-    if (word == "http" || word == "https") && rest.starts_with("://") {
-        let finish = text.skip_bytes(end) { b => !std.text.is_ascii_space(b) && b != '"' && b != '\'' }
+    if web_address(text, start) {
+        let finish = url_end(text, start)
         out.push(public_url(text[start..finish]))
         return finish
     }
-    if word.starts_with("sk-") {
+    if prefix_at(text, start, "sk-") {
         out.push(REDACTED)
         return value_end(text, start)
     }
-    let scheme = word == "bearer" || word == "basic"
-    if scheme && end < text.len() && std.text.is_ascii_space(text.byte(end)) {
+    let end = text.skip_bytes(start) { b => word_byte(b) }
+    let word: view str = text[start..end]
+    if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
         let value = whitespace_end(text, end)
-        out.push(text[start..value])
-        out.push(REDACTED)
-        return value_end(text, value)
-    }
-    if scheme || secret_field(word) || (word == "key" && follows_api(text, start)) {
-        if value_start(text, end) is .Some(value) {
+        if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {
+            value = whitespace_end(text, value + 1)
+        }
+        if value > end {
             out.push(text[start..value])
             out.push(REDACTED)
             return value_end(text, value)

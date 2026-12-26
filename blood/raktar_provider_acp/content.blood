@@ -80,7 +80,8 @@ priv fn media_text(node: std.json.DocNode, kind: str) -> str fails { ProtocolErr
 priv fn resource_text(node: std.json.DocNode) -> str fails { ProtocolError } {
     let .Some(resource) = field(node, "resource") else { fail ProtocolError.InvalidReply }
     if !resource.is_object() || !valid_meta(resource) { fail ProtocolError.InvalidReply }
-    if bad_text(resource, "uri") || bad_text(resource, "mimeType") || bad_text(resource, "blob") {
+    let .Some(uri) = resource.get("uri") else { fail ProtocolError.InvalidReply }
+    if !uri.is_str() || bad_text(resource, "mimeType") || bad_text(resource, "blob") {
         fail ProtocolError.InvalidReply
     }
     let value = optional_text(resource, "text")?
@@ -92,6 +93,7 @@ priv fn resource_text(node: std.json.DocNode) -> str fails { ProtocolError } {
 
 priv fn content_block(node: std.json.DocNode, limit_text: bool) -> ContentBlock fails { ProtocolError } {
     if !valid_meta(node) { fail ProtocolError.InvalidReply }
+    if field(node, "annotations") is .Some(value) && !value.is_object() { fail ProtocolError.InvalidReply }
     let tag = require_text(node, "type")?
     let kind: BlockKind = match tag {
         "text" => BlockKind.Text,

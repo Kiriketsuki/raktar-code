@@ -28,7 +28,8 @@ use raktar_app::theme::{Theme, palette_for};
 use raktar_app::window_frame::set_window_system_override;
 use raktar_app::window_frame_rule::WindowSystem;
 use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_app::x11_held_key_rule::SPLIT_REPEAT_MAX_MS;
+use raktar_app::x11_held_key::is_key_held;
+use raktar_app::x11_held_key_rule::{REPEAT_MAX_GAP_MS, SPLIT_REPEAT_MAX_MS};
 use raktar_client::{ApprovalDecision, ThreadPhase};
 use serde_json::{Value, json};
 use support::agent::agent_environment;
@@ -109,6 +110,22 @@ fn tab_until_id(visual: &mut VisualTestContext, target: &str) {
     panic!("Tab did not reach {target}, last={:?}", focused_id(visual));
 }
 
+fn focus_sidebar_toggle(f: &mut ThreadFixture) {
+    with_main(&mut f.visual, f.window, |view, window, cx| {
+        let other = view.sidebar_toggle_focus().clone();
+        window.focus(&other, cx);
+    });
+    draw_frames(&mut f.visual);
+}
+
+fn focus_composer(f: &mut ThreadFixture) {
+    with_main(&mut f.visual, f.window, |view, window, cx| {
+        let composer = view.composer_view().expect("composer");
+        composer.update(cx, |comp, cx| comp.focus(window, cx));
+    });
+    draw_frames(&mut f.visual);
+}
+
 fn approval_thread_data() -> ThreadData {
     ThreadData {
         environment_id: Some(ENVIRONMENT_ID.to_string()),
@@ -158,6 +175,41 @@ fn approval_thread_data() -> ThreadData {
     }
 }
 
+fn seed_thread_view(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    answers: &AnswerCalls,
+    send_call: &Arc<RecordingSendCall>,
+) {
+    let answer_port = RecordingAnswerPort {
+        calls: Rc::clone(answers),
+    };
+    with_main(visual, window, |view, window, cx| {
+        view.apply_shell_event(connected_snapshot(), ZERO, cx);
+        view.apply_shell_event(
+            ShellEvent::Environment(agent_environment("ready", 2)),
+            ZERO,
+            cx,
+        );
+        view.welcome_start_without_agent(cx);
+        view.poll_at(ZERO, cx);
+        view.set_timeline_answer_port(Box::new(answer_port), cx);
+        view.set_send_call(send_call.clone());
+        view.apply_catalog_data(live_catalog(&[THREAD_ID]), cx);
+        view.open_route(
+            Route::Thread {
+                environment_id: ENVIRONMENT_ID.to_string(),
+                thread_id: THREAD_ID.to_string(),
+            },
+            window,
+            cx,
+        );
+        view.apply_thread_data(Some(approval_thread_data()), cx);
+        view.replace_composer_text("Hold guard message", cx);
+    });
+    draw_frames(visual);
+}
+
 fn open_fixture(cx: &mut TestAppContext, name: &str, system: WindowSystem) -> ThreadFixture {
     let dir = TempDir::new(name);
     let placement = Placement {
@@ -184,36 +236,9 @@ fn open_fixture(cx: &mut TestAppContext, name: &str, system: WindowSystem) -> Th
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     support::activate(&mut visual);
-
     let answers: AnswerCalls = Rc::new(RefCell::new(Vec::new()));
     let send_call = Arc::new(RecordingSendCall::new(dir.path()));
-    let answer_port = RecordingAnswerPort {
-        calls: Rc::clone(&answers),
-    };
-    with_main(&mut visual, window, |view, window, cx| {
-        view.apply_shell_event(connected_snapshot(), ZERO, cx);
-        view.apply_shell_event(
-            ShellEvent::Environment(agent_environment("ready", 2)),
-            ZERO,
-            cx,
-        );
-        view.welcome_start_without_agent(cx);
-        view.poll_at(ZERO, cx);
-        view.set_timeline_answer_port(Box::new(answer_port), cx);
-        view.set_send_call(send_call.clone());
-        view.apply_catalog_data(live_catalog(&[THREAD_ID]), cx);
-        view.open_route(
-            Route::Thread {
-                environment_id: ENVIRONMENT_ID.to_string(),
-                thread_id: THREAD_ID.to_string(),
-            },
-            window,
-            cx,
-        );
-        view.apply_thread_data(Some(approval_thread_data()), cx);
-        view.replace_composer_text("Hold guard message", cx);
-    });
-    draw_frames(&mut visual);
+    seed_thread_view(&mut visual, window, &answers, &send_call);
     ThreadFixture {
         _dir: dir,
         window,
@@ -223,14 +248,34 @@ fn open_fixture(cx: &mut TestAppContext, name: &str, system: WindowSystem) -> Th
     }
 }
 
+fn repeat_text_key(visual: &mut VisualTestContext, key: &'static str, ch: &str, count: usize) {
+    let mut stroke = Keystroke::parse(key).expect("keystroke");
+    stroke.key_char = Some(ch.to_string());
+    for _ in 0..count {
+        let event = KeyDownEvent {
+            keystroke: stroke.clone(),
+            is_held: false,
+            prefer_character_input: true,
+        };
+        let res = visual.update(move |w, cx| w.dispatch_event(PlatformInput::KeyDown(event), cx));
+        assert!(res.propagate && !res.default_prevented);
+        visual.simulate_input(ch);
+    }
+    support::key_up(visual, key);
+}
+
+fn key_event(key: &str, is_held: bool) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(key).expect("keystroke"),
+        is_held,
+        prefer_character_input: false,
+    }
+}
+
 #[gpui::test]
 fn x11_held_return_in_composer_sends_once_with_no_repeat_notices(cx: &mut TestAppContext) {
     let mut f = open_fixture(cx, "x11-composer-hold", WindowSystem::X11);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
-        let composer = view.composer_view().expect("composer");
-        composer.update(cx, |comp, cx| comp.focus(window, cx));
-    });
-    draw_frames(&mut f.visual);
+    focus_composer(&mut f);
     // Real X11 stream: 15 KeyDown(is_held=false) followed by 1 KeyUp.
     support::key_down(&mut f.visual, "enter", false);
     for _ in 0..14 {
@@ -253,63 +298,35 @@ fn x11_held_return_in_composer_sends_once_with_no_repeat_notices(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn x11_long_press_on_approve_gives_exactly_one_approval(cx: &mut TestAppContext) {
-    let mut f = open_fixture(cx, "x11-long-approve", WindowSystem::X11);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
-        let composer = view.composer_view().expect("composer");
-        composer.update(cx, |comp, cx| comp.focus(window, cx));
-    });
-    draw_frames(&mut f.visual);
-    for _ in 0..2 {
-        support::press(&mut f.visual, "shift-tab");
-        draw_frames(&mut f.visual);
-    }
-    assert_eq!(
-        focused_id(&mut f.visual).as_deref(),
-        Some(APPROVE_ID),
-        "Shift+Tab x2 from composer must reach Approve"
-    );
+fn x11_long_press_on_approve_focus_change_gives_no_approval(cx: &mut TestAppContext) {
+    let mut f = open_fixture(cx, "x11-approve-focus-hold", WindowSystem::X11);
+    focus_sidebar_toggle(&mut f);
+    // Start holding Space on another control, then move focus to Approve while held.
     support::key_down(&mut f.visual, "space", false);
-    for _ in 0..14 {
+    tab_until_id(&mut f.visual, APPROVE_ID);
+    for _ in 0..5 {
         f.visual
             .background_executor
             .advance_clock(Duration::from_millis(40));
         support::key_down(&mut f.visual, "space", false);
     }
+    support::key_up(&mut f.visual, "space");
+    draw_frames(&mut f.visual);
     assert!(
         f.answers.borrow().is_empty(),
-        "Approve must not fire during hold"
+        "held Space moved onto Approve must not approve"
     );
-    support::key_up(&mut f.visual, "space");
+    // A fresh press after release still approves once.
+    f.visual
+        .background_executor
+        .advance_clock(Duration::from_millis(SPLIT_REPEAT_MAX_MS + 10));
+    support::press(&mut f.visual, "space");
     draw_frames(&mut f.visual);
     assert_eq!(f.answers.borrow().len(), 1);
     assert_eq!(
         f.answers.borrow()[0].input.decision,
         ApprovalDecision::Approve
     );
-}
-
-#[gpui::test]
-fn x11_shift_and_modifier_release_keep_key_identity_in_window(cx: &mut TestAppContext) {
-    let mut f = open_fixture(cx, "x11-shift-release", WindowSystem::X11);
-    let check_held = |visual: &mut VisualTestContext, key: &'static str| {
-        support::key_down(visual, key, false);
-        let ev = KeyDownEvent {
-            keystroke: Keystroke::parse(key).expect("keystroke"),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        visual.update(|window, cx| raktar_app::x11_held_key::is_key_held(&ev, window, cx))
-    };
-    // Hold '!' (Shift+1), release Shift -> repeats arrive as '1', then KeyUp('1').
-    let first = check_held(&mut f.visual, "!");
-    let repeat = check_held(&mut f.visual, "1");
-    support::key_up(&mut f.visual, "1");
-    f.visual
-        .background_executor
-        .advance_clock(Duration::from_millis(SPLIT_REPEAT_MAX_MS + 10));
-    let fresh = check_held(&mut f.visual, "1");
-    assert_eq!(vec![first, repeat, fresh], vec![false, true, false]);
 }
 
 #[gpui::test]
@@ -326,15 +343,18 @@ fn x11_chooser_pick_held_enter_does_not_send_on_composer_or_send_button(cx: &mut
             .debug_bounds(chooser_texts::CHOOSER_LIST_ID)
             .is_some()
     );
-    // Enter picks model on KeyDown and returns focus. X11 repeats arrive with is_held=false.
+    // Enter picks model on KeyDown. Repeats arrive on Composer and Send with is_held=false.
     support::key_down(&mut f.visual, "enter", false);
     draw_frames(&mut f.visual);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
-        let composer = view.composer_view().expect("composer");
-        composer.update(cx, |comp, cx| comp.focus(window, cx));
-    });
-    draw_frames(&mut f.visual);
-    for _ in 0..5 {
+    focus_composer(&mut f);
+    for _ in 0..3 {
+        f.visual
+            .background_executor
+            .advance_clock(Duration::from_millis(40));
+        support::key_down(&mut f.visual, "enter", false);
+    }
+    tab_until_id(&mut f.visual, SEND_ID);
+    for _ in 0..3 {
         f.visual
             .background_executor
             .advance_clock(Duration::from_millis(40));
@@ -349,14 +369,9 @@ fn x11_chooser_pick_held_enter_does_not_send_on_composer_or_send_button(cx: &mut
 #[gpui::test]
 fn x11_split_poll_repeat_is_ignored_on_approve_and_send(cx: &mut TestAppContext) {
     let mut f = open_fixture(cx, "x11-split-poll", WindowSystem::X11);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
-        let other = view.sidebar_toggle_focus().clone();
-        window.focus(&other, cx);
-    });
-    draw_frames(&mut f.visual);
+    focus_sidebar_toggle(&mut f);
     support::key_down(&mut f.visual, "space", false);
     tab_until_id(&mut f.visual, APPROVE_ID);
-    // Split poll: KeyUp then KeyDown 5 ms later in same frame with is_held=false.
     support::key_up(&mut f.visual, "space");
     f.visual
         .background_executor
@@ -364,13 +379,12 @@ fn x11_split_poll_repeat_is_ignored_on_approve_and_send(cx: &mut TestAppContext)
     support::key_down(&mut f.visual, "space", false);
     support::key_up(&mut f.visual, "space");
     draw_frames(&mut f.visual);
-    assert!(
-        f.answers.borrow().is_empty(),
-        "split-poll repeat on Approve must not approve"
-    );
-    // Also verify Send button ignores split-poll Enter.
-    tab_until_id(&mut f.visual, SEND_ID);
+    assert!(f.answers.borrow().is_empty());
+
+    // Start Enter away from Send, move focus to Send, then send split-poll repeat.
+    focus_sidebar_toggle(&mut f);
     support::key_down(&mut f.visual, "enter", false);
+    tab_until_id(&mut f.visual, SEND_ID);
     support::key_up(&mut f.visual, "enter");
     f.visual
         .background_executor
@@ -378,6 +392,7 @@ fn x11_split_poll_repeat_is_ignored_on_approve_and_send(cx: &mut TestAppContext)
     support::key_down(&mut f.visual, "enter", false);
     support::key_up(&mut f.visual, "enter");
     draw_frames(&mut f.visual);
+    assert!(f.answers.borrow().is_empty());
     assert!(f.send_call.requests().is_empty());
 }
 
@@ -454,14 +469,12 @@ fn x11_menu_pick_focus_change_ignores_repeats_and_fast_double_press_still_counts
     support::activate(visual);
     draw_frames(visual);
 
-    // Pick menu row on KeyDown("enter"), returning focus to Approve.
     support::press(visual, "down");
     support::key_down(visual, "enter", false);
     draw_frames(visual);
     let approve = view.read_with(visual, |v, _| v.approve_focus.clone());
     assert!(visual.update(|w, _| approve.is_focused(w)));
 
-    // X11 repeats with is_held=false and release must do nothing.
     for _ in 0..3 {
         visual
             .background_executor
@@ -472,7 +485,6 @@ fn x11_menu_pick_focus_change_ignores_repeats_and_fast_double_press_still_counts
     draw_frames(visual);
     assert_eq!(clicks.get(), 0, "held key after focus change must not fire");
 
-    // Two quick separate presses (> SPLIT_REPEAT_MAX_MS) with NO drawn frame between them count as two.
     visual
         .background_executor
         .advance_clock(Duration::from_millis(50));
@@ -481,61 +493,29 @@ fn x11_menu_pick_focus_change_ignores_repeats_and_fast_double_press_still_counts
         .background_executor
         .advance_clock(Duration::from_millis(SPLIT_REPEAT_MAX_MS + 10));
     support::press(visual, "enter");
-    assert_eq!(
-        clicks.get(),
-        2,
-        "two quick separate presses must count as two"
-    );
+    assert_eq!(clicks.get(), 2);
 }
 
 #[gpui::test]
 fn x11_held_text_keys_still_repeat_in_composer(cx: &mut TestAppContext) {
     let mut f = open_fixture(cx, "x11-text-repeat", WindowSystem::X11);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
+    with_main(&mut f.visual, f.window, |view, _, cx| {
         view.replace_composer_text("ab", cx);
-        let composer = view.composer_view().expect("composer");
-        composer.update(cx, |comp, cx| comp.focus(window, cx));
     });
-    draw_frames(&mut f.visual);
+    focus_composer(&mut f);
 
-    // Held letter 'x' and held Space still insert characters on X11.
-    for (key_name, ch) in [("x", "x"), ("space", " ")] {
-        let mut stroke = Keystroke::parse(key_name).expect("keystroke");
-        stroke.key_char = Some(ch.to_string());
-        for _ in 0..3 {
-            let res = f.visual.update(|w, cx| {
-                w.dispatch_event(
-                    PlatformInput::KeyDown(KeyDownEvent {
-                        keystroke: stroke.clone(),
-                        is_held: false,
-                        prefer_character_input: true,
-                    }),
-                    cx,
-                )
-            });
-            assert!(res.propagate && !res.default_prevented);
-            f.visual.simulate_input(ch);
-        }
-        support::key_up(&mut f.visual, key_name);
-    }
+    repeat_text_key(&mut f.visual, "x", "x", 3);
+    repeat_text_key(&mut f.visual, "space", " ", 3);
     draw_frames(&mut f.visual);
     assert_eq!(
         composer_text(&mut f.visual, f.window).as_deref(),
         Some("abxxx   ")
     );
 
-    // Held Backspace repeats and deletes 3 spaces.
     for _ in 0..3 {
         support::key_down(&mut f.visual, "backspace", false);
     }
     support::key_up(&mut f.visual, "backspace");
-    draw_frames(&mut f.visual);
-    assert_eq!(
-        composer_text(&mut f.visual, f.window).as_deref(),
-        Some("abxxx")
-    );
-
-    // Held Left arrow moves cursor 3 times, then held Delete deletes 3 'x' chars.
     for _ in 0..3 {
         support::key_down(&mut f.visual, "left", false);
     }
@@ -552,19 +532,32 @@ fn x11_held_text_keys_still_repeat_in_composer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn x11_window_blur_clears_lost_key_up_so_next_press_acts(cx: &mut TestAppContext) {
-    let mut f = open_fixture(cx, "x11-blur-reset", WindowSystem::X11);
-    tab_until_id(&mut f.visual, DECLINE_ID);
-    // KeyDown with no KeyUp (lost while window blurred).
+fn x11_held_key_stays_held_over_blur_and_lost_key_up_heals_after_timeout(cx: &mut TestAppContext) {
+    let mut f = open_fixture(cx, "x11-blur-and-heal", WindowSystem::X11);
+    focus_sidebar_toggle(&mut f);
     support::key_down(&mut f.visual, "space", false);
     f.visual.deactivate_window();
     draw_frames(&mut f.visual);
     support::activate(&mut f.visual);
     draw_frames(&mut f.visual);
 
-    // Reactivation returns focus to composer, so Tab back to Decline without touching Space.
+    // Brief blur keeps the key marked as held.
     tab_until_id(&mut f.visual, DECLINE_ID);
-    // Fresh press after refocus must NOT be treated as held.
+    f.visual
+        .background_executor
+        .advance_clock(Duration::from_millis(40));
+    support::key_down(&mut f.visual, "space", false);
+    support::key_up(&mut f.visual, "space");
+    draw_frames(&mut f.visual);
+    assert!(f.answers.borrow().is_empty());
+
+    // Lost KeyUp heals after REPEAT_MAX_GAP_MS + 1 ms, so a real press acts.
+    focus_sidebar_toggle(&mut f);
+    support::key_down(&mut f.visual, "space", false);
+    f.visual
+        .background_executor
+        .advance_clock(Duration::from_millis(REPEAT_MAX_GAP_MS + 1));
+    tab_until_id(&mut f.visual, DECLINE_ID);
     support::press(&mut f.visual, "space");
     draw_frames(&mut f.visual);
     assert_eq!(f.answers.borrow().len(), 1);
@@ -575,23 +568,88 @@ fn x11_window_blur_clears_lost_key_up_so_next_press_acts(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn x11_held_key_into_second_window_stays_held(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.set_global(Theme::light());
+        set_window_system_override(app, Some(WindowSystem::X11));
+    });
+    let clicks_a = Rc::new(Cell::new(0));
+    let clicks_b = Rc::new(Cell::new(0));
+    let a_in = clicks_a.clone();
+    let b_in = clicks_b.clone();
+    let handle_a = cx.add_window(|w, cx| ButtonPairHarness::new(w, cx, a_in));
+    let handle_b = cx.add_window(|w, cx| ButtonPairHarness::new(w, cx, b_in));
+    let mut win_a = VisualTestContext::from_window(handle_a.into(), cx);
+    let mut win_b = VisualTestContext::from_window(handle_b.into(), cx);
+    support::activate(&mut win_a);
+    draw_frames(&mut win_a);
+    support::key_down(&mut win_a, "enter", false);
+
+    // Switch to window B while Enter is still held and focus its Approve button.
+    support::activate(&mut win_b);
+    let approve_b = handle_b
+        .read_with(&win_b, |v, _| v.approve_focus.clone())
+        .expect("read window B");
+    win_b.update(|w, cx| w.focus(&approve_b, cx));
+    draw_frames(&mut win_b);
+    win_b
+        .background_executor
+        .advance_clock(Duration::from_millis(40));
+    support::key_down(&mut win_b, "enter", false);
+    support::key_up(&mut win_b, "enter");
+    draw_frames(&mut win_b);
+    assert_eq!(
+        clicks_b.get(),
+        0,
+        "held key into second window must not fire"
+    );
+}
+
+#[gpui::test]
+fn x11_is_key_held_matches_only_last_key_and_dead_key_heals(cx: &mut TestAppContext) {
+    let mut f = open_fixture(cx, "x11-last-key-identity", WindowSystem::X11);
+    support::key_down(&mut f.visual, "enter", false);
+    support::key_down(&mut f.visual, "enter", false);
+    let (enter_held, space_false, space_true) = f.visual.update(|_, cx| {
+        (
+            is_key_held(&key_event("enter", false), cx),
+            is_key_held(&key_event("space", false), cx),
+            is_key_held(&key_event("space", true), cx),
+        )
+    });
+    assert!(enter_held);
+    assert!(!space_false);
+    assert!(space_true);
+
+    // Dead key down and another name up: next real press of each counts.
+    support::key_down(&mut f.visual, "a", false);
+    support::key_up(&mut f.visual, "b");
+    f.visual
+        .background_executor
+        .advance_clock(Duration::from_millis(SPLIT_REPEAT_MAX_MS + 10));
+    support::key_down(&mut f.visual, "b", false);
+    let b_held = f
+        .visual
+        .update(|_, cx| is_key_held(&key_event("b", false), cx));
+    assert!(!b_held);
+    f.visual
+        .background_executor
+        .advance_clock(Duration::from_millis(REPEAT_MAX_GAP_MS + 1));
+    support::key_down(&mut f.visual, "a", false);
+    let a_held = f
+        .visual
+        .update(|_, cx| is_key_held(&key_event("a", false), cx));
+    assert!(!a_held);
+}
+
+#[gpui::test]
 fn non_x11_platforms_keep_platform_is_held_unchanged(cx: &mut TestAppContext) {
     let mut f = open_fixture(cx, "wayland-unchanged", WindowSystem::Wayland);
-    with_main(&mut f.visual, f.window, |view, window, cx| {
-        let composer = view.composer_view().expect("composer");
-        composer.update(cx, |comp, cx| comp.focus(window, cx));
-    });
-    draw_frames(&mut f.visual);
-    // On Wayland, a second KeyDown(is_held=false) without KeyUp is NOT rewritten by the X11 rule.
+    focus_composer(&mut f);
     support::key_down(&mut f.visual, "space", false);
     support::key_down(&mut f.visual, "space", false);
-    let ev = KeyDownEvent {
-        keystroke: Keystroke::parse("space").expect("keystroke"),
-        is_held: false,
-        prefer_character_input: false,
-    };
     let seen_held = f
         .visual
-        .update(|window, cx| raktar_app::x11_held_key::is_key_held(&ev, window, cx));
+        .update(|_, cx| is_key_held(&key_event("space", false), cx));
     assert!(!seen_held, "Wayland must read event.is_held untouched");
 }

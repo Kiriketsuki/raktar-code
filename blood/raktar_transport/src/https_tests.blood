@@ -1,0 +1,57 @@
+namespace raktar_transport
+
+@derive(Copy, Eq)
+priv enum Trust { System, Explicit, Unknown, WrongHost }
+
+priv fn secure_call(port: u16, mode: Trust, der: [u8]) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let name = if mode == .WrongHost { WRONG_NAME } else { HOST }
+    let call = test_call("https://$name:$port/v1/commands")
+    let roots = tls.TrustStore.new()
+    if mode != .Unknown && (try roots.insert_der(der)).is_err() { return "Test root failed" }
+    let result = if mode == .System { try request(call) } else { try request_with_roots(call, roots) }
+    if mode == .Unknown && result is .Err(.Tls(.Cert { fault: .UnknownIssuer, .. })) { return "" }
+    if mode == .WrongHost && result is .Err(.Tls(.Cert { fault: .NameMismatch, .. })) { return "" }
+    if mode is .Explicit | .System { return check_result(result, .Exact) }
+    if result is .Err(error) { return "$error" }
+    "Unexpected certificate"
+}
+
+priv fn https_exchange(listener: Listener, identity: tls.TlsServer, root: Vec<u8>, mode: Trust)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.os.Libc, SocketNames, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError, std.os.Errno, tls.Error, ProtocolError } {
+    let port = listener.local.port()
+    scope {
+        let task = fork { secure_call(port, mode, root.view_of()) }
+        defer {
+            let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+            assert result is .Ok("")
+        }
+        if mode is .Unknown | .WrongHost {
+            expect_tls_rejection(listener, identity)?
+        } else {
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            let server = peer.secure(identity, test_deadline())?
+            assert server.is_tls() && server.socket.alpn() == .Some(HTTP_11)
+            serve_fixture(move server, .Exact)?
+        }
+    }
+}
+
+test "02 B1 HTTPS verifies the host and both root sources before sending credentials" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root.clone()])
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        for mode in [Trust.System, .Explicit, .Unknown, .WrongHost] {
+            https_exchange(listener, identity, root, mode)?
+        }
+    }
+}

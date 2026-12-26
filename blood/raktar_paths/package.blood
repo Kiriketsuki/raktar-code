@@ -1,0 +1,16 @@
+Package {
+    name: "raktar_paths"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: [.Env, .Process]
+    ffi: Ffi {
+        symbols: [
+            "CreateFileW", "CloseHandle", "GetLastError", "GetFileInformationByHandleEx",
+            "GetFinalPathNameByHandleW", "DeviceIoControl", "QueryDosDeviceW",
+            "GetTokenInformation", "ConvertSidToStringSidW", "WideCharToMultiByte",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            "GetSecurityDescriptorDacl", "SetSecurityInfo", "LocalFree", "CreateDirectoryW"
+        ]
+        windows: Link { libs: ["advapi32"] }
+    }
+}

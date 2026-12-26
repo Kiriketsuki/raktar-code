@@ -1,0 +1,146 @@
+namespace raktar_paths
+
+/// The second word preserves 128-bit file numbers on Windows.
+@derive(Copy, Eq, Show)
+pub struct FileIdentity {
+    pub device: u64,
+    pub index: u64,
+    pub index_high: u64,
+}
+
+pub struct InspectedFile {
+    priv path: str,
+    priv identity: FileIdentity,
+    priv size: u64,
+    priv read_only: bool,
+}
+
+pub fn InspectedFile.path(file: InspectedFile) -> str { file.path.clone() }
+pub fn InspectedFile.identity(file: InspectedFile) -> FileIdentity { file.identity }
+pub fn InspectedFile.size(file: InspectedFile) -> u64 { file.size }
+pub fn InspectedFile.is_read_only(file: InspectedFile) -> bool { file.read_only }
+
+priv fn regular_identity(st: std.sys.Stat) -> FileIdentity fails { PathError } {
+    if !(st.kind is .File) { fail .NotAFile }
+    let .Some(id) = st.file_id() else { fail .FileChanged }
+    FileIdentity { device: id.dev, index: id.low, index_high: id.high }
+}
+
+priv fn os_error(error: std.os.Errno) -> PathError {
+    io_error(std.sys.io_of(error.code, ""))
+}
+
+priv fn close_dir(move dir: std.os.DirFd) needs { std.os.Libc } fails { PathError } {
+    try { std.os.DirFd.close(move dir)? } catch { e => fail os_error(e) }
+}
+
+priv fn replace_dir(move dir: std.os.DirFd, move opened: std.Result<std.os.DirFd, PathError>) -> std.os.DirFd
+    needs { std.os.Libc } fails { PathError } {
+    let closed = try close_dir(move dir)
+    let child = match opened {
+        .Ok(next) => next,
+        .Err(e) => {
+            closed?
+            fail e
+        },
+    }
+    if closed is .Err(error) {
+        close_dir(move child)?
+        fail error
+    }
+    child
+}
+
+// Reopen one name at a time so a changed ancestor cannot redirect the final open.
+priv fn open_parent(path: str) -> std.os.DirFd needs { std.os.Libc } fails { PathError } {
+    let walk = std.path.resolve_start_in(std.path.host_flavor(), "", path)
+    let root = std.path.resolve_finish(walk)
+    let first = try { std.os.DirFd.open_dir_nofollow(root)? } catch { e => fail os_error(e) }
+    loop (dir: std.os.DirFd = move first) {
+        if walk.queue.len() <= 1 { break move dir }
+        let name = walk.queue.pop() ?? {
+            close_dir(move dir)?
+            fail PathError.InvalidPath
+        }
+        let opened = try {
+            try { dir.open_dir_at_nofollow(name)? } catch { e => fail os_error(e) }
+        }
+        continue(replace_dir(move dir, move opened)?)
+    }
+}
+
+priv fn leaf_name(path: str) -> str fails { PathError } {
+    check_absolute(std.os.target(), path)?
+    if std.path.is_root_in(std.path.host_flavor(), path) { fail .NotAFile }
+    std.path.file_name_in(std.path.host_flavor(), path) ?? { fail PathError.InvalidPath }
+}
+
+priv fn inspect_leaf(parent: std.os.DirFd, leaf: str) -> std.sys.Stat
+    needs { std.os.Libc } fails { PathError } {
+    let raw = try { parent.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)? } catch {
+        e => fail os_error(e),
+    }
+    std.sys.stat_meta(raw)
+}
+
+/// For a local lock file, compare the name with its still open descriptor.
+pub fn file_identity_of_path(path: str) -> FileIdentity needs { std.os.Libc } fails { PathError } {
+    let clean = local_file(path)?
+    let leaf = leaf_name(clean)?
+    let parent = open_parent(clean)?
+    defer close_dir(move parent)?
+    regular_identity(inspect_leaf(parent, leaf)?)?
+}
+
+pub fn file_identity_of_open_file(fd: std.os.Fd) -> FileIdentity needs { std.sys.Fs } fails { PathError } {
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch { e => fail io_error(e) }
+    regular_identity(st)?
+}
+
+priv fn close_file(move fd: std.os.Fd) needs { std.sys.Fs } fails { PathError } {
+    try { std.sys.Fs.close(move fd)? } catch { e => fail io_error(e) }
+}
+
+priv fn open_child(parent: std.os.DirFd, leaf: str, expected: FileIdentity) -> std.os.Fd
+    needs { std.os.Libc } fails { PathError } {
+    if regular_identity(inspect_leaf(parent, leaf)?)? != expected { fail .FileChanged }
+    let flags = std.sys.open_flags(.ReadNonBlockNoFollow)
+    try { parent.open_at_bytes(leaf, flags, 0)? } catch { e => fail os_error(e) }
+}
+
+pub fn open_verified(file: InspectedFile) -> std.os.Fd
+    needs { std.sys.Fs, std.os.Libc } fails { PathError } {
+    let leaf = leaf_name(file.path)?
+    let parent = open_parent(file.path)?
+    let opened = try open_child(parent, leaf, file.identity)
+    let closed = try close_dir(move parent)
+    let fd = match opened {
+        .Ok(value) => value,
+        .Err(error) => {
+            closed?
+            fail error
+        },
+    }
+    try {
+        closed?
+        if file_identity_of_open_file(fd)? != file.identity { fail PathError.FileChanged }
+    } catch {
+        e => {
+            close_file(move fd)?
+            fail e
+        },
+    }
+    fd
+}
+
+pub fn read_verified(file: InspectedFile, limit: u64) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.os.Libc } fails { PathError } {
+    let fd = open_verified(file)?
+    defer close_file(move fd)?
+    let bytes = std.bytes.Bytes.new()
+    let length = std.num.min(limit, file.size)
+    try {
+        let _ = std.sys.Fs.read_at(fd, 0, length, mut bytes)?
+    } catch { e => fail io_error(e) }
+    bytes
+}

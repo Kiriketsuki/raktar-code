@@ -1,0 +1,83 @@
+namespace raktar_transport
+
+priv const CHUNK_HEAD: str = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+test "02 B5 decode chunked bodies at the exact cap and preserve the next request" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer client.close()
+        defer server.close()
+        let deadline = test_deadline()
+        let body = "2\r\nfo\r\n2\r\nur\r\n0\r\nX-Test: ignored\r\n\r\n"
+        client.write_all("$CHUNK_HEAD$body$CARD", deadline)?
+        let req = server.read_request(deadline, 4)?
+        assert req.header("X-Test").is_none()
+        assert std.bytes.eq(req.body(), b"four")
+        assert server.read_request(deadline)?.path() == "/v1/environment/card"
+    }
+}
+
+test "02 B5 refuse a chunk above the remaining request budget before its bytes arrive" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer client.close()
+        defer server.close()
+        let deadline = test_deadline()
+        let body = "2\r\nab\r\n3\r\n"
+        client.write_all("$CHUNK_HEAD$body", deadline)?
+        let refused = try {
+            let _ = server.read_request(deadline, 4)?
+            false
+        } catch {
+            ProtocolError.PayloadTooLarge => true,
+            _ => ?,
+        }
+        assert refused
+    }
+}
+
+priv fn send_after_continue(port: u16)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let socket = http.Socket.from_fd(move fd)?
+    defer socket.close()
+    let deadline = test_deadline()
+    let head = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n"
+    socket.write_all(head, deadline)?
+    let expected = b"HTTP/1.1 100 Continue\r\n\r\n"
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < expected.len() {
+        if socket.read(mut bytes, expected.len() - bytes.len(), deadline)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "continue")
+        }
+    }
+    assert std.bytes.eq(bytes.view_of(), expected)
+    socket.write_all(b"four", deadline)?
+}
+
+test "02 B1 B5 send 100 Continue only after checking the declared body size" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live,
+    } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork {
+                let sent: Option<()> = try send_after_continue(port)
+                if sent.is_some() { "sent" } else { "failed" }
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("sent")
+            }
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            let server = peer.plain()?
+            defer server.close()
+            let req = server.read_request(test_deadline(), 4)?
+            assert std.bytes.eq(req.body(), b"four")
+        }
+    }
+}

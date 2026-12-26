@@ -45,7 +45,7 @@ thread_local! {
 }
 
 pub fn list_visible_console_windows() -> Result<Vec<VisibleConsole>, String> {
-    let mut windows = Vec::new();
+    let mut windows: Vec<VisibleConsole> = Vec::new();
     let ptr = (&mut windows as *mut Vec<VisibleConsole>) as LPARAM;
     // SAFETY: EnumWindows invokes enum_visible_console_proc synchronously on this thread
     // before returning, so the mutable reference to windows stays valid and exclusive.

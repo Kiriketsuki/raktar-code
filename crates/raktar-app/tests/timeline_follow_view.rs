@@ -143,6 +143,7 @@ fn thread_data(revision: u64, runs: Vec<Value>, items: Vec<Value>) -> ThreadData
         "items": items
     });
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision,
         phase: ThreadPhase::Live,

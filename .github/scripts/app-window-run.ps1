@@ -17,6 +17,8 @@ $modules = @(
     'run-second.ps1',
     'run-third.ps1',
     'run-fourth.ps1',
+    'run-fatal-startup.ps1',
+    'run-drag.ps1',
     'run-home-project.ps1',
     'run-draft-rows.ps1',
     'run-sidebar-discard.ps1',

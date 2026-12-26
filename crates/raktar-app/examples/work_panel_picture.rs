@@ -110,6 +110,7 @@ fn sample_catalog() -> CatalogData {
 
 fn sample_thread() -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 0,
         phase: ThreadPhase::Live,

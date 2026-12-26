@@ -67,6 +67,7 @@ fn open_ready_panel(view: &mut MainWindow, window: &mut Window, cx: &mut Context
     view.apply_catalog_data(catalog, cx);
     view.apply_thread_data(
         Some(ThreadData {
+            environment_id: None,
             thread_id: "t1".to_string(),
             revision: 0,
             phase: ThreadPhase::Live,

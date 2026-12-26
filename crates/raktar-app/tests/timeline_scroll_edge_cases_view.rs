@@ -147,6 +147,7 @@ fn thread_with_tall_last_row() -> ThreadData {
         "older_page_token": null,
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ONE.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -345,6 +346,7 @@ fn thread_data_with(
         "older_page_token": token,
     });
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ONE.to_string(),
         revision,
         phase: ThreadPhase::Live,

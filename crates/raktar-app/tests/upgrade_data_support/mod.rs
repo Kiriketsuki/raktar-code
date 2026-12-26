@@ -414,13 +414,16 @@ impl LiveSession {
 
     fn record_event(&mut self, event: &ShellEvent) {
         match event {
-            ShellEvent::Catalog(data) if data.phase == CatalogPhase::Live => {
+            ShellEvent::Catalog { data, .. } if data.phase == CatalogPhase::Live => {
                 self.catalog_live = true;
             }
             ShellEvent::Environment(EnvironmentViewData::Live(parts)) => {
                 self.environment_parts = Some(Arc::clone(parts));
             }
-            ShellEvent::Thread(Some(data)) if data.has_projection => {
+            ShellEvent::Thread(Some(data))
+                if data.has_projection
+                    && data.environment_id.as_deref() == Some(self.environment_id.as_str()) =>
+            {
                 self.loaded_thread_id = Some(data.thread_id.clone());
             }
             _ => {}

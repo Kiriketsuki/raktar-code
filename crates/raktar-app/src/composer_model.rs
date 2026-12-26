@@ -462,8 +462,8 @@ pub fn changed_environment_identity<'a>(
     old_identity: Option<&'a str>,
     new_identity: Option<&'a str>,
 ) -> Option<&'a str> {
-    let old = old_identity?;
-    let new = new_identity?;
+    let old = crate::thread_data::non_empty_identity(old_identity)?;
+    let new = crate::thread_data::non_empty_identity(new_identity)?;
     (old != new).then_some(old)
 }
 

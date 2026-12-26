@@ -30,8 +30,14 @@ pub(crate) type ProjectCalls = CommandRunner<ProjectCreateOutcome>;
 pub(crate) type AnswerCalls = CommandRunner<Result<AnswerApprovalRequestReply, ClientError>>;
 pub(crate) type FileCalls = CommandRunner<(u64, Result<FileContentResult, ClientError>)>;
 pub(crate) type DiffCalls = CommandRunner<(u64, Result<FileDiffResult, ClientError>)>;
-pub(crate) type HistoryCalls =
-    CommandRunner<(u64, String, String, Result<HistoryPageReply, ClientError>)>;
+pub(crate) type HistoryCalls = CommandRunner<(
+    Option<String>,
+    u64,
+    String,
+    String,
+    Result<HistoryPageReply, ClientError>,
+)>;
+pub(crate) type PendingHistoryReads = BTreeMap<u64, (Option<String>, String, String)>;
 pub(crate) type SendCalls = CommandRunner<Result<SendMessageReply, ClientError>>;
 pub(crate) type CreateCalls = CommandRunner<Result<CreateThreadReply, ClientError>>;
 pub(crate) type VisitCalls = CommandRunner<Result<VisitThreadReply, ClientError>>;
@@ -70,7 +76,7 @@ pub(crate) struct ShellCalls {
     pub(crate) remove_queue: RemoveQueueCalls,
     pub(crate) pending_file_reads: BTreeSet<u64>,
     pub(crate) pending_file_diff_reads: BTreeSet<u64>,
-    pub(crate) pending_history_reads: BTreeMap<u64, (String, String)>,
+    pub(crate) pending_history_reads: PendingHistoryReads,
 }
 
 impl ShellCalls {
@@ -123,6 +129,13 @@ impl ShellCalls {
         self.mode.clear();
         self.edit_queue.clear();
         self.remove_queue.clear();
+    }
+
+    pub(crate) fn clear_for_identity_change(&mut self) {
+        self.clear();
+        self.pending_file_reads.clear();
+        self.pending_file_diff_reads.clear();
+        self.pending_history_reads.clear();
     }
 }
 
@@ -210,11 +223,14 @@ fn poll_read_calls(calls: &mut ShellCalls, events: &Sender<ShellEvent>) {
             },
         );
     }
-    for (_command_id, (request_id, thread_id, token, result)) in calls.history.poll_ready() {
+    for (_command_id, (environment_id, request_id, thread_id, token, result)) in
+        calls.history.poll_ready()
+    {
         calls.pending_history_reads.remove(&request_id);
         emit(
             events,
             ShellEvent::HistoryPage {
+                environment_id,
                 request_id,
                 thread_id,
                 token,
@@ -374,13 +390,15 @@ pub(crate) fn start_history_page_call(
     thread_id: String,
     token: String,
     history_calls: &mut HistoryCalls,
-    pending_history_reads: &mut BTreeMap<u64, (String, String)>,
+    pending_history_reads: &mut PendingHistoryReads,
     events: &Sender<ShellEvent>,
 ) {
+    let environment_id = shell.view().identity.clone();
     let Some(client) = shell.client() else {
         emit(
             events,
             ShellEvent::HistoryPage {
+                environment_id,
                 request_id,
                 thread_id,
                 token,
@@ -389,23 +407,27 @@ pub(crate) fn start_history_page_call(
         );
         return;
     };
-    pending_history_reads.insert(request_id, (thread_id.clone(), token.clone()));
+    pending_history_reads.insert(
+        request_id,
+        (environment_id.clone(), thread_id.clone(), token.clone()),
+    );
     let call_id = request_id.to_string();
     history_calls.start(call_id, async move {
         let result = client.read_history_page(&thread_id, Some(&token)).await;
-        (request_id, thread_id, token, result)
+        (environment_id, request_id, thread_id, token, result)
     });
 }
 
 pub(crate) fn fail_pending_history_reads(
-    pending: &mut BTreeMap<u64, (String, String)>,
+    pending: &mut PendingHistoryReads,
     events: &Sender<ShellEvent>,
 ) {
-    let entries: Vec<(u64, (String, String))> = std::mem::take(pending).into_iter().collect();
-    for (request_id, (thread_id, token)) in entries {
+    let entries: Vec<_> = std::mem::take(pending).into_iter().collect();
+    for (request_id, (environment_id, thread_id, token)) in entries {
         emit(
             events,
             ShellEvent::HistoryPage {
+                environment_id,
                 request_id,
                 thread_id,
                 token,

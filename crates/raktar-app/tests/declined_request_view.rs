@@ -171,6 +171,7 @@ fn projection(runs: Vec<Value>, items: Vec<Value>, older_token: Option<&str>) ->
 
 fn history_model(runs: Vec<Value>, items: Vec<Value>, older_token: &str) -> TimelineModel {
     let data = ThreadData {
+        environment_id: None,
         thread_id: composer::THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -424,6 +425,7 @@ fn p4_older_history_page_links_call_row_to_newer_declined_request() {
 
 fn active_model(items: Vec<Value>) -> TimelineModel {
     let data = ThreadData {
+        environment_id: None,
         thread_id: composer::THREAD_ID.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

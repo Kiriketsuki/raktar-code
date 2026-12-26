@@ -388,6 +388,7 @@ fn q4_deleted_thread_clears_composer_without_saving(cx: &mut TestAppContext) {
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     h.set_text("edited secret");
     let deleted = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 99,
         phase: ThreadPhase::Deleted,
@@ -435,6 +436,7 @@ fn q5_loading_and_failed_thread_reload_keep_queue_and_open_edit(cx: &mut TestApp
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     h.set_text("keep open during reload");
     let loading = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 10,
         phase: ThreadPhase::Synchronizing,
@@ -451,6 +453,7 @@ fn q5_loading_and_failed_thread_reload_keep_queue_and_open_edit(cx: &mut TestApp
     assert_eq!(h.text().as_deref(), Some("keep open during reload"));
     assert!(!h.tree().contains(queue_texts::B50_DROPPED_NOTICE_TEXT));
     let failed = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 11,
         phase: ThreadPhase::Synchronizing,
@@ -481,6 +484,7 @@ fn r1_absent_thread_keeps_edit_until_thread_returns(cx: &mut TestAppContext) {
     h.click_q(queue_texts::QUEUE_EDIT_PREFIX, Q1);
     h.set_text("keep open while absent");
     let absent = ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: THREAD_ID.to_string(),
         revision: 12,
         phase: ThreadPhase::Synchronizing,

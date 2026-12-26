@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{AnyWindowHandle, AppContext, Context, TestAppContext, VisualTestContext, Window};
 use raktar_app::composer_host::SendMessageCall;
@@ -37,11 +37,15 @@ pub struct TempDir {
 impl TempDir {
     pub fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "raktar-app-composer-{name}-{}-{id}",
+            "raktar-app-composer-{name}-{}-{nanos}-{id}",
             std::process::id()
         ));
-        fs::create_dir_all(&path).expect("create temp dir");
+        fs::create_dir(&path).expect("create fresh temp dir");
         Self { path }
     }
 
@@ -208,6 +212,7 @@ pub fn thread_route(thread_id: &str) -> Route {
 
 pub fn thread_data(thread_id: &str, projection: Value) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENVIRONMENT_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,

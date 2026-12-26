@@ -200,6 +200,7 @@ fn ready_catalog() -> CatalogData {
 
 fn failed_thread_data(thread_id: &str) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ID.to_string()),
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Synchronizing,

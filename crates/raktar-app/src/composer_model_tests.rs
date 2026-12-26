@@ -496,6 +496,7 @@ fn b168_live_facts_take_catalog_threads_loaded_messages_queue_and_unknown() {
         "runs": [{"run_id": "r", "queued_message": {"message_id": "m2"}}]
     });
     let thread = ThreadData {
+        environment_id: None,
         thread_id: "t1".to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -538,6 +539,7 @@ fn recovery_catalog(phase: CatalogPhase, thread_ids: &[&str]) -> CatalogData {
 
 fn recovery_thread(thread_id: &str, projection: serde_json::Value) -> ThreadData {
     ThreadData {
+        environment_id: None,
         thread_id: thread_id.to_string(),
         revision: 1,
         phase: ThreadPhase::Live,
@@ -585,6 +587,15 @@ fn b161_b166_changed_environment_identity_detects_only_real_change() {
     assert_eq!(changed_environment_identity(None, None), None);
     assert_eq!(changed_environment_identity(None, Some("env-1")), None);
     assert_eq!(changed_environment_identity(Some("env-1"), None), None);
+    assert_eq!(changed_environment_identity(Some(""), Some("env-1")), None);
+    assert_eq!(
+        changed_environment_identity(Some("env-1"), Some("   ")),
+        None
+    );
+    assert_eq!(
+        changed_environment_identity(Some(" env-1 "), Some("env-1")),
+        None
+    );
     assert_eq!(
         changed_environment_identity(Some("env-1"), Some("env-1")),
         None

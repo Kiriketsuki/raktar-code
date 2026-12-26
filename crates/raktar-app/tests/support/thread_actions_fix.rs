@@ -120,9 +120,11 @@ impl Fix {
         self.draw();
     }
     pub fn open_thread(&mut self, env: &str, id: &str, title: &str, proj: Option<Value>) {
+        let mut data = tdata(id, title, proj);
+        data.environment_id = Some(env.to_string());
         self.with(|v, w, cx| {
             v.open_route(route(env, id), w, cx);
-            v.apply_thread_data(Some(tdata(id, title, proj)), cx);
+            v.apply_thread_data(Some(data), cx);
         });
         self.draw();
     }
@@ -137,7 +139,16 @@ impl Fix {
         });
     }
     pub fn switch_env(&mut self, env: &str) {
+        let same = self.with(|v, _, _| v.connection_identity() == Some(env));
         self.reconnect(env);
+        if !same {
+            let calls = self.calls.clone();
+            self.with(|v, _, cx| {
+                v.welcome_start_without_agent(cx);
+                v.set_rename_call(calls.clone());
+                v.set_delete_call(calls);
+            });
+        }
         self.cat(base_rows());
     }
     pub fn start_ren(&mut self, id: &str, target: RenameTarget) {
@@ -287,6 +298,7 @@ pub fn route(env: &str, id: &str) -> Route {
 }
 pub fn tdata(id: &str, title: &str, proj: Option<Value>) -> ThreadData {
     ThreadData {
+        environment_id: Some(ENV_ONE.to_string()),
         thread_id: id.into(),
         revision: 1,
         phase: ThreadPhase::Live,

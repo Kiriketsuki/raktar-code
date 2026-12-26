@@ -277,6 +277,7 @@ fn parse_note(note: Option<&str>) -> Result<Option<ThreadNote>, String> {
 fn picture_thread(file: &PictureFile) -> Result<ThreadData, String> {
     let note = parse_note(file.note.as_deref())?;
     Ok(ThreadData {
+        environment_id: None,
         thread_id: file.thread.thread_id.clone(),
         revision: 1,
         phase: ThreadPhase::Live,

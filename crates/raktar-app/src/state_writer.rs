@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use crate::local_state::{
     Draft, DueWrites, LocalState, SavedThreadTexts, SidebarState, ThreadTextKey, WriteSchedule,
     cancel_thread_text_write, flush_writes, link_draft_for_send, record_write_outcomes,
-    reschedule_thread_text_now, schedule_draft_write, schedule_last_choice_write,
-    schedule_sidebar_write, schedule_thread_text_write, set_draft_text as set_draft_text_in_state,
-    take_due_writes,
+    reschedule_draft_now, reschedule_thread_text_now, schedule_draft_write,
+    schedule_last_choice_write, schedule_sidebar_write, schedule_thread_text_write,
+    set_draft_text as set_draft_text_in_state, take_due_writes,
 };
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
@@ -336,6 +336,12 @@ impl StateWriteRunner {
     /// Ask the background writer to save thread texts right away without blocking.
     pub fn write_thread_texts_now(&mut self, now_ms: i64) {
         self.schedule = reschedule_thread_text_now(self.schedule);
+        self.poll(now_ms);
+    }
+
+    /// Ask the background writer to save drafts right away without blocking.
+    pub fn write_drafts_now(&mut self, now_ms: i64) {
+        self.schedule = reschedule_draft_now(self.schedule);
         self.poll(now_ms);
     }
 

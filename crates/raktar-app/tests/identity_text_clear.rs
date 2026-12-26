@@ -275,6 +275,23 @@ fn b161_b166_identity_change_clears_composer_undo_ime_and_saves_nothing(cx: &mut
         "Tab must leave composer once IME composition is cleared"
     );
 
+    // Open a thread on the new environment and verify fresh typing and undo work cleanly.
+    with_main_view(&mut visual, window, |view, window, cx| {
+        view.welcome_start_without_agent(cx);
+        view.apply_catalog_data(live_catalog(&[THREAD_ID]), cx);
+        view.open_route(
+            Route::Thread {
+                environment_id: SECOND_ENV_ID.to_string(),
+                thread_id: THREAD_ID.to_string(),
+            },
+            window,
+            cx,
+        );
+        let mut data = thread_data(THREAD_ID, thread_projection_with_mode("ask_first"));
+        data.environment_id = Some(SECOND_ENV_ID.to_string());
+        view.apply_thread_data(Some(data), cx);
+    });
+    apply_environment(&mut visual, window, agent_environment("ready", 2));
     click(&mut visual, "text-field");
     visual.simulate_input("x");
     draw_settled(&mut visual);

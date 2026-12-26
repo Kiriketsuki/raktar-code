@@ -1,0 +1,96 @@
+namespace raktar_view
+
+priv const MAX_CONDITION_DEPTH: u64 = 64
+
+priv fn condition_tokens(text: str) -> Vec<str> {
+    let normalized = text.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+    normalized = normalized.replace("(", " ( ").replace(")", " ) ")
+    let words: Vec<str> = []
+    for token in collapse_spaces(normalized).split(" ") {
+        if !token.is_empty() { words.push(token.clone()) }
+    }
+    words
+}
+
+priv fn precedence(token: str) -> u64 {
+    if token == "not" { return 3 }
+    if token == "and" { return 2 }
+    if token == "or" { return 1 }
+    0
+}
+
+priv fn valid_name(token: str) -> bool {
+    if token.is_empty() { return false }
+    for c in token.chars() {
+        if !std.text.is_alphanumeric(c) && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn drain_operators(mut operators: Vec<str>, mut output: Vec<str>, level: u64) -> bool {
+    while !operators.is_empty() {
+        let index = operators.len() - 1
+        if precedence(operators[index]) < level { break }
+        let token = operators.pop() ?? ""
+        if token.is_empty() { return false }
+        output.push(token)
+    }
+    true
+}
+
+priv fn condition_order(condition: Option<str>) -> Option<Vec<str>> {
+    let output: Vec<str> = []
+    let .Some(value) = condition else { return .Some(output) }
+    if raktar_messages.utf16_length(value) > raktar_messages.MAX_CONDITION_UNITS { return .None }
+    let operators: Vec<str> = []
+    let operand = true
+    let depth: u64 = 0
+    let negatives: u64 = 0
+    for token in condition_tokens(value) {
+        if token != "not" { negatives = 0 }
+        if token == "not" && operand {
+            negatives += 1
+            if negatives > MAX_CONDITION_DEPTH { return .None }
+            operators.push(token.clone())
+        } else if token == "(" && operand {
+            depth += 1
+            if depth > MAX_CONDITION_DEPTH { return .None }
+            operators.push(token.clone())
+        } else if token == ")" && !operand {
+            if depth == 0 || !drain_operators(mut operators, mut output, 1) { return .None }
+            if (operators.pop() ?? "") != "(" { return .None }
+            depth -= 1
+        } else if (token == "and" || token == "or") && !operand {
+            if !drain_operators(mut operators, mut output, precedence(token)) { return .None }
+            operators.push(token.clone())
+            operand = true
+        } else if operand && precedence(token) == 0 && valid_name(token) {
+            output.push(token.clone())
+            operand = false
+        } else { return .None }
+    }
+    if operand || depth != 0 || !drain_operators(mut operators, mut output, 1) { return .None }
+    .Some(output)
+}
+
+priv fn condition_value(words: Vec<str>, input: ShortcutContext) -> bool {
+    if words.is_empty() { return true }
+    let stack: Vec<bool> = []
+    for token in words {
+        if token == "not" {
+            if stack.is_empty() { return false }
+            let last = stack.len() - 1
+            stack[last] = !stack[last]
+        } else if token == "and" || token == "or" {
+            if stack.len() < 2 { return false }
+            let a = stack.pop() ?? false
+            let b = stack.pop() ?? false
+            stack.push(if token == "and" { a && b } else { a || b })
+        } else if token == "terminal" { stack.push(input.terminal) }
+        else if token == "work_panel" { stack.push(input.work_panel) }
+        else if token == "editable" { stack.push(input.editable) }
+        else if token == "empty_composer" { stack.push(input.empty_composer) }
+        else { stack.push(input.active_names.contains(token)) }
+    }
+    stack.len() == 1 && stack[0]
+}

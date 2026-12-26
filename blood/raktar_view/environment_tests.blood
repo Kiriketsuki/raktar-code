@@ -1,0 +1,190 @@
+namespace raktar_view
+
+test "copied_details_omit_blank_facts_and_do_not_echo_credential_fields" {
+    let machine = test_environment("far")
+    let failure = ConnectionFailure { reason: .Rejected, app_version: .Some(" "), server_version: .Some("") }
+    for sample in ["Authorization:", "SESSION_TOKEN=", "Bearer ", std.text.repeat("-", 44)] {
+        failure.safe_message = .Some(sample.clone())
+        let details = failure_details(machine, failure, 1)
+        assert !details.copy.contains(sample) && !details.copy.contains("version")
+    }
+    failure.safe_message = .Some("Request refused")
+    assert failure_details(machine, failure, 1).copy.contains("Request refused")
+}
+
+test "a_copy_distinguishes_revocation_from_expiry_without_server_text" {
+    let machine = test_environment("far")
+    let revoked = failure_details(machine, ConnectionFailure { reason: .Revoked }, 1)
+    let expired = failure_details(machine, ConnectionFailure { reason: .Expired }, 1)
+    assert revoked.copy != expired.copy
+    assert revoked.copy.contains("Revoked session") && expired.copy.contains("Expired session")
+}
+
+test "copied_failure_facts_follow_the_environment_name_and_advice" {
+    let machine = test_environment("far")
+    machine.failed_attempts = 3
+    let failure = ConnectionFailure {
+        reason: .NoAnswer, http_status: .Some(503), retry_at: .Some(4_001),
+        app_version: .Some("1.0"), server_version: .Some("1.1"), safe_message: .Some("Unavailable"),
+    }
+    let result = failure_details(machine, failure, 3_000)
+    let expected: Vec<str> = [
+        machine.display_name.clone(), failure_help(.NoAnswer, false), "No answer", "HTTP 503",
+        "Attempt 3", "Next attempt 4001", "App version 1.0", "Server version 1.1", "Unavailable",
+    ]
+    assert result.copy == std.text.join(expected, "\n")
+}
+
+test "failure_advice_and_the_retry_control_are_independent" {
+    let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 0 }
+    for id in ["local", "far"] {
+        let machine = test_environment(id)
+        machine.connection = .Failed
+        for reason in [FailureReason.WrongEnvironment, .Revoked, .NoCredential, .Expired, .Rejected] {
+            timing.reason = .Some(reason)
+            let .Some(banner) = connection_banner(machine, timing) else {
+                assert false
+                return
+            }
+            assert banner.retry is .Retry && banner.advice == .Some(failure_help(reason, machine.local))
+            let failure = ConnectionFailure { reason }
+            assert failure_details(machine, failure, 0).copy.contains(failure_help(reason, machine.local))
+        }
+        machine.connection = .Off
+        assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .SwitchOn, advice: .None, .. })
+    }
+}
+
+test "a_vpn_route_has_its_own_class_and_label" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "100.101.102.103", kind: .Vpn },
+            RouteEntry { address: "https://[2001:db8::1]:8443", kind: .Public },
+        ],
+    }
+    let rows = environment_rows([entry], 0)
+    assert rows[0].subtitle == "VPN" && rows[0].routes[0].kind is .Vpn
+}
+
+test "retry_survives_remote_revocation_and_switch_on_survives_an_old_failure" {
+    let machine = test_environment("far")
+    machine.connection = .Failed
+    let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 0, reason: .Some(.Revoked) }
+    assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .Retry, .. })
+    assert failure_help(.Revoked, false).contains("new invitation")
+    machine.connection = .Off
+    assert connection_banner(machine, timing) is .Some(ConnectionBanner { retry: .SwitchOn, reason: .None, .. })
+}
+
+test "identity_mismatch_advice_depends_on_the_environment" {
+    let local = failure_help(.WrongEnvironment, true)
+    assert local.contains("local address") && local.contains("app again") && !local.contains("invitation")
+    let remote = failure_help(.WrongEnvironment, false)
+    assert remote.contains("route") && remote.contains("entry") && remote.contains("again")
+}
+
+test "a_public_ipv6_route_shows_the_whole_host_without_the_port" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "100.101.102.103", kind: .Vpn },
+            RouteEntry { address: "https://[2001:db8::1]:8443", kind: .Public, active: true },
+        ],
+    }
+    let rows = environment_rows([entry.clone()], 0)
+    assert rows[0].subtitle == "[2001:db8::1]"
+    entry.routes[1].address = "[2001:db8::1]"
+    let bare = environment_rows([entry], 0)
+    assert bare[0].subtitle == "[2001:db8::1]"
+}
+
+test "connection_banners_delay_temporary_states_and_show_off_or_failed_at_once" {
+    let machine = test_environment("far")
+    let input = ConnectionTiming { disconnected_at: 100, selected_at: 100, now: 2_099 }
+    assert connection_banner(machine, input) is .None
+    machine.connection = .Connecting
+    assert connection_banner(machine, input) is .None
+    input.now = 2_100
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: false, .. })
+    input.now = 20_100
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: true, .. })
+    input.selected_at = 19_000
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { disconnect: false, .. })
+    machine.connection = .Failed
+    input.now = 100
+    assert connection_banner(machine, input) is .Some(_)
+    machine.connection = .Off
+    assert connection_banner(machine, input) is .Some(ConnectionBanner { retry: .SwitchOn, .. })
+}
+
+test "a_local_revocation_asks_for_restart_and_never_offers_disconnect" {
+    let local = test_environment("local")
+    local.connection = .Failed
+    let input = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 90_000, reason: .Some(.Revoked) }
+    let banner = connection_banner(local, input)
+    assert banner is .Some(ConnectionBanner { disconnect: false, retry: .Retry, .. })
+    assert !failure_help(.Revoked, true).contains("invitation")
+    assert failure_help(.Revoked, false).contains("invitation")
+}
+
+test "disconnect_completion_returns_home_only_if_the_same_thread_is_still_open" {
+    let current = test_key("a")
+    assert after_disconnect(current, current.route(), true) == Route.Home
+    assert after_disconnect(current, test_key("b").route(), true) == test_key("b").route()
+    assert after_disconnect(current, current.route(), false) == current.route()
+}
+
+test "the_environment_page_skips_local_and_preserves_insertion_order_within_pin_groups" {
+    let local = EnvironmentEntry { machine: test_environment("local") }
+    let b = EnvironmentEntry { machine: test_environment("b") }
+    let a = EnvironmentEntry { machine: test_environment("a") }
+    let c = EnvironmentEntry { machine: test_environment("c"), removing: true }
+    c.machine.pinned = true
+    a.machine.connection = .Off
+    let rows = environment_rows([local, b, a, c], 0)
+    assert rows.len() == 3 && rows[0].environment_id == "c" && !rows[0].controls_enabled
+    assert rows[1].environment_id == "b" && rows[2].dimmed
+    assert rows[0].group == .Pinned && rows[1].group == .Remaining
+}
+
+test "route_marks_and_removal_respect_the_live_and_last_saved_routes" {
+    let entry = EnvironmentEntry {
+        machine: test_environment("far"),
+        routes: [
+            RouteEntry { address: "https://first", kind: .Public, refused: true },
+            RouteEntry { address: "https://second", kind: .Public, reported: true, active: true },
+        ],
+    }
+    let row = environment_rows([entry.clone()], 0)
+    assert row[0].subtitle == "second" && row[0].routes.len() == 2
+    assert row[0].routes[0].refused && !row[0].routes[0].can_remove
+    assert row[0].routes[1].active && !row[0].routes[1].can_remove
+    entry.routes.push(RouteEntry { address: "https://third", kind: .Public })
+    entry.machine.connection = .Failed
+    let failed = environment_rows([entry], 0)
+    assert failed[0].routes[0].can_remove && !failed[0].routes[0].refused
+}
+
+test "rename_needs_a_distinct_trimmed_name_a_ready_session_and_permission" {
+    let machine = test_environment("far")
+    assert rename_environment(machine, "Name", false) is .NoScope
+    machine.scopes = .Some(["settings-update"])
+    assert rename_environment(machine, " Machine far ", false) is .Unchanged
+    assert rename_environment(machine, " New ", false) == .Ready("New")
+    assert rename_environment(machine, std.text.repeat("x", 65), false) is .TooLong
+    assert rename_environment(machine, "New", true) is .Busy
+    machine.connection = .Reconnecting
+    assert rename_environment(machine, "New", false) is .Offline
+}
+
+test "failure_details_show_attempt_and_seconds_and_do_not_invent_unknown_facts" {
+    let machine = test_environment("far")
+    machine.connection = .Reconnecting
+    machine.failed_attempts = 3
+    let failure = ConnectionFailure { reason: .NoAnswer, retry_at: .Some(5_001), http_status: .Some(503) }
+    let details = failure_details(machine, failure, 3_000)
+    assert details.retry_seconds == .Some(3) && details.attempt == 3
+    assert details.copy.contains("Machine far") && details.copy.contains("503")
+    assert details.copy.contains("server") && !details.copy.contains("Version")
+}

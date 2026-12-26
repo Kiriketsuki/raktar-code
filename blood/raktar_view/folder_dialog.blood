@@ -1,0 +1,39 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct FolderDialog {
+    pub step: AddProjectStep,
+    pub intent: Option<ViewIntent> = .None,
+}
+
+@derive(Eq)
+pub struct FolderChoice {
+    pub step: AddProjectStep,
+    pub action: Option<ProjectAction> = .None,
+}
+
+pub fn AddProjectStep.browse(step: AddProjectStep) -> FolderDialog {
+    let result = FolderDialog { step: step.clone() }
+    if !step.open || step.dialog_open { return result }
+    let .Some(id) = step.selected else { return result }
+    for machine in step.choices {
+        if machine.environment_id == id && machine.local && machine.connection is .Connected {
+            result.step.dialog_open = true
+            result.intent = .Some(.FolderDialog { environment_id: id.clone(), start: .None })
+            break
+        }
+    }
+    result
+}
+
+pub fn AddProjectStep.chosen(step: AddProjectStep, value: Option<str>, catalog: Catalog,
+    open: Option<ProjectFolder>) -> FolderChoice {
+    let result = FolderChoice { step: step.clone() }
+    if !step.dialog_open { return result }
+    result.step.dialog_open = false
+    if !step.open || !catalog.environment.local || step.selected != .Some(catalog.environment.environment_id.clone()) {
+        return result
+    }
+    if value is .Some(path) { result.action = .Some(add_project(catalog, path, open, true)) }
+    result
+}

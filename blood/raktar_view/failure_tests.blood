@@ -1,0 +1,65 @@
+namespace raktar_view
+
+test "a_connection_break_and_a_server_error_are_temporary_but_have_different_advice" {
+    let machine = test_environment("far")
+    machine.connection = .Reconnecting
+    machine.failed_attempts = 2
+    let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 3_000 }
+    for reason in [FailureReason.ConnectionBreak, .ServerError] {
+        assert reason.classification() is .Temporary
+        let failure = ConnectionFailure { reason, retry_at: .Some(4_001) }
+        let rows = environment_rows([EnvironmentEntry { machine: machine.clone(), failure: .Some(failure) }], 3_000)
+        let .Some(details) = rows[0].failure else {
+            assert false
+            return
+        }
+        let label = if reason == .ConnectionBreak { "Connection break" } else { "Server error" }
+        let advice = if reason == .ConnectionBreak { "The app will reconnect." } else { "The app will retry." }
+        assert reason.label() == label && failure_help(reason, false) == advice
+        assert details.summary == "$label / Attempt 2 / Retry in 2 s"
+        let body = details.text
+        assert body.starts_with("$advice\n$label") && details.copy == "Machine far\n$body"
+        timing.reason = .Some(reason)
+        let .Some(banner) = connection_banner(machine, timing) else {
+            assert false
+            return
+        }
+        assert banner.retry is .Retry && banner.advice == .Some(advice.clone())
+    }
+}
+
+test "all_failure_reasons_have_distinct_summary_and_copy_labels" {
+    let temporary: Vec<FailureReason> = [.Network, .TimeLimit, .ConnectionBreak, .NoAnswer, .ServerError, .SocketLimit]
+    let blocking: Vec<FailureReason> = [
+        .NoCredential, .Expired, .Revoked, .Rejected, .Clock, .MissingScope, .WrongEnvironment, .Incompatible,
+    ]
+    let machine = test_environment("far")
+    let labels = Set.new<str>()
+    let copies = Set.new<str>()
+    for reasons in [temporary.clone(), blocking.clone(), [FailureReason.Unknown]] {
+        for reason in reasons {
+            if temporary.contains(reason) { assert reason.classification() is .Temporary }
+            if blocking.contains(reason) { assert reason.classification() is .Blocking }
+            let details = failure_details(machine, ConnectionFailure { reason }, 0)
+            assert details.summary == reason.label() && !details.summary.is_empty()
+            assert labels.insert(details.summary.clone()) && copies.insert(details.copy.clone())
+            assert details.copy.contains(details.summary) && details.text.starts_with(failure_help(reason, false))
+            assert details.retry_seconds is .None && !details.copy.contains("Attempt")
+        }
+    }
+    assert FailureReason.Unknown.classification() is .Unknown
+}
+
+test "a_retry_countdown_uses_whole_seconds_and_stops_at_the_deadline" {
+    let machine = test_environment("far")
+    machine.failed_attempts = 1
+    let failure = ConnectionFailure { reason: .ConnectionBreak, retry_at: .Some(5_001) }
+    assert failure_details(machine, failure, 3_000).summary == "Connection break / Attempt 1 / Retry in 3 s"
+    assert failure_details(machine, failure, 4_001).summary == "Connection break / Attempt 1 / Retry in 1 s"
+    let due = failure_details(machine, failure, 5_001)
+    assert due.summary == "Connection break / Attempt 1" && !due.text.contains("Next attempt")
+    failure.reason = .Revoked
+    let blocked = failure_details(machine, failure, 3_000)
+    assert blocked.retry_seconds is .None && !blocked.text.contains("Next attempt")
+    assert blocked.summary == "Revoked session / Attempt 1"
+}

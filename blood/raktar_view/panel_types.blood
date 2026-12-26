@@ -1,0 +1,138 @@
+namespace raktar_view
+
+pub const PANEL_WIDTH: u64 = 540
+pub const MIN_CHAT_WIDTH: u64 = 360
+pub const PANEL_OVERLAY_MAX_WIDTH: u64 = 980
+pub const PANEL_NARROW_WIDTH: u64 = 760
+priv const NARROW_PERCENT: u64 = 88
+priv const OVERLAY_PERCENT: u64 = 42
+priv const NARROW_MAX: u64 = 384
+priv const OVERLAY_MIN: u64 = 320
+priv const OVERLAY_MAX: u64 = 448
+
+@derive(Copy, Eq)
+pub enum PanelLayout { Beside(u64), Overlay(u64) }
+
+pub fn panel_layout(window_width: u64, thread_width: u64) -> PanelLayout {
+    if window_width < PANEL_NARROW_WIDTH {
+        return .Overlay(std.num.min(NARROW_MAX, window_width * NARROW_PERCENT / 100))
+    }
+    if window_width <= PANEL_OVERLAY_MAX_WIDTH {
+        return .Overlay(std.num.clamp(window_width * OVERLAY_PERCENT / 100, OVERLAY_MIN, OVERLAY_MAX))
+    }
+    .Beside(std.num.min(PANEL_WIDTH, thread_width.saturating_sub(MIN_CHAT_WIDTH)))
+}
+
+pub fn copy_path(path: str, windows: bool) -> str {
+    if windows { path.replace("/", "\\") } else { path.replace("\\", "/") }
+}
+
+@derive(Eq)
+pub enum PreviewState {
+    Loading,
+    Loaded { text: str, truncated: bool },
+    Empty,
+    Failed(str),
+    ScopeDenied,
+}
+
+@derive(Eq)
+pub struct PreviewTab {
+    pub path: str,
+    pub line: Option<u64> = .None,
+    pub wrap: bool = true,
+    pub state: PreviewState = .Loading,
+    pub pending: Option<u64> = .None,
+}
+
+@derive(Eq)
+pub struct DiffContent {
+    pub patch: str = "",
+    pub change: Option<str> = .None,
+    pub previous_path: Option<str> = .None,
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+    pub truncated: bool = false,
+    pub binary: bool = false,
+    pub parsed: bool = true,
+}
+
+@derive(Eq)
+pub enum DiffState {
+    Loading,
+    Rendered(DiffContent),
+    NoChange,
+    Raw(DiffContent),
+    Failed(str),
+    ScopeDenied,
+}
+
+@derive(Eq)
+pub struct DiffTab {
+    pub path: str,
+    pub split: bool = false,
+    pub wrap: bool = true,
+    pub ignore_whitespace: bool = true,
+    pub body_open: bool = true,
+    pub state: DiffState = .Loading,
+    pub pending: Option<u64> = .None,
+}
+
+@derive(Eq)
+pub enum PanelTab { Preview(PreviewTab), Diff(DiffTab) }
+
+@derive(Copy, Eq)
+pub enum PanelOption { Wrap, IgnoreWhitespace, Split, Body }
+
+@derive(Eq)
+pub enum PanelRead {
+    Preview { key: ThreadKey, generation: u64, folder: str, path: str },
+    Diff { key: ThreadKey, generation: u64, folder: str, path: str, ignore_whitespace: bool },
+}
+
+@derive(Eq)
+pub enum PreviewReply { Text { text: str, truncated: bool }, Failed(str) }
+
+@derive(Eq)
+pub enum DiffReply { Data(DiffContent), Failed(str) }
+
+@derive(Copy, Eq)
+pub enum PanelFocus { Keep, Panel, Composer }
+
+@derive(Eq)
+pub struct WorkPanelState {
+    pub key: ThreadKey,
+    pub folder: str,
+    pub open: bool = false,
+    pub tabs: Vec<PanelTab> = [],
+    pub active_tab: Option<u64> = .None,
+    pub generation: u64 = 0,
+}
+
+@derive(Eq)
+pub struct PanelUpdate {
+    pub state: WorkPanelState,
+    pub read: Option<PanelRead> = .None,
+    pub focus: PanelFocus = .Keep,
+}
+
+@derive(Copy, Eq)
+pub struct PanelShortcut {
+    pub terminal: bool = false,
+    pub repeat: bool = false,
+    pub popup: bool = false,
+}
+
+pub fn PanelTab.title(tab: PanelTab) -> str {
+    match tab {
+        .Preview(file) => project_title(file.path),
+        .Diff(_) => "File diff",
+    }
+}
+
+pub fn PanelTab.copy_contents(tab: PanelTab) -> Option<str> {
+    if tab is .Preview(file) && file.state is .Loaded { text, truncated: false } && !text.is_empty() {
+        return .Some(text.clone())
+    }
+    .None
+}

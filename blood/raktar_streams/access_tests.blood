@@ -1,0 +1,77 @@
+namespace raktar_streams
+
+priv fn invitation() -> AccessInvitation {
+    AccessInvitation {
+        invitation_id: "invite", label: .Some("Office"), scopes: [.StateRead], created_at: 5, expires_at: 10,
+    }
+}
+
+priv fn session() -> AccessSession {
+    AccessSession {
+        access_session_id: "desktop", kind: .LocalDesktop, scopes: [.SessionsRead], connected: true,
+        current: true, issued_at: 6, expires_at: 12,
+    }
+}
+
+priv fn access() -> AccessSnapshot {
+    AccessSnapshot { invitations: [invitation()], sessions: [session()] }
+}
+
+priv fn public_access(frame: raktar_wire.Envelope, revision: u64) {
+    assert frame.name == "access" && frame.payload.contains("\"revision\":$revision")
+    for forbidden in ["invitation_code", "session_token", "pass", "proof_token", "possession_key", "cursor"] {
+        assert !frame.payload.contains(forbidden)
+    }
+}
+
+test "access needs sessions read and does not accept markers or cursors" {
+    let socket = SocketStreams.new()
+    socket.subscribe_access(subscribe("s", "access", "{}"), READ, "one", access())?
+    assert expect_error(mut socket, "s", "access", .ScopeDenied)?.required_scope == .Some(.SessionsRead)
+    for payload in [WATCH, r#"{"cursor":1}"#] {
+        socket.subscribe_access(subscribe("s", "access", payload), MANAGE, "one", access())?
+        let _ = expect_error(mut socket, "s", "access", .InvalidRequest)?
+    }
+    assert !socket.active("s") && socket.take()? is .None
+}
+
+test "access sends a public snapshot and full records or removal ids in revision order" {
+    let socket = SocketStreams.new()
+    socket.subscribe_access(subscribe("s", "access", "{}"), MANAGE, "one", access())?
+    socket.update_access("s", .RemoveInvitation("invite"))?
+    socket.update_access("s", .AddInvitation(invitation()))?
+    socket.update_access("s", .ChangeSession(session()))?
+    socket.update_access("s", .RemoveSession("desktop"))?
+    socket.update_access("s", .AddSession(session()))?
+    let first = next_frame(mut socket)?
+    public_access(first, 1)
+    assert first.kind == .Snapshot && first.payload.contains("\"current\":true")
+    assert first.payload.contains("local desktop session") && first.payload.contains("Office")
+    for revision in 2..=6 {
+        let frame = next_frame(mut socket)?
+        public_access(frame, revision)
+        assert frame.kind == .Update
+        if revision == 2 || revision == 5 {
+            assert frame.payload.contains(r#""type":"removed""#) && frame.payload.contains("\"id\":")
+            assert !frame.payload.contains("\"record\":")
+        } else {
+            assert frame.payload.contains("\"record\":") && frame.payload.contains("\"expires_at\":")
+            if revision == 4 { assert frame.payload.contains(r#""type":"changed""#) }
+            else { assert frame.payload.contains(r#""type":"added""#) }
+        }
+    }
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "access and environment share the socket id space and revision restarts after unsubscribe" {
+    let socket = SocketStreams.new()
+    socket.subscribe_access(subscribe("s", "access", "{}"), MANAGE, "one", access())?
+    socket.subscribe_environment(subscribe("s", "environment", "{}"), READ, "two", environment())?
+    let _ = expect_error(mut socket, "s", "environment", .InvalidRequest)?
+    public_access(next_frame(mut socket)?, 1)
+    socket.update_access("s", .RemoveSession("desktop"))?
+    socket.unsubscribe("s")
+    socket.subscribe_access(subscribe("s", "access", "{}"), MANAGE, "three", access())?
+    public_access(next_frame(mut socket)?, 1)
+    assert socket.take()? is .None
+}

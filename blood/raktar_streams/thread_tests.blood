@@ -1,0 +1,153 @@
+namespace raktar_streams
+
+priv const THREAD_RESUME: str = r#"{"thread_id":"t","cursor":0,"wait_for_marker":true}"#
+
+priv fn change(seq: u64, value: raktar_messages.ActivityItemRecord) -> raktar_messages.EventEnvelope {
+    event(seq, .ActivityItemUpdated(value.clone()))
+}
+
+priv fn next_chunk(mut socket: SocketStreams, cursor: u64) -> raktar_wire.TextChunk
+    fails { std.NotFound, raktar_wire.ErrorPayload } {
+    let frame = next_frame(mut socket)?
+    assert frame.kind == .Update && frame.name == "thread"
+    let update = raktar_wire.TextUpdate.decode(frame.payload)?
+    assert update.cursor.sequence == cursor
+    update.text_chunk
+}
+
+priv fn message(text: str) -> raktar_messages.ActivityItemRecord {
+    let value = item(1, text)
+    value.item_type = .Message
+    value.body.message_id = .Some("m")
+    value.body.role = .Some(.Assistant)
+    value.body.streaming = .Some(true)
+    value.body.created_at = .Some(3)
+    move value
+}
+
+test "the thread snapshot seeds UTF-16 offsets before the client drains it" {
+    let source = feed(1)
+    let value = message("a𐐷水")
+    source.rows.items.push(value.clone())
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", CHUNKS), READ, "one", mut source)?
+    value.body.text = .Some("a𐐷水bc")
+    value.body.streaming = .Some(false)
+    value.status = .Completed
+    socket.thread_update("a", change(2, value))?
+    let frame = next_frame(mut socket)?
+    assert frame.kind == .Snapshot && frame.payload.contains("a𐐷水") && !frame.payload.contains("水bc")
+    let chunk = next_chunk(mut socket, 2)?
+    assert chunk.target_kind == .Message && chunk.target_id == "m" && chunk.offset == 4
+    assert chunk.chunk == "bc" && chunk.is_final == .Some(true) && chunk.recorded_at == "8"
+    assert chunk.updated_at == .Some("7") && chunk.pair_updated_at == .Some("7")
+    assert socket.take()? is .None
+}
+
+test "replacements equal text and missing targets send full events and reset the next offset" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "thread", CHUNKS), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    for seq in 1..=3 {
+        let text = if seq == 1 { "old" } else { "new" }
+        socket.thread_update("a", change(seq, item(1, text)))?
+        let payload = expect_update(mut socket, "a", seq)?
+        assert payload.contains("activity_item_updated") && payload.contains(text) && !payload.contains("text_chunk")
+    }
+    socket.thread_update("a", change(4, item(1, "new字")))?
+    let chunk = next_chunk(mut socket, 4)?
+    assert chunk.target_kind == .ActivityItem && chunk.target_id == "item1"
+    assert chunk.offset == 3 && chunk.chunk == "字"
+}
+
+test "text targets with the same id keep separate plan message and activity offsets" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "thread", CHUNKS), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    let plan = item(1, "first")
+    plan.item_type = .Plan
+    let answer = message("a")
+    answer.body.message_id = .Some("item1")
+    socket.thread_update("a", change(1, plan))?
+    socket.thread_update("a", change(2, answer))?
+    socket.thread_update("a", change(3, item(1, "ab")))?
+    for seq in 1..=3 { assert expect_update(mut socket, "a", seq)?.contains("\"event\"") }
+    plan.body.text = .Some("first line")
+    answer.body.text = .Some("a𐐷")
+    socket.thread_update("a", change(4, plan))?
+    socket.thread_update("a", change(5, answer))?
+    socket.thread_update("a", change(6, item(1, "abc")))?
+    let delta = next_chunk(mut socket, 4)?
+    assert delta.target_kind == .Plan && delta.offset == 5 && delta.chunk == " line"
+    assert next_chunk(mut socket, 5)?.offset == 1 && next_chunk(mut socket, 6)?.offset == 2
+}
+
+test "without stream text the subscription sends one complete event for each step" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    source.rows.items = [item(1, "abc")]
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "one", mut source)?
+    socket.thread_update("a", change(1, item(1, "abcdef")))?
+    let _ = next_frame(mut socket)?
+    expect_marker(mut socket, "a", .None)?
+    let payload = expect_update(mut socket, "a", 1)?
+    assert payload.contains("abcdef") && !payload.contains("text_chunk")
+}
+
+test "replay builds a new text base and ends with a bare marker before live text" {
+    let source = feed(2)
+    source.rows.items = [item(1, "past plus")]
+    source.log = [change(1, item(1, "past")), change(2, item(1, "past plus"))]
+    let socket = SocketStreams.new()
+    let sub = subscribe("a", "thread", r#"{"thread_id":"t","cursor":0,"stream_text":true,"wait_for_marker":true}"#)
+    socket.subscribe_state(sub, READ, "one", mut source)?
+    socket.thread_update("a", change(3, item(1, "past plus more")))?
+    assert expect_update(mut socket, "a", 1)?.contains("\"event\"")
+    assert next_chunk(mut socket, 2)?.chunk == " plus"
+    expect_marker(mut socket, "a", .None)?
+    let last = next_chunk(mut socket, 3)?
+    assert last.offset == 9 && last.chunk == " more"
+    assert socket.take()? is .None
+}
+
+test "thread replay accepts 128 events and a larger gap gets a snapshot" {
+    let socket = SocketStreams.new()
+    let at_limit = feed(raktar_wire.THREAD_REPLAY_MAX_EVENTS)
+    let sub = subscribe("a", "thread", THREAD_RESUME)
+    socket.subscribe_state(sub, READ, "one", mut at_limit)?
+    for seq in 1..=128 { assert expect_update(mut socket, "a", seq)?.contains("thread_renamed") }
+    expect_marker(mut socket, "a", .None)?
+    socket.unsubscribe("a")
+    let too_many = feed(raktar_wire.THREAD_REPLAY_MAX_EVENTS + 1)
+    socket.subscribe_state(sub, READ, "two", mut too_many)?
+    assert next_frame(mut socket)?.kind == .Snapshot
+    expect_marker(mut socket, "a", .None)?
+}
+
+test "thread replay over one mebibyte discards the replay and seeds text only from the snapshot" {
+    let source = feed(2)
+    source.rows.items = [item(1, "real")]
+    source.log[0] = change(1, item(1, "wrong"))
+    source.log[1] = change(2, item(2, "x".repeat(raktar_wire.THREAD_REPLAY_MAX_BYTES)))
+    let socket = SocketStreams.new()
+    let sub = subscribe("a", "thread", r#"{"thread_id":"t","cursor":0,"stream_text":true}"#)
+    socket.subscribe_state(sub, READ, "one", mut source)?
+    socket.thread_update("a", change(3, item(1, "real value")))?
+    assert next_frame(mut socket)?.kind == .Snapshot
+    assert next_chunk(mut socket, 3)?.chunk == " value"
+}
+
+test "a thread can skip other streams in the global sequence without a gap or a duplicate" {
+    let source = feed(3)
+    source.log[1].stream = "other"
+    source.log[2].stream_position = 2
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", THREAD_RESUME), READ, "one", mut source)?
+    socket.thread_update("a", source.log[2])?
+    assert expect_update(mut socket, "a", 1)?.contains("Name 1")
+    assert expect_update(mut socket, "a", 3)?.contains("Name 3")
+    expect_marker(mut socket, "a", .None)?
+    assert socket.take()? is .None && socket.active("a")
+}

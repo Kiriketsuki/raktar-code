@@ -32,17 +32,6 @@ pub(crate) struct ReadRequest {
 }
 
 impl ConnectionClient {
-    pub(crate) async fn read_route(
-        &self,
-        path: &'static str,
-        request_id: &'static str,
-        name: &'static str,
-        payload: Value,
-    ) -> Result<Value, ClientError> {
-        self.read_route_with_identity(None, path, request_id, name, payload)
-            .await
-    }
-
     pub(crate) async fn read_route_with_identity(
         &self,
         expected_identity: Option<String>,
@@ -61,15 +50,6 @@ impl ConnectionClient {
             payload,
         };
         self.send_read(expected_identity, op).await
-    }
-
-    pub(crate) async fn read_history_route(
-        &self,
-        thread_id: String,
-        cursor: Option<String>,
-    ) -> Result<Value, ClientError> {
-        self.read_history_route_with_identity(None, thread_id, cursor)
-            .await
     }
 
     pub(crate) async fn read_history_route_with_identity(

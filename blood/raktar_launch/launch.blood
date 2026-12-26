@@ -1,0 +1,81 @@
+namespace raktar_launch
+
+pub struct LocalLaunchMessage {
+    pub home_path: str,
+    pub bind_host: str,
+    pub port: u64,
+    pub startup_secret: StartupSecret,
+    pub startup_token: StartupToken,
+}
+
+impl std.Show for LocalLaunchMessage {
+    fn show(_message: LocalLaunchMessage, mut out: str) {
+        out.push("LocalLaunchMessage([redacted])")
+    }
+}
+
+@derive(Show)
+pub enum LaunchMessage {
+    LocalLaunch(LocalLaunchMessage),
+    StopRequest,
+}
+
+// Only the private stream codec can serialize the two credentials.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+priv enum LaunchRecord {
+    LocalLaunch { home_path: str, bind_host: str, port: u64, startup_secret: str, startup_token: str },
+    StopRequest,
+}
+
+priv const MAX_PORT: u64 = 65_535
+
+priv fn validate_target(
+    policy: BindPolicy, home_path: str, bind_host: str, port: u64,
+) -> str fails { LaunchError } {
+    if home_path.len() > MAX_LINE_BYTES || bind_host.len() > MAX_LINE_BYTES { fail .LineTooLong }
+    if home_path.is_empty() || home_path.contains("\x00") { fail .InvalidHomePath }
+    if port == 0 || port > MAX_PORT { fail .InvalidPort }
+    resolve_bind_host(policy, bind_host)?
+}
+
+priv fn check_credentials(secret: str, token: str) fails { LaunchError } {
+    if secret.is_empty() { fail .EmptySecret }
+    if token.is_empty() { fail .EmptyToken }
+    if secret.len() > MAX_LINE_BYTES || token.len() > MAX_LINE_BYTES { fail .LineTooLong }
+}
+
+pub fn encode_launch(message: LaunchMessage, policy: BindPolicy = .Slice1) -> str fails { LaunchError } {
+    match message {
+        .StopRequest => encode_line(LaunchRecord.StopRequest)?,
+        .LocalLaunch(local) => {
+            let host = validate_target(policy, local.home_path, local.bind_host, local.port)?
+            check_credentials(local.startup_secret.value, local.startup_token.value)?
+            encode_line(LaunchRecord.LocalLaunch {
+                home_path: local.home_path.clone(),
+                bind_host: host,
+                port: local.port,
+                startup_secret: local.startup_secret.value.clone(),
+                startup_token: local.startup_token.value.clone(),
+            })?
+        },
+    }
+}
+
+pub fn decode_launch(bytes: [u8], policy: BindPolicy = .Slice1) -> LaunchMessage fails { LaunchError } {
+    let record = decode_line<LaunchRecord>(bytes)?
+    match move record {
+        .StopRequest => .StopRequest,
+        .LocalLaunch { home_path, bind_host, port, startup_secret, startup_token } => {
+            let host = validate_target(policy, home_path, bind_host, port)?
+            check_credentials(startup_secret, startup_token)?
+            .LocalLaunch(LocalLaunchMessage {
+                home_path,
+                bind_host: host,
+                port,
+                startup_secret: StartupSecret { value: startup_secret },
+                startup_token: StartupToken { value: startup_token },
+            })
+        },
+    }
+}

@@ -1,0 +1,120 @@
+namespace raktar_launch
+
+priv const WINDOW: i64 = 43_200
+priv const NOW: i64 = 4 * WINDOW
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+priv layer ShortEntropy: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(1, n / 2)
+    }
+}
+
+test "each app run draws a fresh secret and reuses it after a restart" {
+    provide { std.sys.Random.Live } {
+        let first = new_startup_secret()?
+        let second = new_startup_secret()?
+        assert std.enc.base64_decode_vec(first.value, .UrlNoPad)?.len() == 32
+        assert !raktar_crypto.ct_eq(first.value, second.value)
+        let start = signed_launch(first, "/home/test", "localhost", 28173, NOW)?
+        let restart = signed_launch(first, "/home/test", "::1", 28174, NOW + WINDOW)?
+        assert start.bind_host == "127.0.0.1" && restart.bind_host == start.bind_host
+        assert raktar_crypto.ct_eq(first.value, restart.startup_secret.value)
+        assert !raktar_crypto.ct_eq(start.startup_token.expose(), restart.startup_token.expose())
+        assert verify_startup_token(first, restart.startup_token.expose(), NOW)
+        assert !verify_startup_token(second, restart.startup_token.expose(), NOW)
+    }
+}
+
+test "a failed or short draw cannot create a startup secret" {
+    provide { NoEntropy } {
+        assert (try new_startup_secret()) is .Err(.EntropyUnavailable)
+    }
+    provide { ShortEntropy } {
+        assert (try new_startup_secret()) is .Err(.EntropyUnavailable)
+    }
+}
+
+test "the signed launch round trip interoperates with the crypto package" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    let local = signed_launch(secret, "/home/test", "0.0.0.0", 1, NOW, .Slice2)?
+    let line = encode_launch(.LocalLaunch(local), .Slice2)?
+    let server = read_local(line, .Slice2)?
+    let token = server.startup_token.expose()
+    assert server.bind_host == "0.0.0.0" && server.port == 1
+    assert raktar_crypto.ct_eq(token, raktar_crypto.startup_token(secret.value, NOW)?)
+    assert verify_startup_token(server.startup_secret, token, NOW)
+}
+
+test "the server can borrow the secret for local session start" {
+    provide { std.sys.Random.Live } {
+        let secret = new_startup_secret()?
+        let local = signed_launch(secret, "/a", "127.0.0.1", 1, NOW)?
+        let message = read_local(encode_launch(.LocalLaunch(local))?)?
+        let key = message.startup_secret.expose()
+        assert raktar_crypto.ct_eq(key, secret.expose())
+        assert raktar_crypto.verify_startup_token(key, message.startup_token.expose(), NOW)
+    }
+}
+
+test "wall time stays in seconds across the epoch and at both clock limits" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    for now in [std.i64.MIN, -1i64, 0, std.i64.MAX] {
+        let launch = signed_launch(secret, "/a", "127.0.0.1", 1, now)?
+        let candidate = launch.startup_token.expose()
+        assert raktar_crypto.ct_eq(candidate, raktar_crypto.startup_token(secret.value, now)?)
+        assert verify_startup_token(secret, candidate, now)
+    }
+}
+
+test "the exact twelve hour boundary changes the signed token" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    let before = signed_launch(secret, "/a", "localhost", 1, NOW - 1)?
+    let start = signed_launch(secret, "/a", "localhost", 1, NOW)?
+    let last = signed_launch(secret, "/a", "localhost", 1, NOW + WINDOW - 1)?
+    let next = signed_launch(secret, "/a", "localhost", 1, NOW + WINDOW)?
+    let token = start.startup_token.expose()
+    assert !raktar_crypto.ct_eq(token, before.startup_token.expose())
+    assert raktar_crypto.ct_eq(token, last.startup_token.expose())
+    assert !raktar_crypto.ct_eq(token, next.startup_token.expose())
+}
+
+test "only the current and adjacent windows pass at their first and last seconds" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    for offset in [-2i64, -1, 0, 1, 2] {
+        let first = NOW + offset * WINDOW
+        for time in [first, first + WINDOW - 1] {
+            let launch = signed_launch(secret, "/a", "localhost", 1, time)?
+            let token = launch.startup_token.expose()
+            let accept = offset >= -1 && offset <= 1
+            assert verify_startup_token(secret, token, NOW) == accept
+            assert verify_startup_token(secret, token, NOW + WINDOW - 1) == accept
+        }
+    }
+}
+
+test "a wrong secret and malformed credentials never pass verification" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    let launch = signed_launch(secret, "/a", "localhost", 1, NOW)?
+    let token = launch.startup_token.expose()
+    assert !verify_startup_token(StartupSecret { value: "other" }, token, NOW)
+    assert !verify_startup_token(StartupSecret { value: "" }, token, NOW)
+    for bad in ["", "not-a-token", "$token=", "$token\n", "!".repeat(43), "A".repeat(43)] {
+        assert !verify_startup_token(secret, bad, NOW)
+    }
+}
+
+test "a signed launch validates its inputs and defaults to loopback only" {
+    let secret = StartupSecret { value: "fixture-secret" }
+    let empty = StartupSecret { value: "" }
+    assert (try signed_launch(empty, "/a", "localhost", 1, NOW)) is .Err(.EmptySecret)
+    assert (try signed_launch(secret, "", "localhost", 1, NOW)) is .Err(.InvalidHomePath)
+    assert (try signed_launch(secret, "/a", "localhost", 0, NOW)) is .Err(.InvalidPort)
+    assert (try signed_launch(secret, "/a", "0.0.0.0", 1, NOW)) is .Err(.InvalidBindHost)
+    assert (try signed_launch(secret, "/a", "9.9.9.9", 1, NOW, .Slice2)) is .Err(.InvalidBindHost)
+}

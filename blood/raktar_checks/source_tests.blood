@@ -31,6 +31,10 @@ test "audited pure modules and local identifiers stay available" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
         source("raktar_core", r#"
+            @derive(Copy, Eq, std.Name, std.FromName)
+            pub enum Tag { @std.Name(text: "ok") Success }
+            pub fn parse(s: str) -> Option<Tag> { std.FromName.from_name(s) }
+            pub fn builder(s: std.meta.Schema) -> std.meta.Builder { std.meta.builder(s) }
             @derive(Copy)
             pub struct Observation { pub read_at: u64 }
             pub fn timestamp(fact: Observation) -> u64 { fact.read_at }

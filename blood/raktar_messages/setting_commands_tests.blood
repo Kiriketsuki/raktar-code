@@ -1,0 +1,85 @@
+namespace raktar_messages
+
+priv fn rule() -> KeyboardBindingRule {
+    KeyboardBindingRule { action: "new_thread", chord: "Primary+N", condition: .Some("!terminal") }
+}
+
+test "server_settings_save_distinguishes_omission_from_an_empty_value" {
+    check_command(.SaveServerSettings { display_name: .None })?
+    check_command(.SaveServerSettings { display_name: .Some("") })?
+    check_command(.ResetServerSettings)?
+    let text = command_text(r#"{"kind":"save_server_settings","display_name":"  Lab  "}"#)
+    assert decode_command(text)?.body == .SaveServerSettings { display_name: .Some("Lab") }
+}
+
+test "binding_commands_trim_chord_and_condition_but_never_the_action" {
+    let save = r#"{"kind":"save_keyboard_binding","rule":{"action":"new_thread","chord":" Primary+N ","condition":" !terminal "}}"#
+    assert decode_command(command_text(save))?.body == .SaveKeyboardBinding {
+        rule: rule(), replaces: .None,
+    }
+    let invalid = save.replace("new_thread", " new_thread")
+    assert (try decode_command(command_text(invalid))) is .Err(.InvalidField("action"))
+    let invalid_case = save.replace("new_thread", "NEW_THREAD")
+    assert (try decode_command(command_text(invalid_case))) is .Err(.InvalidField("action"))
+    let bad = KeyboardBindingRule { action: "new_thread", chord: " ", condition: .None }
+    let reset = CommandBody.ResetKeyboardBinding { rule: rule(), replaces: bad }
+    assert (try check_command(reset)) is .Err(.InvalidField("chord"))
+    check_command(.SaveKeyboardBinding { rule: rule(), replaces: .None })?
+    check_command(.ResetKeyboardBinding { rule: rule(), replaces: rule() })?
+}
+
+test "only_the_five_known_actions_can_enter_through_a_save" {
+    for action in ["sidebar_show_hide", "work_panel_show_hide", "close_panel_tab", "stop_work", "new_thread"] {
+        let item = KeyboardBindingRule { action: action.clone(), chord: "???", condition: .None }
+        check_command(.SaveKeyboardBinding { rule: item, replaces: .Some(rule()) })?
+    }
+}
+
+priv fn config_input() -> ProviderConfigInput {
+    ProviderConfigInput {
+        provider_id: "local", enabled: true, display_name: .Some("Local"), executable: "path",
+        arguments: ["--one", "two words"],
+        variables: [
+            VariableInput { name: "_ONE", sensitive: false, value: .Some("plain"), redacted: false },
+            VariableInput { name: "TWO2", sensitive: true, value: .Some("private sample"), redacted: false },
+            VariableInput { name: "THREE", sensitive: true, value: .None, redacted: true },
+        ],
+    }
+}
+
+test "provider_configuration_and_check_commands_keep_their_fields" {
+    check_command(.SaveProviderConfig { config: config_input() })?
+    check_command(.RequestProviderCheck { provider_id: .Some("local") })?
+    check_command(.RequestProviderCheck { provider_id: .None })?
+    let save = r#"{"kind":"save_provider_config","config":{"provider_id":"local","executable":" path ","variables":[{"name":" _V ","sensitive":true,"redacted":true,"value":"ignored"}]}}"#
+    let command = decode_command(command_text(save))?
+    let .SaveProviderConfig { config } = command.body else { fail CodecError.InvalidShape }
+    assert config.enabled && config.executable == "path"
+    assert config.variables[0].name == "_V" && config.variables[0].value is .None
+}
+
+test "variable_names_check_the_initial_character_the_alphabet_and_the_limit" {
+    let save = r#"{"kind":"save_provider_config","config":{"provider_id":"local","variables":[{"name":"NAME","sensitive":false,"value":"sample"}]}}"#
+    for bad in ["", "   ", "1BAD", "a-b", "a.b", copies("a", 129)] {
+        let text = command_text(save.replace("NAME", bad))
+        assert (try decode_command(text)) is .Err(.InvalidField("variable_name"))
+    }
+}
+
+test "configuration_commands_keep_the_accent_and_local_command" {
+    let save = r#"{"kind":"save_provider_config","config":{"provider_id":"local","accent_color":" blue ","driver_config":{"source":"local_command","local_command":" start ","arguments":[" one "],"distribution_preference":"automatic"}}}"#
+    let command = decode_command(command_text(save))?
+    let encoded = encode_command(command)?
+    assert encoded.contains(r#""accent_color":"blue""#)
+    assert encoded.contains(r#""local_command":"start""#)
+    assert encoded.contains(r#""arguments":[" one "]"#)
+    assert decode_command(encoded)? == command
+    let .SaveProviderConfig { config } = command.body else { fail CodecError.InvalidShape }
+    let visible = config.redacted()?
+    let saved = encode_record(.ProviderConfig(visible))?
+    assert saved.contains(r#""accent_color":"blue""#)
+    assert saved.contains(r#""local_command":"start""#)
+    assert (try decode_command(command_text(save.replace("blue", " ")))) is .Err(.InvalidField("accent_color"))
+    assert (try decode_command(command_text(save.replace("automatic", "unknown")))) is .Err(_)
+    assert (try decode_command(command_text(save.replace(r#"" one ""#, "1")))) is .Err(_)
+}

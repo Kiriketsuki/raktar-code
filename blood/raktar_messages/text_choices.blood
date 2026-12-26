@@ -1,0 +1,73 @@
+namespace raktar_messages
+
+// The default JSON enum reader also accepts objects. These choices are always text.
+@deriver(expand_derives: [std.Name, std.FromName, ChoiceJson])
+priv trait TextChoice {}
+
+@deriver(
+    derive_choice,
+    outputs: ["impl std.Json for {T}"],
+    uses: [std.Json, write_choice, read_choice, missing_choice]
+)
+priv trait ChoiceJson {}
+
+// The indices follow the order of the definitions in the uses list above.
+priv const JSON_TRAIT: u64 = 0
+priv const CHOICE_WRITER: u64 = 1
+priv const CHOICE_READER: u64 = 2
+priv const MISSING_CHOICE: u64 = 3
+
+priv fn write_choice<T: std.Name>(value: T, mut out: [u8], mut at: u64) {
+    std.Json.to_json(std.Name.name(value), mut out, mut at)
+}
+
+priv fn read_choice<T: std.FromName>(bytes: [u8], mut at: u64, depth: u64) -> T fails { std.json.Bad } {
+    let name: str = std.Json.from_json_at(bytes, mut at, depth)?
+    let value: Option<T> = std.FromName.from_name(name)
+    let .Some(choice) = value else {
+        fail std.json.Bad { at, expected: "text choice", found: .Str }
+    }
+    choice
+}
+
+priv fn missing_choice() -> std.json.Bad {
+    std.json.Bad { at: 0, expected: "text choice", found: .Missing }
+}
+
+priv fn choice_method(name: str, body: std.meta.Expr) -> std.meta.ImplFn {
+    std.meta.ImplFn { name: name.clone(), overflow: .Default, body, always_inline: false }
+}
+
+priv fn choice_reader(
+    mut b: std.meta.Builder, reader: std.meta.Def, ty: std.meta.Ty, depth: std.meta.Expr,
+) -> std.meta.Expr {
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let call = std.meta.push_expr(mut b, .Call {
+        callee: reader, type_args: [ty], has_member: false, member: "",
+        args: [std.meta.read_arg(bytes), std.meta.inout_arg(at), std.meta.read_arg(depth)],
+    })
+    std.meta.push_expr(mut b, .Propagate { value: call })
+}
+
+priv fn derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let ty = std.meta.named_ty(mut b, s.target)
+    let first = std.meta.param(mut b, 0)
+    let second = std.meta.param(mut b, 1)
+    let third = std.meta.param(mut b, 2)
+    let zero = std.meta.push_expr(mut b, .LitU64 { value: 0 })
+    let write = std.meta.fn_call(mut b, s.uses[CHOICE_WRITER], [
+        std.meta.read_arg(first), std.meta.inout_arg(second), std.meta.inout_arg(third),
+    ])
+    let error = std.meta.fn_call(mut b, s.uses[MISSING_CHOICE], [])
+    let absent = std.meta.push_expr(mut b, .Fail { value: error })
+    let read = choice_reader(mut b, s.uses[CHOICE_READER], ty, zero)
+    let nested = choice_reader(mut b, s.uses[CHOICE_READER], ty, third)
+    std.meta.items(b, [.Impl {
+        trait_def: s.uses[JSON_TRAIT], self_type: ty, fns: [
+            choice_method("to_json", write), choice_method("absent", absent),
+            choice_method("from_json", read), choice_method("from_json_at", nested),
+        ],
+    }])
+}

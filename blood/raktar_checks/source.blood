@@ -3,6 +3,7 @@ namespace raktar_checks
 priv fn audited(module: str) -> bool {
     match module {
         "json" | "Json" | "text" | "bytes" | "num" | "utf16" | "unicode" |
+        "Name" | "FromName" | "meta" |
         "Result" | "Option" | "Vec" | "Box" | "Set" | "Map" | "OrderedMap" | "Ordering" |
         "Eq" | "Ord" | "Hash" | "Clone" | "Copy" | "Default" | "Show" | "NotFound" | "Malformed" | "Overflow" |
         "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => true,

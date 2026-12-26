@@ -162,7 +162,10 @@ mod linux_token_file_tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use crate::second_start::{SHOW_TOKEN_FILE, ShowRequestState};
+    use crate::second_start::{
+        SHOW_REQUEST_FILE, SHOW_TOKEN_FILE, ShowRequestState, StartOutcome, check_start,
+        lock_show_request,
+    };
     use crate::second_start_rule::{ActivationToken, MAX_ACTIVATION_TOKEN_LEN};
     use crate::second_start_token::{
         SHOW_TOKEN_TEMP_PREFIX, cleanup_second_process_files, remove_token_file, take_token,
@@ -276,16 +279,33 @@ mod linux_token_file_tests {
     }
 
     #[test]
-    fn b57_oversize_257_byte_token_and_folder_at_token_path_are_rejected_and_removed() {
-        let home = TempHome::new("oversize-folder");
+    fn b57_oversize_257_byte_token_is_rejected_and_removed() {
+        let home = TempHome::new("oversize");
         let token_path = home.path().join(SHOW_TOKEN_FILE);
         let oversize = vec![b'x'; MAX_ACTIVATION_TOKEN_LEN + 1];
         assert_eq!(oversize.len(), 257);
         fs::write(&token_path, &oversize).expect("write 257 bytes");
         assert!(take_token(home.path()).is_none());
         assert!(!token_path.exists());
+    }
 
+    #[test]
+    fn b57_folder_at_token_path_stays_untouched_while_app_start_and_show_work() {
+        let home = TempHome::new("folder-kept");
+        let token_path = home.path().join(SHOW_TOKEN_FILE);
+        let kept_file = token_path.join("keep.txt");
         fs::create_dir(&token_path).expect("create folder at token path");
+        fs::write(&kept_file, b"keep-folder-content").expect("write inner file");
+
+        let mut guard = match check_start(home.path()) {
+            StartOutcome::First(guard) => guard,
+            _ => panic!("expected first start to succeed with folder at token path"),
+        };
+        assert_eq!(
+            fs::read(&kept_file).expect("inner file kept after app start"),
+            b"keep-folder-content"
+        );
+
         let token = ActivationToken::parse("blocked-by-folder").expect("valid token");
         write_or_clear_token(home.path(), 4001, Some(&token));
         assert!(
@@ -294,8 +314,24 @@ mod linux_token_file_tests {
                 .join(format!("{SHOW_TOKEN_TEMP_PREFIX}4001"))
                 .exists()
         );
-        assert!(take_token(home.path()).is_none());
-        assert!(!token_path.exists());
+        assert_eq!(
+            fs::read(&kept_file).expect("inner file kept after second start write"),
+            b"keep-folder-content"
+        );
+
+        let req_lock = lock_show_request(home.path()).expect("lock show request");
+        assert!(home.path().join(SHOW_REQUEST_FILE).exists());
+        assert_eq!(guard.poll_show_request_with_token(), Some(None));
+        drop(req_lock);
+
+        write_or_clear_token(home.path(), 4002, None);
+        cleanup_second_process_files(home.path(), 4001);
+        remove_token_file(home.path());
+        assert!(token_path.is_dir());
+        assert_eq!(
+            fs::read(&kept_file).expect("inner file still intact"),
+            b"keep-folder-content"
+        );
     }
 
     #[test]

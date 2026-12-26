@@ -148,12 +148,11 @@ mod platform {
                 return;
             }
         };
-        let result = if meta.file_type().is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
-        };
-        if let Err(err) = result
+        if meta.file_type().is_dir() {
+            log_token_error(step, io::ErrorKind::IsADirectory);
+            return;
+        }
+        if let Err(err) = fs::remove_file(path)
             && err.kind() != io::ErrorKind::NotFound
         {
             log_token_error(step, err.kind());

@@ -272,6 +272,9 @@ impl TimelineView {
                 .go_to_start
                 .cancel(GoToStartCancelReason::SnapshotReset);
         }
+        if change.first_load {
+            self.clear_pending_anchor_gap();
+        }
         let live_changed = if change.rows_reset {
             self.sync_rows_full(cx);
             false

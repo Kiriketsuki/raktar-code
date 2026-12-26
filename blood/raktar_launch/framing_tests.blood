@@ -1,0 +1,93 @@
+namespace raktar_launch
+
+test "each stream rejects messages from the other direction" {
+    for line in [START, STEP, FINISH, READY] {
+        assert (try decode_launch(line)) is .Err(.InvalidMessage)
+    }
+    for line in [LOCAL, STOP] {
+        assert (try decode_control(line)) is .Err(.InvalidMessage)
+    }
+    assert (try decode_control("")) is .Err(.StreamClosed)
+}
+
+test "the kind must be one known string in an object" {
+    for line in [
+        "{}", "[]", "null", "false", r#""stop_request""#, r#"{"kind":null}"#, r#"{"kind":true}"#,
+        r#"{"kind":"other"}"#, r#"{"kind":{"stop_request":{}}}"#, r#"{"kind":{"migration_start_report":{}}}"#,
+        r#"{"kind":"stop_request","kind":"stop_request"}"#, r#"{"kind":"other","k\u0069nd":"stop_request"}"#,
+        r#"{"kind":"migration_start_report","kind":"migration_finish_report"}"#,
+    ] {
+        assert (try decode_launch(line)) is .Err(.InvalidMessage)
+        assert (try decode_control(line)) is .Err(.InvalidMessage)
+    }
+}
+
+test "duplicate fields fail even when the second name uses an escape" {
+    let secret = LOCAL.replace("{", r#"{"startup_\u0073ecret":"another","#)
+    let port = LOCAL.replace("{", r#"{"port":1,"#)
+    let flag = STEP.replace("{", r#"{"is_long_step":true,"#)
+    let state = READY.replace("{", r#"{"\u0073tate":"starting","#)
+    assert (try decode_launch(secret)) is .Err(.InvalidMessage)
+    assert (try decode_launch(port)) is .Err(.InvalidMessage)
+    assert (try decode_control(flag)) is .Err(.InvalidMessage)
+    assert (try decode_control(state)) is .Err(.InvalidMessage)
+}
+
+test "line breaks cannot separate tokens or join private messages" {
+    for line in ["$STOP\r", "$STOP\n\n", "$STOP\n$STOP", "\n$STOP", STOP.replace("{", "{\r\n")] {
+        assert (try decode_launch(line)) is .Err(.InvalidLine)
+    }
+    for line in ["$START\r", "$START\n\n", "$START\n$FINISH", "\r$READY", STEP.replace(",", ",\n")] {
+        assert (try decode_control(line)) is .Err(.InvalidLine)
+    }
+}
+
+test "malformed JSON fails even inside an unknown field" {
+    for bad in [
+        "{", "?", "$STOP$STOP", "$READY true", "$START\x00",
+        r#"{"kind":"stop_request",}"#, r#"{"kind":"stop_request","extra":["\ud800"]}"#,
+        r#"{"kind":"migration_start_report","extra":{"\udfff":0}}"#,
+        r#"{"kind":"migration_finish_report","extra":[1,]}"#,
+    ] {
+        assert (try decode_launch(bad)) is .Err(.InvalidJson)
+        assert (try decode_control(bad)) is .Err(.InvalidJson)
+    }
+}
+
+test "invalid UTF-8 cannot hide in an ignored field" {
+    for line in [STOP, START] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(r#"{"unknown":""#)
+        bytes.push_bytes([0xedu8, 0xa0, 0x80])
+        bytes.push_str(r#"","#)
+        bytes.push_str(line[1..])
+        assert (try decode_launch(bytes)) is .Err(.InvalidJson)
+        assert (try decode_control(bytes)) is .Err(.InvalidJson)
+    }
+}
+
+test "the line limit counts encoded bytes before the optional line ending" {
+    let padding = " ".repeat(MAX_LINE_BYTES - LOCAL.len())
+    let line = "$LOCAL$padding"
+    assert decode_launch("$line\r\n")? is .LocalLaunch(_)
+    assert (try decode_launch("$line ")) is .Err(.LineTooLong)
+    let spaces = " ".repeat(MAX_LINE_BYTES - START.len())
+    assert decode_control("$spaces$START\n")? is .MigrationStartReport
+    assert (try decode_control("$spaces$START ")) is .Err(.LineTooLong)
+    let large = "林".repeat(MAX_LINE_BYTES / 3 + 1)
+    assert (try decode_launch(large)) is .Err(.LineTooLong)
+}
+
+test "the encoder counts escaping and never emits an oversized line" {
+    let empty = LOCAL.replace(r"C:\\Home\\林", "")
+    let path = "x".repeat(MAX_LINE_BYTES - empty.len())
+    let exact = LocalLaunchMessage { home_path: path.clone(), ..read_local(LOCAL)? }
+    let line = encode_launch(.LocalLaunch(exact))?
+    assert line.len() == MAX_LINE_BYTES + 1
+    assert read_local(line)?.home_path == path
+    let short = path[1..]
+    let quoted = LocalLaunchMessage { home_path: "$short\"", ..read_local(LOCAL)? }
+    assert (try encode_launch(.LocalLaunch(quoted))) is .Err(.LineTooLong)
+    let large = LocalLaunchMessage { home_path: "a".repeat(MAX_LINE_BYTES + 1), ..read_local(LOCAL)? }
+    assert (try encode_launch(.LocalLaunch(large))) is .Err(.LineTooLong)
+}

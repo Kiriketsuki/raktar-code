@@ -1,0 +1,55 @@
+namespace raktar_launch
+
+// Leave room for a long home path after JSON escaping. The line ending does not count.
+pub const MAX_LINE_BYTES: u64 = 256 * 1024
+
+// Input and parser errors can contain credentials. Only fixed names may reach diagnostics.
+@derive(Copy, Eq, Show)
+pub enum LaunchError {
+    StreamClosed,
+    LineTooLong,
+    InvalidLine,
+    InvalidJson,
+    InvalidMessage,
+    InvalidHomePath,
+    InvalidBindHost,
+    InvalidPort,
+    EmptySecret,
+    EmptyToken,
+    InvalidStep,
+    InvalidReadiness,
+    EntropyUnavailable,
+}
+
+priv fn line_length(bytes: [u8]) -> u64 fails { LaunchError } {
+    if bytes.len == 0 { fail .StreamClosed }
+    let end = bytes.len
+    if bytes[end - 1] == '\n' {
+        end -= 1
+        if end > 0 && bytes[end - 1] == '\r' { end -= 1 }
+    }
+    if end > MAX_LINE_BYTES { fail .LineTooLong }
+    let blank = true
+    for byte in bytes[0..end] {
+        if byte == '\r' || byte == '\n' { fail .InvalidLine }
+        if byte != ' ' && byte != '\t' { blank = false }
+    }
+    if blank { fail .InvalidLine }
+    end
+}
+
+priv fn decode_line<T: std.Json>(bytes: [u8]) -> T fails { LaunchError } {
+    let end = line_length(bytes)?
+    // Check ignored fields too, including malformed UTF-8 and unpaired surrogates.
+    let options = std.json.ParseOptions { surrogates: .Reject }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(bytes[0..end], options) else { fail .InvalidJson }
+    let .Ok(value) = try doc.decode<T>() else { fail .InvalidMessage }
+    move value
+}
+
+priv fn encode_line<T: std.Json>(value: T) -> str fails { LaunchError } {
+    let text = std.json.encode(value)
+    if text.len() > MAX_LINE_BYTES { fail .LineTooLong }
+    text.push("\n")
+    move text
+}

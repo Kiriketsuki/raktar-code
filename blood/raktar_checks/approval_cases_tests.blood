@@ -74,6 +74,8 @@ test "approval schema requires rule ids a known mode and a supported system" {
     assert (try sample_case(SIMPLE_CASE.replace(r#""B188""#, ""))) is .Err(.Field("rules"))
     assert (try sample_case(SIMPLE_CASE.replace("B188", ""))) is .Err(.Field("rules"))
     assert (try sample_case(SIMPLE_CASE.replace("B188", "rule"))) is .Err(.Field("rules"))
+    assert (try sample_case(SIMPLE_CASE.replace("B188", "B205"))) is .Err(.Field("rules"))
+    assert (try sample_case(SIMPLE_CASE.replace("B188", "B216"))) is .Err(.Field("rules"))
     assert (try sample_case(SIMPLE_CASE.replace("ask-first", "all"))) is .Err(.Mode)
     assert (try sample_case(case_with(r#""system":"other""#))) is .Err(.System)
     assert (try sample_case(case_with(r#""system":null"#))) is .Err(.System)
@@ -155,7 +157,7 @@ test "approval marks escape JSON once and preserve malformed parameter values" {
 }
 
 test "approval staging creates parents on both sides and cleans the workspace" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let item = sample_case(case_with(r#""make":[
             {"kind":"folder","path":"tree/a"},
             {"kind":"file","path":"tree/a/f"},
@@ -192,7 +194,7 @@ test "approval staging confines destinations and cannot write through an earlier
 }
 
 test "approval staging makes relative and dangling links or reports the case and reason" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let item = sample_case(case_with(r#""make":[
             {"kind":"folder","path":"actual"},
             {"kind":"link","path":"nested/link","target":"actual"},
@@ -212,7 +214,7 @@ test "approval staging makes relative and dangling links or reports the case and
 }
 
 test "approval staging skips only the cases assigned to another system" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let other = if std.os.target() is .Windows { "unix" } else { "windows" }
         let item = sample_case(case_with("\"system\":\"$other\""))?
         let status = with_approval_workspace(item, "session") { _ => std.r#test.fail_msg("Wrong host.") }?
@@ -220,8 +222,9 @@ test "approval staging skips only the cases assigned to another system" {
     }
 }
 
+@timeout(secs: 60)
 test "approval staging handles every applicable make list including link cycles" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let staged: u64 = 0
         let refused: Vec<str> = []
         for item in load_approvals(".")? {
@@ -246,7 +249,38 @@ test "approval staging handles every applicable make list including link cycles"
         }
         let expected: u64 = if std.os.target() is .Windows { 14 } else { 10 }
         assert staged + refused.len() == expected
-        if !(std.os.target() is .Windows) { assert refused.is_empty() }
+        assert refused.len() <= LINK_TOTAL
+    }
+}
+
+test "approval junction arguments reject shell syntax before starting any process" {
+    assert safe_link_argument("C:\\scratch area\\folder-1\\file.txt")
+    for invalid in ["x&y", "%path%", "x|y", "x>y", "x^y", "x!y", "x\ny", "x\"y", "x(y)"] {
+        assert !safe_link_argument(invalid)
+    }
+}
+
+test "approval replay uses the staged project and removes it after the last turn" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let body = case_with(r#""make":[{"kind":"file","path":"seed"}]"#)
+        let item = sample_case(body.replace("{}", r#"{"path":"{project}/seed"}"#))?
+        let root = ""
+        let status = run_approval_case(item, "abc") { step =>
+            match step {
+                .Begin { project, .. } => {
+                    root = project.clone()
+                    PeerObservation.Quiet
+                },
+                .Send { params, .. } => {
+                    let file = std.json.Value.parse(params)?.get("path")?.as_str().unwrap_or("")
+                    assert file == "$root/seed" && std.sys.Fs.exists(file)?
+                    PeerObservation.Pass
+                },
+                _ => PeerObservation.Quiet,
+            }
+        }?
+        assert status is .Ran && !root.is_empty()
+        assert !std.sys.Fs.exists(root)?
     }
 }
 

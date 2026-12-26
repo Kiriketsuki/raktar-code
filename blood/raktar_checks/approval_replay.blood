@@ -86,3 +86,9 @@ priv fn replay_approval(item: ApprovalCase, marks: ApprovalMarks, peer: PeerStep
         replay_messages(item.name, turn, true, item.turns[i].after, marks, peer)?
     }
 }
+
+priv fn run_approval_case(item: ApprovalCase, session: str, peer: PeerStep -> PeerObservation fails E)
+    -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { StageError, std.sys.IoError, ReplayError, E } {
+    with_approval_workspace(item, session) { marks => replay_approval(item, marks, peer)? }?
+}

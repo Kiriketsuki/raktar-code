@@ -1,0 +1,209 @@
+namespace raktar_checks
+
+const ZIP_END: u32 = 0x06054b50
+const ZIP_CENTRAL: u32 = 0x02014b50
+const ZIP_LOCAL: u32 = 0x04034b50
+const ZIP_DESCRIPTOR: u32 = 0x08074b50
+const ZIP_END_BYTES: u64 = 22
+const ZIP_CENTRAL_BYTES: u64 = 46
+const ZIP_LOCAL_BYTES: u64 = 30
+const ZIP_MAX_COMMENT: u64 = 65_535
+const ZIP_DISKS: u64 = 4
+const ZIP_DISK_COUNT: u64 = 8
+const ZIP_TOTAL: u64 = 10
+const ZIP_DIRECTORY_SIZE: u64 = 12
+const ZIP_DIRECTORY_START: u64 = 16
+const ZIP_COMMENT_LENGTH: u64 = 20
+const ZIP_ENTRY_COMMENT: u64 = 32
+const ZIP_ENTRY_DISK: u64 = 34
+const ZIP_ATTRIBUTES: u64 = 38
+const ZIP_LOCAL_OFFSET: u64 = 42
+const ZIP_CENTRAL_VERSION: u64 = 6
+const ZIP_LOCAL_VERSION: u64 = 4
+
+// Offsets relative to the version needed field common to both kinds of file header.
+const ZIP_FLAGS: u64 = 2
+const ZIP_METHOD: u64 = 4
+const ZIP_CRC: u64 = 10
+const ZIP_PACKED: u64 = 14
+const ZIP_SIZE: u64 = 18
+const ZIP_NAME_BYTES: u64 = 22
+const ZIP_EXTRA_BYTES: u64 = 24
+const ZIP_STORED: u16 = 0
+const ZIP_DEFLATED: u16 = 8
+const ZIP_ALLOWED_FLAGS: u16 = 0x080e
+const ZIP_STREAMED: u16 = 0x0008
+const ZIP_DOS_DIRECTORY: u32 = 0x10
+const ZIP_UNIX_TYPE: u32 = 0xf0000000
+const ZIP_UNIX_DIRECTORY: u32 = 0x40000000
+const ZIP_UNIX_FILE: u32 = 0x80000000
+const ZIP_EXTRA_HEADER: u64 = 4
+const ZIP_EXTRA_LENGTH: u64 = 2
+const ZIP_UNICODE_PATH: u16 = 0x7075
+const ZIP_EXTENDED_SIZE: u16 = 0x0001
+const ZIP_WORD_BYTES: u64 = 4
+const ZIP_DESCRIPTOR_BYTES: u64 = 12
+
+@derive(Copy)
+priv struct ZipDirectory {
+    start: u64,
+    end: u64,
+    count: u64,
+}
+
+priv struct ZipEntry {
+    name: str,
+    offset: u64,
+    flags: u16,
+    method: u16,
+    crc: u32,
+    packed: u64,
+    size: u64,
+}
+
+priv fn zip_directory(bytes: [u8]) -> ZipDirectory fails { ArchiveError } {
+    if bytes.len < ZIP_END_BYTES { fail ArchiveError.Zip }
+    let last = bytes.len - ZIP_END_BYTES
+    let at = last
+    while true {
+        if std.bytes.load_u32_le(bytes, at) == ZIP_END
+            && std.bytes.load_u16_le(bytes, at + ZIP_COMMENT_LENGTH).to_u64() == last - at {
+            let end = bytes[at..]
+            let count = std.bytes.load_u16_le(end, ZIP_TOTAL)
+            let size = std.bytes.load_u32_le(end, ZIP_DIRECTORY_SIZE).to_u64()
+            let start = std.bytes.load_u32_le(end, ZIP_DIRECTORY_START).to_u64()
+            if std.bytes.load_u32_le(end, ZIP_DISKS) != 0 || std.bytes.load_u16_le(end, ZIP_DISK_COUNT) != count
+                || start + size != at || count.to_u64() > size / ZIP_CENTRAL_BYTES {
+                fail ArchiveError.Zip
+            }
+            return ZipDirectory { start, end: at, count: count.to_u64() }
+        }
+        if at == 0 || last - at == ZIP_MAX_COMMENT { break }
+        at -= 1
+    }
+    fail ArchiveError.Zip
+}
+
+priv fn check_zip_extra(extra: [u8]) fails { ArchiveError } {
+    let at: u64 = 0
+    while at < extra.len {
+        if extra.len - at < ZIP_EXTRA_HEADER { fail ArchiveError.Zip }
+        let kind = std.bytes.load_u16_le(extra, at)
+        let size = std.bytes.load_u16_le(extra, at + ZIP_EXTRA_LENGTH).to_u64()
+        // Do not let an extractor substitute a second path or size for the values we check.
+        if kind == ZIP_UNICODE_PATH || kind == ZIP_EXTENDED_SIZE { fail ArchiveError.Zip }
+        at += ZIP_EXTRA_HEADER + size
+        if at > extra.len { fail ArchiveError.Zip }
+    }
+}
+
+priv fn zip_name(header: [u8], version: u64, start: u64) -> (str, u64) fails { ArchiveError } {
+    let stop = start + std.bytes.load_u16_le(header, version + ZIP_NAME_BYTES).to_u64()
+    let end = stop + std.bytes.load_u16_le(header, version + ZIP_EXTRA_BYTES).to_u64()
+    if end > header.len { fail ArchiveError.Zip }
+    let name = std.text.from_utf8_slice(header[start..stop]) catch { std.Malformed { .. } => fail ArchiveError.Zip }
+    check_zip_extra(header[stop..end])?
+    (name, end)
+}
+
+priv fn central_entry(header: [u8]) -> (ZipEntry, u64) fails { ArchiveError } {
+    if header.len < ZIP_CENTRAL_BYTES || std.bytes.load_u32_le(header, 0) != ZIP_CENTRAL
+        || std.bytes.load_u16_le(header, ZIP_ENTRY_DISK) != 0 { fail ArchiveError.Zip }
+    let (name, end) = zip_name(header, ZIP_CENTRAL_VERSION, ZIP_CENTRAL_BYTES)?
+    let length = end + std.bytes.load_u16_le(header, ZIP_ENTRY_COMMENT).to_u64()
+    if length > header.len { fail ArchiveError.Zip }
+    let attrs = std.bytes.load_u32_le(header, ZIP_ATTRIBUTES)
+    let kind = attrs & ZIP_UNIX_TYPE
+    if (attrs & ZIP_DOS_DIRECTORY) != 0 || kind == ZIP_UNIX_DIRECTORY { fail ArchiveError.Folder(name) }
+    if kind != 0 && kind != ZIP_UNIX_FILE { fail ArchiveError.NotFile(name) }
+    let fields = header[ZIP_CENTRAL_VERSION..]
+    let entry = ZipEntry {
+        name,
+        offset: std.bytes.load_u32_le(header, ZIP_LOCAL_OFFSET).to_u64(),
+        flags: std.bytes.load_u16_le(fields, ZIP_FLAGS),
+        method: std.bytes.load_u16_le(fields, ZIP_METHOD),
+        crc: std.bytes.load_u32_le(fields, ZIP_CRC),
+        packed: std.bytes.load_u32_le(fields, ZIP_PACKED).to_u64(),
+        size: std.bytes.load_u32_le(fields, ZIP_SIZE).to_u64(),
+    }
+    if (entry.flags & ZIP_ALLOWED_FLAGS) != entry.flags { fail ArchiveError.Zip }
+    (entry, length)
+}
+
+priv fn check_zip_payload(entry: ZipEntry, payload: [u8]) fails { ArchiveError } {
+    if entry.method == ZIP_STORED {
+        if entry.packed != entry.size || std.hash.crc32(payload) != entry.crc { fail ArchiveError.ZipIntegrity }
+        return
+    }
+    if entry.method != ZIP_DEFLATED { fail ArchiveError.Zip }
+    let options = std.compress.deflate.Options { max_out: entry.size }
+    let inflated = std.compress.deflate.inflate_consumed(payload, options, std.compress.deflate.WINDOW) catch {
+        _ => fail ArchiveError.ZipIntegrity,
+    }
+    if inflated.consumed != entry.packed || inflated.bytes.len() != entry.size
+        || std.hash.crc32(inflated.bytes) != entry.crc {
+        fail ArchiveError.ZipIntegrity
+    }
+}
+
+priv fn matches_sizes(entry: ZipEntry, record: [u8]) -> bool {
+    std.bytes.load_u32_le(record, 0) == entry.crc
+        && std.bytes.load_u32_le(record, ZIP_WORD_BYTES).to_u64() == entry.packed
+        && std.bytes.load_u32_le(record, ZIP_WORD_BYTES * 2).to_u64() == entry.size
+}
+
+priv fn zip_descriptor(entry: ZipEntry, record: [u8]) -> u64 fails { ArchiveError } {
+    if record.len < ZIP_DESCRIPTOR_BYTES { fail ArchiveError.Zip }
+    if matches_sizes(entry, record) { return ZIP_DESCRIPTOR_BYTES }
+    if record.len < ZIP_DESCRIPTOR_BYTES + ZIP_WORD_BYTES || std.bytes.load_u32_le(record, 0) != ZIP_DESCRIPTOR
+        || !matches_sizes(entry, record[ZIP_WORD_BYTES..]) { fail ArchiveError.Zip }
+    ZIP_DESCRIPTOR_BYTES + ZIP_WORD_BYTES
+}
+
+priv fn local_entry(header: [u8], entry: ZipEntry) -> u64 fails { ArchiveError } {
+    if header.len < ZIP_LOCAL_BYTES || std.bytes.load_u32_le(header, 0) != ZIP_LOCAL { fail ArchiveError.Zip }
+    let fields = header[ZIP_LOCAL_VERSION..]
+    let (name, start) = zip_name(header, ZIP_LOCAL_VERSION, ZIP_LOCAL_BYTES)?
+    if entry.name != name || entry.flags != std.bytes.load_u16_le(fields, ZIP_FLAGS)
+        || entry.method != std.bytes.load_u16_le(fields, ZIP_METHOD) { fail ArchiveError.Zip }
+    let end = start + entry.packed
+    if end > header.len { fail ArchiveError.Zip }
+    let descriptor: u64 = 0
+    let sizes = fields[ZIP_CRC..ZIP_CRC + ZIP_DESCRIPTOR_BYTES]
+    if (entry.flags & ZIP_STREAMED) != 0 {
+        if !zero_block(sizes) && !matches_sizes(entry, sizes) { fail ArchiveError.Zip }
+        descriptor = zip_descriptor(entry, header[end..])?
+    } else if !matches_sizes(entry, sizes) {
+        fail ArchiveError.Zip
+    }
+    check_zip_payload(entry, header[start..end])?
+    end + descriptor
+}
+
+priv fn inspect_zip(bytes: [u8], slice: ReleaseSlice) fails { ArchiveError } {
+    let directory = zip_directory(bytes)?
+    let expected = release_files(.Windows, slice)
+    let seen: Set<str> = Set.new()
+    let entries: Vec<ZipEntry> = []
+    let at = directory.start
+    let total: u64 = 0
+    for _ in 0..directory.count {
+        let (entry, length) = central_entry(bytes[at..directory.end])?
+        check_entry(entry.name, expected, mut seen)?
+        check_package_file(entry.name, entry.size, .None)?
+        total += entry.size
+        if total > MAX_RELEASE_BYTES { fail ArchiveError.Zip }
+        entries.push(entry)
+        at += length
+    }
+    if at != directory.end { fail ArchiveError.Zip }
+    check_complete(expected, seen)?
+    // The central directory may order entries differently. Reject gaps, overlaps and hidden local records.
+    entries.sort_by { a, b => a.offset.cmp(b.offset) }
+    let cursor: u64 = 0
+    for entry in entries {
+        if entry.offset != cursor { fail ArchiveError.Zip }
+        cursor += local_entry(bytes[cursor..directory.start], entry)?
+    }
+    if cursor != directory.start { fail ArchiveError.Zip }
+}

@@ -19,6 +19,7 @@ test "archive version rejects malformed numeric fields identifiers and trailing 
         "", "v1.2.3", "1.2", "1.2.3.4", "1.02.3", "01.2.3", "1.2.00", "1..3", "1.x.3", "1.2.-1",
         "1.2.3-", "1.2.3-a..b", "1.2.3-02", "1.2.3-pre.00", "1.2.3-a_b", "1.2.3-β",
         "1.2.3+meta", " 1.2.3", "1.2.3 ", "1.2.3\n\n", "1.2.3\r", "1.2.3\nnext",
+        "1.2.3.", ".1.2.3", "1.2.3-rc.", "1.2.3-.rc", "1.2.3-rc.1+build",
     ] {
         assert (try verify_release(version, "v0.2.0", ZIP_NAME, .Windows)) is .Err(.Version)
     }
@@ -112,6 +113,34 @@ test "archive Windows ZIP checks end records bounds and local names against the 
     assert (try inspect_zip(corrupt, .First)) is .Err(.ZipIntegrity)
 }
 
+const TEST_ENTRY_ATTRS: u64 = 38
+const TEST_ENTRY_OFFSET: u64 = 42
+const TEST_ATTRIBUTE_HIGH: u64 = 3
+const DIRECTORY_BIT: u8 = 0x10
+const LINK_TYPE: u8 = 0xa0
+
+test "archive Windows ZIP rejects folder attributes symbolic links and hidden local records" {
+    let zip = zip_sample(windows_files(), false, "")
+    let end = zip.len() - TEST_EOCD_BYTES
+    let directory = std.bytes.load_u32_le(zip, end + TEST_CD_OFFSET).to_u64()
+    let attrs = directory + TEST_ENTRY_ATTRS
+    zip[attrs] = DIRECTORY_BIT
+    assert (try inspect_zip(zip, .First)) is .Err(.Folder("raktar.exe"))
+    zip[attrs] = 0
+    zip[attrs + TEST_ATTRIBUTE_HIGH] = LINK_TYPE
+    assert (try inspect_zip(zip, .First)) is .Err(.NotFile("raktar.exe"))
+    zip[attrs + TEST_ATTRIBUTE_HIGH] = 0
+    zip[directory + TEST_ENTRY_OFFSET] = 1
+    assert (try inspect_zip(zip, .First)) is .Err(.Zip)
+}
+
+test "archive Windows ZIP fails safely at every truncation boundary" {
+    let zip = zip_sample(windows_files(), true, "")
+    for cut in 0..zip.len() {
+        assert (try inspect_zip(zip.view_of()[..cut], .First)) is .Err(.Zip)
+    }
+}
+
 test "archive Linux tar gzip accepts both slices and requires only the correct helper" {
     let names = linux_files()
     inspect_tar_gz(packed_sample(names), .First)?
@@ -142,7 +171,8 @@ test "archive Linux tar gzip rejects nested paths traversal and links" {
         assert (try inspect_tar_gz(packed_sample([name.clone()]), .First)) is .Err(.UnsafePath(_))
     }
     let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
-    for kind in ['1', '2', '3', '6'] {
+    let special: Vec<u8> = ['1', '2', '3', '6']
+    for kind in special {
         tar[TEST_KIND] = kind
         sign_tar_header(mut tar)
         assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.NotFile("raktar"))
@@ -189,6 +219,32 @@ test "archive Linux tar gzip checks the packaged desktop file before extraction"
     let desktop = DESKTOP_SAMPLE.replace("Exec=raktar", "Exec=other")
     let packed = std.compress.gzip.compress(tar_sample(linux_files(), desktop))
     assert (try inspect_tar_gz(packed, .First)) is .Err(.WrongKey("Exec"))
+}
+
+const TEST_PREFIX: u64 = 345
+
+test "archive Linux tar gzip rejects prefixes invalid sizes and data after the end blocks" {
+    let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
+    tar[TEST_PREFIX] = 'x'
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Folder("x/raktar"))
+    tar[TEST_PREFIX] = 0
+    tar[TEST_SIZE] = '9'
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Tar)
+    let first = packed_sample(linux_files())
+    first.append_copy(packed_sample(["raktar-fake-agent"]))
+    assert (try inspect_tar_gz(first, .First)) is .Err(.Tar)
+}
+
+test "archive unpacked directory rejects links even when the target is another package file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/unpacked")?
+        unpack_sample("/unpacked", windows_files())?
+        std.sys.Fs.remove("/unpacked/raktar.exe")?
+        std.sys.Fs.symlink("/unpacked/raktar-server.exe", "/unpacked/raktar.exe")?
+        assert (try inspect_unpacked("/unpacked", .Windows, .First)) is .Err(.NotFile("raktar.exe"))
+    }
 }
 
 test "archive unpacked Linux directory checks both slices mode and nonempty files on this host" {
@@ -253,5 +309,22 @@ test "archive release check reads VERSION archive and sidecar from disk" {
         std.sys.write_text("/release/VERSION", "0.3.0\n")?
         assert (try inspect_release("/release/VERSION", "v0.2.0", "/release/$ZIP_NAME", .Windows, .First))
             is .Err(.Tag)
+    }
+}
+
+test "archive Linux release checks the digest before decoding the payload" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/release")?
+        std.sys.write_text("/release/VERSION", "0.3.0-rc.1\n")?
+        let names = linux_files()
+        names.push("raktar-tool-helper")
+        let bytes = packed_sample(names)
+        let sum = sha256_hex(bytes)
+        let path = "/release/$TAR_NAME"
+        std.sys.Fs.write(path, bytes)?
+        std.sys.write_text("$path.sha256", "$sum  $TAR_NAME\n")?
+        inspect_release("/release/VERSION", "v0.3.0-rc.1", path, .Linux, .Second)?
+        std.sys.write_text(path, "damaged")?
+        assert (try inspect_release("/release/VERSION", "v0.3.0-rc.1", path, .Linux, .Second)) is .Err(.Digest)
     }
 }

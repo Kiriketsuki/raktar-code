@@ -111,7 +111,7 @@ priv fn sign_tar_header(mut header: Vec<u8>) {
 priv fn tar_sample(names: Vec<str>, desktop: str) -> Vec<u8> {
     let bytes: Vec<u8> = []
     for name in names {
-        let body = if name == "raktar-code.desktop" { desktop.clone() } else { "data" }
+        let body = if name == "raktar-code.desktop" { desktop } else { "data" }
         let mode = if name is "raktar" | "raktar-server" | "raktar-tool-helper" { TEST_EXEC } else { TEST_PLAIN }
         let header: Vec<u8> = Vec.filled(TEST_BLOCK, 0)
         header.copy_from_str(0, name, 0, name.len())

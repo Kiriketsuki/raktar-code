@@ -19,10 +19,6 @@ priv struct StateHome {
     protected: CopyDigest,
 }
 
-priv fn sha256_hex(bytes: [u8]) -> str {
-    std.enc.hex_32(std.crypto.sha256(bytes))
-}
-
 priv fn home_file_digest(path: str, journal: bool) -> str needs { std.sys.Fs } fails { HomeError } {
     let info = std.sys.Fs.lstat(path) catch {
         error => {

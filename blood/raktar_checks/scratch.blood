@@ -1,0 +1,25 @@
+namespace raktar_checks
+
+// The host can point its temporary folder into the checkout. Resolve aliases before creating anything.
+priv fn scratch_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = std.sys.Fs.resolve(path)?.replace("\\", "/")
+    let dir = base.clone()
+    while true {
+        if std.sys.Fs.exists("$dir/.git")? || std.sys.Fs.exists("$dir/workspace.blood")? {
+            fail std.sys.io(std.sys.IoKind.Invalid, base)
+        }
+        let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(), dir) else { break }
+        if parent == dir || parent.is_empty() { break }
+        dir = parent.to_owned()
+    }
+    base
+}
+
+priv fn with_scratch(prefix: str, run: str -> () fails E)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let base = scratch_base(std.sys.temp_dir_for(std.path.host_flavor()))?
+    let temp = std.r#test.TempDir.new_in(base, prefix)?
+    let path = temp.path()
+    defer std.r#test.TempDir.close(move temp)?
+    run(path)?
+}

@@ -1,0 +1,330 @@
+namespace raktar_checks
+
+const ZIP_NAME: str = "raktar-0.2.0-windows-x64.zip"
+const TAR_NAME: str = "raktar-0.3.0-rc.1-linux-x64.tar.gz"
+const KNOWN_SHA: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+test "archive version checks stable and prerelease tags and both file names" {
+    verify_release("0.2.0\n", "v0.2.0", ZIP_NAME, .Windows)?
+    verify_release("0.3.0-rc.1\r\n", "v0.3.0-rc.1", TAR_NAME, .Linux)?
+    verify_release("1.2.3-0.alpha-1", "v1.2.3-0.alpha-1", "raktar-1.2.3-0.alpha-1-linux-x64.tar.gz", .Linux)?
+    assert (try verify_release("0.2.0", "0.2.0", ZIP_NAME, .Windows)) is .Err(.Tag)
+    assert (try verify_release("0.2.0", "v0.3.0", ZIP_NAME, .Windows)) is .Err(.Tag)
+    assert (try verify_release("0.2.0", "v0.2.0", TAR_NAME, .Linux)) is .Err(.ArchiveName)
+    assert (try verify_release("0.2.0", "v0.2.0", ZIP_NAME, .Linux)) is .Err(.ArchiveName)
+}
+
+test "archive version rejects malformed numeric fields identifiers and trailing data" {
+    for version in [
+        "", "v1.2.3", "1.2", "1.2.3.4", "1.02.3", "01.2.3", "1.2.00", "1..3", "1.x.3", "1.2.-1",
+        "1.2.3-", "1.2.3-a..b", "1.2.3-02", "1.2.3-pre.00", "1.2.3-a_b", "1.2.3-β",
+        "1.2.3+meta", " 1.2.3", "1.2.3 ", "1.2.3\n\n", "1.2.3\r", "1.2.3\nnext",
+        "1.2.3.", ".1.2.3", "1.2.3-rc.", "1.2.3-.rc", "1.2.3-rc.1+build",
+    ] {
+        assert (try verify_release(version, "v0.2.0", ZIP_NAME, .Windows)) is .Err(.Version)
+    }
+}
+
+test "archive SHA256 sidecars bind exact bytes and file name" {
+    verify_sidecar("$KNOWN_SHA  $ZIP_NAME\n", ZIP_NAME, b"abc")?
+    verify_sidecar("$KNOWN_SHA  $ZIP_NAME\r\n", ZIP_NAME, b"abc")?
+    assert (try verify_sidecar("$KNOWN_SHA  $TAR_NAME", ZIP_NAME, b"abc")) is .Err(.SidecarName)
+    assert (try verify_sidecar("$KNOWN_SHA  $ZIP_NAME", ZIP_NAME, b"abd")) is .Err(.Digest)
+    let archive = zip_sample(windows_files(), true, "")
+    let digest = sha256_hex(archive)
+    verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)?
+    archive[0] = 0
+    assert (try verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)) is .Err(.Digest)
+}
+
+test "archive SHA256 sidecars reject bad lengths separators hex case and extra lines" {
+    for text in [
+        "", "abc  $ZIP_NAME", "$KNOWN_SHA $ZIP_NAME", "$KNOWN_SHA   $ZIP_NAME", "$KNOWN_SHA  ",
+        "$KNOWN_SHA *$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME\nanother", "$KNOWN_SHA  $ZIP_NAME\n\n",
+        "${KNOWN_SHA.replace("a", "A")}  $ZIP_NAME", "${KNOWN_SHA.replace("a", "q")}  $ZIP_NAME",
+        "$KNOWN_SHA  ../$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME ", "${KNOWN_SHA}0  $ZIP_NAME",
+    ] {
+        assert (try verify_sidecar(text, ZIP_NAME, b"abc")) is .Err(.Sidecar)
+    }
+}
+
+test "archive Windows ZIP accepts stored and deflated files for both slices" {
+    for compressed in [false, true] {
+        let names = windows_files()
+        inspect_zip(zip_sample(names, compressed, ""), .First)?
+        names.push("raktar-tool-helper.exe")
+        inspect_zip(zip_sample(names, compressed, ""), .Second)?
+    }
+}
+
+test "archive Windows ZIP rejects a missing or premature helper and extra files" {
+    let names = windows_files()
+    assert (try inspect_zip(zip_sample(names, false, ""), .Second)) is .Err(.Missing("raktar-tool-helper.exe"))
+    names.push("raktar-tool-helper.exe")
+    assert (try inspect_zip(zip_sample(names, false, ""), .First)) is .Err(.Extra("raktar-tool-helper.exe"))
+    names = windows_files()
+    names.push("notice.txt")
+    assert (try inspect_zip(zip_sample(names, false, ""), .First)) is .Err(.Extra("notice.txt"))
+    names = ["raktar.exe", "raktar-server.exe", "LICENSE"]
+    assert (try inspect_zip(zip_sample(names, false, ""), .First)) is .Err(.Missing("THIRD-PARTY-LICENSES.txt"))
+}
+
+test "archive Windows ZIP rejects fake agent test and proof binaries" {
+    for binary in ["raktar-fake-agent.exe", "raktar-test.exe", "window_picture_check.exe", "proof.exe"] {
+        let names = windows_files()
+        names.push(binary.clone())
+        assert (try inspect_zip(zip_sample(names, true, ""), .First)) is .Err(.Forbidden(_))
+    }
+}
+
+test "archive Windows ZIP rejects folders traversal duplicate entries and empty binaries" {
+    let names = windows_files()
+    names.push("bundle/raktar.exe")
+    assert (try inspect_zip(zip_sample(names, false, ""), .First)) is .Err(.Folder(_))
+    names = windows_files()
+    names.push("raktar.exe")
+    assert (try inspect_zip(zip_sample(names, false, ""), .First)) is .Err(.Duplicate("raktar.exe"))
+    for path in ["../escape", "..", "dir/../file", "/outside", "\\outside", "dir\\bin", "C:/x"] {
+        assert (try inspect_zip(zip_sample([path.clone()], false, ""), .First)) is .Err(.UnsafePath(_))
+    }
+    let empty = zip_sample(windows_files(), false, "raktar-server.exe")
+    assert (try inspect_zip(empty, .First)) is .Err(.Empty("raktar-server.exe"))
+}
+
+const LOCAL_NAME_START: u64 = 30
+const FIRST_DATA_BYTE: u64 = 40
+const TEST_EOCD_BYTES: u64 = 29
+const TEST_CD_OFFSET: u64 = 16
+
+test "archive Windows ZIP checks end records bounds and local names against the directory" {
+    let original = zip_sample(windows_files(), false, "")
+    let end = original.len() - TEST_EOCD_BYTES
+    let directory = std.bytes.load_u32_le(original, end + TEST_CD_OFFSET).to_u64()
+    for cut in [0u64, 1, LOCAL_NAME_START, directory, end, original.len() - 1] {
+        assert (try inspect_zip(original.view_of()[0..cut], .First)) is .Err(.Zip)
+    }
+    for index in [0u64, LOCAL_NAME_START, directory, end, end + TEST_CD_OFFSET] {
+        let changed = original.clone()
+        changed[index] = 0
+        assert (try inspect_zip(changed, .First)) is .Err(.Zip)
+    }
+    let corrupt = original.clone()
+    corrupt[FIRST_DATA_BYTE] = 0
+    assert (try inspect_zip(corrupt, .First)) is .Err(.ZipIntegrity)
+}
+
+const TEST_ENTRY_ATTRS: u64 = 38
+const TEST_ENTRY_OFFSET: u64 = 42
+const TEST_ATTRIBUTE_HIGH: u64 = 3
+const DIRECTORY_BIT: u8 = 0x10
+const LINK_TYPE: u8 = 0xa0
+
+test "archive Windows ZIP rejects folder attributes symbolic links and hidden local records" {
+    let zip = zip_sample(windows_files(), false, "")
+    let end = zip.len() - TEST_EOCD_BYTES
+    let directory = std.bytes.load_u32_le(zip, end + TEST_CD_OFFSET).to_u64()
+    let attrs = directory + TEST_ENTRY_ATTRS
+    zip[attrs] = DIRECTORY_BIT
+    assert (try inspect_zip(zip, .First)) is .Err(.Folder("raktar.exe"))
+    zip[attrs] = 0
+    zip[attrs + TEST_ATTRIBUTE_HIGH] = LINK_TYPE
+    assert (try inspect_zip(zip, .First)) is .Err(.NotFile("raktar.exe"))
+    zip[attrs + TEST_ATTRIBUTE_HIGH] = 0
+    zip[directory + TEST_ENTRY_OFFSET] = 1
+    assert (try inspect_zip(zip, .First)) is .Err(.Zip)
+}
+
+test "archive Windows ZIP fails safely at every truncation boundary" {
+    let zip = zip_sample(windows_files(), true, "")
+    for cut in 0..zip.len() {
+        assert (try inspect_zip(zip.view_of()[..cut], .First)) is .Err(.Zip)
+    }
+}
+
+test "archive Linux tar gzip accepts both slices and requires only the correct helper" {
+    let names = linux_files()
+    inspect_tar_gz(packed_sample(names), .First)?
+    assert (try inspect_tar_gz(packed_sample(names), .Second)) is .Err(.Missing("raktar-tool-helper"))
+    names.push("raktar-tool-helper")
+    inspect_tar_gz(packed_sample(names), .Second)?
+    assert (try inspect_tar_gz(packed_sample(names), .First)) is .Err(.Extra("raktar-tool-helper"))
+}
+
+test "archive Linux tar gzip rejects fake agents proofs tests extras and duplicates" {
+    for name in ["linux_package_proof", "raktar-fake-agent", "window_picture_check", "raktar-tests"] {
+        let names = linux_files()
+        names.push(name.clone())
+        assert (try inspect_tar_gz(packed_sample(names), .First)) is .Err(.Forbidden(_))
+    }
+    let names = linux_files()
+    names.push("other")
+    assert (try inspect_tar_gz(packed_sample(names), .First)) is .Err(.Extra("other"))
+    names = linux_files()
+    names.push("LICENSE")
+    assert (try inspect_tar_gz(packed_sample(names), .First)) is .Err(.Duplicate("LICENSE"))
+    assert (try inspect_tar_gz(packed_sample(["raktar"]), .First)) is .Err(.Missing("raktar-server"))
+}
+
+test "archive Linux tar gzip rejects nested paths traversal and links" {
+    assert (try inspect_tar_gz(packed_sample(["bin/raktar"]), .First)) is .Err(.Folder(_))
+    for name in ["../raktar", "..", "/raktar", "bin/../raktar", "\\escape"] {
+        assert (try inspect_tar_gz(packed_sample([name.clone()]), .First)) is .Err(.UnsafePath(_))
+    }
+    let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
+    let special: Vec<u8> = ['1', '2', '3', '6']
+    for kind in special {
+        tar[TEST_KIND] = kind
+        sign_tar_header(mut tar)
+        assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.NotFile("raktar"))
+    }
+}
+
+test "archive Linux tar gzip validates checksums bounds trailing blocks and modes" {
+    assert (try inspect_tar_gz(b"plain", .First)) is .Err(.Gzip)
+    let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
+    tar[0] = 'a'
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Tar)
+    tar[0] = 'r'
+    let short = tar.view_of()[..TEST_BLOCK]
+    assert (try inspect_tar_gz(std.compress.gzip.compress(short), .First)) is .Err(.Tar)
+    let trailing = tar.clone()
+    trailing.push(1)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(trailing), .First)) is .Err(.Tar)
+    write_octal(mut tar, TEST_MODE, TEST_MODE_DIGITS, TEST_PLAIN)
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Executable("raktar"))
+    write_octal(mut tar, TEST_SIZE, TEST_SIZE_DIGITS, 0)
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Empty("raktar"))
+}
+
+test "archive desktop metadata requires the exact group and each key value" {
+    verify_desktop(DESKTOP_SAMPLE)?
+    verify_desktop(DESKTOP_SAMPLE.replace("\n", "\r\n"))?
+    let no_group = DESKTOP_SAMPLE.replace("[Desktop Entry]", "[Info]")
+    assert (try verify_desktop(no_group)) is .Err(.DesktopHeader)
+    for line in DESKTOP_SAMPLE.split("\n") {
+        if !line.contains("=") { continue }
+        let key = std.text.split_once(line, "=")?.before
+        let missing = DESKTOP_SAMPLE.replace(line, "")
+        assert (try verify_desktop(missing)) is .Err(.MissingKey(found)) && found == key
+        let value = if key == "Comment" { "   " } else { "bad" }
+        let wrong = DESKTOP_SAMPLE.replace(line, "$key=$value")
+        assert (try verify_desktop(wrong)) is .Err(.WrongKey(found)) && found == key
+    }
+    assert (try verify_desktop("${DESKTOP_SAMPLE}Exec=raktar\n")) is .Err(.DuplicateKey("Exec"))
+}
+
+test "archive Linux tar gzip checks the packaged desktop file before extraction" {
+    let desktop = DESKTOP_SAMPLE.replace("Exec=raktar", "Exec=other")
+    let packed = std.compress.gzip.compress(tar_sample(linux_files(), desktop))
+    assert (try inspect_tar_gz(packed, .First)) is .Err(.WrongKey("Exec"))
+}
+
+const TEST_PREFIX: u64 = 345
+
+test "archive Linux tar gzip rejects prefixes invalid sizes and data after the end blocks" {
+    let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
+    tar[TEST_PREFIX] = 'x'
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Folder("x/raktar"))
+    tar[TEST_PREFIX] = 0
+    tar[TEST_SIZE] = '9'
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Tar)
+    let first = packed_sample(linux_files())
+    first.append_copy(packed_sample(["raktar-fake-agent"]))
+    assert (try inspect_tar_gz(first, .First)) is .Err(.Tar)
+}
+
+test "archive unpacked directory rejects links even when the target is another package file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/unpacked")?
+        unpack_sample("/unpacked", windows_files())?
+        std.sys.Fs.remove("/unpacked/raktar.exe")?
+        std.sys.Fs.symlink("/unpacked/raktar-server.exe", "/unpacked/raktar.exe")?
+        assert (try inspect_unpacked("/unpacked", .Windows, .First)) is .Err(.NotFile("raktar.exe"))
+    }
+}
+
+test "archive unpacked Linux directory checks both slices mode and nonempty files on this host" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("package") { dir =>
+            unpack_sample(dir, linux_files())?
+            inspect_unpacked(dir, .Linux, .First)?
+            write_test_program("$dir/raktar-tool-helper", true)?
+            inspect_unpacked(dir, .Linux, .Second)?
+            std.sys.Fs.remove("$dir/raktar")?
+            write_test_program("$dir/raktar", false)?
+            if std.os.target() is .Windows {
+                inspect_unpacked(dir, .Linux, .Second)?
+            } else {
+                assert (try inspect_unpacked(dir, .Linux, .Second)) is .Err(.Executable("raktar"))
+            }
+            std.sys.write_text("$dir/raktar", "")?
+            assert (try inspect_unpacked(dir, .Linux, .Second)) is .Err(.Empty("raktar"))
+        }?
+    }
+}
+
+test "archive unpacked directory checks desktop entries contents and file kinds" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("package") { dir =>
+            unpack_sample(dir, linux_files())?
+            let desktop = "$dir/raktar-code.desktop"
+            std.sys.write_text(desktop, DESKTOP_SAMPLE.replace("Icon=raktar-code", ""))?
+            assert (try inspect_unpacked(dir, .Linux, .First)) is .Err(.MissingKey("Icon"))
+            std.sys.write_text(desktop, DESKTOP_SAMPLE)?
+            std.sys.Fs.remove("$dir/LICENSE")?
+            assert (try inspect_unpacked(dir, .Linux, .First)) is .Err(.Missing("LICENSE"))
+            std.sys.Fs.create_dir("$dir/LICENSE")?
+            assert (try inspect_unpacked(dir, .Linux, .First)) is .Err(.NotFile("LICENSE"))
+        }?
+    }
+}
+
+test "archive unpacked Windows directory requires nonempty binaries and rejects extra files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("package") { dir =>
+            unpack_sample(dir, windows_files())?
+            inspect_unpacked(dir, .Windows, .First)?
+            std.sys.write_text("$dir/raktar-fake-agent.exe", "test")?
+            assert (try inspect_unpacked(dir, .Windows, .First)) is .Err(.Forbidden("raktar-fake-agent.exe"))
+            std.sys.Fs.remove("$dir/raktar-fake-agent.exe")?
+            std.sys.write_text("$dir/raktar.exe", "")?
+            assert (try inspect_unpacked(dir, .Windows, .First)) is .Err(.Empty("raktar.exe"))
+        }?
+    }
+}
+
+test "archive release check reads VERSION archive and sidecar from disk" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/release")?
+        std.sys.write_text("/release/VERSION", "0.2.0\n")?
+        let bytes = zip_sample(windows_files(), true, "")
+        let sum = sha256_hex(bytes)
+        std.sys.Fs.write("/release/$ZIP_NAME", bytes)?
+        std.sys.write_text("/release/$ZIP_NAME.sha256", "$sum  $ZIP_NAME\n")?
+        inspect_release("/release/VERSION", "v0.2.0", "/release/$ZIP_NAME", .Windows, .First)?
+        std.sys.write_text("/release/VERSION", "0.3.0\n")?
+        assert (try inspect_release("/release/VERSION", "v0.2.0", "/release/$ZIP_NAME", .Windows, .First))
+            is .Err(.Tag)
+    }
+}
+
+test "archive Linux release checks the digest before decoding the payload" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/release")?
+        std.sys.write_text("/release/VERSION", "0.3.0-rc.1\n")?
+        let names = linux_files()
+        names.push("raktar-tool-helper")
+        let bytes = packed_sample(names)
+        let sum = sha256_hex(bytes)
+        let path = "/release/$TAR_NAME"
+        std.sys.Fs.write(path, bytes)?
+        std.sys.write_text("$path.sha256", "$sum  $TAR_NAME\n")?
+        inspect_release("/release/VERSION", "v0.3.0-rc.1", path, .Linux, .Second)?
+        std.sys.write_text(path, "damaged")?
+        assert (try inspect_release("/release/VERSION", "v0.3.0-rc.1", path, .Linux, .Second)) is .Err(.Digest)
+    }
+}

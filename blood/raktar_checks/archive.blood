@@ -1,0 +1,170 @@
+namespace raktar_checks
+
+@derive(Copy, Eq)
+priv enum ReleaseTarget { Windows, Linux }
+
+@derive(Copy, Eq)
+priv enum ReleaseSlice { First, Second }
+
+@derive(Show)
+priv enum ArchiveError {
+    Version,
+    Tag,
+    ArchiveName,
+    Sidecar,
+    SidecarName,
+    Digest,
+    Zip,
+    ZipIntegrity,
+    Gzip,
+    Tar,
+    UnsafePath(str),
+    Folder(str),
+    Duplicate(str),
+    Forbidden(str),
+    Extra(str),
+    Missing(str),
+    NotFile(str),
+    Empty(str),
+    Executable(str),
+    DesktopHeader,
+    MissingKey(str),
+    WrongKey(str),
+    DuplicateKey(str),
+    Io(std.sys.IoError),
+}
+
+const VERSION_FIELDS: u64 = 3
+const SHA256_DIGITS: u64 = 64
+const SUM_SEPARATOR: str = "  "
+// Bound decompression even when a corrupt entry claims a much larger size.
+const MAX_RELEASE_BYTES: u64 = 1_073_741_824
+
+priv fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn zero_block(bytes: [u8]) -> bool {
+    for byte in bytes {
+        if byte != 0 { return false }
+    }
+    true
+}
+
+priv fn single_line(text: str) -> str {
+    if text.ends_with("\r\n") { return text[..text.len() - 2].clone() }
+    if text.ends_with("\n") { return text[..text.len() - 1].clone() }
+    text.clone()
+}
+
+priv fn valid_identifier(part: str, prerelease: bool) -> bool {
+    if part.is_empty() { return false }
+    let numeric = true
+    for i in 0..part.len() {
+        let byte = part.byte(i)
+        if std.text.is_ascii_digit(byte) { continue }
+        if !prerelease || !(std.text.is_ascii_alpha(byte) || byte == '-') { return false }
+        numeric = false
+    }
+    !numeric || part.len() == 1 || part.byte(0) != '0'
+}
+
+priv fn parse_version(text: str) -> str fails { ArchiveError } {
+    let version = single_line(text)
+    let dash = std.text.find_byte_in(version, 0, version.len(), '-')
+    let numbers = version[..dash].clone().split(".")
+    if numbers.len() != VERSION_FIELDS { fail ArchiveError.Version }
+    for part in numbers {
+        if !valid_identifier(part, false) { fail ArchiveError.Version }
+    }
+    if dash < version.len() {
+        let prerelease = version[dash + 1..].clone()
+        if prerelease.is_empty() { fail ArchiveError.Version }
+        for part in prerelease.split(".") {
+            if !valid_identifier(part, true) { fail ArchiveError.Version }
+        }
+    }
+    version
+}
+
+priv fn verify_release(text: str, tag: str, name: str, target: ReleaseTarget) fails { ArchiveError } {
+    let version = parse_version(text)?
+    if tag != "v$version" { fail ArchiveError.Tag }
+    let expected = match target {
+        .Windows => "raktar-$version-windows-x64.zip",
+        .Linux => "raktar-$version-linux-x64.tar.gz",
+    }
+    if name != expected { fail ArchiveError.ArchiveName }
+}
+
+priv fn verify_sidecar(text: str, name: str, bytes: [u8]) fails { ArchiveError } {
+    let line = single_line(text)
+    let start = SHA256_DIGITS + SUM_SEPARATOR.len()
+    if !line.is_ascii() || line.len() <= start || line[SHA256_DIGITS..start] != SUM_SEPARATOR {
+        fail ArchiveError.Sidecar
+    }
+    let digest = line[..SHA256_DIGITS]
+    if !std.enc.is_lower_hex(digest) { fail ArchiveError.Sidecar }
+    let file = line[start..]
+    for i in 0..file.len() {
+        let byte = file.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '.' && byte != '_' { fail ArchiveError.Sidecar }
+    }
+    if file != name { fail ArchiveError.SidecarName }
+    if sha256_hex(bytes) != digest { fail ArchiveError.Digest }
+}
+
+priv fn release_files(target: ReleaseTarget, slice: ReleaseSlice) -> Vec<str> {
+    let names: Vec<str> = match target {
+        .Windows => ["raktar.exe", "raktar-server.exe", "LICENSE", "THIRD-PARTY-LICENSES.txt"],
+        .Linux => ["raktar", "raktar-server", "LICENSE", "THIRD-PARTY-LICENSES.txt", DESKTOP_FILE, "raktar-code.png"],
+    }
+    if slice is .Second {
+        names.push(if target is .Windows { "raktar-tool-helper.exe" } else { "raktar-tool-helper" })
+    }
+    names
+}
+
+priv fn check_entry(name: str, expected: Vec<str>, mut seen: Set<str>) fails { ArchiveError } {
+    if name.is_empty() || name == "." || name.starts_with("/") || name.contains("\\") || name.contains(":")
+        || name.contains("\0") || name.split("/").contains("..") {
+        fail ArchiveError.UnsafePath(name.clone())
+    }
+    if name.contains("/") { fail ArchiveError.Folder(name.clone()) }
+    if !seen.insert(name.clone()) { fail ArchiveError.Duplicate(name.clone()) }
+    let lower = std.text.lower(name)
+    if lower.starts_with("raktar-fake-agent") || lower.contains("test") || lower.contains("proof")
+        || lower.starts_with("window_picture_check") {
+        fail ArchiveError.Forbidden(name.clone())
+    }
+    if !expected.contains(name) { fail ArchiveError.Extra(name.clone()) }
+}
+
+priv fn check_complete(expected: Vec<str>, seen: Set<str>) fails { ArchiveError } {
+    for name in expected {
+        if !seen.contains(name) { fail ArchiveError.Missing(name.clone()) }
+    }
+}
+
+priv fn archive_text(path: str, move invalid: ArchiveError) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail invalid,
+        error => fail ArchiveError.Io(error),
+    }
+}
+
+priv fn inspect_release(version_file: str, tag: str, path: str, target: ReleaseTarget, slice: ReleaseSlice)
+    needs { std.sys.Fs } fails { ArchiveError } {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) catch {
+        NotFound { .. } => fail ArchiveError.ArchiveName,
+    }
+    let text = archive_text(version_file, .Version)?
+    verify_release(text, tag, name, target)?
+    let sidecar = archive_text("$path.sha256", .Sidecar)?
+    let bytes = std.sys.Fs.read(path) catch { error => fail ArchiveError.Io(error) }
+    verify_sidecar(sidecar, name, bytes)?
+    match target {
+        .Windows => inspect_zip(bytes, slice)?,
+        .Linux => inspect_tar_gz(bytes, slice)?,
+    }
+}

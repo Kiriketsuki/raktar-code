@@ -1,0 +1,234 @@
+namespace raktar_checks
+
+priv struct ApprovalMarks {
+    project: str,
+    outside: str,
+    session: str,
+    windows: bool,
+}
+
+priv enum CaseStatus { Ran, Skipped { name: str, reason: str } }
+
+@derive(Show)
+priv enum StageError {
+    Io(std.sys.IoError),
+    UnsafePath,
+    LinkRefused(std.sys.IoError),
+}
+
+priv fn drive_free(path: str) -> str {
+    if path.len() >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' {
+        return path[2..path.len()].clone()
+    }
+    path.clone()
+}
+
+priv fn mark_value(mark: str, marks: ApprovalMarks, copy: u64) -> str {
+    match mark {
+        "{project}" => marks.project.clone(),
+        "{outside}" => marks.outside.clone(),
+        "{project-no-drive}" => drive_free(marks.project),
+        "{outside-no-drive}" => drive_free(marks.outside),
+        "{session}" => marks.session.clone(),
+        _ => "$copy",
+    }
+}
+
+// Scan only the input. A mark inside a replacement is literal, as is a slash following a path.
+priv fn expand_text(text: str, marks: ApprovalMarks, copy: u64, json: bool) -> str {
+    let output = ""
+    let start: u64 = 0
+    while start < text.len() {
+        let at = std.text.find_byte_in(text, start, text.len(), '{')
+        std.text.push(mut output, text[start..at])
+        if at == text.len() { break }
+        start = at + 1
+        let tokens = ["{n}", "{session}", "{project}", "{outside}", "{project-no-drive}", "{outside-no-drive}"]
+        let matched = for mark in tokens {
+            if !marks.windows && mark.ends_with("-no-drive}") { continue }
+            if !text[at..text.len()].starts_with(mark) { continue }
+            let value = mark_value(mark, marks, copy)
+            if json {
+                let escaped = std.json.encode(value)
+                std.text.push(mut output, escaped[1..escaped.len() - 1])
+            } else {
+                std.text.push(mut output, value)
+            }
+            start = at + mark.len()
+            break true
+        } else { false }
+        if !matched { std.text.push(mut output, "{") }
+    }
+    output
+}
+
+priv fn expand_marks(text: str, marks: ApprovalMarks, copy: u64) -> str {
+    expand_text(text, marks, copy, false)
+}
+
+// The loader emits valid JSON. Each mark can only occur inside a JSON string.
+priv fn expand_params(params: str, marks: ApprovalMarks, copy: u64) -> str {
+    expand_text(params, marks, copy, true)
+}
+
+priv fn fixture_parts(raw: str, marks: ApprovalMarks) -> (str, Vec<str>) fails { StageError } {
+    let project = marks.project.replace("\\", "/")
+    let outside = marks.outside.replace("\\", "/")
+    let path = expand_marks(raw, marks, 1).replace("\\", "/")
+    let root = project.clone()
+    let relative = path.clone()
+    if path == project || path == outside { return (path, []) }
+    if path.starts_with("$project/") {
+        relative = path[project.len() + 1..path.len()].clone()
+    } else if path.starts_with("$outside/") {
+        root = outside.clone()
+        relative = path[outside.len() + 1..path.len()].clone()
+    }
+    let parts = relative.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.contains(":") || part.contains("\0")
+            || (marks.windows && (part.ends_with(" ") || part.ends_with("."))) {
+            fail StageError.UnsafePath
+        }
+    }
+    (root, parts)
+}
+
+priv fn make_parent(dir: str) needs { std.sys.Fs } fails { StageError } {
+    let info = std.sys.Fs.lstat(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            std.sys.Fs.create_dir(dir) catch { error => fail StageError.Io(error) }
+            return
+        },
+        error => fail StageError.Io(error),
+    }
+    if !(info.kind is .Dir) { fail StageError.UnsafePath }
+}
+
+priv fn fixture_target(raw: str, marks: ApprovalMarks) -> str fails { StageError } {
+    let (root, parts) = fixture_parts(raw, marks)?
+    if parts.is_empty() { return root }
+    let target = "$root/${std.text.join(parts, "/")}"
+    if marks.windows { target.replace("/", "\\") } else { target }
+}
+
+priv fn make_entry(entry: MakeEntry, marks: ApprovalMarks) needs { std.sys.Fs } fails { StageError } {
+    let (root, parts) = fixture_parts(entry.path, marks)?
+    if parts.is_empty() { fail StageError.UnsafePath }
+    let path = root.clone()
+    for i in 0..parts.len() {
+        path = "$path/${parts[i]}"
+        if i + 1 < parts.len() { make_parent(path)? }
+    }
+    match entry.kind {
+        .Folder => std.sys.Fs.create_dir(path) catch { error => fail StageError.Io(error) },
+        .File => {
+            let file = std.sys.Fs.open(path, .CreateNew) catch { error => fail StageError.Io(error) }
+            std.sys.Fs.close(move file) catch { error => fail StageError.Io(error) }
+        },
+        .Link => {
+            let target = fixture_target(entry.target, marks)?
+            std.sys.Fs.symlink(target, path) catch {
+                error => {
+                    if error.kind is .Denied | .Invalid | .Other { .. } { fail StageError.LinkRefused(error) }
+                    fail StageError.Io(error)
+                },
+            }
+        },
+    }
+}
+
+priv fn applies_to_host(system: CaseSystem) -> bool {
+    let windows = std.os.target() is .Windows
+    match system {
+        .Any => true,
+        .Windows => windows,
+        .Unix => !windows,
+    }
+}
+
+const LINK_TIMEOUT_NS: u64 = 5_000_000_000
+
+// The Windows command interpreter expands metacharacters even inside some quoted arguments.
+priv fn safe_link_argument(path: str) -> bool {
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if std.text.is_ascii_alnum(b) { continue }
+        if !(b is ':' | '\\' | '.' | '-' | '_' | ' ' | '~') { return false }
+    }
+    !path.is_empty()
+}
+
+// The Windows filesystem service in the pin reports ENOSYS. Directory junctions need no elevation.
+priv fn junction(entry: MakeEntry, marks: ApprovalMarks) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError } {
+    let path = fixture_target(entry.path, marks)?.replace("/", "\\")
+    let target = fixture_target(entry.target, marks)?.replace("/", "\\")
+    if !safe_link_argument(path) || !safe_link_argument(target) {
+        return .Some("The link path contains unsupported command characters.")
+    }
+    let .Some(system) = std.sys.Env.var("SystemRoot") else { return .Some("The link command has no system root.") }
+    let directory = try { !(std.sys.Fs.lstat(target)?.kind is .File) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => true,
+        error => fail StageError.Io(error),
+    }
+    let cmd = std.sys.command("$system\\System32\\cmd.exe")
+    for arg in ["/d", "/v:off", "/c", "mklink"] { std.sys.arg(mut cmd, arg) }
+    if directory { std.sys.arg(mut cmd, "/J") }
+    std.sys.arg(mut cmd, path)
+    std.sys.arg(mut cmd, target)
+    std.sys.timeout(mut cmd, LINK_TIMEOUT_NS)
+    let result = std.sys.Process.run_status(cmd) catch {
+        error => return .Some("The link command failed. ${std.text.show(error.kind)}"),
+    }
+    if result.timed_out { return .Some("The link command timed out.") }
+    if !(result.status is .Code { code: 0 }) { return .Some("The host refused the link command.") }
+    .None
+}
+
+priv fn stage_entry(entry: MakeEntry, marks: ApprovalMarks) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError } {
+    make_entry(entry, marks) catch {
+        StageError.LinkRefused(error) => {
+            if marks.windows && error.kind is .Other { code } && code == std.os.ENOSYS {
+                return junction(entry, marks)?
+            }
+            return .Some("The host refused a link. ${std.text.show(error.kind)}")
+        },
+        error => fail error,
+    }
+    .None
+}
+
+priv fn workspace_marks(root: str, session: str) -> ApprovalMarks needs { std.sys.Fs } fails { std.sys.IoError } {
+    let windows = std.os.target() is .Windows
+    let project = "$root/project"
+    let outside = "$root/outside"
+    std.sys.Fs.create_dir(project)?
+    std.sys.Fs.create_dir(outside)?
+    ApprovalMarks {
+        project: if windows { project.replace("/", "\\") } else { project },
+        outside: if windows { outside.replace("/", "\\") } else { outside },
+        session: session.clone(),
+        windows,
+    }
+}
+
+priv fn with_approval_workspace(item: ApprovalCase, session: str, run: ApprovalMarks -> () fails E)
+    -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError, std.sys.IoError, E } {
+    if !applies_to_host(item.system) {
+        return .Skipped { name: item.name.clone(), reason: "This case needs another system." }
+    }
+    let status = CaseStatus.Ran
+    with_scratch("approvals") { root =>
+        let marks = workspace_marks(root, session)?
+        for entry in item.make {
+            if stage_entry(entry, marks)? is .Some(reason) {
+                status = .Skipped { name: item.name.clone(), reason }
+                break
+            }
+        }
+        if status is .Ran { run(marks)? }
+    }?
+    status
+}

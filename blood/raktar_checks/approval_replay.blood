@@ -1,0 +1,94 @@
+namespace raktar_checks
+
+// The peer receives only the case inputs. Expected outcomes never enter the ACP request.
+priv enum PeerStep {
+    Begin { turn: u64, mode: str, session: str, project: str },
+    Send { method: str, params: str },
+    Approve,
+    End(u64),
+}
+
+@derive(Show)
+priv enum PeerObservation { Quiet, Card(CardText), Pass, Cancelled, Error }
+
+@derive(Show)
+priv struct MessagePosition {
+    name: str,
+    turn: u64,
+    after: bool,
+    message: u64,
+    copy: u64,
+}
+
+@derive(Show)
+priv enum ReplayError {
+    Outcome { at: MessagePosition, expected: ExpectedReply, actual: ExpectedReply },
+    CardText { at: MessagePosition, expected: CardText, actual: CardText },
+    Control { name: str, turn: u64, action: str },
+}
+
+priv fn reply_kind(reply: PeerObservation) -> ExpectedReply {
+    match reply {
+        .Quiet => .Quiet,
+        .Card(_) => .Ask,
+        .Pass => .Pass,
+        .Cancelled => .Cancelled,
+        .Error => .Error,
+    }
+}
+
+priv fn check_reply(message: ApprovalMessage, reply: PeerObservation, at: MessagePosition) fails { ReplayError } {
+    let actual = reply_kind(reply)
+    if actual != message.expect {
+        fail ReplayError.Outcome { at: at.clone(), expected: message.expect, actual }
+    }
+    if message.card is .Some(want) && reply is .Card(got) && want != got {
+        fail ReplayError.CardText { at: at.clone(), expected: want.clone(), actual: got.clone() }
+    }
+}
+
+priv fn replay_messages(
+    name: str, turn: u64, after: bool, messages: Vec<ApprovalMessage>, marks: ApprovalMarks,
+    peer: PeerStep -> PeerObservation fails E,
+) fails { ReplayError, E } {
+    for index in 0..messages.len() {
+        let message = messages[index]
+        for offset in 0..message.times {
+            let copy = offset + 1
+            let params = expand_params(message.params, marks, copy)
+            let reply = peer(PeerStep.Send { method: message.method.clone(), params })?
+            let at = MessagePosition { name: name.clone(), turn, after, message: index + 1, copy }
+            check_reply(message, reply, at)?
+            if reply is .Card(_) {
+                let approved = peer(PeerStep.Approve)?
+                if !(approved is .Quiet) {
+                    fail ReplayError.Control { name: name.clone(), turn, action: "approve" }
+                }
+            }
+        }
+    }
+}
+
+priv fn replay_approval(item: ApprovalCase, marks: ApprovalMarks, peer: PeerStep -> PeerObservation fails E)
+    fails { ReplayError, E } {
+    for i in 0..item.turns.len() {
+        let turn = i + 1
+        let begin = PeerStep.Begin {
+            turn, mode: item.mode.clone(), session: marks.session.clone(), project: marks.project.clone(),
+        }
+        if !(peer(begin)? is .Quiet) {
+            fail ReplayError.Control { name: item.name.clone(), turn, action: "begin" }
+        }
+        replay_messages(item.name, turn, false, item.turns[i].messages, marks, peer)?
+        if !(peer(PeerStep.End(turn))? is .Quiet) {
+            fail ReplayError.Control { name: item.name.clone(), turn, action: "end" }
+        }
+        replay_messages(item.name, turn, true, item.turns[i].after, marks, peer)?
+    }
+}
+
+priv fn run_approval_case(item: ApprovalCase, session: str, peer: PeerStep -> PeerObservation fails E)
+    -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { StageError, std.sys.IoError, ReplayError, E } {
+    with_approval_workspace(item, session) { marks => replay_approval(item, marks, peer)? }?
+}

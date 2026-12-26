@@ -1,0 +1,66 @@
+namespace raktar_checks
+
+const DESKTOP_FILE: str = "raktar-code.desktop"
+const DESKTOP_GROUP: str = "[Desktop Entry]"
+const EXECUTE_BITS: u64 = 0o111
+
+priv fn desktop_fields(text: str) -> Map<str, str> fails { ArchiveError } {
+    let fields: Map<str, str> = Map.new()
+    let header = false
+    for line in text.replace("\r\n", "\n").split("\n") {
+        if line.trim().is_empty() || line.starts_with("#") { continue }
+        if !header {
+            if line != DESKTOP_GROUP { fail ArchiveError.DesktopHeader }
+            header = true
+            continue
+        }
+        if line.starts_with("[") { fail ArchiveError.DesktopHeader }
+        let pair = std.text.split_once(line, "=") catch { NotFound { .. } => fail ArchiveError.DesktopHeader }
+        if pair.before.is_empty() || line.contains("\0") { fail ArchiveError.DesktopHeader }
+        if fields.contains(pair.before) { fail ArchiveError.DuplicateKey(pair.before) }
+        fields.insert(pair.before, pair.after)
+    }
+    if !header { fail ArchiveError.DesktopHeader }
+    fields
+}
+
+priv fn verify_desktop(text: str) fails { ArchiveError } {
+    let fields = desktop_fields(text)?
+    let required: Vec<(str, str)> = [
+        ("Type", "Application"), ("Version", "1.5"), ("Name", "Raktar Code"), ("Comment", ""),
+        ("Exec", "raktar"), ("Icon", "raktar-code"), ("Terminal", "false"),
+        ("Categories", "Development;IDE;"), ("StartupWMClass", "raktar-code"),
+    ]
+    for (key, expected) in required {
+        let .Some(value) = fields.lookup(key) else { fail ArchiveError.MissingKey(key.clone()) }
+        if value.trim().is_empty() || (key != "Comment" && value != expected) {
+            fail ArchiveError.WrongKey(key.clone())
+        }
+    }
+}
+
+priv fn check_package_file(name: str, size: u64, mode: Option<u64>) fails { ArchiveError } {
+    if size == 0 { fail ArchiveError.Empty(name.clone()) }
+    if mode is .Some(bits) && (name is "raktar" | "raktar-server" | "raktar-tool-helper") {
+        if (bits & EXECUTE_BITS) == 0 { fail ArchiveError.Executable(name.clone()) }
+    }
+}
+
+priv fn inspect_unpacked(root: str, target: ReleaseTarget, slice: ReleaseSlice)
+    needs { std.sys.Fs } fails { ArchiveError } {
+    let folder = std.sys.Fs.lstat(root) catch { error => fail ArchiveError.Io(error) }
+    if !(folder.kind is .Dir) { fail ArchiveError.Folder(root.clone()) }
+    let expected = release_files(target, slice)
+    let seen: Set<str> = Set.new()
+    let entries = std.sys.Fs.list(root) catch { error => fail ArchiveError.Io(error) }
+    for entry in entries {
+        check_entry(entry.name, expected, mut seen)?
+        let path = "$root/${entry.name}"
+        let stat = std.sys.Fs.lstat(path) catch { error => fail ArchiveError.Io(error) }
+        if !(stat.kind is .File) { fail ArchiveError.NotFile(entry.name.clone()) }
+        let mode: Option<u64> = if std.os.target() is .Windows { .None } else { .Some(stat.mode.to_u64()) }
+        check_package_file(entry.name, stat.len, mode)?
+        if entry.name == DESKTOP_FILE { verify_desktop(archive_text(path, .DesktopHeader)?)? }
+    }
+    check_complete(expected, seen)?
+}

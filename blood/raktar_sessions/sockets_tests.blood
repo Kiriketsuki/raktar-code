@@ -1,0 +1,205 @@
+namespace raktar_sessions
+
+priv fn signed_socket(
+    pass: str, jti: str, key: u8 = 1,
+) -> SocketRequest fails { raktar_crypto.ProofError } {
+    let proof = sign(key, "GET", SOCKET, jti, NOW, .Some(pass.clone()))?
+    SocketRequest { pass: pass.clone(), url: "$SOCKET?pass=$pass#fragment", proof: .Some(proof) }
+}
+
+priv fn remote_pass() -> Decision<PassReply> fails {
+    raktar_crypto.StartupError, raktar_wire.ErrorPayload, raktar_crypto.ProofError,
+} {
+    let started = remote()?
+    let call = signed_request(started.reply?.session_token, 1, PASS, "issue")?
+    connection_pass(move started.state, NOW, call, token_draw("pass"))
+}
+
+test "one desktop pass opens multiple sockets until its own end" {
+    let local = desktop()?
+    let issued = connection_pass(move local.state, NOW, desktop_call(), token_draw("pass"))
+    let reply = issued.reply?
+    assert reply.expires_at == NOW + 300 && issued.state.passes.len() == 1
+    assert issued.state.passes[0].digest == raktar_crypto.sha256(reply.pass)
+    assert issued.state.passes[0].jkt is .None && issued.updates.is_empty()
+    let request = SocketRequest { pass: reply.pass }
+    let first = socket_open(move issued.state, NOW, request)
+    let grant = first.reply?
+    assert grant.access_session_id == "desktop" && grant.scopes.len() == 7
+    let second = socket_open(move first.state, NOW + 299, request)
+    assert second.reply is .Ok(_) && second.state.sessions[0].open_socket_count == 2
+    assert second.updates[0].change is .SessionChanged(row) && row.connected &&
+        row.last_connected_at == .Some(NOW + 299)
+    let expired = socket_open(move second.state, NOW + 300, request)
+    assert expired.reply is .Err(e) && e.tag is .Unauthenticated
+    assert expired.state.sessions[0].open_socket_count == 2 && expired.close_sessions.is_empty()
+    assert expired.updates.is_empty() && expired_sockets(expired.state, NOW + 300).is_empty()
+}
+
+test "bad passes return a socket error with no request id and no state change" {
+    for pass in ["", "unknown"] {
+        let result = socket_open(AccessState {}, NOW, SocketRequest { pass: pass.clone() })
+        assert result.reply is .Err(e) && e.tag.http_status() == 401
+        if result.reply is .Err(error) {
+            let frame = socket_error(error)
+            assert frame.id is .None && frame.name == "socket" && frame.kind is .Error
+            assert raktar_wire.ErrorPayload.decode(frame.payload)?.tag is .Unauthenticated
+        }
+        assert result.updates.is_empty() && result.state.proofs.is_empty()
+    }
+}
+
+test "the 64 pass limit applies per session and expires at the five minute boundary" {
+    let started = remote()?
+    let remote_token = started.reply?.session_token
+    let state = started.state
+    for i in 0u64..64 {
+        let next = connection_pass(move state, NOW, desktop_call(), token_draw("pass-$i"))
+        let _ = next.reply?
+        state = next.state
+    }
+    let full = connection_pass(move state, NOW + 299, desktop_call(), token_draw("extra"))
+    assert denied(full, .Conflict, raktar_wire.TOO_MANY_PASSES)
+    assert full.state.passes.len() == 64 && full.updates.is_empty()
+    let other = signed_request(remote_token, 1, PASS, "other")?
+    let available = connection_pass(move full.state, NOW + 299, other, token_draw("other"))
+    assert available.reply is .Ok(_) && available.state.passes.len() == 65
+    let next = connection_pass(move available.state, NOW + 300, desktop_call(), token_draw("next"))
+    assert next.reply is .Ok(_) && prune(move next.state, NOW + 300).passes.len() == 2
+}
+
+test "pass requests check the token and proof before capacity and spend the proof on conflict" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let plain = connection_pass(move started.state, NOW, credentials(token), token_draw("pass"))
+    assert denied(plain, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    let valid = signed_request(token, 1, PASS, "issue")?
+    let first = connection_pass(move plain.state, NOW, valid, token_draw("pass"))
+    let _ = first.reply?
+    let template = first.state.passes[0].clone()
+    for i in 1u64..64 {
+        let entry = ConnectionPass { digest: raktar_crypto.sha256("pass-$i"), ..template.clone() }
+        first.state.passes.push(move entry)
+    }
+    let wrong = signed_request(token, 2, PASS, "extra")?
+    let invalid = connection_pass(move first.state, NOW, wrong, token_draw("extra"))
+    assert denied(invalid, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    let call = signed_request(token, 1, PASS, "extra")?
+    let full = connection_pass(move invalid.state, NOW, call, token_draw("extra"))
+    assert denied(full, .Conflict, raktar_wire.TOO_MANY_PASSES)
+    let replay = connection_pass(move full.state, NOW, call, token_draw("extra"))
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.passes.len() == 64
+}
+
+test "a remote socket binds its proof to the pass key method and query free target" {
+    let issued = remote_pass()?
+    let pass = issued.reply?.pass
+    assert issued.state.passes[0].jkt == issued.state.sessions[1].jkt
+    let missing = SocketRequest { pass: pass.clone(), url: SOCKET }
+    let denied_open = socket_open(issued.state.clone(), NOW, missing)
+    assert denied(denied_open, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    for proof in [
+        sign(1, "GET", SOCKET, "socket", NOW, .Some(token_draw("remote").value))?,
+        sign(1, "GET", OWN, "socket", NOW, .Some(pass.clone()))?,
+        sign(1, "POST", SOCKET, "socket", NOW, .Some(pass.clone()))?,
+        sign(2, "GET", SOCKET, "socket", NOW, .Some(pass.clone()))?,
+        sign(1, "GET", SOCKET, "socket", NOW)?,
+    ] {
+        let bad = SocketRequest { proof: .Some(proof.clone()), ..missing.clone() }
+        let refused = socket_open(issued.state.clone(), NOW, bad)
+        assert denied(refused, .Unauthenticated, raktar_wire.WRONG_PROOF)
+        assert refused.state.proofs.len() == 2 && refused.state.sessions[1].open_socket_count == 0
+    }
+    let first = signed_socket(pass, "socket")?
+    let open = socket_open(move issued.state, NOW, first)
+    assert open.reply is .Ok(grant) && grant.access_session_id == "remote"
+    let retry = socket_open(move open.state, NOW, first)
+    assert denied(retry, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    let second = socket_open(move retry.state, NOW, signed_socket(pass, "second")?)
+    assert second.reply is .Ok(_) && second.state.sessions[1].open_socket_count == 2
+}
+
+test "a bad pass or an ended session never consumes the socket proof" {
+    let issued = remote_pass()?
+    let pass = issued.reply?.pass
+    let request = signed_socket(pass, "open")?
+    let bad = SocketRequest { pass: "wrong", ..request.clone() }
+    let refused = socket_open(issued.state.clone(), NOW, bad)
+    assert refused.reply is .Err(e) && e.tag is .Unauthenticated && refused.state.proofs.len() == 2
+    let expired = socket_open(issued.state.clone(), NOW + 300, request)
+    assert expired.reply is .Err(e) && e.tag is .Unauthenticated && expired.state.proofs.len() == 2
+    issued.state.sessions[1].expires_at = NOW + 10
+    let ended = socket_open(issued.state.clone(), NOW + 10, request)
+    assert denied(ended, .Unauthenticated, raktar_wire.EXPIRED_SESSION) && ended.state.proofs.len() == 2
+    let revoked = access_session_revoke(move issued.state, NOW, desktop_call(), "remote")
+    let closed = socket_open(move revoked.state, NOW, request)
+    assert closed.reply is .Err(e) && e.tag is .Unauthenticated && closed.state.proofs.len() == 2
+}
+
+test "the 33rd desktop socket fails until a place becomes free" {
+    let local = desktop()?
+    let issued = connection_pass(move local.state, NOW, desktop_call(), token_draw("pass"))
+    let request = SocketRequest { pass: issued.reply?.pass }
+    let state = issued.state
+    for i in 0u64..32 {
+        let opened = socket_open(move state, NOW, request)
+        assert opened.reply is .Ok(_) && opened.state.sessions[0].open_socket_count == i + 1
+        state = opened.state
+    }
+    let full = socket_open(move state, NOW, request)
+    assert denied(full, .Conflict, raktar_wire.TOO_MANY_SOCKETS)
+    assert full.state.sessions[0].open_socket_count == 32 && full.updates.is_empty()
+    let closed = socket_close(move full.state, NOW, "desktop")
+    assert closed.state.sessions[0].open_socket_count == 31
+    let reopened = socket_open(move closed.state, NOW, request)
+    assert reopened.reply is .Ok(_) && reopened.state.sessions[0].open_socket_count == 32
+}
+
+test "a remote refusal at 32 sockets spends the proof and keeps the pass and other sessions usable" {
+    let issued = remote_pass()?
+    let pass = issued.reply?.pass
+    issued.state.sessions[1].open_socket_count = 32
+    let invalid = socket_open(move issued.state, NOW, signed_socket(pass, "extra", 2)?)
+    assert denied(invalid, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    let request = signed_socket(pass, "extra")?
+    let full = socket_open(move invalid.state, NOW, request)
+    assert denied(full, .Conflict, raktar_wire.TOO_MANY_SOCKETS)
+    assert full.state.sessions[1].open_socket_count == 32 && full.state.passes.len() == 1
+    assert full.updates.is_empty() && full.close_sessions.is_empty() && full.state.proofs.len() == 3
+    let local = connection_pass(move full.state, NOW, desktop_call(), token_draw("other"))
+    let unrelated = socket_open(move local.state, NOW, SocketRequest { pass: local.reply?.pass })
+    assert unrelated.reply is .Ok(_)
+    let freed = socket_close(move unrelated.state, NOW, "remote")
+    let replay = socket_open(move freed.state, NOW, request)
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    let fresh = socket_open(move replay.state, NOW, signed_socket(pass, "fresh")?)
+    assert fresh.reply is .Ok(_) && fresh.state.sessions[1].open_socket_count == 32
+}
+
+test "restart keeps a bound pass and replay history but frees socket places" {
+    let issued = remote_pass()?
+    let pass = issued.reply?.pass
+    let first = signed_socket(pass, "one")?
+    let opened = socket_open(move issued.state, NOW, first)
+    let _ = opened.reply?
+    let state = restart(move opened.state, NOW + 1)
+    assert state.sessions[1].open_socket_count == 0 && state.passes.len() == 1
+    let again = socket_open(move state, NOW + 1, first)
+    assert denied(again, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    let fresh = socket_open(move again.state, NOW + 1, signed_socket(pass, "two")?)
+    assert fresh.reply is .Ok(_) && fresh.state.sessions[1].open_socket_count == 1
+}
+
+test "a restored pass with a mismatched key or grant cannot admit a socket or consume its proof" {
+    let issued = remote_pass()?
+    let request = signed_socket(issued.reply?.pass, "open")?
+    let edited = issued.state.clone()
+    edited.passes[0].jkt = .None
+    let missing = socket_open(move edited, NOW, request)
+    assert missing.reply is .Err(e) && e.tag is .Unauthenticated && missing.state.proofs.len() == 2
+    issued.state.passes[0].scopes = [.StateRead]
+    let mismatch = socket_open(move issued.state, NOW, request)
+    assert mismatch.reply is .Err(e) && e.tag is .Unauthenticated && mismatch.state.proofs.len() == 2
+    assert mismatch.state.sessions[1].open_socket_count == 0 && mismatch.updates.is_empty()
+}

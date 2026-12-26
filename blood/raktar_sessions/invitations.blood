@@ -1,0 +1,84 @@
+namespace raktar_sessions
+
+pub struct InvitationInput {
+    pub label: Option<str> = .None
+    pub scopes: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+pub struct InvitationReply {
+    pub invitation_id: str
+    pub invitation_code: str
+    pub expires_at: i64
+    @std.Json(omit_empty: true)
+    pub label: Option<str>
+}
+
+@derive(Copy, std.Json)
+pub struct RevokeReply {
+    pub revoked: bool
+}
+
+priv fn create_invitation(
+    mut changes: Changes, now_seconds: i64, caller: Credentials, input: InvitationInput, move fresh: FreshInvitation,
+) -> InvitationReply fails { raktar_wire.ErrorPayload } {
+    let index = manager(mut changes.state, now_seconds, caller, .AccessInvitationCreate)?
+    let scopes = raktar_wire.invitation_scopes(input.scopes, changes.state.sessions[index].scopes)?
+    let label = optional_text(input.label)?
+    let end = deadline(now_seconds, INVITATION_SECONDS)?
+    let .Ok(digest) = try raktar_crypto.invitation_digest(fresh.code) else { fail internal_error() }
+    for stored in changes.state.invitations {
+        if stored.record.invitation_id == fresh.id || raktar_crypto.ct_eq_fixed(digest, stored.digest) {
+            fail internal_error()
+        }
+    }
+    let record = InvitationRecord {
+        invitation_id: fresh.id.clone()
+        label: label.clone()
+        scopes
+        created_at: now_seconds
+        expires_at: end
+    }
+    reserve_updates(changes.state, 1)?
+    changes.state.invitations.push(Invitation { digest, record: record.clone() })
+    emit(mut changes, .InvitationAdded(record))
+    InvitationReply { invitation_id: fresh.id, invitation_code: fresh.code, expires_at: end, label }
+}
+
+pub fn access_invitation_create(
+    move state: AccessState, now_seconds: i64, caller: Credentials, input: InvitationInput, move fresh: FreshInvitation,
+) -> Decision<InvitationReply> {
+    let changes = Changes { state }
+    let reply = try create_invitation(mut changes, now_seconds, caller, input, move fresh)
+    finish(move changes, move reply)
+}
+
+priv fn remove_invitation(mut changes: Changes, index: u64, status: InvitationStatus) {
+    changes.state.invitations[index].status = status
+    let id = changes.state.invitations[index].record.invitation_id.clone()
+    emit(mut changes, .InvitationRemoved(id))
+}
+
+priv fn revoke_invitation(
+    mut changes: Changes, now_seconds: i64, caller: Credentials, invitation_id: str,
+) -> RevokeReply fails { raktar_wire.ErrorPayload } {
+    let _ = manager(mut changes.state, now_seconds, caller, .AccessInvitationRevoke)?
+    let id = raktar_wire.validate_id(invitation_id)?
+    for i in 0u64..changes.state.invitations.len() {
+        let item = changes.state.invitations[i]
+        if item.record.invitation_id == id && item.status is .Open | .Expired {
+            reserve_updates(changes.state, 1)?
+            remove_invitation(mut changes, i, .Revoked)
+            return RevokeReply { revoked: true }
+        }
+    }
+    RevokeReply { revoked: false }
+}
+
+pub fn access_invitation_revoke(
+    move state: AccessState, now_seconds: i64, caller: Credentials, invitation_id: str,
+) -> Decision<RevokeReply> {
+    let changes = Changes { state }
+    let reply = try revoke_invitation(mut changes, now_seconds, caller, invitation_id)
+    finish(move changes, move reply)
+}

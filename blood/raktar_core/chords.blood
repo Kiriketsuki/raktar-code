@@ -1,0 +1,76 @@
+namespace raktar_core
+
+@derive(Eq)
+priv struct Chord {
+    primary: bool = false,
+    command: bool = false,
+    control: bool = false,
+    shift: bool = false,
+    alt: bool = false,
+    key: str = "",
+}
+
+priv fn chord_of(text: str) -> Option<Chord> {
+    if raktar_messages.utf16_length(text) > raktar_messages.MAX_CHORD_UNITS { return .None }
+    let chord = Chord {}
+    for token in text.split("+") {
+        let part = raktar_messages.trim_text(token)
+        if part.is_empty() { return .None }
+        match std.text.ascii_lower_str(part) {
+            "primary" => chord.primary = true,
+            "command" => chord.command = true,
+            "control" => chord.control = true,
+            "shift" => chord.shift = true,
+            "alt" => chord.alt = true,
+            _ => {
+                if !chord.key.is_empty() { return .None }
+                for c in part.chars() { if std.text.is_whitespace(c) { return .None } }
+                chord.key = part
+            },
+        }
+    }
+    if chord.key.is_empty() { return .None }
+    .Some(chord)
+}
+
+priv fn same_chord(a: Chord, b: Chord) -> bool {
+    a.primary == b.primary && a.control == b.control && a.command == b.command &&
+        a.shift == b.shift && a.alt == b.alt && std.text.eq_fold(a.key, b.key)
+}
+
+priv fn mapped(chord: Chord, primary_is_command: bool) -> Chord {
+    let result = chord.clone()
+    if chord.primary {
+        result.primary = false
+        if primary_is_command { result.command = true } else { result.control = true }
+    }
+    result
+}
+
+pub fn same_binding(a: raktar_messages.KeyboardBindingRule, b: raktar_messages.KeyboardBindingRule) -> bool {
+    if a.action != b.action || !raktar_messages.known_keyboard_action(a.action) { return false }
+    let .Some(left) = chord_of(a.chord) else { return false }
+    let .Some(right) = chord_of(b.chord) else { return false }
+    if !same_chord(left, right) { return false }
+    let .Some(first) = condition_of(a.condition, []) else { return false }
+    let .Some(second) = condition_of(b.condition, []) else { return false }
+    first.text == second.text
+}
+
+pub fn binding_action(
+    bindings: raktar_messages.KeyboardBindings, chord: str, names: Vec<str>, primary_is_command: bool,
+) -> Option<str> {
+    let .Some(pressed) = chord_of(chord) else { return .None }
+    let key = mapped(pressed, primary_is_command)
+    let i = bindings.rules.len()
+    while i > 0 {
+        i -= 1
+        let rule = bindings.rules[i]
+        let .Some(candidate) = chord_of(rule.chord) else { continue }
+        if !same_chord(key, mapped(candidate, primary_is_command)) { continue }
+        if condition_of(rule.condition, names) is .Some(value) && value.matches {
+            return .Some(rule.action.clone())
+        }
+    }
+    .None
+}

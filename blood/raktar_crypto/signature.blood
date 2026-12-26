@@ -1,0 +1,56 @@
+namespace raktar_crypto
+
+priv const JOSE_BYTES: u64 = 64
+priv const DER_SEQUENCE: u8 = 0x30
+priv const DER_INTEGER: u8 = 0x02
+priv const SIGN_BIT: u8 = 0x80
+
+// JOSE stores two unsigned fixed-width integers. DER may add a sign byte.
+priv fn read_pair(der: [u8]) -> [u8; 64] fails { tls.BadDer } {
+    let reader = tls.DerReader.new(der)
+    let sequence = reader.expect(der, DER_SEQUENCE)?
+    reader.finish()?
+    let pair = reader.enter(sequence)?
+    let raw: [u8; 64] = [0; 64]
+    for end in [COORD_BYTES, JOSE_BYTES] {
+        let part = tls.der_uint(der, pair.expect(der, DER_INTEGER)?)?
+        let len = part.len.to_u64()
+        if len > COORD_BYTES { fail tls.BadDer { at: part.off.to_u64() } }
+        for i in 0..len { raw[end - len + i] = der[part.off.to_u64() + i] }
+    }
+    pair.finish()?
+    raw
+}
+
+priv fn der_to_jose(der: [u8]) -> [u8; 64] fails { ProofError } {
+    let .Ok(raw) = try read_pair(der) else { fail .WrongProof }
+    raw
+}
+
+priv fn append_integer(mut out: std.bytes.Bytes, part: [u8]) requires part.len == COORD_BYTES {
+    let i: u64 = 0
+    while i + 1 < part.len && part[i] == 0 { i += 1 }
+    let pad = part[i] >= SIGN_BIT
+    let width = part.len - i
+    out.push_byte(DER_INTEGER)
+    out.push_byte(if pad { (width + 1).to_u8() } else { width.to_u8() })
+    if pad { out.push_byte(0) }
+    out.push_bytes(part[i..part.len])
+}
+
+priv fn jose_to_der(raw: [u8]) -> std.bytes.Bytes fails { ProofError } {
+    if raw.len != JOSE_BYTES { fail .WrongProof }
+    let body = std.bytes.Bytes.new()
+    append_integer(mut body, raw[0..COORD_BYTES])
+    append_integer(mut body, raw[COORD_BYTES..JOSE_BYTES])
+    let der = std.bytes.Bytes.new()
+    der.push_byte(DER_SEQUENCE)
+    der.push_byte(body.len().to_u8())
+    der.push_bytes(body.view_of())
+    der
+}
+
+priv fn verify_es256(point: [u8], input: [u8], raw: [u8]) -> bool {
+    let .Ok(der) = try jose_to_der(raw) else { return false }
+    (try tls.ecdsa_verify(.P256, point, sha256(input), der.view_of())) is .Ok(_)
+}

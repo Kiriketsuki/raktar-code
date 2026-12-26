@@ -11,6 +11,9 @@ function Initialize-ArtifactPrograms {
     if (-not (Test-Path -LiteralPath $fakeAgentExe)) {
         throw "The fake agent program is missing at $fakeAgentExe."
     }
+    if (-not (Test-Path -LiteralPath $WindowPictureCheckPath)) {
+        throw "The window picture check program is missing at $WindowPictureCheckPath."
+    }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force
     Copy-Item -LiteralPath $fakeAgentExe -Destination (Join-Path $ProgramDir 'raktar-fake-agent.exe') -Force
@@ -89,6 +92,8 @@ function Invoke-AppWindowRun {
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    Invoke-FatalStartupRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-TopBarDragRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateReadyRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir

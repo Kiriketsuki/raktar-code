@@ -129,6 +129,15 @@ impl RgbImage {
     }
 
     pub fn crop_window(&self, rect: WindowRect) -> Result<(Self, u32, u32), CheckError> {
+        self.crop_window_min(rect, WINDOW_MIN_WIDTH_PX, WINDOW_MIN_HEIGHT_PX)
+    }
+
+    pub fn crop_window_min(
+        &self,
+        rect: WindowRect,
+        min_width: u32,
+        min_height: u32,
+    ) -> Result<(Self, u32, u32), CheckError> {
         let iw = i64::from(self.width);
         let ih = i64::from(self.height);
         let left = i64::from(rect.x).clamp(0, iw) as u32;
@@ -137,7 +146,7 @@ impl RgbImage {
         let bottom = (i64::from(rect.y) + i64::from(rect.height)).clamp(0, ih) as u32;
         let cw = right.saturating_sub(left);
         let ch = bottom.saturating_sub(top);
-        if cw < WINDOW_MIN_WIDTH_PX || ch < WINDOW_MIN_HEIGHT_PX {
+        if cw < min_width || ch < min_height {
             return Err(CheckError::new(format!(
                 "window crop too small: ({left},{top})-({right},{bottom}) in {}x{}",
                 self.width, self.height

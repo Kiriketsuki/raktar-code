@@ -273,7 +273,12 @@ The artifact names are:
 ## App window run
 
 The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
-Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
+It runs on each push to `main` that changes `crates/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml`.
+It also runs on changes to `.github/workflows/app-window-run.yml`, `.github/scripts/app-window-run.ps1` or `.github/scripts/app-window-run/**`.
+A push to `main` runs both Windows and Linux with the full check.
+A new push to `main` cancels an older run of the same workflow for that ref.
+It does not run on each pull request.
+Start it by hand from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
 Use the branch of a pull request to get a picture for that pull request.
 The summary names the branch and the head SHA.
 It has read-only contents permissions and no secret.
@@ -314,6 +319,16 @@ It tries to send the sidebar shortcut with the Windows input functions.
 It saves the open overlay picture when the runner sends the key.
 It skips that picture when the runner sends no key.
 
+A fatal startup error step checks spec 08 B5, E3 and A2 on Windows and on Linux.
+It starts the app with `RAKTAR_SERVER_BIN` set to a missing file.
+It checks that only the error window opens, with no main window and no server process.
+It checks that the log records the startup error window and clicks Quit to end the app with code 0.
+
+A top bar drag step checks spec 08 B11 and A5 on Windows and on Linux.
+It drags the window at free space on the top bar and checks that the window moves.
+It then drags starting on the sidebar control of the top bar and checks that the window does not move.
+When a runner cannot drag reliably, the summary states that limit and the run goes on.
+
 The summary of the run lists each measured fact.
 The artifact holds the pictures, the logs, the placement files and the two programs.
 
@@ -340,12 +355,13 @@ The script tries at most two settings.
 The second setting is `GPUI_DISABLE_DIRECT_COMPOSITION=1`.
 
 The workflow proves spec 08 A1 for the start order, the visible main window and the app close.
+It proves spec 08 A2 for a fatal startup error, the error dialog and quit.
 It proves part of A4 for the saved placement file and the restored position and size.
-It proves part of A5 for the light window buttons on the dark palette.
+It proves part of A5 for the light window buttons on the dark palette and for top bar drag.
 It proves part of A6 for the app and server quit on window close.
-It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
-It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
-The pictures show the wide window, the narrow window and the open overlay when the key press works.
+It does not check boot screen timing, migration progress, resize on Windows or display removal.
+It does not check the macOS keep or every pixel of a picture.
+The pictures show the wide window, the narrow window, the fatal startup dialog and the open overlay when the key press works.
 It does not run on each pull request.
 
 The package job runs the same steps with the programs of the unpacked package.

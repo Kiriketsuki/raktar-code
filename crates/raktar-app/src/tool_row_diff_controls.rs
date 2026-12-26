@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
     App, ClickEvent, Div, Font, InteractiveElement, ParentElement, Role, Stateful,
@@ -407,7 +406,7 @@ fn diff_file_path(
             DragTextProps {
                 row_id,
                 block_index,
-                text: Arc::from(display.text.as_str()),
+                text: display.text.clone(),
                 base_highlights: display.highlights.clone(),
                 allow_press_start: false,
             },

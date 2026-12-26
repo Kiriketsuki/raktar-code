@@ -106,6 +106,7 @@ impl ApprovalAnswerPort for SharedShell {
     fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_approval_answer(call.command_id, call.input)
                 .map_err(|error| error.message().to_string())
         })
@@ -116,6 +117,7 @@ impl SendMessageCall for SharedShell {
     fn start_send_message(&self, command_id: String, input: SendMessageInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(command_id, input)
                 .expect("start send message");
         });
@@ -182,6 +184,7 @@ fn update_agent_settings(shell: &SharedShell, events: &mut Vec<ShellEvent>, log_
     let log_text = log_path.to_string_lossy().into_owned();
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_local_agent_settings_update(
                 "cmd-settings".to_string(),
                 LocalAgentSettingsUpdate {
@@ -207,6 +210,7 @@ fn configure_agent(shell: &SharedShell, events: &mut Vec<ShellEvent>, log_path: 
     update_agent_settings(shell, events, log_path);
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .request_check(
                 "cmd-check".to_string(),
                 CheckRequestInput {
@@ -240,6 +244,7 @@ fn configure_agent(shell: &SharedShell, events: &mut Vec<ShellEvent>, log_path: 
 fn create_project(shell: &SharedShell, events: &mut Vec<ShellEvent>, workspace: &Path) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_project_create(
                 "cmd-project".to_string(),
                 CreateProjectInput {
@@ -269,6 +274,7 @@ fn create_project_and_thread(
     create_project(shell, events, workspace);
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_create_thread(
                 "cmd-thread".to_string(),
                 CreateThreadInput {
@@ -293,6 +299,7 @@ fn create_project_and_thread(
     });
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread");
     });
@@ -442,6 +449,7 @@ impl Harness {
     fn send_start_and_wait_two_cards(&mut self) -> (String, String) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(
                     "cmd-start".to_string(),
                     SendMessageInput {
@@ -678,6 +686,7 @@ fn a13_real_server_second_answer_refused_stops_message_and_keeps_text(cx: &mut T
     let (mut harness, _first_id, second_id) = start_harness(cx, "a13");
     harness.shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_approval_answer(
                 OTHER_CLIENT_COMMAND_ID.to_string(),
                 AnswerApprovalRequestInput {

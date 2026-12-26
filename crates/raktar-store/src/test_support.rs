@@ -349,6 +349,7 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
+            // Test cleanup ignores missing or busy temp folders on exit.
             let _ = fs::remove_dir_all(&self.path);
         }
     }

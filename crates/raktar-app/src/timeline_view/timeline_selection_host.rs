@@ -5,22 +5,17 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DispatchPhase, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Subscription, Task, Window, canvas, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Subscription, Task, Window, canvas,
 };
 
 use super::TimelineView;
 use super::timeline_drag_text::{
     MessageSelectionHost, PaintedBlockEntry, PaintedBlocks, SelectionSnapshot, SharedSelection,
 };
-use crate::timeline_go_to_start::GoToStartCancelReason;
 use crate::timeline_rows::TimelineRow;
 use crate::timeline_selection::{
-    BlockHit, EDGE_SCROLL_INTERVAL, HitBlockSide, PaintedBlockRect, edge_scroll_delta,
-    hit_test_blocks,
+    BlockHit, HitBlockSide, PaintedBlockRect, edge_scroll_delta, hit_test_blocks,
 };
-use crate::timeline_view_parts::{distance_from_end, distance_from_top, row_id};
-
-const EDGE_STOP_EPSILON: f32 = 0.5;
 
 pub(crate) struct SelectionHostState {
     pub(crate) snapshot: SharedSelection,
@@ -97,10 +92,9 @@ impl TimelineView {
 
     pub(super) fn sync_selection_snapshot_full(&mut self, cx: &mut Context<Self>) {
         let had_selection = self.selection.snapshot.borrow().selection.has_selection();
-        let positions = Rc::new(self.row_positions.clone());
         let mut snap = self.selection.snapshot.borrow_mut();
         snap.selection = self.model.selection().clone();
-        snap.row_positions = positions;
+        snap.row_positions = Rc::clone(&self.row_positions);
         drop(snap);
         self.sync_drag_flags();
         self.selection.painted.retain_rows(&self.row_positions);
@@ -142,7 +136,7 @@ impl TimelineView {
         }
     }
 
-    fn sync_selection_snapshot_only(&mut self) {
+    pub(super) fn sync_selection_snapshot_only(&mut self) {
         self.selection.snapshot.borrow_mut().selection = self.model.selection().clone();
         self.selection.dragging.set(self.model.is_selecting());
     }
@@ -304,7 +298,7 @@ impl TimelineView {
         })
     }
 
-    fn extend_selection_to_point(
+    pub(super) fn extend_selection_to_point(
         &mut self,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -356,161 +350,7 @@ impl TimelineView {
         ))
     }
 
-    fn ensure_edge_scroll_task(&mut self, cx: &mut Context<Self>) {
-        if self.selection.edge_scroll_task.is_some() {
-            return;
-        }
-        self.selection.edge_scroll_generation =
-            self.selection.edge_scroll_generation.wrapping_add(1);
-        let generation = self.selection.edge_scroll_generation;
-        self.selection.edge_scroll_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(EDGE_SCROLL_INTERVAL).await;
-                let keep = this.update(cx, |view, cx| view.step_edge_scroll(generation, cx));
-                if !matches!(keep, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn step_edge_scroll(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
-        if self.selection.edge_scroll_generation != generation || !self.model.is_selecting() {
-            return false;
-        }
-        let Some(position) = self.selection.drag_pointer else {
-            self.selection.stop_edge_scroll();
-            return false;
-        };
-        let viewport = self.list.viewport_bounds();
-        let delta = edge_scroll_delta(
-            position.y.as_f32(),
-            viewport.top().as_f32(),
-            viewport.bottom().as_f32(),
-        );
-        if delta == 0.0 {
-            self.selection.stop_edge_scroll();
-            return false;
-        }
-        if delta < 0.0 {
-            self.step_edge_scroll_up(delta, position, cx)
-        } else {
-            self.step_edge_scroll_down(delta, position, cx)
-        }
-    }
-
-    pub(super) fn resume_edge_scroll_if_outside(&mut self, cx: &mut Context<Self>) {
-        if !self.model.is_selecting() {
-            return;
-        }
-        let Some(position) = self.selection.drag_pointer else {
-            return;
-        };
-        let viewport = self.list.viewport_bounds();
-        let delta = edge_scroll_delta(
-            position.y.as_f32(),
-            viewport.top().as_f32(),
-            viewport.bottom().as_f32(),
-        );
-        if delta < 0.0 {
-            self.ensure_edge_scroll_task(cx);
-        }
-    }
-
-    fn step_edge_scroll_up(
-        &mut self,
-        delta: f32,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let count = self.list_item_count();
-        let top = self.list.logical_scroll_top();
-        let at_top = distance_from_top(&self.list, count) <= EDGE_STOP_EPSILON
-            && top.item_ix == 0
-            && top.offset_in_item.as_f32() <= EDGE_STOP_EPSILON;
-        self.cancel_go_to_start(GoToStartCancelReason::Wheel);
-        self.clear_pending_person_scroll();
-        self.bar_target.clear_pending_correction();
-        self.clear_held_place();
-        self.model.person_scrolled(f32::INFINITY);
-        if at_top {
-            self.maybe_auto_load_older_current(cx);
-            self.extend_to_timeline_start(cx);
-            self.selection.stop_edge_scroll();
-            return false;
-        }
-        self.list.scroll_by(px(delta));
-        self.maybe_auto_load_older_current(cx);
-        let _ = self.extend_selection_to_point(position, cx);
-        self.selection.pending_drag_extend = true;
-        self.notify_scroll_bar(cx);
-        cx.notify();
-        true
-    }
-
-    fn step_edge_scroll_down(
-        &mut self,
-        delta: f32,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let count = self.list_item_count();
-        let before = distance_from_end(&self.list, count);
-        self.cancel_go_to_start(GoToStartCancelReason::Wheel);
-        self.clear_pending_person_scroll();
-        self.bar_target.clear_pending_correction();
-        self.clear_held_place();
-        self.list.scroll_by(px(delta));
-        let after = distance_from_end(&self.list, count);
-        self.model.person_scrolled(after);
-        let _ = self.extend_selection_to_point(position, cx);
-        self.selection.pending_drag_extend = true;
-        self.notify_scroll_bar(cx);
-        cx.notify();
-        if before <= EDGE_STOP_EPSILON && after <= EDGE_STOP_EPSILON {
-            self.extend_to_timeline_end(cx);
-            self.selection.stop_edge_scroll();
-            return false;
-        }
-        true
-    }
-
-    fn extend_to_timeline_start(&mut self, cx: &mut Context<Self>) {
-        let target = self.model.rows().iter().find_map(|row| {
-            let blocks = self.model.row_selectable_blocks(row);
-            let (block_index, text) = blocks.into_iter().next()?;
-            Some((row_id(row), block_index, text))
-        });
-        let Some((id, block_index, text)) = target else {
-            return;
-        };
-        let old_span = self.model.selection_row_span();
-        if self.model.extend_selection(&id, block_index, 0, &text) {
-            self.sync_selection_snapshot_only();
-            self.notify_selection_span(old_span, self.model.selection_row_span(), cx);
-        }
-    }
-
-    fn extend_to_timeline_end(&mut self, cx: &mut Context<Self>) {
-        let target = self.model.rows().iter().rev().find_map(|row| {
-            let blocks = self.model.row_selectable_blocks(row);
-            let (block_index, text) = blocks.into_iter().last()?;
-            Some((row_id(row), block_index, text))
-        });
-        let Some((id, block_index, text)) = target else {
-            return;
-        };
-        let old_span = self.model.selection_row_span();
-        if self
-            .model
-            .extend_selection(&id, block_index, text.len(), &text)
-        {
-            self.sync_selection_snapshot_only();
-            self.notify_selection_span(old_span, self.model.selection_row_span(), cx);
-        }
-    }
-
-    fn notify_selection_span(
+    pub(super) fn notify_selection_span(
         &self,
         old_span: Option<(usize, usize)>,
         new_span: Option<(usize, usize)>,
@@ -523,23 +363,9 @@ impl TimelineView {
         };
         if let Some((start, end)) = combined {
             let rows = self.rows.borrow();
-            let header = self.header_offset();
-            let capped_end = end.min(rows.len().saturating_sub(1));
-            for row_idx in start..=capped_end {
-                if !self.is_row_in_viewport(row_idx, header) {
-                    continue;
-                }
-                let Some(row) = rows.get(row_idx) else {
-                    continue;
-                };
-                let id = row.item_id();
-                if let Some(source) = self.text_sources.get(id) {
-                    for block in &source.blocks {
-                        block.update(cx, |_, cx| cx.notify());
-                    }
-                }
-                if let Some(reasoning) = self.tool_views.reasoning.get(id) {
-                    reasoning.entity.update(cx, |_, cx| cx.notify());
+            for row_idx in self.visible_row_indices() {
+                if row_idx >= start && row_idx <= end {
+                    self.notify_row_selection_blocks(row_idx, &rows, cx);
                 }
             }
         }
@@ -548,36 +374,67 @@ impl TimelineView {
 
     fn notify_visible_selection_blocks(&self, cx: &mut Context<Self>) {
         let rows = self.rows.borrow();
-        let header = self.header_offset();
-        for row_idx in 0..rows.len() {
-            if !self.is_row_in_viewport(row_idx, header) {
-                continue;
-            }
-            let Some(row) = rows.get(row_idx) else {
-                continue;
-            };
-            let id = row.item_id();
-            if let Some(source) = self.text_sources.get(id) {
-                for block in &source.blocks {
-                    block.update(cx, |_, cx| cx.notify());
-                }
-            }
-            if let Some(reasoning) = self.tool_views.reasoning.get(id) {
-                reasoning.entity.update(cx, |_, cx| cx.notify());
-            }
+        for row_idx in self.visible_row_indices() {
+            self.notify_row_selection_blocks(row_idx, &rows, cx);
         }
         cx.notify();
     }
 
-    fn is_row_in_viewport(&self, row_idx: usize, header: usize) -> bool {
-        let Some(range) = self.entry_ranges.get(row_idx) else {
-            return false;
+    fn notify_row_selection_blocks(
+        &self,
+        row_idx: usize,
+        rows: &[TimelineRow],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = rows.get(row_idx) else {
+            return;
         };
-        (range.start..range.end).any(|entry_ix| {
-            self.list
-                .bounds_for_item(entry_ix.saturating_add(header))
-                .is_some()
-        })
+        let id = row.item_id();
+        if let Some(source) = self.text_sources.get(id) {
+            for block in &source.blocks {
+                block.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if let Some(reasoning) = self.tool_views.reasoning.get(id) {
+            reasoning.entity.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    pub(super) fn visible_row_indices(&self) -> Vec<usize> {
+        let count = self.list_item_count();
+        let entries = self.entries.borrow();
+        if count == 0 || entries.is_empty() {
+            return Vec::new();
+        }
+        let header = self.header_offset();
+        let top_ix = self.list.logical_scroll_top().item_ix;
+        let mut row_indices = Vec::new();
+        let mut push_entry = |list_ix: usize| {
+            let entry_ix = list_ix.checked_sub(header)?;
+            let row_ix = entries.get(entry_ix)?.row_index;
+            if row_indices.last() != Some(&row_ix) {
+                row_indices.push(row_ix);
+            }
+            Some(())
+        };
+        if top_ix >= count {
+            let mut ix = count;
+            while ix > 0 && self.list.bounds_for_item(ix - 1).is_some() {
+                ix -= 1;
+                let _ = push_entry(ix);
+            }
+            row_indices.reverse();
+            return row_indices;
+        }
+        let mut ix = top_ix;
+        while ix > 0 && self.list.bounds_for_item(ix - 1).is_some() {
+            ix -= 1;
+        }
+        while ix < count && self.list.bounds_for_item(ix).is_some() {
+            let _ = push_entry(ix);
+            ix = ix.saturating_add(1);
+        }
+        row_indices
     }
 }
 

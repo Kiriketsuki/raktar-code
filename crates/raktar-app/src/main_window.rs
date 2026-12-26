@@ -20,6 +20,7 @@ use crate::app_lifecycle::{
     retry_shell, runtime_now, saved_sidebar_open, set_main_window_handle,
     set_pending_initial_maximize, snapshot_error, take_local_state_write_failures,
 };
+pub use crate::app_lifecycle_shell::shell_live_connection;
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};

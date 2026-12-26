@@ -109,6 +109,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
     let agent = support::find_fake_agent_binary();
     let agent_text = agent.to_string_lossy().into_owned();
     handle
+        .for_identity(handle.live_connection().1)
         .start_local_agent_settings_update(
             "cmd-settings".to_string(),
             LocalAgentSettingsUpdate {
@@ -134,6 +135,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
         )
     });
     handle
+        .for_identity(handle.live_connection().1)
         .request_check(
             "cmd-check".to_string(),
             CheckRequestInput {
@@ -186,6 +188,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
     assert_eq!(control.shown_mode, PermissionMode::AskFirst);
     let workspace = home.path().join("workspace");
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create(
             "cmd-project".to_string(),
             CreateProjectInput {
@@ -204,6 +207,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
         )
     });
     handle
+        .for_identity(handle.live_connection().1)
         .start_create_thread(
             "cmd-thread".to_string(),
             CreateThreadInput {
@@ -234,6 +238,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
     assert_eq!(reply.thread_id, THREAD_ID);
     assert_eq!(reply.projection["thread"]["model"], "other");
     handle
+        .for_identity(handle.live_connection().1)
         .set_thread(Some(THREAD_ID.to_string()))
         .expect("subscribe thread");
     wait_event(&handle, &mut events, |event| {
@@ -247,6 +252,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
         )
     });
     handle
+        .for_identity(handle.live_connection().1)
         .start_set_thread_permission_mode(
             "cmd-mode".to_string(),
             SetThreadPermissionModeInput {
@@ -280,6 +286,7 @@ fn real_server_chooser_reads_three_modes_sets_mode_and_sends() {
         )
     });
     handle
+        .for_identity(handle.live_connection().1)
         .start_send_message(
             "cmd-send".to_string(),
             SendMessageInput {

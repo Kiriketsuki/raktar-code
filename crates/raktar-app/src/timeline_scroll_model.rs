@@ -58,6 +58,8 @@ pub struct RowHeightTable {
     ids: Vec<String>,
     slots: Vec<Option<f32>>,
     known: HashMap<String, f32>,
+    known_sum_bit: Vec<f64>,
+    known_count_bit: Vec<u32>,
     known_sum: f64,
     known_count: usize,
 }
@@ -71,6 +73,8 @@ impl RowHeightTable {
         self.ids.clear();
         self.slots.clear();
         self.known.clear();
+        self.known_sum_bit.clear();
+        self.known_count_bit.clear();
         self.known_sum = 0.0;
         self.known_count = 0;
     }
@@ -98,9 +102,12 @@ impl RowHeightTable {
             }
             slots.push(height);
         }
+        let (sum_bit, count_bit) = build_bits(&slots);
         self.ids = next_ids;
         self.slots = slots;
         self.known = next_known;
+        self.known_sum_bit = sum_bit;
+        self.known_count_bit = count_bit;
         self.known_sum = known_sum;
         self.known_count = known_count;
     }
@@ -117,10 +124,26 @@ impl RowHeightTable {
             if (old - height).abs() <= ROW_HEIGHT_CHANGE_EPSILON {
                 return false;
             }
-            self.known_sum += f64::from(height) - f64::from(old);
+            let delta = f64::from(height) - f64::from(old);
+            self.known_sum += delta;
+            bit_add(
+                &mut self.known_sum_bit,
+                &mut self.known_count_bit,
+                index,
+                delta,
+                0,
+            );
         } else {
-            self.known_sum += f64::from(height);
+            let delta = f64::from(height);
+            self.known_sum += delta;
             self.known_count = self.known_count.saturating_add(1);
+            bit_add(
+                &mut self.known_sum_bit,
+                &mut self.known_count_bit,
+                index,
+                delta,
+                1,
+            );
         }
         *slot = Some(height);
         self.known.insert(id.clone(), height);
@@ -169,10 +192,10 @@ impl RowHeightTable {
     ) -> f32 {
         let avg = self.average_height();
         let clamped_top = top_index.min(self.slots.len());
-        let mut above = 0.0_f64;
-        for slot in self.slots.iter().take(clamped_top) {
-            above += f64::from(slot.unwrap_or(avg));
-        }
+        let (known_above, known_count_above) =
+            bit_sum(&self.known_sum_bit, &self.known_count_bit, clamped_top);
+        let unknown_above = clamped_top.saturating_sub(known_count_above as usize);
+        let mut above = known_above + unknown_above as f64 * f64::from(avg);
         if clamped_top < self.slots.len() {
             let offset = sanitize_non_negative(top_offset_px);
             let real_h = top_measured_height
@@ -519,6 +542,55 @@ impl TimelineDragModel {
         self.upper_rearm_needed = true;
         true
     }
+}
+
+fn bit_add(sum_bit: &mut [f64], count_bit: &mut [u32], index: usize, sum: f64, count: u32) {
+    let mut i = index.saturating_add(1);
+    while let Some(s) = sum_bit.get_mut(i) {
+        *s += sum;
+        if let Some(c) = count_bit.get_mut(i) {
+            *c = c.saturating_add(count);
+        }
+        i = i.saturating_add(i.isolate_lowest_one());
+    }
+}
+
+fn bit_sum(sum_bit: &[f64], count_bit: &[u32], count: usize) -> (f64, u32) {
+    let (mut sum, mut seen) = (0.0_f64, 0_u32);
+    let mut i = count.min(sum_bit.len().saturating_sub(1));
+    while i > 0 {
+        sum += sum_bit.get(i).copied().unwrap_or(0.0);
+        seen = seen.saturating_add(count_bit.get(i).copied().unwrap_or(0));
+        i &= i.saturating_sub(1);
+    }
+    (sum, seen)
+}
+
+fn build_bits(slots: &[Option<f32>]) -> (Vec<f64>, Vec<u32>) {
+    let size = slots.len().saturating_add(1);
+    let (mut sum_bit, mut count_bit) = (vec![0.0_f64; size], vec![0_u32; size]);
+    for (idx, slot) in slots.iter().enumerate() {
+        if let Some(value) = *slot
+            && let (Some(s), Some(c)) = (sum_bit.get_mut(idx + 1), count_bit.get_mut(idx + 1))
+        {
+            *s += f64::from(value);
+            *c = c.saturating_add(1);
+        }
+    }
+    for i in 1..=slots.len() {
+        let parent = i.saturating_add(i.isolate_lowest_one());
+        let (s, c) = (
+            sum_bit.get(i).copied().unwrap_or(0.0),
+            count_bit.get(i).copied().unwrap_or(0),
+        );
+        if let Some(ps) = sum_bit.get_mut(parent) {
+            *ps += s;
+        }
+        if let Some(pc) = count_bit.get_mut(parent) {
+            *pc = pc.saturating_add(c);
+        }
+    }
+    (sum_bit, count_bit)
 }
 
 #[cfg(test)]

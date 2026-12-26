@@ -51,8 +51,19 @@ impl ConnectionClient {
         folder: &str,
         file_path: &str,
     ) -> Result<FileContentResult, ClientError> {
+        self.read_file_content_with_identity(None, folder, file_path)
+            .await
+    }
+
+    pub(crate) async fn read_file_content_with_identity(
+        &self,
+        expected_identity: Option<String>,
+        folder: &str,
+        file_path: &str,
+    ) -> Result<FileContentResult, ClientError> {
         let reply = self
-            .read_route(
+            .read_route_with_identity(
+                expected_identity,
                 FILE_CONTENT_PATH,
                 REQUEST_ID,
                 FILE_CONTENT_READ,

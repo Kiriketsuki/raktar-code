@@ -135,6 +135,7 @@ fn open_thread_window(cx: &mut TestAppContext) -> (gpui::AnyWindowHandle, Visual
         failure: None,
         retry_delay: None,
         identity: Some(ENV_ID.to_string()),
+        address_generation: 0,
     });
     let catalog = CatalogData {
         phase: CatalogPhase::Live,

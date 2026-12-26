@@ -142,6 +142,7 @@ fn start_and_seed_real_server(
 
 fn seed_project_and_thread(shell: &ShellHandle, events: &mut Vec<ShellEvent>, workspace: &Path) {
     shell
+        .for_identity(shell.live_connection().1)
         .start_project_create(
             CMD_PROJECT.to_string(),
             CreateProjectInput {
@@ -160,6 +161,7 @@ fn seed_project_and_thread(shell: &ShellHandle, events: &mut Vec<ShellEvent>, wo
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .start_create_thread(
             CMD_THREAD.to_string(),
             CreateThreadInput {
@@ -182,6 +184,7 @@ fn seed_project_and_thread(shell: &ShellHandle, events: &mut Vec<ShellEvent>, wo
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .set_thread(Some(THREAD_ID.to_string()))
         .expect("subscribe thread");
     wait_shell_event(shell, events, "live catalog", |event| {

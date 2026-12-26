@@ -24,17 +24,18 @@ use crate::connection::ConnectionClient;
 use crate::error::ClientError;
 
 const REDACTED_DEBUG: &str = "[redacted]";
-const BAD_PROJECT_REPLY: &str = "the project create reply is not valid";
-const BAD_THREAD_REPLY: &str = "the create thread reply is not valid";
-const BAD_SEND_REPLY: &str = "the send message reply is not valid";
-const BAD_STOP_REPLY: &str = "the stop thread reply is not valid";
-const BAD_EMERGENCY_STOP_REPLY: &str = "the emergency stop reply is not valid";
-const BAD_PERMISSION_MODE_REPLY: &str = "the set thread permission mode reply is not valid";
-const BAD_VISIT_REPLY: &str = "the visit thread reply is not valid";
-const BAD_MARK_UNREAD_REPLY: &str = "the mark thread unread reply is not valid";
-const BAD_SETTINGS_REPLY: &str = "the local agent settings update reply is not valid";
-const BAD_CHECK_REPLY: &str = "the check request reply is not valid";
-const BAD_ANSWER_REPLY: &str = "the answer approval request reply is not valid";
+pub(crate) const BAD_PROJECT_REPLY: &str = "the project create reply is not valid";
+pub(crate) const BAD_THREAD_REPLY: &str = "the create thread reply is not valid";
+pub(crate) const BAD_SEND_REPLY: &str = "the send message reply is not valid";
+pub(crate) const BAD_STOP_REPLY: &str = "the stop thread reply is not valid";
+pub(crate) const BAD_EMERGENCY_STOP_REPLY: &str = "the emergency stop reply is not valid";
+pub(crate) const BAD_PERMISSION_MODE_REPLY: &str =
+    "the set thread permission mode reply is not valid";
+pub(crate) const BAD_VISIT_REPLY: &str = "the visit thread reply is not valid";
+pub(crate) const BAD_MARK_UNREAD_REPLY: &str = "the mark thread unread reply is not valid";
+pub(crate) const BAD_SETTINGS_REPLY: &str = "the local agent settings update reply is not valid";
+pub(crate) const BAD_CHECK_REPLY: &str = "the check request reply is not valid";
+pub(crate) const BAD_ANSWER_REPLY: &str = "the answer approval request reply is not valid";
 
 /// Input of the create project call of spec 07.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -584,7 +585,7 @@ impl ConnectionClient {
     }
 }
 
-fn project_create_payload(input: &CreateProjectInput) -> Value {
+pub(crate) fn project_create_payload(input: &CreateProjectInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_PROJECT_ID, &input.project_id);
     insert_text(&mut payload, PAYLOAD_FIELD_TITLE, &input.title);
@@ -600,7 +601,7 @@ fn project_create_payload(input: &CreateProjectInput) -> Value {
     Value::Object(payload)
 }
 
-fn create_thread_payload(input: &CreateThreadInput) -> Value {
+pub(crate) fn create_thread_payload(input: &CreateThreadInput) -> Value {
     let mut payload = Map::new();
     if let Some(thread_id) = &input.thread_id {
         insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, thread_id);
@@ -637,7 +638,7 @@ fn first_message_payload(message: &CreateThreadMessage) -> Value {
     Value::Object(payload)
 }
 
-fn send_message_payload(input: &SendMessageInput) -> Value {
+pub(crate) fn send_message_payload(input: &SendMessageInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_MESSAGE_ID, &input.message_id);
@@ -650,13 +651,13 @@ fn send_message_payload(input: &SendMessageInput) -> Value {
     Value::Object(payload)
 }
 
-fn stop_thread_payload(input: &StopThreadInput) -> Value {
+pub(crate) fn stop_thread_payload(input: &StopThreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     Value::Object(payload)
 }
 
-fn emergency_stop_payload(input: &EmergencyStopInput) -> Value {
+pub(crate) fn emergency_stop_payload(input: &EmergencyStopInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     if let Some(run_id) = &input.run_id {
@@ -665,7 +666,7 @@ fn emergency_stop_payload(input: &EmergencyStopInput) -> Value {
     Value::Object(payload)
 }
 
-fn set_thread_permission_mode_payload(input: &SetThreadPermissionModeInput) -> Value {
+pub(crate) fn set_thread_permission_mode_payload(input: &SetThreadPermissionModeInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(
@@ -676,20 +677,20 @@ fn set_thread_permission_mode_payload(input: &SetThreadPermissionModeInput) -> V
     Value::Object(payload)
 }
 
-fn visit_thread_payload(input: &VisitThreadInput) -> Value {
+pub(crate) fn visit_thread_payload(input: &VisitThreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_VISIT_TIME, &input.visit_time);
     Value::Object(payload)
 }
 
-fn mark_thread_unread_payload(input: &MarkThreadUnreadInput) -> Value {
+pub(crate) fn mark_thread_unread_payload(input: &MarkThreadUnreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     Value::Object(payload)
 }
 
-fn answer_approval_request_payload(input: &AnswerApprovalRequestInput) -> Value {
+pub(crate) fn answer_approval_request_payload(input: &AnswerApprovalRequestInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_REQUEST_ID, &input.request_id);
@@ -701,7 +702,7 @@ fn answer_approval_request_payload(input: &AnswerApprovalRequestInput) -> Value 
     Value::Object(payload)
 }
 
-fn local_agent_settings_payload(input: &LocalAgentSettingsUpdate) -> Value {
+pub(crate) fn local_agent_settings_payload(input: &LocalAgentSettingsUpdate) -> Value {
     let mut payload = Map::new();
     payload.insert(
         PAYLOAD_FIELD_ENABLED.to_string(),
@@ -749,7 +750,7 @@ fn local_agent_variable_payload(variable: &LocalAgentVariable) -> Value {
     Value::Object(payload)
 }
 
-fn check_request_payload(input: &CheckRequestInput) -> Value {
+pub(crate) fn check_request_payload(input: &CheckRequestInput) -> Value {
     let mut payload = Map::new();
     if let Some(provider_id) = &input.provider_id {
         insert_text(&mut payload, PAYLOAD_FIELD_PROVIDER_ID, provider_id);

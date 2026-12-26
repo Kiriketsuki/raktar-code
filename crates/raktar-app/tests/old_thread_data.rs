@@ -250,6 +250,7 @@ fn open_thread_and_wait_live(
     });
     support::activate(visual);
     shell
+        .for_identity(shell.live_connection().1)
         .set_thread(Some(THREAD_ID.to_string()))
         .expect("set shell thread");
     wait_shell_on_window(shell, visual, window, started, "thread live", |vis, win| {
@@ -311,6 +312,7 @@ fn connect_window_on_a(
 
 fn delete_thread_on_shell_and_capture(shell: &ShellHandle) -> ThreadData {
     shell
+        .for_identity(shell.live_connection().1)
         .start_delete_thread(
             CMD_DELETE_A.to_string(),
             DeleteThreadInput {

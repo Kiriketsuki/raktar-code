@@ -93,6 +93,7 @@ impl ApprovalAnswerPort for SharedShell {
     fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_approval_answer(call.command_id, call.input)
                 .map_err(|error| error.message().to_string())
         })
@@ -103,6 +104,7 @@ impl SendMessageCall for SharedShell {
     fn start_send_message(&self, command_id: String, input: SendMessageInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(command_id, input)
                 .expect("start send message");
         });
@@ -185,6 +187,7 @@ pub fn configure_fake_agent(
     };
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_local_agent_settings_update(CMD_SETTINGS.to_string(), update)
             .expect("start settings update");
     });
@@ -201,6 +204,7 @@ fn request_first_model(shell: &SharedShell, events: &mut Vec<ShellEvent>) -> Str
     };
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .request_check(CMD_CHECK.to_string(), check)
             .expect("request check");
     });
@@ -237,6 +241,7 @@ pub fn create_project_and_thread(
     };
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_project_create(CMD_PROJECT.to_string(), project)
             .expect("create project");
     });
@@ -256,6 +261,7 @@ pub fn create_project_and_thread(
     };
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_create_thread(CMD_THREAD.to_string(), thread)
             .expect("create thread");
     });
@@ -265,6 +271,7 @@ pub fn create_project_and_thread(
     });
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(spec.thread_id.to_string()))
             .expect("subscribe thread");
     });

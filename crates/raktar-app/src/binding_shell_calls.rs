@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
-use raktar_client::{BindingReply, BindingRule, ClientError, ConnectionClient};
+use raktar_client::{BindingReply, BindingRule, ClientError};
 use raktar_wire::{
     KEYBOARD_BINDING_RESET, KEYBOARD_BINDING_SAVE, PAYLOAD_FIELD_BINDING,
     PAYLOAD_FIELD_DEFAULT_BINDING, PAYLOAD_FIELD_REPLACED_BINDING,
@@ -11,8 +11,10 @@ use serde_json::{Map, Value};
 
 use crate::app_lifecycle::with_shell;
 use crate::command_runner::CommandRunner;
+use crate::shell_call_client::ShellCallClient;
 use crate::shell_connection::LocalConnectionShell;
-use crate::shell_runner::{ShellCommand, ShellEvent, ShellHandle, ShellWorkerError};
+use crate::shell_runner::{ShellEvent, ShellWorkerError};
+use crate::shell_targeted::{TargetedShellCommand, TargetedShellHandle};
 
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
 const BAD_BINDING_RULE_MESSAGE: &str = "the binding rule could not be encoded";
@@ -40,6 +42,7 @@ pub(crate) fn run_binding_shell_command(
     save_calls: &mut BindingSaveCalls,
     reset_calls: &mut BindingResetCalls,
     shell: &LocalConnectionShell,
+    expected_identity: Option<String>,
     events: &Sender<ShellEvent>,
 ) {
     match command {
@@ -50,6 +53,7 @@ pub(crate) fn run_binding_shell_command(
         } => start_binding_save_call(
             save_calls,
             shell,
+            expected_identity,
             events,
             command_id,
             binding,
@@ -62,6 +66,7 @@ pub(crate) fn run_binding_shell_command(
         } => start_binding_reset_call(
             reset_calls,
             shell,
+            expected_identity,
             events,
             command_id,
             default_binding,
@@ -70,7 +75,7 @@ pub(crate) fn run_binding_shell_command(
     }
 }
 
-impl ShellHandle {
+impl TargetedShellHandle<'_> {
     pub fn start_keyboard_binding_save(
         &self,
         command_id: String,
@@ -82,7 +87,7 @@ impl ShellHandle {
             binding,
             replaced_binding,
         };
-        self.send_command(ShellCommand::KeyboardBinding(cmd))
+        self.send_action(TargetedShellCommand::KeyboardBinding(cmd))
     }
 
     pub fn start_keyboard_binding_reset(
@@ -96,7 +101,7 @@ impl ShellHandle {
             default_binding,
             replaced_binding,
         };
-        self.send_command(ShellCommand::KeyboardBinding(cmd))
+        self.send_action(TargetedShellCommand::KeyboardBinding(cmd))
     }
 }
 
@@ -125,12 +130,13 @@ pub(crate) fn start_keyboard_binding_reset(
 pub(crate) fn start_binding_save_call(
     calls: &mut BindingSaveCalls,
     shell: &LocalConnectionShell,
+    expected_identity: Option<String>,
     events: &Sender<ShellEvent>,
     command_id: String,
     binding: BindingRule,
     replaced_binding: Option<BindingRule>,
 ) {
-    let Some(client) = shell.client() else {
+    let Some(client) = shell.call_client(expected_identity) else {
         emit_save(
             events,
             command_id,
@@ -147,12 +153,13 @@ pub(crate) fn start_binding_save_call(
 pub(crate) fn start_binding_reset_call(
     calls: &mut BindingResetCalls,
     shell: &LocalConnectionShell,
+    expected_identity: Option<String>,
     events: &Sender<ShellEvent>,
     command_id: String,
     default_binding: BindingRule,
     replaced_binding: BindingRule,
 ) {
-    let Some(client) = shell.client() else {
+    let Some(client) = shell.call_client(expected_identity) else {
         emit_reset(
             events,
             command_id,
@@ -180,7 +187,7 @@ pub(crate) fn poll_binding_calls(
 }
 
 async fn send_save_binding(
-    client: &ConnectionClient,
+    client: &ShellCallClient,
     command_id: &str,
     binding: &BindingRule,
     replaced_binding: Option<&BindingRule>,
@@ -200,7 +207,7 @@ async fn send_save_binding(
 }
 
 async fn send_reset_binding(
-    client: &ConnectionClient,
+    client: &ShellCallClient,
     command_id: &str,
     default_binding: &BindingRule,
     replaced_binding: &BindingRule,

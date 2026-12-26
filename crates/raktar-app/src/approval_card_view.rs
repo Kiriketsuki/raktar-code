@@ -26,7 +26,7 @@ use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y, code_font,
+    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
 };
 use crate::timeline_model::{
     APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
@@ -104,7 +104,7 @@ fn cached_slot(
     window: &Window,
 ) -> Rc<CachedApprovalText> {
     let font = match slot {
-        TextSlot::Detail => code_font(),
+        TextSlot::Detail => context.code_font.clone(),
         TextSlot::Reason => window.text_style().font(),
     };
     let measure = TextMeasure {

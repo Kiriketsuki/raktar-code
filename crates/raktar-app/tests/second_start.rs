@@ -49,16 +49,25 @@ struct TestChild {
 
 impl TestChild {
     fn spawn(home: &Path, role: &str) -> Self {
+        Self::spawn_with_token(home, role, None)
+    }
+
+    fn spawn_with_token(home: &Path, role: &str, token: Option<&str>) -> Self {
         let executable = std::env::current_exe().expect("current test executable");
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .arg("--child")
             .arg(role)
             .arg(home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn test child");
+            .stderr(Stdio::null());
+        if let Some(value) = token {
+            command.env("XDG_ACTIVATION_TOKEN", value);
+        } else {
+            command.env_remove("XDG_ACTIVATION_TOKEN");
+        }
+        let mut child = command.spawn().expect("spawn test child");
         let stdout = child.stdout.take().expect("child stdout pipe");
         let stdin = child.stdin.take();
         let (sender, lines) = mpsc::channel();
@@ -137,6 +146,7 @@ fn main() {
 fn run_child(role: &str, home: PathBuf) {
     match role {
         "responder" => run_responder(home),
+        "token-responder" => run_token_responder(home),
         "hung" => run_hung(home),
         "closing" => run_closing(home),
         "start" => run_start(home),
@@ -148,6 +158,26 @@ fn run_responder(home: PathBuf) {
     let guard = first_guard(&home);
     print_line("first");
     serve_requests(guard);
+    wait_for_stdin_end();
+}
+
+fn run_token_responder(home: PathBuf) {
+    let mut guard = first_guard(&home);
+    print_line("first");
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while Instant::now() < deadline {
+        if let Some(token) = guard.poll_show_request_with_token() {
+            match token {
+                Some(tok) if tok.as_str() == "test-wayland-token-750" => {
+                    print_line("token:matched");
+                }
+                Some(_) => print_line("token:wrong"),
+                None => print_line("token:none"),
+            }
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
     wait_for_stdin_end();
 }
 
@@ -252,10 +282,28 @@ fn print_line(line: &str) {
 
 fn run_tests() {
     b57_second_start_answers_and_exits();
+    b57_second_start_passes_and_clears_activation_token();
     b57_b58_two_starts_at_same_moment_leave_one_first();
     b57_start_after_forced_end_opens();
     b58_closing_app_frees_both_locks_in_time();
     b58_hung_app_shows_error_after_deadline();
+}
+
+fn b57_second_start_passes_and_clears_activation_token() {
+    let home = TempFolder::new("token-pass");
+    let mut first = TestChild::spawn(&home.path, "token-responder");
+    assert_eq!(first.read_line(WAIT_LIMIT), "first");
+    let mut second =
+        TestChild::spawn_with_token(&home.path, "start", Some("test-wayland-token-750"));
+    assert_eq!(second.read_line(WAIT_LIMIT), "second");
+    assert!(second.wait_exit(WAIT_LIMIT).success());
+    let expected = if cfg!(target_os = "linux") {
+        "token:matched"
+    } else {
+        "token:none"
+    };
+    assert_eq!(first.read_line(WAIT_LIMIT), expected);
+    assert_no_token_files(&home.path);
 }
 
 fn b57_second_start_answers_and_exits() {
@@ -303,11 +351,30 @@ fn b58_hung_app_shows_error_after_deadline() {
     let mut hung = TestChild::spawn(&home.path, "hung");
     assert_eq!(hung.read_line(WAIT_LIMIT), "hung");
     let hung_pid = hung.pid();
-    let mut second = TestChild::spawn(&home.path, "start");
+    let mut second =
+        TestChild::spawn_with_token(&home.path, "start", Some("timeout-wayland-token-750"));
     let line = second.read_line(LATE_WAIT_LIMIT);
     assert!(line.starts_with("timeout:"), "got {line}");
     assert!(line.contains(&hung_pid.to_string()), "{line}");
     assert!(line.contains(&HUNG_PORT.to_string()), "{line}");
+    assert!(second.wait_exit(WAIT_LIMIT).success());
+    assert_no_token_files(&home.path);
+}
+
+fn assert_no_token_files(home: &Path) {
+    assert!(
+        fs::symlink_metadata(home.join(second_start::SHOW_TOKEN_FILE)).is_err(),
+        "second-start.token must be gone"
+    );
+    let temp_prefix = format!("{}.", second_start::SHOW_TOKEN_FILE);
+    for entry in fs::read_dir(home).expect("read home").flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with(&temp_prefix),
+            "leftover temp token file {name}"
+        );
+    }
 }
 
 fn wait_for_lock_pid(home: &Path, process_id: u32, timeout: Duration) -> bool {

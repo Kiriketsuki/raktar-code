@@ -68,8 +68,8 @@ const EMPTY_TEXT: &str = "";
 /// Click closure of one diff control.
 pub type DiffClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-pub fn diff_line_font() -> Font {
-    theme::code_font()
+pub fn diff_line_font(cx: &App) -> Font {
+    theme::code_font(cx)
 }
 
 /// Virtual list states shared across renders of one diff view.
@@ -151,12 +151,13 @@ enum SplitSide {
 }
 
 #[derive(Clone, Copy)]
-struct RowCtx {
+struct RowCtx<'a> {
     theme: Theme,
     index: usize,
     count: usize,
     wrap: bool,
     lang: CodeLanguage,
+    font: &'a Font,
 }
 
 struct ListSpec {
@@ -525,35 +526,40 @@ fn render_rows<F>(
     make: F,
 ) -> AnyElement
 where
-    F: Fn(RowCtx) -> AnyElement + 'static,
+    F: Fn(RowCtx<'_>) -> AnyElement + 'static,
 {
     if spec.count == EMPTY_ROWS {
         return div().into_any_element();
     }
     let (t, wrap, count, lang) = (*theme, diff.wrap_on, spec.count, spec.lang);
-    let at = move |index| {
-        make(RowCtx {
+    let at = move |index, cx: &App| {
+        let font = diff_line_font(cx);
+        let ctx = RowCtx {
             theme: t,
             index,
             count,
             wrap,
             lang,
-        })
+            font: &font,
+        };
+        make(ctx)
     };
     if wrap {
-        return list(h.lists.wrapped.clone(), move |i, _, _| at(i))
+        return list(h.lists.wrapped.clone(), move |i, _, cx| at(i, cx))
             .flex_1()
             .w_full()
             .into_any_element();
     }
     let handle = h.lists.plain.clone();
-    uniform_list(spec.id, count, move |range, _, _| range.map(&at).collect())
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(spec.longest)
-        .track_scroll(&handle)
-        .h_full()
-        .w_full()
-        .into_any_element()
+    uniform_list(spec.id, count, move |range, _, cx| {
+        range.map(|i| at(i, cx)).collect()
+    })
+    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+    .with_width_from_item(spec.longest)
+    .track_scroll(&handle)
+    .h_full()
+    .w_full()
+    .into_any_element()
 }
 
 fn render_hunks(
@@ -594,19 +600,19 @@ fn render_hunks(
     lines_box(diff.display_path(), lines)
 }
 
-fn row_shell(id: (&'static str, usize), bg: u32, fg: u32) -> Stateful<Div> {
+fn row_shell(id: (&'static str, usize), bg: u32, fg: u32, font: Font) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .flex_row()
         .min_h(px(DIFF_LINE_HEIGHT))
         .bg(rgb(bg))
-        .font(diff_line_font())
+        .font(font)
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(fg))
 }
 
-fn finish_row(row: Stateful<Div>, ctx: RowCtx) -> AnyElement {
+fn finish_row(row: Stateful<Div>, ctx: RowCtx<'_>) -> AnyElement {
     let sized = if ctx.wrap {
         row.w_full()
     } else {
@@ -622,7 +628,7 @@ fn finish_row(row: Stateful<Div>, ctx: RowCtx) -> AnyElement {
     sel.into_any_element()
 }
 
-fn unified_row(ctx: RowCtx, row: &DiffUnifiedRow) -> AnyElement {
+fn unified_row(ctx: RowCtx<'_>, row: &DiffUnifiedRow) -> AnyElement {
     let (id, p) = (("file-diff-unified-row", ctx.index), ctx.theme.palette);
     match row {
         DiffUnifiedRow::HunkHeader(s) => banner_row(ctx, id, s, p.diff_hunk_background),
@@ -635,7 +641,7 @@ fn unified_row(ctx: RowCtx, row: &DiffUnifiedRow) -> AnyElement {
         } => {
             let (bg, sign, sc) = line_colors(&ctx.theme, *kind);
             finish_row(
-                row_shell(id, bg, p.foreground)
+                row_shell(id, bg, p.foreground, ctx.font.clone())
                     .items_start()
                     .child(num_cell(&ctx.theme, *old_number))
                     .child(num_cell(&ctx.theme, *new_number))
@@ -647,13 +653,13 @@ fn unified_row(ctx: RowCtx, row: &DiffUnifiedRow) -> AnyElement {
     }
 }
 
-fn split_row(ctx: RowCtx, row: &DiffSplitRow) -> AnyElement {
+fn split_row(ctx: RowCtx<'_>, row: &DiffSplitRow) -> AnyElement {
     let (id, p) = (("file-diff-split-row", ctx.index), ctx.theme.palette);
     match row {
         DiffSplitRow::HunkHeader(s) => banner_row(ctx, id, s, p.diff_hunk_background),
         DiffSplitRow::Note(s) => banner_row(ctx, id, s, p.code_background),
         DiffSplitRow::Pair { left, right } => finish_row(
-            row_shell(id, p.code_background, p.foreground)
+            row_shell(id, p.code_background, p.foreground, ctx.font.clone())
                 .items_stretch()
                 .child(split_pane(ctx, SplitSide::Left, left.as_ref()))
                 .child(split_pane(ctx, SplitSide::Right, right.as_ref())),
@@ -662,26 +668,24 @@ fn split_row(ctx: RowCtx, row: &DiffSplitRow) -> AnyElement {
     }
 }
 
-fn split_pane(ctx: RowCtx, column: SplitSide, side: Option<&DiffSideLine>) -> Stateful<Div> {
+fn split_pane(ctx: RowCtx<'_>, column: SplitSide, side: Option<&DiffSideLine>) -> Stateful<Div> {
     let (id_p, txt_p, border) = match column {
         SplitSide::Left => ("file-diff-split-left", "file-diff-split-left-text", true),
         SplitSide::Right => ("file-diff-split-right", "file-diff-split-right-text", false),
     };
     let p = ctx.theme.palette;
-    let (bg, sign, sc, num, txt) = side.map_or(
-        (
-            p.code_background,
-            SIGN_CONTEXT,
-            p.muted_foreground,
-            None,
-            EMPTY_TEXT,
-        ),
-        |l| {
-            let (lbg, ls, lsc) = line_colors(&ctx.theme, l.kind);
-            (lbg, ls, lsc, l.number, l.text.as_str())
-        },
+    let empty = (
+        p.code_background,
+        SIGN_CONTEXT,
+        p.muted_foreground,
+        None,
+        EMPTY_TEXT,
     );
-    let mut el = row_shell((id_p, ctx.index), bg, p.foreground).items_start();
+    let (bg, sign, sc, num, txt) = side.map_or(empty, |l| {
+        let (lbg, ls, lsc) = line_colors(&ctx.theme, l.kind);
+        (lbg, ls, lsc, l.number, l.text.as_str())
+    });
+    let mut el = row_shell((id_p, ctx.index), bg, p.foreground, ctx.font.clone()).items_start();
     el = if ctx.wrap {
         el.flex_1().min_w(px(ZERO))
     } else {
@@ -695,30 +699,24 @@ fn split_pane(ctx: RowCtx, column: SplitSide, side: Option<&DiffSideLine>) -> St
         .child(code_cell(ctx, (txt_p, ctx.index), txt))
 }
 
-fn raw_row(ctx: RowCtx, text: &str) -> AnyElement {
-    let (num, p) = (
-        u32::try_from(ctx.index.saturating_add(ONE_ROW)).ok(),
-        ctx.theme.palette,
-    );
+fn raw_row(ctx: RowCtx<'_>, text: &str) -> AnyElement {
+    let num = u32::try_from(ctx.index.saturating_add(ONE_ROW)).ok();
+    let (id, p) = (("file-diff-raw-row", ctx.index), ctx.theme.palette);
     finish_row(
-        row_shell(
-            ("file-diff-raw-row", ctx.index),
-            p.code_background,
-            p.foreground,
-        )
-        .items_start()
-        .child(num_cell(&ctx.theme, num))
-        .child(code_cell(ctx, ("file-diff-raw-text", ctx.index), text)),
+        row_shell(id, p.code_background, p.foreground, ctx.font.clone())
+            .items_start()
+            .child(num_cell(&ctx.theme, num))
+            .child(code_cell(ctx, ("file-diff-raw-text", ctx.index), text)),
         ctx,
     )
 }
 
-fn banner_row(ctx: RowCtx, id: (&'static str, usize), text: &str, bg: u32) -> AnyElement {
+fn banner_row(ctx: RowCtx<'_>, id: (&'static str, usize), text: &str, bg: u32) -> AnyElement {
     let label = SharedString::from(text.to_string());
     let cell = wrap_el(div().id(("file-diff-banner-text", ctx.index)), ctx.wrap);
     let text_el = as_accessible_label(cell, label.clone()).child(label);
     finish_row(
-        row_shell(id, bg, ctx.theme.palette.muted_foreground)
+        row_shell(id, bg, ctx.theme.palette.muted_foreground, ctx.font.clone())
             .items_start()
             .px(px(CONTENT_GAP))
             .child(text_el),
@@ -747,7 +745,7 @@ fn sign_cell(sign: &'static str, color: u32) -> Div {
         .child(sign)
 }
 
-fn code_cell(ctx: RowCtx, id: (&'static str, usize), text: &str) -> Stateful<Div> {
+fn code_cell(ctx: RowCtx<'_>, id: (&'static str, usize), text: &str) -> Stateful<Div> {
     let (label, styled) = highlighted_text(&ctx.theme, ctx.lang, text);
     let mut cell = wrap_el(div().id(id), ctx.wrap);
     if !label.is_empty() {

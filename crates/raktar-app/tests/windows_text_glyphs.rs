@@ -176,7 +176,7 @@ fn mixed_test_fonts() -> [Font; 4] {
         Font::default(),
         Font::default().bold(),
         Font::default().italic(),
-        theme::code_font(),
+        theme::default_code_font(),
     ]
 }
 
@@ -210,7 +210,7 @@ fn check_mixed_line_for_font(text_system: &WindowTextSystem, font: Font) -> Resu
 
 fn font_for_style(style: SpanStyle) -> Font {
     let mut font = if style.code {
-        theme::code_font()
+        theme::default_code_font()
     } else {
         Font::default()
     };
@@ -246,7 +246,7 @@ fn collect_block_lines(blocks: &[Block], out: &mut Vec<(String, Font)>) {
                 collect_span_lines(spans, out);
             }
             Block::CodeBlock(code_block) => {
-                push_non_empty_lines(&code_block.code, &theme::code_font(), out);
+                push_non_empty_lines(&code_block.code, &theme::default_code_font(), out);
             }
             Block::Quote(inner) => collect_block_lines(inner, out),
             Block::List(list) => {

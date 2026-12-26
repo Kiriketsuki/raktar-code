@@ -97,6 +97,7 @@ mod first_send_host;
 pub mod first_send_texts;
 mod focus_return;
 pub mod fold_texts;
+pub mod font_choice;
 pub mod home_route;
 pub mod home_view;
 mod item_kinds;
@@ -190,6 +191,7 @@ pub mod scroll_bar_view;
 pub mod scroll_keys_model;
 pub mod second_start;
 mod second_start_rule;
+mod second_start_token;
 #[cfg(test)]
 mod selected_text_color_tests;
 pub mod send_machine;
@@ -295,6 +297,8 @@ pub(crate) mod work_panel_controller;
 pub mod work_panel_model;
 pub mod work_panel_texts;
 pub mod work_panel_view;
+pub mod x11_held_key;
+pub mod x11_held_key_rule;
 
 pub use app_log_writer::log_event;
 pub use open_parts_state::{OpenPartsState, escape_is_free};

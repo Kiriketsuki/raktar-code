@@ -11,8 +11,9 @@ use raktar_app::texts::APP_ID;
 use serde_json::Value;
 
 use crate::backend_proc::{
-    find_sway_node, kill_and_reap_bounded, parse_x11_pid, parse_xwininfo, process_alive,
-    wait_child_bounded, x11_active_window_matches, x11_has_real_name,
+    find_sway_node, kill_and_reap_bounded, parse_x11_active_window_id, parse_x11_pid,
+    parse_xwininfo, process_alive, wait_child_bounded, x11_active_window_matches,
+    x11_has_real_name,
 };
 use crate::image::WindowRect;
 use crate::load_png;
@@ -93,6 +94,14 @@ impl DisplayBackend {
         self.cfg.kind
     }
 
+    pub fn wayland_display(&self) -> Option<&str> {
+        self.cfg.wayland_display.as_deref()
+    }
+
+    pub fn runtime_dir(&self) -> Option<&Path> {
+        self.cfg.runtime_dir.as_deref()
+    }
+
     /// True when find_window returns physical screenshot coordinates (X11 or labwc grim scan).
     pub fn uses_physical_rect(&self) -> bool {
         self.cfg.kind == BackendKind::X11 || self.cfg.sway_sock.is_none()
@@ -116,6 +125,7 @@ impl DisplayBackend {
         let mut cmd = Command::new(setsid_bin);
         cmd.arg(app_bin)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("XDG_ACTIVATION_TOKEN")
             .env("XDG_DATA_HOME", data_home)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
@@ -463,6 +473,16 @@ impl DisplayBackend {
         }
     }
 
+    /// Send a Wayland key sequence via wtype without calling compositor focus first.
+    pub fn send_wayland_key_raw(&self, args: &[&str]) -> Result<(), String> {
+        self.run_status("wtype", args, "wtype raw")
+    }
+
+    /// Run a command through swaymsg exec so sway attaches a real activation token.
+    pub fn run_swaymsg_exec(&self, command: &str) -> Result<(), String> {
+        self.run_status("swaymsg", &["--", "exec", command], "swaymsg exec")
+    }
+
     fn send_x11_key(&self, key: Key) -> Result<(), String> {
         let spec = match key {
             Key::Return => "Return",
@@ -617,13 +637,70 @@ impl DisplayBackend {
     pub fn close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
         match self.cfg.kind {
             BackendKind::X11 => self.send_key(win, pid, Key::AltF4),
+            BackendKind::Wayland => self.close_wayland_window(pid),
+        }
+    }
+
+    /// Close a window via WM_DELETE_WINDOW (`wmctrl -i -c` on X11) without sending Alt+F4.
+    pub fn request_close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
+        match self.cfg.kind {
+            BackendKind::X11 => {
+                self.run_checked_output("wmctrl", &["-i", "-c", &win.id], "wmctrl close")
+            }
+            BackendKind::Wayland => self.close_wayland_window(pid),
+        }
+    }
+
+    fn run_checked_output(&self, program: &str, args: &[&str], label: &str) -> Result<(), String> {
+        let out = self
+            .tool_cmd(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{label}: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err_text = String::from_utf8_lossy(&out.stderr);
+        let out_text = String::from_utf8_lossy(&out.stdout);
+        let detail = if !err_text.trim().is_empty() {
+            err_text.trim()
+        } else {
+            out_text.trim()
+        };
+        if detail.is_empty() {
+            Err(format!("{label} failed: {}", out.status))
+        } else {
+            Err(format!("{label} failed ({}): {detail}", out.status))
+        }
+    }
+
+    fn close_wayland_window(&self, pid: u32) -> Result<(), String> {
+        if self.cfg.sway_sock.is_some() {
+            let rule = format!("[pid={pid}] kill");
+            self.run_status("swaymsg", &[&rule], "swaymsg kill")
+        } else {
+            let filter = format!("app_id:{APP_ID}");
+            self.run_status("wlrctl", &["toplevel", "close", &filter], "wlrctl close")
+        }
+    }
+
+    pub fn active_window_id(&self) -> String {
+        match self.cfg.kind {
+            BackendKind::X11 => {
+                let root_active = self
+                    .tool_cmd("xprop")
+                    .args(["-root", "_NET_ACTIVE_WINDOW"])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default();
+                parse_x11_active_window_id(&root_active)
+            }
             BackendKind::Wayland => {
-                if self.cfg.sway_sock.is_some() {
-                    let rule = format!("[pid={pid}] kill");
-                    self.run_status("swaymsg", &[&rule], "swaymsg kill")
+                let filter = format!("app_id:{APP_ID}");
+                if self.wlrctl_find(&[&filter, "state:focused"]) {
+                    format!("{APP_ID}(focused)")
                 } else {
-                    let filter = format!("app_id:{APP_ID}");
-                    self.run_status("wlrctl", &["toplevel", "close", &filter], "wlrctl close")
+                    "unfocused".to_string()
                 }
             }
         }

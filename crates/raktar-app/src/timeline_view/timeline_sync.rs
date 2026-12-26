@@ -84,9 +84,21 @@ impl TimelineView {
             });
             self.apply_header_gap(header_gap);
         } else {
-            self.clear_pending_anchor_gap();
-            self.restore_or_follow(previous);
+            self.restore_place_or_reanchor_gap(previous);
         }
+    }
+
+    pub(super) fn restore_place_or_reanchor_gap(&mut self, previous: CapturedPlace) {
+        if !self.should_follow_end()
+            && self.pending_place.is_none()
+            && self.has_pending_anchor_gap()
+            && self.reanchor_pending_gap()
+        {
+            self.pinned_to_end = false;
+            return;
+        }
+        self.clear_pending_anchor_gap();
+        self.restore_or_follow(previous);
     }
 
     fn rebuild_row_entries(

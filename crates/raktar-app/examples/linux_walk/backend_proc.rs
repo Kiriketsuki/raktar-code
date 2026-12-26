@@ -1,7 +1,7 @@
 //! Process inspection, cleanup and X11/Sway output parsers for linux_walk.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ const TERM_WAIT: Duration = Duration::from_secs(3);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const CLEANUP_CHILD_WAIT: Duration = Duration::from_secs(5);
 const PROC_POLL: Duration = Duration::from_millis(100);
+const MAX_DIAGNOSTIC_THREADS: usize = 32;
 
 pub fn parse_xwininfo(text: &str) -> Result<WindowRect, String> {
     let mut x = None;
@@ -91,6 +92,83 @@ pub fn x11_active_window_matches(prop_text: &str, wid: &str) -> bool {
         .unwrap_or(prop_text);
     let first = rhs.split(',').next().unwrap_or_default();
     parse_x11_window_id(first) == Some(expected)
+}
+
+pub fn parse_x11_active_window_id(prop_text: &str) -> String {
+    let rhs = prop_text
+        .split_once('#')
+        .or_else(|| prop_text.split_once('='))
+        .map(|(_, value)| value)
+        .unwrap_or(prop_text);
+    let first = rhs.split(',').next().unwrap_or_default();
+    match parse_x11_window_id(first) {
+        Some(id) => format!("0x{id:x}"),
+        None => "none".to_string(),
+    }
+}
+
+pub fn parse_proc_status_state_and_threads(status_text: &str) -> (Option<String>, Option<String>) {
+    let mut state = None;
+    let mut threads = None;
+    for line in status_text.lines() {
+        if let Some(rest) = line.strip_prefix("State:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                state = Some(val.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("Threads:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                threads = Some(val.to_string());
+            }
+        }
+    }
+    (state, threads)
+}
+
+pub fn read_proc_close_diagnostics(pid: u32) -> String {
+    read_proc_close_diagnostics_in(Path::new("/proc"), pid)
+}
+
+pub fn read_proc_close_diagnostics_in(proc_root: &Path, pid: u32) -> String {
+    let pid_dir = proc_root.join(pid.to_string());
+    // Read only State and Threads from status and thread wchan files, never environ.
+    let status_text = fs::read_to_string(pid_dir.join("status")).ok();
+    let (state, threads) = status_text
+        .as_deref()
+        .map(parse_proc_status_state_and_threads)
+        .unwrap_or((None, None));
+    let state_str = state.as_deref().unwrap_or("unavailable");
+    let threads_str = threads.as_deref().unwrap_or("unavailable");
+    let wchans = read_thread_wchans(&pid_dir.join("task"));
+    format!("State={state_str} Threads={threads_str} wchan=[{wchans}]")
+}
+
+fn read_thread_wchans(task_dir: &Path) -> String {
+    let Ok(entries) = fs::read_dir(task_dir) else {
+        return "unavailable".to_string();
+    };
+    let mut tids: Vec<u32> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_string_lossy().parse::<u32>().ok())
+        .collect();
+    tids.sort_unstable();
+    let total = tids.len();
+    let mut items: Vec<String> = tids
+        .into_iter()
+        .take(MAX_DIAGNOSTIC_THREADS)
+        .map(|tid| {
+            let wchan_path = task_dir.join(tid.to_string()).join("wchan");
+            let raw = fs::read_to_string(wchan_path).unwrap_or_else(|_| "unavailable".to_string());
+            let trimmed = raw.trim();
+            let val = if trimmed.is_empty() { "empty" } else { trimmed };
+            format!("{tid}={val}")
+        })
+        .collect();
+    if total > MAX_DIAGNOSTIC_THREADS {
+        items.push(format!("+{}more", total - MAX_DIAGNOSTIC_THREADS));
+    }
+    items.join(",")
 }
 
 pub fn find_sway_node(val: &Value, pid: u32, app_id: &str) -> Option<WindowInfo> {

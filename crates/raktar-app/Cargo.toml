@@ -28,6 +28,8 @@ unicode-width = "0.2.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }
+raktar-wayland = { path = "../raktar-wayland" }
+raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raktar-win32 = { path = "../raktar-win32" }
@@ -55,6 +57,11 @@ test = true
 name = "linux_walk"
 path = "examples/linux_walk/main.rs"
 test = true
+
+[[example]]
+name = "x11_held_key_proof"
+path = "examples/x11_held_key_proof/main.rs"
+test = false
 
 [[test]]
 name = "app_log_crash"

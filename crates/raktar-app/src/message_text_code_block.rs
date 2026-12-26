@@ -73,7 +73,7 @@ fn render_code_body(
         .items_stretch()
         .px(px(theme::CONTROL_PADDING_X))
         .py(px(theme::CONTROL_PADDING_Y))
-        .font(theme::code_font())
+        .font(theme::code_font(cx))
         .overflow_x_scroll()
         .child(text_element);
     if !wrap {

@@ -284,7 +284,7 @@ fn render_link_piece(
             this.activate_link_target(&click_target, cx);
         }))
         .child(content);
-    let element = style_link_element(element, &piece, state);
+    let element = style_link_element(element, &piece, state, cx);
     apply_control_look(
         element,
         focus,
@@ -297,6 +297,7 @@ fn style_link_element(
     mut element: Stateful<Div>,
     piece: &LinkPieceRef<'_>,
     state: &RenderState,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     if piece.style.code || matches!(piece.target, PreparedLinkTarget::Path { .. }) {
         element = element
@@ -305,7 +306,7 @@ fn style_link_element(
             .bg(rgb(state.palette.code_background));
     }
     if piece.style.code {
-        element = element.font(theme::code_font());
+        element = element.font(theme::code_font(cx));
     }
     element
 }

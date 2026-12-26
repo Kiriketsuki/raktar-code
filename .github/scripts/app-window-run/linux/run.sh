@@ -16,6 +16,8 @@ source "$SCRIPT_DIR/run_wayland_max.sh"
 source "$SCRIPT_DIR/run_walk.sh"
 # shellcheck source=run_fatal_startup.sh
 source "$SCRIPT_DIR/run_fatal_startup.sh"
+# shellcheck source=run_x11_held_key.sh
+source "$SCRIPT_DIR/run_x11_held_key.sh"
 
 PROGRAMS_DIR="${APP_WINDOW_RUN_PROGRAMS_DIR:-}"
 if [ -z "$PROGRAMS_DIR" ]; then
@@ -104,6 +106,12 @@ if ! run_wayland_walk_session "$APP_BIN"; then
 fi
 summary_add ''
 
+sway_second_start_rc=0
+if ! run_sway_second_start_session "$APP_BIN"; then
+    sway_second_start_rc=1
+fi
+summary_add ''
+
 scale_rc=0
 if ! run_linux_scale_sessions "$APP_BIN"; then
     scale_rc=1
@@ -114,6 +122,24 @@ fatal_rc=0
 if ! run_fatal_startup_session "$APP_BIN"; then
     fatal_rc=1
 fi
+summary_add ''
+
+x11_held_key_rc=0
+if ! run_x11_held_key_proof "$APP_BIN"; then
+    x11_held_key_rc=1
+fi
+summary_add ''
+
+token_leak_rc=0
+if ! "$LINUX_WALK_BIN" check-token-leak \
+    --token-dir "$WORK_ROOT/captured-tokens" \
+    --scan-dir "$OUT_DIR" \
+    --work-dir "$WORK_ROOT" \
+    --summary-file "$SUMMARY_PATH" \
+    --failures-file "$FAILURES_PATH"; then
+    token_leak_rc=1
+fi
+rm -rf "$WORK_ROOT/captured-tokens"
 summary_add ''
 
 secret_rc=0
@@ -137,6 +163,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$sway_second_start_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$x11_held_key_rc" -ne 0 ] || [ "$token_leak_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

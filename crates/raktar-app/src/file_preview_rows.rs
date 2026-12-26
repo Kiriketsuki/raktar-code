@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, DispatchPhase, Div, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Bounds, DispatchPhase, Div, Font, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, Stateful, Styled,
     StyledText, canvas, div, px, rgb, size,
 };
@@ -19,7 +19,6 @@ use crate::file_preview_selection::{FilePreviewSelection, PreviewPoint};
 use crate::file_preview_view::{
     FILE_PREVIEW_LAST_LINE_ID, FILE_PREVIEW_LINE_HEIGHT, FILE_PREVIEW_LINE_NUMBER_ID,
     FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_MARKED_LINE_ID, FilePreviewHandlers, PreviewPointPress,
-    preview_line_font,
 };
 use crate::theme::{Palette, TEXT_SIZE_BODY, Theme, selected_text_background};
 
@@ -66,6 +65,7 @@ pub(crate) fn preview_pointer_watcher(handlers: &FilePreviewHandlers) -> AnyElem
 
 pub(crate) struct RowRenderContext<'a> {
     pub(crate) theme: &'a Theme,
+    pub(crate) code_font: Font,
     pub(crate) text: &'a FilePreviewText,
     pub(crate) wrap_on: bool,
     pub(crate) total_lines: usize,
@@ -112,7 +112,7 @@ pub(crate) fn render_line_row(ctx: &RowRenderContext<'_>, line: &PreviewLine) ->
         .items_start()
         .min_h(px(FILE_PREVIEW_LINE_HEIGHT))
         .bg(rgb(row_bg))
-        .font(preview_line_font())
+        .font(ctx.code_font.clone())
         .text_size(px(TEXT_SIZE_BODY))
         .text_color(rgb(palette.foreground))
         .child(render_line_number(line.number, palette))

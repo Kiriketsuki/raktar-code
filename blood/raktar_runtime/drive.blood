@@ -1,0 +1,120 @@
+namespace raktar_runtime
+
+priv const POLL_NS: u64 = 10_000_000
+priv const NO_WAIT: u64 = 0
+priv const READY_STATE: str = "ready"
+
+@derive(Copy)
+priv struct Driver {
+    shell: bool,
+    protocol_version: u64,
+    progress: Progress,
+    accepting: bool = false,
+    pending: bool = false,
+}
+
+priv fn poll_stop(shell: bool, signals: std.sys.SignalWatcher) -> Option<StopCause>
+    needs { Control, std.sys.Signals } fails { Failure } {
+    let .Ok(signal) = try std.sys.Signals.try_recv(signals) else { fail .Shutdown }
+    if signal.is_some() { return .Some(.Signal) }
+    if !shell { return .None }
+    match try Control.read(NO_WAIT) {
+        .Err(.Broken) => .Some(.ParentGone),
+        .Err(.Invalid) => fail .Control,
+        .Ok(frame) => stream_stop(shell, frame)?,
+    }
+}
+
+priv fn report_to_shell(shell: bool, report: raktar_launch.ControlReport) -> Option<StopCause>
+    needs { Control, Supervisor } fails { Failure } {
+    if !shell { return .None }
+    if check_stop()? is .Some(cause) { return .Some(cause) }
+    match try Control.send(report) {
+        .Err(.Broken) => .Some(.ParentGone),
+        .Err(.Invalid) => fail .Control,
+        .Ok(()) => .None,
+    }
+}
+
+priv fn accept(mut driver: Driver, store: StoreReady)
+    -> Option<StopCause> needs { Server, Supervisor, Control } fails { Failure } {
+    let current = !driver.progress.started && !driver.progress.fresh
+    if (!current && !driver.progress.finished) || driver.accepting { fail .Database }
+    Server.accept(store)?
+    let ready = raktar_launch.ControlReport.ReadinessReport {
+        protocol_version: driver.protocol_version, state: READY_STATE,
+    }
+    if report_to_shell(driver.shell, ready)? is .Some(cause) { return .Some(cause) }
+    driver.accepting = true
+    Server.phase(.Ready)
+    .None
+}
+
+priv fn send_progress(mut driver: Driver, step: raktar_store.MigrationReport)
+    -> Option<StopCause> needs { Supervisor, Control } fails { Failure } {
+    let .Some(report) = translate(mut driver.progress, step)? else { return .None }
+    report_to_shell(driver.shell, report)?
+}
+
+priv fn confirm_start(mut driver: Driver, move ack: std.sync.Sink<()>)
+    -> Option<StopCause> needs { Supervisor, Control } fails { Failure } {
+    defer ack.release()
+    defer ack.close()
+    if send_progress(mut driver, .Started)? is .Some(cause) { return .Some(cause) }
+    if ack.try_send(()).is_err() { fail .Database }
+    .None
+}
+
+priv fn handle_notice(mut driver: Driver, move event: Notice) -> Option<StopCause>
+    needs { Server, Supervisor, Control } fails { Failure } {
+    match move event {
+        .Start(ack) => confirm_start(mut driver, move ack)?,
+        .Migration(step) => send_progress(mut driver, step)?,
+        .Publish(snapshot) => {
+            defer snapshot.release()
+            Server.publish(snapshot)
+            .None
+        },
+        .Ready(store) => accept(mut driver, store)?,
+        .Reply(result) => {
+            driver.pending = false
+            Server.reply(move result)
+            .None
+        },
+    }
+}
+
+priv fn dispatch(mut driver: Driver, writer: Writer) needs { Server } fails { Failure } {
+    if !driver.accepting || driver.pending { return }
+    let .Some(envelope) = Server.request() else { return }
+    let StoreRequest { value } = move envelope
+    if writer.requests.try_send(move value) is .Err(_) { fail .Database }
+    driver.pending = true
+}
+
+priv fn inspect_lock(lock: raktar_host.HomeLock, mut last: Option<raktar_host.LockStatus>)
+    needs { std.sys.Fs, Server } fails { Failure } {
+    let .Some(event) = monitor(lock)? else {
+        last = .None
+        return
+    }
+    if last != .Some(event.status) { Server.warning(event) }
+    last = .Some(event.status)
+}
+
+priv fn drive(mut driver: Driver, writer: Writer, lock: raktar_host.HomeLock)
+    -> StopCause needs { Server, Supervisor, Control, std.sys.Fs } fails { Failure } {
+    let last: Option<raktar_host.LockStatus> = .None
+    loop {
+        inspect_lock(lock, mut last)?
+        if check_stop()? is .Some(cause) { return cause }
+        dispatch(mut driver, writer)?
+        match writer.events.recv_timeout(POLL_NS) {
+            .Err(.Timeout) => continue,
+            .Err(.Closed) => return .Failure,
+            .Ok(event) => {
+                if handle_notice(mut driver, move event)? is .Some(cause) { return cause }
+            },
+        }
+    }
+}

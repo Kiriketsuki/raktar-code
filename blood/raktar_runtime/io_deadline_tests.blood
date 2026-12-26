@@ -1,0 +1,130 @@
+namespace raktar_runtime
+
+priv const STALL_MARKER: str = "{\"stage\":\"blocked\"}"
+priv const STALL_NS: u64 = 8_000_000_000
+
+@derive(Copy)
+priv enum BlockedIO { Probe, Owner, Report }
+
+priv fn pause_io() needs { std.sys.Clock, std.sys.Stdio } {
+    let sent: Option<()> = try raktar_host.write_control(STALL_MARKER)
+    assert sent.is_some()
+    raktar_host.sleep_ns(STALL_NS)
+}
+
+priv layer SlowProbe: std.sys.Fs needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if std.os.target() is .Windows && path.contains(".blood-tmp-") { pause_io() }
+        std.sys.Fs.remove(path)?
+    }
+    // Unix removes probes through the directory descriptor. Pause at the start of that same probe.
+    fn temp_seed(leaf: str) -> (i32, u64) {
+        if !(std.os.target() is .Windows) && leaf == "raktar-value" { pause_io() }
+        std.sys.Fs.temp_seed(leaf)
+    }
+    ..
+}
+
+priv layer SlowOwner: std.sys.Fs needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if std.os.target() is .Windows && to.ends_with("owner.json") { pause_io() }
+        std.sys.Fs.rename(from, to)?
+    }
+    // Unix publishes through the directory descriptor. Pause while filling the owner file.
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if !(std.os.target() is .Windows) && std.bytes.find(bytes, 0, bytes.len(), "started_at") < bytes.len() {
+            pause_io()
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+priv layer SlowOutput: std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock } {
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        pause_io()
+        std.sys.Stdio.write_out_no_sigpipe(bytes)?
+    }
+    ..
+}
+
+priv fn stalled_start(stage: BlockedIO, signal: bool) -> bool
+    needs { BootTests, raktar_host.NativeIO }
+    fails { Failure, std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError, std.os.Errno } {
+    if std.sys.Env.var(TEST_HOME) is .Some(home) {
+        match stage {
+            .Probe => provide { SlowProbe } { blocked_server(home, .Stop)? },
+            .Owner => provide { SlowOwner } { blocked_server(home, .Stop)? },
+            .Report => provide { SlowOutput } { blocked_server(home, .Stop)? },
+        }
+        return false
+    }
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let files = state_home(dir.path())?
+    let child = raktar_host.spawn(peer(dir.path(), "disk")?)?
+    defer child.dispose()?
+    let .Message(line) = local_frame(files.home, "localhost", 30400)? else { fail Failure.Launch }
+    let launch = raktar_host.Deadline.after(TEST_WAIT)
+    send_frame(mut child, line, launch)?
+    assert child.read_control_within(launch.remaining_ns())? == .Message(STALL_MARKER)
+    assert is_locked(files.home) && std.sys.Fs.exists(files.database)? == (stage is .Report)
+    let start = raktar_host.now_ns()
+    if signal { std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())? } else { child.close_stdin()? }
+    let end = raktar_host.Deadline.from_start(start, PARENT_WAIT)
+    let result: Option<raktar_host.ExitStatus> = try child.wait_until(end)
+    if !(result is .Some(.Code(1))) { return false }
+    let elapsed = raktar_host.now_ns() - start
+    assert !raktar_host.owner_alive(child.pid())? && !is_locked(files.home)
+    if stage is .Report {
+        assert live_owner(files).is_none() && !contains_table(files, "schema_migrations")?
+    } else {
+        assert !std.sys.Fs.exists(files.database)? && !std.sys.Fs.exists(files.owner)?
+    }
+    elapsed >= 5_000_000_000 && elapsed <= PARENT_WAIT
+}
+
+@timeout(secs: 45)
+test "parent loss during a blocked write probe ends the server within the same deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert stalled_start(.Probe, false)?
+    }
+}
+
+@timeout(secs: 45)
+test "parent loss during blocked owner publication ends the server within the same deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert stalled_start(.Owner, false)?
+    }
+}
+
+@timeout(secs: 45)
+test "parent loss during a blocked migration report stops the server before the writer commits" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert stalled_start(.Report, false)?
+    }
+}
+
+@target(os: "linux", os: "macos")
+@timeout(secs: 45)
+test "a signal during blocked owner publication starts the whole server deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert stalled_start(.Owner, true)?
+    }
+}
+
+test "the runtime can secure the home away from the signal watcher" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        scope {
+            let task = fork {
+                let lock = acquire(files)?
+                release(move lock)?
+            }
+            assert std.tasks.Task.join(move task).is_ok()
+        }
+        assert !is_locked(files.home)
+    }
+}

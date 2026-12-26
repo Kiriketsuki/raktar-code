@@ -69,6 +69,38 @@ test "open verifies settings and runs each migration once before work" {
     }
 }
 
+test "pending reports start after validation and skip current or incompatible history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("pending.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            let _ = sql.exec(MIGRATIONS_TABLE, [])?
+            apply_migration(steps()[0], 1)?
+            apply_migration(steps()[1], 1)?
+        }
+        let upgrade = Observe {}
+        open(path, 2, mut upgrade, true)?
+        assert upgrade.visits == 1 && upgrade.reports.len() == 3
+        assert upgrade.reports[0] is .Started && upgrade.reports[2] is .Finished
+        assert upgrade.reports[1] is .Step(step) && step.version == 3
+        let current = Observe {}
+        open(path, 3, mut current, true)?
+        assert current.visits == 1 && current.reports.is_empty()
+        {
+            let db = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("UPDATE schema_migrations SET name='changed' WHERE version=2")?
+        }
+        let refused = Observe {}
+        assert (try open(path, 4, mut refused, true)) is .Err(.IncompatibleSchema)
+        assert refused.visits == 0 && refused.reports.is_empty()
+        let legacy = Observe {}
+        assert (try open(path, 5, mut legacy)) is .Err(.IncompatibleSchema)
+        assert legacy.reports.len() == 1 && legacy.reports[0] is .Started
+    }
+}
+
 test "a missing or changed migration and a later schema prevent work without changing records" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.new()?

@@ -4,6 +4,14 @@ priv fn mark_types(begin: u64, end: u64, mut positions: Vec<bool>) {
     for i in begin..end { positions[i] = true }
 }
 
+priv fn path_end(code: Code, after: u64) -> u64 {
+    let i = after
+    while at_word(code, i, ".") && i + 1 < code.tokens.len() && word_byte(byte_at(code.tokens[i + 1].text, 0)) {
+        i += 2
+    }
+    i
+}
+
 // Only the first name of a path participates in local name lookup.
 priv fn mark_type(code: Code, start: u64, mut positions: Vec<bool>) {
     let i = start
@@ -12,6 +20,11 @@ priv fn mark_type(code: Code, start: u64, mut positions: Vec<bool>) {
     }
     if i >= code.tokens.len() { return }
     mark_types(i, code.end[i] + 1, mut positions)
+    let open = path_end(code, i + 1)
+    if at_word(code, open, "<") {
+        let end = generic_end(code, open)
+        if end > open { mark_types(open + 1, end, mut positions) }
+    }
 }
 
 // A colon in a record initializer or named argument introduces an expression.
@@ -42,6 +55,40 @@ priv fn generic_end(code: Code, open: u64) -> u64 {
     open
 }
 
+// A comparison can end with a field just before a block, as in if x >= bounds.high { true }.
+priv fn record_context(code: Code, start: u64, dot: u64) -> bool {
+    let i = start
+    while i > 0 && at_word(code, i - 1, "(") && code.end[i - 1] < dot { i -= 1 }
+    if i == 0 { return false }
+    if at_word(code, i - 1, "=") {
+        return i < 2 || !(code.tokens[i - 2].text is "=" | "!" | ">" | "<")
+    }
+    if at_word(code, i - 1, ">") { return i >= 2 && at_word(code, i - 2, "=") }
+    code.tokens[i - 1].text is "return" | "(" | "[" | "{" | "," | ":"
+}
+
+priv fn qualified_record(code: Code, start: u64) -> bool {
+    let dot = following(code.tokens, start)
+    let open = path_end(code, dot)
+    if open == dot { return false }
+    if at_word(code, open, "<") {
+        let end = generic_end(code, open)
+        if end == open { return false }
+        open = end + 1
+    }
+    if !at_word(code, open, "{") { return false }
+    let first = open + 1
+    let close = code.end[open]
+    // A typed closure parameter also starts with a name and a colon.
+    let equals = seek(code, first, close, "=")
+    if equals < close && at_word(code, equals + 1, ">") { return false }
+    if first + 1 < close && at_word(code, first + 1, ":") { return true }
+    if at_word(code, first, ".") && at_word(code, first + 1, ".") { return true }
+    // Empty records and shorthand fields need an expression context.
+    if first + 1 < close && !at_word(code, first + 1, ",") { return false }
+    record_context(code, start, dot)
+}
+
 priv fn mark_definition(code: Code, i: u64, mut positions: Vec<bool>) {
     if i + 1 >= code.tokens.len() { return }
     let word = code.tokens[i].text
@@ -62,8 +109,12 @@ priv fn type_positions(code: Code) -> Vec<bool> {
         if code.tokens[i].raw || field_name(code, i) { continue }
         match code.tokens[i].text {
             "<" if i >= generic_limit => {
-                generic_limit = generic_end(code, i)
-                if generic_limit > i { mark_types(i + 1, generic_limit, mut positions) }
+                // Outside a type annotation, type arguments introduce a call or a record.
+                let end = generic_end(code, i)
+                if end > i && (at_word(code, end + 1, "(") || at_word(code, end + 1, "{")) {
+                    generic_limit = end
+                    mark_types(i + 1, end, mut positions)
+                }
             },
             ">" if i > 0 && at_word(code, i - 1, "-") => mark_type(code, i + 1, mut positions),
             "is" | "as" => mark_type(code, i + 1, mut positions),

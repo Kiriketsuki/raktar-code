@@ -84,7 +84,7 @@ priv fn locally_defined(code: Code, scopes: Scopes, names: Declarations, space: 
     let word = code.tokens[i].text
     if !tracked_name(word) { return false }
     let qualified = "$space.$word"
-    if scopes.type_positions[i] { return names.types.contains(qualified) }
+    if scopes.type_positions[i] || qualified_record(code, i) { return names.types.contains(qualified) }
     if local_value(scopes, word, i) || names.values.contains(qualified) { return true }
     // Companion calls such as Shared.make() name a type in an expression.
     names.types.contains(qualified) && at_word(code, following(code.tokens, i), ".")

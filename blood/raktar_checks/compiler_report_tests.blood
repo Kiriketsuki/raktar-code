@@ -1,11 +1,13 @@
 namespace raktar_checks
 
 const DEPENDENCIES: str = "map --deps"
-const CALLERS: str = "show --callers"
-const TYPE_CALLERS: str = "show --callers --kind types"
+const SYMBOLS: str = "map --names"
+const CALLERS: str = "show --callers --kind all"
 const PERF_CLOCK: str = "std.perf.now_ns"
 const DEBUG_PRINT: str = "std.dbg"
 const EDGE_LIMIT: str = "10000"
+// Leave room for the executable path and flags in a Windows command line.
+const QUERY_BYTES: u64 = 16_384
 
 @derive(std.Json)
 priv struct ModuleEdge {
@@ -21,7 +23,17 @@ priv struct Dependencies {
 }
 
 @derive(std.Json)
+priv struct Symbol {
+    name: str,
+    kind: str,
+    file: str,
+}
+
+priv enum Target { Effect, Member(str) }
+
+@derive(std.Json)
 priv struct CallSite {
+    kind: str,
     file: str,
     line: u64,
 }
@@ -29,6 +41,8 @@ priv struct CallSite {
 @derive(std.Json)
 priv struct Callers {
     target: str,
+    binding: str,
+    edges: str,
     count: u64,
     callers: Vec<CallSite>,
 }
@@ -57,17 +71,13 @@ priv fn owner(path: str) -> str {
     normalized[0..end].clone()
 }
 
-priv fn production_edge(packages: Vec<PackageInfo>, name: str, target: str) fails { Violation } {
+priv fn resolved_edge(packages: Vec<PackageInfo>, name: str, target: str, tests: bool) fails { Violation } {
     if name == target || name == ".blood" { return }
     if target == ".blood" && !pure(name) { return }
     for pkg in packages {
         if pkg.name != name { continue }
-        let product = name.starts_with("raktar_")
-        let allowed: Vec<str> = if product { allowed_imports(name)? } else { [] }
-        check_target(name, target, false, allowed)?
-        if product && !declares(pkg.deps, target) {
-            fail Violation.Import { name: name.clone(), target: target.clone() }
-        }
+        let allowed: Vec<str> = if name.starts_with("raktar_") { allowed_imports(name)? } else { [] }
+        check_reference(pkg, target, tests, allowed)?
         return
     }
     fail report_error(DEPENDENCIES, "Unknown source package $name")
@@ -79,49 +89,95 @@ priv fn resolved_edges(packages: Vec<PackageInfo>, text: str) fails { Violation 
     }
     if report.skipped != 0 { fail report_error(DEPENDENCIES, "The compiler skipped dependencies.") }
     for edge in report.deps {
-        production_edge(packages, owner(edge.source), owner(edge.to))?
+        resolved_edge(packages, owner(edge.source), owner(edge.to), false)?
     }
 }
 
-priv fn caller_targets(types: bool) -> Vec<str> {
-    if types { return ["std.sync.Atomic", "std.sync.Mutex", "std.sync.Shared"] }
-    [PERF_CLOCK, DEBUG_PRINT]
+priv fn workspace_symbols(text: str, members: Vec<str>) -> Vec<Symbol> fails { Violation } {
+    let symbols = std.json.decode<Vec<Symbol>>(text) catch {
+        std.json.Bad { .. } => fail report_error(SYMBOLS, "Expected a symbol list."),
+    }
+    if symbols.is_empty() { fail report_error(SYMBOLS, "The compiler listed no symbols.") }
+    let seen: Set<str> = Set.new()
+    for symbol in symbols {
+        if symbol.name.is_empty() || symbol.kind.is_empty() || !members.contains(owner(symbol.file)) {
+            fail report_error(SYMBOLS, "Invalid workspace symbol in ${symbol.file}.")
+        }
+        if symbol.kind != "test" && !seen.insert(symbol.name.clone()) {
+            fail report_error(SYMBOLS, "Duplicate symbol ${symbol.name}.")
+        }
+    }
+    symbols
 }
 
-priv fn resolved_callers(text: str, types: bool = false) fails { Violation } {
-    let query = if types { TYPE_CALLERS } else { CALLERS }
+priv fn effect_targets() -> Map<str, Target> {
+    let targets: Map<str, Target> = Map.new()
+    for name in [PERF_CLOCK, DEBUG_PRINT, "std.sync.Atomic", "std.sync.Mutex", "std.sync.Shared"] {
+        targets.insert(name.clone(), .Effect)
+    }
+    targets
+}
+
+priv fn resolved_callers(packages: Vec<PackageInfo>, targets: Map<str, Target>, text: str) fails { Violation } {
     let report = std.json.decode<CallerReport>(text) catch {
-        std.json.Bad { .. } => fail report_error(query, "Expected a caller report."),
+        std.json.Bad { .. } => fail report_error(CALLERS, "Expected a caller report."),
     }
-    let targets = caller_targets(types)
     if !report.ok || report.count != targets.len() || report.items.len() != report.count {
-        fail report_error(query, "The caller report is incomplete.")
+        fail report_error(CALLERS, "The caller report is incomplete.")
     }
     let seen: Set<str> = Set.new()
     for item in report.items {
-        if !targets.contains(item.target) || !seen.insert(item.target.clone()) || item.count != item.callers.len() {
-            fail report_error(query, "The caller list does not match the query.")
+        let .Some(target) = targets.lookup(item.target) else {
+            fail report_error(CALLERS, "Unexpected caller target ${item.target}.")
+        }
+        if item.binding != item.target || item.edges != "all" || !seen.insert(item.target.clone())
+            || item.count != item.callers.len() {
+            fail report_error(CALLERS, "The caller list does not match the query.")
         }
         for caller in item.callers {
-            if pure(owner(caller.file)) {
+            let name = owner(caller.file)
+            if target is .Member(package_name) {
+                resolved_edge(packages, name, package_name, caller.kind == "test")?
+            } else if pure(name) {
                 fail Violation.Caller { target: item.target.clone(), path: caller.file.clone(), line: caller.line }
             }
         }
     }
 }
 
-priv fn check_callers(base: str, root: str, types: bool)
+priv fn check_callers(base: str, root: str, packages: Vec<PackageInfo>, targets: Map<str, Target>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
-    let args: Vec<str> = ["show", "--callers"]
-    if types {
-        args.push("--kind")
-        args.push("types")
-    }
-    for target in caller_targets(types) { args.push(target.clone()) }
-    args.push("--json")
-    let query = if types { TYPE_CALLERS } else { CALLERS }
+    let args: Vec<str> = ["show", "--callers", "--kind", "all", "--json"]
+    for name in targets.keys() { args.push(name.clone()) }
     let output = run_compiler(base, root, args)?
-    resolved_callers(report_text(query, output)?, types)?
+    resolved_callers(packages, targets, report_text(CALLERS, output)?)?
+}
+
+// The dependency map omits tests. The caller kind separates tests from helpers in the same file.
+priv fn check_symbols(base: str, root: str, packages: Vec<PackageInfo>, members: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
+    let args: Vec<str> = ["map", "--names", "--json"]
+    for member in members {
+        args.push("--in")
+        args.push(member.clone())
+    }
+    let output = run_compiler(base, root, args)?
+    let symbols = workspace_symbols(report_text(SYMBOLS, output)?, members)?
+    let targets = effect_targets()
+    let bytes: u64 = 0
+    for symbol in symbols {
+        if symbol.kind == "test" { continue }
+        let size = symbol.name.len() + 1
+        if size > QUERY_BYTES { fail report_error(SYMBOLS, "The symbol name exceeds the command limit.") }
+        if bytes + size > QUERY_BYTES {
+            check_callers(base, root, packages, targets)?
+            targets = effect_targets()
+            bytes = 0
+        }
+        targets.insert(symbol.name.clone(), .Member(owner(symbol.file)))
+        bytes += size
+    }
+    check_callers(base, root, packages, targets)?
 }
 
 priv fn inspect_resolved(base: str, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
@@ -130,8 +186,7 @@ priv fn inspect_resolved(base: str, root: str) needs { std.sys.Fs, std.sys.Env, 
         let packages = load_packages(root, members)?
         let deps = run_compiler(base, root, ["map", "--deps", "--json", "--limit", EDGE_LIMIT])?
         resolved_edges(packages, report_text(DEPENDENCIES, deps)?)?
-        check_callers(base, root, false)?
-        check_callers(base, root, true)?
+        check_symbols(base, root, packages, members)?
     } catch {
         std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
         error => fail error,

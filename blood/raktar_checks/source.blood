@@ -91,6 +91,14 @@ priv fn declares(deps: Vec<Dependency>, name: str) -> bool {
     false
 }
 
+priv fn check_reference(pkg: PackageInfo, target: str, tests: bool, allowed: Vec<str>) fails { Violation } {
+    let test_dep = tests && declares(pkg.test_deps, target)
+    check_target(pkg.name, target, test_dep, allowed)?
+    if pkg.name.starts_with("raktar_") && !test_dep && !declares(pkg.deps, target) {
+        fail Violation.Import { name: pkg.name.clone(), target: target.clone() }
+    }
+}
+
 priv fn check_source(pkg: PackageInfo, file: Source, names: Declarations) fails { Violation } {
     let allowed = allowed_imports(pkg.name)?
     let restricted = pure(pkg.name)
@@ -102,11 +110,7 @@ priv fn check_source(pkg: PackageInfo, file: Source, names: Declarations) fails 
             let word = file.code.tokens[i].text
             if word == pkg.name || (!trial(word) && !word.starts_with("raktar_")) { continue }
             if !at_word(file.code, following(file.code.tokens, i), ".") { continue }
-            let test_dep = test_context(scopes, i) && declares(pkg.test_deps, word)
-            check_target(pkg.name, word, test_dep, allowed)?
-            if !test_dep && !declares(pkg.deps, word) {
-                fail Violation.Import { name: pkg.name.clone(), target: word.clone() }
-            }
+            check_reference(pkg, word, test_context(scopes, i), allowed)?
         }
     }
 }

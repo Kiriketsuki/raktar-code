@@ -15,7 +15,7 @@ test "a local value cannot hide a trial type in a test" {
         }
         let result = verify_case([core, trial], .Accepted)?
         assert result.inspection is .Err(.Trial { target: "capture", .. })
-        assert result.resolved is .Some(.Ok(()))
+        assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
     }
 }
 
@@ -32,7 +32,7 @@ test "a local value cannot hide a disallowed product type in a test" {
         }
         let result = verify_case([core, wire], .Accepted)?
         assert result.inspection is .Err(.Import { target: "raktar_wire", .. })
-        assert result.resolved is .Some(.Ok(()))
+        assert result.resolved is .Some(.Err(.Import { target: "raktar_wire", .. }))
     }
 }
 
@@ -48,7 +48,7 @@ test "a parameter cannot hide a test dependency type in a helper" {
         }
         let result = verify_case([host, agent], .Accepted)?
         assert result.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. })
-        assert result.resolved is .Some(.Ok(()))
+        assert result.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. }))
     }
 }
 

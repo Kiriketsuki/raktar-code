@@ -1,0 +1,415 @@
+namespace raktar_checks
+
+const CASE_TOTAL: u64 = 502
+const PORTABLE_TOTAL: u64 = 474
+const WINDOWS_TOTAL: u64 = 22
+const UNIX_TOTAL: u64 = 6
+const LINK_TOTAL: u64 = 11
+const CASE_REQUEST: str = r#"{"method":"session/request_permission","params":{},"expect":"pass"}"#
+const SIMPLE_CASE: str = r#"{"name":"one","rules":["B188"],"mode":"ask-first","turns":[{"messages":[{"method":"session/request_permission","params":{},"expect":"pass"}]}]}"#
+
+priv fn case_file(body: str) -> str {
+    "{\"form\":1,\"cases\":[$body]}"
+}
+
+priv fn sample_case(body: str) -> ApprovalCase fails { CaseError } {
+    let cases = parse_approvals(case_file(body))?
+    cases[0].clone()
+}
+
+priv fn request_case(fields: str) -> str {
+    let request = "{\"method\":\"session/request_permission\",\"params\":{}$fields}"
+    SIMPLE_CASE.replace(CASE_REQUEST, request)
+}
+
+priv fn case_with(extra: str) -> str {
+    SIMPLE_CASE.replace(r#""name""#, "$extra,\"name\"")
+}
+
+test "approval inventory matches the live table on both systems" {
+    provide { std.sys.SystemFs } {
+        let cases = load_approvals(".")?
+        let portable: u64 = 0
+        let windows: u64 = 0
+        let unix: u64 = 0
+        let links: u64 = 0
+        for item in cases {
+            match item.system {
+                .Any => portable += 1,
+                .Windows => windows += 1,
+                .Unix => unix += 1,
+            }
+            if item.make.any({ entry => entry.kind is .Link }) { links += 1 }
+        }
+        assert cases.len() == CASE_TOTAL
+        assert portable == PORTABLE_TOTAL
+        assert windows == WINDOWS_TOTAL
+        assert unix == UNIX_TOTAL
+        assert links == LINK_TOTAL
+        let root = workspace_root(".")?
+        assert approval_path("$root/raktar_checks")? == approval_path(root)?
+    }
+}
+
+test "approval loader reports a missing case file and malformed input" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/blank/blood/nested")?
+        assert (try load_approvals("/blank/blood/nested")) is .Err(.MissingFile)
+    }
+    assert (try parse_approvals("{")) is .Err(.Json)
+    assert (try parse_approvals(r#"{"form":2,"cases":[]}"#)) is .Err(.Form)
+    assert (try parse_approvals(r#"{"form":"1","cases":[]}"#)) is .Err(.Form)
+    assert (try parse_approvals(r#"{"form":1,"cases":{}}"#)) is .Err(.Field("cases"))
+}
+
+test "approval schema rejects duplicate names keys and unrecognised fields" {
+    let twice = case_file("$SIMPLE_CASE,$SIMPLE_CASE")
+    assert (try parse_approvals(twice)) is .Err(.DuplicateName("one"))
+    assert (try sample_case(case_with(r#""mode":"ask-first""#))) is .Err(.Field("mode"))
+    assert (try sample_case(case_with(r#""typo":true"#))) is .Err(.Field("typo"))
+    assert (try sample_case(SIMPLE_CASE.replace("one", " "))) is .Err(.Field("name"))
+}
+
+test "approval schema requires rule ids a known mode and a supported system" {
+    assert (try sample_case(SIMPLE_CASE.replace(r#""B188""#, ""))) is .Err(.Field("rules"))
+    assert (try sample_case(SIMPLE_CASE.replace("B188", ""))) is .Err(.Field("rules"))
+    assert (try sample_case(SIMPLE_CASE.replace("B188", "rule"))) is .Err(.Field("rules"))
+    assert (try sample_case(SIMPLE_CASE.replace("ask-first", "all"))) is .Err(.Mode)
+    assert (try sample_case(case_with(r#""system":"other""#))) is .Err(.System)
+    assert (try sample_case(case_with(r#""system":null"#))) is .Err(.System)
+}
+
+test "approval schema requires the right path and target for each make kind" {
+    assert (try sample_case(case_with(r#""make":{}"#))) is .Err(.Field("make"))
+    let bad_kind = case_with(r#""make":[{"kind":"disk","path":"here"}]"#)
+    assert (try sample_case(bad_kind)) is .Err(.MakeKind)
+    let missing_path = case_with(r#""make":[{"kind":"folder"}]"#)
+    assert (try sample_case(missing_path)) is .Err(.Field("path"))
+    let no_target = case_with(r#""make":[{"kind":"link","path":"link"}]"#)
+    assert (try sample_case(no_target)) is .Err(.Target)
+    let extra = case_with(r#""make":[{"kind":"file","path":"f","target":"bad"}]"#)
+    assert (try sample_case(extra)) is .Err(.Target)
+}
+
+test "approval schema checks turns messages after blocks and raw parameter records" {
+    let empty = SIMPLE_CASE.replace("{\"messages\":[$CASE_REQUEST]}", "")
+    assert (try sample_case(empty)) is .Err(.Field("turns"))
+    assert (try sample_case(SIMPLE_CASE.replace("messages", "after"))) is .Err(.Field("messages"))
+    let invalid = SIMPLE_CASE.replace(r#""messages""#, r#""after":{},"messages""#)
+    assert (try sample_case(invalid)) is .Err(.Field("after"))
+    assert (try sample_case(SIMPLE_CASE.replace("{}", "true"))) is .Err(.Field("params"))
+    let wrong = SIMPLE_CASE.replace("session/request_permission", "session/start")
+    assert (try sample_case(wrong)) is .Err(.Method)
+}
+
+test "approval schema allows expectations only on requests and requires positive integer times" {
+    assert (try sample_case(request_case(""))) is .Err(.Expectation)
+    assert (try sample_case(SIMPLE_CASE.replace("pass", "deny"))) is .Err(.Expectation)
+    let update = SIMPLE_CASE.replace("session/request_permission", "session/update")
+    assert (try sample_case(update)) is .Err(.Expectation)
+    for times in ["0", "-1", "1.5", "null", r#""2""#] {
+        let input = request_case(",\"expect\":\"pass\",\"times\":$times")
+        assert (try sample_case(input)) is .Err(.Times)
+    }
+}
+
+test "approval schema accepts only a command title or empty card for ask" {
+    let card = request_case(r#","expect":"pass","card":{}"#)
+    assert (try sample_case(card)) is .Err(.Card)
+    for invalid in ["false", "null", r#"{"command":1}"#, r#"{"title":"x","command":"y"}"#, r#"{"other":"x"}"#] {
+        let input = request_case(",\"expect\":\"ask\",\"card\":$invalid")
+        assert (try sample_case(input)) is .Err(.Card)
+    }
+    assert sample_case(card.replace("pass", "ask"))?.turns[0].messages[0].card is .Some(.Empty)
+}
+
+priv fn unix_marks() -> ApprovalMarks {
+    ApprovalMarks { project: "/tmp/project", outside: "/tmp/outside", session: "run", windows: false }
+}
+
+test "approval marks preserve separators drives and literal replacement text" {
+    let windows = ApprovalMarks {
+        project: r#"C:\work\p"#, outside: r#"D:\dest"#, session: "a{n}b", windows: true,
+    }
+    let path = r#"{project}/a\{outside-no-drive} {project-no-drive}/b {outside} {session} {n}"#
+    let expected = r#"C:\work\p/a\\dest \work\p/b D:\dest a{n}b 12"#
+    assert expand_marks(path, windows, 12) == expected
+    assert expand_marks("{project}/a:{outside}/{session}/{n}", unix_marks(), 3) == "/tmp/project/a:/tmp/outside/run/3"
+    assert expand_marks("{project-no-drive}:{outside-no-drive}", unix_marks(), 1) == "{project-no-drive}:{outside-no-drive}"
+    assert expand_marks("α{unknown}{n}β", unix_marks(), 1) == "α{unknown}1β"
+}
+
+test "approval marks escape JSON once and preserve malformed parameter values" {
+    let marks = ApprovalMarks {
+        project: r#"C:\work"#, outside: r#"D:\else"#, session: "a\"b\nc", windows: true,
+    }
+    let raw = r#"{"nested":[7,true,{"x":"{project}/a","session":"{session}"}],"id":"{n}"}"#
+    let result = expand_params(raw, marks, 9)
+    let value = std.json.Value.parse(result)?
+    let nested = value.get("nested")?
+    assert nested.at(0)?.as_u64() is .Some(7)
+    assert nested.at(1)?.as_bool() is .Some(true)
+    assert nested.at(2)?.get("x")?.as_str() is .Some(r#"C:\work/a"#)
+    assert nested.at(2)?.get("session")?.as_str() is .Some("a\"b\nc")
+    assert value.get("id")?.as_str() is .Some("9")
+}
+
+test "approval staging creates parents on both sides and cleans the workspace" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let item = sample_case(case_with(r#""make":[
+            {"kind":"folder","path":"tree/a"},
+            {"kind":"file","path":"tree/a/f"},
+            {"kind":"file","path":"{outside}/x/y/{session}.txt"}
+        ]"#))?
+        let roots: Vec<str> = []
+        let stage = with_approval_workspace(item, "run") { marks =>
+            roots.push(marks.project.clone())
+            roots.push(marks.outside.clone())
+            assert std.sys.Fs.lstat("${marks.project}/tree/a")?.kind is .Dir
+            assert std.sys.Fs.lstat("${marks.project}/tree/a/f")?.kind is .File
+            assert std.sys.Fs.lstat("${marks.outside}/x/y/run.txt")?.kind is .File
+        }?
+        assert stage is .Ran
+        assert roots.len() == 2
+        for path in roots { assert !std.sys.Fs.exists(path)? }
+    }
+}
+
+test "approval staging confines destinations and cannot write through an earlier link" {
+    provide { std.sys.MemFs } {
+        let marks = unix_marks()
+        std.sys.Fs.make_dir_all(marks.project)?
+        std.sys.Fs.make_dir_all(marks.outside)?
+        for path in ["../escape", "/elsewhere", "C:\\unsafe", "nested/../escape", "{outside}/../escape"] {
+            let entry = MakeEntry { kind: .File, path: path.clone() }
+            assert (try make_entry(entry, marks)) is .Err(.UnsafePath)
+        }
+        std.sys.Fs.symlink("/tmp/outside", "/tmp/project/link")?
+        let linked = MakeEntry { kind: .File, path: "link/new" }
+        assert (try make_entry(linked, marks)) is .Err(.UnsafePath)
+        assert !std.sys.Fs.exists("/tmp/outside/new")?
+    }
+}
+
+test "approval staging makes relative and dangling links or reports the case and reason" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let item = sample_case(case_with(r#""make":[
+            {"kind":"folder","path":"actual"},
+            {"kind":"link","path":"nested/link","target":"actual"},
+            {"kind":"link","path":"dangle","target":"{outside}/missing"}
+        ]"#))?
+        let result = with_approval_workspace(item, "session") { marks =>
+            assert std.sys.Fs.lstat("${marks.project}/nested/link")?.kind is .Symlink
+            assert std.sys.Fs.lstat("${marks.project}/dangle")?.kind is .Symlink
+            let dest = std.sys.Fs.resolve("${marks.project}/nested/link")?
+            assert dest == std.sys.Fs.resolve("${marks.project}/actual")?
+        }?
+        if result is .Skipped { name, reason } {
+            assert name == "one"
+            assert reason.contains("link")
+        }
+    }
+}
+
+test "approval staging skips only the cases assigned to another system" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let other = if std.os.target() is .Windows { "unix" } else { "windows" }
+        let item = sample_case(case_with("\"system\":\"$other\""))?
+        let status = with_approval_workspace(item, "session") { _ => std.r#test.fail_msg("Wrong host.") }?
+        assert status is .Skipped { name: "one", .. }
+    }
+}
+
+test "approval staging handles every applicable make list including link cycles" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let staged: u64 = 0
+        let refused: Vec<str> = []
+        for item in load_approvals(".")? {
+            if item.make.is_empty() || !applies_to_host(item.system) { continue }
+            let result = with_approval_workspace(item, "case") { marks =>
+                for entry in item.make {
+                    let path = fixture_target(entry.path, marks)?
+                    let kind = std.sys.Fs.lstat(path)?.kind
+                    match entry.kind {
+                        .File => assert kind is .File,
+                        .Folder => assert kind is .Dir,
+                        .Link => assert kind is .Symlink,
+                    }
+                }
+                staged += 1
+            }?
+            if result is .Skipped { name, reason } {
+                assert name == item.name
+                assert reason.contains("link") && item.make.any({ entry => entry.kind is .Link })
+                refused.push(name.clone())
+            }
+        }
+        let expected: u64 = if std.os.target() is .Windows { 14 } else { 10 }
+        assert staged + refused.len() == expected
+        if !(std.os.target() is .Windows) { assert refused.is_empty() }
+    }
+}
+
+const SCRIPTED_TURNS: str = r#"{
+    "name":"turn order","mode":"accept-edits","rules":["B188","B197"],
+    "turns":[
+        {"messages":[
+            {"method":"session/update","times":2,"params":{"id":"{n}"}},
+            {"method":"session/request_permission","params":{"id":"ask"},"expect":"ask","card":{"command":"git  diff "}},
+            {"method":"session/request_permission","params":{"id":"allow"},"expect":"pass"}
+        ],"after":[
+            {"method":"session/request_permission","params":{"id":"late"},"expect":"cancelled"}
+        ]},
+        {"messages":[
+            {"method":"session/request_permission","params":{"id":"bad"},"expect":"error"}
+        ]}
+    ]
+}"#
+
+priv fn scripted_observation(id: str) -> PeerObservation {
+    match id {
+        "ask" => .Card(.Command("git  diff ")),
+        "allow" => .Pass,
+        "late" => .Cancelled,
+        "bad" => .Error,
+        _ => .Quiet,
+    }
+}
+
+test "approval replay sends copies in order approves cards and drains after before the next turn" {
+    let item = sample_case(SCRIPTED_TURNS)?
+    let trace: Vec<str> = []
+    replay_approval(item, unix_marks()) { step =>
+        match step {
+            .Begin { turn, mode, session, project } => {
+                assert mode == "accept-edits" && session == "run" && project == "/tmp/project"
+                trace.push("start $turn")
+                PeerObservation.Quiet
+            },
+            .End(turn) => {
+                trace.push("end $turn")
+                PeerObservation.Quiet
+            },
+            .Approve => {
+                trace.push("approve")
+                PeerObservation.Quiet
+            },
+            .Send { method, params } => {
+                let id = std.json.Value.parse(params)?.get("id")?.as_str().unwrap_or("")
+                let update = id == "1" || id == "2"
+                assert (method == "session/update") == update
+                trace.push(id.clone())
+                scripted_observation(id)
+            },
+        }
+    }?
+    let expected: Vec<str> = ["start 1", "1", "2", "ask", "approve", "allow", "end 1", "late", "start 2", "bad", "end 2"]
+    assert trace == expected
+}
+
+priv fn observe_once(item: ApprovalCase, reply: PeerObservation) fails { ReplayError } {
+    replay_approval(item, unix_marks()) { step =>
+        if step is .Send { .. } { reply.clone() } else { PeerObservation.Quiet }
+    }?
+}
+
+test "approval replay detects a wrong outcome including an unexpected card" {
+    let item = sample_case(SIMPLE_CASE)?
+    for reply in [PeerObservation.Cancelled, PeerObservation.Error, PeerObservation.Card(.Empty), PeerObservation.Quiet] {
+        assert (try observe_once(item, reply)) is .Err(.Outcome { expected: .Pass, .. })
+    }
+    let expected = sample_case(SIMPLE_CASE.replace("pass", "ask"))?
+    assert (try observe_once(expected, .Pass)) is .Err(.Outcome { expected: .Ask, .. })
+    observe_once(expected, .Card(.Title("any title")))?
+}
+
+test "approval replay checks card kind whitespace and the empty fallback" {
+    let command = sample_case(request_case(r#","expect":"ask","card":{"command":"git  diff "}"#))?
+    assert (try observe_once(command, .Card(.Command("git diff")))) is .Err(.CardText { .. })
+    assert (try observe_once(command, .Card(.Title("git  diff ")))) is .Err(.CardText { .. })
+    let title = sample_case(request_case(r#","expect":"ask","card":{"title":"Run"}"#))?
+    observe_once(title, .Card(.Title("Run")))?
+    assert (try observe_once(title, .Card(.Title("Other")))) is .Err(.CardText { .. })
+    let empty = sample_case(request_case(r#","expect":"ask","card":{}"#))?
+    observe_once(empty, .Card(.Empty))?
+    assert (try observe_once(empty, .Card(.Title("Run")))) is .Err(.CardText { .. })
+}
+
+test "approval replay rejects an update reply and a failed approval" {
+    let item = sample_case(SCRIPTED_TURNS)?
+    assert (try observe_once(item, .Pass)) is .Err(.Outcome { expected: .Quiet, .. })
+    let ask = sample_case(SIMPLE_CASE.replace("pass", "ask"))?
+    let outcome = try replay_approval(ask, unix_marks(), { step =>
+        match step {
+            .Send { .. } => PeerObservation.Card(.Empty),
+            .Approve => PeerObservation.Error,
+            _ => PeerObservation.Quiet,
+        }
+    })
+    assert outcome is .Err(.Control { .. })
+}
+
+const EXPANDED_MESSAGES: u64 = 9055
+const INVENTORY_REQUESTS: u64 = 508
+const INVENTORY_CARDS: u64 = 389
+const INVENTORY_TURNS: u64 = 512
+
+// The table supplies this peer script. The independent trace test checks the decisions and sequence.
+priv fn append_replies(messages: Vec<ApprovalMessage>, mut replies: Vec<PeerObservation>) {
+    for message in messages {
+        for _ in 0..message.times {
+            match message.expect {
+                .Quiet => (),
+                .Ask => replies.push(.Card(message.card.clone().unwrap_or(.Empty))),
+                .Pass => replies.push(.Pass),
+                .Cancelled => replies.push(.Cancelled),
+                .Error => replies.push(.Error),
+            }
+        }
+    }
+}
+
+@timeout(secs: 60)
+test "approval inventory replays every turn and repetition through a scripted peer" {
+    provide { std.sys.SystemFs } {
+        let messages: u64 = 0
+        let requests: u64 = 0
+        let cards: u64 = 0
+        let turns: u64 = 0
+        for item in load_approvals(".")? {
+            let replies: Vec<PeerObservation> = []
+            for turn in item.turns {
+                append_replies(turn.messages, mut replies)
+                append_replies(turn.after, mut replies)
+            }
+            let marks = if item.system is .Windows {
+                ApprovalMarks { project: "C:\\work", outside: "C:\\other", session: "run", windows: true }
+            } else { unix_marks() }
+            let next: u64 = 0
+            replay_approval(item, marks) { step =>
+                let observed = PeerObservation.Quiet
+                match step {
+                    .Begin { .. } => turns += 1,
+                    .Approve => cards += 1,
+                    .End(_) => (),
+                    .Send { method, params } => {
+                        messages += 1
+                        assert !params.contains("{n}") && !params.contains("{session}")
+                        assert std.json.Value.parse(params)?.is_object()
+                        if method == "session/request_permission" {
+                            observed = replies[next].clone()
+                            next += 1
+                            requests += 1
+                        }
+                    },
+                }
+                observed
+            }?
+            assert next == replies.len()
+        }
+        assert messages == EXPANDED_MESSAGES
+        assert requests == INVENTORY_REQUESTS
+        assert cards == INVENTORY_CARDS
+        assert turns == INVENTORY_TURNS
+    }
+}

@@ -1,0 +1,225 @@
+namespace raktar_checks
+
+priv fn sample_parity() -> ParitySnapshot {
+    ParitySnapshot {
+        transcript: ["first", "second"],
+        committed: CommittedModels {
+            projects: ["root"], threads: ["conversation"], positions: [12], cursors: ["next"],
+        },
+        settings: r#"{"key":"hidden"}"#,
+        preferences: "dark",
+        drafts: ["unsent"],
+        errors: [ObservedError { tag: "unavailable", detail: "starting" }],
+        recovery: Recovery { interrupted: ["run"], held: ["send"], expired: ["approval"] },
+        events: ["created"], replies: ["ready"], logs: ["started"], secrets: ["private value"],
+        protected: CopyDigest { database: "original", wal: "committed" },
+    }
+}
+
+priv fn only_mismatch(right: ParitySnapshot, expected: ParityMismatch) needs { std.r#test.Asserts } {
+    let differences = compare_parity(sample_parity(), right)
+    assert differences.len() == 1
+    assert differences[0] == expected
+}
+
+test "parity accepts identical snapshots and compares transcript order" {
+    assert compare_parity(sample_parity(), sample_parity()).is_empty()
+    let changed = sample_parity()
+    changed.transcript = ["second", "first"]
+    only_mismatch(changed, .Transcript)
+}
+
+test "parity checks projects threads positions and cursors independently" {
+    let snapshot = sample_parity()
+    snapshot.committed.projects = []
+    only_mismatch(snapshot, .ReadModel)
+    snapshot = sample_parity()
+    snapshot.committed.threads = []
+    only_mismatch(snapshot, .ReadModel)
+    snapshot = sample_parity()
+    snapshot.committed.positions = [13]
+    only_mismatch(snapshot, .ReadModel)
+    snapshot = sample_parity()
+    snapshot.committed.cursors = ["older"]
+    only_mismatch(snapshot, .ReadModel)
+}
+
+test "parity separates server settings device preferences and drafts" {
+    let changed = sample_parity()
+    changed.settings = "{}"
+    only_mismatch(changed, .Settings)
+    changed = sample_parity()
+    changed.preferences = "light"
+    only_mismatch(changed, .Preferences)
+    changed = sample_parity()
+    changed.drafts = []
+    only_mismatch(changed, .Drafts)
+}
+
+test "parity distinguishes error tags from details and detects missing errors" {
+    let changed = sample_parity()
+    changed.errors[0].tag = "denied"
+    only_mismatch(changed, .ErrorTag)
+    changed = sample_parity()
+    changed.errors[0].detail = "stopped"
+    only_mismatch(changed, .ErrorDetail)
+    changed.errors = []
+    only_mismatch(changed, .ErrorCount)
+}
+
+test "parity checks interrupted runs held sends and expired approvals" {
+    let changed = sample_parity()
+    changed.recovery.interrupted = []
+    only_mismatch(changed, .Recovery)
+    changed = sample_parity()
+    changed.recovery.held = []
+    only_mismatch(changed, .Recovery)
+    changed = sample_parity()
+    changed.recovery.expired = []
+    only_mismatch(changed, .Recovery)
+}
+
+test "parity reports each secret channel even when both builds leak the same value" {
+    let left = sample_parity()
+    left.events = [r#"{"field":"private value"}"#]
+    left.replies = ["a private value"]
+    left.settings = "private value"
+    left.preferences = "private value"
+    left.logs = ["line one", "line two private value"]
+    let right = left.clone()
+    right.secrets = []
+    let leaks = compare_parity(left, right)
+    assert leaks.len() == 5
+    assert leaks.contains(.Secret(.Events))
+    assert leaks.contains(.Secret(.Replies))
+    assert leaks.contains(.Secret(.Settings))
+    assert leaks.contains(.Secret(.Preferences))
+    assert leaks.contains(.Secret(.Logs))
+}
+
+test "parity checks both sides with the union of supplied secrets" {
+    let left = sample_parity()
+    left.logs = ["line: top\"value"]
+    let right = sample_parity()
+    right.secrets = ["", "top\"value"]
+    right.replies = ["the private value"]
+    right.events = [r#"{"data":"top\"value"}"#]
+    let differences = compare_parity(left, right)
+    assert differences.len() == 3
+    assert differences.contains(.Secret(.Events))
+    assert differences.contains(.Secret(.Replies))
+    assert differences.contains(.Secret(.Logs))
+}
+
+test "parity reports all independent differences in one pass" {
+    let changed = sample_parity()
+    changed.transcript = []
+    changed.protected.database = "different"
+    changed.protected.wal = "lost"
+    let differences = compare_parity(sample_parity(), changed)
+    assert differences.len() == 3
+    assert differences.contains(.Transcript)
+    assert differences.contains(.DatabaseCopy)
+    assert differences.contains(.WalCopy)
+}
+
+// A 512 byte SQLite page holds the schema. The one committed row is only in the WAL.
+const SQLITE_GZIP: str = "1f8b08000000000002ff0b0ef4c92c495548cb2fca4d2c513066606260626270505060600032211806188198058d4f083031e8b569f28214336e6000a2514021f0636413979464ac2c494cca494d2d4bcd2b2986904cce41ae8e21ae0a218e4e3eae0a10318dcc1485ccbc92d4f4d4228582a2ccdcc4a24a85ecd44a1d85a4fc944a8592d48a1270dca0c4f22818510000bec0e75100040000"
+const WAL_GZIP: str = "1f8b08000000000002ff33af676b62d07d24c1c0c0c400048cedff34eace9d8cb811fc8571d653b5c5bc0c10092698f8f277afd7367d582c0b9260647cc90044a360380351466606c382d4bc94ccbc7485e48cd4e4ec82fcccbc1200f8ed590738020000"
+const DB_FILE: str = "offline.db"
+const FIXTURE_BYTES: u64 = 1024
+
+priv fn seed_committed(root: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.compress.gzip.Error } {
+    let db = std.text.from_hex(SQLITE_GZIP)?
+    let wal = std.text.from_hex(WAL_GZIP)?
+    std.sys.Fs.write("$root/$DB_FILE", std.compress.gzip.decompress(db.view_of(), FIXTURE_BYTES)?)?
+    std.sys.Fs.write("$root/$DB_FILE-wal", std.compress.gzip.decompress(wal.view_of(), FIXTURE_BYTES)?)?
+    std.sys.Fs.make_dir_all("$root/device")?
+    std.sys.write_text("$root/device/draft", "unsent")?
+}
+
+test "parity stages separate homes with committed WAL and removes both copies" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            let before = copy_digest(source, DB_FILE)?
+            assert before.database == "c830ca05d4bbd910a2030bb8c0f7281ba82e5c42aacd56c797c9da6b7740de59"
+            assert before.wal == "e60576802eda0a885b1782d9749f8efa8a7e4a70f176934426e717d815eaec41"
+            let paths: Vec<str> = []
+            with_state_copy(source, DB_FILE) { first =>
+                paths.push(first.path.clone())
+                assert first.path != source
+                assert copy_digest(first.path, DB_FILE)? == before
+                assert std.sys.Fs.read_text("${first.path}/device/draft")? == "unsent"
+                std.sys.write_text("${first.path}/$DB_FILE-wal", "mutated")?
+                assert (try verify_copy(first)) is .Err(.WalChanged)
+                with_state_copy(source, DB_FILE) { second =>
+                    paths.push(second.path.clone())
+                    assert second.path != first.path
+                    verify_copy(second)?
+                    std.sys.write_text("${second.path}/$DB_FILE", "mutated")?
+                    assert (try verify_copy(second)) is .Err(.DatabaseChanged)
+                }?
+            }?
+            assert paths.len() == 2
+            for path in paths { assert !std.sys.Fs.exists(path)? }
+            assert copy_digest(source, DB_FILE)? == before
+        }?
+    }
+}
+
+test "parity refuses a second writer and refuses to stage an active source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            with_state_copy(source, DB_FILE) { home =>
+                assert (try with_writer(home, { => () })) is .Err(.Active)
+                assert std.sys.Fs.exists(home.claim)?
+                match try prepare_copy(home.path, DB_FILE, source) {
+                    .Err(.Active) => (),
+                    .Err(other) => std.r#test.fail_msg(std.text.show(other)),
+                    .Ok(_) => std.r#test.fail_msg("The active source opened twice."),
+                }
+                verify_copy(home)?
+            }?
+        }?
+    }
+}
+
+test "parity releases a claim after a failed writer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            with_scratch("parity-target") { base =>
+                let home = prepare_copy(source, DB_FILE, base)?
+                let outcome = try with_writer(home, { => fail HomeError.DatabaseChanged })
+                assert outcome is .Err(.DatabaseChanged)
+                with_writer(home) { verify_copy(home)? }?
+            }?
+        }?
+    }
+}
+
+test "parity rejects a missing journal and an unsafe database path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/closed")?
+        std.sys.write_text("/closed/$DB_FILE", "db")?
+        assert (try copy_digest("/closed", DB_FILE)) is .Err(.MissingWal)
+        assert (try copy_digest("/closed", "../other")) is .Err(.UnsafePath)
+        std.sys.Fs.symlink("/closed/$DB_FILE", "/closed/$DB_FILE-wal")?
+        assert (try copy_digest("/closed", DB_FILE)) is .Err(.UnsafePath)
+    }
+}
+
+test "parity refuses links and checkout paths before staging" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/output")?
+        assert (try scratch_base("/repo/output")) is .Err(std.sys.IoError { kind: .Invalid, .. })
+        std.sys.Fs.make_dir_all("/source")?
+        std.sys.Fs.make_dir_all("/copy")?
+        std.sys.Fs.symlink("/repo", "/source/link")?
+        assert (try copy_home_files("/source", "/copy")) is .Err(.UnsafePath)
+    }
+}

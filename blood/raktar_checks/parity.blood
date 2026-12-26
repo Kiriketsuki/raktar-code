@@ -1,0 +1,127 @@
+namespace raktar_checks
+
+@derive(Eq)
+priv struct CommittedModels {
+    projects: Vec<str>,
+    threads: Vec<str>,
+    positions: Vec<u64>,
+    cursors: Vec<str>,
+}
+
+priv struct ObservedError {
+    tag: str,
+    detail: str,
+}
+
+@derive(Eq)
+priv struct Recovery {
+    interrupted: Vec<str>,
+    held: Vec<str>,
+    expired: Vec<str>,
+}
+
+@derive(Eq)
+priv struct CopyDigest {
+    database: str,
+    wal: str,
+}
+
+priv struct ParitySnapshot {
+    transcript: Vec<str>,
+    committed: CommittedModels,
+    settings: str,
+    preferences: str,
+    drafts: Vec<str>,
+    errors: Vec<ObservedError>,
+    recovery: Recovery,
+    protected: CopyDigest,
+    events: Vec<str>,
+    replies: Vec<str>,
+    logs: Vec<str>,
+    secrets: Vec<str>,
+}
+
+@derive(Copy, Eq, Show)
+priv enum SecretChannel { Events, Replies, Settings, Preferences, Logs }
+
+@derive(Copy, Eq, Show)
+priv enum ParityMismatch {
+    Transcript,
+    ReadModel,
+    Settings,
+    Preferences,
+    Secret(SecretChannel),
+    Drafts,
+    ErrorCount,
+    ErrorTag,
+    ErrorDetail,
+    Recovery,
+    DatabaseCopy,
+    WalCopy,
+}
+
+priv fn compare_errors(left: Vec<ObservedError>, right: Vec<ObservedError>, mut differences: Vec<ParityMismatch>) {
+    if left.len() != right.len() { differences.push(.ErrorCount) }
+    let tags = false
+    let details = false
+    for index in 0..left.len() {
+        if index >= right.len() { break }
+        if left[index].tag != right[index].tag { tags = true }
+        if left[index].detail != right[index].detail { details = true }
+    }
+    if tags { differences.push(.ErrorTag) }
+    if details { differences.push(.ErrorDetail) }
+}
+
+priv fn leaks(text: str, values: Vec<str>) -> bool {
+    for value in values {
+        if text.contains(value) { return true }
+    }
+    false
+}
+
+priv fn scan_secrets(snapshot: ParitySnapshot, values: Vec<str>, mut differences: Vec<ParityMismatch>) {
+    for channel in [
+        SecretChannel.Events, SecretChannel.Replies, SecretChannel.Settings, SecretChannel.Preferences, SecretChannel.Logs,
+    ] {
+        let found = match channel {
+            .Events => snapshot.events.any { text => leaks(text, values) },
+            .Replies => snapshot.replies.any { text => leaks(text, values) },
+            .Settings => leaks(snapshot.settings, values),
+            .Preferences => leaks(snapshot.preferences, values),
+            .Logs => snapshot.logs.any { text => leaks(text, values) },
+        }
+        if found && !differences.contains(.Secret(channel)) { differences.push(.Secret(channel)) }
+    }
+}
+
+// Include escaped text and scan even equal snapshots. Never include the leaked text in a diagnostic.
+priv fn check_redaction(left: ParitySnapshot, right: ParitySnapshot, mut differences: Vec<ParityMismatch>) {
+    let values: Vec<str> = []
+    for secrets in [left.secrets.clone(), right.secrets.clone()] {
+        for secret in secrets {
+            if secret.is_empty() { continue }
+            values.push(secret.clone())
+            let encoded = std.json.encode(secret)
+            let escaped = encoded[1..encoded.len() - 1]
+            if escaped != secret { values.push(escaped.clone()) }
+        }
+    }
+    scan_secrets(left, values, mut differences)
+    scan_secrets(right, values, mut differences)
+}
+
+priv fn compare_parity(left: ParitySnapshot, right: ParitySnapshot) -> Vec<ParityMismatch> {
+    let differences: Vec<ParityMismatch> = []
+    if left.transcript != right.transcript { differences.push(.Transcript) }
+    if left.committed != right.committed { differences.push(.ReadModel) }
+    if left.settings != right.settings { differences.push(.Settings) }
+    if left.preferences != right.preferences { differences.push(.Preferences) }
+    check_redaction(left, right, mut differences)
+    if left.drafts != right.drafts { differences.push(.Drafts) }
+    compare_errors(left.errors, right.errors, mut differences)
+    if left.recovery != right.recovery { differences.push(.Recovery) }
+    if left.protected.database != right.protected.database { differences.push(.DatabaseCopy) }
+    if left.protected.wal != right.protected.wal { differences.push(.WalCopy) }
+    differences
+}

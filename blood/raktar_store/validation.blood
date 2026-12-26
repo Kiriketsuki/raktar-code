@@ -1,0 +1,75 @@
+namespace raktar_store
+
+priv const ID_UNITS: u64 = 256
+priv const BMP_MAX: u32 = 0xffff
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+
+// Offsets are UTF-8 byte positions. The protocol counts UTF-16 units after trimming both ends.
+priv fn checked_id(raw: str) -> str fails { StoreError } {
+    let start = raw.len()
+    let end = 0u64
+    let at = 0u64
+    let units = 0u64
+    let kept = 0u64
+    while at < raw.len() {
+        let ch = std.text.decode_char(raw, at)
+        let space = std.text.is_whitespace(ch.c) || ch.c == BYTE_ORDER_MARK
+        if !space && start == raw.len() { start = at }
+        if at >= start { units += if ch.c > BMP_MAX { 2 } else { 1 } }
+        at += ch.len
+        if !space {
+            end = at
+            kept = units
+            if kept > ID_UNITS { fail .InvalidRequest }
+        }
+    }
+    if kept == 0 { fail .InvalidRequest }
+    raw[start..end].clone()
+}
+
+priv fn blank(value: str) -> bool {
+    for c in value.chars() {
+        if !std.text.is_whitespace(c) && c != BYTE_ORDER_MARK { return false }
+    }
+    true
+}
+
+priv fn validate_command(cmd: Command) -> str fails { StoreError } {
+    if blank(cmd.target) || blank(cmd.command_name) { fail .InvalidRequest }
+    if cmd.target_kind != "thread" && cmd.target_kind != "project" && cmd.target_kind != "environment" {
+        fail .InvalidRequest
+    }
+    checked_id(cmd.command_id)?
+}
+
+priv fn validate_batch(input: Commit) fails { Refusal } {
+    let invalid = Refusal { reason: .InvalidRequest }
+    if input.command.target_kind == "environment" && input.stored_reply.is_none() { fail invalid }
+    if input.command.target_kind != "thread" && (!input.actions.is_empty() || !input.cancellations.is_empty()) {
+        fail invalid
+    }
+    for e in input.events {
+        if blank(e.event_id) || blank(e.stream) || blank(e.event_type) || e.schema_version <= 0 {
+            fail invalid
+        }
+    }
+    for change in input.changes {
+        match change {
+            .Upsert(m) => if blank(m.kind) || blank(m.key) { fail invalid },
+            .Delete { kind, key } => if blank(kind) || blank(key) { fail invalid },
+        }
+    }
+    for a in input.actions {
+        if blank(a.action_id) || blank(a.kind) { fail invalid }
+    }
+    for c in input.cancellations {
+        if blank(c.action_id) || blank(c.reason) { fail invalid }
+    }
+}
+
+priv fn text_param(value: Option<str>) -> sql.Val {
+    match value {
+        .Some(s) => sql.text(s),
+        .None => sql.null(),
+    }
+}

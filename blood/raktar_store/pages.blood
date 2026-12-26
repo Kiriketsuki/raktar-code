@@ -1,0 +1,92 @@
+namespace raktar_store
+
+priv struct Edit {
+    kind: str,
+    key: str,
+    index: u64,
+}
+
+priv fn compare_keys(kind: str, key: str, edit: Edit) -> std.Ordering {
+    let by_kind = std.text.cmp(kind, edit.kind)
+    if by_kind is .Equal { std.text.cmp(key, edit.key) } else { by_kind }
+}
+
+// Keep equal keys in input order so the final change wins.
+priv fn ordered(changes: Vec<ModelChange>) -> Vec<Edit> {
+    let edits: Vec<Edit> = Vec.with_capacity(changes.len())
+    for i in 0..changes.len() {
+        let edit = match changes[i] {
+            .Upsert(m) => Edit { kind: m.kind.clone(), key: m.key.clone(), index: i },
+            .Delete { kind, key } => Edit { kind: kind.clone(), key: key.clone(), index: i },
+        }
+        edits.push(move edit)
+    }
+    edits.sort_by { a, b => compare_keys(a.kind, a.key, b) }
+    move edits
+}
+
+priv fn changed_rows(rows: Vec<ReadModel>, edits: [Edit], changes: Vec<ModelChange>) -> Vec<ReadModel> {
+    let result: Vec<ReadModel> = []
+    let at = 0u64
+    for i in 0..edits.len {
+        let edit = edits[i]
+        if i + 1 < edits.len && compare_keys(edit.kind, edit.key, edits[i + 1]) is .Equal { continue }
+        while at < rows.len() && compare_keys(rows[at].kind, rows[at].key, edit) is .Less {
+            result.push(rows[at].clone())
+            at += 1
+        }
+        if at < rows.len() && compare_keys(rows[at].kind, rows[at].key, edit) is .Equal { at += 1 }
+        if changes[edit.index] is .Upsert(m) { result.push(m.clone()) }
+    }
+    for i in at..rows.len() { result.push(rows[i].clone()) }
+    move result
+}
+
+priv fn add_pages(mut pages: Vec<std.sync.Shared<Vec<ReadModel>>>, move rows: Vec<ReadModel>) {
+    if rows.is_empty() { return }
+    let count = (rows.len() - 1) / PAGE_ROWS + 1
+    let size = (rows.len() - 1) / count + 1
+    let page: Vec<ReadModel> = []
+    for row in move rows {
+        page.push(move row)
+        if page.len() == size {
+            pages.push_linear(std.sync.Shared.new(move page))
+            page = []
+        }
+    }
+    if !page.is_empty() { pages.push_linear(std.sync.Shared.new(move page)) }
+}
+
+priv fn page_end(rows: Vec<ReadModel>, edits: Vec<Edit>, start: u64, tail: bool) -> u64 {
+    if tail && rows.len() < PAGE_ROWS { return edits.len() }
+    let last = rows[rows.len() - 1]
+    let end = start
+    while end < edits.len() && !(compare_keys(last.kind, last.key, edits[end]) is .Less) {
+        end += 1
+    }
+    end
+}
+
+// Only pages with edits need new rows. Readers can keep earlier generations until they release them.
+priv fn updated(old: Snapshot, changes: Vec<ModelChange>, position: Cursor) -> Snapshot {
+    let edits = ordered(changes)
+    let pages = Vec.new_linear<std.sync.Shared<Vec<ReadModel>>>()
+    let start = 0u64
+    for i in 0..old.pages.len() {
+        let tail = i + 1 == old.pages.len()
+        let end = old.pages[i].with { rows: Vec<ReadModel> => page_end(rows, edits, start, tail) }
+        if start == end {
+            pages.push_linear(old.pages[i].share())
+        } else {
+            let changed = old.pages[i].with { rows: Vec<ReadModel> =>
+                changed_rows(rows, edits.view_of()[start..end], changes)
+            }
+            add_pages(mut pages, move changed)
+        }
+        start = end
+    }
+    if start < edits.len() {
+        add_pages(mut pages, changed_rows([], edits.view_of()[start..edits.len()], changes))
+    }
+    Snapshot { cursor: position, pages }
+}

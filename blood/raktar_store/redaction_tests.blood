@@ -1,0 +1,142 @@
+namespace raktar_store
+
+priv const OLD_VALUE: str = "former-value-4729-"
+priv const MARKER_REPEATS: u64 = 2_048
+
+priv fn large_settings_save() -> Commit {
+    settings_save(std.text.repeat(OLD_VALUE, MARKER_REPEATS))
+}
+
+test "a future settings event and both wire save kinds allow redaction" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        for name in ["save_provider_config", "save_server_settings"] {
+            let input = settings_save("old")
+            input.command.command_id = name.clone()
+            input.command.command_name = name.clone()
+            input.events[0].event_id = name.clone()
+            input.events[0].event_type = "settings.future"
+            let saved = commit(input)?
+            redact_event_payload(name, "hidden")?
+            redact_command_reply(" $name ", "safe")?
+            let repeat = commit(input)?
+            assert repeat.repeated && repeat.record.stored_reply == .Some("safe")
+            assert repeat.record.outcome_sequence == saved.record.outcome_sequence
+            assert repeat.cursor == saved.cursor
+        }
+        for e in read_events(EventRange {})?.events { assert e.payload == "hidden" }
+        assert (try redact_event_payload("missing", "x")) is .Err(.Database(.NotFound))
+        assert (try redact_command_reply("missing", "x")) is .Err(.Database(.NotFound))
+    }
+}
+
+priv fn settings_save(value: str) -> Commit {
+    let input = Commit { command: command("save"), stored_reply: .Some(value.clone()) }
+    input.command.target_kind = "environment"
+    input.command.command_name = "provider-config-save"
+    input.events = [event("change", "settings")]
+    input.events[0].event_type = "settings.provider_config"
+    input.events[0].payload = value.clone()
+    move input
+}
+
+priv fn contains_old_value(home: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let needle = std.bytes.of_str(OLD_VALUE)
+    let found = false
+    let files = std.sys.Fs.list(home)?
+    assert !files.is_empty()
+    for entry in files {
+        let file = std.path.join_in(std.path.host_flavor(), home, entry.name)
+        let data = std.sys.Fs.read(file)?
+        if std.bytes.rfind(data.view_of(), needle.view_of()).is_some() { found = true }
+    }
+    found
+}
+
+priv fn redact_both() -> Observe {
+    Observe { requests: [
+        .RedactEvent { event_id: "change", replacement: "hidden" },
+        .RedactReply { command_id: "save", replacement: "safe" },
+    ] }
+}
+
+test "clean close removes former settings bytes from every file after a restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("saved.db")?
+        let first = Observe { requests: [.Commit(large_settings_save())] }
+        open(path, 1, mut first)?
+        assert first.results[0] is .Ok(.Outcome(_))
+        assert contains_old_value(dir.path())?
+        let second = redact_both()
+        open(path, 2, mut second)?
+        assert second.results[0] is .Ok(.Done)
+        assert second.results[1] is .Ok(.Done)
+        assert !contains_old_value(dir.path())?
+        let last = Observe { requests: [.Events(EventRange {}), .ReadCommand("save")] }
+        open(path, 3, mut last)?
+        assert last.results[0] is .Ok(.Events(page)) && page.events.len() == 1
+            && page.events[0].payload == "hidden" && page.events[0].seq == 1
+            && page.events[0].event_id == "change" && page.events[0].stream_position == 1
+        assert last.results[1] is .Ok(.Command(.Some(row))) && row.stored_reply == .Some("safe")
+            && row.outcome_sequence == 1 && row.command_id == "save"
+    }
+}
+
+test "clean close clears settings bytes written and redacted in one session" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("live.db")?
+        let session = redact_both()
+        session.requests.insert(0, .Commit(large_settings_save()))?
+        open(path, 1, mut session)?
+        assert session.results[0] is .Ok(.Outcome(_))
+        assert session.results[1] is .Ok(.Done)
+        assert session.results[2] is .Ok(.Done)
+        assert !contains_old_value(dir.path())?
+    }
+}
+
+test "a thread event and its reply resist redaction across restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("thread.db")?
+        let input = Commit { command: command("save"), stored_reply: .Some("original"),
+            events: [event("change", "one")] }
+        let session = redact_both()
+        session.requests.insert(0, .Commit(input))?
+        open(path, 1, mut session)?
+        assert session.results[0] is .Ok(.Outcome(_))
+        let last = Observe { requests: [.Events(EventRange {}), .ReadCommand("save")] }
+        open(path, 2, mut last)?
+        assert session.results[1] is .Err(.RedactionDenied)
+        assert session.results[2] is .Err(.RedactionDenied)
+        assert last.results[0] is .Ok(.Events(page)) && page.events[0].payload == "value 'change'"
+        assert last.results[1] is .Ok(.Command(.Some(row))) && row.stored_reply == .Some("original")
+    }
+}
+
+test "only settings events and environment save replies permit redaction" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let targets = ["project", "thread", "environment", "environment"]
+        let names = ["provider-config-save", "server-settings-save", "reset", "provider-config-check"]
+        let types = ["settings", "settings.", "Settings.server", "setting.server"]
+        for i in 0..targets.len() {
+            let input = settings_save("old")
+            input.command.command_id = "save-$i"
+            input.command.target_kind = targets[i].clone()
+            input.command.command_name = names[i].clone()
+            input.events[0].event_id = "evt-$i"
+            input.events[0].event_type = types[i].clone()
+            let _ = commit(input)?
+            assert (try redact_command_reply("save-$i", "changed")) is .Err(.RedactionDenied)
+            assert (try redact_event_payload("evt-$i", "changed")) is .Err(.RedactionDenied)
+            assert read_command("save-$i")? is .Some(row) && row.stored_reply == .Some("old")
+        }
+        for e in read_events(EventRange {})?.events { assert e.payload == "old" }
+    }
+}

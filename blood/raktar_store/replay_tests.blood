@@ -1,0 +1,45 @@
+namespace raktar_store
+
+test "a spent proof survives reopen and expires at the one day boundary" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("spent.db")?
+        let start = 1_800_000_000i64
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            assert spend_dpop_proof("first", start)?
+            assert !spend_dpop_proof("first", start + 1)?
+            assert spend_dpop_proof("next", start + 2)?
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            assert !spend_dpop_proof("first", start + 20)?
+            assert purge_expired_dpop_proofs(start + 86_399)? == 0
+            assert !spend_dpop_proof("first", start + 86_399)?
+            assert purge_expired_dpop_proofs(start + 86_400)? == 1
+            assert !spend_dpop_proof("next", start + 86_400)?
+            assert spend_dpop_proof("first", start + 86_400)?
+            assert purge_expired_dpop_proofs(start + 86_402)? == 1
+            assert (try spend_dpop_proof(" ", start)) is .Err(.InvalidRequest)
+            assert (try spend_dpop_proof("overflow", std.i64.MAX)) is .Err(.InvalidRequest)
+        }
+    }
+}
+
+test "repeat keys separate credentials and operations from ordinary command ids" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let key = RepeatKey { credential_id: "first", operation: "send", repeat_id: "id" }
+        assert remember_repeat(key, "thread", "saved")? == "saved"
+        assert remember_repeat(key, "thread", "new")? == "saved"
+        assert (try remember_repeat(key, "other", "bad")) is .Err(.Conflict)
+        key.operation = "stop"
+        assert remember_repeat(key, "thread", "stopped")? == "stopped"
+        key.credential_id = "second"
+        assert remember_repeat(key, "thread", "second")? == "second"
+        key.repeat_id = " id "
+        assert remember_repeat(key, "thread", "changed")? == "second"
+        assert !commit(sample("id"))?.repeated
+        assert sql.scalar<i64>("SELECT count(*) FROM tool_repeat_records", [])? == 3
+    }
+}

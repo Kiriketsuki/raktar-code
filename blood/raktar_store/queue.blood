@@ -1,0 +1,42 @@
+namespace raktar_store
+
+priv const INSERT_ACTION: str = """
+    INSERT INTO follow_up_actions
+        (action_id,command_id,thread_id,kind,request_body,status,attempt_count,available_at,
+         created_at,updated_at,is_repeatable,is_start_run,enqueue_seq)
+    VALUES(?,?,?,?,?,'pending',0,?,?,?,?,?,?)
+    ON CONFLICT(action_id) DO NOTHING
+    """
+
+priv fn enqueue(id: str, cmd: Command, action: NewAction) needs { sql.Db } fails { sql.Error } {
+    let previous = sql.scalar_opt<i64>("SELECT max(enqueue_seq) FROM follow_up_actions", [])? ?? 0
+    if previous == std.i64.MAX { fail .Constraint }
+    let _ = sql.exec(INSERT_ACTION, [
+        sql.text(action.action_id), sql.text(id), sql.text(cmd.target), sql.text(action.kind),
+        sql.text(action.request_body), sql.int(action.available_at), sql.int(cmd.accepted_at),
+        sql.int(cmd.accepted_at), sql.bool(action.is_repeatable), sql.bool(action.is_start_run),
+        sql.int(previous + 1),
+    ])?
+}
+
+priv const CANCEL_SELECTED: str = """
+    UPDATE follow_up_actions
+    SET status='cancelled',cancel_reason=?,owner=NULL,updated_at=?,completed_at=?
+    WHERE action_id=? AND thread_id=? AND status IN ('pending','running')
+    """
+
+priv fn cancel_selected(cmd: Command, selection: Cancellation) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.exec(CANCEL_SELECTED, [
+        sql.text(selection.reason), sql.int(cmd.accepted_at), sql.int(cmd.accepted_at),
+        sql.text(selection.action_id), sql.text(cmd.target),
+    ])?
+}
+
+priv const ACTION_LOOKUP: str = "SELECT * FROM follow_up_actions WHERE action_id=?"
+
+pub fn read_action(action_id: str) -> Option<Action> needs { sql.Db } fails { StoreError } {
+    if blank(action_id) { fail .InvalidRequest }
+    try {
+        sql.query_opt<Action>(ACTION_LOOKUP, [sql.text(action_id)])?
+    } catch { e => fail database_error(e) }
+}

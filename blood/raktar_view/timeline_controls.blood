@@ -1,0 +1,35 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ChangedFile {
+    pub name: SafeText,
+    pub intent: ViewIntent,
+}
+
+pub fn changed_files(key: ThreadKey, item: raktar_messages.ActivityItemRecord) -> Vec<ChangedFile> {
+    let controls: Vec<ChangedFile> = []
+    if item.item_type != .FileChange || item.thread_id != key.thread_id { return controls }
+    for path in item.body.changed_files {
+        if path.is_empty() { continue }
+        controls.push(ChangedFile {
+            name: safe_text(path), intent: .OpenDiff { key: key.clone(), path: path.clone() },
+        })
+    }
+    controls
+}
+
+@derive(Eq)
+pub struct ThreadRead {
+    pub title: str,
+    pub state: ToolState,
+    pub intent: Option<ViewIntent> = .None,
+}
+
+pub fn thread_read(key: ThreadKey, label: str, state: ToolState, catalogs: Vec<Catalog>) -> ThreadRead {
+    let view = ThreadRead { title: label.clone(), state }
+    if thread_title(key, catalogs) is .Some(title) && !title.is_empty() {
+        view.title = title.clone()
+        if state != .Running { view.intent = .Some(.Navigate { route: key.route(), change: .Push }) }
+    }
+    view
+}

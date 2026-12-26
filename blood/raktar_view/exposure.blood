@@ -1,0 +1,71 @@
+namespace raktar_view
+
+pub const NETWORK_NOTE: str = "Network mode serves home and private networks such as a tailnet. The server closes internet connections. Router port forwarding cannot give access. For a public address, use a private network or an SSH tunnel. The agent can change files and run commands, so internet hosts must have no direct access."
+pub const PLAIN_WARNING: str = "This connection has no encryption. Others on this network can read the data and take control of this machine. A trusted VPN or a tailnet is safer."
+
+@derive(Copy, Eq)
+pub enum ExposureMode { Loopback, Network }
+
+@derive(Eq)
+pub struct ReachableAddress {
+    pub kind: AddressKind,
+    pub address: str,
+}
+
+pub fn ReachableAddress.plain_warning(target: ReachableAddress) -> bool {
+    if target.kind is .Tailnet | .Loopback { return false }
+    let .Some(origin) = environment_origin(target.address) else { return false }
+    origin.starts_with("http://")
+}
+
+pub fn default_link_address(addresses: Vec<ReachableAddress>,
+    preferred: Option<AddressKind>) -> Option<ReachableAddress> {
+    let first: Option<ReachableAddress> = .None
+    let network: Option<ReachableAddress> = .None
+    for row in addresses {
+        if environment_origin(row.address) is .None { continue }
+        if preferred == .Some(row.kind) { return .Some(row.clone()) }
+        if row.kind is .LocalNetwork && network is .None { network = .Some(row.clone()) }
+        if row.kind != .Loopback && first is .None { first = .Some(row.clone()) }
+    }
+    if network is .Some(_) { return network }
+    first
+}
+
+@derive(Eq)
+pub struct ExposureState {
+    pub running: Option<ExposureMode> = .None,
+    pub preferred: Option<AddressKind> = .None,
+    pub addresses: Vec<ReachableAddress> = [],
+    pub loading: bool = false,
+    pub changing: bool = false,
+}
+
+pub fn ExposureState.checked(state: ExposureState) -> bool {
+    state.running is .Some(.Network)
+}
+
+pub fn ExposureState.enabled(state: ExposureState) -> bool {
+    state.running is .Some(_) && !state.loading && !state.changing
+}
+
+pub fn ExposureState.share_address(state: ExposureState, machine: Environment) -> Option<ReachableAddress> {
+    if !machine.local || !state.checked() || state.loading { return .None }
+    default_link_address(state.addresses, state.preferred)
+}
+
+@derive(Eq)
+pub struct ExposureConfirmation {
+    pub mode: ExposureMode,
+    pub plain_warning: bool,
+    pub message: str,
+}
+
+pub fn ExposureState.confirm(state: ExposureState, mode: ExposureMode) -> Option<ExposureConfirmation> {
+    if !state.enabled() || state.running == .Some(mode) { return .None }
+    let message = match mode {
+        .Network => "Other devices can connect. An invitation grants access. The app will restart.",
+        .Loopback => "Devices on the local network will disconnect. The app will restart.",
+    }
+    .Some(ExposureConfirmation { mode, message, plain_warning: mode == .Network })
+}

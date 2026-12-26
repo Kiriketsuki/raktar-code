@@ -1,0 +1,95 @@
+namespace raktar_view
+
+pub const TIMELINE_CACHE_LIMIT: u64 = 100
+
+@derive(Copy, Eq)
+pub enum FollowState { Following, Released { at_end: bool } }
+
+pub fn FollowState.release(state: FollowState, at_end: bool) -> FollowState {
+    if state is .Released(false) && !at_end { return state }
+    .Released(at_end)
+}
+
+pub fn FollowState.reached(state: FollowState, at_end: bool) -> FollowState {
+    if state is .Following { return .Following }
+    if state is .Released(false) && at_end { return .Following }
+    .Released(at_end)
+}
+
+pub fn FollowState.show_end_control(state: FollowState) -> bool {
+    state is .Released(false)
+}
+
+pub fn FollowState.go_to_end(state: FollowState) -> FollowState {
+    state.reached(false).reached(true)
+}
+
+@derive(Eq)
+pub enum FoldKey {
+    Run(str),
+    Segment { run_id: str, message_id: str },
+    Attempt(str),
+    Group(str),
+    Item(str),
+}
+
+@derive(Eq)
+pub struct TimelineMemory {
+    pub offset: i64 = 0,
+    pub follow: FollowState = .Following,
+    pub open_folds: Vec<FoldKey> = [],
+}
+
+pub fn TimelineMemory.toggle(memory: TimelineMemory, key: FoldKey) -> TimelineMemory {
+    let next = TimelineMemory { offset: memory.offset, follow: memory.follow }
+    for old in memory.open_folds {
+        if old != key { next.open_folds.push(old.clone()) }
+    }
+    if next.open_folds.len() == memory.open_folds.len() { next.open_folds.push(key.clone()) }
+    next
+}
+
+pub fn TimelineMemory.presented(memory: TimelineMemory, previous: Option<str>,
+    current: Option<str>) -> TimelineMemory {
+    if previous != current && current is .Some(_) && previous is .Some(id) {
+        let key = FoldKey.Run(id.clone())
+        if memory.open_folds.contains(key) { return memory.toggle(key) }
+    }
+    memory.clone()
+}
+
+@derive(Eq)
+pub struct CachedTimeline {
+    pub key: ThreadKey,
+    pub memory: TimelineMemory,
+}
+
+@derive(Eq)
+pub struct TimelineCache {
+    pub entries: Vec<CachedTimeline> = [],
+}
+
+@derive(Eq)
+pub struct RestoredTimeline {
+    pub cache: TimelineCache,
+    pub memory: TimelineMemory,
+}
+
+pub fn TimelineCache.leave(cache: TimelineCache, key: ThreadKey, memory: TimelineMemory) -> TimelineCache {
+    let next = TimelineCache {}
+    next.entries.push(CachedTimeline { key: key.clone(), memory: memory.clone() })
+    for entry in cache.entries {
+        if next.entries.len() == TIMELINE_CACHE_LIMIT { break }
+        if entry.key != key { next.entries.push(entry.clone()) }
+    }
+    next
+}
+
+pub fn TimelineCache.restore(cache: TimelineCache, key: ThreadKey) -> RestoredTimeline {
+    for entry in cache.entries {
+        if entry.key == key {
+            return RestoredTimeline { cache: cache.leave(key, entry.memory), memory: entry.memory.clone() }
+        }
+    }
+    RestoredTimeline { cache: cache.clone(), memory: TimelineMemory {} }
+}

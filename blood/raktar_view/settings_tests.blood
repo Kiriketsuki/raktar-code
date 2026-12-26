@@ -1,0 +1,100 @@
+namespace raktar_view
+
+test "settings_navigation_groups_follow_the_slice_and_open_on_basic" {
+    let first = settings_navigation(false)
+    assert first.len() == 2 && !first[0].heading_visible && first[0].pages.len() == 4
+    assert first[0].pages[3] == .KeyboardBindings && first[1].pages[0] == .Providers
+    let remote = settings_navigation(true)
+    assert remote.len() == 3 && remote[2].pages[0] == .Environments && remote[2].pages[1] == .Access
+    let modal = SettingsModal.new()
+    assert modal.page == .Basic && modal.open
+    assert !modal.close().open
+    assert SettingsModal.providers("far").page == .Providers
+}
+
+test "the_settings_search_matches_page_name_label_and_description" {
+    let entries = settings_index(true)
+    assert !settings_search(entries, "keyboard").is_empty()
+    assert !settings_search(entries, "  Clock ").is_empty()
+    assert !settings_search(entries, "12 hour").is_empty()
+    assert settings_search(entries, "no such setting").is_empty()
+    let modal = SettingsModal.new()
+    modal.query = "clock"
+    let result = settings_search(entries, modal.query)
+    let wide = modal.select(result[0])
+    assert wide.page == .Basic && wide.anchor == "clock" && wide.query == "clock"
+    modal.search_overlay = true
+    let small = modal.select(result[0])
+    assert !small.search_overlay && small.query.is_empty()
+}
+
+test "settings_layout_obeys_all_three_width_thresholds_and_the_button_strip" {
+    let small = settings_layout(639, 720, 32)
+    assert small.full && small.width == 639 && small.height == 688 && small.navigation == 56
+    let middle = settings_layout(640, 720, 32)
+    assert !middle.full && middle.width == 592 && middle.navigation == 56
+    assert settings_layout(768, 700, 32).navigation == 240
+    assert settings_layout(1024, 700, 32).width == 944
+    let large = settings_layout(1800, 1200, 32)
+    assert large.width == 1280 && large.height == 960
+}
+
+test "environment_selectors_offer_all_only_for_keyboard_and_keep_offline_entries" {
+    let local = test_environment("local")
+    let far = test_environment("far")
+    far.pinned = true
+    far.connection = .Off
+    let machines: Vec<Environment> = [local, far]
+    let providers = settings_environments(.Providers, machines)
+    assert providers.len() == 2 && providers[0].offline && providers[0].target == .One("far")
+    let keyboard = settings_environments(.KeyboardBindings, machines)
+    assert keyboard.len() == 3 && keyboard[0].target is .AllEnvironments
+    assert settings_environments(.Basic, machines).is_empty()
+    let initial = SettingsModal.new()
+    assert initial.target(.Providers, "local") == .One("local")
+    assert initial.target(.KeyboardBindings, "local") is .AllEnvironments
+    assert SettingsModal.providers("far").target(.KeyboardBindings, "local") == .One("far")
+}
+
+test "all_environment_writes_require_every_connected_session_and_skip_offline_entries" {
+    let local = test_environment("local")
+    let far = test_environment("far")
+    local.scopes = .Some(["settings-update"])
+    let denied = binding_targets(.AllEnvironments, [local.clone(), far.clone()])
+    assert !denied.editable && denied.display == .Some("local")
+    local.connection = .Reconnecting
+    far.scopes = .Some(["settings-update"])
+    let remote = binding_targets(.AllEnvironments, [local.clone(), far])
+    assert remote.editable && remote.display == .Some("far") && remote.destinations.len() == 1
+    assert !binding_targets(.One("local"), [local]).editable
+}
+
+test "send_shortcuts_distinguish_primary_enter_single_lines_and_composition" {
+    let key = SendKey { focused: true }
+    assert send_key(.Enter, key, "one") is .Send
+    assert send_key(.Multiline, key, "one") is .Send
+    assert send_key(.Multiline, key, "a\nb") is .LineBreak
+    assert send_key(.Always, key, "one") is .LineBreak
+    key.primary = true
+    assert send_key(.Enter, key, "one") is .Ignore
+    assert send_key(.Multiline, key, "a\nb") is .Send
+    assert send_key(.Always, key, "one") is .Send
+    key.composing = true
+    assert send_key(.Always, key, "one") is .Ignore
+    key.composing = false
+    key.repeat = true
+    assert send_key(.Always, key, "one") is .Ignore
+    key.repeat = false
+    key.shift = true
+    assert send_key(.Enter, key, "one") is .LineBreak
+}
+
+test "device_defaults_resolve_system_appearance_and_restore_only_a_failed_theme" {
+    let defaults = Preferences {}
+    assert defaults.resolved(.Dark) is .Dark
+    assert defaults.changed().is_empty()
+    let updated = Preferences { appearance: .Light, clock: .TwelveHour, shortcut: .Always }
+    assert updated.changed().len() == 3
+    let failed = updated.write_failed(defaults)
+    assert failed.appearance is .System && failed.clock is .TwelveHour && failed.shortcut is .Always
+}

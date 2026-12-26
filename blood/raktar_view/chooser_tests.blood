@@ -1,0 +1,64 @@
+namespace raktar_view
+
+priv fn test_provider() -> ProviderOption {
+    ProviderOption {
+        provider_id: "agent", name: "Agent", status: .Ready,
+        models: [
+            raktar_messages.ModelEntry { id: "first", name: "First" },
+            raktar_messages.ModelEntry { id: "second", name: "Second", is_default: true },
+        ],
+    }
+}
+
+test "provider_chooser_favors_the_default_and_then_the_first_model" {
+    let provider = test_provider()
+    assert default_model(provider.models) == .Some("second")
+    provider.models[1].is_default = false
+    assert default_model(provider.models) == .Some("first")
+    assert default_model([]) is .None
+    assert choose_model(.None, .None, .Draft) is .Loading
+    assert choose_model(.Some([]), .None, .Draft) is .Setup
+}
+
+test "an_explicit_missing_model_survives_but_the_default_entry_tracks_the_provider" {
+    let choice = ModelChoice { provider_id: "agent", model_id: "missing" }
+    let chooser = choose_model(.Some([test_provider()]), .Some(choice.clone()), .Chosen)
+    assert chooser is .Active(ModelChooser { unavailable: true, choice: ModelChoice { model_id: "missing", .. }, .. })
+    choice.model_id = "default"
+    assert choose_model(.Some([test_provider()]), .Some(choice), .Chosen) is .Active(ModelChooser {
+        choice: ModelChoice { model_id: "second", .. }, unavailable: false, ..
+    })
+}
+
+test "a_started_thread_keeps_its_model_and_only_an_explicit_choice_accepts_an_error" {
+    let provider = test_provider()
+    provider.status = .Error
+    let choice = ModelChoice { provider_id: "agent", model_id: "first" }
+    assert choose_model(.Some([provider.clone()]), .None, .Draft) is .Setup
+    assert choose_model(.Some([provider.clone()]), .Some(choice.clone()), .Chosen) is .Active(_)
+    let picked = choose_model(.Some([provider]), .Some(choice), .Started)
+    assert picked is .Active(ModelChooser { read_only: true, choice: ModelChoice { model_id: "first", .. }, .. })
+}
+
+test "an_agent_notice_returns_only_when_its_details_change" {
+    let provider = test_provider()
+    assert provider.notice("local", .None) is .None
+    provider.status = .Warning
+    let dismissed = provider.notice("local", .None)
+    assert dismissed is .Some(_)
+    assert provider.notice("local", dismissed) is .None
+    assert provider.notice("other", dismissed) is .Some(_)
+    provider.sign_in = .Unauthenticated
+    assert provider.notice("local", dismissed) is .Some(_)
+    provider.sign_in = .Unknown
+    provider.message = "Check failed"
+    assert provider.notice("local", dismissed) is .Some(_)
+}
+
+test "a_new_draft_inherits_the_open_choice_before_the_last_device_choice" {
+    let open = ModelChoice { provider_id: "agent", model_id: "open" }
+    let last = ModelChoice { provider_id: "agent", model_id: "last" }
+    assert inherited_choice(.Some(open.clone()), .Some(last.clone())) == .Some(open)
+    assert inherited_choice(.None, .Some(last.clone())) == .Some(last)
+    assert inherited_choice(.None, .None) is .None
+}

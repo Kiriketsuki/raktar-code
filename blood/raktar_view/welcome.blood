@@ -1,0 +1,152 @@
+namespace raktar_view
+
+pub const WELCOME_EVIDENCE_TIMEOUT_MS: i64 = 4_000
+priv const SKIP_SETUP_COUNT: u64 = 2
+
+@derive(Copy, Eq)
+pub enum WelcomeGate {
+    Pending,
+    Welcome,
+    App,
+    SettingsRecovery,
+    SettingsRetry,
+    ConnectionRecovery,
+}
+
+@derive(Copy, Eq)
+pub enum SettingsRead {
+    Pending,
+    Retrying,
+    Loaded { at: i64 },
+    Failed,
+}
+
+@derive(Eq)
+pub struct StartupEvidence {
+    pub start_folder: str = "",
+    pub project_id: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct WelcomeInput {
+    pub settings: SettingsRead = .Pending,
+    pub on_home: bool = true,
+    pub done: bool = false,
+    pub local_live: bool = false,
+    pub startup: Option<StartupEvidence> = .None,
+    pub now: i64 = 0,
+}
+
+priv fn startup_only(catalog: Catalog, evidence: StartupEvidence) -> bool {
+    let startup_project = false
+    for project in catalog.projects {
+        if project.deleted_at is .Some(_) { continue }
+        if !catalog.environment.local || evidence.project_id != .Some(project.project_id.clone()) ||
+            project.workspace_root != evidence.start_folder { return false }
+        startup_project = true
+    }
+    for thread in catalog.threads {
+        if !thread.available() { continue }
+        if !startup_project || evidence.thread_id != .Some(thread.record.thread_id.clone()) ||
+            evidence.project_id != .Some(thread.record.project_id.clone()) ||
+            thread.run_requested is .Some(_) || thread.latest_user_message is .Some(_) ||
+            thread.latest_person_message is .Some(_) || thread.record.status != .Idle { return false }
+    }
+    true
+}
+
+priv fn all_catalogs_ready(input: WelcomeInput, catalogs: Vec<Catalog>) -> bool {
+    if !input.local_live { return false }
+    let local = false
+    for catalog in catalogs {
+        if !catalog.settled() { return false }
+        if catalog.environment.local && (catalog.first_catalog || catalog.live) { local = true }
+    }
+    local
+}
+
+pub fn welcome_gate(input: WelcomeInput, catalogs: Vec<Catalog>) -> WelcomeGate {
+    if !input.on_home { return .App }
+    let loaded = match input.settings {
+        .Pending => return .Pending,
+        .Failed => return .SettingsRecovery,
+        .Retrying => return .SettingsRetry,
+        .Loaded(at) => at,
+    }
+    if input.done { return .App }
+    let projects: u64 = 0
+    let threads: u64 = 0
+    for catalog in catalogs {
+        if catalog.environment.connection is .Off { continue }
+        for project in catalog.projects {
+            if project.deleted_at is .None { projects += 1 }
+        }
+        for thread in catalog.threads {
+            if thread.available() { threads += 1 }
+        }
+        if projects >= SKIP_SETUP_COUNT || threads >= SKIP_SETUP_COUNT { return .App }
+    }
+    if all_catalogs_ready(input, catalogs) && input.startup is .Some(evidence) {
+        for catalog in catalogs {
+            if catalog.environment.connection != .Off && !startup_only(catalog, evidence) { return .App }
+        }
+        return .Welcome
+    }
+    if input.now.saturating_sub(loaded) >= WELCOME_EVIDENCE_TIMEOUT_MS { return .ConnectionRecovery }
+    .Pending
+}
+
+pub fn should_mark_welcome(input: WelcomeInput, catalogs: Vec<Catalog>) -> bool {
+    input.on_home && !input.done && all_catalogs_ready(input, catalogs) && welcome_gate(input, catalogs) is .App
+}
+
+@derive(Eq)
+pub struct WelcomeRecovery {
+    pub input: WelcomeInput,
+    pub intent: Option<ViewIntent> = .None,
+}
+
+pub fn WelcomeInput.recover(input: WelcomeInput, catalogs: Vec<Catalog>) -> WelcomeRecovery {
+    let next = input.clone()
+    match welcome_gate(input, catalogs) {
+        .SettingsRecovery => {
+            next.settings = .Retrying
+            WelcomeRecovery { input: next, intent: .Some(.ReloadSettings) }
+        },
+        .ConnectionRecovery => {
+            next.settings = .Pending
+            next.local_live = false
+            next.startup = .None
+            WelcomeRecovery { input: next, intent: .Some(.ReloadStartup) }
+        },
+        _ => WelcomeRecovery { input: next },
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WelcomeActions {
+    pub primary: bool,
+    pub without_agent: bool,
+    pub checking: bool,
+    pub open_providers: bool,
+}
+
+pub fn welcome_actions(status: Option<raktar_messages.ProviderStatus>) -> WelcomeActions {
+    let ready = status is .Some(.Ready)
+    WelcomeActions {
+        primary: ready, without_agent: !ready, checking: status is .None,
+        open_providers: !ready && status != .Some(.Disabled),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum WelcomeExit { Start, Skip }
+
+@derive(Copy, Eq)
+pub enum WelcomeResult { Open { saved: bool }, RetryStart }
+
+pub fn finish_welcome(reason: WelcomeExit, saved: bool) -> WelcomeResult {
+    if !saved && reason is .Start { return .RetryStart }
+    .Open { saved }
+}

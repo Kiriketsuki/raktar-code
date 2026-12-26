@@ -1,0 +1,100 @@
+namespace raktar_view
+
+pub const LOCAL_CATALOG_WAIT_MS: i64 = 5_000
+
+@derive(Eq)
+pub enum Route {
+    Home,
+    Draft { draft_id: str },
+    Thread { environment_id: str, thread_id: str },
+    Unknown { raw: str },
+}
+
+pub fn ThreadKey.route(key: ThreadKey) -> Route {
+    .Thread { environment_id: key.environment_id.clone(), thread_id: key.thread_id.clone() }
+}
+
+@derive(Eq)
+pub struct RouteHistory {
+    pub entries: Vec<Route>,
+}
+
+pub fn RouteHistory.new() -> RouteHistory {
+    RouteHistory { entries: [.Home] }
+}
+
+pub fn RouteHistory.current(history: RouteHistory) -> Route {
+    if history.entries.is_empty() { return .Home }
+    history.entries[history.entries.len() - 1].clone()
+}
+
+pub fn RouteHistory.push(history: RouteHistory, route: Route) -> RouteHistory {
+    let next = history.clone()
+    if next.entries.is_empty() || next.current() != route { next.entries.push(route.clone()) }
+    next
+}
+
+pub fn RouteHistory.replace(history: RouteHistory, route: Route) -> RouteHistory {
+    if history.entries.is_empty() { return history.push(route) }
+    let next = history.clone()
+    let top = next.entries.len() - 1
+    next.entries[top] = route.clone()
+    next
+}
+
+pub fn window_title(app_display_name: str, project: str, thread: str) -> str {
+    let title = raktar_messages.trim_text(thread)
+    if title.is_empty() { return app_display_name.clone() }
+    let name = raktar_messages.trim_text(project)
+    if name.is_empty() { return title }
+    "$name / $title"
+}
+
+@derive(Eq)
+pub enum HomeView {
+    Waiting,
+    Empty,
+    OpenDraft { project: ProjectKey },
+    DraftFailure { project: ProjectKey, reason: str },
+}
+
+pub fn home_view(catalogs: Vec<Catalog>, elapsed_ms: i64) -> HomeView {
+    let ready = true
+    for catalog in catalogs {
+        if catalog.settled() { continue }
+        let machine = catalog.environment
+        if machine.local && machine.connection is .Connecting | .Connected &&
+            elapsed_ms < LOCAL_CATALOG_WAIT_MS { return .Waiting }
+        ready = false
+    }
+    let projects = project_entries(catalogs)
+    if projects.is_empty() { return if ready { .Empty } else { .Waiting } }
+    let best: u64 = 0
+    for i in 1..projects.len() {
+        if project_order(projects[i], projects[best], true) is .Less { best = i }
+    }
+    .OpenDraft(projects[best].key.clone())
+}
+
+@derive(Eq)
+pub enum ThreadView {
+    Waiting,
+    Show,
+    NoConnection,
+    ReplaceHome,
+    Failed { reason: str },
+}
+
+pub fn thread_view(key: ThreadKey, catalogs: Vec<Catalog>, entries_ready: bool) -> ThreadView {
+    if !entries_ready { return .Waiting }
+    for catalog in catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id && row.available() { return .Show }
+        }
+        if catalog.environment.connection is .Off { return .NoConnection }
+        if catalog.live && catalog.environment.connection is .Connected { return .ReplaceHome }
+        return .Waiting
+    }
+    .NoConnection
+}

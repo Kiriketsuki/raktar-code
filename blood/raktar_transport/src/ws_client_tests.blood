@@ -1,0 +1,143 @@
+namespace raktar_transport
+
+priv const WELCOME: str = r#"{"text":"こんにちは"}"#
+priv const ANSWER: str = r#"{"text":"café"}"#
+
+priv fn wait_for_client(listener: Listener)
+    needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let ready = try {
+        std.sys.Poll.register_fd(mut poll, listener.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        http.poll.wait_until(mut poll, mut events, .Some(test_deadline()))?
+    } catch {
+        err => {
+            std.sys.Poll.close(mut poll)?
+            fail err
+        },
+    }
+    std.sys.Poll.close(mut poll)?
+    if ready != .Ready { fail std.sys.io(.TimedOut, "test client") }
+}
+
+priv fn ws_peer(move server: ServerConnection, secure: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    assert server.is_tls() == secure
+    let deadline = test_deadline()
+    let request = try { server.read_request(deadline)? } catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
+    assert request.target() == "/v1/socket?pass=test"
+    assert request.header("Authorization") == .Some("Bearer test")
+    assert request.header("DPoP") == .Some("proof")
+    let ws = server.upgrade(request, deadline)?
+    defer ws.abort()
+    ws.send_text(WELCOME, deadline)?
+    let reply = ws.next_frame(deadline)?
+    assert reply.masked && reply.opcode == http.WS_OPCODE_TEXT && std.bytes.eq(reply.payload.view_of(), ANSWER)
+    assert ws.next_frame(deadline)?.opcode == http.WS_OPCODE_PING
+    ws.send_ping([1, 2, 3], deadline)?
+    let pong = ws.next_frame(deadline)?
+    assert pong.opcode == http.WS_OPCODE_PONG && std.bytes.eq(pong.payload.view_of(), [1, 2, 3])
+    ws.send_close(deadline)?
+    assert ws.next_frame(deadline)?.opcode == http.WS_OPCODE_CLOSE
+}
+
+priv fn ws_caller(url: str, secure: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { http.WsConnError } {
+    let headers = [("Authorization", "Bearer test"), ("DPoP", "proof")]
+    let client = connect_websocket(url, headers, TEST_TIMEOUT_MS)?
+    defer client.abort()
+    assert client.is_tls() == secure
+    let deadline = test_deadline()
+    assert client.next_event(deadline)? == .Some(.Message(.Text(WELCOME)))
+    client.send_text(ANSWER, deadline)?
+    client.send_ping([9, 0], deadline)?
+    assert client.next_event(deadline)? == .Some(.Pong([9, 0]))
+    assert client.next_event(deadline)? == .Some(.Ping([1, 2, 3]))
+    assert client.next_event(deadline)? == .Some(.Closed(.Clean(.NoStatus)))
+}
+
+test "02 A31 to A33 exchange text, ping, pong and close with client headers" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork {
+                let result = ""
+                let url = "ws://127.0.0.1:$port/v1/socket?pass=test"
+                if (try ws_caller(url, false)) is .Err(error) { error.show(mut result) }
+                result
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("")
+            }
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            ws_peer(peer.plain()?, false)?
+        }
+    }
+}
+
+priv fn check_four(move peer: Accepted)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    let server = peer.plain()?
+    let deadline = test_deadline()
+    let request = try { server.read_request(deadline)? } catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
+    let ws = server.upgrade(request, deadline)?
+    defer ws.abort()
+    assert std.bytes.eq(ws.next_frame(deadline)?.payload.view_of(), b"four")
+}
+
+priv fn send_four(url: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { http.WsConnError } {
+    let client = connect_websocket(url, [], TEST_TIMEOUT_MS, 4)?
+    defer client.abort()
+    let deadline = test_deadline()
+    let over = try client.send_text("café", deadline)
+    assert over is .Err(.Protocol(.TooLarge { len: 5, max: 4 }))
+    client.send_text("four", deadline)?
+}
+
+test "02 B5 refuse a client frame above the configured cap before writing" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork {
+                let url = "ws://127.0.0.1:$port/v1/socket"
+                let result = ""
+                if (try send_four(url)) is .Err(error) { error.show(mut result) }
+                result
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("")
+            }
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            check_four(move peer)?
+        }
+    }
+}

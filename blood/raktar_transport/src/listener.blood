@@ -1,0 +1,97 @@
+namespace raktar_transport
+
+pub const FIRST_PORT: u16 = 28173
+pub const LAST_PORT: u16 = 65535
+
+@derive(Show)
+pub enum ListenError { InvalidHost, PortsExhausted, Bind(std.sys.IoError) }
+
+pub struct Listener {
+    priv fd: std.os.Fd,
+    pub local: std.sys.SocketAddr,
+}
+
+pub fn Listener.close(move listener: Listener) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move listener.fd)
+}
+
+pub fn listen(slice: raktar_addresses.Slice, host: str, port: u16) -> Listener
+    needs { std.sys.Net } fails { ListenError } {
+    let .Ok(name) = try raktar_addresses.resolve_bind_host(slice, host) else { fail .InvalidHost }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(name) else { fail .InvalidHost }
+    let fd = try { http.listen_on(ip.bits(), port)? } catch { e => fail .Bind(e) }
+    let bound = try { std.sys.Net.local_port(fd)? } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail .Bind(e)
+        },
+    }
+    Listener { fd, local: std.sys.SocketAddr.v4(ip, bound) }
+}
+
+priv fn unavailable(error: std.sys.IoError) -> bool {
+    match error.kind {
+        .Denied | .Exists => true,
+        .Other { code } => code == std.os.EADDRINUSE,
+        _ => false,
+    }
+}
+
+pub fn scan_loopback_port(first: u16 = FIRST_PORT, last: u16 = LAST_PORT) -> Listener
+    needs { std.sys.Net } fails { ListenError } {
+    if first == 0 || first > last { fail .PortsExhausted }
+    // Widen the counter so it can pass the last valid port.
+    for port in first.to_u32()..=last.to_u32() {
+        let candidate = try listen(.One, "127.0.0.1", port.to_u16())
+        match move candidate {
+            .Ok(listener) => return move listener,
+            .Err(error) => {
+                if error is .Bind(detail) && unavailable(detail) { continue }
+                fail error
+            },
+        }
+    }
+    fail .PortsExhausted
+}
+
+pub struct Accepted {
+    priv fd: std.os.Fd,
+    pub peer: std.sys.SocketAddr,
+    pub local: std.sys.SocketAddr,
+}
+
+pub fn Accepted.close(move connection: Accepted) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move connection.fd)
+}
+
+pub struct Admission {
+    pub connection: Option<Accepted>,
+    pub state: raktar_addresses.WarningState,
+    pub warning: Option<raktar_addresses.PublicWarning>,
+}
+
+priv fn admit(move fd: std.os.Fd, remote: Result<std.sys.SocketAddr, std.os.Errno>,
+    bound: Result<std.sys.SocketAddr, std.os.Errno>, state: raktar_addresses.WarningState)
+    -> Admission needs { std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    let peer = match remote { .Ok(addr) => addr, .Err(error) => fail error }
+    let local = match bound { .Ok(addr) => addr, .Err(error) => fail error }
+    // A blocking accept can outlast the warning interval.
+    let now_seconds = std.sys.Clock.now() / NS_PER_SECOND
+    let decision = raktar_addresses.check_connection(peer.ip().text(), local.ip().text(), now_seconds, state)
+    let connection: Option<Accepted> = if decision.allowed {
+        .Some(Accepted { fd, peer, local })
+    } else {
+        std.sys.Net.close_quiet(move fd)
+        .None
+    }
+    Admission { connection, state: decision.state, warning: decision.warning }
+}
+
+pub fn accept(listener: Listener, state: raktar_addresses.WarningState) -> Admission
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.Net.accept(listener.fd)?
+    let peer = try endpoint(fd, .Peer)
+    let local = try endpoint(fd, .Local)
+    admit(move fd, peer, local, state)?
+}

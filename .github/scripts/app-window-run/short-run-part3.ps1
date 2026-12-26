@@ -632,11 +632,11 @@ function Invoke-ShortRunStep35 {
         }
     }
     $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step35-no-console'
-    $sightings = @([AppWindowRunNative]::GetConsoleSightings())
-    if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
+    $watchCheck = Test-ConsoleWatcherSightings -Watcher $Context.ConsoleWatcher
+    if (-not $watchCheck.Passed) { $issues.Add("console windows seen: $($watchCheck.Sightings -join ', ')") }
     $passStatus = if ($Context.AppIsGuiSubsystem) { 'passed' } else { 'not possible here' }
-    $passNote = if ($Context.AppIsGuiSubsystem) { "No console window appeared across the run (25 ms polling, a shorter flash can be missed) ($pic)." }
-        else { "Debug build uses console subsystem, so app start console cannot be proven here. 0 child console windows seen with 25 ms polling (a shorter flash can be missed) ($pic)." }
+    $passNote = if ($Context.AppIsGuiSubsystem) { "No console window appeared across the run (event listener) ($pic)." }
+        else { "Debug build uses console subsystem, so app start console cannot be proven here. 0 child console windows seen with event listener ($pic)." }
     Complete-ShortRunPart3Step -Context $Context -StepNumber 35 -ExpectedLine $ShortRunPart3Step35Expected -Issues $issues -PassStatus $passStatus -PassNote $passNote
 }
 

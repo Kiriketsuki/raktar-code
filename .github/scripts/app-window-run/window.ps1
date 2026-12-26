@@ -30,8 +30,6 @@ public static class AppWindowRunNative {
     public const ushort VkControl = 0x11;
     public const ushort VkShift = 0x10;
     public const string DialogClassName = "#32770";
-    public const string ConsoleClassName = "ConsoleWindowClass";
-    public const string TerminalClassName = "CASCADIA_HOSTING_WINDOW_CLASS";
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)]
     public struct WindowRect {
@@ -128,13 +126,6 @@ public static class AppWindowRunNative {
     public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    private static readonly object WatcherLock = new object();
-    private static readonly HashSet<long> WatcherBaseline = new HashSet<long>();
-    private static readonly Dictionary<long, string> WatcherSightingsByHandle = new Dictionary<long, string>();
-    private static readonly List<long> WatcherSightingOrder = new List<long>();
-    private static volatile bool WatcherRunning = false;
-    private static Thread WatcherThread = null;
 
     public static bool MoveAndResizeWindow(IntPtr handle, int x, int y, int width, int height) {
         return SetWindowPos(handle, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate);
@@ -243,100 +234,6 @@ public static class AppWindowRunNative {
         rec.Data.Keyboard.Vk = vk;
         rec.Data.Keyboard.Flags = flags;
         return rec;
-    }
-
-    public static List<long> ListVisibleConsoleHandles() {
-        List<long> handles = new List<long>();
-        EnumWindows((hWnd, lParam) => {
-            if (!IsWindowVisible(hWnd)) { return true; }
-            string cls = GetControlClassName(hWnd);
-            if (cls == ConsoleClassName || cls == TerminalClassName) {
-                handles.Add(hWnd.ToInt64());
-            }
-            return true;
-        }, IntPtr.Zero);
-        return handles;
-    }
-
-    public static void InitializeConsoleWatcher() {
-        StopConsoleWatcher();
-        lock (WatcherLock) {
-            WatcherBaseline.Clear();
-            WatcherSightingsByHandle.Clear();
-            WatcherSightingOrder.Clear();
-            foreach (long h in ListVisibleConsoleHandles()) {
-                WatcherBaseline.Add(h);
-            }
-            WatcherRunning = true;
-        }
-        WatcherThread = new Thread(RunConsoleWatcher);
-        WatcherThread.IsBackground = true;
-        WatcherThread.Start();
-    }
-
-    public static void StartConsoleWatcher() {
-        if (WatcherRunning) {
-            return;
-        }
-        InitializeConsoleWatcher();
-    }
-
-    public static void AddConsoleHandlesToBaseline(long[] handles) {
-        if (handles == null || handles.Length == 0) {
-            return;
-        }
-        lock (WatcherLock) {
-            foreach (long h in handles) {
-                WatcherBaseline.Add(h);
-                WatcherSightingsByHandle.Remove(h);
-            }
-        }
-    }
-
-    public static void StopConsoleWatcher() {
-        WatcherRunning = false;
-        if (WatcherThread != null) {
-            try { WatcherThread.Join(1000); } catch { }
-            WatcherThread = null;
-        }
-    }
-
-    public static string[] GetConsoleSightings() {
-        lock (WatcherLock) {
-            List<string> results = new List<string>();
-            foreach (long h in WatcherSightingOrder) {
-                string desc;
-                if (WatcherSightingsByHandle.TryGetValue(h, out desc)) {
-                    results.Add(desc);
-                }
-            }
-            return results.ToArray();
-        }
-    }
-
-    private static void RunConsoleWatcher() {
-        while (WatcherRunning) {
-            EnumWindows((hWnd, lParam) => {
-                if (!IsWindowVisible(hWnd)) { return true; }
-                string cls = GetControlClassName(hWnd);
-                if (cls != ConsoleClassName && cls != TerminalClassName) { return true; }
-                long key = hWnd.ToInt64();
-                lock (WatcherLock) {
-                    if (WatcherBaseline.Contains(key)) { return true; }
-                    if (!WatcherSightingsByHandle.ContainsKey(key)) {
-                        uint pid = 0;
-                        GetWindowThreadProcessId(hWnd, out pid);
-                        StringBuilder titleBuf = new StringBuilder(128);
-                        GetWindowText(hWnd, titleBuf, titleBuf.Capacity);
-                        string desc = "pid=" + pid + ";class=" + cls + ";title=" + titleBuf.ToString();
-                        WatcherSightingsByHandle[key] = desc;
-                        WatcherSightingOrder.Add(key);
-                    }
-                }
-                return true;
-            }, IntPtr.Zero);
-            Thread.Sleep(25);
-        }
     }
 
     public static IntPtr GetOwnerWindow(IntPtr handle) {

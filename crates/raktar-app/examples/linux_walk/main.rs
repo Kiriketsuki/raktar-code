@@ -19,6 +19,7 @@ mod tests;
 mod tests_extra;
 mod walk_lifecycle;
 mod walk_open_points;
+mod walk_quiet_wait;
 mod walk_scale;
 mod walk_second_start;
 mod walk_steps;
@@ -32,6 +33,7 @@ use std::process::ExitCode;
 
 use crate::backend::{BackendConfig, BackendKind, DisplayBackend};
 use crate::image::RgbImage;
+use crate::walk_quiet_wait::run_quiet_wait_walk;
 use crate::walk_scale::{ScaleConfig, run_scale_check};
 use crate::walk_steps::{WalkConfig, run_walk};
 use crate::walk_sway::{SwaySecondStartConfig, run_sway_second_start};
@@ -54,6 +56,7 @@ fn run_cli(args: &[String]) -> u8 {
     match sub.as_str() {
         "walk" => run_walk_cli(rest),
         "scale" => run_scale_cli(rest),
+        "quiet-wait" => run_quiet_wait_cli(rest),
         "sway-second-start" => run_sway_second_start_cli(rest),
         "check-token-leak" => run_token_leak_cli(rest),
         other => {
@@ -80,6 +83,7 @@ struct CliFlags {
     app_bin: Option<PathBuf>,
     server_bin: Option<PathBuf>,
     fake_agent_bin: Option<PathBuf>,
+    check_views_bin: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     work_dir: Option<PathBuf>,
     token_dir: Option<PathBuf>,
@@ -121,6 +125,7 @@ fn apply_flag(flags: &mut CliFlags, key: &str, val: &str) -> Result<(), String> 
         "--app-bin" => flags.app_bin = Some(PathBuf::from(val)),
         "--server-bin" => flags.server_bin = Some(PathBuf::from(val)),
         "--fake-agent-bin" => flags.fake_agent_bin = Some(PathBuf::from(val)),
+        "--check-views-bin" => flags.check_views_bin = Some(PathBuf::from(val)),
         "--out-dir" => flags.out_dir = Some(PathBuf::from(val)),
         "--work-dir" => flags.work_dir = Some(PathBuf::from(val)),
         "--token-dir" => flags.token_dir = Some(PathBuf::from(val)),
@@ -227,6 +232,54 @@ fn run_scale_cli(args: &[String]) -> u8 {
     finalize_cli_output(
         &outcome.summary,
         &outcome.failures,
+        flags.summary_file.as_deref(),
+        flags.failures_file.as_deref(),
+    )
+}
+
+fn run_quiet_wait_cli(args: &[String]) -> u8 {
+    let flags = match parse_flags(args) {
+        Ok(f) => f,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return EXIT_USAGE;
+        }
+    };
+    let (
+        Some(kind),
+        Some(app_bin),
+        Some(server_bin),
+        Some(fake_agent_bin),
+        Some(check_views_bin),
+        Some(out_dir),
+        Some(work_dir),
+    ) = (
+        flags.backend,
+        flags.app_bin.clone(),
+        flags.server_bin.clone(),
+        flags.fake_agent_bin.clone(),
+        flags.check_views_bin.clone(),
+        flags.out_dir.clone(),
+        flags.work_dir.clone(),
+    )
+    else {
+        eprintln!("missing required quiet-wait arguments");
+        return EXIT_USAGE;
+    };
+    let report = run_quiet_wait_walk(
+        &WalkConfig {
+            backend: backend_from_flags(kind, &flags),
+            app_bin,
+            server_bin,
+            fake_agent_bin,
+            out_dir,
+            work_dir,
+        },
+        &check_views_bin,
+    );
+    finalize_cli_output(
+        &report.summary,
+        &report.failures,
         flags.summary_file.as_deref(),
         flags.failures_file.as_deref(),
     )

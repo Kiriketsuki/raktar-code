@@ -90,7 +90,7 @@ pub struct WalkEnv {
 
 pub fn run_walk(cfg: &WalkConfig) -> WalkReport {
     let mut report = WalkReport::new();
-    let env = match prepare_env(cfg) {
+    let env = match prepare_env(cfg, cfg.backend.kind().tag()) {
         Ok(env) => env,
         Err(msg) => {
             report.fail(format!("walk setup failed: {msg}"));
@@ -126,8 +126,8 @@ pub fn run_walk(cfg: &WalkConfig) -> WalkReport {
     report
 }
 
-fn prepare_env(cfg: &WalkConfig) -> Result<WalkEnv, String> {
-    let tag = cfg.backend.kind().tag().to_string();
+pub(crate) fn prepare_env(cfg: &WalkConfig, tag: &str) -> Result<WalkEnv, String> {
+    let tag = tag.to_string();
     let root = cfg.work_dir.join(format!("{tag}-walk"));
     let data_home = root.join("data");
     let state_home = data_home.join("raktar-code");
@@ -169,7 +169,7 @@ fn prepare_env(cfg: &WalkConfig) -> Result<WalkEnv, String> {
     })
 }
 
-fn step_configure_fake_agent(
+pub(crate) fn step_configure_fake_agent(
     cfg: &WalkConfig,
     env: &WalkEnv,
     win: &WindowInfo,
@@ -321,7 +321,7 @@ fn fill_providers_form(
     Ok(())
 }
 
-fn step1_add_project(
+pub(crate) fn step1_add_project(
     cfg: &WalkConfig,
     env: &WalkEnv,
     win: &WindowInfo,
@@ -395,7 +395,7 @@ fn submit_add_project_path(
     true
 }
 
-fn step2_send_answer(
+pub(crate) fn step2_send_answer(
     cfg: &WalkConfig,
     env: &WalkEnv,
     win: &WindowInfo,

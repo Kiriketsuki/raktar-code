@@ -204,8 +204,8 @@ function Invoke-ShortRunStep1 {
         $issues.Add("expected $ShortRunPart1ExpectedWindowCount visible top window, found $windowCount")
     }
     if ($Context.AppIsGuiSubsystem) {
-        $sightings = @([AppWindowRunNative]::GetConsoleSightings())
-        if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
+        $watchCheck = Test-ConsoleWatcherSightings -Watcher $Context.ConsoleWatcher
+        if (-not $watchCheck.Passed) { $issues.Add("console windows seen: $($watchCheck.Sightings -join ', ')") }
     }
     $pic = Save-ShortRunPicture -Handle $run.Handle -Context $Context -Stem 'step01-welcome'
     $passNote = if ($Context.AppIsGuiSubsystem) {

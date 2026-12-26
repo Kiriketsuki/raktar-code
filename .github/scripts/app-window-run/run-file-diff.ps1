@@ -287,13 +287,16 @@ function Invoke-FileDiffPicturesRun {
         return
     }
     Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values $FileDiffPlacement
-    $run = Start-AppRun -Tag "run-$FileDiffBaseName" -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
-    if (-not $run.Visible) {
-        Complete-FailedStart -Run $run -Heading $FileDiffStepLabel
-        return
-    }
-    Add-SummaryLine "- $FileDiffStepLabel start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."
+    $watcher = $null
+    $run = $null
     try {
+        $watcher = Start-ConsoleWindowListener -Tag $FileDiffBaseName
+        $run = Start-AppRun -Tag "run-$FileDiffBaseName" -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
+        if (-not $run.Visible) {
+            Complete-FailedStart -Run $run -Heading $FileDiffStepLabel
+            return
+        }
+        Add-SummaryLine "- $FileDiffStepLabel start: visible window at $(Format-Seconds $run.TimeToWindowSeconds) seconds."
         Start-Sleep -Seconds $SettleSeconds
         if (-not (Send-DraftLines -Handle $run.Handle -Keys $FileDiffPromptKeys)) {
             Add-Failure "${FileDiffStepLabel}: could not send the prompt."
@@ -301,8 +304,21 @@ function Invoke-FileDiffPicturesRun {
         }
         Capture-FileDiffViews -Handle $run.Handle -ArtifactRoot $ArtifactRoot
     } finally {
-        Update-ServerProcesses -Run $run
-        Report-ServerBeforeClose -Run $run -Label "$FileDiffStepLabel close"
-        [void](Invoke-CloseAndReport -Run $run -Label "$FileDiffStepLabel close")
+        if ($null -ne $run -and $run.Visible) {
+            Update-ServerProcesses -Run $run
+            Report-ServerBeforeClose -Run $run -Label "$FileDiffStepLabel close"
+            [void](Invoke-CloseAndReport -Run $run -Label "$FileDiffStepLabel close")
+        }
+        Start-Sleep -Milliseconds $ConsoleWatchDrainMilliseconds
+        Stop-ConsoleWindowListener -Watcher $watcher
+        if ($null -ne $watcher) {
+            $check = Test-ConsoleWatcherSightings -Watcher $watcher
+            if (-not $check.Passed) {
+                Add-Failure "${FileDiffStepLabel}: console window seen ($($check.Sightings -join ', '))."
+                Add-SummaryLine "- File diff console window check: FAIL ($($check.Sightings -join ', '))."
+            } else {
+                Add-SummaryLine '- File diff console window check: PASS (0 unexpected console windows seen from app start to close, event listener).'
+            }
+        }
     }
 }

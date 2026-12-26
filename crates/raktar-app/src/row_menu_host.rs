@@ -97,7 +97,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.is_held {
+        if crate::x11_held_key::is_key_held(event, cx) {
             return;
         }
         let modifiers = event.keystroke.modifiers;

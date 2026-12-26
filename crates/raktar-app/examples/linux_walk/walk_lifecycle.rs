@@ -35,9 +35,7 @@ use crate::window_checks::text_has_marker;
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 const SECOND_START_TIMEOUT: Duration = Duration::from_secs(15);
-const WAYLAND_GAP_SETTLE: Duration = Duration::from_secs(3);
 const POLL_STEP: Duration = Duration::from_millis(250);
-pub const GAP_750_CLOSED_MSG: &str = "gap #750 is closed, remove it";
 
 #[derive(Clone, Debug, Default)]
 pub struct LogBaseline {
@@ -85,12 +83,11 @@ pub fn has_new_server_ready(logs_dir: &Path, baseline: &LogBaseline) -> Result<b
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecondStartVerdict {
     Passed(String),
-    KnownGap750(String),
     Failed(String),
 }
 
 pub fn evaluate_second_start(
-    kind: BackendKind,
+    _kind: BackendKind,
     first_alive: bool,
     second_exit_ok: bool,
     window: Option<&WindowInfo>,
@@ -107,13 +104,6 @@ pub fn evaluate_second_start(
         );
     };
     let at_front = info.focused && !info.minimized;
-    match kind {
-        BackendKind::X11 => evaluate_x11_second_start(info, at_front),
-        BackendKind::Wayland => evaluate_wayland_second_start(info, at_front),
-    }
-}
-
-fn evaluate_x11_second_start(info: &WindowInfo, at_front: bool) -> SecondStartVerdict {
     if at_front {
         SecondStartVerdict::Passed(format!(
             "first window restored to front (focused={} minimized={} urgent={})",
@@ -122,21 +112,6 @@ fn evaluate_x11_second_start(info: &WindowInfo, at_front: bool) -> SecondStartVe
     } else {
         SecondStartVerdict::Failed(format!("first window did not return to front: {info:?}"))
     }
-}
-
-fn evaluate_wayland_second_start(info: &WindowInfo, at_front: bool) -> SecondStartVerdict {
-    if at_front {
-        return SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string());
-    }
-    if info.minimized && !info.focused {
-        return SecondStartVerdict::KnownGap750(
-            "known gap #750: second start exited 0, first app alive, window stayed minimized"
-                .to_string(),
-        );
-    }
-    SecondStartVerdict::Failed(format!(
-        "unexpected window state after second start: {info:?}"
-    ))
 }
 
 pub fn launch_and_wait(
@@ -323,6 +298,10 @@ fn check_second_start(
     pid1: u32,
     report: &mut WalkReport,
 ) {
+    if cfg.backend.kind() == BackendKind::Wayland {
+        crate::walk_second_start::run_labwc_second_start_step(cfg, env, win1, pid1, report);
+        return;
+    }
     if let Err(e) = cfg.backend.minimize_window(win1, pid1) {
         report.fail(format!("{} step 6b minimize failed: {e}", env.tag));
         return;
@@ -408,10 +387,7 @@ fn verify_first_window_front(
     second_exit_ok: bool,
     report: &mut WalkReport,
 ) {
-    let final_win = match cfg.backend.kind() {
-        BackendKind::X11 => poll_x11_second_start(cfg, pid1),
-        BackendKind::Wayland => poll_wayland_second_start(cfg, pid1),
-    };
+    let final_win = poll_x11_second_start(cfg, pid1);
     let png = cfg
         .out_dir
         .join(format!("{}-step6-second-start.png", env.tag));
@@ -431,9 +407,7 @@ fn verify_first_window_front(
             let img = load_png(&png)?;
             check_workspace_painted(&img, current.rect)
         });
-        if let Err(err) = painted
-            && cfg.backend.kind() == BackendKind::X11
-        {
+        if let Err(err) = painted {
             report.fail(format!("{} step 6b restored paint failed: {err}", env.tag));
             return;
         }
@@ -458,9 +432,6 @@ fn record_second_start_verdict(
         SecondStartVerdict::Passed(msg) => {
             report.note(format!("- {} step 6b passed: {msg}.", env.tag));
         }
-        SecondStartVerdict::KnownGap750(msg) => {
-            report.note(format!("- {} step 6b: {msg}.", env.tag));
-        }
         SecondStartVerdict::Failed(msg) => {
             report.fail(format!("{} step 6b: {msg}", env.tag));
         }
@@ -479,25 +450,6 @@ fn poll_x11_second_start(cfg: &WalkConfig, pid1: u32) -> Option<WindowInfo> {
                 return found;
             }
             last = found;
-        }
-        thread::sleep(POLL_STEP);
-    }
-    last
-}
-
-fn poll_wayland_second_start(cfg: &WalkConfig, pid1: u32) -> Option<WindowInfo> {
-    let deadline = Instant::now() + WAYLAND_GAP_SETTLE;
-    let mut last = None;
-    while Instant::now() < deadline {
-        if !process_alive(pid1) {
-            return last;
-        }
-        if let Ok(found) = cfg.backend.find_window(pid1) {
-            match found {
-                Some(ref info) if info.focused && !info.minimized => return found,
-                None => return None,
-                other => last = other,
-            }
         }
         thread::sleep(POLL_STEP);
     }

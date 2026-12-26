@@ -10,15 +10,17 @@ use serde::Deserialize;
 
 use crate::main_window::{self, MainWindow};
 use crate::second_start_rule::{
-    FIRST_APP_SHOW_POLL_INTERVAL, OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT,
-    StartDecision, StartObservation, decide_start, owned_home_error_message,
+    ActivationToken, FIRST_APP_SHOW_POLL_INTERVAL, OwnerDetails, SECOND_START_POLL_INTERVAL,
+    SECOND_START_WAIT, StartDecision, StartObservation, decide_start, owned_home_error_message,
 };
+use crate::second_start_token;
 use crate::supervision::{RefusalKind, SupervisionEffect};
 
 pub const APP_LOCK_FILE: &str = "app-instance.lock";
 pub const APP_PID_FILE: &str = "app-instance.pid";
 pub const SHOW_REQUEST_FILE: &str = "second-start.request";
 pub const SHOW_ACK_FILE: &str = "second-start.ack";
+pub const SHOW_TOKEN_FILE: &str = second_start_token::SHOW_TOKEN_FILE;
 const SERVER_LOCK_FILE: &str = "state-home.lock";
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
 #[cfg(unix)]
@@ -50,8 +52,19 @@ struct PollState {
 }
 
 struct ShowRequestState {
+    state_home: PathBuf,
+    pid: u32,
     foreground_passed: bool,
+    token_prepared: bool,
+    token: Option<ActivationToken>,
     guard: Option<File>,
+}
+
+impl Drop for ShowRequestState {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        second_start_token::cleanup_second_process_files(&self.state_home, self.pid);
+    }
 }
 
 /// Decide whether this process starts the app, answers as a second start or shows an error.
@@ -129,17 +142,24 @@ pub fn fatal_effect_message(effects: &[SupervisionEffect]) -> Option<String> {
 impl StartGuard {
     /// Service one show request. True means the first app must show and activate its window.
     pub fn poll_show_request(&mut self) -> bool {
+        self.poll_show_request_with_token().is_some()
+    }
+
+    /// Service one show request and take any validated activation token before locking ack.
+    pub fn poll_show_request_with_token(&mut self) -> Option<Option<ActivationToken>> {
         if self.ack_guard.is_some() {
             if !request_is_locked(&self.state_home) {
                 self.ack_guard = None;
             }
-            return false;
+            return None;
         }
         if !request_is_locked(&self.state_home) {
-            return false;
+            return None;
         }
-        self.ack_guard = lock_ack_file(&self.state_home);
-        self.ack_guard.is_some()
+        let token = second_start_token::take_token(&self.state_home);
+        let ack = lock_ack_file(&self.state_home)?;
+        self.ack_guard = Some(ack);
+        Some(token)
     }
 }
 
@@ -154,14 +174,21 @@ fn poll_second_start(cx: &mut App, state: &mut PollState, guard: &mut StartGuard
         return;
     }
     let can_show = !handles.is_empty() || (state.had_main_window && !state.opening_main_window);
-    if !can_show || !guard.poll_show_request() {
+    if !can_show {
         return;
     }
+    let Some(token) = guard.poll_show_request_with_token() else {
+        return;
+    };
+    crate::app_log_writer::log_event(
+        "second_start_show",
+        &[("token", if token.is_some() { "present" } else { "absent" })],
+    );
     if handles.is_empty() {
         main_window::open_main_window(cx);
         state.opening_main_window = true;
     } else {
-        activate_main_windows(cx, &handles);
+        activate_main_windows(cx, &handles, token);
     }
 }
 
@@ -172,12 +199,74 @@ fn main_window_handles(cx: &App) -> Vec<WindowHandle<MainWindow>> {
         .collect()
 }
 
-fn activate_main_windows(cx: &mut App, handles: &[WindowHandle<MainWindow>]) {
+fn activate_main_windows(
+    cx: &mut App,
+    handles: &[WindowHandle<MainWindow>],
+    mut token: Option<ActivationToken>,
+) {
     for handle in handles {
-        let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
+        let _ = handle.update(cx, |_view, window, cx| {
+            if let Some(tok) = token.take() {
+                try_activate_wayland_window(window, cx, &tok);
+            }
+            window.activate_window();
+        });
     }
     cx.activate(true);
 }
+
+#[cfg(target_os = "linux")]
+fn try_activate_wayland_window(window: &gpui::Window, cx: &App, token: &ActivationToken) {
+    if crate::window_frame::window_system_for_app(cx)
+        != Some(crate::window_frame_rule::WindowSystem::Wayland)
+    {
+        return;
+    }
+    let Ok(window_handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        crate::app_log_writer::log_event(
+            "second_start_wayland_activate",
+            &[("result", "no_window_handle")],
+        );
+        return;
+    };
+    let Ok(display_handle) = raw_window_handle::HasDisplayHandle::display_handle(window) else {
+        crate::app_log_writer::log_event(
+            "second_start_wayland_activate",
+            &[("result", "no_display_handle")],
+        );
+        return;
+    };
+    match raktar_wayland::activate_window(window_handle, display_handle, token.as_str()) {
+        Ok(()) => {
+            crate::app_log_writer::log_event(
+                "second_start_wayland_activate",
+                &[("result", "sent")],
+            );
+        }
+        Err(error) => {
+            crate::app_log_writer::log_event(
+                "second_start_wayland_activate",
+                &[("result", wayland_error_tag(error))],
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_error_tag(error: raktar_wayland::ActivateError) -> &'static str {
+    match error {
+        raktar_wayland::ActivateError::InvalidToken => "invalid_token",
+        raktar_wayland::ActivateError::NotWayland => "not_wayland",
+        raktar_wayland::ActivateError::InvalidSurface => "invalid_surface",
+        raktar_wayland::ActivateError::UnsupportedProtocol => "unsupported_protocol",
+        raktar_wayland::ActivateError::TimedOut => "timed_out",
+        raktar_wayland::ActivateError::ProtocolFailure => "protocol_failure",
+        raktar_wayland::ActivateError::IoFailure => "io_failure",
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_activate_wayland_window(_window: &gpui::Window, _cx: &App, _token: &ActivationToken) {}
 
 fn ensure_data_folder(state_home: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
@@ -224,6 +313,7 @@ fn start_first(state_home: &Path, file: File, deadline: Instant) -> StartOutcome
 }
 
 fn prepare_first_lock(state_home: &Path, file: File) -> Result<File, ()> {
+    second_start_token::remove_token_file(state_home);
     if write_pid_file(state_home).is_err() || ensure_handshake_files(state_home).is_err() {
         return Err(());
     }
@@ -286,7 +376,11 @@ fn wait_for_server_lock(state_home: &Path, app_lock: File, deadline: Instant) ->
 
 fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
     let mut show = ShowRequestState {
+        state_home: state_home.to_path_buf(),
+        pid: std::process::id(),
         foreground_passed: false,
+        token_prepared: false,
+        token: second_start_token::read_env_token(),
         guard: None,
     };
     loop {
@@ -294,7 +388,7 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
         let deadline_passed = Instant::now() >= deadline;
         match try_acquire_existing_app_lock(state_home) {
             Ok(Some(file)) => {
-                drop(show.guard.take());
+                drop(show);
                 return start_first(state_home, file, deadline);
             }
             Ok(None) => {
@@ -305,12 +399,8 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                     deadline_passed,
                 });
                 match decision {
-                    StartDecision::ExitSecond => {
-                        drop(show.guard.take());
-                        return StartOutcome::Second;
-                    }
+                    StartDecision::ExitSecond => return StartOutcome::Second,
                     StartDecision::ShowError => {
-                        drop(show.guard.take());
                         return StartOutcome::TimedOut(error_message_for_state_home(state_home));
                     }
                     StartDecision::Wait => {
@@ -337,8 +427,12 @@ fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> 
     }
 }
 
-/// Pass the foreground right before the request lock, and retry the pass until it works.
+/// Prepare the optional token once, pass the foreground right, and lock the request file.
 fn request_show(state_home: &Path, show: &mut ShowRequestState) {
+    if !show.token_prepared {
+        show.token_prepared = true;
+        second_start_token::write_or_clear_token(state_home, show.pid, show.token.as_ref());
+    }
     with_foreground_first(
         &mut show.foreground_passed,
         &mut show.guard,
@@ -463,145 +557,5 @@ fn read_owner_details(state_home: &Path) -> Option<OwnerDetails> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        FIRST_APP_SHOW_POLL_INTERVAL, SECOND_START_POLL_INTERVAL, first_app_poll_interval,
-        start_wait_poll_interval, with_foreground_first,
-    };
-    use std::cell::RefCell;
-    use std::time::Duration;
-
-    #[test]
-    fn b57_first_app_timer_uses_the_slow_value_and_start_waits_use_the_fast_value() {
-        assert_eq!(first_app_poll_interval(), FIRST_APP_SHOW_POLL_INTERVAL);
-        assert_eq!(start_wait_poll_interval(), SECOND_START_POLL_INTERVAL);
-        assert_eq!(first_app_poll_interval(), Duration::from_millis(250));
-        assert_eq!(start_wait_poll_interval(), Duration::from_millis(50));
-        assert!(first_app_poll_interval() > start_wait_poll_interval());
-    }
-
-    #[test]
-    fn b57_second_start_passes_the_foreground_right_before_the_request_lock() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(1)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
-        assert_eq!(request_guard, Some(1));
-    }
-
-    #[test]
-    fn b57_second_start_passes_the_foreground_right_one_time() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                None
-            },
-        );
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass-again");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(2)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock", "lock"]);
-        assert_eq!(request_guard, Some(2));
-    }
-
-    #[test]
-    fn b57_failed_foreground_pass_does_not_stop_the_show_request() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Err(String::from("no right"))
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(3)
-            },
-        );
-        assert!(!foreground_passed);
-        assert_eq!(request_guard, Some(3));
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass-again");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock-again");
-                Some(4)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
-        assert_eq!(request_guard, Some(3));
-    }
-
-    #[test]
-    fn b57_retries_the_foreground_pass_until_it_succeeds_before_the_lock() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Err(String::from("no pid"))
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                None
-            },
-        );
-        assert!(!foreground_passed);
-        assert_eq!(request_guard, None);
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(5)
-            },
-        );
-        assert!(foreground_passed);
-        assert_eq!(request_guard, Some(5));
-        assert_eq!(*calls.borrow(), vec!["pass", "lock", "pass", "lock"]);
-    }
-}
+#[path = "second_start_tests.rs"]
+mod tests;

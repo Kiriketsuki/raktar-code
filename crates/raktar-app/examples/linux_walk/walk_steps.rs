@@ -56,11 +56,7 @@ pub struct WalkReport {
 
 impl WalkReport {
     pub fn new() -> Self {
-        Self {
-            summary: Vec::new(),
-            failures: Vec::new(),
-            stdio_logs: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn record_stdio_logs(&mut self, stdout: PathBuf, stderr: PathBuf) {
@@ -413,8 +409,7 @@ fn step2_send_answer(
     let send_res = (|| -> Result<(), String> {
         cfg.backend.type_text(win, pid, "answer")?;
         wait_until("draft text saved", STATE_TIMEOUT, || {
-            let raw = read_text_file(&drafts_path)?;
-            check_draft_text_json(&raw, "answer")
+            check_draft_text_json(&read_text_file(&drafts_path)?, "answer")
         })?;
         cfg.backend.send_key(win, pid, Key::Return)
     })();
@@ -436,9 +431,16 @@ fn step2_send_answer(
         report.fail(format!("{} step 2 picture proof failed: {e}", env.tag));
         return false;
     }
+    let tag = &env.tag;
+    let metrics = match crate::font_checks::wait_step2_answer_fonts(cfg, win, &answer_png) {
+        Ok(m) => m,
+        Err(e) => {
+            report.fail(format!("{tag} step 2 font picture proof failed: {e}"));
+            return false;
+        }
+    };
     report.note(format!(
-        "- {} step 2 passed: thread started with fake agent and answer shown (picture + state.db).",
-        env.tag
+        "- {tag} step 2 passed: thread started with fake agent and answer shown (picture + state.db, {metrics})."
     ));
     true
 }

@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use raktar_host::FileIdentity;
 
+use super::super::file_paths::path_is_within;
+#[cfg(not(windows))]
+use super::super::file_paths::{normalize_lexical, path_is_same};
 use super::rules::{
     FileReadReason, MAX_FILE_PATH_CHARS, PostOpenComparison, RelativeResolution, SessionKind,
     check_folder, classify_relative_resolution, compare_post_open, decode_text,
@@ -92,6 +95,196 @@ fn b59_e6_network_path_outside_folder_is_refused() {
     }
 }
 
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_network_path_against_local_folder_is_refused() {
+    let cases = [
+        ("/tmp/project", "//tmp/project/control.txt"),
+        ("/", "//server/share/a.md"),
+        ("/", "//tmp/project/control.txt"),
+        ("/tmp/project", "///tmp/project/control.txt"),
+        ("/", r"/\server/share/a.md"),
+        ("/tmp/project", r"\\tmp\project\control.txt"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("network path against local folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    let home = Path::new("//tmp/project");
+    let home_failure = plan_request_paths("/tmp/project", "~/control.txt", Some(home))
+        .expect_err("network home marker against local folder must fail");
+    assert_eq!(home_failure.reason, FileReadReason::PathOutsideFolder);
+    assert_eq!(home_failure.resolved_path, None);
+    #[cfg(windows)]
+    let local_folder = r"C:\tmp\project";
+    #[cfg(not(windows))]
+    let local_folder = "/tmp/project";
+    let control =
+        plan_request_paths(local_folder, "control.txt", None).expect("local relative path");
+    assert!(control.is_relative);
+    assert_eq!(control.reply_path, "control.txt");
+    assert!(!path_is_within(Path::new("/tmp/project"), Path::new("")));
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_degenerated_network_folders_are_refused() {
+    let cases = [
+        (r"\/..", "//tmp/project/control.txt"),
+        (r"\\server\share/..", "//tmp/project/control.txt"),
+        (r"\\server\share/..", "//server/share/a.md"),
+        (r"/\/..", r"/\/../tmp/project/control.txt"),
+        ("//", "//tmp/project/control.txt"),
+        ("//..", "//tmp/project/control.txt"),
+        ("//server", "//server/share/a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("degenerated unix network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    assert!(!path_is_within(
+        Path::new("//tmp/project/control.txt"),
+        &normalize_lexical(Path::new(r"\/.."))
+    ));
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_double_slash_lexical_rules() {
+    assert_eq!(
+        normalize_lexical(Path::new("//tmp/project/sub/../control.txt")),
+        PathBuf::from("//tmp/project/control.txt")
+    );
+    assert_eq!(
+        normalize_lexical(Path::new("//server/share/a.md")),
+        PathBuf::from("//server/share/a.md")
+    );
+    assert_eq!(
+        normalize_lexical(Path::new("///tmp/project")),
+        PathBuf::from("/tmp/project")
+    );
+    assert!(path_is_same(
+        Path::new("///tmp/project"),
+        Path::new("/tmp/project")
+    ));
+    assert_eq!(normalize_lexical(Path::new("//..")), PathBuf::from("/"));
+    assert_eq!(
+        normalize_lexical(Path::new("//server/share/..")),
+        PathBuf::from("//server/share")
+    );
+    assert_eq!(
+        normalize_lexical(Path::new("//other/share/../../tmp/project")),
+        PathBuf::from("//other/share/tmp/project")
+    );
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_double_slash_containment_rules() {
+    assert!(!path_is_within(
+        Path::new("//tmp/project/control.txt"),
+        Path::new("/tmp/project")
+    ));
+    assert!(!path_is_within(
+        Path::new("//server/share/a.md"),
+        Path::new("/")
+    ));
+    assert!(path_is_within(
+        Path::new("//server/share/project/a.md"),
+        Path::new("//server/share/project")
+    ));
+    assert_eq!(
+        classify_relative_resolution(Path::new("//server/share/a.md"), Path::new("/")),
+        RelativeResolution::OutsideNetwork
+    );
+    assert_eq!(
+        classify_relative_resolution(
+            Path::new("//tmp/project/control.txt"),
+            Path::new("/tmp/project")
+        ),
+        RelativeResolution::OutsideNetwork
+    );
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_triple_slash_and_prefix_escapes() {
+    let cases = [
+        ("///tmp/project", "//tmp/project/control.txt"),
+        ("///tmp/project", "///tmp/project/control.txt"),
+        ("//tmp/project", "///tmp/project/control.txt"),
+        ("//server/share/project", "///server/share/project/a.md"),
+        ("//../tmp/project", "//tmp/project/control.txt"),
+        ("//../tmp/project", "//../tmp/project/control.txt"),
+        ("//./tmp/project", "//tmp/project/control.txt"),
+        ("//./tmp/project", "//./tmp/project/control.txt"),
+        ("//tmp/project", "//./tmp/project/control.txt"),
+        ("//tmp/project", "//../tmp/project/control.txt"),
+        ("//?/tmp/project", "//?/tmp/project/control.txt"),
+        (
+            "//other/share/../../tmp/project",
+            "//tmp/project/control.txt",
+        ),
+        (
+            "//server/share/project",
+            "//other/share/../../server/share/project/a.md",
+        ),
+        (
+            "//server/share/project",
+            "//server/share/project/../../project/a.md",
+        ),
+        (
+            "//server/share/project",
+            "//server/share/project/../../share/project/a.md",
+        ),
+        ("//server/share/..", "//server/share/a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("triple slash or broken unix network prefix must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    let relative = plan_request_paths("///tmp/project", "control.txt", None)
+        .expect("relative read in triple-slash local folder");
+    assert!(relative.is_relative);
+    assert_eq!(relative.target, PathBuf::from("/tmp/project/control.txt"));
+    assert_eq!(relative.reply_path, "control.txt");
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_network_folder_and_local_control() {
+    let inside = plan_request_paths(
+        "//server/share/project",
+        "//server/share/project/sub/../a.md",
+        None,
+    )
+    .expect("network path inside network folder");
+    assert_eq!(inside.target, PathBuf::from("//server/share/project/a.md"));
+    assert!(!inside.is_relative);
+    let escape = plan_request_paths(
+        "//server/share/project",
+        "//server/share/project/../other/a.md",
+        None,
+    )
+    .expect_err("network path leaving network folder");
+    assert_eq!(escape.reason, FileReadReason::PathOutsideFolder);
+    let local = plan_request_paths("/tmp/project", "/tmp/project/control.txt", None)
+        .expect("local absolute path inside folder");
+    assert_eq!(local.target, PathBuf::from("/tmp/project/control.txt"));
+    assert!(!local.is_relative);
+}
+
 #[cfg(windows)]
 #[test]
 fn b59_b63_windows_network_inside_and_drive_form() {
@@ -103,6 +296,13 @@ fn b59_b63_windows_network_inside_and_drive_form() {
     .expect("network path inside folder");
     assert_eq!(inside.target, PathBuf::from(r"\\server\share\project\a.md"));
     assert!(!inside.is_relative);
+    let forward = plan_request_paths(
+        r"\\server\share\project",
+        "//server/share/project/notes/a.md",
+        None,
+    )
+    .expect("forward slash network path inside folder");
+    assert!(!forward.is_relative);
     let outside = plan_request_paths(
         r"\\server\share\project",
         r"\\server\share\project\..\other\a.md",
@@ -125,6 +325,59 @@ fn b59_b63_windows_network_inside_and_drive_form() {
         Some(r"C:\")
     );
     assert_eq!(super::rules::windows_drive_form("/work/a.md"), None);
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_windows_degenerated_network_folders_are_refused() {
+    let cases = [
+        (r"\\", "///Windows/win.ini"),
+        (r"\\", r"\\\Windows\win.ini"),
+        ("//", "///Windows/win.ini"),
+        (r"\\..", "///Windows/win.ini"),
+        (r"\\server", r"\\server\share\a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("degenerated windows network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    assert!(!path_is_within(
+        Path::new(r"C:\Windows\win.ini"),
+        Path::new("")
+    ));
+}
+
+// Area 16, A20, B59, B63, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b59_b63_e6_16_a20_03_windows_network_folder_rooted_paths() {
+    let folder = r"\\server\share\project";
+    for outside in [
+        r"\other\secret.txt",
+        "/other/secret.txt",
+        r"\project\..\other\secret.txt",
+    ] {
+        let failure = plan_request_paths(folder, outside, None)
+            .expect_err("rooted path outside network folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    let inside = plan_request_paths(folder, r"\project\a.md", None)
+        .expect("rooted path inside network folder");
+    assert_eq!(inside.target, PathBuf::from(r"\\server\share\project\a.md"));
+    assert!(!inside.is_relative);
+    let drive = plan_request_paths(folder, r"C:\other\a.md", None)
+        .expect("local drive absolute path stays allowed");
+    assert_eq!(drive.target, PathBuf::from(r"C:\other\a.md"));
+    let slash_drive = plan_request_paths(folder, "/c/other/a.md", None)
+        .expect("drive form absolute path stays allowed");
+    assert_eq!(slash_drive.target, PathBuf::from(r"C:\other\a.md"));
+    let local = plan_request_paths(r"C:\work\project", "control.txt", None)
+        .expect("local relative path inside local folder");
+    assert!(local.is_relative);
 }
 
 #[test]

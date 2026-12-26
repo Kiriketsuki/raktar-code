@@ -19,8 +19,16 @@ use crate::store_probe::{
     check_pending_approval, check_permission_mode, check_project_added, check_run_stopped,
     check_run_waiting, check_url_opener_capture,
 };
-use crate::walk_lifecycle::{GAP_750_CLOSED_MSG, SecondStartVerdict, evaluate_second_start};
+use crate::walk_lifecycle::{SecondStartVerdict, evaluate_second_start};
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale, expected_window_size};
+use crate::walk_second_start::{
+    LaunchProbe, TokenProbeScriptConfig, build_desktop_entry, build_token_probe_script,
+    check_activation_log_lines, check_cleared_clipboard_result, check_thread_texts_cleared,
+    parse_launch_probe,
+};
+use crate::walk_token_leak::{
+    bytes_contain_subslice, collect_all_scan_files, load_captured_tokens, scan_files_for_tokens,
+};
 use crate::window_checks::LIGHT_PANEL;
 
 pub(crate) const DARK_INK: Rgb = Rgb {
@@ -394,20 +402,20 @@ fn second_start_verdict_x11_strict() {
 }
 
 #[test]
-fn second_start_verdict_wayland_gap_750() {
+fn second_start_verdict_wayland_strict() {
     let front = make_win(true, false);
     let minimized = make_win(false, true);
     let unfocused = make_win(false, false);
     let focused_min = make_win(true, true);
 
-    match evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)) {
-        SecondStartVerdict::KnownGap750(msg) => assert!(msg.contains("#750")),
-        other => panic!("expected KnownGap750, got {other:?}"),
-    }
-    assert_eq!(
+    assert!(matches!(
         evaluate_second_start(BackendKind::Wayland, true, true, Some(&front)),
-        SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string())
-    );
+        SecondStartVerdict::Passed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
     assert!(matches!(
         evaluate_second_start(BackendKind::Wayland, true, true, Some(&unfocused)),
         SecondStartVerdict::Failed(_)
@@ -421,11 +429,142 @@ fn second_start_verdict_wayland_gap_750() {
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, false, true, Some(&minimized)),
+        evaluate_second_start(BackendKind::Wayland, false, true, Some(&front)),
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, true, false, Some(&minimized)),
+        evaluate_second_start(BackendKind::Wayland, true, false, Some(&front)),
         SecondStartVerdict::Failed(_)
     ));
+}
+
+#[test]
+fn token_probe_parser_and_script_never_print_the_token_value() {
+    assert_eq!(
+        parse_launch_probe("token_present=true\n", "exit_code=0\n"),
+        Ok(LaunchProbe {
+            token_present: true,
+            exit_code: 0,
+        })
+    );
+    assert_eq!(
+        parse_launch_probe("token_present=false\n", "exit_code=1\n"),
+        Ok(LaunchProbe {
+            token_present: false,
+            exit_code: 1,
+        })
+    );
+    assert!(parse_launch_probe("bad", "exit_code=0").is_err());
+    assert!(parse_launch_probe("token_present=true", "bad").is_err());
+
+    let script = build_token_probe_script(&TokenProbeScriptConfig {
+        app_bin: std::path::Path::new("/tmp/raktar"),
+        data_home: std::path::Path::new("/tmp/data"),
+        wayland_display: "wayland-0",
+        runtime_dir: std::path::Path::new("/tmp/rt"),
+        path_override: None,
+        token_probe_file: std::path::Path::new("/tmp/token.txt"),
+        token_capture_file: std::path::Path::new("/tmp/private/labwc.token"),
+        exit_probe_file: std::path::Path::new("/tmp/exit.txt"),
+        stdout_log: std::path::Path::new("/tmp/out.log"),
+        stderr_log: std::path::Path::new("/tmp/err.log"),
+    });
+    assert!(script.contains("token_present=true"));
+    assert!(script.contains("token_present=false"));
+    assert!(script.contains("umask 077"));
+    assert!(script.contains("/tmp/private/labwc.token"));
+    assert!(!script.contains("echo \"$XDG_ACTIVATION_TOKEN\""));
+
+    let desktop = build_desktop_entry(std::path::Path::new("/tmp/labwc-second-start.sh"));
+    assert!(desktop.contains("Type=Application"));
+    assert!(desktop.contains("Exec=/tmp/labwc-second-start.sh"));
+    assert!(!desktop.contains("StartupNotify"));
+}
+
+#[test]
+fn thread_texts_clear_and_token_leak_scan_helpers() {
+    assert!(check_thread_texts_cleared(r#"{"version":1,"data":{}}"#, "keep-750").is_ok());
+    assert!(
+        check_thread_texts_cleared(r#"{"version":1,"data":{"t1":{"text":""}}}"#, "keep-750")
+            .is_ok()
+    );
+    assert!(
+        check_thread_texts_cleared(
+            r#"{"version":1,"data":{"t1":{"text":"keep-750"}}}"#,
+            "keep-750"
+        )
+        .is_err()
+    );
+
+    assert!(bytes_contain_subslice(b"abc-secret-xyz", b"secret"));
+    assert!(!bytes_contain_subslice(b"abc-clean-xyz", b"secret"));
+    assert!(!bytes_contain_subslice(b"short", b"longer-needle"));
+    assert!(!bytes_contain_subslice(b"abc", b""));
+
+    let dir = std::env::temp_dir().join(format!("raktar-leak-scan-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let clean_file = dir.join("clean.log");
+    let dirty_file = dir.join("dirty.log");
+    std::fs::write(&clean_file, b"event=second_start_show token=present\n").expect("write clean");
+    std::fs::write(&dirty_file, b"leaked real-token-value-750 here\n").expect("write dirty");
+    let needles = vec![b"real-token-value-750".to_vec()];
+    assert_eq!(
+        scan_files_for_tokens(std::slice::from_ref(&clean_file), &needles),
+        Ok(1)
+    );
+    let hits = scan_files_for_tokens(&[clean_file, dirty_file.clone()], &needles)
+        .expect_err("expected leak hit");
+    assert_eq!(hits, vec![dirty_file.display().to_string()]);
+
+    let token_dir = dir.join("captured-tokens");
+    let scan_dir = dir.join("out");
+    let state_home = dir
+        .join("work")
+        .join("wayland-walk")
+        .join("data")
+        .join("raktar-code");
+    std::fs::create_dir_all(&token_dir).expect("mkdir token_dir");
+    std::fs::create_dir_all(&scan_dir).expect("mkdir scan_dir");
+    std::fs::create_dir_all(&state_home).expect("mkdir state_home");
+    std::fs::write(token_dir.join("labwc.token"), b"only-labwc-token").expect("write labwc token");
+    let (loaded, missing) = load_captured_tokens(&token_dir);
+    assert_eq!(loaded, vec![b"only-labwc-token".to_vec()]);
+    assert_eq!(missing.len(), 1);
+    let req_file = state_home.join("second-start.token");
+    let fail_file = dir.join("work").join("failures.txt");
+    std::fs::write(&req_file, b"state-home-entry").expect("write state file");
+    std::fs::write(&fail_file, b"failure-entry").expect("write failures");
+    let collected = collect_all_scan_files(&scan_dir, &dir.join("work"), &token_dir);
+    assert!(collected.contains(&req_file));
+    assert!(collected.contains(&fail_file));
+
+    assert!(check_cleared_clipboard_result(Ok("sentinel".into()), "sentinel").is_ok());
+    assert!(check_cleared_clipboard_result(Ok(String::new()), "sentinel").is_ok());
+    assert!(check_cleared_clipboard_result(Ok("leftover".into()), "sentinel").is_err());
+    assert!(
+        check_cleared_clipboard_result(
+            Err("clipboard read failed: Nothing is copied".into()),
+            "sentinel"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_cleared_clipboard_result(
+            Err("clipboard read failed: no compositor".into()),
+            "sentinel"
+        )
+        .is_err()
+    );
+
+    let good_logs = vec![
+        "t1 event=second_start_show token=absent".to_string(),
+        "t2 event=second_start_show token=present".to_string(),
+        "t3 event=second_start_wayland_activate result=sent".to_string(),
+    ];
+    assert!(check_activation_log_lines(&good_logs).is_ok());
+    let mut bad_logs = good_logs;
+    bad_logs.push("t4 event=second_start_wayland_activate result=timed_out".to_string());
+    assert!(check_activation_log_lines(&bad_logs).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

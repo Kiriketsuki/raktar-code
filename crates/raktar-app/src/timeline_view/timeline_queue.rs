@@ -26,9 +26,9 @@ impl TimelineView {
             .any(|row| !old_runs.contains(row.run_id.as_str()));
         self.sync_clock(cx);
         let next_note = data.as_ref().and_then(|value| value.note);
-        let note_visibility_changed = self.note.is_some() != next_note.is_some();
-        let note_changed = self.note != next_note;
-        self.note = next_note;
+        let note_visibility_changed = self.chrome.note.is_some() != next_note.is_some();
+        let note_changed = self.chrome.note != next_note;
+        self.chrome.note = next_note;
         let before_history = self.model.history_phase().clone();
         let change = self.model.apply_thread_data_change(data.as_ref());
         let history_changed = *self.model.history_phase() != before_history;
@@ -39,6 +39,9 @@ impl TimelineView {
         }
         if tail_grew && !change.first_load {
             self.model.note_tail_grew();
+        }
+        if change.first_load {
+            self.clear_pending_anchor_gap();
         }
         let (tail_changed, live_changed) = if change.rows_reset {
             let tail_changed = self.queue_tail.apply_update(tail);
@@ -160,11 +163,7 @@ impl TimelineView {
             _ => {}
         }
         self.entry_count = new_entries;
-        if self.has_pending_anchor_gap() {
-            self.reanchor_pending_gap();
-        } else {
-            self.restore_or_follow(previous);
-        }
+        self.restore_place_or_reanchor_gap(previous);
         self.sync_bar_row_ids();
     }
 

@@ -475,6 +475,7 @@ impl LiveSession {
     pub fn subscribe_thread(&self, thread_id: &str) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .set_thread(Some(thread_id.to_string()))
                 .expect("subscribe thread");
         });

@@ -16,6 +16,10 @@ $ShortRunPart1DialogEditTimeoutSeconds = 10.0
 $ShortRunPart1MessageValueTimeoutSeconds = 5.0
 $ShortRunPart1SentTextTimeoutSeconds = 10.0
 $ShortRunPart1StatusSettleTimeoutSeconds = 5.0
+$ShortRunPart1BoxCheckTimeoutSeconds = 5.0
+$ShortRunPart1BoxCheckPollMilliseconds = 100
+$ShortRunPart1BoxStableTolerancePx = 1.0
+$ShortRunPart1SentAnswerStem = 'step14-sent-answer'
 $ShortRunPart1ExpectedWindowCount = 1
 $ShortRunPart1SessionTag = 'short-run-session-1'
 $ShortRunPart1WelcomeOpenProvidersId = 'welcome-open-providers'
@@ -200,8 +204,8 @@ function Invoke-ShortRunStep1 {
         $issues.Add("expected $ShortRunPart1ExpectedWindowCount visible top window, found $windowCount")
     }
     if ($Context.AppIsGuiSubsystem) {
-        $sightings = @([AppWindowRunNative]::GetConsoleSightings())
-        if ($sightings.Count -gt 0) { $issues.Add("console windows seen: $($sightings -join ', ')") }
+        $watchCheck = Test-ConsoleWatcherSightings -Watcher $Context.ConsoleWatcher
+        if (-not $watchCheck.Passed) { $issues.Add("console windows seen: $($watchCheck.Sightings -join ', ')") }
     }
     $pic = Save-ShortRunPicture -Handle $run.Handle -Context $Context -Stem 'step01-welcome'
     $passNote = if ($Context.AppIsGuiSubsystem) {
@@ -693,41 +697,77 @@ function Test-ShortRunStep14State {
     return $answerEl
 }
 
+function Format-ShortRunBounds { param($Bounds)
+    if ($null -eq $Bounds) { return 'missing' }
+    return "($([Math]::Round($Bounds.Left,1)),$([Math]::Round($Bounds.Top,1)),$([Math]::Round($Bounds.Right,1)),$([Math]::Round($Bounds.Bottom,1)))"
+}
+
+function Test-ShortRunBoundsMatch { param($Before, $After)
+    if ($null -eq $Before -or $null -eq $After) { return $false }
+    $t = $ShortRunPart1BoxStableTolerancePx
+    return ([Math]::Abs($After.Left - $Before.Left) -le $t -and [Math]::Abs($After.Top - $Before.Top) -le $t -and
+        [Math]::Abs($After.Right - $Before.Right) -le $t -and [Math]::Abs($After.Bottom - $Before.Bottom) -le $t)
+}
+
+function Get-ShortRunLiveSentAnswerBounds {
+    param([IntPtr]$Handle)
+    $m = Get-WindowMetrics -Handle $Handle
+    $msgField = Find-WindowElementByName -Handle $Handle -Name $ShortRunPart1MessageLabel -ControlTypeName 'Edit'
+    $msgBounds = if ($null -ne $msgField) { Get-ElementBounds -Element $msgField } else { $null }
+    if ($null -eq $msgBounds) { return $null }
+    $minTop = $m.PhysicalClientY + ($ShortRunPart1TopBarMaxLogicalY * ($m.Dpi / $ShortRunPart1BaseDpi))
+    $el = Find-ShortRunSentAnswerElement -Handle $Handle -MinTop $minTop -MaxBottom $msgBounds.Top
+    if ($null -eq $el) { return $null }
+    return (Get-ElementBounds -Element $el)
+}
+
+function Wait-ShortRunMessageBoxMatch {
+    param([IntPtr]$Handle, $Context)
+    $deadline = [DateTime]::UtcNow.AddSeconds($ShortRunPart1BoxCheckTimeoutSeconds)
+    $tries = 0; $lastBox = $null; $lastPic = ''; $issue = 'sent message is not shown in a box (no try ran)'
+    do {
+        $tries++
+        $lastNote = if ($null -ne $lastBox) { ", last fill=$($lastBox.FillDelta) border=$($lastBox.BorderDelta)" } else { '' }
+        $before = Get-ShortRunLiveSentAnswerBounds -Handle $Handle
+        if ($null -eq $before) {
+            $issue = "sent message is not shown in a box (bounds missing before=missing after=missing$lastNote, tries=$tries)"
+        } else {
+            $pic = Save-ShortRunPicture -Handle $Handle -Context $Context -Stem $ShortRunPart1SentAnswerStem
+            if (-not $pic) { return [pscustomobject]@{ Passed = $false; Pic = ''; BoxCheck = $lastBox; Issue = 'could not check sent message box pixels without screenshot' } }
+            $lastPic = $pic
+            $after = Get-ShortRunLiveSentAnswerBounds -Handle $Handle
+            if ($null -eq $after -or -not (Test-ShortRunBoundsMatch -Before $before -After $after)) {
+                $state = if ($null -eq $after) { 'bounds missing' } else { 'bounds moved' }
+                $issue = "sent message is not shown in a box ($state before=$(Format-ShortRunBounds $before) after=$(Format-ShortRunBounds $after)$lastNote, tries=$tries)"
+            } else {
+                $bc = Test-ShortRunMessageBoxPixels -Handle $Handle -WindowImagePath (Join-Path $Context.ArtifactRoot $pic) -AnswerBounds $before
+                if ($null -eq $bc) { $issue = "could not read sent message box pixels (bounds=$(Format-ShortRunBounds $before)$lastNote, tries=$tries)" }
+                elseif ($bc.HasBox) { return [pscustomobject]@{ Passed = $true; Pic = $pic; BoxCheck = $bc; Issue = '' } }
+                else { $lastBox = $bc; $issue = "sent message is not shown in a box (fill=$($bc.FillDelta) border=$($bc.BorderDelta), tries=$tries)" }
+            }
+        }
+        if ([DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds $ShortRunPart1BoxCheckPollMilliseconds }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $lastPic) { $lastPic = Save-ShortRunPicture -Handle $Handle -Context $Context -Stem $ShortRunPart1SentAnswerStem }
+    return [pscustomobject]@{ Passed = $false; Pic = $lastPic; BoxCheck = $lastBox; Issue = $issue }
+}
+
 function Invoke-ShortRunStep14 {
     param($Context)
     $h = $Context.Run.Handle
     $issues = [System.Collections.Generic.List[string]]::new()
     $answerEl = $null
-    if (-not (Send-AppVirtualKey -Handle $h -Vk $UiVkReturn)) {
-        $issues.Add('could not send Return key')
-    } else {
-        $answerEl = Test-ShortRunStep14State -Handle $h -Context $Context -Issues $issues
-    }
-    $ansBounds = if ($null -ne $answerEl) { Get-ElementBounds -Element $answerEl } else { $null }
-    $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step14-sent-answer'
+    if (-not (Send-AppVirtualKey -Handle $h -Vk $UiVkReturn)) { $issues.Add('could not send Return key') }
+    else { $answerEl = Test-ShortRunStep14State -Handle $h -Context $Context -Issues $issues }
     $passNote = ''
-    if ($null -ne $ansBounds -and $pic) {
-        $imgPath = Join-Path $Context.ArtifactRoot $pic
-        $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h -WindowImagePath $imgPath -AnswerBounds $ansBounds
-        if ($null -ne $boxCheck -and (-not $boxCheck.HasBox)) {
-            $afterBounds = Get-ElementBounds -Element $answerEl
-            if ($null -ne $afterBounds -and ([Math]::Abs($afterBounds.Top - $ansBounds.Top) -gt 4.0)) {
-                $pic = Save-ShortRunPicture -Handle $h -Context $Context -Stem 'step14-sent-answer'
-                $boxCheck = Test-ShortRunMessageBoxPixels -Handle $h -WindowImagePath (Join-Path $Context.ArtifactRoot $pic) -AnswerBounds $afterBounds
-            }
-        }
-        if ($null -eq $boxCheck) {
-            $issues.Add('could not read sent message box pixels')
-        } elseif (-not $boxCheck.HasBox) {
-            $issues.Add("sent message is not shown in a box (fill=$($boxCheck.FillDelta) border=$($boxCheck.BorderDelta))")
-        } else {
-            $passNote = "Sent message right-aligned in a box (fill=$($boxCheck.FillDelta) border=$($boxCheck.BorderDelta)) and composer at lower end ($pic)."
-        }
-    } elseif ($null -ne $answerEl) {
-        $issues.Add('could not check sent message box pixels without screenshot')
+    if ($null -ne $answerEl) {
+        $boxResult = Wait-ShortRunMessageBoxMatch -Handle $h -Context $Context
+        if (-not $boxResult.Passed) { $issues.Add($boxResult.Issue) }
+        else { $passNote = "Sent message right-aligned in a box (fill=$($boxResult.BoxCheck.FillDelta) border=$($boxResult.BoxCheck.BorderDelta)) and composer at lower end ($($boxResult.Pic))." }
+    } else {
+        [void](Save-ShortRunPicture -Handle $h -Context $Context -Stem $ShortRunPart1SentAnswerStem)
     }
-    Complete-ShortRunPart1Step -Context $Context -StepNumber 14 `
-        -ExpectedLine $ShortRunPart1Step14Expected -Issues $issues -PassNote $passNote
+    Complete-ShortRunPart1Step -Context $Context -StepNumber 14 -ExpectedLine $ShortRunPart1Step14Expected -Issues $issues -PassNote $passNote
 }
 
 function Invoke-ShortRunPart1 {

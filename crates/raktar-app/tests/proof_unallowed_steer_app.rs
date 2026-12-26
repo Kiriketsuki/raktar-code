@@ -201,6 +201,7 @@ impl Harness {
     fn send_start_and_wait_first_card(&mut self) -> String {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(
                     "cmd-start".to_string(),
                     SendMessageInput {

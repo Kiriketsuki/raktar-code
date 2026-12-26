@@ -114,6 +114,7 @@ impl SendMessageCall for SharedShell {
     fn start_send_message(&self, command_id: String, input: SendMessageInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(command_id, input)
                 .expect("start send message");
         });
@@ -129,6 +130,7 @@ impl QueueCall for SharedShell {
     ) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_edit_queued_message(command_id, attempt_id, input)
                 .expect("start edit queued message");
         });
@@ -137,6 +139,7 @@ impl QueueCall for SharedShell {
     fn start_remove_queued_message(&self, command_id: String, input: RemoveQueuedMessageInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_remove_queued_message(command_id, input)
                 .expect("start remove queued message");
         });
@@ -192,6 +195,7 @@ fn configure_agent(shell: &SharedShell, events: &mut Vec<ShellEvent>) -> String 
     let executable = fake_agent_binary().to_string_lossy().into_owned();
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_local_agent_settings_update(
                 CMD_SETTINGS.to_string(),
                 LocalAgentSettingsUpdate {
@@ -222,6 +226,7 @@ fn configure_agent(shell: &SharedShell, events: &mut Vec<ShellEvent>) -> String 
 fn check_provider_ready(shell: &SharedShell, events: &mut Vec<ShellEvent>) -> String {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .request_check(
                 CMD_CHECK.to_string(),
                 CheckRequestInput {
@@ -264,6 +269,7 @@ fn create_project_and_thread(
 ) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_project_create(
                 CMD_PROJECT.to_string(),
                 CreateProjectInput {
@@ -288,6 +294,7 @@ fn create_project_and_thread(
 fn create_thread_and_subscribe(shell: &SharedShell, events: &mut Vec<ShellEvent>, model: String) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_create_thread(
                 CMD_THREAD.to_string(),
                 CreateThreadInput {
@@ -312,6 +319,7 @@ fn create_thread_and_subscribe(shell: &SharedShell, events: &mut Vec<ShellEvent>
     });
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread");
     });
@@ -476,6 +484,7 @@ impl Harness {
     fn send_message(&self, cmd: &str, message_id: &str, text: &str, delivery: MessageDelivery) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(
                     cmd.to_string(),
                     SendMessageInput {
@@ -523,6 +532,7 @@ impl Harness {
     fn stop_and_shutdown(mut self) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_stop_thread(
                     CMD_STOP.to_string(),
                     StopThreadInput {

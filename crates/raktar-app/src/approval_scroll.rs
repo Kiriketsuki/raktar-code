@@ -14,7 +14,7 @@ use crate::control_look::{ControlLook, apply_control_look};
 use crate::scroll_bar_view::{ScrollBarCallback, ScrollBarView, ScrollSource, handle_scroll_key};
 use crate::theme::{
     CONTROL_PADDING_X, CONTROL_PADDING_Y, TEXT_SIZE_BODY, TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
-    TIMELINE_TEXT_LINE_HEIGHT, code_font,
+    TIMELINE_TEXT_LINE_HEIGHT,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height_in_font};
 use crate::timeline_view_parts::ensure_focus_in;
@@ -46,7 +46,7 @@ pub(crate) fn box_shell(
     context: &RenderContext,
     code: bool,
 ) -> Stateful<Div> {
-    let aria = SharedString::from(cached.display.text.as_str());
+    let aria = SharedString::from(cached.display.text.clone());
     let debug = selector.clone();
     let background = if code {
         context.theme.palette.code_background
@@ -65,7 +65,11 @@ pub(crate) fn box_shell(
     .rounded_sm()
     .text_size(px(TEXT_SIZE_BODY))
     .text_color(rgb(context.theme.palette.foreground));
-    if code { shell.font(code_font()) } else { shell }
+    if code {
+        shell.font(context.code_font.clone())
+    } else {
+        shell
+    }
 }
 
 pub(crate) fn approval_text_overflows(

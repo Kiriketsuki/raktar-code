@@ -704,6 +704,7 @@ fn create_restart_project(shell: &ShellHandle, buf: &mut Vec<ShellEvent>, worksp
         create_folder: true,
     };
     shell
+        .for_identity(shell.live_connection().1)
         .start_project_create(RESTART_CREATE_CMD.to_string(), input)
         .expect("start project create");
     wait_shell_event(

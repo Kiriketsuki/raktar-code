@@ -11,6 +11,12 @@ function Initialize-ArtifactPrograms {
     if (-not (Test-Path -LiteralPath $fakeAgentExe)) {
         throw "The fake agent program is missing at $fakeAgentExe."
     }
+    if (-not (Test-Path -LiteralPath $WindowPictureCheckPath)) {
+        throw "The window picture check program is missing at $WindowPictureCheckPath."
+    }
+    if (-not (Test-Path -LiteralPath $ConsoleWindowWatchPath)) {
+        throw "The console window watch program is missing at $ConsoleWindowWatchPath."
+    }
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $ProgramDir 'raktar.exe') -Force
     Copy-Item -LiteralPath $serverExe -Destination (Join-Path $ProgramDir 'raktar-server.exe') -Force
     Copy-Item -LiteralPath $fakeAgentExe -Destination (Join-Path $ProgramDir 'raktar-fake-agent.exe') -Force
@@ -72,10 +78,12 @@ function Invoke-AppWindowRun {
     if ((Get-ShortRunMode) -eq 'only') {
         Update-ServerProcesses -Run $successful.Run
         [void](Invoke-CloseAndReport -Run $successful.Run -Label 'Attempt probe close')
+        Invoke-ConsoleWatcherSelfTest
         Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
         return
     }
     $first = Invoke-FirstRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-ConsoleWatcherSelfTest
     if (-not $first.Passed) {
         Add-SummaryLine '- Second start: skipped because the first run did not pass every check.'
         Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
@@ -89,6 +97,8 @@ function Invoke-AppWindowRun {
     }
     Invoke-ThirdRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
     Invoke-FourthRun -Successful $successful -FirstResult $first -ArtifactRoot $ArtifactDir
+    Invoke-FatalStartupRun -Successful $successful -ArtifactRoot $ArtifactDir
+    Invoke-TopBarDragRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateReadyRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-WelcomeGateSettingsNoticeRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-PreparedHomeRun -Successful $successful -ArtifactRoot $ArtifactDir
@@ -110,6 +120,11 @@ function Invoke-AppWindowRun {
     Invoke-FolderDialogCancelRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-FileDiffPicturesRun -Successful $successful -ArtifactRoot $ArtifactDir
     Invoke-ShortRun -Successful $successful -ArtifactRoot $ArtifactDir
+    if (Test-QuietWaitEnabled) {
+        Invoke-QuietWaitRun -Successful $successful -ArtifactRoot $ArtifactDir
+    } else {
+        Add-SummaryLine '- Quiet connection wait (305s): skipped (quiet_wait=false).'
+    }
     Invoke-ExamplePictures -ArtifactRoot $ArtifactDir
 }
 

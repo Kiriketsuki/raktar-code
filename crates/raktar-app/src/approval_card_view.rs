@@ -1,14 +1,12 @@
 //! GPUI rendering of approval cards and ended request rows of spec 12.
 
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FocusHandle, Font, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, px, rgb,
 };
 
 use raktar_client::ApprovalDecision;
@@ -18,19 +16,17 @@ use crate::approval_card::{
     ApprovalCard, ApprovalCardInputs, ApprovalKind, ApprovalRow, PendingApprovalRequest,
 };
 use crate::approval_scroll::{
-    REASON_INNER_MAX_HEIGHT, TextBoxSlot, approval_text_overflows, box_shell, clear_card_bars,
-    clear_reason_box, detail_scroll_handle, existing_bar, overflow_text_box, reason_scroll_handle,
-    remove_box_stop,
+    TextBoxSlot, box_shell, clear_card_bars, clear_reason_box, detail_scroll_handle, existing_bar,
+    overflow_text_box, reason_scroll_handle, remove_box_stop,
 };
-use crate::approval_text::{ApprovalText, ApprovalTextPart};
+use crate::approval_text::ApprovalText;
 use crate::approval_texts;
 use crate::control_look::{ControlLook, apply_control_look, control_focus_handle};
 use crate::shared_texts::DISABLED_DESCRIPTION;
 use crate::texts;
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, CONTROL_PADDING_Y, MESSAGE_BLOCK_GAP, TEXT_SIZE_BODY,
-    TIMELINE_APPROVAL_TEXT_MAX_HEIGHT, TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
-    Theme, code_font,
+    TIMELINE_MESSAGE_PADDING_X, TIMELINE_MESSAGE_PADDING_Y,
 };
 use crate::timeline_model::{
     APPROVAL_DETAIL_BLOCK_INDEX, APPROVAL_KIND_BLOCK_INDEX, APPROVAL_REASON_BLOCK_INDEX,
@@ -38,144 +34,12 @@ use crate::timeline_model::{
 use crate::timeline_row_view::RenderContext;
 use crate::timeline_view::{render_highlighted_drag_text, render_plain_drag_text};
 
-#[derive(Clone, Default)]
-pub(crate) struct ApprovalDisplay {
-    pub text: String,
-    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
-}
+mod text_cache;
 
-#[derive(Clone, Copy)]
-enum TextSlot {
-    Detail,
-    Reason,
-}
-
-pub(crate) struct CachedApprovalText {
-    pub parsed: Arc<ApprovalText>,
-    pub display: ApprovalDisplay,
-    pub overflows: bool,
-}
-
-struct CachedSlot {
-    source: String,
-    width_bits: u32,
-    theme: Theme,
-    font: Font,
-    value: Rc<CachedApprovalText>,
-}
-
-struct TextMeasure<'a> {
-    width: f32,
-    theme: &'a Theme,
-    font: &'a Font,
-    window: &'a Window,
-}
-
-#[derive(Default)]
-struct ItemTextCache {
-    detail: Option<CachedSlot>,
-    reason: Option<CachedSlot>,
-}
-
-#[derive(Default)]
-pub(crate) struct ApprovalTextCache {
-    items: HashMap<String, ItemTextCache>,
-}
-
-impl ApprovalTextCache {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.items.clear();
-    }
-
-    pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
-        self.items.retain(|id, _| keep.contains(id));
-    }
-
-    pub(crate) fn clear_reason(&mut self, item_id: &str) {
-        if let Some(item) = self.items.get_mut(item_id) {
-            item.reason = None;
-        }
-    }
-
-    fn text(
-        &mut self,
-        item_id: &str,
-        slot: TextSlot,
-        source: &str,
-        measure: TextMeasure<'_>,
-    ) -> Rc<CachedApprovalText> {
-        if let Some(value) = self.cached(item_id, slot, source, &measure) {
-            return value;
-        }
-        let value = build_cached_text(source, slot, &measure);
-        let entry = CachedSlot {
-            source: source.to_string(),
-            width_bits: measure.width.to_bits(),
-            theme: *measure.theme,
-            font: measure.font.clone(),
-            value: value.clone(),
-        };
-        let item = self.items.entry(item_id.to_string()).or_default();
-        match slot {
-            TextSlot::Detail => item.detail = Some(entry),
-            TextSlot::Reason => item.reason = Some(entry),
-        }
-        value
-    }
-
-    fn cached(
-        &self,
-        item_id: &str,
-        slot: TextSlot,
-        source: &str,
-        measure: &TextMeasure<'_>,
-    ) -> Option<Rc<CachedApprovalText>> {
-        let item = self.items.get(item_id)?;
-        let entry = match slot {
-            TextSlot::Detail => item.detail.as_ref(),
-            TextSlot::Reason => item.reason.as_ref(),
-        }?;
-        let same_width = entry.width_bits == measure.width.to_bits();
-        if entry.source == source
-            && same_width
-            && entry.theme == *measure.theme
-            && entry.font == *measure.font
-        {
-            Some(entry.value.clone())
-        } else {
-            None
-        }
-    }
-}
-
-fn build_cached_text(
-    source: &str,
-    slot: TextSlot,
-    measure: &TextMeasure<'_>,
-) -> Rc<CachedApprovalText> {
-    let parsed = Arc::new(ApprovalText::parse(source));
-    let display = approval_display(&parsed, measure.theme);
-    let max_height = match slot {
-        TextSlot::Detail => TIMELINE_APPROVAL_TEXT_MAX_HEIGHT,
-        TextSlot::Reason => REASON_INNER_MAX_HEIGHT,
-    };
-    let overflows = approval_text_overflows(
-        measure.window,
-        &display.text,
-        measure.width,
-        measure.font,
-        max_height,
-    );
-    Rc::new(CachedApprovalText {
-        parsed,
-        display,
-        overflows,
-    })
-}
+pub(crate) use text_cache::{
+    ApprovalDisplay, ApprovalTextCache, CachedApprovalText, approval_display, styled_text,
+};
+use text_cache::{TextMeasure, TextSlot};
 
 pub(crate) fn render_approval_row(
     approval: &ApprovalRow,
@@ -200,15 +64,24 @@ fn render_card(
 ) -> AnyElement {
     let request_id = approval.request_id.as_str();
     let text_width = text_content_width(context.column_width);
-    let detail = cached_detail(
+    let detail = cached_slot(
         context,
         &approval.item_id,
+        TextSlot::Detail,
         ApprovalCard::detail_source(approval),
         text_width,
         window,
     );
-    let reason = ApprovalCard::reason_source(approval)
-        .map(|source| cached_reason(context, &approval.item_id, source, text_width, window));
+    let reason = ApprovalCard::reason_source(approval).map(|source| {
+        cached_slot(
+            context,
+            &approval.item_id,
+            TextSlot::Reason,
+            source,
+            text_width,
+            window,
+        )
+    });
     let detail_parsed = detail.parsed.clone();
     let reason_parsed = reason.as_ref().map(|value| value.parsed.clone());
     let card = card_form(approval, record, context, detail_parsed, reason_parsed);
@@ -222,46 +95,31 @@ fn render_card(
     root.into_any_element()
 }
 
-fn cached_detail(
+fn cached_slot(
     context: &RenderContext,
     item_id: &str,
+    slot: TextSlot,
     source: &str,
     width: f32,
     window: &Window,
 ) -> Rc<CachedApprovalText> {
-    let font = code_font();
-    context.approval.texts.borrow_mut().text(
-        item_id,
-        TextSlot::Detail,
-        source,
-        TextMeasure {
-            width,
-            theme: &context.theme,
-            font: &font,
-            window,
-        },
-    )
-}
-
-fn cached_reason(
-    context: &RenderContext,
-    item_id: &str,
-    source: &str,
-    width: f32,
-    window: &Window,
-) -> Rc<CachedApprovalText> {
-    let font = window.text_style().font();
-    context.approval.texts.borrow_mut().text(
-        item_id,
-        TextSlot::Reason,
-        source,
-        TextMeasure {
-            width,
-            theme: &context.theme,
-            font: &font,
-            window,
-        },
-    )
+    let font = match slot {
+        TextSlot::Detail => context.code_font.clone(),
+        TextSlot::Reason => window.text_style().font(),
+    };
+    let measure = TextMeasure {
+        width,
+        theme: &context.theme,
+        font: &font,
+        window,
+        rows_generation: context.approval.rows_generation,
+        copied_bytes: &context.approval.copied_bytes,
+    };
+    context
+        .approval
+        .texts
+        .borrow_mut()
+        .text(item_id, slot, source, measure)
 }
 
 fn card_form(
@@ -391,11 +249,6 @@ fn kind_line(item_id: &str, request_id: &str, word: &'static str, context: &Rend
         ))
 }
 
-pub(crate) fn styled_text(display: &ApprovalDisplay) -> StyledText {
-    StyledText::new(SharedString::from(display.text.clone()))
-        .with_highlights(display.highlights.clone())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn text_box(
     selector: String,
@@ -416,7 +269,7 @@ fn text_box(
     let rendered = render_highlighted_drag_text(
         item_id,
         block_index,
-        &cached.display.text,
+        cached.display.text.clone(),
         &cached.display.highlights,
         context,
     );
@@ -634,9 +487,10 @@ fn render_plain_row(
 ) -> AnyElement {
     clear_card_bars(context, &approval.item_id);
     let text_width = text_content_width(context.column_width);
-    let detail = cached_detail(
+    let detail = cached_slot(
         context,
         &approval.item_id,
+        TextSlot::Detail,
         ApprovalCard::detail_source(approval),
         text_width,
         window,
@@ -715,52 +569,6 @@ fn status_text(status: &str) -> Option<&'static str> {
         "cancelled" => Some(texts::TIMELINE_STATUS_CANCELLED),
         _ => None,
     }
-}
-
-pub(crate) fn approval_display(parsed: &ApprovalText, theme: &Theme) -> ApprovalDisplay {
-    let mut display = ApprovalDisplay::default();
-    for (index, part) in parsed.parts.iter().enumerate() {
-        if parsed.cut_after_part == Some(index) {
-            push_hidden(&mut display, parsed.hidden_code_units, theme);
-        }
-        match part {
-            ApprovalTextPart::Plain(text) => display.text.push_str(text),
-            ApprovalTextPart::Named(name) => push_named(&mut display, name, theme),
-        }
-    }
-    if parsed.cut_after_part == Some(parsed.parts.len()) {
-        push_hidden(&mut display, parsed.hidden_code_units, theme);
-    }
-    display
-}
-
-fn push_named(display: &mut ApprovalDisplay, name: &str, theme: &Theme) {
-    let start = display.text.len();
-    display.text.push_str(name);
-    let highlight = HighlightStyle {
-        color: Some(rgb(theme.palette.accent).into()),
-        background_color: Some(rgb(theme.palette.code_background).into()),
-        font_weight: Some(FontWeight::BOLD),
-        ..HighlightStyle::default()
-    };
-    display
-        .highlights
-        .push((start..display.text.len(), highlight));
-}
-
-fn push_hidden(display: &mut ApprovalDisplay, count: usize, theme: &Theme) {
-    let start = display.text.len();
-    display
-        .text
-        .push_str(&approval_texts::hidden_units_text(count));
-    let highlight = HighlightStyle {
-        color: Some(rgb(theme.palette.muted_foreground).into()),
-        font_style: Some(FontStyle::Italic),
-        ..HighlightStyle::default()
-    };
-    display
-        .highlights
-        .push((start..display.text.len(), highlight));
 }
 
 fn text_content_width(column_width: f32) -> f32 {

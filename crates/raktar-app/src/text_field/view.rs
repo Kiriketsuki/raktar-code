@@ -170,10 +170,10 @@ pub(super) struct ViewMetrics {
 }
 
 impl ViewMetrics {
-    fn new(text_system: Rc<WindowTextSystem>, palette: theme::Palette) -> Self {
+    fn new(text_system: Rc<WindowTextSystem>, font: Font, palette: theme::Palette) -> Self {
         Self {
             text_system,
-            font: Font::default(),
+            font,
             font_size: px(theme::TEXT_FIELD_FONT_SIZE),
             color: Hsla::from(gpui::rgb(palette.foreground)),
             widths: RefCell::new(HashMap::new()),
@@ -260,7 +260,11 @@ impl TextFieldView {
         props: TextFieldProps,
     ) -> Self {
         let focus_handle = control_focus_handle(cx);
-        let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
+        let metrics = ViewMetrics::new(
+            Rc::clone(window.text_system()),
+            theme::text_font(cx),
+            theme::palette_for(cx),
+        );
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);
         layout.update(&model, config, &metrics);
@@ -659,7 +663,8 @@ impl TextFieldView {
         let key_modifiers = super::composer::composer_modifiers(modifiers);
         let platform = crate::shortcuts::Platform::current();
         let primary = crate::composer_model::primary_down(key_modifiers, platform);
-        if self.props.composer_mode && self.composer_scroll_key(key, modifiers, event.is_held, cx) {
+        let is_held = crate::x11_held_key::is_key_held(event, cx);
+        if self.props.composer_mode && self.composer_scroll_key(key, modifiers, is_held, cx) {
             cx.stop_propagation();
             return;
         }
@@ -697,6 +702,7 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
+            cx,
         )));
         if composition_open {
             return;
@@ -731,6 +737,7 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
+            cx,
         )));
         cx.stop_propagation();
     }
@@ -756,6 +763,7 @@ impl TextFieldView {
             event,
             primary,
             false,
+            cx,
         )));
         if !self.props.composer_mode {
             cx.stop_propagation();

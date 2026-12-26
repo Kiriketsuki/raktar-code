@@ -27,7 +27,7 @@ function Invoke-ShortRun {
     $ctx = $null
     try {
         $ctx = New-ShortRunContext -Successful $Successful -ArtifactRoot $ArtifactRoot
-        [AppWindowRunNative]::InitializeConsoleWatcher()
+        $ctx.ConsoleWatcher = Start-ConsoleWindowListener -Tag 'short-run'
         $part1Ready = Invoke-ShortRunPart1 -Context $ctx
         if ($part1Ready -and (Assert-ShortRunAppAlive -Context $ctx -BeforeStep 'Part 2')) {
             $part2Ready = Invoke-ShortRunPart2 -Context $ctx
@@ -36,13 +36,24 @@ function Invoke-ShortRun {
             }
         }
         Close-ShortRunActiveApp -Context $ctx -Label 'Short run cleanup close'
+        Close-ShortRunAllSessions -Context $ctx
+        Start-Sleep -Milliseconds $ConsoleWatchDrainMilliseconds
+        Stop-ConsoleWindowListener -Watcher $ctx.ConsoleWatcher
+        $watchCheck = Test-ConsoleWatcherSightings -Watcher $ctx.ConsoleWatcher
+        if (-not $watchCheck.Passed) {
+            Add-Failure "Short manual run console window check (start to close): console windows seen ($($watchCheck.Sightings -join ', '))."
+            Add-SummaryLine "- Short run console window check (start to close): FAIL ($($watchCheck.Sightings -join ', '))."
+        } else {
+            Add-SummaryLine '- Short run console window check (start to close): PASS (0 unexpected console windows seen, event listener).'
+        }
         Invoke-TimelineLabelCheckRun
     } catch {
         Add-Failure "Short manual run unhandled error: $(Protect-SensitiveText -Text $_.Exception.Message)"
     } finally {
-        [AppWindowRunNative]::StopConsoleWatcher()
         if ($null -ne $ctx) {
             Close-ShortRunAllSessions -Context $ctx
+            Start-Sleep -Milliseconds $ConsoleWatchDrainMilliseconds
+            Stop-ConsoleWindowListener -Watcher $ctx.ConsoleWatcher
             Assert-ShortRunStepCoverage -Context $ctx
             Copy-ShortRunAppLogs -Context $ctx
             Remove-ShortRunShortcut -Context $ctx

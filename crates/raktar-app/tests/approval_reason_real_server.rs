@@ -111,6 +111,7 @@ impl ApprovalAnswerPort for SharedShell {
     fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_approval_answer(call.command_id, call.input)
                 .map_err(|error| error.message().to_string())
         })
@@ -199,7 +200,8 @@ fn configure_fake_agent(
         environment_variables: Vec::new(),
     };
     shell.with(|h| {
-        h.start_local_agent_settings_update(CMD_SETTINGS.to_string(), update)
+        h.for_identity(h.live_connection().1)
+            .start_local_agent_settings_update(CMD_SETTINGS.to_string(), update)
             .expect("start settings update");
     });
     wait_event(shell, events, |event| {
@@ -214,7 +216,8 @@ fn check_default_model(shell: &SharedShell, events: &mut Vec<ShellEvent>) -> Str
         provider_id: Some(PROVIDER_ID.to_string()),
     };
     shell.with(|h| {
-        h.request_check(CMD_CHECK.to_string(), check)
+        h.for_identity(h.live_connection().1)
+            .request_check(CMD_CHECK.to_string(), check)
             .expect("request check")
     });
     let ShellEvent::CheckRequest {
@@ -248,7 +251,8 @@ fn create_project_and_thread(
         create_folder: true,
     };
     shell.with(|h| {
-        h.start_project_create(CMD_PROJECT.to_string(), project)
+        h.for_identity(h.live_connection().1)
+            .start_project_create(CMD_PROJECT.to_string(), project)
             .expect("project")
     });
     wait_event(shell, events, |event| {
@@ -266,7 +270,8 @@ fn create_project_and_thread(
         first_message: None,
     };
     shell.with(|h| {
-        h.start_create_thread(CMD_THREAD.to_string(), thread)
+        h.for_identity(h.live_connection().1)
+            .start_create_thread(CMD_THREAD.to_string(), thread)
             .expect("thread")
     });
     wait_event(shell, events, |event| {
@@ -274,7 +279,8 @@ fn create_project_and_thread(
             if command_id == CMD_THREAD && result.is_ok())
     });
     shell.with(|h| {
-        h.set_thread(Some(THREAD_ID.to_string()))
+        h.for_identity(h.live_connection().1)
+            .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread")
     });
 }
@@ -400,7 +406,8 @@ impl Session {
             delivery: MessageDelivery::Automatic,
         };
         self.shell.with(|h| {
-            h.start_send_message(CMD_SEND.to_string(), input)
+            h.for_identity(h.live_connection().1)
+                .start_send_message(CMD_SEND.to_string(), input)
                 .expect("send")
         });
     }

@@ -73,7 +73,7 @@ find_leftover_server_pids() {
             continue
         fi
         if [ -n "$app_sid" ]; then
-            sid="$(awk -F') ' '{ split($2, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
+            sid="$(awk -F') ' '{ split($NF, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
             if [ "$sid" = "$app_sid" ] && [ "$pid" != "$app_sid" ]; then
                 pids="${pids} ${pid}"
             fi
@@ -92,9 +92,58 @@ terminate_leftover_servers() {
     done
 }
 
+is_run_program_exe() {
+    local exe="${1:-}"
+    local programs_root="${REAL_PROGRAMS_DIR:-}"
+    if [ -z "$exe" ] || [ -z "$programs_root" ]; then
+        return 1
+    fi
+    case "$exe" in
+        "$programs_root"/*) ;;
+        *) return 1 ;;
+    esac
+    [ "$exe" = "${REAL_APP_BIN:-}" ] \
+        || [ "$exe" = "${REAL_SERVER_BIN:-}" ] \
+        || [ "$exe" = "${REAL_FAKE_AGENT_BIN:-}" ]
+}
+
+find_leftover_run_pids() {
+    local app_sid="${1:-}"
+    local pids='' pid='' exe='' sid='' state='' proc_dir=''
+    for proc_dir in /proc/[0-9]*; do
+        pid="${proc_dir#/proc/}"
+        [ -r "$proc_dir/stat" ] || continue
+        state="$(awk -F') ' '{ split($NF, f, " "); print f[1] }' "$proc_dir/stat" 2>/dev/null || true)"
+        if [ "$state" = 'Z' ] || [ "$state" = 'X' ] || [ "$state" = 'x' ]; then
+            continue
+        fi
+        exe="$(readlink -f "$proc_dir/exe" 2>/dev/null || true)"
+        if is_run_program_exe "$exe"; then
+            pids="${pids} ${pid}"
+            continue
+        fi
+        if [ -n "$app_sid" ]; then
+            sid="$(awk -F') ' '{ split($NF, f, " "); print f[4] }' "$proc_dir/stat" 2>/dev/null || true)"
+            if [ "$sid" = "$app_sid" ] && [ "$pid" != "$app_sid" ]; then
+                pids="${pids} ${pid}"
+            fi
+        fi
+    done
+    printf '%s' "${pids# }"
+}
+
+terminate_leftover_run_processes() {
+    local app_sid="${1:-}"
+    local pids='' pid=''
+    pids="$(find_leftover_run_pids "$app_sid")"
+    for pid in $pids; do
+        terminate_pid_bounded "$pid" 3
+    done
+}
+
 cleanup_all() {
     terminate_pid_bounded "$ACTIVE_APP_PID" 3
-    terminate_leftover_servers "$ACTIVE_APP_SID" "${REAL_SERVER_BIN:-}"
+    terminate_leftover_run_processes "$ACTIVE_APP_SID"
     if [ -n "$ACTIVE_SWAY_SOCK" ] && [ -n "$ACTIVE_SWAY_PID" ]; then
         SWAYSOCK="$ACTIVE_SWAY_SOCK" swaymsg exit >/dev/null 2>&1 || true
     fi
@@ -118,8 +167,8 @@ collect_system_info() {
 
     {
         printf '=== font requests ===\n'
-        printf 'App UI font: GPUI .SystemUIFont -> IBM Plex Sans (with GPUI fallback stack)\n'
-        printf 'App code font (theme.rs): monospace\n'
+        printf 'App UI font: chosen at start from installed families (fallback: GPUI .SystemUIFont)\n'
+        printf 'App code font: chosen at start from installed families (fallback: theme.rs monospace)\n'
         printf '=== fc-match ===\n'
         printf 'IBM Plex Sans: '
         fc-match 'IBM Plex Sans' || true
@@ -129,6 +178,10 @@ collect_system_info() {
         fc-match 'monospace' || true
         printf 'DejaVu Sans: '
         fc-match 'DejaVu Sans' || true
+        printf 'CJK (:lang=zh): '
+        fc-match ':lang=zh' || true
+        printf 'emoji: '
+        fc-match 'emoji' || true
         printf '=== installed families ===\n'
         fc-list : family | sort -u || true
     } > "$LOG_DIR/fonts.txt" 2>&1

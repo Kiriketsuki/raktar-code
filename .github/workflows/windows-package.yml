@@ -120,7 +120,7 @@ jobs:
           if (-not $exe) { throw 'cargo-about.exe missing after unpack' }
           (Split-Path -Parent $exe.FullName) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build the release programs
-        run: cargo build --release --locked --bin raktar --bin raktar-server --bin raktar-fake-agent
+        run: cargo build --release --locked --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example console_window_watch
       - name: Make the package files
         shell: pwsh
         env:

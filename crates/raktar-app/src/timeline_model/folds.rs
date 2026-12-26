@@ -16,6 +16,12 @@ pub(super) struct FoldEvents {
     close_fold_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LabelRefreshCount {
+    pub(crate) changed: Option<usize>,
+    pub(crate) rows_visited: usize,
+}
+
 impl TimelineModel {
     pub fn open_folds(&self) -> &BTreeSet<String> {
         &self.open_folds
@@ -235,12 +241,7 @@ impl TimelineModel {
     }
 
     fn active_run_id(&self) -> Option<String> {
-        let content = self.content.clone()?;
-        let runs = array_field(&content, RUNS_FIELD);
-        let run = crate::run_status_row::active_work_run(runs)?;
-        run.get(RUN_ID_FIELD)
-            .and_then(Value::as_str)
-            .map(str::to_string)
+        self.active_run.as_ref().map(|active| active.run_id.clone())
     }
 
     fn in_active_end_group(&self, base_index: usize, active_id: &str) -> bool {
@@ -276,16 +277,9 @@ impl TimelineModel {
             self.base_rows = base_rows;
             self.row_context = context;
             self.rebuild_base_positions();
-            let runs = self
-                .content
-                .as_deref()
-                .map(|content| array_field(content, RUNS_FIELD))
-                .unwrap_or(&[]);
-            let items = self
-                .content
-                .as_deref()
-                .map(|content| array_field(content, ITEMS_FIELD))
-                .unwrap_or(&[]);
+            let runs = self.content.runs();
+            self.active_run = crate::run_status_row::ActiveRunFacts::from_runs(runs);
+            let items = self.content.items();
             migrate_open_group_keys(
                 &self.base_rows,
                 runs,
@@ -326,10 +320,7 @@ impl TimelineModel {
     }
 
     fn content_runs(&self) -> &[Value] {
-        self.content
-            .as_deref()
-            .map(|content| array_field(content, RUNS_FIELD))
-            .unwrap_or(&[])
+        self.content.runs()
     }
 
     fn content_items(&self) -> &[Value] {
@@ -340,27 +331,102 @@ impl TimelineModel {
         self.write_rows(None, FoldEvents::default())
     }
 
+    pub(crate) fn refresh_status_labels_at_counted(
+        &mut self,
+        now: PresentTime,
+    ) -> LabelRefreshCount {
+        if self.base_status_indices.is_empty() && self.status_indices.is_empty() {
+            return LabelRefreshCount::default();
+        }
+        let Some(active) = self.active_run.as_ref() else {
+            return LabelRefreshCount::default();
+        };
+        let now_s = now.unix_seconds();
+        let _ = crate::run_status_row::refresh_status_labels_with_active(
+            &mut self.base_rows,
+            &self.base_status_indices,
+            active,
+            now_s,
+        );
+        let (changed, rows_visited) = crate::run_status_row::refresh_status_labels_with_active(
+            &mut self.rows,
+            &self.status_indices,
+            active,
+            now_s,
+        );
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        LabelRefreshCount {
+            changed,
+            rows_visited,
+        }
+    }
+
+    pub(crate) fn refresh_thinking_labels_at_counted(
+        &mut self,
+        now: PresentTime,
+    ) -> LabelRefreshCount {
+        if self.base_thinking_indices.is_empty() && self.thinking_indices.is_empty() {
+            return LabelRefreshCount::default();
+        }
+        let Some(active) = self.active_run.as_ref() else {
+            return LabelRefreshCount::default();
+        };
+        let now_s = now.unix_seconds();
+        let _ = crate::run_status_row::refresh_thinking_labels_with_active(
+            &mut self.base_rows,
+            &self.base_thinking_indices,
+            active,
+            now_s,
+        );
+        let (changed, rows_visited) = crate::run_status_row::refresh_thinking_labels_with_active(
+            &mut self.rows,
+            &self.thinking_indices,
+            active,
+            now_s,
+        );
+        if let Some(index) = changed
+            && let Some(id) = self.rows.get(index).map(|row| row.item_id().to_string())
+        {
+            self.reconcile_selection_for_row(&id);
+        }
+        LabelRefreshCount {
+            changed,
+            rows_visited,
+        }
+    }
+
     fn rebuild_base_positions(&mut self) {
         self.base_row_positions.clear();
+        self.base_status_indices.clear();
+        self.base_thinking_indices.clear();
         for (index, row) in self.base_rows.iter().enumerate() {
             self.base_row_positions
                 .insert(row.item_id().to_string(), index);
+            if let TimelineRow::Tool(tool) = row {
+                match tool.kind {
+                    crate::tool_rows::ToolRowKind::Status => self.base_status_indices.push(index),
+                    crate::tool_rows::ToolRowKind::Thinking => {
+                        self.base_thinking_indices.push(index)
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }
 
 pub(super) fn fold_events(
-    old_content: Option<&Value>,
-    new_content: Option<&Value>,
+    old_runs: &[Value],
+    new_runs: &[Value],
     old_rows: &[TimelineRow],
 ) -> FoldEvents {
-    let Some(new_content) = new_content else {
+    if new_runs.is_empty() {
         return FoldEvents::default();
-    };
-    let old_runs = old_content
-        .map(|content| array_field(content, RUNS_FIELD))
-        .unwrap_or(&[]);
-    let new_runs = array_field(new_content, RUNS_FIELD);
+    }
     FoldEvents {
         close_fold_key: close_fold_key(old_runs, new_runs, old_rows),
     }

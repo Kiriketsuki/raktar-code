@@ -245,7 +245,8 @@ pub fn handle_part_scroll_key(
         hold.reset();
         return false;
     };
-    let multiplier = hold.multiplier(key, event.is_held, now_ms);
+    let is_held = crate::x11_held_key::is_key_held(event, cx);
+    let multiplier = hold.multiplier(key, is_held, now_ms);
     apply_scroll_key_step(source, scale_scroll_step(step, multiplier));
     bar.update(cx, |bar, cx| bar.notify_change(window, cx));
     true

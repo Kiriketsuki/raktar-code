@@ -1,6 +1,17 @@
 name: App window run
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/app-window-run.yml"
+      - ".github/scripts/app-window-run.ps1"
+      - ".github/scripts/app-window-run/**"
   workflow_dispatch:
     inputs:
       short_run:
@@ -29,18 +40,23 @@ on:
           - 'windows'
           - 'linux'
           - 'both'
+      quiet_wait:
+        description: 'Run the 305 second quiet connection check'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: app-window-run-${{ github.ref }}
-  cancel-in-progress: false
+  group: app-window-run-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   app-window-run:
     name: Run the app in a window
-    if: ${{ (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || (inputs.system || 'windows') == 'windows' || inputs.system == 'both' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -56,15 +72,16 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server (debug)
         if: ${{ (inputs.profile || 'debug') == 'debug' }}
-        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture
+        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example timeline_picture --example work_panel_picture --example window_picture_check --example console_window_watch
       - name: Build the app and the server (release)
         if: ${{ inputs.profile == 'release' }}
-        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent
+        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example console_window_watch
       - name: Run the app in a window
         shell: pwsh
         env:
           APP_WINDOW_RUN_SHORT_RUN: ${{ inputs.short_run || 'on' }}
           APP_WINDOW_RUN_PROGRAMS_DIR: ${{ inputs.profile == 'release' && format('{0}\target\release', github.workspace) || '' }}
+          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && (inputs.short_run || 'on') != 'only' && 'true' || 'false' }}
         run: |
           & "$env:GITHUB_WORKSPACE/.github/scripts/app-window-run.ps1"
       - name: Upload the run artifacts
@@ -78,7 +95,7 @@ jobs:
 
   app-window-run-linux:
     name: Run the app in a window on Linux
-    if: ${{ inputs.system == 'linux' || inputs.system == 'both' }}
+    if: ${{ github.event_name == 'push' || inputs.system == 'linux' || inputs.system == 'both' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -111,14 +128,19 @@ jobs:
             openbox \
             xfwm4 \
             x11-utils \
+            x11-xserver-utils \
             xdotool \
+            wmctrl \
+            xclip \
             scrot \
             sway \
             labwc \
+            fuzzel \
             wlr-randr \
             wlrctl \
             grim \
             wtype \
+            wl-clipboard \
             jq
       - name: Install the Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -128,15 +150,16 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the app and the server (debug)
         if: ${{ (inputs.profile || 'debug') == 'debug' }}
-        run: cargo build --bin raktar --bin raktar-server --example window_picture_check
+        run: cargo build --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example linux_walk --example x11_held_key_proof
       - name: Build the app and the server (release)
         if: ${{ inputs.profile == 'release' }}
-        run: cargo build --release --bin raktar --bin raktar-server --example window_picture_check
+        run: cargo build --release --bin raktar --bin raktar-server --bin raktar-fake-agent --example window_picture_check --example linux_walk --example x11_held_key_proof
       - name: Run the app in a window on Linux
         shell: bash
         env:
           APP_WINDOW_RUN_PROGRAMS_DIR: ${{ inputs.profile == 'release' && format('{0}/target/release', github.workspace) || format('{0}/target/debug', github.workspace) }}
           APP_WINDOW_RUN_OUT_DIR: ${{ runner.temp }}/app-window-run-linux/artifact
+          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && (inputs.short_run || 'on') != 'only' && 'true' || 'false' }}
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/app-window-run/linux/run.sh"
       - name: Upload the Linux run artifacts

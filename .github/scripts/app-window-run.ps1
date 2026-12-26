@@ -8,6 +8,7 @@ $modules = @(
     'logs.ps1',
     'placement.ps1',
     'window.ps1',
+    'console-watcher.ps1',
     'processes.ps1',
     'app.ps1',
     'pictures.ps1',
@@ -17,6 +18,8 @@ $modules = @(
     'run-second.ps1',
     'run-third.ps1',
     'run-fourth.ps1',
+    'run-fatal-startup.ps1',
+    'run-drag.ps1',
     'run-home-project.ps1',
     'run-draft-rows.ps1',
     'run-sidebar-discard.ps1',
@@ -40,6 +43,7 @@ $modules = @(
     'timeline.ps1',
     'work_panel.ps1',
     'run-file-diff.ps1',
+    'run-quiet-wait.ps1',
     'run-scroll-bars.ps1',
     'main.ps1'
 )

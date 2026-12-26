@@ -157,6 +157,9 @@ impl MainWindow {
                 TimelineEvent::OpenDiffFile(path) => {
                     this.open_work_panel_diff_file(path, window, cx);
                 }
+                TimelineEvent::OpenUrlFailed(reason) => {
+                    this.push_notice(crate::url_opener::url_open_failed_notice(reason), cx);
+                }
             },
         );
         self._subscriptions.push(timeline_events);

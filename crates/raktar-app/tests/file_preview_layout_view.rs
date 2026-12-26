@@ -141,8 +141,8 @@ fn p3_b22_multibyte_line_does_not_block_the_wider_plain_line(cx: &mut TestAppCon
 
 #[gpui::test]
 fn p3b_preview_uses_the_code_font_and_counts_columns(cx: &mut TestAppContext) {
-    let font = preview_line_font();
-    assert_eq!(font, theme::code_font());
+    let font = cx.update(|cx| preview_line_font(cx));
+    cx.update(|cx| assert_eq!(font, theme::code_font(cx)));
     assert_eq!(font.family.as_ref(), theme::CODE_FONT_FAMILY);
     assert_eq!(column_width("中"), 2);
     assert_eq!(column_width("a\tb"), 5);

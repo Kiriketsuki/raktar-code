@@ -20,6 +20,7 @@ use crate::app_lifecycle::{
     retry_shell, runtime_now, saved_sidebar_open, set_main_window_handle,
     set_pending_initial_maximize, snapshot_error, take_local_state_write_failures,
 };
+pub use crate::app_lifecycle_shell::shell_live_connection;
 use crate::appearance::{apply_theme, install_appearance_observer};
 use crate::boot_view::{BootContent, MainContent, MainViewState};
 use crate::connection_notice::{ConnectionNotice, ConnectionNoticeModel};
@@ -99,6 +100,7 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement, Pl
     cx.set_global(preferences);
     cx.set_global(SystemClockFormat::load());
     apply_theme(cx, &preferences);
+    crate::theme::ensure_app_fonts(cx);
     let state_home = match state_home {
         Ok(folder) => folder,
         Err(error) => {
@@ -135,7 +137,9 @@ fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, 
     }
 }
 
-/// Open the main window hidden. It shows after the first draw is ready. Spec 08 B2.
+/// Open the main window hidden so the first scene draws before reveal. Spec 08 B2.
+/// Reveal runs after open without a paint wait, because hidden windows on Windows get no paint.
+/// The window crate paints when the window shows on Windows and macOS, and hides until the first buffer on Wayland.
 pub fn open_main_window(cx: &mut App) {
     if let Err(message) = bind_sidebar_shortcut(cx) {
         open_error_window(cx, ErrorOrigin::Startup, message);
@@ -151,6 +155,7 @@ pub fn open_main_window(cx: &mut App) {
     set_pending_initial_maximize(cx, defer_x11_maximize);
     let title = window_title(None, None);
     let options = main_window_options(placement, title, defer_x11_maximize);
+    crate::theme::ensure_app_fonts(cx);
     let opened = cx.open_window(options, |window, cx| {
         install_appearance_observer(window, cx);
         window.on_window_should_close(cx, |window, cx| {
@@ -567,30 +572,32 @@ impl MainWindow {
         top_bar: Div,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        with_window_focus_watcher(
-            div()
-                .id("main-window-root")
-                .debug_selector(|| "main-window-root".to_string())
-                .relative()
-                .flex()
-                .flex_col()
-                .size_full()
-                .track_focus(&self.root_focus)
-                .bg(rgb(theme.palette.background)),
-        )
-        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-        .on_action(cx.listener(MainWindow::on_new_thread_action))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
-                this.on_overlay_outside_press(window, cx)
-            }),
-        )
-        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
-        .on_key_down(cx.listener(MainWindow::on_root_key_down))
-        .child(self.recording_mouse_watcher(cx))
-        .child(self.top_bar_drag_watcher(cx))
-        .child(top_bar)
+        let mut root = div()
+            .id("main-window-root")
+            .debug_selector(|| "main-window-root".to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.root_focus)
+            .bg(rgb(theme.palette.background));
+        if let Some(family) = crate::theme::text_font_family(cx) {
+            root = root.font_family(family);
+        }
+        with_window_focus_watcher(root)
+            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_action(cx.listener(MainWindow::on_new_thread_action))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                    this.on_overlay_outside_press(window, cx)
+                }),
+            )
+            .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
+            .on_key_down(cx.listener(MainWindow::on_root_key_down))
+            .child(self.recording_mouse_watcher(cx))
+            .child(self.top_bar_drag_watcher(cx))
+            .child(top_bar)
     }
 
     pub(crate) fn thread_ready(&self) -> bool {
@@ -646,9 +653,13 @@ fn viewport_width(window: &Window) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use std::time::Instant;
 
-    use crate::window_frame::free_area_rect_from_bounds;
+    use gpui::{Bounds, TestAppContext, point, px, size};
+
+    use super::{AppRuntime, open_main_window};
+    use crate::window_frame::{free_area_rect_from_bounds, main_window_options};
+    use crate::window_placement::{Placement, PlacementTracker, initial_placement};
 
     #[test]
     fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {
@@ -657,5 +668,35 @@ mod tests {
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, 1092, 693));
         assert!(rect.right() as f32 <= 1092.8);
         assert!(rect.bottom() as f32 <= 693.3333);
+    }
+
+    #[test]
+    fn b2_main_window_options_start_hidden() {
+        let normal = initial_placement(None, None, None, &[]);
+        let maximized = Placement {
+            maximized: true,
+            ..normal
+        };
+        assert!(!main_window_options(normal, String::from("Raktar Code"), false).show);
+        assert!(!main_window_options(maximized, String::from("Raktar Code"), true).show);
+    }
+
+    #[gpui::test]
+    fn b2_a1_open_main_window_reveals_after_open_task(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            app.set_global(AppRuntime::new(
+                None,
+                PlacementTracker::new(initial_placement(None, None, None, &[])),
+                None,
+                Instant::now(),
+            ));
+        });
+        cx.update(open_main_window);
+        assert!(cx.windows().is_empty());
+        assert_eq!(cx.update(|app| app.active_window()), None);
+        cx.run_until_parked();
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(cx.update(|app| app.active_window()), Some(windows[0]));
     }
 }

@@ -1,6 +1,6 @@
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-use super::{TextEdit, apply_edits, pad_table_headers};
+use super::{TextEdit, apply_edits, edit_within_bound, pad_table_headers};
 use crate::message_text_parser::{
     Block, CodeBlock, Span, Table, fence_info, markdown_options, parse_message_text,
 };
@@ -295,6 +295,21 @@ fn b48_html_block_and_table_adjacent_to_fence() {
 }
 
 #[test]
+fn b48_unpiped_header_keeps_trailing_non_ascii_space() {
+    let input = "Name | Value\u{00a0}\n--- | ---\n1 | 2 | 3\n";
+    let expected = "Name | Value\u{00a0} |  |\n--- | --- | --- |\n1 | 2 | 3\n";
+    assert_eq!(pad(input), expected);
+
+    let with_ascii_tail = "Name | Value\u{00a0} \n--- | ---\n1 | 2 | 3\n";
+    assert_eq!(pad(with_ascii_tail), expected);
+
+    let parsed = parse_message_text(input, false);
+    let table = first_table(&parsed.blocks);
+    assert_eq!(row_texts(&table.headers), vec!["Name", "Value\u{00a0}", ""]);
+    assert_eq!(row_texts(&table.rows[0]), vec!["1", "2", "3"]);
+}
+
+#[test]
 fn b48_out_of_range_edit_is_skipped() {
     let input = "| A |\n| - |\n| 1 |\n```rust\nlet x = 1;\n```\n";
     let bad_edit = TextEdit {
@@ -303,6 +318,49 @@ fn b48_out_of_range_edit_is_skipped() {
         replacement: " | --- |".to_string(),
     };
     assert_eq!(apply_edits(input, &[bad_edit]), input);
+}
+
+#[test]
+fn b48_edit_off_utf8_char_boundary_is_skipped() {
+    const MID_UTF8_BYTE_OFFSET: usize = 1;
+    let input = "| é |\n| - |\n| 1 |\n";
+    let char_start = input.find('é').expect("input holds multi-byte char");
+    let char_end = char_start + 'é'.len_utf8();
+    let mid_char = char_start + MID_UTF8_BYTE_OFFSET;
+    assert!(!input.is_char_boundary(mid_char));
+
+    let edits = [
+        TextEdit {
+            range: mid_char..mid_char,
+            bound: 0..input.len(),
+            replacement: " |  |".to_string(),
+        },
+        TextEdit {
+            range: char_start..mid_char,
+            bound: 0..input.len(),
+            replacement: " |  |".to_string(),
+        },
+        TextEdit {
+            range: mid_char..char_end,
+            bound: 0..input.len(),
+            replacement: " |  |".to_string(),
+        },
+        TextEdit {
+            range: 0..0,
+            bound: 0..mid_char,
+            replacement: " |  |".to_string(),
+        },
+        TextEdit {
+            range: input.len()..input.len(),
+            bound: mid_char..input.len(),
+            replacement: " |  |".to_string(),
+        },
+    ];
+
+    for edit in edits {
+        assert!(!edit_within_bound(&edit, input));
+        assert_eq!(apply_edits(input, &[edit]), input);
+    }
 }
 
 #[test]

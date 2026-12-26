@@ -77,12 +77,15 @@ x11_csd_double_click_bar() {
 
 x11_csd_check_resize_move_max() {
     local win_id="$1" wx="$2" wy="$3" ww="$4" wh="$5"
-    local rx=0 ry=0 geom='' nx=0 ny=0 nw=0 nh=0 drag_x=0 drag_y=0 ok=0
+    local rx=0 ry=0 geom='' nx=0 ny=0 nw=0 nh=0 pts='' free_x=0 free_y=0 ctrl_x=0 ctrl_y=0 dx=0 dy=0 verdict='' ok=0
 
     : > "$LOG_DIR/x11-csd-actions.log"
     rx=$((wx + ww - 2))
     ry=$((wy + wh - 2))
-    x11_drag_pointer "$win_id" "$rx" "$ry" $((rx - 100)) $((ry - 80)) "$LOG_DIR/x11-csd-actions.log"
+    if ! x11_drag_pointer "$win_id" "$rx" "$ry" $((rx - 100)) $((ry - 80)) "$LOG_DIR/x11-csd-actions.log"; then
+        failure_add 'X11 CSD: xdotool failed during corner resize drag.'
+        return 1
+    fi
     sleep 0.6
     if geom="$(x11_window_geometry "$win_id")"; then
         read -r nx ny nw nh <<< "$geom"
@@ -107,20 +110,55 @@ x11_csd_check_resize_move_max() {
         return 1
     fi
 
-    drag_x=$((wx + ww / 2))
-    drag_y=$((wy + 18))
-    x11_drag_pointer "$win_id" "$drag_x" "$drag_y" $((drag_x + 40)) $((drag_y + 25)) "$LOG_DIR/x11-csd-actions.log"
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-csd-actions.log")"; then
+        failure_add 'X11 CSD: could not compute top-bar drag points.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+    if ! x11_drag_pointer "$win_id" "$free_x" "$free_y" $((free_x + dx)) $((free_y + dy)) "$LOG_DIR/x11-csd-actions.log"; then
+        summary_add '- X11 CSD top-bar free drag pointer command failed.'
+        failure_add 'X11 CSD: xdotool failed during top-bar free drag.'
+        return 1
+    fi
     sleep 0.8
     if geom="$(x11_window_geometry "$win_id")"; then
         read -r nx ny nw nh <<< "$geom"
-        if [ "$nx" -ne "$wx" ] || [ "$ny" -ne "$wy" ]; then
-            summary_add "- X11 CSD top-bar drag moved window from ($wx,$wy) to ($nx,$ny)."
+        if verdict="$("$CHECK_VIEWS_BIN" drag-verdict moved "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+            summary_add "- X11 CSD top-bar drag moved window ($verdict)."
             wx="$nx"
             wy="$ny"
             ww="$nw"
             wh="$nh"
+            if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-csd-actions.log")"; then
+                failure_add 'X11 CSD: could not compute control drag points.'
+                return 1
+            fi
+            read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+            if ! x11_drag_pointer "$win_id" "$ctrl_x" "$ctrl_y" $((ctrl_x + dx)) $((ctrl_y + dy)) "$LOG_DIR/x11-csd-actions.log"; then
+                summary_add '- X11 CSD top-bar control drag pointer command failed.'
+                failure_add 'X11 CSD: xdotool failed during top-bar control drag.'
+                return 1
+            fi
+            sleep 0.6
+            if geom="$(x11_window_geometry "$win_id")"; then
+                read -r nx ny nw nh <<< "$geom"
+                if verdict="$("$CHECK_VIEWS_BIN" drag-verdict stayed "$wx" "$wy" "$nx" "$ny" 2>&1)"; then
+                    summary_add "- X11 CSD top-bar control drag (08 B11, A5) kept window ($verdict)."
+                else
+                    summary_add "- X11 CSD top-bar control drag moved window ($verdict)."
+                    failure_add 'X11 CSD: top-bar control drag moved the window.'
+                    wx="$nx"
+                    wy="$ny"
+                    ww="$nw"
+                    wh="$nh"
+                    ok=1
+                fi
+            else
+                failure_add 'X11 CSD: could not read geometry after top-bar control drag.'
+                return 1
+            fi
         else
-            summary_add "- X11 CSD top-bar drag did not move window from ($wx,$wy)."
+            summary_add "- X11 CSD top-bar drag did not move window ($verdict)."
             failure_add 'X11 CSD: top-bar free-space drag did not move the window.'
             ok=1
         fi
@@ -131,9 +169,12 @@ x11_csd_check_resize_move_max() {
 
     X11_CSD_NORMAL_W="$ww"
     X11_CSD_NORMAL_H="$wh"
-    drag_x=$((wx + ww / 2))
-    drag_y=$((wy + 18))
-    x11_csd_double_click_bar "$win_id" "$drag_x" "$drag_y" "$LOG_DIR/x11-csd-actions.log"
+    if ! pts="$("$CHECK_VIEWS_BIN" drag-points "$wx" "$wy" "$ww" "$wh" 96 2>>"$LOG_DIR/x11-csd-actions.log")"; then
+        failure_add 'X11 CSD: could not compute double-click point.'
+        return 1
+    fi
+    read -r free_x free_y ctrl_x ctrl_y dx dy <<< "$pts"
+    x11_csd_double_click_bar "$win_id" "$free_x" "$free_y" "$LOG_DIR/x11-csd-actions.log"
     if x11_window_is_maximized "$win_id"; then
         summary_add '- X11 CSD first top-bar double click maximized the window.'
         if geom="$(x11_window_geometry "$win_id")"; then

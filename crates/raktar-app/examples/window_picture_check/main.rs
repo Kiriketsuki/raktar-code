@@ -1,9 +1,20 @@
 //! Checks Linux window screenshots, window sizes and logs from the command line.
 
 mod checks;
+mod checks_shared;
+mod error_dialog_check;
+#[cfg(test)]
+mod error_dialog_check_tests;
+mod fatal_and_drag_checks;
+#[cfg(test)]
+mod fatal_and_drag_checks_tests;
 mod image;
+mod quiet_wait_check;
+#[cfg(test)]
+mod quiet_wait_check_tests;
 #[cfg(test)]
 mod tests;
+mod walk_shared;
 mod window_checks;
 mod window_checks_cli;
 #[cfg(test)]
@@ -31,7 +42,7 @@ fn main() -> ExitCode {
 pub(crate) fn run_cli(args: &[String]) -> u8 {
     let Some((subcommand, rest)) = args.split_first() else {
         eprintln!(
-            "usage: window_picture_check <colors|window-size|logs|welcome|home|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker> ..."
+            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|error-dialog-message-bounds|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker|quiet-wait|quiet-wait-kept> ..."
         );
         return EXIT_USAGE_ERROR;
     };
@@ -41,6 +52,12 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "logs" => run_logs(rest),
         "welcome" => run_welcome(rest),
         "home" => run_home(rest),
+        "error-dialog" => error_dialog_check::run_error_dialog(rest),
+        "error-dialog-size" => error_dialog_check::run_error_dialog_size(rest),
+        "error-dialog-message-bounds" => error_dialog_check::run_error_message_bounds(rest),
+        "fatal-startup-logs" => fatal_and_drag_checks::run_fatal_startup_logs(rest),
+        "drag-points" => fatal_and_drag_checks::run_drag_points(rest),
+        "drag-verdict" => fatal_and_drag_checks::run_drag_verdict(rest),
         "top-bar-buttons" => window_checks_cli::run_top_bar_buttons(rest),
         "bar-touches-edges" => window_checks_cli::run_bar_touches_edges(rest),
         "no-black-border" => window_checks_cli::run_no_black_border(rest),
@@ -49,6 +66,8 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "notice-present" => window_checks_cli::run_notice_present(rest),
         "saved-placement" => window_checks_cli::run_saved_placement(rest),
         "log-has-marker" => window_checks_cli::run_log_has_marker(rest),
+        "quiet-wait" => quiet_wait_check::run_quiet_wait(rest),
+        "quiet-wait-kept" => quiet_wait_check::run_quiet_wait_kept(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             EXIT_USAGE_ERROR
@@ -156,7 +175,7 @@ fn run_welcome(args: &[String]) -> u8 {
     match check_welcome(&image, rect) {
         Ok(report) => {
             eprintln!("{}", report.format_status_line());
-            if let Some((bx, by)) = report.second_button_center {
+            if let Some(&(bx, by)) = report.button_centers.get(1) {
                 println!("{bx} {by}");
                 EXIT_OK
             } else {

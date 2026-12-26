@@ -13,15 +13,23 @@ public static class AppWindowRunNative {
     public const uint WmGetTextLength = 0x000E;
     public const uint SwpNoZOrder = 0x0004;
     public const uint SwpNoActivate = 0x0010;
+    public const uint InputMouse = 0;
     public const uint InputKeyboard = 1;
     public const uint KeyEventKeyUp = 0x0002;
     public const uint KeyEventUnicode = 0x0004;
+    public const uint MouseEventMove = 0x0001;
+    public const uint MouseEventLeftDown = 0x0002;
+    public const uint MouseEventLeftUp = 0x0004;
     public const uint MouseEventWheel = 0x0800;
+    public const uint MouseEventVirtualDesk = 0x4000;
+    public const uint MouseEventAbsolute = 0x8000;
+    public const int SmXVirtualScreen = 76;
+    public const int SmYVirtualScreen = 77;
+    public const int SmCxVirtualScreen = 78;
+    public const int SmCyVirtualScreen = 79;
     public const ushort VkControl = 0x11;
     public const ushort VkShift = 0x10;
     public const string DialogClassName = "#32770";
-    public const string ConsoleClassName = "ConsoleWindowClass";
-    public const string TerminalClassName = "CASCADIA_HOSTING_WINDOW_CLASS";
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)]
     public struct WindowRect {
@@ -81,6 +89,8 @@ public static class AppWindowRunNative {
     [DllImport("user32.dll")]
     public static extern uint SendInput(uint count, InputRecord[] inputs, int size);
     [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
@@ -117,19 +127,54 @@ public static class AppWindowRunNative {
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
-    private static readonly object WatcherLock = new object();
-    private static readonly HashSet<long> WatcherBaseline = new HashSet<long>();
-    private static readonly Dictionary<long, string> WatcherSightingsByHandle = new Dictionary<long, string>();
-    private static readonly List<long> WatcherSightingOrder = new List<long>();
-    private static volatile bool WatcherRunning = false;
-    private static Thread WatcherThread = null;
-
     public static bool MoveAndResizeWindow(IntPtr handle, int x, int y, int width, int height) {
         return SetWindowPos(handle, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate);
     }
 
     public static void SendMouseWheel(int delta) {
         mouse_event(MouseEventWheel, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+    }
+
+    private static bool SendMouseInput(int dx, int dy, uint flags) {
+        InputRecord[] arr = new InputRecord[1];
+        arr[0].Type = InputMouse;
+        arr[0].Data.Mouse.Dx = dx;
+        arr[0].Data.Mouse.Dy = dy;
+        arr[0].Data.Mouse.Flags = flags;
+        int size = Marshal.SizeOf(typeof(InputRecord));
+        return SendInput(1, arr, size) == 1;
+    }
+
+    private static bool MoveMouseAbsolute(int screenX, int screenY) {
+        int vx = GetSystemMetrics(SmXVirtualScreen);
+        int vy = GetSystemMetrics(SmYVirtualScreen);
+        int vw = Math.Max(1, GetSystemMetrics(SmCxVirtualScreen));
+        int vh = Math.Max(1, GetSystemMetrics(SmCyVirtualScreen));
+        int normX = (int)Math.Round(((screenX - vx) * 65535.0) / Math.Max(1, vw - 1));
+        int normY = (int)Math.Round(((screenY - vy) * 65535.0) / Math.Max(1, vh - 1));
+        return SendMouseInput(normX, normY, MouseEventMove | MouseEventAbsolute | MouseEventVirtualDesk);
+    }
+
+    public static bool SendMouseDrag(int startX, int startY, int endX, int endY, int steps) {
+        int count = Math.Max(2, steps);
+        if (!MoveMouseAbsolute(startX, startY)) { return false; }
+        Thread.Sleep(80);
+        if (!SendMouseInput(0, 0, MouseEventLeftDown)) { return false; }
+        Thread.Sleep(120);
+        for (int step = 1; step <= count; step++) {
+            double t = step / (double)count;
+            int x = (int)Math.Round(startX + (endX - startX) * t);
+            int y = (int)Math.Round(startY + (endY - startY) * t);
+            if (!MoveMouseAbsolute(x, y)) {
+                SendMouseInput(0, 0, MouseEventLeftUp);
+                return false;
+            }
+            Thread.Sleep(30);
+        }
+        Thread.Sleep(120);
+        bool released = SendMouseInput(0, 0, MouseEventLeftUp);
+        Thread.Sleep(200);
+        return released;
     }
 
     public static int CountVisibleTopWindowsForProcess(uint processId) {
@@ -189,100 +234,6 @@ public static class AppWindowRunNative {
         rec.Data.Keyboard.Vk = vk;
         rec.Data.Keyboard.Flags = flags;
         return rec;
-    }
-
-    public static List<long> ListVisibleConsoleHandles() {
-        List<long> handles = new List<long>();
-        EnumWindows((hWnd, lParam) => {
-            if (!IsWindowVisible(hWnd)) { return true; }
-            string cls = GetControlClassName(hWnd);
-            if (cls == ConsoleClassName || cls == TerminalClassName) {
-                handles.Add(hWnd.ToInt64());
-            }
-            return true;
-        }, IntPtr.Zero);
-        return handles;
-    }
-
-    public static void InitializeConsoleWatcher() {
-        StopConsoleWatcher();
-        lock (WatcherLock) {
-            WatcherBaseline.Clear();
-            WatcherSightingsByHandle.Clear();
-            WatcherSightingOrder.Clear();
-            foreach (long h in ListVisibleConsoleHandles()) {
-                WatcherBaseline.Add(h);
-            }
-            WatcherRunning = true;
-        }
-        WatcherThread = new Thread(RunConsoleWatcher);
-        WatcherThread.IsBackground = true;
-        WatcherThread.Start();
-    }
-
-    public static void StartConsoleWatcher() {
-        if (WatcherRunning) {
-            return;
-        }
-        InitializeConsoleWatcher();
-    }
-
-    public static void AddConsoleHandlesToBaseline(long[] handles) {
-        if (handles == null || handles.Length == 0) {
-            return;
-        }
-        lock (WatcherLock) {
-            foreach (long h in handles) {
-                WatcherBaseline.Add(h);
-                WatcherSightingsByHandle.Remove(h);
-            }
-        }
-    }
-
-    public static void StopConsoleWatcher() {
-        WatcherRunning = false;
-        if (WatcherThread != null) {
-            try { WatcherThread.Join(1000); } catch { }
-            WatcherThread = null;
-        }
-    }
-
-    public static string[] GetConsoleSightings() {
-        lock (WatcherLock) {
-            List<string> results = new List<string>();
-            foreach (long h in WatcherSightingOrder) {
-                string desc;
-                if (WatcherSightingsByHandle.TryGetValue(h, out desc)) {
-                    results.Add(desc);
-                }
-            }
-            return results.ToArray();
-        }
-    }
-
-    private static void RunConsoleWatcher() {
-        while (WatcherRunning) {
-            EnumWindows((hWnd, lParam) => {
-                if (!IsWindowVisible(hWnd)) { return true; }
-                string cls = GetControlClassName(hWnd);
-                if (cls != ConsoleClassName && cls != TerminalClassName) { return true; }
-                long key = hWnd.ToInt64();
-                lock (WatcherLock) {
-                    if (WatcherBaseline.Contains(key)) { return true; }
-                    if (!WatcherSightingsByHandle.ContainsKey(key)) {
-                        uint pid = 0;
-                        GetWindowThreadProcessId(hWnd, out pid);
-                        StringBuilder titleBuf = new StringBuilder(128);
-                        GetWindowText(hWnd, titleBuf, titleBuf.Capacity);
-                        string desc = "pid=" + pid + ";class=" + cls + ";title=" + titleBuf.ToString();
-                        WatcherSightingsByHandle[key] = desc;
-                        WatcherSightingOrder.Add(key);
-                    }
-                }
-                return true;
-            }, IntPtr.Zero);
-            Thread.Sleep(25);
-        }
     }
 
     public static IntPtr GetOwnerWindow(IntPtr handle) {

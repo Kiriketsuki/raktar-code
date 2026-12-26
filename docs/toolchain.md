@@ -133,9 +133,20 @@ Running the desktop app on Linux needs these runtime packages:
 - `libwayland-client0` and `libwayland-egl1` for Wayland sessions
 - `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`
 - One sans-serif and monospace font package, such as `fonts-dejavu-core`
+- `xdg-utils` (`xdg-open`) to open web links in the default browser
 
-GPUI asks for `.SystemUIFont`, which maps to `IBM Plex Sans` on Linux and falls back to `DejaVu Sans`.
-Code views ask for `monospace` in `crates/raktar-app/src/theme.rs`, which fontconfig maps to `DejaVu Sans Mono` with `fonts-dejavu-core`.
+Install `fonts-noto-cjk` as an optional package for Chinese, Japanese and Korean text.
+
+On Linux the app reads installed font family names at startup.
+It chooses one text family and one code family from two fixed lists.
+
+- Text order: `IBM Plex Sans`, `Inter`, `Ubuntu`, `Noto Sans`, `Liberation Sans`, `DejaVu Sans`, `Cantarell`
+- Code order: `JetBrains Mono`, `IBM Plex Mono`, `Ubuntu Mono`, `Noto Sans Mono`, `Liberation Mono`, `DejaVu Sans Mono`
+
+The Linux text system compares real family names only.
+Generic aliases such as `monospace` do not match.
+When no family from a list is installed, the app logs one line and keeps the default fallback.
+On X11 the window crate shows the window before its first paint, so an empty window can show for a moment.
 
 ## CI
 
@@ -273,7 +284,12 @@ The artifact names are:
 ## App window run
 
 The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
-Start it from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
+It runs on each push to `main` that changes `crates/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml`.
+It also runs on changes to `.github/workflows/app-window-run.yml`, `.github/scripts/app-window-run.ps1` or `.github/scripts/app-window-run/**`.
+A push to `main` runs both Windows and Linux with the full check.
+A new push to `main` cancels an older run of the same workflow for that ref.
+It does not run on each pull request.
+Start it by hand from the Actions tab, or run `gh workflow run app-window-run.yml --ref <branch>`.
 Use the branch of a pull request to get a picture for that pull request.
 The summary names the branch and the head SHA.
 It has read-only contents permissions and no secret.
@@ -314,6 +330,16 @@ It tries to send the sidebar shortcut with the Windows input functions.
 It saves the open overlay picture when the runner sends the key.
 It skips that picture when the runner sends no key.
 
+A fatal startup error step checks spec 08 B5, E3 and A2 on Windows and on Linux.
+It starts the app with `RAKTAR_SERVER_BIN` set to a missing file.
+It checks that only the error window opens, with no main window and no server process.
+It checks that the log records the startup error window and clicks Quit to end the app with code 0.
+
+A top bar drag step checks spec 08 B11 and A5 on Windows and on Linux.
+It drags the window at free space on the top bar and checks that the window moves.
+It then drags starting on the sidebar control of the top bar and checks that the window does not move.
+When a runner cannot drag reliably, the summary states that limit and the run goes on.
+
 The summary of the run lists each measured fact.
 The artifact holds the pictures, the logs, the placement files and the two programs.
 
@@ -327,10 +353,21 @@ Use the `profile` input to choose `debug` or `release`.
 The default is `debug`.
 Use the `system` input to choose `windows`, `linux` or `both`.
 The default is `windows`.
+Use the `quiet_wait` input to run the 305 second quiet connection check.
+The default is `false`.
+Push runs on `main` and `short_run=only` runs skip the quiet connection check.
+When `quiet_wait` is `true`, both Windows and Linux keep the app and server connected for 305 seconds without input.
+The `window_picture_check quiet-wait` command waits for a stable socket list, holds 305 seconds and proves no reconnect happens.
+After the wait, the run sends `answer` to the fake agent and confirms the kept socket stays open.
+This step covers spec 02 B168 to B170 and spec 14 B3 and B139 to B141.
+On Windows, the `console_window_watch` example of `raktar-win32` listens for new or shown console windows with `SetWinEventHook`.
+It runs from app start to app close during the file diff step and the short run.
+A self-test step opens a 10 millisecond console window and runs `verify-self-test` on `check-log` to confirm the hook catches it.
 The Linux job runs the app in a real window on X11 and on Wayland.
 It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
 Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
+Run `gh workflow run app-window-run.yml --ref <branch> -f quiet_wait=true -f system=both` to prove the 305 second quiet connection check on both systems.
 Steps that need a real agent stand as not possible here.
 Steps that need an eye for colour or glyph checks stand as picture only.
 The script scans the logs and summary file for secret values and pass parameters.
@@ -340,12 +377,13 @@ The script tries at most two settings.
 The second setting is `GPUI_DISABLE_DIRECT_COMPOSITION=1`.
 
 The workflow proves spec 08 A1 for the start order, the visible main window and the app close.
+It proves spec 08 A2 for a fatal startup error, the error dialog and quit.
 It proves part of A4 for the saved placement file and the restored position and size.
-It proves part of A5 for the light window buttons on the dark palette.
+It proves part of A5 for the light window buttons on the dark palette and for top bar drag.
 It proves part of A6 for the app and server quit on window close.
-It does not check boot screen timing, migration progress, move or resize, maximize or display removal.
-It does not check window chrome, drag, the macOS keep or the pixels of a picture except the dark window buttons.
-The pictures show the wide window, the narrow window and the open overlay when the key press works.
+It does not check boot screen timing, migration progress, resize on Windows or display removal.
+It does not check the macOS keep or every pixel of a picture.
+The pictures show the wide window, the narrow window, the fatal startup dialog and the open overlay when the key press works.
 It does not run on each pull request.
 
 The package job runs the same steps with the programs of the unpacked package.

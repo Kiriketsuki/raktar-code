@@ -72,10 +72,9 @@ impl TimelineView {
             return false;
         }
         if spliced_before_gap {
-            self.reanchor_pending_gap();
-        } else {
-            self.reset_pending_gap_progress();
+            return self.reanchor_pending_gap();
         }
+        self.reset_pending_gap_progress();
         true
     }
 
@@ -83,26 +82,31 @@ impl TimelineView {
         self.sync_rows_with_policy(true, cx);
     }
 
-    pub(super) fn reanchor_pending_gap(&mut self) {
+    pub(super) fn reanchor_pending_gap(&mut self) -> bool {
         let Some((row, wanted_gap)) = self
             .history
             .pending_anchor_gap
             .as_ref()
             .map(|target| (target.row_id().to_string(), target.wanted_gap()))
         else {
-            return;
+            return false;
         };
         let Some(entry_ix) = self.anchor_entry_index(&row) else {
             self.history.pending_anchor_gap = None;
-            return;
+            return false;
         };
         let list_ix = entry_ix.saturating_add(self.header_offset());
+        if list_ix == 0 {
+            self.history.pending_anchor_gap = None;
+            return false;
+        }
         self.list.scroll_to(ListOffset {
             item_ix: list_ix,
             offset_in_item: px(0.0),
         });
         self.list.scroll_by(px(-wanted_gap));
         self.reset_pending_gap_progress();
+        true
     }
 
     pub(super) fn capture_header_gap(&self) -> Option<(String, f32)> {
@@ -290,8 +294,10 @@ impl TimelineView {
         let entries = self.entries.clone();
         let tail = self.queue_tail.data.clone();
         let tail_focus = self.queue_tail.focus.clone();
+        let frame_work = self.frame_work.clone();
         let header_offset = usize::from(header.is_some());
         list(self.list.clone(), move |index, window, cx| {
+            frame_work.add_rows_rendered(1);
             if let Some(header) = header.as_ref()
                 && index == 0
             {

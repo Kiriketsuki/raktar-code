@@ -28,6 +28,8 @@ Running the desktop app on Linux needs `libxcb1`, `libxcb-xkb1`, `libxkbcommon0`
 Wayland sessions also need `libwayland-client0` and `libwayland-egl1`.
 Drawing needs `libvulkan1` or `libegl1` with a Vulkan or OpenGL ES driver, such as `mesa-vulkan-drivers`, `libegl-mesa0` or `libgl1-mesa-dri`.
 Text needs a font package, such as `fonts-dejavu-core`.
+Install `fonts-noto-cjk` as an optional package for Chinese, Japanese and Korean text.
+Opening web links needs `xdg-utils` (`xdg-open`).
 See [docs/toolchain.md](docs/toolchain.md) for the full list and font notes.
 
 ## Stack

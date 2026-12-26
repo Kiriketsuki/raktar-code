@@ -143,15 +143,15 @@ impl AcpConnection {
         if let Some(turn) = self.turn.as_mut() {
             turn.stop_requested = true;
         }
+        if let Some(result) = self.finish_cancelled_wait_on_stop(session_id.clone()) {
+            return result;
+        }
         let notification_result = self
             .cx
             .send_notification(CancelNotification::new(session_id))
             .map_err(|error| from_protocol_error(&error, &self.auth_methods));
         self.shared.cancel_pending()?;
         notification_result?;
-        if let Some(result) = self.finish_cancelled_wait_on_stop() {
-            return result;
-        }
         let limit = self.options.stop_confirmation_timeout;
         let future = self.wait_for_stop();
         match run_with_timeout(limit, future).await {
@@ -404,7 +404,10 @@ impl AcpConnection {
         }
     }
 
-    fn finish_cancelled_wait_on_stop(&mut self) -> Option<Result<(), AcpError>> {
+    fn finish_cancelled_wait_on_stop(
+        &mut self,
+        session_id: SessionId,
+    ) -> Option<Result<(), AcpError>> {
         let had_wait = self
             .turn
             .as_mut()
@@ -416,6 +419,18 @@ impl AcpConnection {
         if self.is_transport_closed() {
             self.finish_transport_closed();
             return Some(Err(AcpError::TransportClosed));
+        }
+        let notification_result = self
+            .cx
+            .send_notification(CancelNotification::new(session_id))
+            .map_err(|error| from_protocol_error(&error, &self.auth_methods));
+        let cancel_result = self.shared.cancel_pending();
+        if let Err(error) = cancel_result.and(notification_result) {
+            if self.is_transport_closed() || error == AcpError::TransportClosed {
+                self.finish_transport_closed();
+                return Some(Err(AcpError::TransportClosed));
+            }
+            return Some(Err(error));
         }
         self.finish_turn(TurnStatus::Interrupted, None, None);
         Some(Ok(()))

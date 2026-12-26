@@ -75,6 +75,7 @@ fn seed_provider(handle: &ShellHandle, fake_agent_bin: &Path) -> Result<(), Stri
         environment_variables: Vec::new(),
     };
     handle
+        .for_identity(handle.live_connection().1)
         .start_local_agent_settings_update("seed-settings".to_string(), settings)
         .map_err(|err| format!("send settings: {}", err.message()))?;
     wait_seed_event(handle, "settings saved", |event| {
@@ -87,6 +88,7 @@ fn seed_provider(handle: &ShellHandle, fake_agent_bin: &Path) -> Result<(), Stri
         )
     })?;
     handle
+        .for_identity(handle.live_connection().1)
         .request_check(
             "seed-check".to_string(),
             CheckRequestInput { provider_id: None },
@@ -112,6 +114,7 @@ fn seed_project(handle: &ShellHandle, project_dir: &Path) -> Result<(), String> 
         create_folder: false,
     };
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create("seed-project".to_string(), project)
         .map_err(|err| format!("send project create: {}", err.message()))?;
     wait_seed_event(handle, "project created", |event| {

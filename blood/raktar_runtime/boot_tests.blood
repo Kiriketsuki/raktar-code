@@ -55,7 +55,7 @@ test "restarts keep identity across host and port changes and replace a stale ow
             let t = Evidence.trace()
             assert t.host == "0.0.0.0" && t.port == 30001 && !t.fresh
             assert t.id == before && t.owner is .Some(owner) && owner.service_manager == .Some(true)
-            assert t.reports[t.reports.len() - 1] is .ReadinessReport { .. }
+            assert t.reports == [.ReadinessReport { protocol_version: 1, state: "ready" }]
         }
         check_released(files)?
     }
@@ -66,7 +66,7 @@ test "a manual server sends no reports and a signal closes it under the same bud
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let files = state_home(dir.path())?
-        provide { Scripted(.Closed, .Manual, files.clone()) } {
+        provide { Scripted(.Closed, .Manual, files.clone()), SignalAfterReply } {
             let report = run(options_for(files.home), KnownActions {})?
             let t = Evidence.trace()
             assert report.cause == .Signal && !report.forced
@@ -105,7 +105,11 @@ test "a running shell server distinguishes OS signals from EOF and a broken laun
             let files = state_home(dir.path())?
             let frame = local_frame(dir.path(), "localhost", 31000)?
             provide { Scripted(frame, scenario, files.clone()) } {
-                let report = run(options_for(files.home), KnownActions {})?
+                let report = if scenario is .Signal {
+                    provide { SignalAfterReply } { run(options_for(files.home), KnownActions {})? }
+                } else {
+                    run(options_for(files.home), KnownActions {})?
+                }
                 if scenario is .Signal {
                     assert report.cause == .Signal
                 } else {

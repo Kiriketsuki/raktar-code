@@ -1,0 +1,111 @@
+namespace raktar_runtime
+
+priv enum Command {
+    Check,
+    Bound,
+    Report(raktar_launch.ControlReport),
+    Stop(StopCause),
+}
+
+priv struct Decision {
+    stop: Option<ShutdownReport> = .None,
+    problem: Option<Failure> = .None,
+    warning: Option<LockWarning> = .None,
+}
+
+priv service Supervisor {
+    fn exchange(move command: Command) -> Decision fails { Failure };
+}
+
+// Each hook finishes before the next request. The input watcher stays on the opening thread.
+priv layer ControlQueue(
+    commands: view std.sync.Channel<Command>, replies: view std.sync.Channel<Decision>,
+): Supervisor {
+    fn exchange(move command: Command) -> Decision fails { Failure } {
+        if commands.send(move command).is_err() { fail .Shutdown }
+        let .Ok(answer) = try replies.recv() else { fail .Shutdown }
+        answer
+    }
+}
+
+priv fn check_stop(move command: Command) -> Option<StopCause> needs { Supervisor, Server } fails { Failure } {
+    let answer = Supervisor.exchange(move command)?
+    if answer.warning is .Some(event) { Server.warning(event) }
+    if answer.problem is .Some(error) { fail error.clone() }
+    if answer.stop is .Some(report) { return .Some(report.cause) }
+    .None
+}
+
+// Only the supervisor sets the deadline. A later callback cannot extend an earlier stop.
+priv fn arm_once(guard: Alarm, mut decision: Decision, cause: StopCause) needs { std.sys.Clock } {
+    if decision.stop.is_some() { return }
+    let limits = raktar_host.Shutdown.start()
+    decision.stop = .Some(ShutdownReport { cause, limits, forced: false })
+    if guard.arm.try_send(limits.end).is_err() { decision.problem = .Some(.Shutdown) }
+}
+
+priv fn observe(guard: Alarm, mut decision: Decision, move result: Result<Option<StopCause>, Failure>)
+    needs { std.sys.Clock } {
+    match move result {
+        .Ok(.None) => (),
+        .Ok(.Some(cause)) => arm_once(guard, mut decision, cause),
+        .Err(error) => {
+            arm_once(guard, mut decision, .Failure)
+            decision.problem = .Some(error.clone())
+        },
+    }
+}
+
+priv fn inspect_lock(
+    lock: raktar_host.HomeLock, mut last: Option<raktar_host.LockStatus>, mut decision: Decision,
+) needs { std.sys.Fs } fails { Failure } {
+    let .Some(event) = monitor(lock)? else {
+        last = .None
+        return
+    }
+    if last != .Some(event.status) { decision.warning = .Some(event.clone()) }
+    last = .Some(event.status)
+}
+
+priv fn supervise_calls(
+    lock: raktar_host.HomeLock, guard: Alarm, signals: std.sys.SignalWatcher,
+    options: Options, launch: Launch, mut owner: Option<OwnerReceipt>,
+    commands: std.sync.Channel<Command>, replies: std.sync.Channel<Decision>,
+) -> Decision needs { RuntimeHost, Control } {
+    let shell = launch.shell()
+    let decision = Decision {}
+    let last: Option<raktar_host.LockStatus> = .None
+    loop {
+        let next = commands.recv_timeout(POLL_NS)
+        if next is .Err(.Closed) { return decision }
+        if decision.stop.is_none() {
+            observe(guard, mut decision, try poll_stop(shell, signals))
+        }
+        let .Ok(command) = next else { continue }
+        decision.warning = .None
+        if command is .Check && (try inspect_lock(lock, mut last, mut decision)) is .Err(error) {
+            arm_once(guard, mut decision, .Failure)
+            decision.problem = .Some(error.clone())
+        }
+        if command is .Stop(cause) { arm_once(guard, mut decision, cause) }
+        if decision.stop.is_none() && command is .Bound {
+            match try record_owner(options, launch) {
+                .Ok(receipt) => owner = .Some(receipt.clone()),
+                .Err(error) => {
+                    arm_once(guard, mut decision, .Failure)
+                    decision.problem = .Some(error.clone())
+                },
+            }
+        }
+        if decision.stop.is_none() && command is .Report(report) {
+            observe(guard, mut decision, try report_to_shell(shell, report))
+        }
+        if replies.try_send(decision.clone()).is_err() {
+            replies.close()
+            commands.close()
+            arm_once(guard, mut decision, .Failure)
+            decision.problem = .Some(.Shutdown)
+            return decision
+        }
+    }
+}

@@ -1,13 +1,40 @@
 namespace raktar_runtime
 
+// The server routes these values through the runtime without a direct store dependency.
+pub struct StoreReady {
+    pub settings: raktar_store.Settings,
+    pub recovery: raktar_store.Recovery,
+}
+
+pub struct StoreRequest {
+    pub value: raktar_store.Request,
+}
+
+pub struct StoreReply {
+    pub result: Result<raktar_store.Reply, raktar_store.StoreError>,
+}
+
+pub linear struct Publication {
+    pub snapshot: raktar_store.Snapshot,
+}
+
+pub fn Publication.share(value: Publication) -> Publication {
+    Publication { snapshot: value.snapshot.share() }
+}
+
+pub fn Publication.release(move value: Publication) {
+    let Publication { snapshot } = move value
+    snapshot.release()
+}
+
 /// The server supplies the listener, the command queue and the worker shutdown hooks.
-pub service Server {
+pub shareable service Server {
     fn phase(value: Phase);
     fn bind(launch: Launch, environment_id: str, early: EarlyResponse) fails { Failure };
-    fn publish(snapshot: raktar_store.Snapshot);
-    fn accept(settings: raktar_store.Settings, recovery: raktar_store.Recovery) fails { Failure };
-    fn request() -> Option<raktar_store.Request>;
-    fn reply(move result: Result<raktar_store.Reply, raktar_store.StoreError>);
+    fn publish(value: Publication);
+    fn accept(store: StoreReady) fails { Failure };
+    fn request() -> Option<StoreRequest>;
+    fn reply(move response: StoreReply);
     fn warning(event: LockWarning);
     fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure };
     fn drain(limits: raktar_host.Shutdown) fails { Failure };

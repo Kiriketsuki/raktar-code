@@ -1,0 +1,82 @@
+namespace raktar_runtime
+
+@derive(Copy)
+priv struct Creation {
+    id: Option<std.sys.FileId> = .None,
+}
+
+// The host locks its descriptor. Opening an existing lock for reading also works on a read-only file.
+priv layer SentinelAccess(created: std.sync.Mutex<Creation>): std.sys.Fs needs { std.sys.Fs, std.sys.Stdio } {
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd
+        fails { std.sys.IoError } {
+        if !(how is .ReadWriteCreateNoFollow) { return std.sys.Fs.open_mode_os(path, how, mode)? }
+        match try std.sys.Fs.open_mode_os(path, .ReadNonBlockNoFollow, mode) {
+            .Ok(existing) => return move existing,
+            .Err(error) => if !(error.kind is .NotFound) { fail error },
+        }
+        let fd = try {
+            std.sys.Fs.open_mode_os(path, .ReadWriteCreateNew, mode)?
+        } catch {
+            e => {
+                if !(e.kind is .Exists) { fail e }
+                return std.sys.Fs.open_mode_os(path, .ReadNonBlockNoFollow, mode)?
+            },
+        }
+        errdefer {
+            if (try std.sys.Fs.close(move fd)).is_err() { secondary(.Lock) }
+        }
+        let id = std.sys.Fs.stat_fd(fd)?.file_id()
+        created.with { item => item.id = id }
+        move fd
+    }
+    ..
+}
+
+priv fn take_lock(files: StateHome) -> raktar_host.HomeLock
+    needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    try {
+        raktar_host.acquire_home(files.home)?
+    } catch {
+        raktar_host.HostError.LiveOwner => fail Failure.OwnedHome(live_owner(files)),
+        raktar_host.HostError.LockChanged => fail Failure.Home,
+        std.sys.IoError { .. } => fail home_failure(files),
+        _ => fail Failure.Home,
+    }
+}
+
+priv fn discard_sentinel(files: StateHome, created: Creation)
+    needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(id) = created.id else { return }
+    match try std.sys.Fs.lstat(files.lock) {
+        .Ok(st) => if !(st.kind is .File) || st.file_id() != .Some(id) { return },
+        .Err(e) => {
+            if !(e.kind is .NotFound) { secondary(.Sentinel) }
+            return
+        },
+    }
+    if (try std.sys.Fs.remove(files.lock)) is .Err(e) && !(e.kind is .NotFound) { secondary(.Sentinel) }
+}
+
+priv fn open_sentinel(files: StateHome, created: view std.sync.Mutex<Creation>) -> raktar_host.HomeLock
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    provide { SentinelAccess(created) } { take_lock(files)? }
+}
+
+priv fn claim_lock(files: StateHome) -> (raktar_host.HomeLock, Creation)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let created = std.sync.Mutex.new(Creation {})
+    let result = try open_sentinel(files, created)
+    let mark = created.into_inner()
+    match move result {
+        .Ok(lock) => (move lock, mark),
+        .Err(error) => {
+            // Contention means another server may already hold the file we created.
+            if !(error is .OwnedHome(_)) { discard_sentinel(files, mark) }
+            fail error
+        },
+    }
+}
+
+priv fn release(move lock: raktar_host.HomeLock) needs { std.sys.Fs } fails { Failure } {
+    if (try lock.release()).is_err() { fail .Shutdown }
+}

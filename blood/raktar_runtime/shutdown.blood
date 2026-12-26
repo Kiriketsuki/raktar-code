@@ -31,8 +31,8 @@ priv fn watch(move timer: std.sync.Channel<raktar_host.Deadline>) -> bool
     needs { std.sys.Clock, Expiry } {
     defer timer.release()
     let .Ok(end) = try timer.recv() else { return false }
-    if !end.is_expired() && timer.recv_timeout(end.remaining_ns()) is .Err(.Closed) {
-        return false
+    while !end.is_expired() {
+        if timer.recv_timeout(end.remaining_ns()) is .Err(.Closed) { return false }
     }
     Expiry.force()
     true
@@ -58,24 +58,38 @@ priv fn disarm(move guard: Alarm) -> bool {
     thread.join()
 }
 
-priv fn begin_stop(guard: Alarm, cause: StopCause, mut stop: Stop) needs { Server, std.sys.Clock } {
+priv fn begin_stop(cause: StopCause, mut stop: Stop) needs { Server, Supervisor, std.sys.Stdio } {
     if stop.report.is_some() { return }
-    let limits = raktar_host.Shutdown.start()
-    stop.report = .Some(ShutdownReport { cause, limits, forced: false })
-    if guard.arm.try_send(limits.end) is .Err(_) { stop.failed = true }
-    if cause != .Failure { Server.phase(.Stopping) }
-    if (try Server.stop(cause, limits)).is_err() { stop.failed = true }
-}
-
-priv fn drain(mut stop: Stop) needs { Server, std.sys.Clock } {
-    if stop.report is .Some(report) && !report.limits.end.is_expired() {
-        if (try Server.drain(report.limits)).is_err() { stop.failed = true }
+    let .Ok(answer) = try Supervisor.exchange(.Stop(cause)) else {
+        stop.failed = true
+        secondary(.Stop)
+        return
+    }
+    let .Some(report) = answer.stop else {
+        stop.failed = true
+        secondary(.Stop)
+        return
+    }
+    stop.report = .Some(report)
+    if report.cause != .Failure { Server.phase(.Stopping) }
+    if (try Server.stop(report.cause, report.limits)).is_err() {
+        stop.failed = true
+        secondary(.Stop)
     }
 }
 
-priv fn finish(stop: Stop, forced: bool) -> ShutdownReport needs { std.sys.Clock } fails { Failure } {
+priv fn drain(mut stop: Stop) needs { Server, std.sys.Clock, std.sys.Stdio } {
+    if stop.report is .Some(report) && !report.limits.end.is_expired() {
+        if (try Server.drain(report.limits)).is_err() {
+            stop.failed = true
+            secondary(.Drain)
+        }
+    }
+}
+
+priv fn finish(stop: Stop) -> ShutdownReport needs { std.sys.Clock } fails { Failure } {
     let .Some(report) = stop.report else { fail .Shutdown }
-    let expired = forced || report.limits.end.is_expired()
+    let expired = report.limits.end.is_expired()
     if stop.failed && !expired { fail .Shutdown }
     ShutdownReport { cause: report.cause, limits: report.limits, forced: expired }
 }

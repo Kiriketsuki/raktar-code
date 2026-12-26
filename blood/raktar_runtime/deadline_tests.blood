@@ -1,0 +1,122 @@
+namespace raktar_runtime
+
+priv fn wait_for_bind(home: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let marker = std.path.join(home, "binding")
+    let limit = raktar_host.Deadline.after(TEST_WAIT)
+    while !std.sys.Fs.exists(marker)? {
+        if limit.is_expired() { fail std.sys.io(.TimedOut, "bind") }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}
+
+priv fn blocked_server(home: str, scenario: Scenario)
+    needs { BootTests, raktar_host.NativeIO } fails { Failure } {
+    provide { Scripted(.Closed, scenario, state_home(home)?) } {
+        provide { Control.Inherited, std.sys.Signals.Live, Expiry.Exit } {
+            let _ = run(options_for(home), KnownActions {})?
+            assert false
+        }
+    }
+}
+
+priv fn force_deadline(scenario: Scenario, signal: bool) -> bool
+    needs { BootTests, raktar_host.NativeIO }
+    fails { Failure, std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError, std.os.Errno } {
+    if std.sys.Env.var(TEST_HOME) is .Some(home) {
+        blocked_server(home, scenario)?
+        return false
+    }
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let files = state_home(dir.path())?
+    let child = raktar_host.spawn(peer(dir.path(), "deadline")?)?
+    defer child.dispose()?
+    if scenario is .BlockedBind | .BlockedStarting {
+        let .Message(line) = local_frame(files.home, "localhost", 30400)? else {
+            fail std.sys.io(.Invalid, "test launch")
+        }
+        assert child.send_control(line)? == line.len() + 1
+        wait_for_bind(files.home)?
+        assert is_locked(files.home) && !std.sys.Fs.exists(files.database)?
+    } else if !(scenario is .BlockedRejection) {
+        start_peer(dir.path(), mut child)?
+    }
+    let start = raktar_host.now_ns()
+    if signal {
+        std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
+    } else if scenario is .BlockedRejection {
+        assert child.send_control("{}")? == 3
+    } else {
+        child.close_stdin()?
+    }
+    let end = raktar_host.Deadline.from_start(start, PARENT_WAIT)
+    let result: Option<raktar_host.ExitStatus> = try child.wait_until(end)
+    if !(result is .Some(.Code(1))) { return false }
+    let elapsed = raktar_host.now_ns() - start
+    assert !raktar_host.owner_alive(child.pid())?
+    if scenario is .BlockedRejection { assert !std.sys.Fs.exists(files.lock)? } else { assert !is_locked(files.home) }
+    elapsed >= 5_000_000_000 && elapsed <= PARENT_WAIT
+}
+
+@timeout(secs: 40)
+test "parent loss during a blocked bind starts the shutdown deadline before bind returns" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.BlockedBind, false)?
+    }
+}
+
+@target(os: "linux", os: "macos")
+@timeout(secs: 40)
+test "a termination signal during a blocked bind starts the shutdown deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.BlockedBind, true)?
+    }
+}
+
+@timeout(secs: 40)
+test "a stopped callback cannot hold the process past the shutdown deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.BlockedTerminal, false)?
+    }
+}
+
+@timeout(secs: 40)
+test "worker drain gets only the time left after a slow stop" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.DelayedDrain, false)?
+    }
+}
+
+@timeout(secs: 40)
+test "parent loss during the starting callback starts the same shutdown deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.BlockedStarting, false)?
+    }
+}
+
+@timeout(secs: 40)
+test "a failed callback after an invalid launch cannot outlive the shutdown deadline" {
+    provide { BootTests, raktar_host.NativeIO } {
+        assert force_deadline(.BlockedRejection, false)?
+    }
+}
+
+test "a stop during bind keeps its first deadline and skips the owner record and database" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "localhost", 31000)?
+        provide { Scripted(frame, .StopInBind, files.clone()) } {
+            let report = run(options_for(files.home), KnownActions {})?
+            let t = Evidence.trace()
+            assert report.cause == .StopRequest && !report.forced
+            assert t.phases == [.Starting, .Stopping, .Stopped]
+            assert t.events == ["bind", "stop", "drain"]
+            assert t.reports.is_empty() && !t.accepted
+            assert t.deadline is .Some(limits) && limits.end == report.limits.end
+        }
+        assert !std.sys.Fs.exists(files.database)? && !std.sys.Fs.exists(files.owner)?
+        check_released(files)?
+    }
+}

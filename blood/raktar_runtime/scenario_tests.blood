@@ -1,13 +1,14 @@
 namespace raktar_runtime
 
 priv bundle BootTests = {
-    HomeTests, std.sys.Threads.Live, std.sys.Signals.Test, ObserveExpiry,
+    HomeTests, std.sys.Threads.Live, std.sys.Signals.Test, ObserveExpiry, std.tasks.PoolTasks,
 }
 
 @derive(Copy)
 priv enum Scenario {
     Stop, Manual, Signal, EarlyEof, LateEof, BrokenInput, BrokenOutput,
-    ReadFailure, BindFailure, AcceptFailure, SwapLock, DropLock, SlowCleanup, BlockedCleanup,
+    ReadFailure, BindFailure, AcceptFailure, SwapLock, DropLock, SwapOnly, SlowCleanup, BlockedCleanup,
+    BlockedBind, BlockedTerminal, DelayedDrain, BlockedStarting, BlockedRejection, StopInBind,
 }
 
 priv struct Trace {
@@ -26,17 +27,26 @@ priv struct Trace {
     deadline: Option<raktar_host.Shutdown> = .None,
     warnings: u64 = 0,
     reads: u64 = 0,
+    stop_in_bind: bool = false,
 }
 
 priv service Evidence {
     fn trace() -> Trace;
 }
 
+priv layer SignalAfterReply: std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl, Evidence } {
+    fn try_recv(watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if Evidence.trace().answered { std.sys.Signals.Test.inject(.Int) }
+        std.sys.Signals.try_recv(watcher)?
+    }
+    ..
+}
+
 @derive(Copy)
 priv struct KnownActions {}
 
 impl ActionCheck for KnownActions {
-    fn validate(_check: Self, _action: raktar_store.Action) -> Option<str> { .None }
+    fn validate(_check: Self, _kind: str, _request_body: str) -> Option<str> { .None }
 }
 
 priv fn is_locked(home: str) -> bool needs { std.sys.Fs } {
@@ -71,7 +81,7 @@ priv fn next_frame(trace: Trace, scenario: Scenario) -> raktar_host.Frame fails 
 }
 
 priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move files: StateHome):
-    Server, Control, Evidence needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals.TestControl } {
+    Server, Control, Evidence needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let log: std.sync.Mutex<Trace> = std.sync.Mutex.new(Trace {})
     let limit: raktar_host.Deadline = raktar_host.Deadline.after(30_000_000_000)
 
@@ -85,6 +95,10 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
         }
         if scenario is .ReadFailure { fail .Broken }
         if count == 1 { return first.clone() }
+        if scenario is .StopInBind && log.with({ t => t.bound }) {
+            log.with { t => t.stop_in_bind = true }
+            return stop_frame()?
+        }
         next_frame(log.with({ t => t.clone() }), scenario)?
     }
 
@@ -111,6 +125,12 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
 
     fn phase(value: Phase) {
         log.with { t => t.phases.push(value) }
+        if scenario is .BlockedStarting && value is .Starting {
+            assert (try std.sys.write_text(std.path.join(files.home, "binding"), "starting")).is_ok()
+            raktar_host.sleep_ns(8_000_000_000)
+        }
+        if scenario is .BlockedRejection && value is .Failed(_) { raktar_host.sleep_ns(8_000_000_000) }
+        if scenario is .BlockedTerminal && value is .Stopped { raktar_host.sleep_ns(8_000_000_000) }
     }
 
     fn bind(launch: Launch, environment_id: str, early: EarlyResponse) fails { Failure } {
@@ -128,17 +148,29 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
             t.host = launch.bind_host.clone()
             t.port = launch.port
         }
+        if scenario is .StopInBind {
+            while !log.with({ t => t.stop_in_bind }) {
+                assert !limit.is_expired()
+                raktar_host.sleep_ns(POLL_NS)
+            }
+        }
         if scenario is .BindFailure { fail .Listener }
+        if scenario is .BlockedBind {
+            assert (try std.sys.write_text(std.path.join(files.home, "binding"), "started")).is_ok()
+            raktar_host.sleep_ns(8_000_000_000)
+        }
     }
 
-    fn publish(snapshot: raktar_store.Snapshot) {
-        assert snapshot.cursor.generation >= 0
+    fn publish(value: Publication) {
+        let held = value.share()
+        defer held.release()
+        assert held.snapshot.cursor.generation >= 0
         log.with { t => t.events.push("publish") }
     }
 
-    fn accept(settings: raktar_store.Settings, recovery: raktar_store.Recovery) fails { Failure } {
-        assert settings.journal_mode == "wal" && settings.foreign_keys == 1
-        assert recovery.cancelled == 0
+    fn accept(store: StoreReady) fails { Failure } {
+        assert store.settings.journal_mode == "wal" && store.settings.foreign_keys == 1
+        assert store.recovery.cancelled == 0
         assert live_owner(files).is_some()
         if scenario is .AcceptFailure { fail .Listener }
         log.with { t =>
@@ -147,7 +179,7 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
         }
     }
 
-    fn request() -> Option<raktar_store.Request> {
+    fn request() -> Option<StoreRequest> {
         assert !limit.is_expired()
         let submitted = log.with { t =>
             assert t.accepted && t.phases[t.phases.len() - 1] == .Ready
@@ -156,21 +188,22 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
             was
         }
         if submitted { return .None }
-        .Some(.LatestSequence)
+        .Some(StoreRequest { value: .LatestSequence })
     }
 
-    fn reply(move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
-        assert result is .Ok(.Number(0))
+    fn reply(move response: StoreReply) {
+        assert response.result is .Ok(.Number(0))
         log.with { t =>
             t.events.push("reply")
             t.answered = true
         }
-        if scenario is .Manual | .Signal { std.sys.Signals.Test.inject(.Int) }
-        if scenario is .SwapLock | .DropLock {
+        if scenario is .SwapLock | .DropLock | .SwapOnly {
             assert (try std.sys.Fs.remove(files.lock)).is_ok()
         }
-        if scenario is .SwapLock {
+        if scenario is .SwapLock | .SwapOnly {
             assert (try std.sys.write_text(files.lock, "other")).is_ok()
+        }
+        if scenario is .SwapLock {
             assert (try std.sys.Fs.remove(files.owner)).is_ok()
             assert (try std.sys.write_text(files.owner, "successor")).is_ok()
         }
@@ -189,6 +222,7 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
         }
         if scenario is .SlowCleanup { raktar_host.sleep_ns(5_000_000_001) }
         if scenario is .BlockedCleanup { raktar_host.sleep_ns(15_000_000_000) }
+        if scenario is .DelayedDrain { raktar_host.sleep_ns(2_000_000_000) }
     }
 
     fn drain(limits: raktar_host.Shutdown) fails { Failure } {
@@ -196,7 +230,8 @@ priv layer Scripted(move first: raktar_host.Frame, scenario: Scenario, move file
             assert t.deadline is .Some(original) && original.end == limits.end && original.force == limits.force
             t.events.push("drain")
         }
-        if !(scenario is .SwapLock | .DropLock) { assert is_locked(files.home) }
+        if !(scenario is .SwapLock | .DropLock | .SwapOnly) { assert is_locked(files.home) }
+        if scenario is .DelayedDrain { raktar_host.sleep_ns(8_000_000_000) }
     }
 }
 

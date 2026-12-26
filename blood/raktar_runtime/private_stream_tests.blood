@@ -41,7 +41,7 @@ priv fn start_peer(home: str, mut child: raktar_host.Child)
 
 @timeout(secs: 60)
 test "a real inherited stream distinguishes a stop request and parent death from a signal" {
-    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+    provide { BootTests, raktar_host.NativeIO } {
         if std.sys.Env.var(TEST_HOME) is .Some(home) {
             let files = state_home(home)?
             provide { Scripted(.Closed, .Stop, files) } {
@@ -85,7 +85,7 @@ test "a real inherited stream distinguishes a stop request and parent death from
 
 @timeout(secs: 45)
 test "a blocked cleanup cannot hold the state home past the server deadline" {
-    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+    provide { BootTests, raktar_host.NativeIO } {
         if std.sys.Env.var(TEST_HOME) is .Some(home) {
             provide { Scripted(.Closed, .BlockedCleanup, state_home(home)?) } {
                 provide { Control.Inherited, std.sys.Signals.Live, Expiry.Exit } {
@@ -112,7 +112,7 @@ test "a blocked cleanup cannot hold the state home past the server deadline" {
 
 @timeout(secs: 30)
 test "a stop in the same pipe write as launch prevents bind and database open" {
-    provide { BootTests, raktar_host.NativeIO, std.sys.SystemStdio } {
+    provide { BootTests, raktar_host.NativeIO } {
         if std.sys.Env.var(TEST_HOME) is .Some(home) {
             provide { Scripted(.Closed, .Stop, state_home(home)?) } {
                 provide { Control.Inherited } {

@@ -56,3 +56,57 @@ priv fn write_owner(files: StateHome, record: OwnerRuntimeRecord)
         fail .OwnerRecord
     }
 }
+
+priv fn record_owner(options: Options, launch: Launch) -> OwnerReceipt
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failure } {
+    let record = OwnerRuntimeRecord {
+        pid: std.sys.Process.pid().to_u64(), port: launch.port,
+        server_version: .Some(options.server_version.clone()), started_at: raktar_host.unix_millis(),
+        service_manager: options.service_manager,
+    }
+    write_owner(launch.files, record)?
+    let .Ok(id) = try raktar_paths.file_identity_of_path(launch.files.owner) else { fail .OwnerRecord }
+    OwnerReceipt { id, text: std.json.encode(record) }
+}
+
+priv struct OwnerReceipt {
+    id: raktar_paths.FileIdentity,
+    text: str,
+}
+
+priv fn clear_record(files: StateHome, original: OwnerReceipt, lock: raktar_host.HomeLock)
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { Failure } {
+    match try raktar_paths.file_identity_of_path(files.owner) {
+        .Err(.Io { kind: .NotFound }) => return,
+        .Err(_) => fail .Shutdown,
+        .Ok(current) => if current != original.id { return },
+    }
+    // An immediately reused file number alone cannot identify a successor's record.
+    let text = try {
+        record_text(files.owner)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => fail Failure.Shutdown,
+    }
+    if text != original.text { return }
+    if !((try lock.status()) is .Ok(.Held)) { fail .Shutdown }
+    if (try std.sys.Fs.remove(files.owner)) is .Err(error) && !(error.kind is .NotFound) { fail .Shutdown }
+}
+
+priv fn remove_owner(files: StateHome, original: OwnerReceipt, lock: raktar_host.HomeLock)
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let .Ok(status) = try lock.status() else { fail .Shutdown }
+    if status is .Held { return clear_record(files, original, lock)? }
+    // A replacement may already protect the next server during its bind.
+    match try claim_lock(files) {
+        .Err(.OwnedHome(_)) => return,
+        .Err(_) => fail .Shutdown,
+        .Ok(pair) => {
+            let (replacement, created) = move pair
+            let removed = try clear_record(files, original, replacement)
+            discard_sentinel(files, created)
+            release(move replacement)?
+            removed?
+        },
+    }
+}

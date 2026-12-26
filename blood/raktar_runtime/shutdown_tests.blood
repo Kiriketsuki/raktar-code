@@ -52,7 +52,7 @@ test "incompatible history exits eleven after bind without readiness or a leaked
             let t = Evidence.trace()
             assert t.bound && !t.accepted && !t.submitted
             assert t.phases[t.phases.len() - 1] == .Failed(11)
-            assert t.reports == [.MigrationStartReport]
+            assert t.reports.is_empty()
         }
         check_released(files)?
     }

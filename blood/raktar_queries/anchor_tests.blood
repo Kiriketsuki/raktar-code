@@ -1,0 +1,90 @@
+namespace raktar_queries
+
+priv fn blank_boundary(streaming: bool) -> Projections {
+    let view = history(1, 77, false)
+    view.runs[0].status = .Running
+    view.runs[0].completed_at = .None
+    view.items[2] = answer(2, 1, " \t")
+    if streaming {
+        view.items[1] = answer(1, 1, "prior reply")
+        view.items[2].status = .Running
+        view.items[2].body.streaming = .Some(true)
+    }
+    move view
+}
+
+priv fn boundary_change(streaming: bool) -> raktar_messages.ActivityItemRecord {
+    if streaming { answer(2, 1, " \t") } else { answer(77, 1, "later reply") }
+}
+
+priv fn first_boundary(view: Projections) -> str fails { QueryError } {
+    let first = read_thread_snapshot(view, "t")?
+    assert first.items.len() == 75 && first.items[0].item_id == "i2"
+    assert first.has_older_items && first.older_page_token == .Some(token(first.items[0]))
+    let page = read_thread_history(view, "t", .None)?
+    assert page.next_cursor == first.older_page_token && page.items == first.items
+    first.older_page_token ?? fail QueryError.InvalidRecord
+}
+
+priv fn check_boundary(view: Projections, cursor: str, streaming: bool) fails { QueryError } {
+    let options = Transcript { thread_id: "t", item_id: .Some("i2") }
+    assert show_thread(view, caller(), options)?.value.items.is_empty()
+    let older = read_thread_history(view, "t", .Some(cursor.clone()))?
+    let initial = blank_boundary(streaming)
+    assert older.cursor == view.cursor && older.items == initial.items.slice(0, 2)
+    assert older.next_cursor.is_none() && !older.has_older_items
+}
+
+test "an answer can hide a blank page boundary without losing earlier history" {
+    let view = blank_boundary(false)
+    let cursor = first_boundary(view)?
+    view.items.push(boundary_change(false))
+    check_boundary(view, cursor, false)?
+}
+
+test "a streaming blank can finish beside an earlier answer without losing the cursor" {
+    let view = blank_boundary(true)
+    let cursor = first_boundary(view)?
+    view.items[2] = boundary_change(true)
+    check_boundary(view, cursor, true)?
+}
+
+test "a page before a hidden boundary counts only visible items and returns a visible cursor" {
+    let view = history(1, 228, false)
+    view.items[3] = answer(3, 1, "")
+    view.items[153] = answer(153, 1, " ")
+    let first = read_thread_history(view, "t", .None)?
+    assert first.items[0].item_id == "i153" && first.next_cursor == .Some(token(view.items[153]))
+    view.items.push(answer(228, 1, "new reply"))
+    let middle = read_thread_history(view, "t", first.next_cursor)?
+    assert middle.items.len() == 150 && middle.items[0].item_id == "i2"
+    assert middle.next_cursor == .Some(token(middle.items[0])) && middle.has_older_items
+    for i in 1..150 { assert middle.items[i].ordinal == i + 3 }
+    let last = read_thread_history(view, "t", middle.next_cursor)?
+    assert last.items == view.items.slice(0, 2) && last.next_cursor.is_none()
+}
+
+priv fn invalid_boundary(view: Projections, thread: str, cursor: str) {
+    let result = try read_thread_history(view, thread, .Some(cursor.clone()))
+    assert result is .Err(.InvalidRequest(.InvalidCursor))
+}
+
+test "a retained boundary still requires a canonical token for a stored item in the correct thread" {
+    let view = blank_boundary(false)
+    let cursor = first_boundary(view)?
+    view.threads.push(topic("other"))
+    invalid_boundary(view, "other", cursor)
+    invalid_boundary(view, "t", token(notice(999)))
+    invalid_boundary(view, "t", "%%%")
+    invalid_boundary(view, "t", std.enc.base64_str(r#"{"thread_id":"t"}"#, .UrlNoPad))
+    let reordered = std.enc.base64_str(r#"{"item_id":"i2","thread_id":"t"}"#, .UrlNoPad)
+    assert reordered != cursor
+    invalid_boundary(view, "t", reordered)
+    view.items.push(boundary_change(false))
+    invalid_boundary(view, "t", reordered)
+    view.runs[0].status = .Queued
+    invalid_boundary(view, "t", cursor)
+    view.runs[0].status = .Running
+    view.items.truncate(2)
+    invalid_boundary(view, "t", cursor)
+}

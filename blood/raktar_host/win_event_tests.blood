@@ -1,0 +1,68 @@
+namespace raktar_host
+
+priv fn fallback_cycle(idle: bool)
+    needs { ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    let mode = if idle { "idle" } else { "done" }
+    let child = spawn_refused(peer_spec(mode)?)?
+    defer child.dispose()?
+    assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("ready")
+    if idle {
+        child.stop_until(Deadline.after(SLOW_STOP_NS))?
+    } else {
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 90)
+test "forced and natural fallback exits release event handles" {
+    provide { ProcessHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let role = std.sys.Env.var(PEER_MODE)
+        assert role is .None | .Some("idle") | .Some("done")
+        if role.is_some() {
+            std.sys.Stdio.write_out("ready\n")?
+            if role == .Some("idle") { sleep_ns(TEST_WAIT_NS) }
+        } else {
+            fallback_cycle(true)?
+            fallback_cycle(false)?
+            let warm = std.sys.pal_watch_win_handle_count()
+            assert warm > 0
+            for _ in 0..5u64 {
+                fallback_cycle(true)?
+                fallback_cycle(false)?
+            }
+            assert std.sys.pal_watch_win_handle_count() <= warm + 2
+        }
+    }
+}
+
+@target(os: "windows")
+test "refusal without an observer cannot start an unowned process" {
+    provide { std.sys.SystemProcess, NativeIO, std.sys.Threads.Denied, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let denied = try {
+            let child = spawn_refused(script_spec("", "exit 7"))?
+            child.dispose()?
+            false
+        } catch {
+            std.sys.IoError { kind: .Denied, .. } => true,
+            e => fail e,
+        }
+        assert denied
+    }
+}
+
+@target(os: "windows")
+test "the fallback forwards exceptions after the initial breakpoint" {
+    let starting: Set<u32> = Set.new()
+    let event = ProcessEvent { kind: EVENT_CREATE, pid: 2 }
+    assert std.mem.size_of<ProcessEvent>() == 176
+    assert event_reply(event, mut starting) == DBG_CONTINUE
+    event.kind = EVENT_EXCEPTION
+    event.data[0] = 0xc0000005
+    assert event_reply(event, mut starting) == DBG_EXCEPTION_NOT_HANDLED
+    event.data[0] = EXCEPTION_BREAKPOINT.to_u64()
+    assert event_reply(event, mut starting) == DBG_CONTINUE
+    assert event_reply(event, mut starting) == DBG_EXCEPTION_NOT_HANDLED
+}

@@ -1,0 +1,102 @@
+namespace raktar_host
+
+priv const LEAVE: str = "leave\n"
+
+test "private pipes distinguish an idle peer a message and EOF" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r#"read -r msg; printf '%s\n' "$msg""#,
+            "[Console]::WriteLine([Console]::ReadLine())",
+        ))?
+        defer child.dispose()?
+        assert child.read_control_within(5_000_000)? is .Timeout
+        let message = r#"{"kind":"stop"}"#
+        assert child.send_control(message)? == message.len() + 1
+        assert child.read_control_within(TEST_WAIT_NS)? == .Message(message)
+        assert child.read_control_within(TEST_WAIT_NS)? is .Closed
+    }
+}
+
+test "bad private JSON is a framing error" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("echo []", "[Console]::WriteLine('[]')"))?
+        defer child.dispose()?
+        let malformed = try {
+            let _ = child.read_control_within(TEST_WAIT_NS)?
+            false
+        } catch {
+            HostError.MalformedFrame => true,
+            e => fail e,
+        }
+        assert malformed
+    }
+}
+
+test "post exit keeps complete lines and drops a trailing fragment" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r"printf 'one\ntwo\nx'; exit 7",
+            r#"[Console]::WriteLine('one'); [Console]::WriteLine('two'); [Console]::Write('x'); exit 7"#,
+        ))?
+        defer child.dispose()?
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("one")
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("two")
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+        assert child.try_wait()? is .Some(.Code(7))
+    }
+}
+
+@timeout(secs: 45)
+test "a full stderr pipe cannot block a line on stdout" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec(
+            r"head -c 2097152 /dev/zero >&2; echo done",
+            r"[Console]::Error.Write('e' * 2097152); [Console]::WriteLine('done')",
+        ))?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("done")
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+    }
+}
+
+test "timeout forces cleanup and does not turn into an exit code" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let spec = script_spec("exec sleep 20", "Start-Sleep -Seconds 20")
+        spec.timeout_ns = .Some(300_000_000)
+        let child = spawn(spec)?
+        defer child.dispose()?
+        let pid = child.pid()
+        let timed_out = try {
+            let _ = child.wait_until(Deadline.after(TEST_WAIT_NS))?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .TimedOut,
+            e => fail e,
+        }
+        assert timed_out && wait_gone(pid)?
+    }
+}
+
+priv fn wait_gone(pid: u64) -> bool
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let limit = Deadline.after(3_000_000_000)
+    while owner_alive(pid)? {
+        if limit.is_expired() { return false }
+        sleep_ns(10_000_000)
+    }
+    true
+}
+
+priv fn descendant_pid(mut child: Child) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let .Message(line) = child.read_stdout_within(TEST_WAIT_NS)? else { fail HostError.MalformedFrame }
+    let pid = std.num.parse_u64(line.trim()) ?? 0
+    assert pid > 1 && pid != child.pid()
+    pid
+}

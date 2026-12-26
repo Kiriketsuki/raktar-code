@@ -1,0 +1,81 @@
+namespace raktar_queries
+
+priv fn lookup_value(kind: raktar_messages.ReadModelKind, key: str, row: Option<raktar_store.ReadModel>)
+    -> Option<raktar_messages.ReadModelRecord> fails { QueryError } {
+    let .Some(value) = row else { return .None }
+    if value.key != key { fail .InvalidRecord }
+    .Some(decode_row(value, kind)?)
+}
+
+pub fn lookup_snapshot(snapshot: raktar_store.Snapshot, kind: raktar_messages.ReadModelKind, key: str)
+    -> Committed<Option<raktar_messages.ReadModelRecord>> fails { QueryError } {
+    if raktar_messages.trim_text(key).is_empty() { fail .InvalidRequest(.InvalidField) }
+    validate_cursor(snapshot.cursor)?
+    let row = snapshot.lookup(std.Name.name(kind), key)
+    Committed { cursor: snapshot.cursor, value: lookup_value(kind, key, row)? }
+}
+
+priv fn store_value<S: ?Discard + StoreReader>(mut store: S, kind: raktar_messages.ReadModelKind, key: str)
+    -> Option<raktar_messages.ReadModelRecord> fails { QueryError } {
+    let reply = request(mut store, .ReadModel { kind: std.Name.name(kind).clone(), key: key.clone() })?
+    let .Model(row) = move reply else { fail .UnexpectedReply }
+    lookup_value(kind, key, row)?
+}
+
+pub fn lookup_store<S: ?Discard + StoreReader>(mut store: S, kind: raktar_messages.ReadModelKind, key: str)
+    -> Committed<Option<raktar_messages.ReadModelRecord>> fails { QueryError } {
+    if raktar_messages.trim_text(key).is_empty() { fail .InvalidRequest(.InvalidField) }
+    let cursor = read_position(mut store)?
+    let value = store_value(mut store, kind, key)?
+    if cursor != read_position(mut store)? { fail .ChangedGeneration }
+    Committed { cursor, value }
+}
+
+priv fn thread_kinds() -> Vec<raktar_messages.ReadModelKind> {
+    [.Run, .Attempt, .ActivityItem, .Request]
+}
+
+priv fn thread_view(cursor: raktar_store.Cursor, move record: Option<raktar_messages.ReadModelRecord>)
+    -> Projections fails { QueryError } {
+    let .Some(.Thread(t)) = move record else { fail .NotFound(.UnknownThread) }
+    if t.deleted_at.is_some() { fail .NotFound(.UnknownThread) }
+    Projections { cursor, threads: [move t] }
+}
+
+priv fn thread_rows(mut view: Projections, kind: raktar_messages.ReadModelKind, id: str,
+    move rows: Vec<raktar_store.ReadModel>) fails { QueryError } {
+    for row in move rows {
+        if row.thread_id is .Some(owner) && owner != id { continue }
+        let value = decode_row(row, kind)?
+        match move value {
+            .Run(r) => if r.thread_id == id { view.runs.push(move r) },
+            .Attempt(a) => {
+                if owns_run(view.runs, id, a.run_id) { view.attempts.push(move a) }
+                else if row.thread_id.is_some() { fail .InvalidRecord }
+            },
+            .ActivityItem(i) => if i.thread_id == id { view.items.push(move i) },
+            .Request(q) => if q.thread_id == id { view.requests.push(move q) },
+            _ => fail .InvalidRecord,
+        }
+    }
+}
+
+pub fn snapshot_thread(snapshot: raktar_store.Snapshot, thread_id: str) -> Projections fails { QueryError } {
+    let id = id_value(thread_id)?
+    let head = lookup_snapshot(snapshot, .Thread, id)?
+    let view = thread_view(head.cursor, head.value)?
+    for kind in thread_kinds() {
+        thread_rows(mut view, kind, id, snapshot.records(std.Name.name(kind)))?
+    }
+    checked_view(move view)?
+}
+
+pub fn store_thread<S: ?Discard + StoreReader>(mut store: S, thread_id: str) -> Projections fails { QueryError } {
+    let id = id_value(thread_id)?
+    let stable = stable_rows(mut store, .Some(id.clone()))?
+    let view = thread_view(stable.cursor, move stable.thread)?
+    for group in move stable.groups {
+        thread_rows(mut view, group.kind, id, move group.rows)?
+    }
+    checked_view(move view)?
+}

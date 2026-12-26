@@ -1,0 +1,148 @@
+namespace raktar_queries
+
+@derive(Copy)
+priv struct Span {
+    start: u64,
+    end: u64,
+}
+
+priv struct ItemText {
+    text: Option<str>,
+    shell: Option<Span> = .None,
+    output: Option<Span> = .None,
+}
+
+priv fn item_entry(item: raktar_messages.ActivityItemRecord, position: u64) -> ItemEntry {
+    let body = item.body
+    let title: Option<str> = .None
+    if !(item.item_type is .Message | .Reasoning) && !body.label.is_empty() { title = .Some(body.label.clone()) }
+    let maker: Option<raktar_messages.Maker> = .None
+    if item.item_type == .Message { maker = .Some(body.maker) }
+    let change_kind: Option<str> = .None
+    if item.item_type == .FileChange { change_kind = text_field(body.detail, "change_kind") }
+    ItemEntry {
+        position, item_id: item.item_id.clone(), item_type: item.item_type, status: item.status,
+        run_id: item.run_id.clone(), message_id: body.message_id.clone(), title, maker, change_kind,
+        sending_thread_id: body.sending_thread_id.clone(), updated_at: item.updated_at,
+    }
+}
+
+priv fn text_field(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = value.get_view(key) else { return .None }
+    v.as_str()
+}
+
+priv fn as_text(value: std.json.Value) -> Option<str> {
+    if value.is_null() { return .None }
+    if value is .Str(text) { return .Some(text.clone()) }
+    .Some(value.encode())
+}
+
+priv fn lines(first: Option<str>, second: Option<str>) -> Option<str> {
+    let .Some(a) = first else { return second.clone() }
+    let .Some(b) = second else { return first.clone() }
+    .Some("$a\n$b")
+}
+
+priv fn command_text(body: raktar_messages.ActivityBody) -> ItemText {
+    let text = ""
+    let shell: Option<Span> = .None
+    let output: Option<Span> = .None
+    let command = text_field(body.input, "command")
+    if command.is_none() { command = as_text(body.input) }
+    if command.is_none() { command = body.text.clone() }
+    if command is .Some(input) {
+        text.push("$$ ")
+        let start = text.len()
+        text.push(input)
+        shell = .Some(Span { start, end: text.len() })
+    }
+    if as_text(body.output) is .Some(out) {
+        if !text.is_empty() { text.push("\n") }
+        let start = text.len()
+        text.push(out)
+        output = .Some(Span { start, end: text.len() })
+    }
+    if text.is_empty() { return ItemText { text: .None } }
+    ItemText { text: .Some(move text), shell, output }
+}
+
+priv fn plan_text(body: raktar_messages.ActivityBody) -> Option<str> {
+    if body.steps.is_empty() { return body.text.clone() }
+    let result = body.text.clone() ?? ""
+    for step in body.steps {
+        if !result.is_empty() { result.push("\n") }
+        let status = std.Name.name(step.status)
+        result.push("[$status] ")
+        result.push(step.text)
+    }
+    .Some(move result)
+}
+
+priv fn change_counts(value: std.json.Value) -> Option<str> {
+    let .Some(a) = value.get_view("added") else { return .None }
+    let .Some(b) = value.get_view("removed") else { return .None }
+    let .Some(added) = a.as_u64() else { return .None }
+    let .Some(removed) = b.as_u64() else { return .None }
+    .Some("+$added -$removed")
+}
+
+priv fn file_text(body: raktar_messages.ActivityBody) -> Option<str> {
+    let paths = text_field(body.detail, "path")
+    if paths.is_none() && !body.changed_files.is_empty() { paths = .Some(std.text.join(body.changed_files, "\n")) }
+    let contents = text_field(body.detail, "diff")
+    if contents.is_none() { contents = text_field(body.detail, "new_text") }
+    if contents.is_none() { contents = body.text.clone() }
+    if contents.is_none() { contents = as_text(body.output) }
+    lines(lines(paths, change_counts(body.detail)), contents)
+}
+
+@derive(std.Json)
+priv struct SearchText {
+    @std.Json(omit_empty)
+    pattern: Option<std.json.Value> = .None,
+    @std.Json(omit_empty)
+    patterns: Option<std.json.Value> = .None,
+    @std.Json(omit_empty)
+    results: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json)
+priv struct CallText {
+    name: str,
+    @std.Json(omit_empty)
+    input: Option<std.json.Value>,
+    @std.Json(omit_empty)
+    output: Option<std.json.Value>,
+}
+
+priv fn present_value(value: std.json.Value) -> Option<std.json.Value> {
+    if value.is_null() { .None } else { .Some(value.clone()) }
+}
+
+priv fn search_text(body: raktar_messages.ActivityBody) -> str {
+    let result = SearchText { results: present_value(body.output) }
+    if body.input.get_view("patterns") is .Some(patterns) { result.patterns = present_value(patterns) }
+    else if body.input.get_view("pattern") is .Some(pattern) { result.pattern = present_value(pattern) }
+    else if body.input.is_array() { result.patterns = present_value(body.input) }
+    else { result.pattern = present_value(body.input) }
+    std.json.encode(result)
+}
+
+priv fn item_text(item: raktar_messages.ActivityItemRecord) -> ItemText {
+    let body = item.body
+    let text: Option<str> = match item.item_type {
+        .Message | .Reasoning => body.text.clone(),
+        .Plan => plan_text(body),
+        .Command => return command_text(body),
+        .FileChange => file_text(body),
+        .Search | .WebSearch => .Some(search_text(body)),
+        .OtherToolCall => .Some(std.json.encode(CallText {
+            name: body.label.clone(), input: present_value(body.input), output: present_value(body.output),
+        })),
+        .Request => lines(body.detail.as_str(), body.reason),
+        .Notice => lines(body.text, as_text(body.detail)),
+        .Error => .Some(body.text.clone() ?? body.label.clone()),
+    }
+    ItemText { text }
+}

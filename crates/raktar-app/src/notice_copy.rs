@@ -17,7 +17,8 @@ use crate::control_look_rule::FocusOrigin;
 use crate::notice_copy_rule::{COPIED_REASON_LABEL, clamp_char_boundary, notice_copy_label};
 use crate::shortcuts::Platform;
 use crate::theme::{self, Palette};
-use crate::timeline_view_parts::{is_async_wayland_env, verify_clipboard_write};
+use crate::timeline_view_parts::{is_async_wayland_clipboard, verify_clipboard_write};
+use crate::window_frame::window_system_for_app;
 
 pub const NOTICE_TEXT_MIN_WIDTH: f32 = 180.0;
 
@@ -36,11 +37,10 @@ pub struct NoticeCopyControlProps<'a> {
 pub fn write_clipboard_verified(text: String, cx: &mut App) -> bool {
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     let read_back = cx.read_from_clipboard().and_then(|item| item.text());
-    let env = cx.graphical_environment();
     verify_clipboard_write(
         &text,
         read_back.as_deref(),
-        is_async_wayland_env(env.as_ref()),
+        is_async_wayland_clipboard(window_system_for_app(cx)),
     )
     .is_ok()
 }

@@ -25,6 +25,8 @@ use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{TimelineRow, TimelineRow::Assistant, TimelineRow::User};
 use crate::timeline_view::TimelineView;
 use crate::tool_rows::ToolDetail;
+use crate::window_frame::window_system_for_app;
+use crate::window_frame_rule::WindowSystem;
 
 pub(crate) type FocusMap = Rc<RefCell<HashMap<String, FocusHandle>>>;
 pub(crate) type TextBlocks = Rc<RefCell<HashMap<String, Vec<Entity<MessageTextBlockView>>>>>;
@@ -406,20 +408,8 @@ pub(crate) fn verify_clipboard_write(
     Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string())
 }
 
-pub(crate) fn is_async_wayland_env(env: Option<&gpui::GraphicalEnvironment>) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        env.is_some_and(|item| {
-            item.wayland_display
-                .as_ref()
-                .is_some_and(|display| !display.is_empty())
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let _ = env;
-        false
-    }
+pub(crate) fn is_async_wayland_clipboard(system: Option<WindowSystem>) -> bool {
+    system == Some(WindowSystem::Wayland)
 }
 
 impl ClipboardPort for GpuiClipboard<'_> {
@@ -427,11 +417,10 @@ impl ClipboardPort for GpuiClipboard<'_> {
         self.app
             .write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         let read_back = self.app.read_from_clipboard().and_then(|item| item.text());
-        let env = self.app.graphical_environment();
         verify_clipboard_write(
             text,
             read_back.as_deref(),
-            is_async_wayland_env(env.as_ref()),
+            is_async_wayland_clipboard(window_system_for_app(self.app)),
         )
     }
 }
@@ -591,6 +580,10 @@ mod tests {
             Ok(())
         );
         assert_eq!(verify_clipboard_write("hello", Some("hello"), true), Ok(()));
-        assert!(!is_async_wayland_env(None));
+        assert!(is_async_wayland_clipboard(Some(WindowSystem::Wayland)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::X11)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::Windows)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::MacOs)));
+        assert!(!is_async_wayland_clipboard(None));
     }
 }

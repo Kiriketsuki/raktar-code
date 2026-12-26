@@ -76,9 +76,8 @@ pub fn parse_x11_name_prop(prop_text: &str) -> Option<String> {
     }
 }
 
-pub fn x11_title_matches(net_wm_name: &str, wm_name: &str, expected: &str) -> bool {
-    parse_x11_name_prop(net_wm_name).is_some_and(|v| v.contains(expected))
-        || parse_x11_name_prop(wm_name).is_some_and(|v| v.contains(expected))
+pub fn x11_has_real_name(net_wm_name: &str, wm_name: &str) -> bool {
+    parse_x11_name_prop(net_wm_name).is_some() || parse_x11_name_prop(wm_name).is_some()
 }
 
 pub fn x11_active_window_matches(prop_text: &str, wid: &str) -> bool {

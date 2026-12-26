@@ -7,12 +7,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use raktar_app::texts::{APP_DISPLAY_NAME, APP_ID};
+use raktar_app::texts::APP_ID;
 use serde_json::Value;
 
 use crate::backend_proc::{
     find_sway_node, kill_and_reap_bounded, parse_x11_pid, parse_xwininfo, process_alive,
-    wait_child_bounded, x11_active_window_matches, x11_title_matches,
+    wait_child_bounded, x11_active_window_matches, x11_has_real_name,
 };
 use crate::image::WindowRect;
 use crate::load_png;
@@ -259,7 +259,7 @@ impl DisplayBackend {
         let class_ok = class_prop.contains(&format!("\"{APP_ID}\""));
         let name_prop = self.x11_prop(wid, "_NET_WM_NAME");
         let wm_name_prop = self.x11_prop(wid, "WM_NAME");
-        let title_ok = x11_title_matches(&name_prop, &wm_name_prop, APP_DISPLAY_NAME);
+        let title_ok = x11_has_real_name(&name_prop, &wm_name_prop);
         pid_ok && class_ok && title_ok
     }
 

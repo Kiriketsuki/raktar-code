@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::backend_proc::{
     find_sway_node, parse_proc_sid, parse_proc_state_alive, parse_x11_pid, parse_xwininfo,
-    x11_active_window_matches, x11_title_matches,
+    x11_active_window_matches, x11_has_real_name,
 };
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::emit_lines;
@@ -367,20 +367,21 @@ fn new_marker_and_exact_walk_log_scan_ignore_old_or_unrelated_logs() {
 }
 
 #[test]
-fn x11_title_matches_requires_real_property_value() {
-    assert!(!x11_title_matches(
+fn x11_has_real_name_requires_real_property_value() {
+    assert!(!x11_has_real_name(
         "_NET_WM_NAME:  not found.\n",
-        "WM_NAME:  not found.\n",
-        "Raktar Code"
+        "WM_NAME:  not found.\n"
     ));
-    assert!(!x11_title_matches(
+    assert!(!x11_has_real_name(
         "_NET_WM_NAME(UTF8_STRING) = \"\"\n",
-        "WM_NAME(STRING) = \"\"\n",
-        "Raktar Code"
+        "WM_NAME(STRING) = \"\"\n"
     ));
-    assert!(x11_title_matches(
+    assert!(x11_has_real_name(
         "_NET_WM_NAME(UTF8_STRING) = \"Raktar Code\"\n",
-        "",
-        "Raktar Code"
+        ""
+    ));
+    assert!(x11_has_real_name(
+        "_NET_WM_NAME(UTF8_STRING) = \"project / answer\"\n",
+        ""
     ));
 }

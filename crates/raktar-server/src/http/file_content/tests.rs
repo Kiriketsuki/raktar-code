@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use raktar_host::FileIdentity;
 
-#[cfg(not(windows))]
-use super::super::file_paths::normalize_lexical;
 use super::super::file_paths::path_is_within;
+#[cfg(not(windows))]
+use super::super::file_paths::{normalize_lexical, path_is_same};
 use super::rules::{
     FileReadReason, MAX_FILE_PATH_CHARS, PostOpenComparison, RelativeResolution, SessionKind,
     check_folder, classify_relative_resolution, compare_post_open, decode_text,
@@ -161,7 +161,29 @@ fn area_16_b58_b59_e6_16_a20_03_unix_double_slash_lexical_rules() {
         normalize_lexical(Path::new("//server/share/a.md")),
         PathBuf::from("//server/share/a.md")
     );
-    assert_eq!(normalize_lexical(Path::new("//..")), PathBuf::from("//"));
+    assert_eq!(
+        normalize_lexical(Path::new("///tmp/project")),
+        PathBuf::from("/tmp/project")
+    );
+    assert!(path_is_same(
+        Path::new("///tmp/project"),
+        Path::new("/tmp/project")
+    ));
+    assert_eq!(normalize_lexical(Path::new("//..")), PathBuf::from("/"));
+    assert_eq!(
+        normalize_lexical(Path::new("//server/share/..")),
+        PathBuf::from("//server/share")
+    );
+    assert_eq!(
+        normalize_lexical(Path::new("//other/share/../../tmp/project")),
+        PathBuf::from("//other/share/tmp/project")
+    );
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_double_slash_containment_rules() {
     assert!(!path_is_within(
         Path::new("//tmp/project/control.txt"),
         Path::new("/tmp/project")
@@ -185,6 +207,53 @@ fn area_16_b58_b59_e6_16_a20_03_unix_double_slash_lexical_rules() {
         ),
         RelativeResolution::OutsideNetwork
     );
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(not(windows))]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_unix_triple_slash_and_prefix_escapes() {
+    let cases = [
+        ("///tmp/project", "//tmp/project/control.txt"),
+        ("///tmp/project", "///tmp/project/control.txt"),
+        ("//tmp/project", "///tmp/project/control.txt"),
+        ("//server/share/project", "///server/share/project/a.md"),
+        ("//../tmp/project", "//tmp/project/control.txt"),
+        ("//../tmp/project", "//../tmp/project/control.txt"),
+        ("//./tmp/project", "//tmp/project/control.txt"),
+        ("//./tmp/project", "//./tmp/project/control.txt"),
+        ("//tmp/project", "//./tmp/project/control.txt"),
+        ("//tmp/project", "//../tmp/project/control.txt"),
+        ("//?/tmp/project", "//?/tmp/project/control.txt"),
+        (
+            "//other/share/../../tmp/project",
+            "//tmp/project/control.txt",
+        ),
+        (
+            "//server/share/project",
+            "//other/share/../../server/share/project/a.md",
+        ),
+        (
+            "//server/share/project",
+            "//server/share/project/../../project/a.md",
+        ),
+        (
+            "//server/share/project",
+            "//server/share/project/../../share/project/a.md",
+        ),
+        ("//server/share/..", "//server/share/a.md"),
+    ];
+    for (folder, file) in cases {
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("triple slash or broken unix network prefix must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+    let relative = plan_request_paths("///tmp/project", "control.txt", None)
+        .expect("relative read in triple-slash local folder");
+    assert!(relative.is_relative);
+    assert_eq!(relative.target, PathBuf::from("/tmp/project/control.txt"));
+    assert_eq!(relative.reply_path, "control.txt");
 }
 
 // Area 16, A20, B58, B59, E6 (row 16-A20-03).

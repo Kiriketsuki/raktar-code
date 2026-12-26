@@ -37,9 +37,19 @@ const UNIX_LOCAL_CONTROL_SENTINEL: &str = "raktar-742-unix-local-control-body";
 #[cfg(unix)]
 const UNIX_F1_CONTROL_SENTINEL: &str = "raktar-742-f1-unix-control-body";
 #[cfg(unix)]
+const UNIX_R2_CONTROL_SENTINEL: &str = "raktar-742-r2-unix-prefix-control-body";
+#[cfg(unix)]
 const UNIX_F1_EMPTY_FOLDERS: [&str; 3] = [r"\/..", r"\\server\share/..", "//"];
 #[cfg(unix)]
 const UNIX_F1_MIXED_FOLDER: &str = r"/\/..";
+#[cfg(unix)]
+const UNIX_R2_PREFIX_DOT: &str = "//.";
+#[cfg(unix)]
+const UNIX_R2_PREFIX_PARENT: &str = "//..";
+#[cfg(unix)]
+const UNIX_R2_PREFIX_QUESTION: &str = "//?";
+#[cfg(unix)]
+const UNIX_R2_PREFIX_OTHER_SHARE: &str = "//other/share/../..";
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -390,6 +400,65 @@ async fn area_16_b58_b59_e6_16_a20_03_unix_degenerated_folders_make_zero_calls()
     assert_eq!(
         control.json()["payload"]["contents"],
         UNIX_F1_CONTROL_SENTINEL
+    );
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 1);
+    assert_eq!(counters.identity_calls(), 1);
+    rig.shutdown().await;
+}
+
+#[cfg(unix)]
+fn unix_r2_refusal_cases(folder: &str, control_path: &str) -> Vec<(String, String)> {
+    let double_folder = format!("/{folder}");
+    let triple_folder = format!("//{folder}");
+    let double_file = format!("/{control_path}");
+    let triple_file = format!("//{control_path}");
+    let dot_folder = format!("{UNIX_R2_PREFIX_DOT}{folder}");
+    let dot_file = format!("{UNIX_R2_PREFIX_DOT}{control_path}");
+    let parent_folder = format!("{UNIX_R2_PREFIX_PARENT}{folder}");
+    let parent_file = format!("{UNIX_R2_PREFIX_PARENT}{control_path}");
+    let question_folder = format!("{UNIX_R2_PREFIX_QUESTION}{folder}");
+    let question_file = format!("{UNIX_R2_PREFIX_QUESTION}{control_path}");
+    let other_folder = format!("{UNIX_R2_PREFIX_OTHER_SHARE}{folder}");
+    let other_file = format!("{UNIX_R2_PREFIX_OTHER_SHARE}{control_path}");
+    let above_share = format!("{double_folder}/../../project/{UNIX_LOCAL_CONTROL_FILE}");
+    vec![
+        (triple_folder.clone(), double_file.clone()),
+        (triple_folder, triple_file.clone()),
+        (double_folder.clone(), triple_file),
+        (parent_folder.clone(), double_file.clone()),
+        (parent_folder, parent_file.clone()),
+        (dot_folder.clone(), double_file.clone()),
+        (dot_folder, dot_file.clone()),
+        (double_folder.clone(), dot_file),
+        (double_folder.clone(), parent_file),
+        (question_folder, question_file),
+        (other_folder, double_file),
+        (double_folder.clone(), other_file),
+        (double_folder, above_share),
+    ]
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_e6_16_a20_03_unix_triple_slash_and_prefix_escapes_zero_calls() {
+    let (rig, counters, folder, control_path) =
+        spawn_unix_control_rig("bug-742-r2-16-a20-03", UNIX_R2_CONTROL_SENTINEL).await;
+    for (bad_folder, bad_file) in unix_r2_refusal_cases(&folder, &control_path) {
+        assert_unix_double_slash_refused(
+            rig.port,
+            &bad_folder,
+            &bad_file,
+            &[UNIX_R2_CONTROL_SENTINEL, &bad_file, &control_path],
+            &counters,
+        );
+    }
+    let control = post_content(rig.port, SESSION_TOKEN, &folder, UNIX_LOCAL_CONTROL_FILE);
+    assert_eq!(control.status, 200);
+    assert_eq!(
+        control.json()["payload"]["contents"],
+        UNIX_R2_CONTROL_SENTINEL
     );
     assert!(counters.resolve_calls() > 0);
     assert_eq!(counters.read_calls(), 1);

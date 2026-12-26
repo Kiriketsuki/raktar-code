@@ -7,20 +7,63 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(not(windows))]
 const UNIX_DOUBLE_SLASH_ROOT: &str = "//";
 #[cfg(not(windows))]
-const MIN_UNIX_NETWORK_PARTS: usize = 2;
+const UNIX_SEPARATOR: char = '/';
+#[cfg(not(windows))]
+const CUR_DIR_SEGMENT: &str = ".";
+#[cfg(not(windows))]
+const PARENT_DIR_SEGMENT: &str = "..";
+#[cfg(not(windows))]
+const QUESTION_SEGMENT: &str = "?";
 const ROOT_COMPONENT_KEY: &str = "root";
 const UNIX_NETWORK_ROOT_KEY: &str = "network-root";
 const PARENT_COMPONENT_KEY: &str = "..";
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnixNetworkPrefix<'a> {
+    server: &'a str,
+    share: &'a str,
+    tail: &'a str,
+}
 
 pub(super) enum RelativePath {
     Parts(Vec<String>),
     NamesFolder,
 }
 
+#[cfg(not(windows))]
+fn parse_unix_network_prefix(text: &str) -> Option<UnixNetworkPrefix<'_>> {
+    let rest = text.strip_prefix(UNIX_DOUBLE_SLASH_ROOT)?;
+    if rest.starts_with(UNIX_SEPARATOR) {
+        return None;
+    }
+    let (server, after_server) = rest.split_once(UNIX_SEPARATOR)?;
+    if !is_valid_unix_network_segment(server) || server == QUESTION_SEGMENT {
+        return None;
+    }
+    let (share, tail) = match after_server.split_once(UNIX_SEPARATOR) {
+        Some((share, tail)) => (share, tail),
+        None => (after_server, ""),
+    };
+    if !is_valid_unix_network_segment(share) {
+        return None;
+    }
+    Some(UnixNetworkPrefix {
+        server,
+        share,
+        tail,
+    })
+}
+
+#[cfg(not(windows))]
+fn is_valid_unix_network_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != CUR_DIR_SEGMENT && segment != PARENT_DIR_SEGMENT
+}
+
 pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
-    if has_unix_double_slash_root(path) {
-        return normalize_unix_double_slash(path);
+    if let Some(prefix) = path.to_str().and_then(parse_unix_network_prefix) {
+        return normalize_unix_network_clamped(prefix);
     }
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -36,18 +79,41 @@ pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn normalize_unix_double_slash(path: &Path) -> PathBuf {
+fn normalize_unix_network_clamped(prefix: UnixNetworkPrefix<'_>) -> PathBuf {
     let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-            Component::ParentDir => {
-                let _ = parts.pop();
-            }
-            Component::Normal(part) => parts.push(part),
+    for segment in prefix.tail.split(UNIX_SEPARATOR) {
+        if segment.is_empty() || segment == CUR_DIR_SEGMENT {
+            continue;
         }
+        if segment == PARENT_DIR_SEGMENT {
+            let _ = parts.pop();
+            continue;
+        }
+        parts.push(segment);
     }
-    let mut normalized = PathBuf::from(UNIX_DOUBLE_SLASH_ROOT);
+    build_unix_network_path(prefix.server, prefix.share, &parts)
+}
+
+#[cfg(not(windows))]
+fn normalize_unix_network_path(path: &Path) -> Option<PathBuf> {
+    let prefix = path.to_str().and_then(parse_unix_network_prefix)?;
+    let mut parts = Vec::new();
+    for segment in prefix.tail.split(UNIX_SEPARATOR) {
+        if segment.is_empty() || segment == CUR_DIR_SEGMENT {
+            continue;
+        }
+        if segment == PARENT_DIR_SEGMENT {
+            parts.pop()?;
+            continue;
+        }
+        parts.push(segment);
+    }
+    Some(build_unix_network_path(prefix.server, prefix.share, &parts))
+}
+
+#[cfg(not(windows))]
+fn build_unix_network_path(server: &str, share: &str, parts: &[&str]) -> PathBuf {
+    let mut normalized = PathBuf::from(format!("{UNIX_DOUBLE_SLASH_ROOT}{server}/{share}"));
     for part in parts {
         normalized.push(part);
     }
@@ -158,15 +224,26 @@ pub(super) fn is_host_network_path(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        has_unix_double_slash_root(path) && unix_normal_count(path) >= MIN_UNIX_NETWORK_PARTS
+        path.to_str().and_then(parse_unix_network_prefix).is_some()
     }
 }
 
-#[cfg(not(windows))]
-fn unix_normal_count(path: &Path) -> usize {
-    path.components()
-        .filter(|component| matches!(component, Component::Normal(_)))
-        .count()
+pub(super) fn normalize_host_network_path(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if !is_host_network_path(path) {
+            return None;
+        }
+        let normalized = normalize_lexical(path);
+        if !is_host_network_path(&normalized) {
+            return None;
+        }
+        Some(normalized)
+    }
+    #[cfg(not(windows))]
+    {
+        normalize_unix_network_path(path)
+    }
 }
 
 pub(super) fn relative_path_from_root(root: &Path, target: &Path) -> Option<String> {
@@ -205,7 +282,7 @@ pub(super) fn relative_path_from_root(root: &Path, target: &Path) -> Option<Stri
 }
 
 fn component_keys(path: &Path) -> Vec<String> {
-    let root_key = if has_unix_double_slash_root(path) {
+    let root_key = if has_unix_network_root(path) {
         UNIX_NETWORK_ROOT_KEY
     } else {
         ROOT_COMPONENT_KEY
@@ -229,12 +306,10 @@ fn component_keys(path: &Path) -> Vec<String> {
     keys
 }
 
-fn has_unix_double_slash_root(path: &Path) -> bool {
+fn has_unix_network_root(path: &Path) -> bool {
     #[cfg(not(windows))]
     {
-        path.as_os_str()
-            .as_encoded_bytes()
-            .starts_with(UNIX_DOUBLE_SLASH_ROOT.as_bytes())
+        is_host_network_path(path)
     }
     #[cfg(windows)]
     {

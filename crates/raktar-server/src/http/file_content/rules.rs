@@ -8,8 +8,9 @@ use crate::workspace_folders::AllowedWorkspaceFolders;
 #[cfg(all(windows, test))]
 pub(super) use super::super::file_paths::windows_drive_form;
 use super::super::file_paths::{
-    convert_windows_drive_form, is_absolute_host_path, is_host_network_path, normalize_lexical,
-    normalized_key, path_is_same, path_is_strictly_within, path_is_within, relative_into_folder,
+    convert_windows_drive_form, is_absolute_host_path, is_host_network_path,
+    normalize_host_network_path, normalize_lexical, normalized_key, path_is_same,
+    path_is_strictly_within, path_is_within, relative_into_folder,
 };
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;
@@ -305,19 +306,28 @@ fn plan_network_path(
     folder: &Path,
     reply_path: &str,
 ) -> Result<PathPlan, FileReadFailure> {
-    if !is_request_network_path(folder_text) {
+    let raw_folder = Path::new(folder_text);
+    if !is_valid_host_network_path(raw_folder) || !is_valid_host_network_path(expanded) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    let target = normalize_lexical(expanded);
-    if !is_valid_host_network_path(folder) || !is_valid_host_network_path(&target) {
+    let Some(normalized_folder) = normalize_host_network_path(raw_folder) else {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    };
+    let Some(target) = normalize_host_network_path(expanded) else {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    };
+    if !is_valid_host_network_path(folder)
+        || !is_valid_host_network_path(&normalized_folder)
+        || !is_valid_host_network_path(&target)
+    {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    if !path_is_within(&target, folder) {
+    if !path_is_within(&target, &normalized_folder) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
     Ok(PathPlan {
         target,
-        folder: folder.to_path_buf(),
+        folder: normalized_folder,
         reply_path: reply_path.to_string(),
         is_relative: false,
     })

@@ -72,6 +72,7 @@ jobs:
           fi
           echo "$install_dir" >> "$GITHUB_PATH"
           echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux" >> "$GITHUB_ENV"
+          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
       - name: Check Blood sources
@@ -88,8 +89,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests and two group signal tests.
-          expected_tests=24
+          # Linux runs 22 capture tests, two group signal tests and 45 fake agent tests.
+          expected_tests=69
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -106,6 +107,15 @@ jobs:
             echo "Blood executed $executed tests. The expected number is $expected_tests." >&2
             exit 1
           fi
+      - name: Build and check the fake ACP agent on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -198,6 +208,7 @@ jobs:
           $db = Join-Path $env:RUNNER_TEMP 'blood-db-windows'
           New-Item -ItemType Directory -Path $db | Out-Null
           "BLOOD_DB=$db" >> $env:GITHUB_ENV
+          "BLOOD_CACHE_DIR=$env:RUNNER_TEMP\blood-cache-windows" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
@@ -213,7 +224,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint
-      - name: Run Windows host and portable capture tests
+      - name: Run Windows host and portable tests
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
@@ -230,6 +241,14 @@ jobs:
           }
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
+          Test-BloodPackage raktar_fake_agent 45
+      - name: Build and check the fake ACP agent on Windows
+        working-directory: blood
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

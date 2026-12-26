@@ -1,0 +1,219 @@
+namespace raktar_fake_agent
+
+priv struct Invalid { message: str }
+
+priv struct Context {
+    case_name: str = "",
+    project: str = "",
+    outside: str = "",
+}
+
+const MAX_DELAY_MS: u64 = 604_800_000
+const MAX_COPIES: u64 = 1_000_000
+const MAX_EXIT: u64 = 255
+const LINE_LIMIT: u64 = 16_777_216
+const MAX_OUTPUT: u64 = 2 * LINE_LIMIT
+const TEST_ENV_PREFIX: str = "RAKTAR_FAKE_AGENT_TEST_"
+
+priv fn invalid(message: str) -> Invalid { Invalid { message: message.clone() } }
+
+priv fn parse_json(text: str) -> std.json.Value fails { Invalid } {
+    try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => fail invalid("Expected a JSON value"),
+    }
+}
+
+priv fn has(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(part) { return part.to_owned() }
+    .Null
+}
+
+priv fn string(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(part) { return part.as_str() ?? "" }
+    ""
+}
+
+priv fn flag(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(part) && part.as_bool() == .Some(true)
+}
+
+priv fn number(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    if v.get_view(key) is .Some(part) { return part.as_u64() ?? fallback }
+    fallback
+}
+
+priv fn check_number(v: std.json.Value, key: str, low: u64, high: u64) fails { Invalid } {
+    if v.get_view(key) is .Some(part) {
+        if part.as_u64() is .Some(n) && n >= low && n <= high { return }
+        fail invalid("Invalid number for $key")
+    }
+}
+
+priv fn check_keys(value: std.json.Value, allowed: [str]) fails { Invalid } {
+    let .Object { keys, .. } = value else { fail invalid("Expected an object") }
+    for key in keys.view_of() {
+        let known = false
+        for name in allowed {
+            if key == name { known = true }
+        }
+        if !known { fail invalid("Unknown script field") }
+    }
+}
+
+priv fn check_on(step: std.json.Value) fails { Invalid } {
+    let .Some(branches) = step.get_view("on") else { return }
+    let .Object { keys, values } = branches else { fail invalid("Expected outcome branches") }
+    if !has(step, "method") || field(step, "wait").as_bool() == .Some(false) {
+        fail invalid("Outcome branches need a waiting request")
+    }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key != "selected" && key != "cancelled" && key != "error" && !key.starts_with("option:") {
+            fail invalid("Invalid outcome branch")
+        }
+        check_steps(values[i])?
+    }
+}
+
+priv fn check_action(step: std.json.Value) fails { Invalid } {
+    let count: u64 = 0
+    for key in ["text", "thought", "update", "method", "stderr", "lineBytes", "exit", "waitForCancel"] {
+        if has(step, key) { count += 1 }
+    }
+    if count > 1 || (count == 0 && !has(step, "delayMs")) {
+        fail invalid("Use one action per step")
+    }
+    for key in ["text", "thought", "method", "stderr", "partial"] {
+        if step.get_view(key) is .Some(v) && !v.is_str() { fail invalid("Expected text for $key") }
+    }
+    if has(step, "waitForCancel") && !flag(step, "waitForCancel") { fail invalid("Invalid wait") }
+    if has(step, "partial") && !has(step, "exit") { fail invalid("A partial line needs an exit") }
+    let tail = string(step, "partial")
+    if tail.contains("\n") || tail.contains("\r") { fail invalid("Expected an unfinished line") }
+    if has(step, "method") && string(step, "method").is_empty() { fail invalid("Expected a method") }
+    if step.get_view("id") is .Some(id) && !valid_id(id) { fail invalid("Invalid request id") }
+    if step.get_view("wait") is .Some(wait) && !wait.is_bool() { fail invalid("Invalid wait flag") }
+    if !has(step, "method") && (has(step, "params") || has(step, "id") || has(step, "wait")) {
+        fail invalid("A raw message needs a method")
+    }
+    if string(step, "method") != PERMISSION_METHOD && !has(step, "id") &&
+        (flag(step, "wait") || has(step, "on")) {
+        fail invalid("A notification cannot wait for a reply")
+    }
+}
+
+priv fn check_steps(steps: std.json.Value) fails { Invalid } {
+    let .List { items } = steps else { fail invalid("Expected a step list") }
+    for step in items.view_of() {
+        check_keys(step, ["method", "params", "id", "wait", "on", "times", "expect", "card",
+            "text", "thought", "update", "delayMs", "waitForCancel", "stderr", "lineBytes", "exit", "partial"])?
+        check_number(step, "delayMs", 0, MAX_DELAY_MS)?
+        check_number(step, "times", 1, MAX_COPIES)?
+        check_number(step, "lineBytes", MIN_LINE, MAX_OUTPUT)?
+        check_number(step, "exit", 0, MAX_EXIT)?
+        check_action(step)?
+        check_on(step)?
+    }
+}
+
+priv fn check_call(call: std.json.Value) fails { Invalid } {
+    check_keys(call, ["messages", "after", "result", "error", "stopReason", "silent", "ignoreCancel"])?
+    for key in ["messages", "after"] {
+        if call.get_view(key) is .Some(steps) { check_steps(steps)? }
+    }
+    for key in ["silent", "ignoreCancel"] {
+        if call.get_view(key) is .Some(v) && !v.is_bool() { fail invalid("Expected a flag for $key") }
+    }
+    let replies: u64 = 0
+    for key in ["result", "error", "stopReason"] {
+        if has(call, key) { replies += 1 }
+    }
+    if replies > 1 || (replies > 0 && flag(call, "silent")) { fail invalid("Conflicting replies") }
+    if call.get_view("error") is .Some(error) {
+        if field(error, "code").as_i64() is .None || !field(error, "message").is_str() {
+            fail invalid("An error needs an integer code and a message")
+        }
+    }
+    if has(call, "stopReason") {
+        match string(call, "stopReason") {
+            "end_turn" | "cancelled" | "max_tokens" | "max_turn_requests" | "refusal" => (),
+            _ => fail invalid("Invalid stop reason"),
+        }
+    }
+}
+
+priv fn check_series(series: std.json.Value) fails { Invalid } {
+    if series is .List { items } {
+        if items.len() == 0 { fail invalid("Expected one or more calls") }
+        for call in items.view_of() { check_call(call)? }
+    } else { check_call(series)? }
+}
+
+priv fn test_variable(key: str) -> bool {
+    if !key.starts_with(TEST_ENV_PREFIX) || key.len() <= TEST_ENV_PREFIX.len() { return false }
+    for i in TEST_ENV_PREFIX.len()..key.len() {
+        let c = key.byte(i)
+        if c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn validate(script_value: std.json.Value) fails { Invalid } {
+    // Case descriptions and filesystem preparation belong to the client test.
+    check_keys(script_value, ["calls", "turns", "startup", "logStartup", "logEnv",
+        "name", "rules", "mode", "make", "system"])?
+    if script_value.get_view("calls") is .Some(calls) {
+        let .Object { values, .. } = calls else { fail invalid("Expected a method table") }
+        for entry in values.view_of() { check_series(entry)? }
+        if has(calls, "session/prompt") && has(script_value, "turns") {
+            fail invalid("Define prompt calls or turns once")
+        }
+    }
+    if script_value.get_view("turns") is .Some(turns) {
+        if !turns.is_array() { fail invalid("Expected a turn list") }
+        check_series(turns)?
+    }
+    if script_value.get_view("startup") is .Some(startup) { check_steps(startup)? }
+    if script_value.get_view("logStartup") is .Some(log) && !log.is_bool() {
+        fail invalid("Expected a startup log flag")
+    }
+    if script_value.get_view("logEnv") is .Some(names) {
+        let .List { items } = names else { fail invalid("Expected test variable names") }
+        for name in items.view_of() {
+            if !(name.as_str() is .Some(key) && test_variable(key)) {
+                fail invalid("Use only test variables in the startup log")
+            }
+        }
+    }
+}
+
+priv fn choose_case(root: std.json.Value, name: str) -> std.json.Value fails { Invalid } {
+    if field(root, "form").as_u64() != .Some(1) { fail invalid("Expected case form 1") }
+    if root.get_view("cases") is .Some(cases) && cases is .List { items } {
+        for entry in items.view_of() {
+            if string(entry, "name") == name { return entry.clone() }
+        }
+    }
+    fail invalid("Unknown approval case")
+}
+
+priv fn parse_script(text: str, context: Context) -> Peer fails { Invalid } {
+    let root = parse_json(text)?
+    let selected = if context.case_name.is_empty() { move root } else { choose_case(root, context.case_name)? }
+    validate(selected)?
+    let peer = Peer {
+        script: move selected,
+        project: context.project.clone(),
+        outside: context.outside.clone(),
+    }
+    let startup = field(peer.script, "startup")
+    peer.schedule(startup)
+    peer
+}

@@ -1,0 +1,123 @@
+namespace raktar_fake_agent
+
+test "fake_pre_reply_updates_cover_startup_and_setup_methods" {
+    let peer = preset("pre-reply")?
+    for method in [NEW_REQUEST, LOAD, RESUME, CONFIG, MODE] {
+        let mode = exchange(mut peer, method)?.get("params")?
+        let session = if method == NEW_REQUEST { "s" } else { "old" }
+        assert mode.get("sessionId")?.as_str() == .Some(session.clone())
+        assert mode.get("update")?.get("sessionUpdate")?.as_str() == .Some("current_mode_update")
+        let choices = take_frame(mut peer)?.get("params")?
+        assert choices.get("sessionId")?.as_str() == .Some(session.clone())
+        let update = choices.get("update")?
+        assert update.get("sessionUpdate")?.as_str() == .Some("config_option_update")
+        assert update.get("configOptions")?.at(0)?.get("category")?.as_str() == .Some("model")
+        assert take_frame(mut peer)?.get("result")?.is_object()
+        assert peer.next()? is .Read
+    }
+}
+
+test "fake_legacy_choices_do_not_include_config_options" {
+    let peer = preset("legacy")?
+    let session = exchange(mut peer, NEW_REQUEST)?.get("result")?
+    assert session.get_view("configOptions") is .None
+    assert session.get("models")?.get("availableModels")?.len() == 2
+    assert session.get("modes")?.get("availableModes")?.len() >= 2
+    assert exchange(mut peer, MODE)?.get("result")?.is_object()
+    let none = preset("no-models")?
+    let empty = exchange(mut none, NEW_REQUEST)?.get("result")?
+    assert empty.get_view("models") is .None && empty.get_view("configOptions") is .None
+}
+
+test "fake_no_reactivation_and_no_mcp_capabilities" {
+    let peer = preset("minimal")?
+    let result = exchange(mut peer, INIT_REQUEST)?.get("result")?
+    assert result.get("agentCapabilities")?.len() == 0
+    assert exchange(mut peer, NEW_REQUEST)?.get("result")?.get("sessionId")?.as_str() == .Some("s")
+}
+
+test "fake_scripted_slow_exit_follows_a_complete_prompt_reply" {
+    let peer = preset("slow-exit")?
+    peer.receive(PROMPT)?
+    check_stop(mut peer, "end_turn")?
+    assert peer.next()? is .Delay(ms) && ms > 5000
+    assert peer.next()? is .Exit { code: 0, .. }
+}
+
+test "fake_approval_can_offer_only_allow_always" {
+    let peer = preset("partial-options")?
+    let options = exchange(mut peer, PROMPT)?.get("params")?.get("options")?
+    assert options.len() == 1
+    assert options.at(0)?.get("kind")?.as_str() == .Some("allow_always")
+    assert peer.next()? is .Read
+    peer.receive(NO_CHOICE)?
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_marks_escape_quotes_and_leave_inserted_marks_literal" {
+    let peer = script(r#"{"turns":[{"messages":[{"text":"{project} {session} {n}"}]}]}"#)?
+    peer.receive(r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"C:\\\"{session}\\水"}}"#)?
+    assert take_frame(mut peer)?.get("result")?.is_object()
+    let request = r#"{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"line\n{n}"}}"#
+    let params = exchange(mut peer, request)?.get("params")?
+    assert params.get("sessionId")?.as_str() == .Some("line\n{n}")
+    let text = params.get("update")?.get("content")?.get("text")?
+    assert text.as_str() == .Some("C:\\\"{session}\\水 line\n{n} 1")
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_sized_output_is_a_complete_single_line_update" {
+    provide { std.sys.Stdio.Capture } {
+        let peer = preset("basic")?
+        let bytes: u64 = 35_123
+        sized_update(peer, bytes)?
+        let raw = std.sys.Stdio.Capture.stdout_text()?
+        assert raw.len() == bytes + 1 && raw.ends_with("\n")
+        assert raw.lines().len() == 1
+        let update = std.json.Value.parse(raw)?.get("params")?.get("update")?
+        assert update.get("sessionUpdate")?.as_str() == .Some("agent_message_chunk")
+        let text = update.get("content")?.get("text")?.as_str() ?? ""
+        assert text.len() > bytes - MIN_LINE && text == "x".repeat(text.len())
+    }
+}
+
+test "fake_waiting_prompt_rejects_a_second_prompt_and_preserves_cancellation" {
+    let peer = preset("wait")?
+    peer.receive(PROMPT)?
+    assert peer.next()? is .Read
+    let other = r#"{"jsonrpc":"2.0","id":35,"method":"session/prompt","params":{"sessionId":"s"}}"#
+    let error = exchange(mut peer, other)?
+    assert error.get("id")?.as_u64() == .Some(35) && error.get("error")?.is_object()
+    assert peer.next()? is .Read
+    peer.receive(CANCEL)?
+    check_stop(mut peer, "cancelled")?
+}
+
+test "fake_invalid_notification_controls_and_unsafe_log_names_fail_early" {
+    for bad in [
+        r#"{"startup":[{"method":"session/update","on":{"error":[]}}]}"#,
+        r#"{"startup":[{"method":"other","wait":true}]}"#,
+        r#"{"turns":[{"messages":[{"exit":6,"partial":"bad\nline"}]}]}"#,
+        r#"{"logStartup":true,"logEnv":["PATH"]}"#,
+        r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_A=B"]}"#,
+        r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_"]}"#
+    ] {
+        assert (try script(bad)) is .Err(_)
+    }
+}
+
+test "fake_invalid_approval_replies_cannot_release_a_pending_request" {
+    let peer = preset("approval")?
+    assert exchange(mut peer, PROMPT)?.get("method")?.as_str() == .Some("session/request_permission")
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":"permission-1","result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"selected"}}}"#,
+        r#"{"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"unexpected"}}}"#,
+        r#"{"jsonrpc":"2.0","id":"permission-1","result":{},"error":{}}"#
+    ] {
+        peer.receive(bad)?
+        assert peer.next()? is .Read
+    }
+    assert exchange(mut peer, SELECTED)?.encode().contains("allowed")
+    check_stop(mut peer, "end_turn")?
+}

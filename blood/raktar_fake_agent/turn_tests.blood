@@ -1,0 +1,262 @@
+namespace raktar_fake_agent
+
+const CANCEL: str = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#
+const SELECTED: str = r#"{"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}"#
+const DECLINED: str = r#"{"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"selected","optionId":"reject"}}}"#
+const NO_CHOICE: str = r#"{"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"cancelled"}}}"#
+const FAILED: str = r#"{"jsonrpc":"2.0","id":"permission-1","error":{"code":-32602,"message":"Invalid request"}}"#
+
+priv fn check_stop(mut peer: Peer, reason: str) fails { Invalid, std.json.Bad, std.NotFound } {
+    let reply = take_frame(mut peer)?
+    assert reply.get("id")?.as_u64() == .Some(42)
+    assert reply.get("result")?.get("stopReason")?.as_str() == .Some(reason.clone())
+}
+
+test "fake_stream_sends_thought_text_markdown_and_non_text_in_order" {
+    let peer = preset("stream")?
+    peer.receive(PROMPT)?
+    let thought = take_frame(mut peer)?.get("params")?.get("update")?
+    assert thought.get("sessionUpdate")?.as_str() == .Some("agent_thought_chunk")
+    let one = take_frame(mut peer)?.get("params")?.get("update")?
+    assert one.get("sessionUpdate")?.as_str() == .Some("agent_message_chunk")
+    assert one.get("content")?.get("text")?.encode().contains("\\n\\n")
+    assert peer.next()? is .Delay(ms) && ms >= 400
+    let two = take_frame(mut peer)?.get("params")?.get("update")?
+    assert two.get("content")?.get("text")?.encode().contains("##")
+    let block = take_frame(mut peer)?.get("params")?.get("update")?
+    assert block.get("content")?.get("type")?.as_str() == .Some("resource_link")
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_tools_cover_command_file_read_fetch_generic_and_mcp_calls" {
+    let peer = preset("tools")?
+    peer.receive(PROMPT)?
+    for kind in ["execute", "edit", "delete", "move", "read", "search", "fetch", "other", "other"] {
+        let start = take_frame(mut peer)?.get("params")?.get("update")?
+        assert start.get("sessionUpdate")?.as_str() == .Some("tool_call")
+        assert start.get("kind")?.as_str() == .Some(kind.clone())
+        assert start.get("rawInput")?.is_object()
+        if kind == "execute" { assert start.get("rawInput")?.get("command")?.is_str() }
+        if kind == "edit" { assert start.get("locations")?.at(0)?.get("path")?.is_str() }
+        let end = take_frame(mut peer)?.get("params")?.get("update")?
+        assert end.get("sessionUpdate")?.as_str() == .Some("tool_call_update")
+        assert end.get("toolCallId")?.as_str() == start.get("toolCallId")?.as_str()
+        assert end.get("status")?.as_str() == .Some("completed")
+        assert end.get_view("rawOutput") is .Some(_)
+        assert end.get("content")?.is_array()
+        if start.get("toolCallId")?.as_str() == .Some("mcp") {
+            assert start.get("name")?.as_str() == .Some("raktar-code.show_thread")
+            assert start.get("_meta")?.is_object()
+            assert end.get("rawOutput")?.get("structuredContent")?.is_object()
+        }
+    }
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_mcp_and_plan_updates_preserve_tool_data_and_ordered_step_status" {
+    let peer = preset("mcp")?
+    let call = exchange(mut peer, PROMPT)?.get("params")?.get("update")?
+    assert call.get("name")?.as_str() == .Some("raktar-code.show_thread")
+    assert call.get("rawInput")?.get("thread_id")?.is_str()
+    assert take_frame(mut peer)?.encode().contains("structuredContent")
+    check_stop(mut peer, "end_turn")?
+    let plan = preset("plan")?
+    let update = exchange(mut plan, PROMPT)?.get("params")?.get("update")?
+    assert update.get("sessionUpdate")?.as_str() == .Some("plan")
+    let entries = update.get("entries")?
+    assert entries.at(0)?.get("status")?.as_str() == .Some("completed")
+    assert entries.at(1)?.get("status")?.as_str() == .Some("in_progress")
+    assert entries.at(2)?.get("status")?.as_str() == .Some("pending")
+    check_stop(mut plan, "end_turn")?
+}
+
+test "fake_malformed_update_between_chunks_leaves_the_turn_open" {
+    let peer = preset("malformed-update")?
+    assert exchange(mut peer, PROMPT)?.encode().contains("before")
+    let bad = take_frame(mut peer)?
+    assert bad.get("method")?.as_str() == .Some("session/update")
+    assert !bad.get("params")?.get("update")?.is_object()
+    assert take_frame(mut peer)?.encode().contains("after")
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_prompt_presets_cover_each_stop_reason_and_error_data" {
+    for reason in ["cancelled", "max_tokens", "max_turn_requests", "refusal"] {
+        let peer = preset(reason)?
+        peer.receive(PROMPT)?
+        check_stop(mut peer, reason)?
+    }
+    let error = preset("prompt-error")?
+    let reply = exchange(mut error, PROMPT)?.get("error")?
+    assert reply.get("code")?.as_i64() is .Some(_)
+    assert reply.get("message")?.is_str() && reply.get_view("data") is .Some(_)
+}
+
+test "fake_turn_series_escapes_multiline_text_and_sends_post_turn_messages" {
+    let peer = script("""
+        {"turns":[
+          {
+            "messages":[{"text":"水\\n\\"one\\""},{"thought":"why","delayMs":12}],
+            "stopReason":"refusal",
+            "after":[{"method":"test/other","params":{"v":false}}]
+          },
+          {"error":{"code":-8,"message":"bad\\nline","data":{"field":true}}}
+        ]}
+        """)?
+    let chunk = exchange(mut peer, PROMPT)?.get("params")?.get("update")?
+    assert chunk.get("content")?.get("text")?.as_str() == .Some("水\n\"one\"")
+    assert peer.next()? is .Delay(12)
+    assert take_frame(mut peer)?.encode().contains("agent_thought_chunk")
+    check_stop(mut peer, "refusal")?
+    assert take_frame(mut peer)?.get("method")?.as_str() == .Some("test/other")
+    let error = exchange(mut peer, PROMPT)?.get("error")?
+    assert error.get("message")?.as_str() == .Some("bad\nline")
+    assert error.get("data")?.get("field")?.as_bool() == .Some(true)
+}
+
+test "fake_permission_waits_for_its_id_and_branches_on_all_outcomes" {
+    for answer in [SELECTED, DECLINED, NO_CHOICE, FAILED] {
+        let peer = preset("approval")?
+        let ask = exchange(mut peer, PROMPT)?
+        assert ask.get("id")?.as_str() == .Some("permission-1")
+        assert ask.get("method")?.as_str() == .Some("session/request_permission")
+        let params = ask.get("params")?
+        assert params.get("toolCall")?.get("kind")?.as_str() == .Some("execute")
+        let options = params.get("options")?
+        for kind in ["allow_once", "allow_always", "reject_once", "reject_always"] {
+            assert options.encode().contains(kind)
+        }
+        assert peer.next()? is .Read
+        peer.receive(r#"{"jsonrpc":"2.0","id":"unrelated","result":{}}"#)?
+        assert peer.next()? is .Read
+        let follow = exchange(mut peer, answer)?.get("params")?.get("update")?
+        let text = follow.get("content")?.get("text")?.as_str()
+        if answer == SELECTED { assert text == .Some("allowed") }
+        if answer == DECLINED { assert text == .Some("rejected") }
+        if answer == NO_CHOICE { assert text == .Some("cancelled") }
+        if answer == FAILED { assert text == .Some("error") }
+        check_stop(mut peer, "end_turn")?
+    }
+}
+
+test "fake_raw_permission_waits_for_explicit_integer_id_and_partial_options" {
+    let peer = script("""
+        {"turns":[{"messages":[{
+          "method":"session/request_permission","id":7,
+          "params":{
+            "sessionId":"{session}", "toolCall":{"toolCallId":"x"},
+            "options":[{"optionId":"a","kind":"allow_always"}]
+          },
+          "on":{"selected":[{"text":"go"}]}
+        }]}]}
+        """)?
+    let ask = exchange(mut peer, PROMPT)?
+    assert ask.get("id")?.as_u64() == .Some(7)
+    assert ask.get("params")?.get("options")?.len() == 1
+    peer.receive(r#"{"jsonrpc":"2.0","id":"7","result":{"outcome":{"outcome":"selected","optionId":"a"}}}"#)?
+    assert peer.next()? is .Read
+    peer.receive(r#"{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"a"}}}"#)?
+    assert take_frame(mut peer)?.encode().contains("go")
+    check_stop(mut peer, "end_turn")?
+}
+
+test "fake_pending_and_unrelated_session_permissions" {
+    let pending = preset("pending-approval")?
+    assert exchange(mut pending, PROMPT)?.get("method")?.as_str() == .Some("session/request_permission")
+    check_stop(mut pending, "end_turn")?
+    pending.receive(NO_CHOICE)?
+    assert pending.next()? is .Read
+    let other = preset("wrong-session")?
+    assert exchange(mut other, PROMPT)?.get("params")?.get("sessionId")?.as_str() != .Some("s")
+    other.receive(NO_CHOICE)?
+    check_stop(mut other, "end_turn")?
+    let empty = preset("empty-options")?
+    assert exchange(mut empty, PROMPT)?.get("params")?.get("options")?.len() == 0
+    empty.receive(NO_CHOICE)?
+    check_stop(mut empty, "end_turn")?
+}
+
+test "fake_case_selection_repeats_marks_and_keeps_bad_params_in_after" {
+    let fixture = """
+        {"form":1,"cases":[
+          {"name":"other","turns":[{}]},
+          {"name":"selected","mode":"ask-first","turns":[
+            {
+              "messages":[{"method":"session/update","times":2,"params":{
+                "sessionId":"{session}",
+                "update":{
+                  "toolCallId":"{n}", "path":"{project}/a", "to":"{outside-no-drive}/x",
+                  "from":"{project-no-drive}", "other":"{outside}"
+                }
+              }}],
+              "after":[{"method":"session/request_permission","params":{"sessionId":7,"options":[]},"expect":"error"}]
+            },
+            {"messages":[{"text":"second"}]}
+          ]}
+        ]}
+        """
+    let context = Context { case_name: "selected", project: "C:\\work", outside: "D:\\out" }
+    let peer = parse_script(fixture, context)?
+    peer.receive(PROMPT)?
+    for copy in ["1", "2"] {
+        let params = take_frame(mut peer)?.get("params")?
+        assert params.get("sessionId")?.as_str() == .Some("s")
+        let update = params.get("update")?
+        assert update.get("toolCallId")?.as_str() == .Some(copy.clone())
+        assert update.get("path")?.as_str() == .Some("C:\\work/a")
+        assert update.get("to")?.as_str() == .Some("\\out/x")
+        assert update.get("from")?.as_str() == .Some("\\work")
+        assert update.get("other")?.as_str() == .Some("D:\\out")
+    }
+    check_stop(mut peer, "end_turn")?
+    let after = take_frame(mut peer)?
+    assert after.get("params")?.get("sessionId")?.as_u64() == .Some(7)
+    assert after.get_view("expect") is .None
+    peer.receive(FAILED)?
+    assert exchange(mut peer, PROMPT)?.encode().contains("second")
+    check_stop(mut peer, "end_turn")?
+    assert (try parse_script(fixture, Context { case_name: "missing" })) is .Err(_)
+}
+
+test "fake_cancel_interrupts_a_wait_a_delay_and_an_open_permission" {
+    for name in ["wait", "approval", "stream"] {
+        let peer = preset(name)?
+        peer.receive(PROMPT)?
+        if name == "approval" { assert peer.next()? is .Line(_) }
+        if name == "stream" {
+            assert peer.next()? is .Line(_)
+            assert peer.next()? is .Line(_)
+            assert peer.next()? is .Delay(_)
+        } else { assert peer.next()? is .Read }
+        peer.receive(CANCEL)?
+        check_stop(mut peer, "cancelled")?
+        peer.receive(SELECTED)?
+        assert peer.next()? is .Read
+    }
+}
+
+test "fake_cancel_respects_the_session_and_the_ignore_flag" {
+    let peer = preset("wait")?
+    peer.receive(PROMPT)?
+    assert peer.next()? is .Read
+    peer.receive(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"other"}}"#)?
+    assert peer.next()? is .Read
+    peer.receive(CANCEL)?
+    check_stop(mut peer, "cancelled")?
+    let stubborn = preset("ignore-cancel")?
+    stubborn.receive(PROMPT)?
+    assert stubborn.next()? is .Read
+    stubborn.receive(CANCEL)?
+    assert stubborn.next()? is .Read
+}
+
+test "fake_cancel_discards_delayed_branches_and_keeps_the_next_turn" {
+    let peer = script(r#"{"turns":[{"messages":[{"delayMs":5000,"text":"late"}],"after":[{"text":"stale"}]},{"messages":[{"text":"next"}]}]}"#)?
+    peer.receive(PROMPT)?
+    assert peer.next()? is .Delay(5000)
+    peer.receive(CANCEL)?
+    check_stop(mut peer, "cancelled")?
+    assert peer.next()? is .Read
+    assert exchange(mut peer, PROMPT)?.encode().contains("next")
+    check_stop(mut peer, "end_turn")?
+}

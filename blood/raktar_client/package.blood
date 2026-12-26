@@ -1,0 +1,16 @@
+Package {
+    name: "raktar_client"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: []
+    deps: [
+        Dep { name: "raktar_messages", caps: [] }
+        Dep { name: "raktar_wire", caps: [] }
+        Dep { name: "raktar_addresses", caps: [] }
+        Dep { name: "raktar_crypto", caps: [.Fs] }
+        Dep { name: "raktar_device", caps: [.Fs, .Random, .Process], allow_ffi: true }
+        Dep { name: "raktar_transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {}
+}

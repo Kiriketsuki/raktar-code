@@ -1,0 +1,76 @@
+namespace raktar_client
+
+priv fn remote_id(client: Supervisor) -> str fails { Failure } {
+    let .Some(entry) = client.entry else { fail .InvalidRequest }
+    entry.environment_id.clone()
+}
+
+priv fn refresh_from(mut client: Supervisor, saved: raktar_device.EnvironmentStore) fails { Failure } {
+    let .Some(entry) = find_entry(saved, remote_id(client)?) else { fail .Cancelled }
+    client.refresh(entry)?
+}
+
+pub fn Supervisor.reload(mut client: Supervisor)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let saved = load_store(client.store)?
+    refresh_from(mut client, saved)?
+}
+
+pub fn Supervisor.set_enabled(mut client: Supervisor, enabled: bool)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let current = load_store(client.store)?
+    let .Ok(saved) = try current.set_enabled(id, enabled) else { fail .Storage }
+    refresh_from(mut client, saved)?
+}
+
+pub fn Supervisor.reorder(mut client: Supervisor, order: [str])
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let current = load_store(client.store)?
+    let .Ok(saved) = try current.reorder_routes(id, order) else { fail .Storage }
+    refresh_from(mut client, saved)?
+}
+
+priv fn own_end(mut client: Supervisor, now: Time) -> Option<HttpJob>
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if client.state != .Connected { return .None }
+    let .Some(token) = client.token else { return .None }
+    let call = post(END_PATH, "{}", MANAGE_MS)?
+    let request = prepare(client.store, client.base, call, .Remote(token.value.clone()), now.seconds)?
+    .Some(HttpJob { id: next_id(mut client), name: call.name, command_id: .None, request })
+}
+
+priv fn removed(mut client: Supervisor, move farewell: Option<HttpJob>) {
+    reset_connection(mut client, false)
+    client.farewell = move farewell
+    client.state = .NotConnected
+    client.reason = .None
+    client.entry = .None
+    client.identity = .None
+    client.base = ""
+    client.streams = Streams {}
+    client.results = []
+    client.refused_routes = Set.new<str>()
+    client.denied = []
+}
+
+pub fn Supervisor.forget(mut client: Supervisor, now: Time)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let current = load_store(client.store)?
+    let farewell = own_end(mut client, now)?
+    if (try current.remove_environment(id)) is .Err(_) { fail .Storage }
+    removed(mut client, move farewell)
+}
+
+pub fn Supervisor.remove_route(mut client: Supervisor, route: str, now: Time)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let current = load_store(client.store)?
+    let .Some(entry) = find_entry(current, id) else { fail .Cancelled }
+    let .Ok(next) = try entry.remove_route(route) else { fail .InvalidRequest }
+    if next.is_none() { return client.forget(now)? }
+    let .Ok(saved) = try current.remove_route(id, route) else { fail .Storage }
+    refresh_from(mut client, saved)?
+}

@@ -1,0 +1,244 @@
+namespace raktar_client
+
+priv const SECOND_MS: u64 = 1000
+priv const REMOTE_MS: u64 = raktar_wire.REMOTE_ACCESS_TIMEOUT_SECONDS * SECOND_MS
+priv const MANAGE_MS: u64 = raktar_wire.ACCESS_MANAGEMENT_TIMEOUT_SECONDS * SECOND_MS
+priv const OWN_MS: u64 = raktar_wire.OWN_SESSION_READ_INITIAL_TIMEOUT_SECONDS * SECOND_MS
+priv const MAX_OWN_MS: u64 = raktar_wire.OWN_SESSION_READ_MAX_TIMEOUT_SECONDS * SECOND_MS
+priv const CARD_PATH: str = "/v1/environment/card"
+priv const START_PATH: str = "/v1/session/start"
+priv const REMOTE_PATH: str = "/v1/session/remote-start"
+priv const RENEW_PATH: str = "/v1/session/renew"
+priv const PASS_PATH: str = "/v1/session/pass"
+priv const OWN_PATH: str = "/v1/session/own"
+priv const END_PATH: str = "/v1/session/end"
+priv const COMMAND_PATH: str = "/v1/commands"
+priv const OK: u16 = 200
+priv const UNAUTHORIZED: u16 = 401
+priv const CONFLICT: u16 = 409
+priv const TOO_LARGE: u16 = 413
+priv const UPGRADE_REQUIRED: u16 = 426
+priv const SERVER_ERROR: u16 = 500
+priv const UNAVAILABLE: u16 = 503
+
+priv struct Request {
+    route: raktar_wire.Route
+    target: str
+    name: str
+    scope: Option<raktar_wire.Scope>
+    timeout: u64
+    body: str = ""
+    id: Option<str> = .None
+}
+
+priv fn request_for(method: str, target: str, timeout: u64) -> Request fails { Failure } {
+    let .Ok(route) = try raktar_wire.match_route(method, target) else { fail .InvalidRequest }
+    if route.route is .Unknown | .Socket { fail .InvalidRequest }
+    Request {
+        route: route.route, target: target.clone(), name: route.operation,
+        scope: route.required_scope, timeout,
+    }
+}
+
+priv fn get(target: str, timeout: u64) -> Request fails { Failure } {
+    request_for("GET", target, timeout)?
+}
+
+priv fn with_body(move request: Request, payload: str) -> Request fails { Failure } {
+    let envelope = raktar_wire.Envelope {
+        kind: .Command, id: request.id.clone(), name: request.name.clone(), payload: payload.clone(),
+    }
+    request.body = try { raktar_wire.encode_envelope(envelope, .HttpRequest)? } catch {
+        error => if error.tag is .PayloadTooLarge { fail .TooLarge } else { fail .InvalidRequest }
+    }
+    request
+}
+
+priv fn post(target: str, payload: str, timeout: u64) -> Request fails { Failure } {
+    let request = request_for("POST", target, timeout)?
+    if request.route is .Commands { fail .InvalidRequest }
+    with_body(move request, payload)?
+}
+
+// The caller gets stable reasons. A peer cannot put credentials into a displayed error message.
+pub struct Refusal {
+    pub reason: Failure
+    pub status: u16 = 0
+    pub tag: Option<raktar_wire.ErrorTag> = .None
+    pub details: raktar_wire.ErrorDetails = raktar_wire.ErrorDetails {}
+    priv renew: bool = false
+}
+
+priv fn wire_reason(error: raktar_wire.ErrorPayload) -> Failure {
+    match error.tag {
+        .VersionUnsupported => .Version,
+        .PayloadTooLarge => .TooLarge,
+        .ScopeDenied => .MissingScope,
+        .InternalError => match error.details.reason ?? "" {
+            r if r == raktar_wire.WINDOW_FULL || r == raktar_wire.SOCKET_WINDOW_FULL => .WindowFull,
+            _ => .Server,
+        },
+        .Unavailable => .Server,
+        .Unauthenticated => match error.details.reason ?? "" {
+            r if r == raktar_wire.PROOF_TIME_WINDOW => .ClockDifference,
+            r if r == raktar_wire.EXPIRED_SESSION => .Expired,
+            r if r == raktar_wire.REVOKED_ACCESS => .Revoked,
+            _ => .Rejected,
+        },
+        .Conflict => match error.details.reason ?? "" {
+            r if r == raktar_wire.TOO_MANY_SOCKETS || r == raktar_wire.TOO_MANY_PASSES => .ConnectionLimit,
+            _ => .InvalidRequest,
+        },
+        _ => .InvalidRequest,
+    }
+}
+
+priv fn refuses_proof(reason: str) -> bool {
+    reason == raktar_wire.PROOF_REQUIRED || reason == raktar_wire.WRONG_PROOF ||
+        reason == raktar_wire.PROOF_REPLAYED || reason == raktar_wire.PROOF_TIME_WINDOW
+}
+
+priv fn public_details(details: raktar_wire.ErrorDetails) -> raktar_wire.ErrorDetails {
+    let .Some(reason) = details.reason else { return details.clone() }
+    if refuses_proof(reason) { return details.clone() }
+    for name in [raktar_wire.TOO_MANY_PASSES, raktar_wire.TOO_MANY_SOCKETS, raktar_wire.WINDOW_FULL,
+        raktar_wire.SOCKET_WINDOW_FULL, raktar_wire.UNKNOWN_THREAD, raktar_wire.INVALID_CURSOR,
+        raktar_wire.BAD_SCOPE, raktar_wire.SCOPE_OUTSIDE_GRANT, raktar_wire.INVALID_INVITATION,
+        raktar_wire.INVALID_SESSION, raktar_wire.EXPIRED_SESSION, raktar_wire.REVOKED_ACCESS, raktar_wire.OWN_SESSION,
+        "folder-not-allowed", "path-outside-folder", "path-resolves-outside-folder", "not-a-file",
+        "unreadable-as-text", "file-access-failed", "invalid-request", "path-outside-repository", "git-error",
+        "index-locked"] {
+        if reason == name { return details.clone() }
+    }
+    raktar_wire.ErrorDetails { reason: .None, ..details.clone() }
+}
+
+priv fn refusal(error: raktar_wire.ErrorPayload, status: u16) -> Refusal {
+    let reason = wire_reason(error)
+    let renew = error.tag is .Unauthenticated && reason != .Revoked && !refuses_proof(error.details.reason ?? "")
+    Refusal { reason, status, tag: .Some(error.tag), details: public_details(error.details), renew }
+}
+
+priv fn malformed(status: u16) -> Refusal {
+    let reason: Failure = if status >= SERVER_ERROR { .Server } else { .InvalidReply }
+    Refusal { status, reason }
+}
+
+priv fn read_reply(request: Request, status: u16, bytes: [u8]) -> str fails { Refusal } {
+    if status == UPGRADE_REQUIRED { fail Refusal { reason: .Version, status } }
+    if status == TOO_LARGE { fail Refusal { reason: .TooLarge, status } }
+    let frame = try { raktar_wire.decode_envelope(bytes, .HttpReply)? } catch {
+        error => {
+            if error.tag is .VersionUnsupported | .PayloadTooLarge { fail refusal(error, status) }
+            fail malformed(status)
+        }
+    }
+    if frame.id != request.id || frame.name != request.name { fail malformed(status) }
+    if frame.kind is .Error {
+        let .Ok(error) = try raktar_wire.ErrorPayload.decode(frame.payload) else { fail malformed(status) }
+        if error.tag.http_status() != status.to_u64() { fail malformed(status) }
+        fail refusal(error, status)
+    }
+    if status != OK || frame.kind != .Reply { fail malformed(status) }
+    frame.payload
+}
+
+priv fn record<T: std.Json>(text: str) -> T fails { Failure } {
+    let reader = std.json.Pull.with_surrogates(text, .Reject)
+    let .Ok(value) = try reader.decode<T>() else { fail .InvalidReply }
+    if !reader.at_end() { fail .InvalidReply }
+    value
+}
+
+@derive(std.Json)
+pub struct Platform {
+    pub os: str
+    pub architecture: str
+    pub machine_kind: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Profile {
+    pub environment_id: str
+    pub display_name: str
+    pub platform: Platform
+    pub server_version: str
+    pub protocol_version: u64
+    pub migration_head: Option<i64> = .None
+    pub always_on: Option<bool> = .None
+    @std.Json(raw: true)
+    pub capabilities: str
+}
+
+priv fn profile(text: str, expected: Option<str>) -> Profile fails { Failure } {
+    let item = record<Profile>(text)?
+    if item.protocol_version != raktar_wire.PROTOCOL_VERSION { fail .Version }
+    let .Ok(id) = try raktar_wire.validate_id(item.environment_id) else { fail .InvalidReply }
+    if id != item.environment_id || !item.capabilities.starts_with("{") { fail .InvalidReply }
+    if item.display_name.trim_view().is_empty() || item.server_version.trim_view().is_empty() ||
+        item.platform.os.trim_view().is_empty() || item.platform.architecture.trim_view().is_empty() {
+        fail .InvalidReply
+    }
+    if expected is .Some(other) && id != other { fail .Mismatch }
+    item
+}
+
+@derive(std.Json)
+priv struct Grant {
+    session_token: str
+    scopes: Vec<raktar_wire.Scope>
+    expires_at: Option<i64> = .None
+    token_expires_at: Option<i64> = .None
+}
+
+priv struct Token { value: str, expires: i64 }
+
+priv fn valid_secret(text: str) -> bool {
+    if text.is_empty() { return false }
+    for c in text.chars() { if c < 0x21 || c > 0x7e { return false } }
+    true
+}
+
+priv fn decode_token(text: str, remote: bool, now: i64) -> Token fails { Failure } {
+    let grant = record<Grant>(text)?
+    let expiry = if remote { grant.token_expires_at } else { grant.expires_at }
+    let .Some(expires) = expiry else { fail .InvalidReply }
+    if expires <= now { fail .Expired }
+    if !valid_secret(grant.session_token) { fail .InvalidReply }
+    Token { value: grant.session_token, expires }
+}
+
+@derive(std.Json)
+priv struct Pass { pass: str, expires_at: i64 }
+
+priv fn decode_pass(text: str, now: i64) -> str fails { Failure } {
+    let value = record<Pass>(text)?
+    if value.expires_at <= now { fail .Expired }
+    if value.pass.is_empty() { fail .InvalidReply }
+    value.pass
+}
+
+@derive(std.Json)
+priv struct OwnReply {
+    authenticated: bool
+    access_session_id: Option<str> = .None
+    scopes: Option<Vec<raktar_wire.Scope>> = .None
+    token_expires_at: Option<i64> = .None
+}
+
+pub struct Session {
+    pub access_session_id: str
+    pub scopes: Vec<raktar_wire.Scope>
+    pub token_expires_at: i64
+}
+
+priv fn own_session(text: str) -> Session fails { Failure } {
+    let reply = record<OwnReply>(text)?
+    if !reply.authenticated { fail .Rejected }
+    let .Some(id) = reply.access_session_id else { fail .InvalidReply }
+    let .Some(scopes) = reply.scopes else { fail .InvalidReply }
+    let .Some(expires) = reply.token_expires_at else { fail .InvalidReply }
+    if (try raktar_wire.validate_id(id)) is .Err(_) { fail .InvalidReply }
+    if !raktar_wire.has_scope(scopes, .StateRead) { fail .MissingScope }
+    Session { access_session_id: id, scopes, token_expires_at: expires }
+}

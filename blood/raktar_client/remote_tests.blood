@@ -1,0 +1,196 @@
+namespace raktar_client
+
+priv fn remote(id: str = "east") -> Supervisor
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_device.DeviceError } {
+    let entry = saved(machine(id), "web", BASE)?
+    stored(entry)?
+    Supervisor.remote(device(), entry)?
+}
+
+priv fn live_remote() -> Supervisor needs { std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
+    fails { Failure, raktar_device.DeviceError } {
+    let client = remote()?
+    let card = http_job(mut client, at(0))?
+    reply(mut client, card, PROFILE, at(1))?
+    let id = dial(mut client, at(2))?
+    verify_socket(mut client, id, snapshot_data(), at(3))?
+    let own = http_job(mut client, at(3))?
+    reply(mut client, own, OWN, at(4))?
+    client
+}
+
+test "a waiting remote leaves another environment free to finish login" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let first = remote("pending")?
+        let pending = http_job(mut first, at(0))?
+        let second = live_remote()?
+        assert second.state == .Connected && first.state == .Connecting
+        reply(mut first, pending, PROFILE, at(5))?
+        assert first.state == .Failed && first.reason == .Some(.Mismatch)
+        assert next_action(mut first, at(500_000))?.is_none()
+        assert second.session.is_some() && second.streams.environment.is_some()
+    }
+}
+
+test "unavailable secure storage blocks a saved remote before any probe and leaves the local card available" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Unavailable, std.sys.Random.Live } {
+        let client = Supervisor.remote(device(), routes()?)?
+        assert next_action(mut client, at(1))?.is_none()
+        assert client.state == .Failed && client.reason == .Some(.Storage)
+        let local = local_ready()?
+        assert http_job(mut local, at(2))?.name == "environment-card-request"
+    }
+}
+
+test "an unauthenticated own read can renew once and cannot loop" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let card = http_job(mut client, at(0))?
+        reply(mut client, card, PROFILE, at(1))?
+        let id = dial(mut client, at(2))?
+        verify_socket(mut client, id, snapshot_data(), at(3))?
+        let own = http_job(mut client, at(3))?
+        reply(mut client, own, r#"{"authenticated":false}"#, at(4))?
+        let renew = http_job(mut client, at(4))?
+        assert renew.name == "session-renewal"
+        reply(mut client, renew, TOKEN, at(5))?
+        let check = http_job(mut client, at(5))?
+        assert check.name == "own-session-read"
+        refuse(mut client, check, .Unauthenticated, "invalid-session", at(6))?
+        assert client.state == .Failed && client.reason == .Some(.Rejected)
+        assert next_action(mut client, at(7))? is .Some(.Close(_))
+        assert next_action(mut client, at(8))?.is_none()
+    }
+}
+
+test "a late refusal waits for the new scopes before it repeats a command" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let ticket = client.submit(send_input(), at(5))?
+        let send = http_job(mut client, at(5))?
+        let renewal = http_job(mut client, at(6, 3540))?
+        reply(mut client, renewal, TOKEN.replace("3600", "7100"), at(7, 3541))?
+        let own = http_job(mut client, at(7, 3541))?
+        refuse(mut client, send, .Unauthenticated, "expired-session", at(8, 3541))?
+        assert next_action(mut client, at(8, 3541))?.is_none()
+        let restricted = r#"{"authenticated":true,"access_session_id":"s","scopes":["state-read"],"token_expires_at":7100}"#
+        reply(mut client, own, restricted, at(9, 3541))?
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .MissingScope
+        assert next_action(mut client, at(9, 3541))?.is_none()
+    }
+}
+
+test "every probe starts together and the client uses the checked winning card without a second GET" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let entry = routes()?
+        stored(entry)?
+        let client = Supervisor.remote(device(), entry)?
+        let jobs: Vec<HttpJob> = []
+        for _ in 0..4 {
+            let job = http_job(mut client, at(0))?
+            assert job.request.timeout_ms == 2500 && job.request.headers.is_empty()
+            jobs.push(job)
+        }
+        reply(mut client, jobs[2], PROFILE, at(1))?
+        assert next_action(mut client, at(200))?.is_none()
+        reply(mut client, jobs[1], PROFILE, at(210))?
+        let pass = http_job(mut client, at(210))?
+        assert pass.request.url == "http://older.lan/v1/session/pass" && pass.request.timeout_ms == 10_000
+        assert header(pass.request.headers, "Authorization") == "Bearer fixture-old"
+        refuse(mut client, pass, .Unauthenticated, "revoked-access", at(220))?
+        assert next_action(mut client, at(499))?.is_none()
+        let next = http_job(mut client, at(500))?
+        assert header(next.request.headers, "Authorization") == "Bearer fixture-vpn"
+        respond(mut client, jobs[3].id, 426, "", at(501))
+        assert client.state == .Failed && client.reason == .Some(.Version)
+        reply(mut client, next, PASS, at(502))?
+        assert next_action(mut client, at(100_000))?.is_none()
+    }
+}
+
+test "a mismatched first remote snapshot cannot update the name reports or route" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let before = device().load_environments()?.entries[0].clone()
+        let card = http_job(mut client, at(0))?
+        reply(mut client, card, PROFILE, at(1))?
+        let id = dial(mut client, at(2))?
+        verify_socket(mut client, id, snapshot_data(PROFILE.replace("east", "west")), at(3))?
+        assert client.state == .Failed && client.reason == .Some(.Mismatch)
+        assert device().load_environments()?.entries[0] == before
+        assert client.streams.environment.is_none()
+    }
+}
+
+test "a checked remote saves reports and its last route and renews sixty seconds early" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let card = http_job(mut client, at(0))?
+        reply(mut client, card, PROFILE, at(1))?
+        let id = dial(mut client, at(2))?
+        let data = snapshot_data(PROFILE, .Some(reports()))
+        verify_socket(mut client, id, data, at(3))?
+        let current = device().load_environments()?.entries[0].clone()
+        assert current.last_used_route == .Some("web") && current.display_name == "On site"
+        assert current.routes.len() == 2
+        let own = http_job(mut client, at(3))?
+        reply(mut client, own, OWN, at(4))?
+        assert next_action(mut client, at(5, 3539))?.is_none()
+        let renew = http_job(mut client, at(6, 3540))?
+        assert renew.name == "session-renewal" && renew.request.timeout_ms == 10_000
+        assert renew.request.body.contains("fixture-web") && !renew.request.body.contains("scopes")
+        reply(mut client, renew, TOKEN.replace("3600", "7100"), at(7, 3541))?
+        assert client.state == .Connected && client.session.is_none()
+        let after = device().load_environments()?.entries[0].clone()
+        assert after.token_for("web") is .Some(t) && t.token == "fixture" && t.expires_at == .Some(7100)
+        let check = http_job(mut client, at(8, 3541))?
+        assert check.name == "own-session-read" && header(check.request.headers, "Authorization") == "Bearer fixture"
+    }
+}
+
+test "temporary renewal failure keeps the old token and changes the retry delay at expiry" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let first = http_job(mut client, at(100, 3550))?
+        failed_job(mut client, first.id, .Network, at(110, 3551))
+        assert next_action(mut client, at(5109, 3556))?.is_none()
+        let second = http_job(mut client, at(5110, 3556))?
+        assert second.request.body == first.request.body
+        assert header(first.request.headers, "DPoP") != header(second.request.headers, "DPoP")
+        failed_job(mut client, second.id, .Timeout, at(5200, 3601))
+        heard(mut client, client.socket ?? 0, at(65_100, 3660))
+        assert next_action(mut client, at(65_199, 3660))?.is_none()
+        assert http_job(mut client, at(65_200, 3661))?.name == "session-renewal"
+        assert client.state == .Connected
+    }
+}
+
+test "a terminal renewal refusal keeps the live socket then blocks the same token on reconnect" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let renew = http_job(mut client, at(10, 3540))?
+        refuse(mut client, renew, .Unauthenticated, "revoked-access", at(11, 3540))?
+        assert client.state == .Connected
+        let socket = client.socket ?? fail Failure.NotConnected
+        dropped(mut client, socket, .Break, at(12, 3540))
+        assert next_action(mut client, at(13, 3540))? is .Some(.Close(_))
+        let card = http_job(mut client, at(137, 3540))?
+        reply(mut client, card, PROFILE, at(138, 3540))?
+        assert client.state == .Failed && client.reason == .Some(.Revoked)
+        assert next_action(mut client, at(100_000, 3600))?.is_none()
+    }
+}
+
+test "a proof refusal never falls back to bearer or renewal" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for reason in ["proof-time-window", "wrong-proof", "proof-replayed", "proof-required"] {
+            let client = remote()?
+            let card = http_job(mut client, at(0))?
+            reply(mut client, card, PROFILE, at(1))?
+            let pass = http_job(mut client, at(1))?
+            refuse(mut client, pass, .Unauthenticated, reason, at(2))?
+            assert client.state == .Failed && next_action(mut client, at(3000))?.is_none()
+            assert client.reason == if reason == "proof-time-window" { .Some(.ClockDifference) } else { .Some(.Rejected) }
+        }
+    }
+}

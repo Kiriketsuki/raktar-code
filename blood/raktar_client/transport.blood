@@ -1,0 +1,142 @@
+namespace raktar_client
+
+priv const NS_PER_MS: u64 = 1_000_000
+priv const NS_PER_SECOND: i64 = 1_000_000_000
+priv const SOCKET_SLICE_MS: u64 = 5
+priv const WRITE_MS: u64 = 5000
+priv const MAX_NOTICES: u64 = 16
+
+pub fn current_time() -> Time needs { std.sys.Clock } {
+    let ticks = std.sys.Clock.now()
+    Time { ms: ticks / NS_PER_MS, seconds: std.sys.Clock.wall().ns / NS_PER_SECOND, random: ticks }
+}
+
+priv fn transport_reason(error: raktar_transport.ClientError) -> Failure {
+    match error {
+        .Timeout => .Timeout,
+        .ReplyTooLarge => .TooLarge,
+        .InvalidRequest => .InvalidRequest,
+        .Redirect(_) => .InvalidReply,
+        // The transport reports EOF during a reply as InvalidReply. An invalid envelope never takes this path.
+        .InvalidReply => .Break,
+        .NoAddress => .NoAnswer,
+        .Network(e) => match e.kind {
+            .TimedOut => .Timeout,
+            .BrokenPipe | .Other { .. } => .Break,
+            _ => .Network,
+        },
+        _ => .Network,
+    }
+}
+
+priv fn socket_reason(error: http.WsConnError) -> Failure {
+    match error {
+        .Protocol(.BadUpgrade { status, .. }) => match status {
+            UPGRADE_REQUIRED => .Version,
+            UNAUTHORIZED => .Rejected,
+            CONFLICT => .ConnectionLimit,
+            _ => .Server,
+        },
+        .Transport(.Timeout {}) => .Timeout,
+        .Protocol(.TooLarge { .. }) => .TooLarge,
+        _ => .Break,
+    }
+}
+
+priv enum Notice {
+    Reply { id: u64, status: u16, body: Vec<u8> }
+    Failed { id: u64, reason: Failure }
+    Opened(u64)
+    Refused { id: u64, reason: Failure }
+    Text { id: u64, text: str }
+    Heard(u64)
+    Dropped { id: u64, reason: Failure }
+}
+
+priv enum Write { Text(str), Ping, Stop }
+
+priv linear struct Transfer {
+    job: HttpJob
+    results: std.sync.Sink<Notice>
+}
+
+priv linear struct SocketTask {
+    job: DialJob
+    writes: std.sync.Channel<Write>
+    results: std.sync.Sink<Notice>
+}
+
+priv fn perform_http(move transfer: Transfer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let Transfer { job, results } = move transfer
+    defer results.release()
+    let id = job.id
+    // A command tied to its socket has no independent timer. The supervisor cancels its ticket on close.
+    if job.request.timeout_ms == UNTIL_DISCONNECT {
+        job.request.timeout_ms = std.i64.MAX.to_u64().saturating_sub(std.sys.Clock.now()) / NS_PER_MS
+    }
+    let result: Notice = match try raktar_transport.request(job.request) {
+        .Ok(reply) => .Reply { id, status: reply.status, body: reply.body },
+        .Err(error) => .Failed { id, reason: transport_reason(error) },
+    }
+    if results.send(move result) is .Err(_) { return }
+}
+
+priv fn socket_write(mut socket: raktar_transport.WebSocketClient, writes: std.sync.Channel<Write>) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    for _ in 0..MAX_NOTICES {
+        let deadline = http.read_deadline(std.sys.Clock.now(), WRITE_MS)
+        match writes.recv_timeout(0) {
+            .Err(.Closed) | .Ok(.Stop) => return false,
+            .Err(.Timeout) => return true,
+            .Ok(.Text(text)) => socket.send_text(text, deadline)?,
+            .Ok(.Ping) => socket.send_ping([], deadline)?,
+        }
+    }
+    true
+}
+
+priv fn socket_loop(mut socket: raktar_transport.WebSocketClient, id: u64, writes: std.sync.Channel<Write>,
+    results: std.sync.Sink<Notice>) -> Failure needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if results.send(.Opened(id)) is .Err(_) { return .Cancelled }
+    loop {
+        match try socket_write(mut socket, writes) {
+            .Ok(false) => return .Cancelled,
+            .Ok(true) => {},
+            .Err(error) => return socket_reason(error),
+        }
+        let until = http.read_deadline(std.sys.Clock.now(), SOCKET_SLICE_MS)
+        let next: Notice = match try socket.next_event(until) {
+            .Err(.Transport(.Timeout {})) => continue,
+            .Err(error) => return socket_reason(error),
+            .Ok(.Some(.Closed(_))) | .Ok(.None) => return .Break,
+            .Ok(.Some(.Message(.Text(text)))) => .Text { id, text },
+            .Ok(.Some(.Message(.Binary(_)))) => return .InvalidReply,
+            .Ok(.Some(_)) => .Heard(id),
+        }
+        if results.send(move next) is .Err(_) { return .Cancelled }
+    }
+}
+
+priv fn run_socket(move task: SocketTask)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let SocketTask { job, writes, results } = move task
+    defer results.release()
+    defer writes.release()
+    let id = job.id
+    let call = job.upgrade
+    let opened = try raktar_transport.connect_websocket(
+        call.url, call.headers, call.timeout_ms, raktar_wire.MAX_SOCKET_FRAME_BYTES,
+    )
+    match opened {
+        .Ok(socket) => {
+            let reason = socket_loop(mut socket, id, writes, results)
+            socket.abort()
+            if reason != .Cancelled && results.send(.Dropped { id, reason }) is .Err(_) { return }
+        },
+        .Err(error) => {
+            let reason = socket_reason(error)
+            if results.send(.Refused { id, reason }) is .Err(_) { return }
+        },
+    }
+}

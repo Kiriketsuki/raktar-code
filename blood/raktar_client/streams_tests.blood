@@ -1,0 +1,245 @@
+namespace raktar_client
+
+priv const LIST: str = r#"{"cursor":3,"projects":[],"threads":[],"retired_threads":[]}"#
+
+priv fn snapshot_data(card: str = PROFILE, addresses: Option<Vec<Report>> = .None) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    assert (try writer.field_raw("environment_profile", card)) is .Ok(_)
+    writer.field("server_settings", raktar_messages.ServerSettings { display_name: "On site" })
+    writer.field("keyboard_bindings", raktar_messages.KeyboardBindings { rules: [], problems: [] })
+    writer.field("provider_records", Vec.new<raktar_messages.ProviderCheckResult>())
+    writer.field("local_agent_settings", raktar_messages.ProviderConfig { provider_id: "local", driver: "acp" })
+    writer.field_opt("reported_addresses", addresses)
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn wire_frame(id: str, name: str, kind: raktar_wire.EnvelopeKind, payload: str)
+    -> str fails { raktar_wire.ErrorPayload } {
+    raktar_wire.encode_envelope(raktar_wire.Envelope {
+        kind, id: .Some(id.clone()), name: name.clone(), payload: payload.clone(),
+    }, .SocketFrame)?
+}
+
+priv fn incoming(mut book: Streams, topic: Topic, kind: raktar_wire.EnvelopeKind, payload: str, now: u64 = 0)
+    -> Signal fails { Failure } {
+    let id = book.status(topic).id ?? fail Failure.NotConnected
+    let frame = wire_frame(id, topic_name(topic), kind, payload) ?? fail Failure.InvalidReply
+    receive_frame(mut book, frame, now)?
+}
+
+priv fn online(now: u64 = 0) -> Streams fails { Failure } {
+    let book = Streams {}
+    socket_started(mut book, "east", now)?
+    let _ = incoming(mut book, .Environment, .Snapshot, snapshot_data(), now)?
+    grant_streams(mut book, raktar_wire.STANDARD_GRANT_SCOPES, now)?
+    let _ = take_frames(mut book)
+    book
+}
+
+priv fn subscription(book: Streams, topic: Topic) -> raktar_wire.SubscribePayload
+    fails { Failure, raktar_wire.ErrorPayload } {
+    let id = book.status(topic).id ?? fail Failure.NotConnected
+    for message in book.outbox {
+        let frame = raktar_wire.decode_client_frame(message) ?? fail Failure.InvalidReply
+        if frame.id == .Some(id.clone()) && frame.kind == .Subscribe {
+            return raktar_wire.SubscribePayload.decode(raktar_wire.StreamName.parse(frame.name)?, frame.payload)?
+        }
+    }
+    fail Failure.NotConnected
+}
+
+priv fn stream_error(reason: str) -> str {
+    raktar_wire.ErrorPayload {
+        tag: .InternalError, message: "Stream full", details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
+    }.encode()
+}
+
+test "only the environment subscription opens before the first verified profile and own scopes" {
+    let book = Streams {}
+    book.watch(.Catalog, 10)?
+    book.watch(.Access, 10)?
+    socket_started(mut book, "east", 20)?
+    assert book.outbox.len() == 1
+    assert !subscription(book, .Environment)?.wait_for_marker
+    assert book.status(.Catalog).id.is_none()
+    let wrong = snapshot_data(PROFILE.replace("east", "other"))
+    assert (try incoming(mut book, .Environment, .Snapshot, wrong)) is .Err(Failure.Mismatch)
+    assert book.environment.is_none() && book.outbox.len() == 1
+    assert incoming(mut book, .Environment, .Snapshot, snapshot_data())? is .Profile { first: true, .. }
+    assert book.status(.Catalog).id.is_none()
+    grant_streams(mut book, [.StateRead], 30)?
+    assert subscription(book, .Catalog)?.wait_for_marker
+    assert book.status(.Access).reason == .Some(.MissingScope)
+    assert book.status(.Access).id.is_none()
+}
+
+test "a profile alone cannot release the subscriptions that require a complete snapshot" {
+    let book = Streams {}
+    socket_started(mut book, "east", 0)?
+    let partial = "{\"environment_profile\":$PROFILE}"
+    assert (try incoming(mut book, .Environment, .Snapshot, partial)) is .Err(Failure.InvalidReply)
+    assert !book.verified && book.environment.is_none()
+    let _ = incoming(mut book, .Environment, .Snapshot, snapshot_data())?
+    assert book.environment is .Some(env) && env.local_agent_settings.provider_id == "local"
+}
+
+test "environment updates carry complete new parts and an omitted report differs from an empty list" {
+    let book = online()?
+    let change = r#"{"part":"reported-addresses","value":[]}"#
+    assert incoming(mut book, .Environment, .Update, change)? is .Profile { reports: .Some(items), .. } && items.is_empty()
+    let name = "{\"part\":\"environment-profile\",\"value\":$PROFILE}"
+    assert incoming(mut book, .Environment, .Update, name)? is .Profile { reports: .None, .. }
+    let settings = r#"{"part":"server-settings","value":{"display_name":"Changed"}}"#
+    let _ = incoming(mut book, .Environment, .Update, settings)?
+    assert book.environment is .Some(e) && e.server_settings.display_name == "Changed"
+    assert (try incoming(mut book, .Environment, .Update, name.replace("east", "west"))) is .Err(Failure.Mismatch)
+    assert book.environment is .Some(e) && e.environment_profile.environment_id == "east"
+}
+
+test "a thread reopened after eviction has a new snapshot generation" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 1)?
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(sample_page()))?
+    let first = book.status(topic).generation
+    book.release(topic, 2)?
+    book.watch(topic, 300_003)?
+    assert book.thread("t").is_none()
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(sample_page()))?
+    assert book.status(topic).generation > first
+}
+
+test "two readers share one thread subscription until the last closes then keep five minutes of data" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 0)?
+    book.watch(topic, 0)?
+    assert book.outbox.len() == 1
+    let sub = subscription(book, topic)?
+    assert sub.wait_for_marker && sub.stream_text && sub.thread_id == .Some("t")
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(sample_page()))?
+    assert book.status(topic).phase == .WaitingForMarker
+    let _ = incoming(mut book, topic, .Marker, "{}")?
+    assert book.status(topic).phase == .Live
+    book.release(topic, 20)?
+    assert book.outbox.len() == 1
+    book.release(topic, 30)?
+    assert book.outbox.len() == 2 && book.status(topic).id.is_none()
+    book.watch(topic, 100)?
+    assert subscription(book, topic)?.cursor is .Some(c) && c.sequence == 9
+    book.release(topic, 120)?
+    stream_tick(mut book, 300_119)?
+    assert book.thread("t").is_some()
+    stream_tick(mut book, 300_120)?
+    assert book.thread("t").is_none()
+}
+
+test "a catalog closes thirty seconds after its last reader and accepts a new snapshot at any time" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":8}"#)?
+    assert book.status(.Catalog).cursor is .Some(c) && c.sequence == 8
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST.replace(":3", ":11"))?
+    assert book.catalog is .Some(list) && list.cursor.sequence == 11
+    book.release(.Catalog, 100)?
+    stream_tick(mut book, 30_099)?
+    assert book.status(.Catalog).id.is_some()
+    stream_tick(mut book, 30_100)?
+    assert book.status(.Catalog).id.is_none()
+}
+
+test "a reconnect resumes recent catalog data until the stamp or the age changes" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    for now in [100u64, 43_200_000] {
+        disconnected(mut book)
+        socket_started(mut book, "east", now)?
+        let _ = incoming(mut book, .Environment, .Snapshot, snapshot_data(), now)?
+        grant_streams(mut book, [.StateRead], now)?
+        assert subscription(book, .Catalog)?.cursor.is_some() == (now == 100)
+    }
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST, 43_200_010)?
+    disconnected(mut book)
+    socket_started(mut book, "east", 43_200_020)?
+    let changed = snapshot_data(PROFILE.replace("0.3", "0.4"))
+    let _ = incoming(mut book, .Environment, .Snapshot, changed, 43_200_030)?
+    grant_streams(mut book, [.StateRead], 43_200_030)?
+    assert subscription(book, .Catalog)?.cursor.is_none()
+}
+
+test "each subscription assembles its own split snapshot and rejects stale socket ids" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    book.watch(.Access, 0)?
+    let id = book.status(.Catalog).id ?? fail Failure.NotConnected
+    let padding = "x".repeat(1024)
+    let payload = LIST.replace("{", "{\"extra\":\"$padding\",")
+    let snapshot = raktar_wire.Envelope { kind: .Snapshot, name: "catalog", id: .Some(id.clone()), payload }
+    let frames = raktar_wire.SnapshotFrames.with_limit(snapshot, "transfer", 256)?
+    assert frames.count() > 1
+    let _ = receive_frame(mut book, frames.frame(0)?, 1)?
+    assert book.catalog.is_none()
+    let access = r#"{"revision":4,"invitations":[],"sessions":[]}"#
+    let _ = incoming(mut book, .Access, .Snapshot, access, 2)?
+    for i in 1..frames.count() { let _ = receive_frame(mut book, frames.frame(i)?, 3)? }
+    assert book.catalog is .Some(rows) && rows.cursor.sequence == 3
+    assert book.access is .Some(a) && a.revision == 4
+    disconnected(mut book)
+    socket_started(mut book, "east", 5)?
+    let stale = wire_frame(id, "catalog", .Update, r#"{"cursor":20}"#)?
+    assert receive_frame(mut book, stale, 6)? is .Ignored
+    assert book.catalog is .Some(rows) && rows.cursor.sequence == 3
+}
+
+test "both output window errors retry only that stream with a bounded exponential wait" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    book.watch(.Access, 0)?
+    let aid = book.status(.Access).id
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("window-full"), 100)?
+    stream_tick(mut book, 349)?
+    assert book.status(.Catalog).id.is_none()
+    stream_tick(mut book, 350)?
+    assert subscription(book, .Catalog)?.cursor is .Some(c) && c.sequence == 3
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("socket-window-full"), 400)?
+    stream_tick(mut book, 899)?
+    assert book.status(.Catalog).id.is_none()
+    stream_tick(mut book, 900)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert book.status(.Catalog).phase == .Live
+    assert book.status(.Access).id == aid && book.catalog.is_some()
+}
+
+test "a delta mismatch asks for a snapshot and a second one turns streaming off" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 0)?
+    for n in 0..2 {
+        let _ = incoming(mut book, topic, .Snapshot, std.json.encode(sample_page()))?
+        let _ = incoming(mut book, topic, .Marker, "{}")?
+        let old = book.status(topic).id
+        let _ = incoming(mut book, topic, .Update, delta(10, 0))?
+        assert old != book.status(topic).id
+        let next = subscription(book, topic)?
+        assert next.cursor.is_none() && next.stream_text == (n == 0)
+        assert book.thread("t") is .Some(page) && page.cursor.sequence == 9
+    }
+}
+
+test "scope denial ends a subscription without retrying it" {
+    let book = online()?
+    book.watch(.Access, 0)?
+    let error = raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "Denied", details: raktar_wire.ErrorDetails { required_scope: .Some(.SessionsRead) },
+    }
+    let _ = incoming(mut book, .Access, .Error, error.encode())?
+    stream_tick(mut book, 100_000)?
+    assert book.status(.Access).reason == .Some(.MissingScope)
+    assert book.status(.Access).id.is_none() && book.status(.Environment).phase == .Live
+}

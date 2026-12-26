@@ -1,0 +1,133 @@
+namespace raktar_client
+
+priv fn upgrade_job(mut client: Supervisor, now: Time) -> DialJob
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(pass) = move client.pending_pass else {
+        client.pending_pass = .None
+        fail .InvalidReply
+    }
+    client.pending_pass = .None
+    let timeout = client.attempt.deadline - now.ms
+    let request = upgrade(client.store, client.base, pass, client.entry.is_some(), now.seconds, timeout)?
+    let id = next_id(mut client)
+    client.dial = .Some(id)
+    DialJob { id, upgrade: request }
+}
+
+priv fn upgrade_failed(mut client: Supervisor, id: u64, reason: Failure, now: Time) {
+    if client.dial != .Some(id) { return }
+    let failure = if overdue(client, now) { Failure.Timeout } else { reason }
+    failed_route(mut client, failure, now)
+}
+
+priv fn opened(mut client: Supervisor, id: u64, now: Time) {
+    if client.dial != .Some(id) || client.stage != .Dialing { return }
+    if overdue(client, now) { return failed_route(mut client, .Timeout, now) }
+    let .Some(identity) = client.identity.clone() else { return failed_route(mut client, .Mismatch, now) }
+    client.dial = .None
+    client.socket = .Some(id)
+    client.stage = .Sync
+    synchronizing(mut client.attempt)
+    frame_arrived(mut client.beat, now.ms)
+    if (try socket_started(mut client.streams, identity, now.ms)) is .Err(error) {
+        failed_route(mut client, error, now)
+    }
+}
+
+priv fn heard(mut client: Supervisor, id: u64, now: Time) {
+    if client.socket == .Some(id) { frame_arrived(mut client.beat, now.ms) }
+}
+
+priv fn dropped(mut client: Supervisor, id: u64, reason: Failure, now: Time) {
+    if client.socket != .Some(id) { return }
+    failed_route(mut client, reason, now)
+}
+
+priv fn profile_arrived(mut client: Supervisor, first: bool, reports: Option<Vec<Report>>, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(environment) = client.streams.environment else { fail .InvalidReply }
+    if client.active is .Some(active) {
+        let name = environment.environment_profile.display_name
+        let saved = save_profile(client.store, active, name, reports, first)?
+        client.entry = .Some(saved)
+        let _ = client.refused_routes.remove(active.route.route_id)
+    }
+    if !first { return }
+    client.jobs = []
+    client.checked = []
+    client.state = .Connected
+    client.reason = .None
+    client.stage = .Online
+    client.connected_at = now.ms
+    request_own(mut client, now)?
+}
+
+priv fn received(mut client: Supervisor, id: u64, text: str, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } {
+    if client.socket != .Some(id) { return }
+    if overdue(client, now) { return failed_route(mut client, .Timeout, now) }
+    heard(mut client, id, now)
+    match try receive_frame(mut client.streams, text, now.ms) {
+        .Ok(.Profile { first, reports }) => {
+            if (try profile_arrived(mut client, first, reports, now)) is .Err(reason) {
+                failed_route(mut client, reason, now)
+            }
+        },
+        .Ok(_) => {},
+        .Err(reason) => failed_route(mut client, reason, now),
+    }
+}
+
+priv fn advance(mut client: Supervisor, now: Time) needs { raktar_device.SecureBackend } fails { Failure } {
+    if client.stage == .Waiting { start_attempt(mut client, now)? }
+    if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
+    expire_jobs(mut client, now)
+    choose_route(mut client, now)
+    if client.stage == .LoginRetry && now.ms >= client.start_at { request_start(mut client, now)? }
+    if client.stage == .Online {
+        if now.ms >= client.connected_at + LIVE_RESET_MS { reset_delay(mut client.backoff) }
+        if should_renew(client, now) { request_renewal(mut client, now)? }
+    }
+    stream_tick(mut client.streams, now.ms)?
+}
+
+priv fn close_action(mut client: Supervisor) -> Option<Action> {
+    if client.closing is .Some(id) {
+        client.closing = .None
+        return .Some(.Close(id))
+    }
+    .None
+}
+
+priv fn next_action(mut client: Supervisor, now: Time) -> Option<Action>
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if client.closing.is_some() { return close_action(mut client) }
+    let farewell = move client.farewell
+    client.farewell = .None
+    if farewell is .Some(job) { return .Some(.Http(job.clone())) }
+    advance(mut client, now)?
+    if client.closing.is_some() { return close_action(mut client) }
+    if client.socket.is_some() {
+        match heartbeat(mut client.beat, now.ms) {
+            .Ping => return .Some(.Ping),
+            .Close => {
+                failed_route(mut client, .Break, now)
+                return close_action(mut client)
+            },
+            .Wait => {},
+        }
+        if !client.streams.outbox.is_empty() {
+            let text = client.streams.outbox[0].clone()
+            remove_at(mut client.streams.outbox, 0)
+            return .Some(.Send(text))
+        }
+    }
+    if client.pending_pass.is_some() {
+        match try upgrade_job(mut client, now) {
+            .Ok(job) => return .Some(.Upgrade(job)),
+            .Err(reason) => failed_route(mut client, reason, now),
+        }
+    }
+    if ready_job(mut client, now) is .Some(job) { return .Some(.Http(job)) }
+    .None
+}

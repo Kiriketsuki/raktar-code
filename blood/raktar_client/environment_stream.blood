@@ -1,0 +1,100 @@
+namespace raktar_client
+
+@derive(std.Json)
+pub struct StartupReport {
+    pub start_folder: str
+    pub start_folder_name: str
+    pub startup_project: Option<str> = .None
+    pub startup_project_created: Option<bool> = .None
+    pub startup_thread: Option<str> = .None
+    pub startup_thread_created: Option<bool> = .None
+}
+
+pub struct Environment {
+    pub environment_profile: Profile
+    pub server_settings: raktar_messages.ServerSettings
+    pub keyboard_bindings: raktar_messages.KeyboardBindings
+    pub provider_records: Vec<raktar_messages.ProviderCheckResult>
+    pub local_agent_settings: raktar_messages.ProviderConfig
+    pub startup_report: Option<StartupReport>
+    pub reported_addresses: Option<Vec<Report>>
+}
+
+@derive(std.Json)
+priv struct EnvironmentSnapshot {
+    @std.Json(raw: true)
+    environment_profile: str
+    server_settings: raktar_messages.ServerSettings
+    keyboard_bindings: raktar_messages.KeyboardBindings
+    provider_records: Vec<raktar_messages.ProviderCheckResult>
+    local_agent_settings: raktar_messages.ProviderConfig
+    startup_report: Option<StartupReport> = .None
+    reported_addresses: Option<Vec<Report>> = .None
+}
+
+@derive(std.Json)
+priv struct EnvironmentUpdate {
+    part: raktar_wire.EnvironmentUpdatePart
+    @std.Json(raw: true)
+    value: str
+}
+
+priv fn check_variables(settings: raktar_messages.ProviderConfig) fails { Failure } {
+    for item in settings.variables {
+        if item is .Sensitive { redacted: false, .. } { fail .InvalidReply }
+    }
+}
+
+priv fn environment_snapshot(mut book: Streams, text: str) -> Signal fails { Failure } {
+    let snapshot = record<EnvironmentSnapshot>(text)?
+    let card = profile(snapshot.environment_profile, .Some(book.expected.clone()))?
+    check_variables(snapshot.local_agent_settings)?
+    let first = !book.verified
+    let reports = snapshot.reported_addresses.clone()
+    book.environment = .Some(Environment {
+        environment_profile: card, server_settings: snapshot.server_settings,
+        keyboard_bindings: snapshot.keyboard_bindings, provider_records: snapshot.provider_records,
+        local_agent_settings: snapshot.local_agent_settings, startup_report: snapshot.startup_report,
+        reported_addresses: snapshot.reported_addresses,
+    })
+    book.verified = true
+    .Profile { first, reports }
+}
+
+priv fn replace_part(mut value: Environment, change: EnvironmentUpdate, expected: str) -> Signal fails { Failure } {
+    match change.part {
+        .EnvironmentProfile => {
+            value.environment_profile = profile(change.value, .Some(expected.clone()))?
+            return .Profile { first: false, reports: .None }
+        },
+        .ReportedAddresses => {
+            let reports = record<Vec<Report>>(change.value)?
+            value.reported_addresses = .Some(reports.clone())
+            return .Profile { first: false, reports: .Some(reports) }
+        },
+        .ServerSettings => value.server_settings = record<raktar_messages.ServerSettings>(change.value)?,
+        .KeyboardBindings => value.keyboard_bindings = record<raktar_messages.KeyboardBindings>(change.value)?,
+        .ProviderRecords => value.provider_records = record<Vec<raktar_messages.ProviderCheckResult>>(change.value)?,
+        .LocalAgentSettings => {
+            let settings = record<raktar_messages.ProviderConfig>(change.value)?
+            check_variables(settings)?
+            value.local_agent_settings = settings
+        },
+        .StartupReport => value.startup_report = .Some(record<StartupReport>(change.value)?),
+    }
+    .Changed(.Environment)
+}
+
+priv fn environment_change(mut book: Streams, text: str) -> Signal fails { Failure } {
+    let change = record<EnvironmentUpdate>(text)?
+    let .Some(current) = move book.environment else {
+        book.environment = .None
+        fail .InvalidReply
+    }
+    let result = try replace_part(mut current, change, book.expected)
+    book.environment = .Some(current)
+    match result {
+        .Ok(signal) => signal,
+        .Err(error) => fail error,
+    }
+}

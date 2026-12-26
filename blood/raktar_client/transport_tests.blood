@@ -1,0 +1,207 @@
+namespace raktar_client
+
+priv const PEER_MS: u64 = 5000
+
+priv fn peer_deadline() -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), PEER_MS)
+}
+
+priv fn accept_peer(listener: raktar_transport.Listener) -> raktar_transport.ServerConnection
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames }
+    fails { std.sys.IoError, std.os.Errno } {
+    let admitted = raktar_transport.accept(listener, raktar_addresses.WarningState {})?
+    let .Some(peer) = move admitted.connection else { fail std.sys.io(.Denied, "loopback") }
+    peer.plain()?
+}
+
+priv fn await_notice(mut client: Client, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+        http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .Timeout }
+    let .Ok(notice) = client.results.recv_timeout(deadline - now) else { fail .Timeout }
+    deliver(mut client, notice, current_time())
+    client.pump()?
+    if client.supervisor.reason is .Some(reason) { fail reason }
+}
+
+priv fn await_work(mut client: Client, work: Work)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+        http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
+    let deadline = peer_deadline()
+    client.pump()?
+    loop {
+        for job in client.supervisor.jobs { if job.work == work && job.sent { return } }
+        await_notice(mut client, deadline)?
+    }
+}
+
+priv fn serve_call(listener: raktar_transport.Listener, path: str, name: str, payload: str, credential: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames }
+    fails { Failure } {
+    let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
+    defer peer.close()
+    let request = try { peer.read_request(peer_deadline())? } catch { _ => fail Failure.InvalidRequest }
+    assert request.target() == path
+    if credential { assert request.header("Authorization") == .Some("Bearer desktop") }
+    else { assert request.header("Authorization").is_none() }
+    assert request.header("DPoP").is_none()
+    if request.method() is .Post {
+        let frame = raktar_wire.decode_envelope(request.body(), .HttpRequest) ?? fail Failure.InvalidRequest
+        assert frame.name == name && frame.kind == .Command
+        if path == START_PATH { assert frame.payload.contains("launch") }
+    }
+    let body = response(name, payload) ?? fail Failure.InvalidReply
+    try { peer.write_response(peer_deadline(), 200, [("Content-Type", "application/json")], body)? }
+    catch { _ => fail Failure.InvalidReply }
+}
+
+priv fn check_proof(request: raktar_transport.Request, method: str, url: str, credential: str)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(proof) = request.header("DPoP") else { fail .Rejected }
+    let thumb = device().jwk_thumbprint() ?? fail Failure.Storage
+    let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: url.clone() }
+    let binding = raktar_crypto.ProofBinding.Protected { jkt: thumb, credential: credential.clone() }
+    let _ = raktar_crypto.verify_proof(proof, target, current_time().seconds, binding) ?? fail Failure.Rejected
+}
+
+priv fn serve_signed(listener: raktar_transport.Listener, path: str, name: str, payload: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
+        std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
+    defer peer.close()
+    let request = try { peer.read_request(peer_deadline())? } catch { _ => fail Failure.InvalidRequest }
+    assert request.target() == path && request.header("Authorization") == .Some("Bearer fixture-web")
+    let method = if request.method() is .Get { "GET" } else { "POST" }
+    check_proof(request, method, "http://127.0.0.1:${listener.local.port()}$path", "fixture-web")?
+    let body = response(name, payload) ?? fail Failure.InvalidReply
+    try { peer.write_response(peer_deadline(), 200, [("Content-Type", "application/json")], body)? }
+    catch { _ => fail Failure.InvalidReply }
+}
+
+priv fn serve_upgrade(listener: raktar_transport.Listener, mut client: Client) -> raktar_transport.WebSocket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames, std.sys.Random,
+        std.sys.Threads, std.sys.TlsRoots, http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
+    let deadline = peer_deadline()
+    while client.supervisor.dial.is_none() {
+        await_notice(mut client, deadline)?
+    }
+    let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
+    let request = try { peer.read_request(deadline)? } catch {
+        _ => {
+            peer.close()
+            fail Failure.Break
+        },
+    }
+    assert request.target() == "/v1/socket?pass=connect%2Bone"
+    assert request.header("Authorization").is_none()
+    if client.supervisor.entry.is_some() {
+        let url = "ws://127.0.0.1:${listener.local.port()}/v1/socket"
+        assert (try check_proof(request, "GET", url, "connect+one")) is .Ok(_)
+    } else {
+        assert request.header("DPoP").is_none()
+    }
+    try { peer.upgrade(request, deadline)? } catch { _ => fail Failure.Break }
+}
+
+test "a client can start a second worker after the first worker releases its sender" {
+    let client = Client.new(Supervisor.local(device()))
+    defer client.close()
+    let first = client.results.sink()
+    first.release()
+    assert client.results.recv_timeout(0) is .Err(.Timeout)
+    let second = client.results.sink()
+    defer second.release()
+    assert second.send(.Heard(4)) is .Ok(_)
+    assert client.results.recv_timeout(0) is .Ok(.Heard(4))
+}
+
+test "loopback reaches connected through real HTTP requests and an authenticated socket" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = Client.new(Supervisor.local(device()))
+        defer client.close()
+        client.supervisor.ready(listener.local.port(), "launch")?
+        assert (try await_work(mut client, .Card(0))) is .Ok(_)
+        assert (try serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)) is .Ok(_)
+        assert (try await_work(mut client, .Start)) is .Ok(_)
+        assert (try serve_call(listener, START_PATH, "session-start", LOCAL.replace("90000", "4102444800"), false)) is .Ok(_)
+        assert (try await_work(mut client, .Pass)) is .Ok(_)
+        assert (try serve_call(listener, PASS_PATH, "connection-pass", PASS.replace("7000", "4102444800"), true)) is .Ok(_)
+        let peer = serve_upgrade(listener, mut client)?
+        defer peer.abort()
+        let deadline = peer_deadline()
+        while client.supervisor.socket.is_none() {
+            await_notice(mut client, deadline)?
+        }
+        let request = peer.next_frame(deadline)?
+        let env = raktar_wire.decode_client_frame(request.payload.view_of())?
+        assert client.supervisor.state == .Connecting && env.name == "environment"
+        let id = env.id ?? fail Failure.InvalidReply
+        peer.send_text(wire_frame(id, "environment", .Snapshot, snapshot_data())?, deadline)?
+        assert (try await_work(mut client, .Own)) is .Ok(_)
+        assert (try serve_call(listener, OWN_PATH, "own-session-read", OWN.replace("3600", "4102444800"), true)) is .Ok(_)
+        while client.supervisor.session.is_none() {
+            await_notice(mut client, deadline)?
+        }
+        assert client.supervisor.state == .Connected
+        assert client.supervisor.environment_id() == .Some("east")
+    }
+}
+
+test "a stalled local card cannot block remote HTTP proofs or the signed socket" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let waiting = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer waiting.close()
+        let local = Client.new(Supervisor.local(device()))
+        defer local.close()
+        local.supervisor.ready(waiting.local.port(), "launch")?
+        await_work(mut local, .Card(0))?
+        let stalled = accept_peer(waiting)?
+        defer stalled.close()
+        assert stalled.read_request(peer_deadline())?.target() == CARD_PATH
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let entry = saved(machine(), "web", "http://127.0.0.1:${listener.local.port()}")?
+        entry.token_entries[0].expires_at = .Some(current_time().seconds + 3600)
+        stored(entry)?
+        let client = Client.new(Supervisor.remote(device(), entry)?)
+        defer client.close()
+        await_work(mut client, .Card(0))?
+        serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)?
+        await_work(mut client, .Pass)?
+        serve_signed(listener, PASS_PATH, "connection-pass", PASS.replace("7000", "4102444800"))?
+        let peer = serve_upgrade(listener, mut client)?
+        defer peer.abort()
+        let deadline = peer_deadline()
+        while client.supervisor.socket.is_none() { await_notice(mut client, deadline)? }
+        let request = peer.next_frame(deadline)?
+        let env = raktar_wire.decode_client_frame(request.payload.view_of())?
+        let id = env.id ?? fail Failure.InvalidReply
+        peer.send_text(wire_frame(id, "environment", .Snapshot, snapshot_data())?, deadline)?
+        await_work(mut client, .Own)?
+        serve_signed(listener, OWN_PATH, "own-session-read", OWN.replace("3600", "4102444800"))?
+        while client.supervisor.session.is_none() { await_notice(mut client, deadline)? }
+        assert client.supervisor.state == .Connected && client.supervisor.active_route() == .Some("web")
+        assert local.supervisor.state == .Connecting && local.supervisor.session.is_none()
+    }
+}
+
+test "socket upgrade refusals and transport limits retain their failure classes" {
+    assert socket_reason(.Protocol(.BadUpgrade { status: 409, why: "" })) == .ConnectionLimit
+    assert socket_reason(.Protocol(.BadUpgrade { status: 426, why: "" })) == .Version
+    assert socket_reason(.Protocol(.BadUpgrade { status: 401, why: "" })) == .Rejected
+    assert socket_reason(.Transport(.Timeout {})) == .Timeout
+    assert transport_reason(.ReplyTooLarge) == .TooLarge
+    assert transport_reason(.Redirect(302)) == .InvalidReply
+    assert transport_reason(.InvalidReply) == .Break
+}

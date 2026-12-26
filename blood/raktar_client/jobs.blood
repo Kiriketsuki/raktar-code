@@ -1,0 +1,211 @@
+namespace raktar_client
+
+@derive(Copy, Eq)
+priv enum Work { Probe(u64), Card(u64), Start, Pass, Renew, Own, Call(u64) }
+
+priv struct PageRequest { thread: str, token: str, generation: u64 }
+
+priv struct Job {
+    id: u64
+    work: Work
+    address: str
+    request: Request
+    sent: bool = false
+    until: u64 = 0
+    version: u64 = 0
+    renewed: bool = false
+    retries: u64 = 0
+    page: Option<PageRequest> = .None
+}
+
+pub enum Outcome { Done(Output), Failed(Refusal) }
+
+priv struct Completed { ticket: u64, result: Outcome }
+
+priv struct HttpJob {
+    id: u64
+    name: str
+    command_id: Option<str>
+    request: raktar_transport.ClientRequest
+}
+
+priv struct DialJob { id: u64, upgrade: Upgrade }
+
+priv enum Action { Http(HttpJob), Upgrade(DialJob), Send(str), Ping, Close(u64) }
+
+priv fn next_id(mut client: Supervisor) -> u64 {
+    client.serial += 1
+    client.serial
+}
+
+priv fn queue_job(mut client: Supervisor, move job: Job, now: Time) {
+    job.id = next_id(mut client)
+    job.sent = false
+    job.version = client.token_version
+    job.until = if job.request.timeout == UNTIL_DISCONNECT { 0 } else { now.ms + job.request.timeout }
+    client.jobs.push(move job)
+}
+
+priv fn enqueue(mut client: Supervisor, work: Work, address: str, move request: Request, now: Time) {
+    queue_job(mut client, Job { id: 0, work, address: address.clone(), request }, now)
+}
+
+priv fn on_active(mut client: Supervisor, work: Work, move request: Request, now: Time) {
+    let base = client.base.clone()
+    enqueue(mut client, work, base, move request, now)
+}
+
+priv fn find_job(client: Supervisor, id: u64) -> Option<u64> {
+    for i in 0..client.jobs.len() {
+        if client.jobs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn has_job(client: Supervisor, work: Work) -> bool {
+    for job in client.jobs { if job.work == work { return true } }
+    false
+}
+
+priv fn remove_job(mut client: Supervisor, i: u64) -> Job {
+    let job = client.jobs[i].clone()
+    remove_at(mut client.jobs, i)
+    job
+}
+
+priv fn keep_probes(mut client: Supervisor) {
+    let jobs = move client.jobs
+    client.jobs = []
+    for job in jobs {
+        if job.work is .Probe(_) { client.jobs.push(job.clone()) }
+    }
+    client.waiting = []
+}
+
+priv fn finish(mut client: Supervisor, job: Job, move result: Outcome) {
+    if job.work is .Call(ticket) { client.results.push(Completed { ticket, result }) }
+}
+
+priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool) {
+    if !(job.work is .Call(_)) { return }
+    if send_again && repeat_send(job.request, .Break, job.retries) {
+        let next = job.clone()
+        next.retries += 1
+        client.resend.push(move next)
+    } else {
+        finish(mut client, job, .Failed(Refusal { reason: if send_again { .Break } else { .Cancelled } }))
+    }
+}
+
+priv fn cancel_jobs(mut client: Supervisor, send_again: bool) {
+    let pending = move client.jobs
+    let held = move client.waiting
+    client.jobs = []
+    client.waiting = []
+    for job in pending { cancel_call(mut client, job, send_again) }
+    for job in held { cancel_call(mut client, job, send_again) }
+    if !send_again {
+        let resend = move client.resend
+        client.resend = []
+        for job in resend { cancel_call(mut client, job, false) }
+    }
+}
+
+pub fn Supervisor.take(mut client: Supervisor, ticket: u64) -> Option<Outcome> {
+    for i in 0..client.results.len() {
+        if client.results[i].ticket != ticket { continue }
+        let result = client.results[i].result.clone()
+        remove_at(mut client.results, i)
+        return .Some(result)
+    }
+    .None
+}
+
+priv fn same_history(jobs: [Job], thread: str) -> bool {
+    for job in jobs {
+        if job.page is .Some(page) && page.thread == thread { return true }
+    }
+    false
+}
+
+priv fn attach_history(client: Supervisor, thread: str, token: str) -> PageRequest fails { Failure } {
+    if same_history(client.jobs, thread) || same_history(client.waiting, thread) { fail .Duplicate }
+    let status = client.streams.status(.Thread(thread.clone()))
+    let .Some(p) = page_index(client.streams, thread) else { fail .InvalidRequest }
+    if client.streams.pages[p].older_page_token != .Some(token.clone()) { fail .InvalidRequest }
+    PageRequest { thread: thread.clone(), token: token.clone(), generation: status.generation }
+}
+
+pub fn Supervisor.submit(mut client: Supervisor, call: Call, now: Time) -> u64 fails { Failure } {
+    if client.state != .Connected { fail .NotConnected }
+    let scopes: Vec<raktar_wire.Scope> = match client.session { .Some(s) => s.scopes.clone(), .None => [] }
+    let request = build_call(call, scopes)?
+    let page: Option<PageRequest> = match call {
+        .History { thread_id, cursor } => .Some(attach_history(client, thread_id, cursor)?),
+        _ => .None,
+    }
+    let ticket = next_id(mut client)
+    let job = Job { id: 0, work: .Call(ticket), address: client.base.clone(), request, page }
+    queue_job(mut client, move job, now)
+    ticket
+}
+
+pub fn Supervisor.older(mut client: Supervisor, thread: str, now: Time) -> u64 fails { Failure } {
+    let .Some(i) = page_index(client.streams, thread) else { fail .InvalidRequest }
+    let .Some(cursor) = client.streams.pages[i].older_page_token.clone() else { fail .InvalidRequest }
+    client.submit(.History { thread_id: thread.clone(), cursor }, now)?
+}
+
+priv fn complete_call(mut client: Supervisor, job: Job, payload: str) fails { Failure } {
+    let result = decode_output(job.request, payload)?
+    if job.page is .Some(loading) && result is .History(page) {
+        let status = client.streams.status(.Thread(loading.thread.clone()))
+        if status.generation != loading.generation { fail .Cancelled }
+        let .Some(p) = page_index(client.streams, loading.thread) else { fail .Cancelled }
+        if !prepend(mut client.streams.pages[p], loading.token, page)? { fail .Cancelled }
+    }
+    finish(mut client, job, .Done(result))
+}
+
+priv fn authorization(client: Supervisor, work: Work) -> Authorization fails { Failure } {
+    if work is .Probe(_) | .Card(_) | .Start { return .Public }
+    if work == .Renew { return .Device }
+    let .Some(token) = client.token else { fail .NoCredential }
+    if client.entry.is_none() { return .Local(token.value.clone()) }
+    .Remote(token.value.clone())
+}
+
+priv fn time_left(client: Supervisor, job: Job, now: Time) -> u64 {
+    let limit = if job.until > now.ms { job.until - now.ms } else { 0 }
+    if client.stage == .Online { return limit }
+    let budget = client.attempt.deadline - now.ms
+    if limit == 0 { return budget }
+    std.num.min(limit, budget)
+}
+
+priv fn prepare_job(client: Supervisor, job: Job, now: Time) -> HttpJob
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if client.entry.is_none() && client.local.startup.is_none() { fail .Cancelled }
+    let auth = authorization(client, job.work)?
+    let call = prepare(client.store, job.address, job.request, auth, now.seconds)?
+    call.timeout_ms = time_left(client, job, now)
+    HttpJob { id: job.id, name: job.request.name.clone(), command_id: job.request.id.clone(), request: call }
+}
+
+priv fn ready_job(mut client: Supervisor, now: Time) -> Option<HttpJob>
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } {
+    let i = for index in 0..client.jobs.len() {
+        if !client.jobs[index].sent { break index }
+    } else { return .None }
+    match try prepare_job(client, client.jobs[i], now) {
+        .Ok(job) => {
+            client.jobs[i].sent = true
+            .Some(job)
+        },
+        .Err(reason) => {
+            let id = client.jobs[i].id
+            failed_job(mut client, id, reason, now)
+            .None
+        },
+    }
+}

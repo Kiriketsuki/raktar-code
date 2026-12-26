@@ -1,0 +1,111 @@
+namespace raktar_client
+
+@derive(std.Json)
+pub struct CatalogThread {
+    pub thread: raktar_messages.ThreadRecord
+    pub latest_activity_at: i64
+}
+
+@derive(std.Json)
+pub struct Catalog {
+    pub cursor: raktar_wire.Cursor
+    pub projects: Vec<raktar_messages.ProjectRecord>
+    pub threads: Vec<CatalogThread>
+    pub retired_threads: Vec<CatalogThread>
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "kebab-case")
+priv enum RowChange {
+    ProjectChanged { record: raktar_messages.ProjectRecord }
+    ProjectRemoved { id: str }
+    ThreadChanged { record: CatalogThread, location: raktar_wire.CatalogLocation }
+    ThreadRemoved { id: str, location: raktar_wire.CatalogLocation }
+}
+
+@derive(std.Json)
+priv struct CatalogUpdate {
+    cursor: raktar_wire.Cursor
+    change: Option<RowChange> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct Sequence { cursor: raktar_wire.Cursor }
+
+priv fn remove_at<T>(mut rows: Vec<T>, index: u64) {
+    for i in index + 1..rows.len() { rows.swap(i - 1, i) }
+    rows.truncate(rows.len() - 1)
+}
+
+priv fn validate_thread_ids(mut ids: Set<str>, rows: [CatalogThread]) fails { Failure } {
+    for row in rows {
+        let id = row.thread.thread_id
+        if id.is_empty() || !ids.insert(id.clone()) { fail .InvalidReply }
+    }
+}
+
+priv fn read_catalog(text: str) -> Catalog fails { Failure } {
+    let state = record<Catalog>(text)?
+    let ids = Set.new<str>()
+    for project in state.projects {
+        if project.project_id.is_empty() || !ids.insert(project.project_id.clone()) { fail .InvalidReply }
+    }
+    let threads = Set.new<str>()
+    validate_thread_ids(mut threads, state.threads)?
+    validate_thread_ids(mut threads, state.retired_threads)?
+    state
+}
+
+priv fn remove_project(mut state: Catalog, id: str) {
+    for i in 0..state.projects.len() {
+        if state.projects[i].project_id == id {
+            remove_at(mut state.projects, i)
+            return
+        }
+    }
+}
+
+priv fn remove_catalog_thread(mut rows: Vec<CatalogThread>, id: str) {
+    for i in 0..rows.len() {
+        if rows[i].thread.thread_id == id {
+            remove_at(mut rows, i)
+            return
+        }
+    }
+}
+
+priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
+    match change {
+        .ProjectChanged { record } => {
+            if record.project_id.is_empty() { fail .InvalidReply }
+            for i in 0..state.projects.len() {
+                if state.projects[i].project_id == record.project_id {
+                    state.projects[i] = record.clone()
+                    return
+                }
+            }
+            state.projects.push(record.clone())
+        },
+        .ProjectRemoved { id } => remove_project(mut state, id),
+        .ThreadChanged { record, location } => {
+            let id = record.thread.thread_id
+            if id.is_empty() { fail .InvalidReply }
+            remove_catalog_thread(mut state.threads, id)
+            remove_catalog_thread(mut state.retired_threads, id)
+            if location == .Active { state.threads.push(record.clone()) }
+            if location == .Retired { state.retired_threads.push(record.clone()) }
+        },
+        .ThreadRemoved { id, location } => {
+            if location == .Active { remove_catalog_thread(mut state.threads, id) }
+            if location == .Retired { remove_catalog_thread(mut state.retired_threads, id) }
+        },
+    }
+}
+
+priv fn catalog_change(mut state: Catalog, text: str) -> bool fails { Failure } {
+    if record<Sequence>(text)?.cursor.sequence <= state.cursor.sequence { return false }
+    let next = record<CatalogUpdate>(text)?
+    if next.change is .Some(change) { apply_row(mut state, change)? }
+    state.cursor = next.cursor
+    true
+}

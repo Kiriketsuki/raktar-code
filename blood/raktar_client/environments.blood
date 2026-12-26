@@ -1,0 +1,205 @@
+namespace raktar_client
+
+pub struct Join {
+    pub local_id: str
+    pub address: str
+    pub operating_system: str
+    pub code: str = ""
+    pub add_to: Option<str> = .None
+    pub scopes: Option<Vec<raktar_wire.Scope>> = .None
+}
+
+@derive(std.Json)
+priv struct Invitation {
+    invitation_code: str
+    operating_system: str
+    label: str = "Raktar Code"
+    device_kind: raktar_wire.DeviceKind = .Desktop
+    @std.Json(omit_empty: true)
+    scopes: Option<Vec<raktar_wire.Scope>> = .None
+}
+
+priv struct JoinCheck {
+    local_id: str
+    add_to: Option<str>
+    address: str
+    card: Request
+    invitation: Invitation
+}
+
+priv struct Redemption {
+    before: Option<raktar_device.EnvironmentEntry>
+    profile: Profile
+    address: str
+    call: Request
+}
+
+priv fn join_address(input: Join) -> (str, str) fails { Failure } {
+    if input.address.trim_view().is_empty() { fail .InvalidAddress }
+    if (try raktar_addresses.parse_invitation_link(input.address)) is .Ok(link) {
+        return (link.address.base(), link.code)
+    }
+    let .Ok(code) = try raktar_addresses.normalize_invitation_code(input.code) else { fail .InvalidCode }
+    let .Ok(url) = try raktar_addresses.parse_environment_address(input.address) else { fail .InvalidAddress }
+    (url.base(), code)
+}
+
+priv fn start_join(store: raktar_device.DeviceStore, input: Join) -> JoinCheck
+    needs { raktar_device.SecureBackend } fails { Failure } {
+    if (try store.check_secure_storage()) is .Err(_) { fail .Storage }
+    let (base, code) = join_address(input)?
+    let .Ok(address) = try raktar_device.normalize_address(base) else { fail .InvalidAddress }
+    let .Ok(os) = try raktar_wire.validate_label_or_os(input.operating_system) else { fail .InvalidRequest }
+    if input.scopes is .Some(scopes) && scopes.is_empty() { fail .InvalidRequest }
+    if input.local_id.trim_view().is_empty() { fail .InvalidRequest }
+    let invitation = Invitation { invitation_code: code, operating_system: os, scopes: input.scopes.clone() }
+    JoinCheck {
+        local_id: input.local_id.clone(), add_to: input.add_to.clone(), address,
+        card: get(CARD_PATH, REMOTE_MS)?, invitation,
+    }
+}
+
+priv fn load_store(store: raktar_device.DeviceStore) -> raktar_device.EnvironmentStore
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let .Ok(saved) = try store.load_environments() else { fail .Storage }
+    saved
+}
+
+priv fn find_entry(saved: raktar_device.EnvironmentStore, id: str) -> Option<raktar_device.EnvironmentEntry> {
+    for entry in saved.entries {
+        if entry.environment_id == id { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn redeem(store: raktar_device.DeviceStore, check: JoinCheck, card: str)
+    -> Redemption needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let remote = profile(card, .None)?
+    let saved = load_store(store)?
+    let id = remote.environment_id
+    let .Ok(decision) = try saved.check_card(check.local_id, id, check.address, check.add_to) else {
+        fail .Cancelled
+    }
+    match decision {
+        .LocalEnvironment => fail .LocalEnvironment,
+        .DifferentEnvironment => fail .Mismatch,
+        .AlreadySaved => fail .Duplicate,
+        .NewEnvironment | .NewRoute | .ReplaceRoute(_) => {},
+    }
+    let before = find_entry(saved, id)
+    let call = post(REMOTE_PATH, std.json.encode(check.invitation), REMOTE_MS)?
+    Redemption { before, profile: remote, address: check.address.clone(), call }
+}
+
+priv fn new_entry(saved: raktar_device.EnvironmentStore, card: Profile) -> raktar_device.EnvironmentEntry {
+    let order: u64 = 0
+    for entry in saved.entries {
+        if entry.order > order { order = entry.order }
+    }
+    raktar_device.EnvironmentEntry {
+        environment_id: card.environment_id.clone(), display_name: card.display_name.clone(),
+        enabled: true, pinned: false, order: if order == std.u64.MAX { order } else { order + 1 },
+        routes: [], token_entries: [], last_used_route: .None,
+    }
+}
+
+priv fn put_entry(saved: raktar_device.EnvironmentStore, move entry: raktar_device.EnvironmentEntry)
+    -> raktar_device.EnvironmentEntry needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    if (try saved.put_entry(entry)) is .Err(_) { fail .Storage }
+    entry
+}
+
+priv fn save_join(store: raktar_device.DeviceStore, offer: Redemption, payload: str, now: i64)
+    -> raktar_device.EnvironmentEntry
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let grant = decode_token(payload, true, now)?
+    let saved = load_store(store)?
+    let current = find_entry(saved, offer.profile.environment_id)
+    if current != offer.before { fail .Cancelled }
+    let entry = current ?? new_entry(saved, offer.profile)
+    let .Ok(id) = try raktar_crypto.random_token() else { fail .Storage }
+    let .Ok(kind) = try raktar_device.address_class(offer.address) else { fail .InvalidAddress }
+    let token = raktar_device.TokenEntry {
+        token_entry_id: "session-$id", token: grant.value, expires_at: .Some(grant.expires),
+        origin: raktar_device.TokenOrigin { route_class: kind, is_https: offer.address.starts_with("https://") },
+    }
+    let .Ok(next) = try entry.add_route("route-$id", offer.address, token) else { fail .InvalidRequest }
+    put_entry(saved, move next)?
+}
+
+priv struct Binding {
+    environment_id: str
+    route: raktar_device.StoredRoute
+    token: raktar_device.TokenEntry
+}
+
+priv fn bind_route(entry: raktar_device.EnvironmentEntry, index: u64) -> Binding fails { Failure } {
+    if index >= entry.routes.len() { fail .InvalidAddress }
+    let route = entry.routes[index].clone()
+    let .Some(token) = entry.token_for(route.route_id) else { fail .NoCredential }
+    if !valid_secret(token.token) { fail .NoCredential }
+    Binding { environment_id: entry.environment_id.clone(), route, token }
+}
+
+// A renewed or replaced token belongs to the owner even if the active reported route has since gone.
+priv fn current_binding(saved: raktar_device.EnvironmentStore, active: Binding)
+    -> (raktar_device.EnvironmentEntry, str) fails { Failure } {
+    let .Some(entry) = find_entry(saved, active.environment_id) else { fail .Cancelled }
+    if !entry.enabled { fail .Cancelled }
+    let owner = for route in entry.routes {
+        if !route.reported && route.token_entry_id is .Some(id) && id == active.token.token_entry_id {
+            break route.route_id.clone()
+        }
+    } else { fail .Cancelled }
+    if entry.token_for(owner) != .Some(active.token.clone()) { fail .Cancelled }
+    (entry, owner)
+}
+
+priv fn save_renewal(store: raktar_device.DeviceStore, active: Binding, renewed: Token)
+    -> raktar_device.EnvironmentEntry needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let saved = load_store(store)?
+    let (entry, _) = current_binding(saved, active)?
+    for i in 0..entry.token_entries.len() {
+        if entry.token_entries[i].token_entry_id == active.token.token_entry_id {
+            entry.token_entries[i].token = renewed.value.clone()
+            entry.token_entries[i].expires_at = .Some(renewed.expires)
+            return put_entry(saved, move entry)?
+        }
+    }
+    fail .Cancelled
+}
+
+@derive(std.Json)
+pub struct Report { pub address: str, pub class: str }
+
+priv fn as_reports(reports: [Report]) -> Vec<raktar_device.ReportedAddress> {
+    let addresses: Vec<raktar_device.ReportedAddress> = []
+    for item in reports {
+        let kind: raktar_device.RouteClass = match item.class {
+            "tailnet" => .Tailnet,
+            "local network" => .LocalNetwork,
+            _ => continue,
+        }
+        addresses.push(raktar_device.ReportedAddress { address: item.address.clone(), route_class: kind })
+    }
+    addresses
+}
+
+priv fn save_profile(store: raktar_device.DeviceStore, active: Binding, name: str,
+    reports: Option<Vec<Report>>, first: bool) -> raktar_device.EnvironmentEntry
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let saved = load_store(store)?
+    let (entry, owner) = current_binding(saved, active)?
+    let before = entry.clone()
+    if first {
+        if entry.token_for(active.route.route_id) != .Some(active.token.clone()) { fail .Cancelled }
+        entry.last_used_route = .Some(active.route.route_id.clone())
+    }
+    entry.display_name = name.clone()
+    if reports is .Some(items) {
+        let .Ok(next) = try entry.apply_reports(owner, .Some(as_reports(items))) else { fail .Storage }
+        entry = next
+    }
+    if entry == before { return entry }
+    put_entry(saved, move entry)?
+}

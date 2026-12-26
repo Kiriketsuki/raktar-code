@@ -1,0 +1,77 @@
+namespace raktar_client
+
+priv enum Authorization { Public, Device, Local(str), Remote(str) }
+
+pub struct Upgrade {
+    pub url: str
+    pub headers: Vec<(str, str)>
+    pub timeout_ms: u64
+}
+
+priv fn percent_component(value: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let bytes: [u8] = value
+    let out = ""
+    for i in 0..bytes.len {
+        let c = bytes[i]
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' {
+            out.push(value[i..i + 1])
+        } else {
+            let hi = c.to_u64() / 16
+            let lo = c.to_u64() % 16
+            out.push("%")
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+        }
+    }
+    out
+}
+
+priv fn proof(store: raktar_device.DeviceStore, method: str, url: str, now: i64, token: Option<str>)
+    -> (str, str) needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let end = url.find("?") ?? url.len()
+    let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: url[..end].clone() }
+    let .Ok(value) = try store.fresh_proof(target, now, token) else { fail .Storage }
+    ("DPoP", value)
+}
+
+priv fn prepare(store: raktar_device.DeviceStore, base: str, request: Request, auth: Authorization, now: i64)
+    -> raktar_transport.ClientRequest
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Ok(origin) = try raktar_device.normalize_address(base) else { fail .InvalidRequest }
+    let url = "$origin${request.target}"
+    let post_body = !request.body.is_empty()
+    let method = if post_body { "POST" } else { "GET" }
+    let headers: Vec<(str, str)> = []
+    if post_body { headers.push(("Content-Type", "application/json")) }
+    match request.route {
+        .EnvironmentCard | .SessionStart => if !(auth is .Public) { fail .InvalidRequest },
+        .RemoteSessionStart | .SessionRenewal => {
+            if !(auth is .Device) { fail .InvalidRequest }
+            headers.push(proof(store, method, url, now, .None)?)
+        },
+        _ => {
+            let token = match auth {
+                .Local(value) => value.clone(),
+                .Remote(value) => value.clone(),
+                _ => fail .NoCredential,
+            }
+            if !valid_secret(token) { fail .NoCredential }
+            headers.push(("Authorization", "Bearer $token"))
+            if auth is .Remote(_) { headers.push(proof(store, method, url, now, .Some(token))?) }
+        },
+    }
+    raktar_transport.ClientRequest {
+        url, method: if post_body { .Post } else { .Get }, headers, body: request.body.clone(),
+        timeout_ms: request.timeout, max_reply_bytes: raktar_wire.MAX_HTTP_REPLY_BYTES,
+    }
+}
+
+priv fn upgrade(store: raktar_device.DeviceStore, base: str, pass: str, remote: bool, now: i64, timeout_ms: u64)
+    -> Upgrade needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Ok(origin) = try raktar_device.normalize_address(base) else { fail .InvalidRequest }
+    let url = "ws${origin[4..]}/v1/socket?pass=${percent_component(pass)}"
+    let headers: Vec<(str, str)> = []
+    if remote { headers.push(proof(store, "GET", url, now, .Some(pass.clone()))?) }
+    Upgrade { url, headers, timeout_ms }
+}

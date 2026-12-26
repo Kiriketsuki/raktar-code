@@ -1,0 +1,195 @@
+namespace raktar_wire
+
+priv const COMMAND: str = r#"{"version":1,"kind":"command","id":"c","name":"send-message","payload":{}}"#
+
+test "preserve the payload and ignore unknown envelope fields" {
+    let text = r#"{"future":17,"name":"send-message","payload":{"text":"\u6c34\ud801\udc37","number":9007199254740993},"kind":"command","version":1,"id":" c "}"#
+    let frame = decode_envelope(text, .HttpRequest)?
+    assert frame.version == PROTOCOL_VERSION
+    assert frame.kind is .Command && frame.name == "send-message"
+    assert frame.id == .Some("c")
+    let payload = std.json.Value.parse(frame.payload)?
+    assert payload.get("text")?.as_str() == .Some("水𐐷")
+    let encoded = encode_envelope(frame, .HttpRequest)?
+    assert !encoded.contains("future")
+    assert encoded.contains("9007199254740993")
+    assert decode_envelope(encoded, .HttpRequest)?.payload == frame.payload
+}
+
+test "each kind uses a string and preserves a null ID" {
+    let kinds = [EnvelopeKind.Command, .Reply, .Error, .Subscribe, .Unsubscribe, .Snapshot, .Update, .Marker]
+    let names = ["command", "reply", "error", "subscribe", "unsubscribe", "snapshot", "update", "marker"]
+    for i in 0u64..kinds.len() {
+        let frame = Envelope { kind: kinds[i], id: .None, name: "catalog", payload: "{}" }
+        let text = encode_envelope(frame, .SocketFrame)?
+        let value = std.json.Value.parse(text)?
+        assert value.get("kind")?.as_str() == .Some(names[i].clone())
+        assert value.get("id")?.is_null()
+        let again = decode_envelope(text, .SocketFrame)?
+        assert again.kind == kinds[i] && again.id is .None
+        assert again.kind.is_client_socket_kind() == (again.kind is .Subscribe | .Unsubscribe)
+    }
+}
+
+test "all envelope fields are required including a nullable ID" {
+    for bad in [
+        r#"{"kind":"reply","id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1,"id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"a"}"#
+    ] {
+        assert (try decode_envelope(bad, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "reject wrong types and ambiguous envelope fields" {
+    for bad in [
+        r#"{"version":"1","kind":"reply","id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1.0,"kind":"reply","id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"other","id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":{"reply":{}},"id":null,"name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":4,"name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":" ","name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":false,"payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"a","payload":[]}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"a","payload":null}"#,
+        r#"{"version":1,"kind":"reply","id":"a","id":"b","name":"a","payload":{}}"#
+    ] {
+        assert (try decode_envelope(bad, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "strict JSON rejects malformed bytes and lone surrogates at every depth" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(r#"{"version":1,"kind":"reply","id":null,"name":"a","payload":{"text":""#)
+    raw.push_bytes([0xedu8, 0xa0, 0x80])
+    raw.push_str(r#""}}"#)
+    assert (try decode_envelope(raw, .SocketFrame)) is .Err(e) && e.tag is .InvalidRequest
+    for bad in ["", "{}", "null", "{", "$COMMAND$COMMAND",
+        r#"{"version":1,"kind":"reply","id":"\ud800","name":"a","payload":{}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"a","payload":{"text":"\udc00"}}"#,
+        r#"{"version":1,"kind":"reply","id":null,"name":"a","payload":{},"extra":["\ud800"]}"#
+    ] {
+        assert (try decode_envelope(bad, .SocketFrame)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "unsupported integer versions name the supported version" {
+    for version in ["0", "2", "-1", "18446744073709551616"] {
+        let text = COMMAND.replace("\"version\":1", "\"version\":$version")
+        assert (try decode_envelope(text, .HttpRequest)) is .Err(e) &&
+            e.tag is .VersionUnsupported && e.tag.http_status() == 426 &&
+            e.details.supported_version == .Some(1)
+    }
+    let frame = Envelope { version: 2, kind: .Command, id: .None, name: "a", payload: "{}" }
+    assert (try encode_envelope(frame, .HttpRequest)) is .Err(e) && e.tag is .VersionUnsupported
+}
+
+test "IDs use UTF-16 units on both sides of the codec" {
+    let full = "𐐷".repeat(128)
+    let frame = Envelope { kind: .Command, id: .Some(" $full "), name: "test", payload: "{}" }
+    let wire = encode_envelope(frame, .HttpRequest)?
+    assert decode_envelope(wire, .HttpRequest)?.id == .Some(full.clone())
+    let long = wire.replace(full, "$full!")
+    assert (try decode_envelope(long, .HttpRequest)) is .Err(e) && e.tag is .InvalidRequest
+    let bad = Envelope { id: .Some("$full!"), ..frame }
+    assert (try encode_envelope(bad, .HttpRequest)) is .Err(e) && e.tag is .InvalidRequest
+}
+
+test "encoder rejects raw values that are not one strict object" {
+    for payload in ["", "false", "null", "[]", "{}{}", r#"{"text":"\ud800"}"#, r#"{},"hidden":1"#] {
+        let frame = Envelope { kind: .Reply, id: .None, name: "test", payload: payload.clone() }
+        assert (try encode_envelope(frame, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "count bytes before parsing and allow replies above the request limit" {
+    let padding = " ".repeat(MAX_HTTP_REQUEST_BYTES - COMMAND.len())
+    let text = "$COMMAND$padding"
+    assert decode_envelope(text, .HttpRequest)?.kind is .Command
+    let large = "$text "
+    assert (try decode_envelope(large, .HttpRequest)) is .Err(e) && e.tag is .PayloadTooLarge
+    assert decode_envelope(large, .HttpReply)?.kind is .Command
+    let invalid = "x".repeat(MAX_SOCKET_FRAME_BYTES + 1)
+    assert (try decode_envelope(invalid, .SocketFrame)) is .Err(e) && e.tag is .PayloadTooLarge
+    let frame = Envelope { kind: .Command, id: .None, name: "a", payload: "{$padding$padding}" }
+    assert (try encode_envelope(frame, .HttpRequest)) is .Err(e) && e.tag is .PayloadTooLarge
+}
+
+test "wrong socket direction returns a correlated error and keeps the socket open" {
+    let .Err(rejected) = try decode_client_frame(COMMAND) else {
+        assert false
+        return
+    }
+    assert !rejected.close && rejected.frame.kind is .Error
+    assert rejected.frame.id == .Some("c") && rejected.frame.name == "send-message"
+    assert ErrorPayload.decode(rejected.frame.payload)?.tag is .InvalidRequest
+    for kind in [EnvelopeKind.Subscribe, EnvelopeKind.Unsubscribe] {
+        let frame = Envelope { kind, id: .Some("s"), name: "catalog", payload: "{}" }
+        let wire = encode_envelope(frame, .SocketFrame)?
+        assert (try decode_client_frame(wire)) is .Ok(accepted) && accepted.kind == kind
+    }
+}
+
+test "malformed oversize or incompatible input closes the socket" {
+    let wrong = COMMAND.replace("\"version\":1", "\"version\":2")
+    let huge = "x".repeat(MAX_SOCKET_FRAME_BYTES + 1)
+    for bad in ["{", wrong, huge] {
+        let .Err(rejected) = try decode_client_frame(bad) else {
+            assert false
+            return
+        }
+        assert rejected.close && rejected.frame.kind is .Error
+        assert rejected.frame.id is .None && rejected.frame.name == "socket"
+        let error = ErrorPayload.decode(rejected.frame.payload)?
+        if bad == "{" { assert error.tag is .InvalidRequest }
+        else if bad.len() > MAX_SOCKET_FRAME_BYTES { assert error.tag is .PayloadTooLarge }
+        else { assert error.tag is .VersionUnsupported }
+    }
+}
+
+test "the envelope counts toward the JSON nesting limit" {
+    let depth = std.json.MAX_DEPTH - 1
+    let inner = "{\"row\":".repeat(depth)
+    let end = "}".repeat(depth)
+    let payload = "$inner$depth$end"
+    let frame = Envelope { kind: .Reply, id: .None, name: "read", payload: payload.clone() }
+    let wire = encode_envelope(frame, .HttpReply)?
+    assert decode_envelope(wire, .HttpReply)?.payload == payload
+    let deep = Envelope { payload: "{\"row\":$payload}", ..frame }
+    assert (try encode_envelope(deep, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+}
+
+test "names must be nonblank and extension names may use digits" {
+    let frame = Envelope { kind: .Command, id: .None, name: "v2-read", payload: " \n {} " }
+    let wire = encode_envelope(frame, .HttpRequest)?
+    assert decode_envelope(wire, .HttpRequest)?.name == "v2-read"
+    for bad in [" ", "　", "bad name", "Upper", "bad--name", "-name", "name-"] {
+        let text = wire.replace("v2-read", bad)
+        assert (try decode_envelope(text, .HttpRequest)) is .Err(e) && e.tag is .InvalidRequest
+        let invalid = Envelope { name: bad.clone(), ..frame.clone() }
+        assert (try encode_envelope(invalid, .HttpRequest)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "null subscription IDs get a nonfatal error" {
+    let wire = r#"{"version":1,"kind":"subscribe","id":null,"name":"catalog","payload":{}}"#
+    assert (try decode_client_frame(wire)) is .Err(e) && !e.close &&
+        e.frame.name == "catalog" && e.frame.id is .None
+}
+
+test "UTF-8 bytes determine the encoded request boundary" {
+    let header = encode_envelope(Envelope { kind: .Command, id: .None, name: "x", payload: "{}" }, .HttpRequest)?
+    let field = r#""t":"""#
+    let spare = MAX_HTTP_REQUEST_BYTES - header.len() - field.len()
+    let value = "𐐷".repeat(spare / 4)
+    let tail = "x".repeat(spare % 4)
+    let exact = Envelope { kind: .Command, id: .None, name: "x", payload: "{\"t\":\"$value$tail\"}" }
+    let wire = encode_envelope(exact, .HttpRequest)?
+    assert wire.len() == MAX_HTTP_REQUEST_BYTES
+    assert decode_envelope(wire, .HttpRequest)?.payload == exact.payload
+    let over = Envelope { payload: "{\"t\":\"$value$tail!\"}", ..exact }
+    assert (try encode_envelope(over, .HttpRequest)) is .Err(e) && e.tag is .PayloadTooLarge
+}

@@ -1,0 +1,157 @@
+namespace raktar_wire
+
+priv const PART_KIND: str = "snapshot-part"
+priv const RAW_BLOCK_BYTES: u64 = 3
+priv const BASE64_BLOCK_BYTES: u64 = 4
+
+@derive(std.Json)
+priv struct SnapshotPart {
+    version: u64
+    kind: str
+    id: str
+    index: u64
+    count: u64
+    data: str
+}
+
+pub struct SnapshotFrames {
+    priv encoded: str
+    priv id: str
+    priv part_bytes: u64
+    priv parts: u64
+}
+
+priv fn check_frame_limit(limit: u64) fails { ErrorPayload } {
+    if limit == 0 || limit > MAX_SOCKET_FRAME_BYTES { fail invalid_request() }
+}
+
+priv fn snapshot_id(frame: Envelope) -> str fails { ErrorPayload } {
+    if !(frame.kind is .Snapshot) { fail invalid_request() }
+    let _ = StreamName.parse(frame.name)?
+    let .Some(id) = frame.id else { fail invalid_request() }
+    validate_id(id)?
+}
+
+priv fn snapshot_part(id: str, index: u64, count: u64, bytes: [u8]) -> str {
+    std.json.encode(SnapshotPart {
+        version: PROTOCOL_VERSION
+        kind: PART_KIND
+        id: id.clone()
+        index
+        count
+        data: std.enc.base64_str(bytes, .UrlNoPad)
+    })
+}
+
+pub fn SnapshotFrames.new(frame: Envelope) -> SnapshotFrames fails { ErrorPayload } {
+    SnapshotFrames.with_limit(frame, MAX_SOCKET_FRAME_BYTES)?
+}
+
+pub fn SnapshotFrames.with_limit(frame: Envelope, limit: u64) -> SnapshotFrames fails { ErrorPayload } {
+    check_frame_limit(limit)?
+    let id = snapshot_id(frame)?
+    let encoded = write_envelope(frame)?
+    let size = encoded.len()
+    if size <= limit {
+        return SnapshotFrames { encoded, id, part_bytes: size, parts: 1 }
+    }
+
+    // Even one byte per part cannot need a wider count or index than the byte length.
+    let header = snapshot_part(id, size, size, "").len()
+    if limit < header + BASE64_BLOCK_BYTES {
+        fail ErrorPayload { tag: .PayloadTooLarge, message: "The part header exceeds the frame limit." }
+    }
+    let part_bytes = ((limit - header) / BASE64_BLOCK_BYTES) * RAW_BLOCK_BYTES
+    let parts = 1 + (size - 1) / part_bytes
+    SnapshotFrames { encoded, id, part_bytes, parts }
+}
+
+pub fn SnapshotFrames.count(frames: SnapshotFrames) -> u64 { frames.parts }
+
+// Build only the requested frame so the socket can take it before the next one waits.
+pub fn SnapshotFrames.frame(frames: SnapshotFrames, index: u64) -> str fails { ErrorPayload } {
+    if index >= frames.parts { fail invalid_request() }
+    if frames.parts == 1 { return frames.encoded.clone() }
+    let bytes: [u8] = frames.encoded
+    let start = index * frames.part_bytes
+    let end = if index + 1 == frames.parts { bytes.len() } else { start + frames.part_bytes }
+    snapshot_part(frames.id, index, frames.parts, bytes[start..end])
+}
+
+pub struct SnapshotAssembler {
+    priv id: str
+    priv limit: u64
+    priv count: u64 = 0
+    priv next: u64 = 0
+    priv bytes: std.bytes.Bytes
+    priv complete: bool = false
+    priv failed: bool = false
+}
+
+pub fn SnapshotAssembler.new(id: str) -> SnapshotAssembler fails { ErrorPayload } {
+    SnapshotAssembler.with_limit(id, MAX_SOCKET_FRAME_BYTES)?
+}
+
+pub fn SnapshotAssembler.with_limit(id: str, limit: u64) -> SnapshotAssembler fails { ErrorPayload } {
+    check_frame_limit(limit)?
+    SnapshotAssembler { id: validate_id(id)?, limit, bytes: std.bytes.Bytes.new() }
+}
+
+priv fn decode_part(data: str) -> Vec<u8> fails { ErrorPayload } {
+    if data.is_empty() { fail invalid_request() }
+    let bytes = try { std.enc.base64_decode_vec_with(data, .UrlNoPad, .Strict)? } catch {
+        std.Malformed { .. } => fail invalid_request()
+    }
+    if std.enc.base64_str(bytes, .UrlNoPad) != data { fail invalid_request() }
+    bytes
+}
+
+priv fn append_part(mut assembly: SnapshotAssembler, part: SnapshotPart) fails { ErrorPayload } {
+    if part.id != assembly.id || part.index != assembly.next || part.count < 2 ||
+        part.index >= part.count || (assembly.next != 0 && part.count != assembly.count) {
+        fail invalid_request()
+    }
+    // Never reserve memory from a sender's count.
+    let data = decode_part(part.data)?
+    assembly.bytes.push_bytes(data)
+    assembly.count = part.count
+    assembly.next += 1
+}
+
+priv fn discard_snapshot(mut assembly: SnapshotAssembler) {
+    assembly.failed = true
+    assembly.bytes = std.bytes.Bytes.new()
+}
+
+@derive(std.Json)
+priv struct SnapshotHeader {
+    version: std.json.Number
+    kind: str
+}
+
+pub fn SnapshotAssembler.accept(mut assembly: SnapshotAssembler, bytes: [u8]) -> Option<Envelope> fails { ErrorPayload } {
+    if assembly.complete || assembly.failed { fail invalid_request() }
+    errdefer discard_snapshot(mut assembly)
+    if bytes.len() > assembly.limit {
+        fail ErrorPayload { tag: .PayloadTooLarge, message: "The frame exceeds the byte limit." }
+    }
+    let header = decode_record<SnapshotHeader>(bytes)?
+    check_version(header.version.text)?
+    let frame = if header.kind == PART_KIND {
+        let part = decode_record<SnapshotPart>(bytes)?
+        append_part(mut assembly, part)?
+        if assembly.next < assembly.count { return .None }
+        read_envelope(assembly.bytes)?
+    } else {
+        if assembly.next != 0 { fail invalid_request() }
+        read_envelope(bytes)?
+    }
+    if snapshot_id(frame)? != assembly.id { fail invalid_request() }
+    assembly.bytes = std.bytes.Bytes.new()
+    assembly.complete = true
+    .Some(frame)
+}
+
+pub fn SnapshotAssembler.check_complete(assembly: SnapshotAssembler) fails { ErrorPayload } {
+    if !assembly.complete { fail invalid_request() }
+}

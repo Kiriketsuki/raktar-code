@@ -1,0 +1,85 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum CatalogLocation { Active, Retired, Archived }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum AccessUpdateKind { Invitation, Session }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum AccessUpdateType { Added, Changed, Removed }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum EnvironmentUpdatePart {
+    EnvironmentProfile
+    ServerSettings
+    KeyboardBindings
+    ProviderRecords
+    LocalAgentSettings
+    StartupReport
+    ReportedAddresses
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum DeviceKind { Desktop, Mobile, Tablet, Bot, Unknown }
+
+pub fn DeviceKind.parse(name: Option<str>) -> DeviceKind fails { ErrorPayload } {
+    let .Some(value) = name else { return .Unknown }
+    match value {
+        "desktop" => .Desktop
+        "mobile" => .Mobile
+        "tablet" => .Tablet
+        "bot" => .Bot
+        "unknown" => .Unknown
+        _ => fail invalid_request()
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum TextTargetKind { Message, ActivityItem, Plan }
+
+@derive(std.Json)
+pub struct TextChunk {
+    pub target_kind: TextTargetKind
+    pub target_id: str
+    pub offset: u64
+    pub chunk: str
+    pub recorded_at: str
+    @std.Json(rename: "final", omit_empty: true)
+    pub is_final: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub updated_at: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub pair_updated_at: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TextUpdate {
+    pub cursor: Cursor
+    pub text_chunk: TextChunk
+}
+
+pub fn TextUpdate.decode(text: str) -> TextUpdate fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    let root = doc.root()
+    check_cursor_field(root)?
+    let .Some(chunk) = root.get("text_chunk") else { fail invalid_request() }
+    if chunk.get("target_kind") is .Some(kind) && !kind.is_str() { fail invalid_request() }
+    let update = decode_document<TextUpdate>(doc)?
+    let id = validate_id(update.text_chunk.target_id)?
+    update.text_chunk.target_id = id
+    update
+}
+
+pub fn TextUpdate.encode(update: TextUpdate) -> str fails { ErrorPayload } {
+    let id = validate_id(update.text_chunk.target_id)?
+    if id == update.text_chunk.target_id { return std.json.encode(update) }
+    let chunk = TextChunk { target_id: id, ..update.text_chunk.clone() }
+    std.json.encode(TextUpdate { cursor: update.cursor, text_chunk: chunk })
+}

@@ -1,0 +1,50 @@
+namespace raktar_wire
+
+priv const LAST_BMP_SCALAR: u32 = 0xffff
+
+pub fn utf16_units(text: str) -> u64 {
+    let units = 0u64
+    for scalar in text.chars() {
+        units += if scalar > LAST_BMP_SCALAR { 2 } else { 1 }
+    }
+    units
+}
+
+// The standard trim routine only removes ASCII space characters.
+priv fn trim_whitespace(text: str) -> view str {
+    let first = 0u64
+    let end = 0u64
+    for (at, scalar) in text.char_indices() {
+        if !std.text.is_whitespace(scalar) {
+            if end == 0 { first = at }
+            end = at + std.text.scalar_len(text.byte(at))
+        }
+    }
+    text[first..end]
+}
+
+priv fn bounded_text(text: str, limit: u64) -> str fails { ErrorPayload } {
+    let value = trim_whitespace(text)
+    if value.is_empty() || utf16_units(value) > limit {
+        fail invalid_request()
+    }
+    value.to_owned()
+}
+
+pub fn validate_id(text: str) -> str fails { ErrorPayload } {
+    bounded_text(text, MAX_ID_UTF16_UNITS)?
+}
+
+priv fn forbidden_mark(c: u32) -> bool {
+    c <= 0x1f || (c >= 0x7f && c <= 0x9f) ||
+        c == 0x061c || c == 0x200e || c == 0x200f ||
+        (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+}
+
+pub fn validate_label_or_os(text: str) -> str fails { ErrorPayload } {
+    let value = bounded_text(text, MAX_TEXT_FIELD_UTF16_UNITS)?
+    for scalar in value.chars() {
+        if forbidden_mark(scalar) { fail invalid_request() }
+    }
+    value
+}

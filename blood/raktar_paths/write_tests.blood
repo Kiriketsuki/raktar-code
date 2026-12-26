@@ -1,0 +1,303 @@
+namespace raktar_paths
+
+@derive(Copy)
+priv enum Failure { Write, Sync, Close, Rename }
+
+priv layer Fault(move point: Failure, move temp: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if point is .Write {
+            std.sys.Fs.write_all(fd, bytes[0..1])?
+            fail std.sys.io(.Denied, "")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if point is .Sync { fail std.sys.io(.Denied, "") }
+        std.sys.Fs.sync(fd, how)?
+        if point is .Rename && !(std.os.target() is .Windows) { std.sys.Fs.remove(temp)? }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        std.sys.Fs.close(move fd)?
+        if point is .Close { fail std.sys.io(.Denied, "") }
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if point is .Rename { fail std.sys.io(.Denied, to) }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+test "atomic_replacement_writes_every_byte_and_changes_identity" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("value")?
+        atomic_write_bytes(file, "old")?
+        let first = file_identity_of_path(file)?
+        let data = Vec.filled<u8>(131073, 255)
+        data[65536] = 0
+        atomic_write_bytes(file, data)?
+        assert std.sys.Fs.read(file)? == data
+        assert file_identity_of_path(file)? != first
+        atomic_write_bytes(file, "")?
+        assert std.sys.Fs.read(file)?.len() == 0
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "partial_write_sync_close_and_rename_failures_remove_the_temp" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("value")?
+        std.sys.write_text(file, "old")?
+        let first = file_identity_of_path(file)?
+        for point in [Failure.Write, Failure.Sync, Failure.Close, Failure.Rename] {
+            let temp = std.os.temp_name_in(std.path.host_flavor(), dir.path(), TEMP_LEAF, 1, 2)
+            provide { RepeatSeed } {
+                provide { Fault(point, move temp) } {
+                    let result = try atomic_write_bytes(file, "new")
+                    if point is .Rename && !(std.os.target() is .Windows) {
+                        assert result is .Err(.Io { kind: .NotFound })
+                    } else {
+                        assert result is .Err(.Io { kind: .Denied })
+                    }
+                }
+            }
+            assert std.sys.Fs.read_text(file)? == "old"
+            assert file_identity_of_path(file)? == first
+            assert std.sys.Fs.list(dir.path())?.len() == 1
+        }
+    }
+}
+
+test "private_directory_creation_rejects_files_and_bad_destinations" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let private = dir.join("nested/private")?
+        create_owner_directory(private)?
+        create_owner_directory(private)?
+        assert std.sys.Fs.lstat(private)?.kind is .Dir
+        let file = std.path.join(private, "data")
+        std.sys.write_text(file, "old")?
+        assert (try create_owner_directory(file)).is_err()
+        assert (try enforce_owner_file(private)).is_err()
+        assert (try atomic_write_bytes(private, "no")).is_err()
+        assert (try atomic_write_bytes(dir.join("missing/data")?, "no")).is_err()
+        assert (try atomic_write_bytes("", "no")).is_err()
+        assert (try atomic_write_bytes("x\0y", "no")).is_err()
+        assert (try atomic_write_bytes("//remote.invalid/share/value", "no")) is .Err(.PathOutsideFolder)
+        assert std.sys.Fs.read_text(file)? == "old"
+    }
+}
+
+test "preflight_all_files_including_missing_journals_without_modification" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let file = dir.join("state.sqlite")?
+        let journal = dir.join("state.sqlite-wal")?
+        std.sys.write_text(file, "keep")?
+        let id = file_identity_of_path(file)?
+        assert unwritable_paths(root, [file.clone(), journal.clone()]).is_empty()
+        assert !std.sys.Fs.exists(journal)?
+        let blocked = unwritable_paths(file, [root.clone(), journal.clone()])
+        assert blocked.len() == 2
+        assert blocked[0] == file && blocked[1] == root
+        assert file_identity_of_path(file)? == id
+        assert std.sys.Fs.read_text(file)? == "keep"
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "unix_permissions_cover_new_and_existing_files_and_directories" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let home = dir.join("state")?
+        std.sys.Fs.create_dir(home)?
+        create_owner_directory(home)?
+        assert (std.sys.Fs.lstat(home)?.mode & 0o777) == 0o700
+        let secret = dir.join("state/value")?
+        std.sys.write_text(secret, "first")?
+        enforce_owner_file(secret)?
+        assert (std.sys.Fs.lstat(secret)?.mode & 0o777) == 0o600
+        atomic_write_bytes(secret, "next")?
+        assert (std.sys.Fs.lstat(secret)?.mode & 0o777) == 0o600
+        let alias = dir.join("alias")?
+        std.sys.Fs.symlink("state/value", alias)?
+        assert (try enforce_owner_file(alias)).is_err()
+        assert (try atomic_write_bytes(alias, "wrong")).is_err()
+        assert std.sys.Fs.read_text(secret)? == "next"
+    }
+}
+
+test "read_only_write_check_preserves_the_file" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("state.sqlite-shm")?
+        std.sys.write_text(file, "keep")?
+        let fd = std.sys.Fs.open(file, .ReadWriteNoFollow)?
+        let denied = try {
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0o400)?
+            unwritable_paths(dir.path(), [file.clone()])
+        } catch { e => fail e }
+        let restore = std.sys.Fs.open(file, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close(move restore)?
+        std.sys.set_file_mode(restore, 0o600)?
+        assert denied.len() == 1 && denied[0] == file
+        assert std.sys.Fs.read_text(file)? == "keep"
+    }
+}
+
+@target(os: "windows")
+test "private_windows_objects_give_access_only_to_the_current_user" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let home = dir.join("private")?
+        create_owner_directory(home)?
+        let old = dir.join("existing")?
+        std.sys.write_text(old, "x")?
+        enforce_owner_file(old)?
+        atomic_write_bytes(dir.join("private/value")?, "x")?
+        atomic_write_bytes(dir.join("sibling")?, "x")?
+        let cmd = std.sys.command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        for arg in ["-NoProfile", "-NonInteractive", "-Command", VERIFY_DACL] {
+            std.sys.arg(mut cmd, arg)
+        }
+        std.sys.in_dir(mut cmd, dir.path())
+        let _ = std.sys.Process.run(cmd)?
+    }
+}
+
+const VERIFY_DACL: str = r#"
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+foreach ($file in 'private', 'private\value', 'existing', 'sibling') {
+    $acl = Get-Acl -LiteralPath $file
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { exit 1 }
+    if ($rules[0].IdentityReference -ne $user -or $rules[0].AccessControlType -ne 'Allow') { exit 2 }
+    if ($rules[0].FileSystemRights -ne 'FullControl') { exit 3 }
+}
+"#
+
+test "private_writes_and_probes_refuse_a_linked_parent" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.Fs.create_dir(dir.join("real")?)?
+        if std.os.target() is .Windows {
+            make_junctions(dir.path())?
+        } else {
+            std.sys.Fs.symlink("real", dir.join("alias")?)?
+        }
+        let real = dir.join("real/value")?
+        let linked = dir.join("alias/value")?
+        std.sys.write_text(real, "keep")?
+        assert (try atomic_write_bytes(linked, "no")).is_err()
+        assert (try check_write_access(linked, .File)).is_err()
+        assert (try check_write_access(dir.join("alias/new")?, .File)).is_err()
+        assert (try create_owner_directory(dir.join("alias/new")?)).is_err()
+        assert (try enforce_owner_file(linked)).is_err()
+        assert std.sys.Fs.read_text(real)? == "keep"
+        assert std.sys.Fs.list(dir.join("real")?)?.len() == 1
+    }
+}
+
+test "a_directory_spelling_cannot_replace_an_existing_file" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("file")?
+        std.sys.write_text(file, "keep")?
+        for ending in ["/", "/.", "/child/.."] {
+            let bad = file.clone()
+            bad.push(ending)
+            assert (try atomic_write_bytes(bad, "no")).is_err()
+            assert (try check_write_access(bad, .File)).is_err()
+            assert (try enforce_owner_file(bad)).is_err()
+        }
+        assert std.sys.Fs.read_text(file)? == "keep"
+    }
+}
+
+priv layer RepeatSeed: std.sys.Fs needs { std.sys.Fs } {
+    fn temp_seed(leaf: str) -> (i32, u64) { (1, 2) }
+    ..
+}
+
+test "temporary_file_collision_preserves_the_other_writer" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let existing = std.os.temp_name_in(std.path.host_flavor(), dir.path(), TEMP_LEAF, 1, 2)
+        std.sys.write_text(existing, "other")?
+        let file = dir.join("value")?
+        provide { RepeatSeed } {
+            atomic_write_bytes(file, "mine")?
+        }
+        assert std.sys.Fs.read_text(file)? == "mine"
+        assert std.sys.Fs.read_text(existing)? == "other"
+        assert std.sys.Fs.list(dir.path())?.len() == 2
+    }
+}
+
+priv layer MoveParent(move original: str, move moved: str): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        std.sys.Fs.sync(fd, how)?
+        std.sys.Fs.rename(original, moved)?
+        std.sys.Fs.symlink("other", original)?
+    }
+    ..
+}
+
+@target(os: "linux", os: "macos")
+test "private_replacement_uses_the_same_directory_after_rename" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let original = dir.join("original")?
+        let moved = dir.join("moved")?
+        let other = dir.join("other")?
+        std.sys.Fs.create_dir(original)?
+        std.sys.Fs.create_dir(other)?
+        std.sys.write_text(dir.join("other/value")?, "keep")?
+        let file = dir.join("original/value")?
+        provide { MoveParent(original.clone(), moved.clone()) } {
+            atomic_write_bytes(file, "new")?
+        }
+        assert std.sys.Fs.read_text(dir.join("moved/value")?)? == "new"
+        assert std.sys.Fs.read_text(dir.join("other/value")?)? == "keep"
+        assert std.sys.Fs.list(moved)?.len() == 1
+    }
+}
+
+priv layer CheckUnpublished(move path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if std.sys.Fs.exists(path)? { fail std.sys.io(.Exists, path) }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+test "a_temporary_candidate_cannot_be_the_destination" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = std.os.temp_name_in(std.path.host_flavor(), dir.path(), TEMP_LEAF, 1, 2)
+        provide { RepeatSeed } {
+            provide { CheckUnpublished(path.clone()) } {
+                atomic_write_bytes(path, "data")?
+            }
+        }
+        assert std.sys.Fs.read_text(path)? == "data"
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}

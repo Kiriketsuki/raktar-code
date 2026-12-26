@@ -1,0 +1,149 @@
+namespace raktar_paths
+
+const WIN: std.os.Os = .Windows
+const UNIX: std.os.Os = .Linux
+const PROJECT: str = r"D:\Work\Paper"
+const HOME: str = r"C:\Users\Reader"
+
+test "reject_empty_paths_and_nul_before_expansion" {
+    for path in ["", "  ", "dir\0name", "file\0"] {
+        assert (try workspace_path_in(UNIX, "/work", "/home", path)) is .Err(.InvalidPath)
+        assert (try file_path_in(WIN, PROJECT, HOME, path)) is .Err(.InvalidPath)
+    }
+    assert (try file_path_in(WIN, "D:\0", HOME, "file")) is .Err(.InvalidPath)
+    assert (try file_path_in(UNIX, "/work", "/ho\0me", "~/file")) is .Err(.InvalidPath)
+}
+
+test "workspace_expands_only_leading_home_markers" {
+    assert workspace_path_in(UNIX, "/work", "/home/me", "~")? == "/home/me"
+    assert workspace_path_in(UNIX, "/work", "/home/me", "~/a/../b//")? == "/home/me/b"
+    assert workspace_path_in(UNIX, "/work", "/home/me", r"~\notes")? == "/home/me/notes"
+    assert workspace_path_in(WIN, PROJECT, HOME, r"~\notes/./a/..")? == r"C:\Users\Reader\notes"
+    assert workspace_path_in(UNIX, "/work", "/home", "~other/a")? == "/work/~other/a"
+    assert workspace_path_in(UNIX, "/work", "/home", "./a/~/b")? == "/work/a/~/b"
+}
+
+test "workspace_removes_dot_segments_and_preserves_roots" {
+    assert workspace_path_in(UNIX, "/work/sub", "/home", ".././paper///")? == "/work/paper"
+    assert workspace_path_in(WIN, PROJECT, HOME, r"..\.\New//")? == r"D:\Work\New"
+    assert workspace_path_in(UNIX, "/work", "/home", "/a/../..")? == "/"
+    assert workspace_path_in(WIN, PROJECT, HOME, "D:/a/..")? == "D:\\"
+    assert (try workspace_path_in(UNIX, "relative", "/home", "a")) is .Err(.InvalidPath)
+}
+
+test "reject_drive_relative_paths_on_every_host" {
+    for path in ["C:", "c:file", r"D:bar\baz"] {
+        assert (try file_path_in(WIN, PROJECT, HOME, path)) is .Err(.DriveRelative)
+        assert (try file_path_in(UNIX, "/work", "/home", path)) is .Err(.DriveRelative)
+        assert (try workspace_path_in(WIN, PROJECT, HOME, path)) is .Err(.DriveRelative)
+    }
+}
+
+test "posix_projects_refuse_windows_paths_but_reads_use_native_names" {
+    for path in [r"C:\dir", "d:/foo", r"\root", r"\\host\share\dir", "//host/share/dir"] {
+        assert (try workspace_path_in(UNIX, "/work", "/home", path)) is .Err(.WindowsPath)
+    }
+    assert file_path_in(UNIX, "/work", "/home", r"C:\dir")? == r"/work/C:\dir"
+    assert file_path_in(.MacOs, "/work", "/home", "C:/dir")? == "/work/C:/dir"
+    assert file_path_in(UNIX, "/work", "/home", "/c/dir")? == "/c/dir"
+}
+
+test "windows_maps_shell_drive_and_rooted_forms" {
+    assert file_path_in(WIN, PROJECT, HOME, "/c")? == "C:\\"
+    assert file_path_in(WIN, PROJECT, HOME, "/z/notes/./a")? == r"Z:\notes\a"
+    assert file_path_in(WIN, PROJECT, HOME, "/A/")? == "A:\\"
+    assert file_path_in(WIN, PROJECT, HOME, "/notes/a.md")? == r"D:\notes\a.md"
+    assert file_path_in(WIN, PROJECT, HOME, r"\notes\a.md")? == r"D:\notes\a.md"
+    assert file_path_in(WIN, PROJECT, HOME, "/2/a")? == r"D:\2\a"
+    assert file_path_in(WIN, PROJECT, HOME, r"\c\a")? == r"D:\c\a"
+}
+
+test "raw_network_and_namespace_paths_are_checked_on_all_hosts" {
+    for path in [r"\\host\share", "//host/share", r"\/host/share", r"/\host\share",
+        r"\\?\C:\a", r"\\.\pipe\x", r"\??\UNC\host\share", r"\??\C:\a", "/??/C:/a"] {
+        assert is_network_path(path)
+        assert (try file_path_in(WIN, PROJECT, HOME, path)) is .Err(.PathOutsideFolder)
+        assert (try file_path_in(UNIX, "/work", "/home", path)) is .Err(.PathOutsideFolder)
+    }
+    assert !is_network_path(r"C:\dir")
+    assert !is_network_path("/dir")
+    assert !is_network_path(r"\root")
+}
+
+test "network_containment_uses_the_expanded_normalized_name" {
+    let folder = r"\\Store\Share\Project"
+    assert file_path_in(WIN, folder, HOME, "//store/share/PROJECT/sub/../a")? == r"\\store\share\PROJECT\a"
+    assert file_path_in(WIN, folder, HOME, "a")? == r"\\Store\Share\Project\a"
+    assert (try file_path_in(WIN, folder, HOME, "//store/share/project/../a")) is .Err(.PathOutsideFolder)
+    assert (try file_path_in(WIN, folder, HOME, "//store/share/project2/a")) is .Err(.PathOutsideFolder)
+    assert (try file_path_in(WIN, folder, HOME, r"\other\a")) is .Err(.PathOutsideFolder)
+    assert (try file_path_in(WIN, PROJECT, folder, "~/a")) is .Err(.PathOutsideFolder)
+    assert (try file_path_in(UNIX, "/work", "//host/share", "~/a")) is .Err(.PathOutsideFolder)
+}
+
+test "link_namespace_spelling_distinguishes_local_and_network_targets" {
+    for path in [r"\??\C:\folder", r"\\?\C:\folder", "C:/folder"] {
+        assert link_target_in(WIN, path)? == r"C:\folder"
+    }
+    for path in [r"\??\UNC\host\share\a", r"\\?\unc\host\share\a", r"\\host\share\a"] {
+        assert link_target_in(WIN, path)? == r"\\host\share\a"
+    }
+    assert (try link_target_in(WIN, r"\\.\pipe\input")).is_err()
+    assert (try link_target_in(WIN, r"\??\GLOBALROOT\Device\Mup\x")).is_err()
+    assert (try link_target_in(WIN, "D:foo")) is .Err(.DriveRelative)
+    assert link_target_in(WIN, r"sub\..\other")? == r"sub\..\other"
+}
+
+test "workspace_roots_exclude_volumes_shares_and_wsl" {
+    assert !allowed_workspace_root_in(UNIX, "/")
+    assert !allowed_workspace_root_in(UNIX, "/a/..")
+    assert !allowed_workspace_root_in(UNIX, "relative")
+    for path in ["C:\\", "D:/", "D:/work/..", r"\\host\share", "//host/share/", r"\\host\share\p\.."] {
+        assert !allowed_workspace_root_in(WIN, path)
+    }
+    for path in [r"\\wsl$\Ubuntu\home", "//WsL.LocalHost/Ubuntu/a", r"\/WSL$\Ubuntu\home"] {
+        assert (try workspace_path_in(WIN, PROJECT, HOME, path)) is .Err(.WslShare)
+        assert !allowed_workspace_root_in(WIN, path)
+    }
+    assert allowed_workspace_root_in(WIN, r"\\host\share\project")
+    assert allowed_workspace_root_in(WIN, PROJECT)
+    assert allowed_workspace_root_in(UNIX, "/a")
+}
+
+test "comparison_folds_windows_case_and_requires_a_component_boundary" {
+    assert same_path_in(WIN, PROJECT, "d:/work/PAPER/.")
+    assert same_path_in(WIN, "c:/café", "C:/CAFÉ")
+    assert !same_path_in(UNIX, "/work", "/Work")
+    assert contains_path_in(WIN, PROJECT, "d:/work/paper/more/file")
+    assert contains_path_in(UNIX, "/work", "/work")
+    assert !contains_path_in(WIN, PROJECT, "D:/work/papers/file")
+    assert !contains_path_in(UNIX, "/work", "/work/../file")
+    assert !contains_path_in(UNIX, "/work", "/worker/file")
+}
+
+test "relative_path_must_stay_below_the_requested_folder" {
+    for path in [".", "..", "sub/..", "../Paper/a", "sub/../../Paper/a", r"..\other\a"] {
+        assert (try file_path_in(WIN, PROJECT, HOME, path)) is .Err(.PathOutsideFolder)
+    }
+    assert (try file_path_in(UNIX, "/work", "/home", "../work/a")) is .Err(.PathOutsideFolder)
+    assert file_path_in(UNIX, "/work", "/home", "sub/../a")? == "/work/a"
+    assert file_path_in(WIN, PROJECT, HOME, "C:/outside/a")? == r"C:\outside\a"
+}
+
+test "reject_dos_devices_streams_and_alias_components" {
+    for path in ["NUL", "con.txt", "sub/AUX", "COM1.log", "LPT9", "file:stream", "dir./file", ".. /file"] {
+        assert (try file_path_in(WIN, PROJECT, HOME, path)).is_err()
+    }
+    assert file_path_in(WIN, PROJECT, HOME, "console.txt")? == r"D:\Work\Paper\console.txt"
+    assert file_path_in(UNIX, "/work", "/home", "NUL")? == "/work/NUL"
+}
+
+test "input_limit_counts_characters_before_home_expansion" {
+    let path: str = "~/"
+    for _ in 0..4094 { path.push("é") }
+    assert file_path_in(UNIX, "/work", "/home/reader", path)?.ends_with("é")
+    assert workspace_path_in(UNIX, "/work", "/home/reader", path)?.starts_with("/home/reader/")
+    path.push("x")
+    assert (try file_path_in(UNIX, "/work", "/home", path)) is .Err(.InvalidPath)
+    assert (try workspace_path_in(UNIX, "/work", "/home", path)) is .Err(.InvalidPath)
+}

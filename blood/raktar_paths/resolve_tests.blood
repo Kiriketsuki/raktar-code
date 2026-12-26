@@ -1,0 +1,225 @@
+namespace raktar_paths
+
+test "refuse_network_before_the_first_filesystem_call" {
+    provide { NativePaths, std.sys.Fs.Empty } {
+        let folder = if std.os.target() is .Windows { PROJECT } else { "/work" }
+        for path in ["//foreign/share/a", r"\\foreign\share\a", r"\??\UNC\host\s", r"\\?\C:\a"] {
+            assert (try resolve_path(folder, path)) is .Err(.PathOutsideFolder)
+        }
+    }
+}
+
+test "resolve_existing_prefix_and_keep_missing_tail" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let folder = dir.path()
+        let sub = dir.join("Sub Folder")?
+        std.sys.Fs.create_dir(sub)?
+        let wanted = std.path.join(sub, "Missing")
+        let result = resolve_path(folder, std.path.join(wanted, "file.txt"))?
+        assert result.entry.is_none()
+        assert same_path_in(std.os.target(), result.path, std.path.join(wanted, "file.txt"))
+        assert resolve_path(folder, sub)?.entry.is_some()
+        assert resolve_path(folder, folder)?.entry.is_some()
+    }
+}
+
+test "file_in_the_middle_is_not_a_missing_parent" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("file")?
+        std.sys.write_text(file, "x")?
+        assert (try resolve_path(dir.path(), std.path.join(file, "child"))) is .Err(.Io { kind: .NotDir })
+    }
+}
+
+test "confine_folder_before_file_and_hide_outside_existence" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let first = dir.join("first")?
+        let second = dir.join("second")?
+        std.sys.Fs.create_dir(first)?
+        std.sys.Fs.create_dir(second)?
+        let roots = [first.clone(), second.clone()]
+        let other = dir.join("other")?
+        assert (try resolve_confined(dir.path(), first, "", roots)) is .Err(.FolderNotAllowed)
+        assert (try resolve_confined(first, first, "../second/a", roots)) is .Err(.PathOutsideFolder)
+        assert (try resolve_confined(first, first, other, roots)) is .Err(.PathOutsideFolder)
+        std.sys.write_text(other, "outside")?
+        assert (try resolve_confined(first, first, other, roots)) is .Err(.PathOutsideFolder)
+        let full = std.path.join(second, "new")
+        assert same_path_in(std.os.target(), resolve_confined(first, first, full, roots)?.path, full)
+        assert (try resolve_confined(first, first, "new", [])) is .Err(.FolderNotAllowed)
+    }
+}
+
+test "resolve_all_workspace_roots_and_reject_volume_roots" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let folder = dir.path()
+        let volume = if std.os.target() is .Windows { folder[0..3].clone() } else { "/" }
+        assert (try resolve_confined(folder, folder, "x", [volume])) is .Err(.FolderNotAllowed)
+        assert (try resolve_confined(folder, folder, "x", [folder.clone()])).is_ok()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "resolve_every_intermediate_link_before_dot_segments" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let deep = dir.join("deep")?
+        std.sys.Fs.create_dir(deep)?
+        std.sys.Fs.create_dir(std.path.join(deep, "child"))?
+        std.sys.Fs.symlink("deep/child", dir.join("middle")?)?
+        std.sys.Fs.symlink("middle/../missing", dir.join("first")?)?
+        let result = resolve_path(root, dir.join("first/name")?)?
+        assert result.path == dir.join("deep/missing/name")?
+        assert result.entry.is_none()
+        std.sys.Fs.symlink("loop", dir.join("loop")?)?
+        assert (try resolve_path(root, dir.join("loop")?)) is .Err(.LinkLoop)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "block_network_targets_at_each_link_including_target_parents" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.Fs.symlink("//remote.invalid/share", dir.join("remote")?)?
+        std.sys.Fs.symlink("remote", dir.join("chain")?)?
+        std.sys.Fs.symlink("chain/child", dir.join("middle")?)?
+        for name in ["remote", "chain", "middle/file"] {
+            let result = try resolve_path(root, dir.join(name)?)
+            assert result is .Err(.PathResolvesOutsideFolder { target: "//remote.invalid/share" })
+        }
+        let link = dir.join("mixed")?
+        for target in [r"\\remote.invalid\share", r"\/remote.invalid/share", r"/\remote.invalid\share",
+            r"\\?\UNC\remote.invalid\share", r"\??\UNC\remote.invalid\share"] {
+            std.sys.Fs.symlink(target, link)?
+            let result = try resolve_path(root, link)
+            assert result is .Err(.PathResolvesOutsideFolder { .. })
+            std.sys.Fs.remove(link)?
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "link_across_roots_and_dangling_escape_get_distinct_results" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let project = dir.join("project")?
+        let second = dir.join("second")?
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.create_dir(second)?
+        std.sys.Fs.symlink("project", dir.join("alias")?)?
+        std.sys.Fs.symlink("../second", dir.join("project/next")?)?
+        std.sys.Fs.symlink("../outside", dir.join("project/out")?)?
+        std.sys.Fs.symlink("project/new", dir.join("back")?)?
+        let roots = [dir.join("alias")?, second.clone()]
+        let allowed = resolve_confined(project, project, "next/new", roots)?
+        assert allowed.path == dir.join("second/new")?
+        assert resolve_confined(project, project, dir.join("back")?, roots)?.path == dir.join("project/new")?
+        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathResolvesOutsideFolder { target: "" })
+        std.sys.write_text(dir.join("outside")?, "hidden")?
+        assert (try resolve_confined(project, project, "out", roots)) is .Err(.PathResolvesOutsideFolder { target: "" })
+        assert resolve_path(project, dir.join("project/out")?)?.path == dir.join("outside")?
+    }
+}
+
+priv layer DenyMissingTail: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("unseen") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "stop_filesystem_lookups_at_the_first_missing_component" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("missing/unseen")?
+        provide { DenyMissingTail } {
+            let resolved = resolve_path(dir.path(), path)?
+            assert resolved.entry.is_none()
+            assert same_path_in(std.os.target(), resolved.path, path)
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "link_expansion_limit_allows_the_last_hop_and_refuses_the_next" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.write_text(dir.join("0")?, "ok")?
+        for i in 1..=(std.path.MAX_SYMLINKS + 1) {
+            std.sys.Fs.symlink(std.text.show(i - 1), dir.join(std.text.show(i))?)?
+        }
+        let limit = dir.join(std.text.show(std.path.MAX_SYMLINKS))?
+        let over = dir.join(std.text.show(std.path.MAX_SYMLINKS + 1))?
+        assert resolve_path(root, limit)?.path == dir.join("0")?
+        assert (try resolve_path(root, over)) is .Err(.LinkLoop)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "outside_link_to_a_missing_file_does_not_reveal_the_target" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let project = dir.join("project")?
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.symlink("project/missing", dir.join("back")?)?
+        let scope = ReadScope.Remote { roots: [project.clone()] }
+        let result = try inspect_file(project, root, dir.join("back")?, scope, server_files(root))
+        assert result is .Err(.PathOutsideFolder)
+        let diff = resolve_confined(project, root, dir.join("back")?, [project.clone()])?
+        assert diff.path == dir.join("project/missing")? && diff.entry.is_none()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "outside_link_with_an_unresolvable_tail_keeps_the_same_refusal" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let project = dir.join("project")?
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.symlink("../other", dir.join("project/link")?)?
+        let remote = ReadScope.Remote { roots: [project.clone()] }
+        let config = server_files(root)
+        let before = try inspect_file(project, root, "link/child", remote, config)
+        assert before is .Err(.PathResolvesOutsideFolder { target: "" })
+        std.sys.write_text(dir.join("other")?, "hidden")?
+        let after = try inspect_file(project, root, "link/child", remote, config)
+        assert after is .Err(.PathResolvesOutsideFolder { target: "" })
+        let local = try inspect_file(project, root, "link/child", .Local, config)
+        assert local is .Err(.Io { kind: .NotDir })
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a_remote_failure_never_names_a_target_in_the_server_configuration" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.write_text(dir.join("file")?, "contents")?
+        std.sys.Fs.symlink("//remote.invalid/values", dir.join("secrets")?)?
+        let scope = ReadScope.Remote { roots: [root.clone()] }
+        let result = try inspect_file(root, root, "file", scope, server_files(root))
+        assert result is .Err(.PathResolvesOutsideFolder { target: "" })
+    }
+}

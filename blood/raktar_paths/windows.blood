@@ -1,0 +1,152 @@
+namespace raktar_paths
+
+const OPEN_EXISTING: u32 = 3
+const READ_ATTRIBUTES: u32 = 0x80
+const SHARE_READ: u32 = 1
+const SHARE_WRITE: u32 = 2
+const SHARE_DELETE: u32 = 4
+const BACKUP_SEMANTICS: u32 = 0x02000000
+const OPEN_REPARSE_POINT: u32 = 0x00200000
+const MAX_WIDE_PATH: u64 = 32768
+const ATTRIBUTE_TAG_INFO: u32 = 9
+const ATTRIBUTE_TAG_BYTES: u32 = 8
+const REPARSE_LIMIT: u64 = 16384
+const GET_REPARSE_POINT: u32 = 0x000900a8
+
+pub bundle NativePaths = { WindowsPaths, WindowsPrivate, std.os.Libc }
+
+@target(os: "windows")
+priv extern service WindowsPaths {
+    fn open(@ptr path: [u16], access: u32, share: u32, mut security: WinSecurity,
+        disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn last_error() -> u32 = "GetLastError";
+    fn attributes(handle: u64, kind: u32, mut info: std.sys.WinFileAttrTagInfo,
+        size: u32) -> i32 = "GetFileInformationByHandleEx";
+    fn final_path(handle: u64, @ptr mut path: [u16], size: u32, flags: u32) -> u32 = "GetFinalPathNameByHandleW";
+    fn control(handle: u64, operation: u32, input: u64, input_bytes: u32, @ptr mut out: [u8],
+        size: u32, mut used: u32, overlapped: u64) -> i32 = "DeviceIoControl";
+    fn device(@ptr name: [u16], @ptr mut target: [u16], size: u32) -> u32 = "QueryDosDeviceW";
+}
+
+priv fn win_error() -> PathError needs { WindowsPaths } {
+    let code = WindowsPaths.last_error()
+    io_error(std.sys.io_of(std.sys.win32_error_to_errno(code), ""))
+}
+
+priv fn windows_open(path: str, access: u32, share: u32) -> u64 needs { WindowsPaths } fails { PathError } {
+    let name = std.sys.to_win32_wide_path(path)
+    let attrs = security_attributes(0)
+    let handle = WindowsPaths.open(name, access, share, mut attrs, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS, 0)
+    if handle == std.os.WIN_INVALID_HANDLE { fail win_error() }
+    handle
+}
+
+priv fn close_handle(handle: u64) needs { WindowsPaths } fails { PathError } {
+    let closed = WindowsPaths.close(handle)
+    if closed == 0 { fail .CleanupFailed }
+}
+
+priv fn release_pins(pins: [u64]) needs { WindowsPaths } fails { PathError } {
+    let failed = false
+    for handle in pins {
+        if (try close_handle(handle)).is_err() { failed = true }
+    }
+    if failed { fail .CleanupFailed }
+}
+
+priv fn decode_wide(units: [u16]) -> str fails { PathError } {
+    try { std.utf16.utf16_to_utf8_strict(units)? } catch {
+        std.Malformed { .. } => fail PathError.InvalidPath,
+    }
+}
+
+priv fn final_name(handle: u64) -> str needs { WindowsPaths } fails { PathError } {
+    let buf = Vec.filled<u16>(MAX_WIDE_PATH, 0)
+    let used = WindowsPaths.final_path(handle, mut buf.items.slice_mut(0, MAX_WIDE_PATH), MAX_WIDE_PATH.to_u32(), 0)
+    if used == 0 { fail win_error() }
+    if used.to_u64() >= MAX_WIDE_PATH { fail .InvalidPath }
+    link_target_in(.Windows, decode_wide(buf.view_of()[0..used.to_u64()])?)?
+}
+
+// A parent must not become a junction during the next lookup.
+priv fn pin_windows_name(path: str, kind: std.sys.FileKind, mut pins: Vec<u64>) -> str needs { WindowsPaths } fails { PathError } {
+    let sharing = if kind is .Dir { SHARE_READ } else { SHARE_READ | SHARE_WRITE }
+    let handle = windows_open(path, READ_ATTRIBUTES, sharing)?
+    pins.push(handle)
+    ensure_not_link(handle)?
+    let canonical = final_name(handle)?
+    std.path.file_name_in(.Windows, canonical) ?? { fail PathError.InvalidPath }
+}
+
+priv fn ensure_not_link(handle: u64) needs { WindowsPaths } fails { PathError } {
+    let info = std.sys.WinFileAttrTagInfo { attrs: 0, reparse_tag: 0 }
+    let ok = WindowsPaths.attributes(handle, ATTRIBUTE_TAG_INFO, mut info, ATTRIBUTE_TAG_BYTES)
+    if ok == 0 { fail win_error() }
+    if std.sys.win_is_symlink_or_junction(info.attrs, info.reparse_tag) { fail .FileChanged }
+}
+
+priv fn windows_link_target(path: str) -> str needs { WindowsPaths } fails { PathError } {
+    let handle = windows_open(path, 0, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?
+    defer close_handle(handle)?
+    let data = Vec.filled<u8>(REPARSE_LIMIT, 0)
+    let used: u32 = 0
+    let ok = WindowsPaths.control(handle, GET_REPARSE_POINT, 0, 0, mut data.items.slice_mut(0, REPARSE_LIMIT),
+            REPARSE_LIMIT.to_u32(), mut used, 0)
+    if ok == 0 { fail win_error() }
+    if used.to_u64() > REPARSE_LIMIT { fail .InvalidPath }
+    substitute_name(data.view_of()[0..used.to_u64()])?
+}
+
+// The display name can differ from the name the kernel follows.
+priv fn substitute_name(data: [u8]) -> str fails { PathError } {
+    let header: u64 = 8
+    let junction_base: u64 = 16
+    let symlink_base: u64 = 20
+    if data.len < junction_base { fail .InvalidPath }
+    let tag = std.bytes.load_u32_le(data, 0)
+    let base = if tag == std.sys.WIN_REPARSE_TAG_MOUNT_POINT {
+        junction_base
+    } else if tag == std.sys.WIN_REPARSE_TAG_SYMLINK {
+        symlink_base
+    } else { fail PathError.InvalidPath }
+    let end = header + std.bytes.load_u16_le(data, 4).to_u64()
+    let start = base + std.bytes.load_u16_le(data, 8).to_u64()
+    let bytes = std.bytes.load_u16_le(data, 10).to_u64()
+    if end > data.len || start + bytes > end || bytes == 0 || (start | bytes) & 1 != 0 { fail .InvalidPath }
+    let units = Vec.with_capacity<u16>(bytes / 2)
+    for i in 0..(bytes / 2) {
+        units.push(std.bytes.load_u16_le(data, start + i * 2))
+    }
+    decode_wide(units)?
+}
+
+priv fn drive_device(drive: str) -> str needs { WindowsPaths } fails { PathError } {
+    let name = std.sys.to_win32_wide_path(drive)
+    let buf = Vec.filled<u16>(MAX_WIDE_PATH, 0)
+    let used = WindowsPaths.device(name, mut buf.items.slice_mut(0, MAX_WIDE_PATH), MAX_WIDE_PATH.to_u32())
+    if used == 0 { fail win_error() }
+    if used.to_u64() > MAX_WIDE_PATH { fail .InvalidPath }
+    for i in 0..used.to_u64() {
+        if buf[i] == 0 { return decode_wide(buf.view_of()[0..i])? }
+    }
+    fail .InvalidPath
+}
+
+priv fn local_volume(device: str) -> bool {
+    let key = std.text.ascii_lower_str(device)
+    for prefix in [r"\device\harddiskvolume", r"\device\cdrom", r"\device\floppy", r"\device\ramdisk"] {
+        if !key.starts_with(prefix) || key.len == prefix.len { continue }
+        for i in prefix.len..key.len {
+            if key.byte(i) < '0' || key.byte(i) > '9' { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn check_link_drive(folder: str, target: str) needs { WindowsPaths } fails { PathError } {
+    if contains_path_in(.Windows, folder, target) { return }
+    let .Ok(device) = try drive_device(target[0..2].clone()) else { fail network_escape(target) }
+    if !local_volume(device) { fail network_escape(target) }
+}

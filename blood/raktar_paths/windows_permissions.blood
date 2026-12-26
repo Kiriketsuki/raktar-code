@@ -1,0 +1,150 @@
+namespace raktar_paths
+
+const CURRENT_PROCESS_TOKEN: i64 = -4
+const TOKEN_USER: u32 = 1
+const TOKEN_BUFFER_WORDS: u64 = 16
+const WORD_BYTES: u32 = 8
+const SECURITY_ATTRIBUTES_BYTES: u32 = 24
+const CP_UTF8: u32 = 65001
+const SID_TEXT_BYTES: u64 = 256
+const SDDL_REVISION: u32 = 1
+const SE_FILE_OBJECT: u32 = 1
+const PROTECTED_DACL: u32 = 0x80000004
+const WRITE_DAC: u32 = 0x00040000
+const READ_CONTROL: u32 = 0x00020000
+const CREATE_NEW: u32 = 1
+const GENERIC_WRITE: u32 = 0x40000000
+
+@repr(C)
+@derive(Copy)
+priv struct WinSecurity {
+    length: u32,
+    descriptor: u64,
+    inherit: i32,
+}
+
+@target(os: "windows")
+priv extern service WindowsPrivate {
+    fn user(token: i64, kind: u32, @ptr mut data: [u64], length: u32, mut used: u32) -> i32 = "GetTokenInformation";
+    fn sid_text(sid: u64, mut pointer: u64) -> i32 = "ConvertSidToStringSidW";
+    fn encode(page: u32, flags: u32, source: u64, count: i32, @ptr mut text: [u8], size: i32,
+        replacement: u64, changed: u64) -> i32 = "WideCharToMultiByte";
+    fn descriptor(@ptr text: [u16], revision: u32, mut result: u64, size: u64) -> i32
+        = "ConvertStringSecurityDescriptorToSecurityDescriptorW";
+    fn acl(descriptor: u64, mut present: i32, mut list: u64, mut defaulted: i32) -> i32 = "GetSecurityDescriptorDacl";
+    fn apply(handle: u64, kind: u32, fields: u32, owner: u64, group: u64, acl: u64, audit: u64) -> u32 = "SetSecurityInfo";
+    fn free(address: u64) -> u64 = "LocalFree";
+    fn mkdir(@ptr name: [u16], mut security: WinSecurity) -> i32 = "CreateDirectoryW";
+}
+
+priv fn security_attributes(descriptor: u64) -> WinSecurity {
+    WinSecurity { length: SECURITY_ATTRIBUTES_BYTES, descriptor, inherit: 0 }
+}
+
+priv fn free_local(descriptor: u64) needs { WindowsPrivate } fails { PathError } {
+    if WindowsPrivate.free(descriptor) != 0 { fail .CleanupFailed }
+}
+
+priv fn security_error(code: u32) -> PathError {
+    io_error(std.sys.io_of(std.sys.win32_error_to_errno(code), ""))
+}
+
+// Keep the token buffer alive until Windows has copied the SID.
+priv fn user_sid(token: i64, capacity: u64) -> str needs { WindowsPrivate, WindowsPaths } fails { PathError } {
+    if capacity == 0 || capacity > SID_TEXT_BYTES { fail .InvalidPath }
+    let data = Vec.filled<u64>(TOKEN_BUFFER_WORDS, 0)
+    let used: u32 = 0
+    let bytes = TOKEN_BUFFER_WORDS.to_u32() * WORD_BYTES
+    let ok = WindowsPrivate.user(token, TOKEN_USER,
+        mut data.items.slice_mut(0, TOKEN_BUFFER_WORDS), bytes, mut used)
+    if ok == 0 { fail win_error() }
+    if used < WORD_BYTES || used > bytes || data[0] == 0 { fail .Io { kind: .Denied } }
+    let pointer: u64 = 0
+    if WindowsPrivate.sid_text(data[0], mut pointer) == 0 { fail win_error() }
+    defer free_local(pointer)?
+    let text = Vec.filled<u8>(capacity, 0)
+    let size = WindowsPrivate.encode(CP_UTF8, 0, pointer, -1,
+        mut text.items.slice_mut(0, capacity), capacity.to_i32(), 0, 0)
+    if size == 0 { fail win_error() }
+    if size <= 1 || size.to_u64() > capacity { fail .Io { kind: .Denied } }
+    try { std.text.from_utf8_slice(text.view_of()[0..(size.to_u64() - 1)])? } catch {
+        std.Malformed { .. } => fail PathError.Io { kind: .Denied },
+    }
+}
+
+// Supply only an owner and a protected access list. An audit list requires a privilege.
+priv fn owner_descriptor(directory: bool) -> u64 needs { WindowsPrivate, WindowsPaths } fails { PathError } {
+    let sid = user_sid(CURRENT_PROCESS_TOKEN, SID_TEXT_BYTES)?
+    let inheritance = if directory { "OICI" } else { "" }
+    let sddl = "O:${sid}D:P(A;${inheritance};FA;;;${sid})"
+    parse_descriptor(sddl)?
+}
+
+priv fn parse_descriptor(sddl: str) -> u64 needs { WindowsPrivate, WindowsPaths } fails { PathError } {
+    let text = std.utf16.utf8_to_utf16(sddl)
+    text.push(0)
+    let descriptor: u64 = 0
+    if WindowsPrivate.descriptor(text, SDDL_REVISION, mut descriptor, 0) == 0 { fail win_error() }
+    if descriptor == 0 { fail .Io { kind: .Denied } }
+    descriptor
+}
+
+priv fn create_private_windows_dir(path: str) needs { WindowsPaths, WindowsPrivate } fails { PathError } {
+    let descriptor = owner_descriptor(true)?
+    defer free_local(descriptor)?
+    let attrs = security_attributes(descriptor)
+    if WindowsPrivate.mkdir(std.sys.to_win32_wide_path(path), mut attrs) == 0 { fail win_error() }
+}
+
+priv fn set_windows_owner(path: str, directory: bool) needs { WindowsPaths, WindowsPrivate } fails { PathError } {
+    let handle = windows_open(path, READ_CONTROL | WRITE_DAC | READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE)?
+    defer close_handle(handle)?
+    ensure_not_link(handle)?
+    let descriptor = owner_descriptor(directory)?
+    defer free_local(descriptor)?
+    apply_descriptor(handle, descriptor)?
+}
+
+priv fn apply_descriptor(handle: u64, descriptor: u64) needs { WindowsPrivate, WindowsPaths } fails { PathError } {
+    let present: i32 = 0
+    let defaulted: i32 = 0
+    let list: u64 = 0
+    if WindowsPrivate.acl(descriptor, mut present, mut list, mut defaulted) == 0 { fail win_error() }
+    if present == 0 || list == 0 { fail .Io { kind: .Denied } }
+    let error = WindowsPrivate.apply(handle, SE_FILE_OBJECT, PROTECTED_DACL, 0, 0, list, 0)
+    if error != 0 { fail security_error(error) }
+}
+
+// The first handle denies deletion until the filesystem service opens the private file.
+priv fn create_windows_temp(path: str) -> std.os.Fd
+    needs { std.sys.Fs, WindowsPrivate, WindowsPaths } fails { PathError } {
+    let descriptor = owner_descriptor(false)?
+    let attrs = security_attributes(descriptor)
+    let handle = WindowsPaths.open(std.sys.to_win32_wide_path(path), GENERIC_WRITE, SHARE_READ | SHARE_WRITE,
+        mut attrs, CREATE_NEW, OPEN_REPARSE_POINT, 0)
+    if handle == std.os.WIN_INVALID_HANDLE {
+        let cause = win_error()
+        free_local(descriptor)?
+        fail cause
+    }
+    let opened = try {
+        free_local(descriptor)?
+        try { std.sys.Fs.open(path, .WriteOnlyNoFollow)? } catch { e => fail io_error(e) }
+    } catch {
+        e => {
+            let closed = try close_handle(handle)
+            remove_temp(path)?
+            closed?
+            fail e
+        },
+    }
+    try { close_handle(handle)? } catch {
+        e => {
+            let closed = try close_file(move opened)
+            remove_temp(path)?
+            closed?
+            fail e
+        },
+    }
+    opened
+}

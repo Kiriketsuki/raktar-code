@@ -1,0 +1,219 @@
+namespace raktar_paths
+
+pub const MAX_PATH_CHARS: u64 = 4096
+
+@derive(Eq, Show)
+pub enum PathError {
+    InvalidPath,
+    DriveRelative,
+    WindowsPath,
+    WslShare,
+    FolderNotAllowed,
+    PathOutsideFolder,
+    PathResolvesOutsideFolder { target: str },
+    LinkLoop,
+    NotAFile,
+    FileChanged,
+    Io { kind: std.sys.IoKind },
+    CleanupFailed,
+}
+
+priv fn flavor(host: std.os.Os) -> std.path.PathFlavor {
+    if host is .Windows { .Windows } else { .Posix }
+}
+
+priv fn valid_text(path: str) -> bool {
+    !path.trim().is_empty() && std.text.find_byte_in(path, 0, path.len, 0) == path.len
+}
+
+priv fn has_drive(path: str) -> bool {
+    path.len >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':'
+}
+
+priv fn slash(c: u8) -> bool {
+    c == '/' || c == '\\'
+}
+
+priv fn drive_relative(path: str) -> bool {
+    has_drive(path) && (path.len == 2 || !slash(path.byte(2)))
+}
+
+pub fn is_network_path(path: str) -> bool {
+    if path.len < 2 || !slash(path.byte(0)) { return false }
+    slash(path.byte(1)) || (path.len >= 4 && path.byte(1) == '?' && path.byte(2) == '?' && slash(path.byte(3)))
+}
+
+priv fn namespace_path(path: str) -> bool {
+    let win = path.replace("/", "\\")
+    win.starts_with(r"\??\") || win.starts_with(r"\\?\") || win.starts_with(r"\\.\")
+}
+
+priv fn wsl_share(path: str) -> bool {
+    if !is_network_path(path) { return false }
+    let win = std.text.ascii_lower_str(path.replace("/", "\\"))
+    win.starts_with(r"\\wsl$\") || win.starts_with(r"\\wsl.localhost\")
+}
+
+priv fn device_name(part: str) -> bool {
+    let name = std.text.ascii_upper_str(part.split(".")[0].trim())
+    if name == "NUL" || name == "CON" || name == "AUX" || name == "PRN" { return true }
+    if name == "CONIN$" || name == "CONOUT$" { return true }
+    if !name.starts_with("COM") && !name.starts_with("LPT") { return false }
+    let digit = name[3..name.len]
+    (name.len == 4 && name.byte(3) >= '1' && name.byte(3) <= '9')
+        || digit == "¹" || digit == "²" || digit == "³"
+}
+
+priv fn check_windows_name(path: str) fails { PathError } {
+    if namespace_path(path) { fail .PathOutsideFolder }
+    if drive_relative(path) { fail .DriveRelative }
+    if is_network_path(path) && !std.path.is_fully_qualified_win(path) { fail .InvalidPath }
+    let start: u64 = if has_drive(path) { 2 } else { 0 }
+    for name in path[start..path.len].clone().replace("/", "\\").split("\\") {
+        if name.is_empty() || name == "." || name == ".." { continue }
+        if name.contains(":") || name.ends_with(".") || name.ends_with(" ") || device_name(name) {
+            fail .InvalidPath
+        }
+    }
+}
+
+priv fn check_absolute(host: std.os.Os, path: str) fails { PathError } {
+    if !valid_text(path) { fail .InvalidPath }
+    if host is .Windows {
+        check_windows_name(path)?
+        if !std.path.is_fully_qualified_win(path) { fail .InvalidPath }
+    } else {
+        if is_network_path(path) { fail .PathOutsideFolder }
+        if !path.starts_with("/") { fail .InvalidPath }
+    }
+}
+
+priv fn normalized(host: std.os.Os, path: str) -> str {
+    std.path.normalize_in(flavor(host), path)
+}
+
+priv fn comparison_key(host: std.os.Os, path: str) -> str {
+    let clean = normalized(host, path)
+    if host is .Windows { std.text.upper(clean.replace("/", "\\")) } else { clean }
+}
+
+pub fn same_path_in(host: std.os.Os, left: str, right: str) -> bool {
+    valid_text(left) && valid_text(right) && comparison_key(host, left) == comparison_key(host, right)
+}
+
+/// Both names must be absolute. A folder contains itself.
+pub fn contains_path_in(host: std.os.Os, folder: str, path: str) -> bool {
+    if (try check_absolute(host, folder)).is_err() || (try check_absolute(host, path)).is_err() {
+        return false
+    }
+    let root = comparison_key(host, folder)
+    let candidate = comparison_key(host, path)
+    candidate == root || std.path.is_under_in(flavor(host), candidate, root)
+}
+
+pub fn allowed_workspace_root_in(host: std.os.Os, path: str) -> bool {
+    if (try check_absolute(host, path)).is_err() || wsl_share(path) { return false }
+    !std.path.is_root_in(flavor(host), normalized(host, path))
+}
+
+priv fn expand_home(host: std.os.Os, home: str, path: str) -> str fails { PathError } {
+    if path != "~" && !path.starts_with("~/") && !path.starts_with("~\\") { return path.clone() }
+    check_absolute(host, home)?
+    if path == "~" { return home.clone() }
+    let joiner = if host is .Windows { "\\" } else { "/" }
+    let expanded = home.clone()
+    if !expanded.ends_with(joiner) { expanded.push(joiner) }
+    expanded.push(path[2..path.len])
+    expanded
+}
+
+priv fn shell_drive(path: str) -> str {
+    if path.len < 2 || path.byte(0) != '/' || !std.text.is_ascii_alpha(path.byte(1)) {
+        return path.clone()
+    }
+    if path.len > 2 && path.byte(2) != '/' { return path.clone() }
+    let drive = std.text.ascii_upper_str(path[1..2].clone())
+    drive.push(":\\")
+    if path.len > 3 { drive.push(path[3..path.len]) }
+    drive
+}
+
+priv fn relative_below(host: std.os.Os, path: str) -> bool {
+    let text = if host is .Windows { path.replace("\\", "/") } else { path.clone() }
+    let depth: u64 = 0
+    for part in text.split("/") {
+        if part == ".." {
+            if depth == 0 { return false }
+            depth -= 1
+        } else if !part.is_empty() && part != "." {
+            depth += 1
+        }
+    }
+    depth > 0
+}
+
+priv fn absolute_name(host: std.os.Os, folder: str, path: str, reading: bool) -> str fails { PathError } {
+    if drive_relative(path) { fail .DriveRelative }
+    if host is .Windows {
+        check_windows_name(path)?
+        if std.path.is_fully_qualified_win(path) { return normalized(host, path) }
+        if slash(path.byte(0)) {
+            let prefix = std.path.parse_win_prefix(folder)
+            let rooted = folder[0..prefix.prefix_end].clone()
+            rooted.push(path)
+            return normalized(host, rooted)
+        }
+    } else {
+        if !reading && (has_drive(path) || path.starts_with("\\") || is_network_path(path)) {
+            fail .WindowsPath
+        }
+        if is_network_path(path) { fail .PathOutsideFolder }
+        if path.starts_with("/") { return normalized(host, path) }
+    }
+    if reading && !relative_below(host, path) { fail .PathOutsideFolder }
+    normalized(host, std.path.join_in(flavor(host), folder, path))
+}
+
+priv fn request_path(host: std.os.Os, folder: str, home: str, path: str, reading: bool) -> str fails { PathError } {
+    if !valid_text(path) || std.text.char_count(path) > MAX_PATH_CHARS { fail .InvalidPath }
+    check_absolute(host, folder)?
+    let expanded = expand_home(host, home, path)?
+    if reading && is_network_path(expanded) {
+        if !contains_path_in(host, folder, expanded) { fail .PathOutsideFolder }
+    }
+    if !reading && host is .Windows && wsl_share(expanded) { fail .WslShare }
+    let input = if reading && host is .Windows { shell_drive(expanded) } else { expanded }
+    let full = absolute_name(host, folder, input, reading)?
+    check_absolute(host, full)?
+    if reading && is_network_path(full) && !contains_path_in(host, folder, full) { fail .PathOutsideFolder }
+    if !reading && wsl_share(full) { fail .WslShare }
+    full
+}
+
+pub fn workspace_path_in(host: std.os.Os, folder: str, home: str, path: str) -> str fails { PathError } {
+    request_path(host, folder, home, path.trim(), false)?
+}
+
+pub fn file_path_in(host: std.os.Os, folder: str, home: str, path: str) -> str fails { PathError } {
+    request_path(host, folder, home, path, true)?
+}
+
+/// Keep dot segments until the walk has inspected preceding links.
+pub fn link_target_in(host: std.os.Os, target: str) -> str fails { PathError } {
+    if !valid_text(target) { fail .InvalidPath }
+    if !(host is .Windows) { return target.clone() }
+    let win = target.replace("/", "\\")
+    if win.starts_with(r"\??\") || win.starts_with(r"\\?\") {
+        let rest = win[4..win.len].clone()
+        if std.text.ascii_upper_str(rest).starts_with("UNC\\") {
+            win = "\\\\"
+            win.push(rest[4..rest.len])
+        } else if has_drive(rest) && !drive_relative(rest) {
+            win = rest.clone()
+        } else {
+            fail .InvalidPath
+        }
+    }
+    check_windows_name(win)?
+    win
+}

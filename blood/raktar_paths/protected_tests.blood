@@ -1,0 +1,88 @@
+namespace raktar_paths
+
+priv fn server_files(home: str) -> ServerFiles {
+    ServerFiles {
+        state_home: home.clone(),
+        database_suffix: ".sqlite",
+        lock_file: "server.lock",
+        secrets_dir: std.path.join(home, "secrets"),
+    }
+}
+
+test "protect_database_copies_journals_lock_and_nested_temporary_values" {
+    let config = server_files("/state")
+    for path in ["/state/state.sqlite", "/state/state.sqlite-wal", "/state/state.sqlite-shm",
+        "/state/state.sqlite-journal", "/state/copy.sqlite.bak", "/state/server.lock",
+        "/state/secrets/a", "/state/secrets/nested/.temporary"] {
+        assert is_protected_in(.Linux, config, path)?
+    }
+    for path in ["/state/logs/server.log", "/state/settings.json", "/state/environment-id", "/state/owner.json",
+        "/state/sub/copy.sqlite", "/state-old/state.sqlite", "/state/secrets-old/key", "/dev/fd/0"] {
+        assert !is_protected_in(.Linux, config, path)?
+    }
+    assert is_protected_in(.MacOs, config, "/dev/fd/0")?
+    assert !is_protected_in(.MacOs, config, "/dev/fd-extra/0")?
+}
+
+test "protect_windows_state_files_without_case_or_separator_drift" {
+    let config = ServerFiles {
+        state_home: r"C:\State", database_suffix: ".db",
+        lock_file: "server.lock", secrets_dir: "C:/state/keys",
+    }
+    for path in ["c:/STATE/Store.DB-WAL", r"C:\STATE\SERVER.LOCK", "c:/State/Keys/x/part"] {
+        assert is_protected_in(.Windows, config, path)?
+    }
+    assert !is_protected_in(.Windows, config, "C:/State/other/store.db")?
+    assert !is_protected_in(.Windows, config, "C:/State/owner.json")?
+}
+
+test "reject_ambiguous_protection_settings" {
+    let config = server_files("/state")
+    config.database_suffix = ""
+    assert (try is_protected_in(.Linux, config, "/state/x")) is .Err(.InvalidPath)
+    config.database_suffix = ".sqlite"
+    config.lock_file = "../lock"
+    assert (try is_protected_in(.Linux, config, "/state/x")) is .Err(.InvalidPath)
+}
+
+test "protect_resolved_state_files_in_local_and_confined_reads" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let state = dir.path()
+        let config = server_files(state)
+        let remote = ReadScope.Remote { roots: [state.clone()] }
+        let db = dir.join("state.sqlite")?
+        std.sys.write_text(db, "hidden")?
+        std.sys.Fs.create_dir(config.secrets_dir)?
+        std.sys.write_text(dir.join("secrets/.part")?, "hidden")?
+        for path in ["state.sqlite", "~/state.sqlite", db.clone(), "secrets/.part"] {
+            assert (try inspect_file(state, state, path, .Local, config)) is .Err(.PathOutsideFolder)
+            assert (try inspect_file(state, state, path, remote, config)) is .Err(.PathOutsideFolder)
+        }
+        std.sys.write_text(dir.join("settings.json")?, "yes")?
+        let file = inspect_file(state, state, "settings.json", remote, config)?
+        assert !file.read_only
+        assert read_verified(file, 32)?.to_str()? == "yes"
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "protect_state_home_database_and_secret_folder_through_links" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.Fs.create_dir(dir.join("real")?)?
+        std.sys.Fs.create_dir(dir.join("values")?)?
+        std.sys.Fs.symlink("real", dir.join("state")?)?
+        std.sys.Fs.symlink("../values", dir.join("real/secrets")?)?
+        std.sys.Fs.symlink("state/state.sqlite", dir.join("alias")?)?
+        std.sys.write_text(dir.join("real/state.sqlite")?, "hidden")?
+        std.sys.write_text(dir.join("values/.part")?, "hidden")?
+        let config = server_files(dir.join("state")?)
+        for name in ["alias", "real/state.sqlite", "state/secrets/.part", "values/.part"] {
+            assert (try inspect_file(root, root, name, .Local, config)) is .Err(.PathOutsideFolder)
+        }
+    }
+}

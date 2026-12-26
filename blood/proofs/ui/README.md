@@ -6,21 +6,48 @@ The [Blood workflow](../../../.github/workflows/ci-blood.yml) runs both hosts an
 
 ## Run the proof
 
-Use a fresh Blood store for this workspace.
-Run these commands here with the matching compiler and host libraries.
+Use PowerShell 7 here with the matching compiler and host libraries.
+Use the Clang wrapper from the workflow on Linux.
+Start with a new directory for the package cache, store and native workspace.
 
-```sh
+```powershell
+$PSNativeCommandUseErrorActionPreference = $true
+$root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+$env:BLOOD_PKG_CACHE = "$root/pkgs"
+$env:BLOOD_DB = "$root/store"
+$env:BLOOD_NO_VERDICT_CACHE = "1"
 blood pkg fetch
-blood check
-blood lint
-blood test --engine native
-blood build proof.main -o ui-proof
-./ui-proof --png frame.png
+./prepare-host.ps1 -Destination "$root/native"
+Set-Location "$root/native"
+blood check proof/
+blood lint proof/
+blood test proof/ --engine native
+$bin = if ($IsWindows) { "./ui-proof.exe" } else { "./ui-proof" }
+blood build proof.main -o $bin
+& $bin --png frame.png
 ```
 
-Set `BLOOD_NO_VERDICT_CACHE=1` to require five fresh tests.
-On Windows, use `ui-proof.exe` for the output and `.\ui-proof.exe` to run it.
+Expect five fresh tests with no skips or refusals.
 The program returns zero only after the requested checks pass.
+
+### Why the native build uses workspace members
+
+The original workspace uses `.Blood` dependencies.
+Run `blood test --engine native` there after `blood pkg fetch` to reproduce the external package checks.
+The [first CI run](https://github.com/Kiriketsuki/raktar-code/actions/runs/51935908714) refused all five tests on each runner before execution.
+
+- Linux Clang 19 reported `GNU-style inline assembly is disabled` at `linux/shell_linux.c:12`.
+  The [Linux header](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/linux/ui_linux.h) uses `__asm__` for ELF library declarations.
+- Windows Clang 20.1.8 reported `inline assembly keyword __asm__ is not allowed on MSVC x86 targets` for `ui.desktop/win/desktop_win.c`.
+  That file includes Windows headers and has no direct assembly.
+  The direct package build passed locally with Clang 21.1.8 and the SDK below.
+
+The [preparation script](prepare-host.ps1) reads the Git repository that `blood pkg fetch` stores in the isolated cache.
+It extracts the pinned release packages as local workspace members.
+It changes only the dependency declarations in a copy of the proof manifest.
+The package sources stay unchanged.
+The native build trusts these workspace members.
+It does not establish that Blood accepts the same packages as external dependencies on each host.
 
 ### Disposable desktop
 
@@ -70,7 +97,7 @@ CI sets `BLOOD_UI_FORCE_WARP=1` for software D3D12.
 The [Windows host](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/win/shell_win.c) tries DirectComposition before an HWND swap chain.
 A successful present alone does not identify the path.
 DirectWrite measures the title.
-The proof checks the IME cursor call and reports the accessibility flag.
+The proof checks the IME cursor call and the first UI Automation tree update.
 It does not drive a system input method or a screen reader.
 
 ### Linux

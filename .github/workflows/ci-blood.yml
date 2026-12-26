@@ -77,7 +77,7 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           read -ra flags <<< "$(pkg-config --cflags dbus-1)"
-          exec clang-19 -fuse-ld=lld-19 -Wno-unused-command-line-argument \
+          exec clang-19 --ld-path=/usr/bin/ld.lld-19 -Wno-unused-command-line-argument \
             -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
           EOF
           chmod +x "$RUNNER_TEMP/ui-clang"
@@ -130,10 +130,13 @@ jobs:
           & $env:BLOOD_CC --version
           blood --version
           blood pkg fetch
-          blood check
-          blood lint
+          $workspace = Join-Path $env:RUNNER_TEMP "ui-workspace"
+          ./prepare-host.ps1 -Destination $workspace
+          Set-Location -LiteralPath $workspace
+          blood check proof/
+          blood lint proof/
           $log = Join-Path $env:RUNNER_TEMP "test.log"
-          blood test --engine native 2>&1 | Tee-Object -FilePath $log
+          blood test proof/ --engine native 2>&1 | Tee-Object -FilePath $log
           if (!(Select-String -Path $log -Pattern 'picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\b' -Quiet)) {
             throw "Expected five fresh native tests"
           }
@@ -162,10 +165,10 @@ jobs:
           ldd "$bin" | tee "$RUNNER_TEMP/linked.txt"
           grep -Fq 'libwgpu_native.so => /usr/local/lib/' "$RUNNER_TEMP/linked.txt"
           unset WAYLAND_DISPLAY
-          xvfb-run -a -s '-screen 0 1280x800x24' bash -euo pipefail -c '
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -euo pipefail <<'EOF'
             printf %s "Raktar clipboard probe" | xclip -selection clipboard -in
             "$RUNNER_TEMP/ui-proof" --native
-          '
+          EOF
 
       - name: Save the verified frame
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

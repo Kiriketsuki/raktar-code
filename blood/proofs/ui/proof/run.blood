@@ -15,6 +15,12 @@ fn show_frame(mut window: ui.Window, mut scene: ui.Scene<Message>, model: Model)
         std.sys.Stdio.eprintln("The heading, controls or log have invalid bounds")
         return false
     }
+    if model.completed == 0 && std.os.target() is .Windows {
+        let nodes = scene.a11y_count()
+        let accepted = window.flush_a11y()
+        std.sys.Stdio.eprintln("UIA nodes=$nodes accepted=$accepted")
+        if nodes == 0 || !accepted { return false }
+    }
     let elapsed = window.present(mut scene, kind, false)
     std.sys.Stdio.eprintln("present_us=$elapsed light=${model.light} completed=${model.completed}")
     elapsed > 0

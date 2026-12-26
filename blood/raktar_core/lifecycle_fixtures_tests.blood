@@ -1,0 +1,61 @@
+namespace raktar_core
+
+priv fn turn(status: raktar_messages.TurnStatus) -> raktar_messages.TurnState {
+    raktar_messages.TurnState { attempt_id: "attempt-3", conversation_id: "conversation", turn_id: "turn", status }
+}
+
+priv fn running_state() -> CoreState fails { DecisionError } {
+    let result = turn_started(starting_state()?, "run-3", turn(.Running), facts(4))?
+    result.state
+}
+
+priv fn queued_state() -> CoreState fails { DecisionError } {
+    let result = command(running_state()?, send_input("wait", .Queue), facts(5))?
+    result.state
+}
+
+priv fn queued_facts(now: i64) -> DecisionFacts {
+    let input = facts(now)
+    input.messages.push(raktar_messages.QueuedMessage { message_id: "wait", text: " text ", created_at: 5 })
+    input
+}
+
+priv fn next_facts(result: DecisionOutcome, now: i64) -> DecisionFacts {
+    let input = facts(now)
+    for change in result.changes {
+        if change is .Upsert { record: .ActivityItem(item), .. } { input.items.push(item.clone()) }
+        if change is .Upsert { record: .Run(run), .. } {
+            if run.queued_message is .Some(message) { input.messages.push(message.clone()) }
+        }
+    }
+    input
+}
+
+priv fn assert_commit(state: CoreState, result: DecisionOutcome, now: i64) fails { DecisionError, raktar_messages.CodecError } {
+    let next = state.clone()
+    for event in result.events {
+        let value = event_at(event, now, 1)
+        next = apply_event(next, raktar_messages.decode_event(raktar_messages.encode_event(value)?)?)?
+    }
+    assert result.state == next
+    for change in result.changes { assert raktar_messages.decode_change(raktar_messages.encode_change(change)?)? == change }
+    for action in result.actions { assert raktar_messages.decode_action(raktar_messages.encode_action(action)?)? == action }
+}
+
+priv fn require_attempt(run: RunSlot) -> raktar_messages.AttemptRecord fails { raktar_messages.CodecError } {
+    let .Some(attempt) = run.attempt else { fail raktar_messages.CodecError.InvalidShape }
+    attempt.clone()
+}
+
+priv fn require_start(result: DecisionOutcome) -> raktar_messages.StartTurn fails { raktar_messages.CodecError } {
+    let .StartTurn(start) = result.actions[0].request else { fail raktar_messages.CodecError.InvalidShape }
+    start.clone()
+}
+
+priv fn activity(result: DecisionOutcome) -> Vec<raktar_messages.ActivityItemRecord> {
+    let rows: Vec<raktar_messages.ActivityItemRecord> = []
+    for event in result.events {
+        if event is .ActivityItemUpdated(item) { rows.push(item.clone()) }
+    }
+    rows
+}

@@ -1,0 +1,174 @@
+namespace raktar_core
+
+priv fn observing(state: CoreState, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    begin(state, supplied_id(input.source_id, "source_id")?)
+}
+
+priv fn stale() -> DecisionError {
+    conflict(.Superseded, "This run or turn is no longer current.")
+}
+
+priv fn current_attempt(slot: RunSlot) -> raktar_messages.AttemptRecord fails { DecisionError } {
+    let .Some(attempt) = slot.attempt else { fail missing_fact("attempt") }
+    if slot.record.current_attempt != .Some(attempt.attempt_id.clone()) { fail stale() }
+    attempt.clone()
+}
+
+priv fn current_turn(slot: RunSlot) -> raktar_messages.TurnState fails { DecisionError } {
+    let .Some(turn) = slot.turn else { fail stale() }
+    if turn.status != .Running || slot.record.status != .Running { fail stale() }
+    if slot.record.current_attempt != .Some(turn.attempt_id.clone()) { fail stale() }
+    turn.clone()
+}
+
+pub fn workspace_ready(state: CoreState, run_id: str, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    if slot.record.status != .Preparing { fail stale() }
+    let out = observing(state, input)?
+    let thread = live_thread(state, slot.record.thread_id)?
+    let attempt = current_attempt(slot)?
+    let message = original_message(slot, input)?
+    let run = slot.record
+    run.status = .Starting
+    emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+    update_status(mut out, thread.thread_id, input.now)?
+    start_action(mut out, thread, run, attempt, message, input)?
+    if active_run(out.state, thread.thread_id) is .None { promote(mut out, thread.thread_id, input)? }
+    out
+}
+
+pub fn turn_started(
+    state: CoreState, run_id: str, turn: raktar_messages.TurnState, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    let attempt = current_attempt(slot)?
+    if slot.record.status != .Starting || attempt.status != .Pending || turn.attempt_id != attempt.attempt_id {
+        fail stale()
+    }
+    if turn.status != .Running || raktar_messages.trim_text(turn.turn_id).is_empty() || raktar_messages.trim_text(turn.conversation_id).is_empty() {
+        fail invalid_field("turn")
+    }
+    let out = observing(state, input)?
+    let run = slot.record
+    run.status = .Running
+    attempt.status = .Running
+    attempt.started_at = .Some(input.now)
+    attempt.provider_conversation_id = turn.conversation_id.clone()
+    emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+    emit(mut out, .AttemptStatusChanged(attempt), input.now)?
+    emit(mut out, .TurnChanged(turn.clone()), input.now)?
+    join_waiting(mut out, run, input)?
+    update_status(mut out, run.thread_id, input.now)?
+    out
+}
+
+pub fn turn_ended(
+    state: CoreState, run_id: str, turn: raktar_messages.TurnState, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    let active = current_turn(slot)?
+    if turn.attempt_id != active.attempt_id || turn.conversation_id != active.conversation_id ||
+        turn.turn_id != active.turn_id || turn.status == .Running { fail stale() }
+    let out = observing(state, input)?
+    let status: raktar_messages.TurnStatus = if slot.stop is .Some(_) { .Interrupted } else { turn.status }
+    finish(mut out, slot, status, slot.stop, input)?
+    let id = slot.record.thread_id
+    if status == .Completed && latest_work(state, slot.record) { holds(mut out, id, .ReleaseCallers, input)? }
+    promote(mut out, id, input)?
+    out
+}
+
+pub fn turn_start_failed(
+    state: CoreState, run_id: str, attempt_id: str, reason: str, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    if !(slot.record.status is .Starting | .Preparing) || current_attempt(slot)?.attempt_id != attempt_id {
+        fail stale()
+    }
+    if raktar_messages.trim_text(reason).is_empty() { fail invalid_field("reason") }
+    let out = observing(state, input)?
+    fail_start(mut out, slot, reason, input)?
+    promote(mut out, slot.record.thread_id, input)?
+    out
+}
+
+pub fn worker_connection_failed(
+    state: CoreState, run_id: str, attempt_id: str, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    let slot = run_for(state, run_id)?
+    if current_turn(slot)?.attempt_id != attempt_id { fail stale() }
+    let out = observing(state, input)?
+    if slot.stop is .Some(_) {
+        finish(mut out, slot, .Interrupted, slot.stop, input)?
+    } else {
+        close_requests(mut out, slot.record.thread_id, .ConnectionFailed, input)?
+        fail_run(mut out, slot, "Connection failed", "The connection to the worker ended.", input)?
+    }
+    promote(mut out, slot.record.thread_id, input)?
+    out
+}
+
+priv fn fail_start(mut out: DecisionOutcome, slot: RunSlot, reason: str, input: DecisionFacts) -> () fails { DecisionError } {
+    fail_run(mut out, slot, "Start failed", reason, input)?
+}
+
+priv fn fail_run(
+    mut out: DecisionOutcome, slot: RunSlot, label: str, reason: str, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let error = raktar_messages.ActivityItemRecord {
+        item_id: "error:${slot.record.run_id}", thread_id: slot.record.thread_id.clone(),
+        run_id: .Some(slot.record.run_id.clone()), attempt_id: slot.record.current_attempt.clone(),
+        ordinal: next_item(slot)?, item_type: .Error, status: .Failed, updated_at: input.now,
+        body: raktar_messages.ActivityBody { label: label.clone(), text: .Some(reason.clone()), created_at: .Some(input.now) },
+    }
+    emit(mut out, .ActivityItemUpdated(error), input.now)?
+    finish(mut out, slot, .Failed, .None, input)?
+}
+
+priv fn finish(
+    mut out: DecisionOutcome, slot: RunSlot, status: raktar_messages.TurnStatus,
+    stop: Option<raktar_messages.StopNotice>, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let attempt = current_attempt(slot)?
+    let run = slot.record.clone()
+    if in_flight(run.status) {
+        close_requests(mut out, run.thread_id, .Closed, input)?
+        end_activity(mut out, run.run_id, status, input)?
+    }
+    if slot.turn is .Some(active) && active.status == .Running {
+        let turn = active.clone()
+        out.cancellations.push(.Turn { run_id: run.run_id.clone(), turn_id: turn.turn_id.clone() })
+        turn.status = status
+        emit(mut out, .TurnChanged(turn), input.now)?
+    }
+    match status {
+        .Completed => {
+            run.status = .Completed
+            attempt.status = .Completed
+        },
+        .Failed => {
+            run.status = .Failed
+            attempt.status = .Failed
+        },
+        .Cancelled => {
+            run.status = .Cancelled
+            attempt.status = .Cancelled
+        },
+        .Interrupted => {
+            run.status = .Interrupted
+            attempt.status = .Interrupted
+            if stop is .Some(notice) {
+                run.stopped_by = .Some(notice.stopped_by)
+                run.stop_reason = notice.stop_reason.clone()
+            }
+        },
+        .Running => fail invalid_field("status"),
+    }
+    run.on_hold = false
+    run.queued_message = .None
+    run.completed_at = .Some(input.now)
+    attempt.completed_at = .Some(input.now)
+    emit(mut out, .AttemptStatusChanged(attempt), input.now)?
+    emit(mut out, .RunStatusChanged(run.clone()), input.now)?
+    update_status(mut out, run.thread_id, input.now)?
+}

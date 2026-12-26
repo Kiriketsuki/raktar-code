@@ -1,0 +1,68 @@
+namespace raktar_core
+
+priv fn copies(text: str, count: u64) -> str {
+    let out: str = ""
+    for _ in 0..count { out.push(text) }
+    out
+}
+
+priv fn facts(now: i64) -> DecisionFacts {
+    DecisionFacts {
+        now, source_id: "observation-$now", thread_id: "thread-$now", message_id: "message-$now",
+        run_id: "run-$now", attempt_id: "attempt-$now", conversation_id: "conversation",
+        providers: [ProviderFacts { provider_id: "local", models: ["plain"], steering: .Restart }],
+    }
+}
+
+priv fn project_input() -> raktar_messages.CommandBody {
+    .CreateProject { project_id: "p", title: " Sample ", workspace_root: "/work", create_folder: false }
+}
+
+priv fn create_input(id: str, first: Option<raktar_messages.FirstMessage>) -> raktar_messages.CommandBody {
+    .CreateThread {
+        thread_id: .Some(id.clone()), project_id: "p", title: " One ", provider_id: "local",
+        model: "plain", permission_mode: .RoutineActions, work_style: .NormalWork, first_message: first.clone(),
+    }
+}
+
+priv fn send_input(id: str, delivery: raktar_messages.DeliveryChoice) -> raktar_messages.CommandBody {
+    .SendMessage { thread_id: "t", message_id: id.clone(), text: " text ", delivery }
+}
+
+priv fn command(state: CoreState, body: raktar_messages.CommandBody, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    let cmd = raktar_messages.Command { command_id: "cmd-${input.now}", body: body.clone() }
+    decide(state, cmd, input)?
+}
+
+priv fn project_state() -> CoreState fails { DecisionError } {
+    let result = command(CoreState {}, project_input(), facts(1))?
+    result.state
+}
+
+priv fn idle_state() -> CoreState fails { DecisionError } {
+    let result = command(project_state()?, create_input("t", .None), facts(2))?
+    result.state
+}
+
+priv fn starting_state() -> CoreState fails { DecisionError } {
+    let result = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    result.state
+}
+
+priv fn event_at(payload: raktar_messages.DomainEvent, now: i64, sequence: u64) -> raktar_messages.EventEnvelope {
+    raktar_messages.EventEnvelope {
+        event_id: "e-$sequence", stream: "thread", event_sequence: sequence, stream_position: sequence,
+        occurred_at: now, payload: payload.clone(),
+    }
+}
+
+priv fn append_events(mut events: Vec<raktar_messages.EventEnvelope>, result: DecisionOutcome, now: i64) {
+    for payload in result.events {
+        events.push(event_at(payload, now, events.len() + 1))
+    }
+}
+
+priv fn rejection(state: CoreState, body: raktar_messages.CommandBody, input: DecisionFacts) -> DecisionError fails { raktar_messages.CodecError } {
+    let .Err(error) = try command(state, body, input) else { fail raktar_messages.CodecError.InvalidShape }
+    error
+}

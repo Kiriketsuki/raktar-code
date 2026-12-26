@@ -1,0 +1,61 @@
+namespace raktar_core
+
+pub fn recover_on_startup(state: CoreState, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    let out = observing(state, input)?
+    out.cancellations.push(.OldProcess)
+    for thread in state.threads {
+        let id = thread.thread_id
+        close_requests(mut out, id, .Restart, input)?
+        let count = out.events.len()
+        holds(mut out, id, .Hold, input)?
+        if active_run(state, id) is .Some(slot) {
+            let attempt = current_attempt(slot)?
+            out.cancellations.push(.StartAttempt(attempt.attempt_id))
+            if slot.record.status == .Starting && !slot.reached_turn && slot.maker == .User {
+                requeue(mut out, slot, input)?
+            } else {
+                cancel_unfinished(mut out, slot.record.run_id, input)?
+                finish(mut out, slot, .Cancelled, .None, input)?
+                restart_notice(mut out, slot, input.now)?
+            }
+        } else if out.events.len() != count {
+            update_status(mut out, id, input.now)?
+        }
+    }
+    out
+}
+
+priv fn requeue(mut out: DecisionOutcome, slot: RunSlot, input: DecisionFacts) -> () fails { DecisionError } {
+    let run = slot.record.clone()
+    run.status = .Queued
+    run.on_hold = true
+    run.started_at = .None
+    run.queued_message = .Some(original_message(slot, input)?)
+    emit(mut out, .RunRecovered(run), input.now)?
+    update_status(mut out, slot.record.thread_id, input.now)?
+}
+
+priv fn cancel_unfinished(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
+    let open = out.state.open_items.clone()
+    for row in open {
+        if row.run_id != id { continue }
+        let item = supplied_item(input, row.item_id, id)?
+        item.status = .Cancelled
+        if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
+        item.updated_at = input.now
+        emit(mut out, .ActivityItemUpdated(item), input.now)?
+    }
+}
+
+priv fn restart_notice(mut out: DecisionOutcome, slot: RunSlot, now: i64) -> () fails { DecisionError } {
+    let body = raktar_messages.ActivityBody {
+        label: "Server restart", text: .Some("The server restarted before the work ended."),
+        maker: .System, created_at: .Some(now),
+    }
+    let item = raktar_messages.ActivityItemRecord {
+        item_id: "restart:${slot.record.run_id}", thread_id: slot.record.thread_id.clone(),
+        run_id: .Some(slot.record.run_id.clone()), attempt_id: slot.record.current_attempt.clone(),
+        ordinal: next_item(slot)?, item_type: .Notice, status: .Completed, body, updated_at: now,
+    }
+    emit(mut out, .ActivityItemUpdated(item), now)?
+}

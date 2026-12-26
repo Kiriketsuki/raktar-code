@@ -1,0 +1,49 @@
+namespace raktar_core
+
+test "finished_runs_keep_only_the_live_window_and_small_history_entries" {
+    let state = empty_state()
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    for body in [project_input(), create_input("t", .None)] {
+        let result = command(state, body, facts(1))?
+        append_events(mut events, result, 1)
+        state = result.state
+    }
+    for i in 2..32 {
+        let now = i.to_i64() * 2
+        let send = command(state, send_input("message-$i", .Automatic), facts(now))?
+        append_events(mut events, send, now)
+        let stopped = command(send.state, .StopThread("t"), facts(now + 1))?
+        append_events(mut events, stopped, now + 1)
+        state = stopped.state
+    }
+    assert state.runs.len() <= 2
+    assert state.known_message_ids.len() == 30 && state.known_message_ids.contains("message-2")
+    assert recorded_status(state, "run-4")? == .Interrupted
+    assert state.threads[0].status == .Interrupted && replay_events(events)? == state
+    let reused = rejection(state, send_input("message-2", .Automatic), facts(65))?
+    assert reused.error.details.reason == .MessageIdInUse
+    assert (try command(state, send_input("fresh", .Automatic), facts(4))) is .Err(_)
+    let late = pending_row("late", .Command, .Completed)
+    late.run_id = .Some("run-4")
+    late.attempt_id = .Some("attempt-4")
+    let result = record_activity(state, late, facts(65))?
+    assert activity(result)[0].ordinal < state.runs[0].last_item
+    assert_commit(state, result, 65)?
+}
+
+test "a_missing_projection_never_writes_an_empty_message_or_stores_a_rejection" {
+    let state = queued_state()?
+    let .Err(error) = try turn_ended(state, "run-3", turn(.Completed), facts(6)) else { fail raktar_messages.CodecError.InvalidShape }
+    assert !error.storable && error.error.tag == .InternalError
+    assert state.runs[1].record.status == .Queued
+}
+
+test "holding_and_releasing_a_queue_preserves_the_actual_message_origin" {
+    let state = queued_state()?
+    let bad = queued_facts(6)
+    bad.messages[0].maker = .Agent
+    bad.messages[0].sending_thread_id = .Some("elsewhere")
+    let stop = command(state, .StopThread("t"), bad)?
+    let message = next_facts(stop, 7).messages[0].clone()
+    assert message.maker == .User && message.sending_thread_id is .None
+}

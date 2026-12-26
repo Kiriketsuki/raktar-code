@@ -1,0 +1,16 @@
+Package {
+    name: "net_db"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Random]
+    ffi: Ffi { symbols: ["getpeername", "getsockname", "WSAGetLastError"] }
+    test_caps: [.Env, .Process, .Scheduler, .Stdio]
+    test_deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

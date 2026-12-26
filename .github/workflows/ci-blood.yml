@@ -29,6 +29,107 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  net-db:
+    name: Network and storage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: blood-0.0.23-linux-x86_64.tar.gz
+            sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          - os: windows-latest
+            archive: blood-0.0.23-windows-x86_64.zip
+            sha256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: blood/proofs/net_db
+    env:
+      BLOOD_JOBS: "2"
+      BLOOD_THREADS: "2"
+      BLOOD_NO_VERDICT_CACHE: "1"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify and install Blood 0.0.23
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          $base = 'https://github.com/anomalyco/blood/releases/download/v0.0.23'
+          $archive = Join-Path $env:RUNNER_TEMP $env:ARCHIVE
+          $dest = Join-Path $env:RUNNER_TEMP 'blood-net-db'
+          New-Item -ItemType Directory -Path $dest | Out-Null
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "$base/$env:ARCHIVE" -o $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Blood download failed' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $env:SHA256) {
+            throw 'Blood archive checksum mismatch'
+          }
+          tar -xf $archive -C $dest
+          if ($LASTEXITCODE -ne 0) { throw 'Blood archive extraction failed' }
+          $bin = if ($IsWindows) { Join-Path $dest 'bin' } else { $dest }
+          $share = if ($IsWindows) { Join-Path $dest 'share/blood' } else { $dest }
+          if ((Get-Item (Join-Path $share 'std-store/sysroot.k2')).Length -eq 0) {
+            throw 'Blood has no standard library'
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Run the native network and storage tests
+        run: |
+          if ($IsWindows) {
+            $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $vs = & $locator -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (!$vs) { throw 'MSVC is missing' }
+            Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          }
+          $env:BLOOD_CC = (Get-Command clang -CommandType Application | Select-Object -First 1).Source
+          & $env:BLOOD_CC --version
+          blood --version
+          if ($LASTEXITCODE -ne 0) { throw 'Blood is unavailable' }
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw 'Package fetch failed' }
+          blood check
+          if ($LASTEXITCODE -ne 0) { throw 'Blood check failed' }
+          blood lint --frozen
+          if ($LASTEXITCODE -ne 0) { throw 'Blood lint failed' }
+          git diff --exit-code -- package.lock
+          if ($LASTEXITCODE -ne 0) { throw 'The proof changed its lock file' }
+          $json = blood test --engine native --frozen --timeout 90 --json
+          $code = $LASTEXITCODE
+          $report = $json | ConvertFrom-Json
+          $expected = [ordered]@{
+            http = 3
+            websocket = 3
+            tls = 7
+            bsqlite = 8
+          }
+          $expected_tests = ($expected.Values | Measure-Object -Sum).Sum
+          $report | Select-Object target, picked, executed, passed, failed, cached, skipped, refused | Format-List
+          foreach ($test in $report.choices) {
+            $run = $test.observation
+            if ($test.cached -or $run.engine -ne 'native' -or $run.ran -lt 1 -or $run.stop -ne 'Complete') {
+              $test | ConvertTo-Json -Depth 6
+              throw "Missing or failed native execution for $($test.name)"
+            }
+            Write-Host "PASS $($test.name)"
+          }
+          if ($code -ne 0 -or !$report.ok -or $report.executed -lt $expected_tests -or
+              $report.passed -ne $report.executed -or $report.executed -ne $report.picked -or
+              $report.skipped -or $report.refused -or $report.cached -or $report.omitted) {
+            $report.refusals | ConvertTo-Json -Depth 6
+            throw "Expected at least $expected_tests passing native tests"
+          }
+          foreach ($area in $expected.Keys) {
+            $count = @($report.choices | Where-Object { $_.name.StartsWith("net_db.$area ") }).Count
+            if ($count -lt $expected[$area]) { throw "Too few $area tests ran" }
+            Write-Host "$area executed=$count passed=$count failed=0"
+          }
+
   blood:
     runs-on: ubuntu-latest
     timeout-minutes: 30

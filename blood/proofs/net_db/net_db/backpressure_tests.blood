@@ -1,0 +1,111 @@
+namespace net_db
+
+const MAX_SEND: u64 = 64 * 1024 * 1024
+const QUEUE_CAP: u64 = 2
+const PADDING: u64 = 16 * 1024
+
+priv fn open_slow_client(client: std.os.Fd, server: std.os.Fd, port: u16) -> http.WsClient
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, http.WsError } {
+    let nonce: [u8; 16] = [0; 16]
+    let bytes = std.sys.Random.bytes(16)?
+    for i in 0..16u64 { nonce[i] = bytes[i] }
+    let ws = http.WsClient.connect(
+        "127.0.0.1:$port", "/events", nonce, [("X-Session", "session-1")], .Some(PROTOCOL), http.WsClientConfig {},
+    )?
+    std.sys.Net.send(client, ws.tx_view())?
+    ws.consume_tx(ws.tx_view().len())
+    let request = std.bytes.Bytes.new()
+    let scan: u64 = 0
+    loop {
+        if std.sys.Net.recv_upto(server, mut request, CHUNK)? == 0 { fail std.sys.io(.UnexpectedEof, "request") }
+        if upgrade_reply(request, mut scan)? is .Some(reply) {
+            std.sys.Net.send(server, reply.view_of())?
+            break
+        }
+    }
+    let events: Vec<http.WsEvent> = []
+    while events.is_empty() {
+        let rx = std.bytes.Bytes.new()
+        if std.sys.Net.recv_upto(client, mut rx, CHUNK)? == 0 { fail std.sys.io(.UnexpectedEof, "upgrade") }
+        ws.receive(rx.view_of(), mut events)?
+    }
+    assert events[0] == .Opened { protocol: .Some(PROTOCOL) }
+    ws
+}
+
+priv fn fill_socket(listener: std.os.Fd, server: std.os.Fd, frame: std.bytes.Bytes) -> (u64, u64)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let transport = http.SocketTransport { listener: listener.borrow().raw_fd() }
+    std.sys.Net.set_nonblocking(server, true)?
+    let sent: u64 = 0
+    let offset: u64 = 0
+    while sent < MAX_SEND {
+        match transport.write(server.borrow().raw_fd(), frame, offset) {
+            .Moved { n } => {
+                assert n > 0
+                sent += n
+                offset = (offset + n) % frame.len()
+            },
+            .Blocked => return (sent, offset),
+            _ => fail std.sys.io(.BrokenPipe, "queue"),
+        }
+    }
+    fail std.sys.io(.Invalid, "socket never blocked")
+}
+
+priv fn drain(client: std.os.Fd, mut ws: http.WsClient, count: u64) -> Vec<http.WsEvent>
+    needs { std.sys.Net } fails { std.sys.IoError, http.WsError } {
+    let events: Vec<http.WsEvent> = []
+    let left = count
+    while left != 0 {
+        let rx = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(client, mut rx, if left < CHUNK { left } else { CHUNK })?
+        if n == 0 { fail std.sys.io(.UnexpectedEof, "drain") }
+        ws.receive(rx.view_of(), mut events)?
+        left -= n
+    }
+    events
+}
+
+test "websocket caps a blocked writer queue and delivers only accepted frames after a slow read" {
+    provide { std.os.Libc, SocketNames, std.sys.Net.Live, std.sys.Random.Live } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let address = std.sys.SocketAddr.localhost(port)
+        let client = std.sys.Net.connect(address, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let accepted = gate(listener, std.sys.Ipv4Addr.LOCALHOST, address)?
+        let .Some(server) = move accepted else { fail std.sys.io(.Denied, "loopback") }
+        defer std.sys.Net.close_quiet(move server)
+        let ws = open_slow_client(client, server, port)?
+        let bulk = std.json.encode(Message { value: std.text.repeat("x", PADDING) })
+        let frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, bulk, .None)
+        let (sent, offset) = fill_socket(listener, server, frame)?
+        assert sent > 0
+
+        let queue = std.sync.Channel.new<std.bytes.Bytes>(QUEUE_CAP)
+        defer queue.release()
+        let remaining = frame.len() - offset
+        let complete = sent / frame.len()
+        frame.consume(offset)
+        assert queue.try_send(move frame) is .Ok(())
+        let last = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, WELCOME, .None)
+        let total = remaining + last.len()
+        assert queue.try_send(move last) is .Ok(())
+        let overflow = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, ANSWER, .None)
+        assert queue.try_send(move overflow) is .Err(.Full { .. })
+        assert queue.len() == QUEUE_CAP
+
+        assert drain(client, mut ws, sent)?.len() == complete
+        std.sys.Net.set_nonblocking(server, false)?
+        while queue.try_recv() is .Ok(bytes) { std.sys.Net.send(server, bytes.view_of())? }
+        std.sys.Net.shutdown_write(server)?
+        let events = drain(client, mut ws, total)?
+        assert events.len() == QUEUE_CAP
+        assert events[0] == .Message(.Text(bulk))
+        assert events[1] == .Message(.Text(WELCOME))
+        let extra = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(client, mut extra, 1)? == 0
+    }
+}

@@ -1,0 +1,175 @@
+namespace net_db
+
+const CHUNK: u64 = 4096
+const PROTOCOL: str = "events.v1"
+const WELCOME: str = r#"{"value":"こんにちは"}"#
+const ANSWER: str = r#"{"value":"café"}"#
+
+priv fn upgrade_reply(rx: std.bytes.Bytes, mut scan: u64) -> Option<std.bytes.Bytes> fails { std.sys.IoError } {
+    let request = match http.next_request(rx.view_of(), mut scan, 0) {
+        .More => return .None,
+        .Refused { .. } => fail std.sys.io(.Invalid, "upgrade"),
+        .Whole { req } => req,
+    }
+    assert request.head.method is .Get
+    assert request.head.minor == 1
+    assert http.path(rx.view_of(), request.head) == "/events"
+    assert http.is_upgrade_request(rx.view_of(), request.head)
+    assert request.head.upgrade_protocol(rx.view_of()) == .Some("websocket")
+    assert http.request_header(request, rx.view_of(), "Sec-WebSocket-Version") == .Some("13")
+    assert http.request_header(request, rx.view_of(), "Sec-WebSocket-Protocol") == .Some(PROTOCOL)
+    assert http.request_header(request, rx.view_of(), "X-Session") == .Some("session-1")
+    let key = http.request_header(request, rx.view_of(), "Sec-WebSocket-Key") ?? ""
+    let reply = std.bytes.Bytes.new()
+    let headers = "Sec-WebSocket-Protocol: $PROTOCOL\r\n"
+    assert http.write_websocket_upgrade(mut reply, key, headers, b"")
+    .Some(reply)
+}
+
+// The test sends one frame at a time. TCP may split a frame across reads.
+priv fn exchange(mut socket: http.Socket, deadline: u64, sent: u8, data: [u8], expected: u8, reply: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+    let frame = http.ws_encode_frame(true, sent, data, .None)
+    socket.write_all(frame.view_of(), deadline)?
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if socket.read(mut rx, CHUNK, deadline)? == 0 { fail std.sys.io(.UnexpectedEof, "frame") }
+        match http.ws_decode_frame(rx.view_of(), CHUNK) {
+            .Incomplete => continue,
+            .Frame { frame: received, consumed } => {
+                assert consumed == rx.len()
+                assert received.fin && received.masked && received.opcode == expected
+                assert std.bytes.eq(received.payload.view_of(), reply)
+                break
+            },
+            _ => fail std.sys.io(.Invalid, "frame"),
+        }
+    }
+}
+
+priv fn serve_ws(mut socket: http.Socket, deadline: u64, drop: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+    let rx = std.bytes.Bytes.new()
+    let scan: u64 = 0
+    loop {
+        if socket.read(mut rx, CHUNK, deadline)? == 0 { fail std.sys.io(.UnexpectedEof, "upgrade") }
+        if upgrade_reply(rx, mut scan)? is .Some(reply) {
+            socket.write_all(reply.view_of(), deadline)?
+            break
+        }
+    }
+    if drop { return }
+    exchange(mut socket, deadline, http.WS_OPCODE_TEXT, WELCOME, http.WS_OPCODE_TEXT, ANSWER)?
+    exchange(mut socket, deadline, http.WS_OPCODE_PING, [1, 2, 3], http.WS_OPCODE_PONG, [1, 2, 3])?
+    let normal: [u8; 2] = [3, 232]
+    exchange(mut socket, deadline, http.WS_OPCODE_CLOSE, normal, http.WS_OPCODE_CLOSE, normal)?
+}
+
+priv fn ws_client(port: u16, drop: bool, secure: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { http.WsConnError } {
+    let config = http.WsDialConfig { allow_insecure: !secure, allow_private_ips: true, connect_timeout_ms: TIMEOUT_MS }
+    let url = if secure { "wss://$HOST:$port/events" } else { "ws://127.0.0.1:$port/events" }
+    let conn = http.WsConn.connect(url, [("X-Session", "session-1")], .Some(PROTOCOL), config)?
+    defer conn.abort()
+    assert conn.is_tls() == secure
+    assert conn.protocol_cloned() == .Some(PROTOCOL)
+    assert conn.phase() is .Open
+    let deadline = http.read_deadline(std.sys.Clock.now(), TIMEOUT_MS)
+    if drop {
+        assert conn.next_event(deadline)? == .Some(.Closed(.Abnormal))
+        return
+    }
+    assert conn.next_event(deadline)? == .Some(.Message(.Text(WELCOME)))
+    conn.send_text(ANSWER, deadline)?
+    assert conn.next_event(deadline)? == .Some(.Ping([1, 2, 3]))
+    assert conn.next_event(deadline)? == .Some(.Closed(.Clean(http.WsClose.normal())))
+    assert conn.phase() is .Closed
+    assert conn.next_event(deadline)? is .None
+}
+
+priv fn session(listener: std.os.Fd, drop: bool)
+    needs { std.os.Libc, SocketNames, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError, std.os.Errno, tls.Error } {
+    let port = std.sys.Net.local_port(listener)?
+    scope {
+        let task = fork {
+            let message: str = ""
+            if (try ws_client(port, drop, false)) is .Err(err) { err.show(mut message) }
+            message
+        }
+        defer {
+            let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+            assert result is .Ok("")
+        }
+        let accepted = gate(listener, std.sys.Ipv4Addr.LOCALHOST, std.sys.SocketAddr.localhost(port))?
+        let .Some(fd) = move accepted else { fail std.sys.io(.Denied, "loopback") }
+        let socket = http.Socket.from_fd(move fd)?
+        let deadline = http.read_deadline(std.sys.Clock.now(), TIMEOUT_MS)
+        defer socket.close_before(deadline)
+        serve_ws(mut socket, deadline, drop)?
+    }
+}
+
+test "tls manual accept checks both endpoints and serves a secure WebSocket" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root])
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let seed = random_seed()?
+        defer std.crypto.Wipe.wipe_in_place(mut seed)
+        scope {
+            let task = fork {
+                let message: str = ""
+                if (try ws_client(port, false, true)) is .Err(err) { err.show(mut message) }
+                message
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("")
+            }
+            let accepted = gate(listener, std.sys.Ipv4Addr.LOCALHOST, std.sys.SocketAddr.localhost(port))?
+            let .Some(fd) = move accepted else { fail std.sys.io(.Denied, "loopback") }
+            if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(err) {
+                std.sys.Net.close_quiet(move fd)
+                fail err
+            }
+            let hs = tls.io.Handshake.server_manual(identity, move fd, seed)
+            let deadline = http.read_deadline(std.sys.Clock.now(), TIMEOUT_MS)
+            let socket = http.Socket.handshake(move hs, deadline)?
+            defer socket.close_before(deadline)
+            assert socket.is_tls() && socket.alpn() == .Some(H1)
+            serve_ws(mut socket, deadline, false)?
+        }
+    }
+}
+
+test "websocket upgrades on loopback and exchanges UTF-8 JSON ping pong and a normal close" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        session(listener, false)?
+    }
+}
+
+test "websocket detects a dropped connection and reconnects to the same listener" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        session(listener, true)?
+        session(listener, false)?
+    }
+}

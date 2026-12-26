@@ -1,0 +1,160 @@
+namespace net_db
+
+const STORE_SCHEMA: str = """
+    CREATE TABLE command_records (
+        command_id TEXT PRIMARY KEY, reply_text TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, schema_version INTEGER NOT NULL,
+        time INTEGER NOT NULL, payload TEXT NOT NULL, command_id TEXT NOT NULL,
+        actor TEXT NOT NULL, FOREIGN KEY(command_id) REFERENCES command_records(command_id)
+    );
+    CREATE INDEX events_by_command ON events(command_id, seq);
+    CREATE TABLE follow_up_actions (
+        action_id TEXT PRIMARY KEY, command_id TEXT NOT NULL REFERENCES command_records(command_id),
+        status TEXT NOT NULL CHECK(status IN ('pending','started','done','failed'))
+    );
+    CREATE TABLE read_models (
+        kind TEXT NOT NULL, key TEXT NOT NULL, record_text TEXT NOT NULL,
+        thread_id TEXT, place INTEGER, PRIMARY KEY(kind, key)
+    ) WITHOUT ROWID;
+    CREATE INDEX read_models_thread_place ON read_models(kind, thread_id, place DESC);
+    """
+
+const APPEND_EVENT: str = """
+    INSERT INTO events(event_id,kind,schema_version,time,payload,command_id,actor)
+    VALUES(?1,'message',1,700,?2,?3,'local')
+    """
+
+priv fn submit(mut db: bsqlite.Database, id: str, reply: str, owner: str) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut tx: bsqlite.Database =>
+        let inserted = tx.exec_params(
+            "INSERT INTO command_records VALUES(?,?) ON CONFLICT(command_id) DO NOTHING",
+            [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(reply)],
+        )?
+        if inserted == 1 {
+            let _ = tx.exec_params(APPEND_EVENT, [
+                bsqlite.OwnedVal.text("event-$id"), bsqlite.OwnedVal.text(reply), bsqlite.OwnedVal.text(id),
+            ])?
+            let _ = tx.exec_params("INSERT INTO read_models VALUES('message',?,?,'one',1)", [
+                bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(reply),
+            ])?
+            let _ = tx.exec_params("INSERT INTO follow_up_actions VALUES(?,?,'pending')", [
+                bsqlite.OwnedVal.text("action-$id"), bsqlite.OwnedVal.text(owner),
+            ])?
+        }
+        let saved = tx.query_params("SELECT reply_text FROM command_records WHERE command_id=?", [
+            bsqlite.OwnedVal.text(id),
+        ])?
+        let .Some(row) = saved.cell(0, 0) else { fail bsqlite.Error.NotFound }
+        row.as_str() ?? fail bsqlite.Error.Mismatch
+    }?
+}
+
+priv fn check_counts(mut db: bsqlite.Database, expected: i64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    for table in ["command_records", "events", "follow_up_actions", "read_models"] {
+        number_at(db.query("SELECT count(*) FROM $table")?, 0, 0, expected)
+    }
+}
+
+test "bsqlite rolls back every table on a foreign key error and accepts a clean retry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("rollback.db")?
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(STORE_SCHEMA)?
+            let invalid = try submit(mut db, "one", "rejected", "missing")
+            assert invalid is .Err(.Constraint)
+            assert db.last_constraint_kind() == .Some(.ForeignKey)
+            assert !db.is_in_transaction()
+            check_counts(mut db, 0)?
+            assert (try db.exec("INSERT INTO follow_up_actions VALUES('bad','absent','started')")) is .Err(.Constraint)
+            assert db.last_constraint_kind() == .Some(.ForeignKey)
+            check_counts(mut db, 0)?
+        }
+        let db = writer(path)?
+        defer bsqlite.Database.close(move db)
+        check_counts(mut db, 0)?
+        assert submit(mut db, "one", "retry", "one")? == "retry"
+        check_counts(mut db, 1)?
+    }
+}
+
+test "bsqlite preserves the event log and the original command reply after restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("commands.db")?
+        let answer = std.json.encode(Message { value: "café" })
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(STORE_SCHEMA)?
+            assert submit(mut db, "first", answer, "first")? == answer
+            assert submit(mut db, "first", "repeat", "first")? == answer
+            check_counts(mut db, 1)?
+            assert submit(mut db, "second", "next", "second")? == "next"
+            assert std.sys.Fs.stat("${path}-wal")?.len > WAL_HEADER
+        }
+        let db = writer(path)?
+        defer bsqlite.Database.close(move db)
+        assert submit(mut db, "first", "after restart", "first")? == answer
+        check_counts(mut db, 2)?
+        let rows = db.query("SELECT seq,event_id,kind,schema_version,time,payload,command_id,actor FROM events ORDER BY seq")?
+        assert rows.len() == 2
+        number_at(rows, 0, 0, 1)
+        text_at(rows, 0, 1, "event-first")
+        text_at(rows, 0, 2, "message")
+        number_at(rows, 0, 3, 1)
+        number_at(rows, 0, 4, 700)
+        text_at(rows, 0, 5, answer)
+        text_at(rows, 0, 6, "first")
+        text_at(rows, 0, 7, "local")
+        number_at(rows, 1, 0, 2)
+        text_at(rows, 1, 1, "event-second")
+        let _ = db.exec("DELETE FROM events WHERE seq=2")?
+        assert submit(mut db, "third", "later", "third")? == "later"
+        number_at(db.query("SELECT seq FROM events WHERE command_id='third'")?, 0, 0, 3)
+        text_at(db.query("PRAGMA integrity_check")?, 0, 0, "ok")
+    }
+}
+
+test "bsqlite resets only started actions on restart and keeps completed results" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("actions.db")?
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(STORE_SCHEMA)?
+            let _ = db.exec("""
+                INSERT INTO command_records VALUES('cmd','ok');
+                INSERT INTO follow_up_actions VALUES
+                    ('a','cmd','pending'),('b','cmd','pending'),('c','cmd','pending'),('d','cmd','pending');
+                UPDATE follow_up_actions SET status='started' WHERE action_id <> 'a';
+                UPDATE follow_up_actions SET status='done' WHERE action_id='c';
+                UPDATE follow_up_actions SET status='failed' WHERE action_id='d';
+                """)?
+        }
+        let db = writer(path)?
+        defer bsqlite.Database.close(move db)
+        let query = "SELECT status FROM follow_up_actions ORDER BY action_id"
+        text_at(db.query(query)?, 1, 0, "started")
+        let recover = "UPDATE follow_up_actions SET status='pending' WHERE status='started'"
+        assert db.exec(recover)?.changes == 1
+        assert db.exec(recover)?.changes == 0
+        let tasks = db.query(query)?
+        assert tasks.len() == 4
+        text_at(tasks, 0, 0, "pending")
+        text_at(tasks, 1, 0, "pending")
+        text_at(tasks, 2, 0, "done")
+        text_at(tasks, 3, 0, "failed")
+    }
+}

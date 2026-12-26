@@ -1,0 +1,111 @@
+namespace net_db
+
+const ADDRESS_BYTES: u32 = 128
+
+// Windows uses a 64-bit SOCKET. Blood descriptors are keys into its handle table.
+priv shareable extern service SocketNames {
+    fn peer(sock: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getpeername"
+    fn local(sock: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getsockname"
+    fn last_error() -> i32 = "WSAGetLastError"
+}
+
+priv fn endpoint(fd: std.os.Fd, peer: bool) -> std.sys.SocketAddr
+    needs { std.os.Libc, SocketNames } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let result = std.os.with_win32_socket<Result<std.sys.SocketAddr, std.os.Errno>>(fd.borrow()) { socket =>
+            let addr = std.os.sockaddr_in(0, 0)
+            let len = std.os.SockLen { len: ADDRESS_BYTES }
+            let code = if peer {
+                SocketNames.peer(socket, mut addr, mut len)
+            } else {
+                SocketNames.local(socket, mut addr, mut len)
+            }
+            if code != 0 {
+                .Err(std.os.Errno { code: SocketNames.last_error() })
+            } else {
+                try std.os.sockaddr_decode(addr, len.len)
+            }
+        }
+        let .Some(value) = result else { fail std.os.Errno { code: std.os.EBADF } }
+        match value {
+            .Ok(address) => address,
+            .Err(err) => fail err,
+        }
+    } else {
+        let raw = fd.borrow().raw_fd()
+        let addr = std.os.sockaddr_in(0, 0)
+        let len = std.os.SockLen { len: ADDRESS_BYTES }
+        if peer {
+            let _ = std.os.Libc.getpeername(raw, mut addr, mut len)?
+        } else {
+            let _ = std.os.Libc.getsockname(raw, mut addr, mut len)?
+        }
+        std.os.sockaddr_decode(addr, len.len)?
+    }
+}
+
+// A test allowlist lets either endpoint veto a silent client.
+priv fn gate(listener: std.os.Fd, peer_ip: std.sys.Ipv4Addr, local: std.sys.SocketAddr)
+    -> Option<std.os.Fd> needs { std.sys.Net, std.os.Libc, SocketNames }
+    fails { std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.Net.accept(listener)?
+    let allowed = try {
+        let peer = endpoint(fd, true)?
+        let bound = endpoint(fd, false)?
+        peer.ip() == .V4(peer_ip) && peer.port() != 0 && bound == local
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+    if allowed { return .Some(move fd) }
+    std.sys.Net.close(move fd)?
+    .None
+}
+
+test "http accept refuses either endpoint without waiting for a request or sending a reply" {
+    provide { std.os.Libc, SocketNames, std.sys.Net.Live } {
+        let listener = http.listen_on(http.LOOPBACK, 0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let address = std.sys.SocketAddr.localhost(port)
+        let other = std.sys.Ipv4Addr.from_octets([127, 0, 0, 2])
+        for refuse_peer in [true, false] {
+            let client = std.sys.Net.connect(address, .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let peer = if refuse_peer { other } else { std.sys.Ipv4Addr.LOCALHOST }
+            let local = if refuse_peer { address } else { std.sys.SocketAddr.v4(other, port) }
+            if move gate(listener, peer, local)? is .Some(unexpected) {
+                std.sys.Net.close(move unexpected)?
+                assert false
+            }
+            let reply = std.bytes.Bytes.new()
+            assert std.sys.Net.recv_upto(client, mut reply, 1)? == 0
+        }
+    }
+}
+
+test "http accept checks both socket addresses before the client sends data" {
+    provide { std.os.Libc, SocketNames, std.sys.Net.Live } {
+        let listener = http.listen_on(http.LOOPBACK, 0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        assert port != 0
+
+        let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let accepted = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move accepted)
+        let remote = endpoint(accepted, true)?
+        let local = endpoint(accepted, false)?
+        assert remote == std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        assert local == std.sys.SocketAddr.localhost(port)
+        assert std.os.peer_addr(accepted)? == http.LOOPBACK
+        assert std.sys.Net.readable(accepted)? == 0
+
+        std.sys.Net.shutdown_write(accepted)?
+        let reply = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(client, mut reply, 1)? == 0
+    }
+}

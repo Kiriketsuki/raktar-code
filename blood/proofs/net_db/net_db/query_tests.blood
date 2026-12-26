@@ -1,0 +1,105 @@
+namespace net_db
+
+const PAGE_SQL: str = """
+    SELECT key, record_text, place FROM read_models
+    WHERE kind=?1 AND thread_id=?2 AND place < ?3
+    ORDER BY place DESC LIMIT ?4
+    """
+
+test "bsqlite uses a thread index and orders read models by key or below a cursor" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("models.db")?
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(STORE_SCHEMA)?
+            let _ = db.exec("""
+                INSERT INTO read_models VALUES
+                    ('message','z','old','one',10), ('message','a','stale','one',20),
+                    ('message','y','new','one',30), ('message','c','cursor','one',40),
+                    ('message','x','other','two',29), ('notice','b','other kind','one',28);
+                INSERT INTO read_models VALUES('message','a','updated','one',20)
+                    ON CONFLICT(kind,key) DO UPDATE SET record_text=excluded.record_text;
+                """)?
+        }
+        let db = writer(path)?
+        defer bsqlite.Database.close(move db)
+        let keys = db.query("SELECT key FROM read_models WHERE kind='message' ORDER BY key ASC")?
+        assert keys.len() == 5
+        let expected = ["a", "c", "x", "y", "z"]
+        for i in 0..expected.len() { text_at(keys, i, 0, expected[i]) }
+
+        let page = db.query_params(PAGE_SQL, [
+            bsqlite.OwnedVal.text("message"), bsqlite.OwnedVal.text("one"), .Int(40), .Int(2),
+        ])?
+        assert page.len() == 2
+        text_at(page, 0, 0, "y")
+        number_at(page, 0, 2, 30)
+        text_at(page, 1, 0, "a")
+        text_at(page, 1, 1, "updated")
+        number_at(page, 1, 2, 20)
+        assert page.outcome.plan is .IndexRange | .IndexEq | .IndexScan
+        text_at(db.query("PRAGMA integrity_check")?, 0, 0, "ok")
+    }
+}
+
+const DAY_SECONDS: i64 = 86_400
+
+priv fn spend(mut db: bsqlite.Database, proof: str, now: i64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params(
+        "INSERT INTO used_proofs VALUES(?,?) ON CONFLICT(proof_id) DO NOTHING",
+        [bsqlite.OwnedVal.text(proof), .Int(now + DAY_SECONDS)],
+    )? == 1
+}
+
+test "bsqlite rejects DPoP replay after reopen and expires only day old proof IDs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("proofs.db")?
+        let start: i64 = 1_800_000_000
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("""
+                CREATE TABLE used_proofs(proof_id TEXT PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
+                CREATE INDEX proof_expiry ON used_proofs(expires);
+                """)?
+            assert spend(mut db, "proof-a", start)?
+            assert !spend(mut db, "proof-a", start + 1)?
+            assert spend(mut db, "proof-b", start + 2)?
+        }
+        let db = writer(path)?
+        defer bsqlite.Database.close(move db)
+        let purge = "DELETE FROM used_proofs WHERE expires <= ?"
+        let cutoff = start + DAY_SECONDS
+        assert db.exec_params(purge, [.Int(cutoff - 1)])? == 0
+        assert !spend(mut db, "proof-a", cutoff - 1)?
+        assert db.exec_params(purge, [.Int(cutoff)])? == 1
+        assert !spend(mut db, "proof-b", cutoff)?
+        assert spend(mut db, "proof-a", cutoff)?
+    }
+}
+
+test "bsqlite adapter sql.sqlite sets pragmas and shares a file with direct queries" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("adapter.db")?
+        let opts = sql.sqlite.OpenOptions { busy_ms: BUSY_MS.to_u64(), readers: 2 }
+        provide { sql.sqlite.Open(path, opts) } {
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            assert sql.sqlite.Sqlite.pragma_i64("foreign_keys")? == 1
+            assert sql.sqlite.Sqlite.pragma_i64("busy_timeout")? == BUSY_MS
+            sql.exec_script("CREATE TABLE log(id INTEGER PRIMARY KEY, note TEXT)")?
+            assert sql.exec("INSERT INTO log VALUES(?,?)", [sql.int(1), sql.text("recorded")])? == 1
+            assert sql.scalar<str>("SELECT note FROM log WHERE id=?", [sql.int(1)])? == "recorded"
+        }
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        text_at(db.query("SELECT note FROM log WHERE id=1")?, 0, 0, "recorded")
+    }
+}

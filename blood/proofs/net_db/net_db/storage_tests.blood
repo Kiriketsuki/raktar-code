@@ -1,0 +1,106 @@
+namespace net_db
+
+const BUSY_MS: i64 = 120
+const WAL_HEADER: u64 = 32
+const COUNT: str = "SELECT count(*) FROM entries"
+
+priv fn text_at(rows: bsqlite.RowSet, row: u64, column: u64, expected: str) {
+    assert rows.cell(row, column) is .Some(v) && v.as_str() == .Some(expected.clone())
+}
+
+priv fn number_at(rows: bsqlite.RowSet, row: u64, column: u64, expected: i64) {
+    assert rows.cell(row, column) is .Some(v) && v.as_i64() == .Some(expected)
+}
+
+priv fn writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=$BUSY_MS")?
+    text_at(db.query("PRAGMA journal_mode")?, 0, 0, "wal")
+    number_at(db.query("PRAGMA foreign_keys")?, 0, 0, 1)
+    number_at(db.query("PRAGMA busy_timeout")?, 0, 0, BUSY_MS)
+    move db
+}
+
+priv fn windows_locks(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match try bsqlite.Database.open(path) {
+        .Err(.Busy) => (),
+        .Err(e) => fail e,
+        .Ok(reader) => {
+            bsqlite.Database.close(move reader)
+            assert false
+        },
+    }
+    match try bsqlite.Database.open_rw(path) {
+        .Err(.Busy) => (),
+        .Err(e) => fail e,
+        .Ok(other) => {
+            bsqlite.Database.close(move other)
+            assert false
+        },
+    }
+}
+
+priv fn linux_locks(mut db: bsqlite.Database, path: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let reader = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move reader)
+    let other = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move other)
+    let _ = other.exec("PRAGMA busy_timeout=$BUSY_MS")?
+    let _ = db.exec("BEGIN IMMEDIATE; INSERT INTO entries VALUES(2)")?
+    number_at(reader.query(COUNT)?, 0, 0, 1)
+    let start = std.sys.Clock.now()
+    assert (try other.exec("BEGIN IMMEDIATE")) is .Err(.Busy)
+    assert std.sys.Clock.now() - start >= std.time.millis(BUSY_MS / 2).ns.to_u64()
+    let _ = db.exec("COMMIT")?
+    number_at(reader.query(COUNT)?, 0, 0, 2)
+    let _ = other.exec("BEGIN IMMEDIATE; DELETE FROM entries WHERE n=2; COMMIT")?
+    number_at(reader.query(COUNT)?, 0, 0, 1)
+}
+
+test "bsqlite checks competing file handles and two readers on the host" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("locks.db")?
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE entries(n INTEGER PRIMARY KEY); INSERT INTO entries VALUES(1)")?
+            if std.os.target() is .Windows {
+                windows_locks(path)?
+            } else {
+                linux_locks(mut db, path)?
+            }
+        }
+        let a = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move a)
+        let b = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move b)
+        number_at(a.query(COUNT)?, 0, 0, 1)
+        number_at(b.query(COUNT)?, 0, 0, 1)
+    }
+}
+
+test "bsqlite verifies file WAL and connection pragmas across close and reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("wal.db")?
+        {
+            let db = writer(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE sample(n INTEGER PRIMARY KEY); INSERT INTO sample VALUES(17)")?
+            assert std.sys.Fs.stat("${path}-wal")?.len > WAL_HEADER
+            number_at(db.query("SELECT n FROM sample")?, 0, 0, 17)
+        }
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        text_at(db.query("PRAGMA journal_mode")?, 0, 0, "wal")
+        number_at(db.query("PRAGMA foreign_keys")?, 0, 0, 0)
+        number_at(db.query("PRAGMA busy_timeout")?, 0, 0, 0)
+        number_at(db.query("SELECT n FROM sample")?, 0, 0, 17)
+        text_at(db.query("PRAGMA integrity_check")?, 0, 0, "ok")
+    }
+}

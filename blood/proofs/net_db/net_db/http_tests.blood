@@ -1,0 +1,117 @@
+namespace net_db
+
+const BODY_LIMIT: u64 = 32
+const TIMEOUT_MS: u64 = 8_000
+const DRAIN_MS: u64 = 300
+
+@derive(std.Json, Eq, Show)
+priv struct Message {
+    pub value: str
+}
+
+priv layer Routes: http.Exchange {
+    fn routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+        routes.add(.Get, "/message", 1)?
+        routes.add(.Post, "/message", 2)?
+        routes.add(.Get, "/events", 3)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.head.minor != 1 {
+            return .Reply(http.Response.status(505))
+        }
+        if req.route_id() == 3 {
+            return .Upgrade { head: http.ResponseHead.new(101) }
+        }
+        if req.header("Authorization") != .Some("Bearer local-test") ||
+            req.header("X-Session") != .Some("session-1") {
+            return .Reply(http.Response.json(401, Message { value: "denied" }))
+        }
+        if req.method() is .Get {
+            let reply = http.Response.json(200, Message { value: "ready" })
+            return .Reply(reply.with_header("X-Session", "session-1"))
+        }
+        match try req.json<Message>() {
+            .Ok(msg) => .Reply(http.Response.json(201, msg)),
+            .Err(_) => .Reply(http.Response.json(400, Message { value: "bad-json" })),
+        }
+    }
+}
+
+priv fn options() -> http.RequestOptions {
+    http.RequestOptions {
+        headers: [("Authorization", "Bearer local-test"), ("X-Session", "session-1")],
+        timeout: .Some(http.ClientTimeout { total_ms: TIMEOUT_MS }),
+    }
+}
+
+priv fn requests(url: str) needs { http.Client } fails { http.ClientError } {
+    let read = http.Client.get(url, options())?
+    assert read.status == 200
+    assert read.header("x-session") == .Some("session-1")
+    assert read.header("content-type") == .Some("application/json")
+    assert read.json<Message>()?.value == "ready"
+
+    let value = "12345678901234567890"
+    let data = std.json.encode(Message { value: value.clone() })
+    assert data.len() == BODY_LIMIT
+    let created = http.Client.post(url, .Json { data }, options())?
+    assert created.status == 201
+    assert created.json<Message>()?.value == value
+
+    for header in [("Authorization", "Bearer local-test"), ("X-Session", "session-1")] {
+        let partial = http.RequestOptions { headers: [header.clone()] }
+        let denied = http.Client.get(url, partial)?
+        assert denied.status == 401
+        assert denied.json<Message>()?.value == "denied"
+    }
+    let invalid = http.Client.post(url, .Json { data: "{" }, options())?
+    assert invalid.status == 400
+    assert invalid.json<Message>()?.value == "bad-json"
+    let large = std.json.encode(Message { value: "${value}x" })
+    let rejected = http.Client.post(url, .Json { data: large }, options())?
+    assert rejected.status == 413
+    let capped = options()
+    capped.max_response_bytes = .Some(4)
+    let over = try http.Client.get(url, capped)
+    assert over is .Err(.Response { kind: .BodyTooLarge { max: 4, .. }, .. })
+    assert http.Client.get(url, options())?.status == 200
+}
+
+test "http round trips JSON and headers and rejects bad or oversized requests" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Routes, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
+    } {
+        let cfg = http.ServerConfig { config: http.Config { max_body: BODY_LIMIT }, drain_ms: DRAIN_MS }
+        let (server, handle) = http.BoundServer.bind(cfg)?
+        defer handle.release()
+        let port = server.port()
+        let stop = handle.share()
+        defer stop.release()
+        let (ran, result) = scope {
+            let task = fork {
+                defer stop.shutdown()
+                let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+                provide { http.ClientFetch(fetch) } {
+                    let msg: str = ""
+                    if (try requests("http://127.0.0.1:${port}/message")) is .Err(e) {
+                        e.show(mut msg)
+                    }
+                    msg
+                }
+            }
+            let ok: Option<()> = try server.run()
+            let client = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+            (ok, client)
+        }
+        assert ran is .Some(())
+        assert result is .Ok("")
+        assert handle.is_done()
+        if (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) is .Ok(fd) {
+            std.sys.Net.close(move fd)?
+            assert false
+        }
+    }
+}

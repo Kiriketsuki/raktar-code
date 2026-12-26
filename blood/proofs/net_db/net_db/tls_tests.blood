@@ -1,0 +1,225 @@
+namespace net_db
+
+const HOST: str = "loopback.test"
+const WRONG_NAME: str = "other.test"
+const H1: str = "http/1.1"
+const DAY_NS: i64 = 86_400_000_000_000
+const GET: str = "GET /message HTTP/1.1\r\nHost: loopback.test\r\nAuthorization: Bearer local-test\r\nX-Session: session-1\r\nConnection: close\r\n\r\n"
+const UPGRADE: str = "GET /events HTTP/1.1\r\nHost: loopback.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+@derive(Copy, Eq)
+priv enum Probe { Socket, Provider, Https, Untrusted, WrongName, Upgrade }
+
+priv layer TestLookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host != HOST { fail .NoAddress { host: host.clone() } }
+        ["127.0.0.1"]
+    }
+}
+
+priv fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(32)?
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32u64 { seed[i] = bytes[i] }
+    seed
+}
+
+// Each run creates its own CA and certificate. Only the test client trusts this CA.
+priv fn credentials() -> (tls.TlsServer, Vec<u8>) needs { std.sys.Random, std.sys.Clock }
+    fails { tls.CertWriteError, tls.ServerConfigError, std.os.Errno } {
+    let now = std.sys.Clock.wall().ns
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now - DAY_NS },
+        not_after: std.time.Timestamp { ns: now + DAY_NS },
+    }
+    let ca_key = random_seed()?
+    defer std.crypto.Wipe.wipe_in_place(mut ca_key)
+    let leaf_key = random_seed()?
+    defer std.crypto.Wipe.wipe_in_place(mut leaf_key)
+    // These leading bytes keep both test scalars nonzero and within the P-256 range.
+    ca_key[0] = 1
+    leaf_key[0] = 2
+    let root = tls.cert_ca_p256(tls.CertAuthority {
+        common_name: "Loopback test CA", key: ca_key, serial: [1; 16], validity,
+    })?
+    let leaf = tls.cert_leaf_p256(HOST, validity, root.view_of(), ca_key, leaf_key, [2; 16])?
+    // Route both names to this identity so the client must reject the second name.
+    let identity = tls.ServerIdentity {
+        chain: [leaf], key: tls.ServerKey.p256(leaf_key)?, names: [HOST, WRONG_NAME],
+    }
+    let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], alpn: [H1] })?
+    (move server, root)
+}
+
+priv fn verify_reply(bytes: std.bytes.Bytes, status: u16) fails { http.BadReply, http.BodyTooLarge } {
+    let response = http.parse_reply(bytes.view_of(), false)?
+    assert response.status == status
+    if status == 200 {
+        assert std.bytes.eq(response.body.view_of(), std.json.encode(Message { value: "ready" }))
+    }
+}
+
+priv fn tls_socket(port: u16, upgrade_request: bool)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
+    fails { std.sys.IoError, std.os.Errno, tls.Error, tls.BadServerName, http.BadReply, http.BodyTooLarge } {
+    let name = tls.ServerName.parse(HOST)?
+    let roots = tls.TrustStore.system()?
+    assert roots.len() == 1
+    let cfg = tls.ClientConfig { server_name: name, roots, alpn: [H1] }
+    let seed = random_seed()?
+    defer std.crypto.Wipe.wipe_in_place(mut seed)
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(err) {
+        std.sys.Net.close_quiet(move fd)
+        fail err
+    }
+    let hs = tls.io.Handshake.client_manual(move cfg, move fd, seed, std.sys.Clock.wall())
+    let deadline = http.read_deadline(std.sys.Clock.now(), TIMEOUT_MS)
+    let socket = http.Socket.handshake(move hs, deadline)?
+    defer socket.close_before(deadline)
+    assert socket.is_tls()
+    assert socket.alpn() == .Some(H1)
+    socket.flush(deadline)?
+    let request = if upgrade_request { UPGRADE } else { GET }
+    socket.write_all(request, deadline)?
+    let reply = std.bytes.Bytes.new()
+    while socket.read(mut reply, CHUNK, deadline)? != 0 { assert reply.len() <= CHUNK }
+    verify_reply(reply, if upgrade_request { 501 } else { 200 })?
+}
+
+priv fn provider(port: u16, mode: Probe)
+    needs { std.sys.Net, http.Tls }
+    fails { std.sys.IoError, http.ClientError, http.BadReply, http.BodyTooLarge } {
+    let name = if mode == .WrongName { WRONG_NAME } else { HOST }
+    let cfg = http.TlsConnectConfig { server_name: name.clone(), alpn_h2: true, timeout_ms: TIMEOUT_MS }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let raw = std.os.into_raw(move fd)
+    let opened = try {
+        http.Tls.connect(raw.to_u64(), cfg)?
+    } catch {
+        e => {
+            std.sys.Net.close(std.os.from_raw(raw))?
+            if mode == .Untrusted {
+                assert e is .Request { kind: .Tls { kind: .UnknownCa, .. }, .. }
+                return
+            }
+            if mode == .WrongName {
+                assert e is .Request { kind: .Tls { kind: .HostnameMismatch, .. }, .. }
+                return
+            }
+            fail e
+        },
+    }
+    let http.TlsOpened { stream, alpn } = move opened
+    defer http.Tls.close(move stream)
+    assert mode == .Provider
+    assert alpn is .Http11
+    assert http.Tls.peer_info(stream)?.server_name == HOST
+    assert http.Tls.write_some(stream, GET)? == GET.len()
+    assert http.Tls.write_some(stream, b"")? == 0
+    let reply = std.bytes.Bytes.new()
+    loop {
+        let chunk = http.Tls.read(stream, CHUNK)?
+        if chunk.is_empty() { break }
+        reply.push_bytes(chunk.view_of())
+        assert reply.len() <= CHUNK
+    }
+    verify_reply(reply, 200)?
+}
+
+priv fn connect_tls(port: u16, mode: Probe)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
+    fails { std.sys.IoError, std.os.Errno, tls.Error, tls.BadServerName, http.BadReply, http.BodyTooLarge, http.ClientError } {
+    match mode {
+        .Socket | .Upgrade => tls_socket(port, mode == .Upgrade)?,
+        .Https => {
+            provide { TestLookup, http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
+                let reply = http.Client.get("https://$HOST:$port/message", options())?
+                assert reply.status == 200
+                assert reply.json<Message>()?.value == "ready"
+            }
+        },
+        .Untrusted => {
+            provide { std.sys.TlsRoots.Empty, http.tls.Live } { provider(port, mode)? }
+        },
+        .Provider | .WrongName => {
+            provide { http.tls.Live } { provider(port, mode)? }
+        },
+    }
+}
+
+priv fn run_tls(mode: Probe)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.tasks.Tasks }
+    fails { std.sys.IoError, std.os.Errno, tls.CertWriteError, tls.ServerConfigError } {
+    let (identity, root) = credentials()?
+    let (server, handle) = try {
+        http.BoundServer.bind(http.ServerConfig { drain_ms: DRAIN_MS, handshake_timeout_ms: TIMEOUT_MS })?
+    } catch {
+        e => {
+            identity.close()
+            fail e
+        },
+    }
+    defer handle.release()
+    let port = server.port()
+    let stop = handle.share()
+    defer stop.release()
+    let (ran, client) = scope {
+        let task = fork {
+            defer stop.shutdown()
+            provide { std.sys.TlsRoots.Test } {
+                std.sys.TlsRoots.Test.set_der([root.clone()])
+                let outcome: Option<()> = try connect_tls(port, mode)
+                outcome is .Some(())
+            }
+        }
+        let ok: Option<()> = provide {
+            Routes, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
+        } {
+            try server.run_tls(move identity)
+        }
+        (ok, std.tasks.Task.join<bool, std.tasks.NoError>(move task))
+    }
+    assert ran is .Some(())
+    assert client is .Ok(true)
+    assert handle.is_done()
+}
+
+test "tls negotiates HTTP/1.1 over TLS 1.3 with a custom root and SNI" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        run_tls(.Socket)?
+    }
+}
+
+test "tls provider exchanges HTTP over the live stream and selects HTTP/1.1 with ALPN" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        run_tls(.Provider)?
+    }
+}
+
+test "tls HTTPS client fetches JSON on the loopback server" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        run_tls(.Https)?
+    }
+}
+
+test "tls rejects an unknown CA and a mismatched host" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        run_tls(.Untrusted)?
+        run_tls(.WrongName)?
+    }
+}
+
+test "tls bound server refuses a WebSocket upgrade with 501" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        run_tls(.Upgrade)?
+    }
+}
+
+test "tls loads the real system trust store" {
+    provide { std.sys.TlsRoots.Live } {
+        let roots = tls.TrustStore.system()?
+        assert roots.len() > 0
+    }
+}

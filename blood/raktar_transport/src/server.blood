@@ -1,0 +1,162 @@
+namespace raktar_transport
+
+pub const MAX_REQUEST_BYTES: u64 = 1_048_576
+priv const READ_BYTES: u64 = 16_384
+priv const HTTP_11_MINOR: u8 = 1
+priv const FIRST_FINAL_STATUS: u16 = 200
+priv const FIRST_REDIRECT: u16 = 300
+priv const LAST_STATUS: u16 = 599
+priv const VERSION_NOT_SUPPORTED: u16 = 505
+priv const BAD_REQUEST: u16 = 400
+
+@derive(Copy, Eq, Show)
+pub enum ProtocolError {
+    InvalidRequest(u16),
+    InvalidResponse,
+    InvalidUpgrade,
+    MalformedFrame,
+    PayloadTooLarge,
+    Closed,
+}
+
+pub struct ServerConnection {
+    priv socket: http.Socket,
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn Accepted.plain(move connection: Accepted) -> ServerConnection
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    ServerConnection { socket: http.Socket.from_fd(move connection.fd)? }
+}
+
+pub fn ServerConnection.is_tls(server: ServerConnection) -> bool {
+    server.socket.is_tls()
+}
+
+pub fn ServerConnection.close(move server: ServerConnection)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    server.rx.zeroize()
+    server.socket.close()
+}
+
+pub struct Request {
+    priv wire: http.WireRequest,
+    priv bytes: std.bytes.Bytes,
+}
+
+pub fn Request.method(request: Request) -> http.Method { request.wire.head.method }
+
+pub fn Request.path(request: Request) -> str {
+    http.path(request.bytes.view_of(), request.wire.head)
+}
+
+pub fn Request.target(request: Request) -> str {
+    http.target(request.bytes.view_of(), request.wire.head)
+}
+
+pub fn Request.header(request: Request, name: str) -> Option<str> {
+    http.request_header(request.wire, request.bytes.view_of(), name)
+}
+
+pub fn Request.body(request: Request) -> [u8] from { request } {
+    request.bytes.view_span(request.wire.body)
+}
+
+// A single read can include the next request or the first WebSocket frame.
+priv fn take_request(mut rx: std.bytes.Bytes, wire: http.WireRequest) -> Request {
+    let bytes = std.mem.replace(mut rx, std.bytes.Bytes.new())
+    let end = wire.wire_len()
+    if bytes.len() > end {
+        rx.push_bytes(bytes.view_range(end, bytes.len()))
+        bytes.truncate(end)
+    }
+    Request { wire, bytes }
+}
+
+priv fn read_head(mut server: ServerConnection, deadline: u64) -> (http.RequestHead, u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    let scan = 0u64
+    loop {
+        match http.next_head(server.rx.view_of(), mut scan) {
+            .Whole { head, end } => {
+                if head.minor != HTTP_11_MINOR { fail .InvalidRequest(VERSION_NOT_SUPPORTED) }
+                return (head, end)
+            },
+            .Refused { status, .. } => fail .InvalidRequest(status),
+            .More => {
+                if server.socket.read(mut server.rx, http.MAX_HEAD, deadline)? == 0 { fail .Closed }
+            },
+        }
+    }
+}
+
+// The fixed length parser rejects chunked input. Decode it under the same body limit.
+priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, end: u64, cap: u64,
+    deadline: u64) -> Request needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    let decoder = http.ChunkedDecoder.new()
+    let bytes = std.bytes.Bytes.new()
+    errdefer bytes.zeroize()
+    bytes.push_bytes(server.rx.view_range(0, end))
+    server.rx.consume(end)
+    loop {
+        let count = try { decoder.feed_bounded(server.rx.view_of(), mut bytes, end + cap)? } catch {
+            http.BodyTooLarge { .. } => fail .PayloadTooLarge,
+            http.BadReply { .. } => fail .InvalidRequest(BAD_REQUEST),
+        }
+        server.rx.consume(count)
+        if decoder.is_done() { break }
+        if server.socket.read(mut server.rx, READ_BYTES, deadline)? == 0 { fail .Closed }
+    }
+    let body = std.bytes.Span { off: end.to_u32(), len: (bytes.len() - end).to_u32() }
+    Request { wire: http.WireRequest { head, body }, bytes }
+}
+
+pub fn ServerConnection.read_request(mut server: ServerConnection, deadline: u64,
+    max_body: u64 = MAX_REQUEST_BYTES) -> Request
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    let cap = std.num.min(max_body, MAX_REQUEST_BYTES)
+    let (head, end) = read_head(mut server, deadline)?
+    if head.content_length > cap { fail .PayloadTooLarge }
+    if head.expect_continue && (head.chunked || server.rx.len() - end < head.content_length) {
+        server.socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", deadline)?
+    }
+    if head.chunked { return chunked_request(mut server, head, end, cap, deadline)? }
+    let need = end + head.content_length
+    while server.rx.len() < need {
+        let room = std.num.min(READ_BYTES, need - server.rx.len())
+        if server.socket.read(mut server.rx, room, deadline)? == 0 { fail .Closed }
+    }
+    let scan = 0u64
+    match http.next_request(server.rx.view_of(), mut scan, cap) {
+        .Whole { req } => take_request(mut server.rx, req),
+        .Refused { status, .. } => fail .InvalidRequest(status),
+        .More => fail .InvalidRequest(BAD_REQUEST),
+    }
+}
+
+priv fn framing_header(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "Content-Length") || std.text.eq_ignore_ascii_case(name, "Transfer-Encoding")
+}
+
+pub fn ServerConnection.write_response(mut server: ServerConnection, deadline: u64,
+    status: u16, headers: [(str, str)], body: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    if status < FIRST_FINAL_STATUS || status > LAST_STATUS { fail .InvalidResponse }
+    let tx = std.bytes.Bytes.new()
+    defer tx.zeroize()
+    let writer = http.begin_response(mut tx, status, b"")
+    for header in headers {
+        if framing_header(header.0) || !writer.header(mut tx, header.0, header.1) {
+            writer.finish_headers(mut tx)
+            fail .InvalidResponse
+        }
+    }
+    let slot = writer.begin_body_sized(mut tx, body.len())
+    tx.push_bytes(body)
+    slot.finish(mut tx)
+    server.socket.write_all(tx.view_of(), deadline)?
+}

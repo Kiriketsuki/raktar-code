@@ -1,0 +1,69 @@
+namespace raktar_host
+
+priv fn run_branch(next: str, read_leaf: bool)
+    needs { ProcessHost, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { HostError, std.sys.IoError }
+{
+    let spec = peer_spec(next)?
+    spec.own_group = false
+    let child = spawn(spec)?
+    defer child.dispose()?
+    let pid = child.pid()
+    std.sys.Stdio.write_out("$pid\n")?
+    if read_leaf {
+        let leaf = descendant_pid(mut child)?
+        std.sys.Stdio.write_out("$leaf\n")?
+    }
+    sleep_ns(TEST_WAIT_NS)
+}
+
+priv fn check_three_generations()
+    needs { ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let child = spawn_refused(peer_spec("root")?)?
+    defer child.dispose()?
+    let branch = descendant_pid(mut child)?
+    let leaf = descendant_pid(mut child)?
+    assert branch != leaf && owner_alive(branch)? && owner_alive(leaf)?
+    let stop = Shutdown.start()
+    child.stop_until(stop.force)?
+    assert wait_gone(child.pid())? && wait_gone(branch)? && wait_gone(leaf)?
+    assert !stop.end.is_expired()
+}
+
+@target(os: "windows")
+@timeout(secs: 45)
+test "a refused job stops every generation in a live ungrouped tree" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        match std.sys.Env.var(PEER_MODE) {
+            .Some("root") => run_branch("branch", true)?,
+            .Some("branch") => run_branch("leaf", false)?,
+            .Some("leaf") => {
+                sleep_ns(TEST_WAIT_NS)
+                fail std.sys.io(.TimedOut, "leaf survived")
+            },
+            _ => check_three_generations()?,
+        }
+    }
+}
+
+@timeout(secs: 45)
+test "a writer pumps stderr while the peer waits to read" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if std.sys.Env.var(PEER_MODE) == .Some("duplex") {
+            std.sys.Stdio.write_err_bytes(std.text.repeat("e", 2_097_152))?
+            let input = std.sys.Stdio.read_all_bytes(2_097_152)?
+            assert input.len() == 1_048_576
+            std.sys.Stdio.write_out("read\n")?
+        } else {
+            let child = spawn(peer_spec("duplex")?)?
+            defer child.dispose()?
+            let payload = std.text.repeat("a", WRITE_SIZE)
+            assert pump_input(mut child, payload, 0, Deadline.after(TEST_WAIT_NS))? == payload.len()
+            child.close_stdin()?
+            assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("read")
+            assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        }
+    }
+}

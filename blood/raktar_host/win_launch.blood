@@ -1,0 +1,150 @@
+namespace raktar_host
+
+priv const CREATE_NO_WINDOW: u32 = 0x08000000
+priv const CREATE_SUSPENDED: u32 = 0x00000004
+priv const CREATE_UNICODE_ENVIRONMENT: u32 = 0x00000400
+priv const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x00080000
+priv const ATTRIBUTE_HANDLE_LIST: u64 = 0x00020002
+priv const HANDLE_BYTES: u64 = 8
+priv const INSUFFICIENT_BUFFER: u32 = 122
+priv const JOB_KILL_ON_CLOSE: u32 = 0x00002000
+priv const JOB_EXTENDED_LIMITS: u32 = 9
+priv const JOB_LIMIT_SIZE: u32 = 144
+priv const RESUME_FAILED: u32 = 0xffffffff
+
+@derive(Copy)
+priv enum LaunchMode {
+    Job { limits: u32 },
+    Direct,
+    Watch,
+}
+
+priv fn wide(text: str) -> Vec<u16> {
+    let words = std.utf16.utf8_to_utf16(text)
+    words.push(0)
+    words
+}
+
+priv fn free_attributes(address: u64) needs { Win } fails { std.sys.IoError } {
+    if Win.free(address) != 0 { fail win_error("free process attributes") }
+}
+
+priv fn allocate_attributes(mut size: u64) -> u64 needs { Win } fails { std.sys.IoError } {
+    if Win.init(0, 1, 0, mut size) != 0 || Win.last_error() != INSUFFICIENT_BUFFER || size == 0 {
+        fail std.sys.io(.Invalid, "attribute list size")
+    }
+    let address = Win.allocate(0, size)
+    if address == 0 { fail win_error("allocate process attributes") }
+    address
+}
+
+priv fn create_suspended(cmd: std.sys.Command, ends: ChildEnds, address: u64, mut info: ProcessInfo, observed: bool)
+    needs { Win }
+    fails { std.sys.IoError }
+{
+    let startup = StartupInfo {
+        input: ends.input, output: ends.output, error: ends.error, attributes: address,
+    }
+    let program = wide(cmd.program)
+    let directory = wide(cmd.cwd)
+    let line = wide(std.sys.win_command_line_for(cmd))
+    let block: Vec<u16> = match cmd.env {
+        .Some(entries) => std.sys.win_build_env_block(entries),
+        .None => [],
+    }
+    let env: Option<[u16]> = if block.is_empty() { .None } else { .Some(block.view_of()) }
+    let event_flag = if observed { DEBUG_PROCESS } else { 0u32 }
+    let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
+    let extended = flags | EXTENDED_STARTUPINFO_PRESENT | event_flag
+    let ok = Win.create(
+        program.view_of(), mut line.view_of_mut(), 0, 0, 1, extended, env,
+        directory.view_of(), startup, mut info,
+    )
+    if ok == 0 { fail win_error("create process") }
+}
+
+// A concurrent launch must never inherit the other server's private pipes.
+priv fn launch_piped(cmd: std.sys.Command, mut parent: WinChild, mut info: ProcessInfo, observed: bool)
+    needs { Win }
+    fails { std.sys.IoError }
+{
+    let ends = ChildEnds {}
+    defer close_child_ends(ends)?
+    open_pipe(mut ends.input, mut parent.input, true)?
+    open_pipe(mut parent.output, mut ends.output, false)?
+    open_pipe(mut parent.error, mut ends.error, false)?
+    let size: u64 = 0
+    let address = allocate_attributes(mut size)?
+    defer free_attributes(address)?
+    if Win.init(address, 1, 0, mut size) == 0 { fail win_error("process attributes") }
+    defer Win.delete(address)
+    let handles: [u64; 3] = [ends.input, ends.output, ends.error]
+    if Win.handles(address, 0, ATTRIBUTE_HANDLE_LIST, handles, handles.len() * HANDLE_BYTES, 0, 0) == 0 {
+        fail win_error("inherited handles")
+    }
+    create_suspended(cmd, ends, address, mut info, observed)?
+}
+
+priv fn create_job(flags: u32) -> u64 needs { Win } fails { std.sys.IoError } {
+    let job = Win.job(0, 0)
+    if job == 0 { fail win_error("create job") }
+    let limits = JobLimits { flags }
+    if Win.job_limits(job, JOB_EXTENDED_LIMITS, limits, JOB_LIMIT_SIZE) == 0 {
+        let error = win_error("set job limits")
+        close_handle(job)?
+        fail error
+    }
+    job
+}
+
+priv fn abandon_launch(parent: WinChild, info: ProcessInfo) needs { Win } fails { std.sys.IoError } {
+    defer close_parent_ends(parent)?
+    defer close_handle(parent.job)?
+    defer close_handle(info.thread)?
+    defer close_handle(info.process)?
+    if info.process != 0 { terminate_confirmed(info.process, WIN_WAIT_MS)? }
+}
+
+// Assignment is the sole retry point. The primary thread cannot run before it succeeds.
+priv fn launch_attempt(cmd: std.sys.Command, mode: LaunchMode) -> Option<WinChild>
+    needs { Win }
+    fails { std.sys.IoError }
+{
+    let parent = WinChild {}
+    let info = ProcessInfo {}
+    let ready = try {
+        if mode is .Job(limits) { parent.job = create_job(limits)? }
+        launch_piped(cmd, mut parent, mut info, mode is .Watch)?
+        if parent.job != 0 && Win.assign(parent.job, info.process) == 0 {
+            false
+        } else {
+            if Win.resume(info.thread) == RESUME_FAILED { fail win_error("resume process") }
+            close_handle(info.thread)?
+            true
+        }
+    } catch {
+        e => {
+            abandon_launch(parent, info)?
+            fail e
+        },
+    }
+    if !ready {
+        abandon_launch(parent, info)?
+        return .None
+    }
+    parent.pid = info.pid
+    parent.process = info.process
+    .Some(parent)
+}
+
+priv fn launch_windows(cmd: std.sys.Command, grouped: bool, flags: u32) -> WinLaunch
+    needs { ProcessHost }
+    fails { std.sys.IoError }
+{
+    if !std.sys.allows_native_spawn() { fail std.sys.io(.Denied, "spawn") }
+    let mode: LaunchMode = if grouped { .Job(flags) } else { .Direct }
+    if launch_attempt(cmd, mode)? is .Some(child) {
+        return WinLaunch { raw: child, watch: .None }
+    }
+    launch_tree(cmd)?
+}

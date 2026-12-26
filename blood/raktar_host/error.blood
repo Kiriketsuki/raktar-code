@@ -1,0 +1,21 @@
+namespace raktar_host
+
+@derive(Copy, Eq)
+pub enum HostError {
+    LiveOwner,
+    LockChanged,
+    InvalidProgram,
+    InvalidArgument,
+    InvalidWorkingFolder,
+    InvalidEnvironment,
+    BatchFileUnsupported,
+    LineTooLong,
+    MalformedFrame,
+}
+
+priv const OWNED_HOME_EXIT: u8 = 10
+priv const START_FAILURE_EXIT: u8 = 1
+
+pub fn startup_exit(error: HostError) -> u8 {
+    if error is .LiveOwner { OWNED_HOME_EXIT } else { START_FAILURE_EXIT }
+}

@@ -1,0 +1,105 @@
+namespace raktar_host
+
+priv const DEBUG_PROCESS: u32 = 1
+priv const EVENT_EXCEPTION: u32 = 1
+priv const EVENT_THREAD: u32 = 2
+priv const EVENT_CREATE: u32 = 3
+priv const EVENT_THREAD_EXIT: u32 = 4
+priv const EVENT_EXIT: u32 = 5
+priv const EVENT_LOAD: u32 = 6
+priv const EVENT_TIMEOUT: u32 = 121
+priv const EVENT_POLL_MS: u32 = 5
+priv const DBG_CONTINUE: u32 = 0x00010002
+priv const DBG_EXCEPTION_NOT_HANDLED: u32 = 0x80010001
+priv const EXCEPTION_BREAKPOINT: u32 = 0x80000003
+priv const STATUS_WX86_BREAKPOINT: u32 = 0x4000001f
+priv const LOW_DWORD: u64 = 0xffffffff
+priv const EVENT_PROCESS_HANDLE: u64 = 1
+priv const EVENT_INITIAL_THREAD: u64 = 2
+
+// The largest Win64 DEBUG_EVENT union member is a 160 byte exception record.
+@repr(C)
+priv struct ProcessEvent {
+    kind: u32 = 0,
+    pid: u32 = 0,
+    tid: u32 = 0,
+    data: [u64; 20] = [0; 20],
+}
+
+priv fn event_reply(event: ProcessEvent, mut starting: Set<u32>) -> u32 {
+    if event.kind == EVENT_CREATE { let _ = starting.insert(event.pid) }
+    if event.kind == EVENT_EXIT { let _ = starting.remove(event.pid) }
+    if event.kind != EVENT_EXCEPTION { return DBG_CONTINUE }
+    let code = (event.data[0] & LOW_DWORD).to_u32()
+    if (code == EXCEPTION_BREAKPOINT || code == STATUS_WX86_BREAKPOINT) && starting.remove(event.pid) {
+        return DBG_CONTINUE
+    }
+    DBG_EXCEPTION_NOT_HANDLED
+}
+
+priv struct OpenEvents {
+    processes: Map<u32, u64>,
+    threads: Map<u32, u64>,
+}
+
+priv fn record_creation(mut open: OpenEvents, event: ProcessEvent) {
+    match event.kind {
+        EVENT_CREATE => {
+            let _ = open.processes.put(event.pid, event.data[EVENT_PROCESS_HANDLE])
+            let _ = open.threads.put(event.tid, event.data[EVENT_INITIAL_THREAD])
+        },
+        EVENT_THREAD => { let _ = open.threads.put(event.tid, event.data[0]) },
+        _ => (),
+    }
+}
+
+// Windows closes these handles when it continues an exit event. We own the rest.
+priv fn record_exit(mut open: OpenEvents, event: ProcessEvent) {
+    if event.kind == EVENT_EXIT { let _ = open.processes.remove(event.pid) }
+    if event.kind == EVENT_EXIT || event.kind == EVENT_THREAD_EXIT {
+        let _ = open.threads.remove(event.tid)
+    }
+}
+
+priv fn close_event_handles(handles: [u64]) needs { Win } fails { std.sys.IoError } {
+    let failure: Option<std.sys.IoError> = .None
+    for handle in handles {
+        if (try close_handle(handle)) is .Err(error) && failure.is_none() {
+            failure = .Some(error.clone())
+        }
+    }
+    if failure is .Some(e) { fail e }
+}
+
+priv fn close_events(open: OpenEvents) needs { Win } fails { std.sys.IoError } {
+    defer close_event_handles(open.threads.values_view())?
+    close_event_handles(open.processes.values_view())?
+}
+
+// Thread exit ends its attached tree by default. A natural leader exit releases it.
+priv fn watch_events(root: u32, stop: std.sync.Shared<std.sync.Atomic<u32>>)
+    needs { Win }
+    fails { std.sys.IoError }
+{
+    let open = OpenEvents { processes: Map.new(), threads: Map.new() }
+    defer close_events(open)?
+    let starting: Set<u32> = Set.new()
+    let event = ProcessEvent {}
+    while stop.with({ value => value.load(.Acquire) }) == WATCH_RUNNING {
+        if Win.next_event(mut event, EVENT_POLL_MS) == 0 {
+            let error = Win.last_error()
+            if error == EVENT_TIMEOUT { continue }
+            fail std.sys.win_error_to_io(error, "process event")
+        }
+        record_creation(mut open, event)
+        if event.kind == EVENT_CREATE || event.kind == EVENT_LOAD { close_handle(event.data[0])? }
+        let exit = event.kind == EVENT_EXIT && event.pid == root
+        if exit && stop.with({ value => value.load(.Acquire) }) == WATCH_RUNNING {
+            if Win.kill_on_exit(0) == 0 { fail win_error("release tree") }
+        }
+        let reply = event_reply(event, mut starting)
+        if Win.advance(event.pid, event.tid, reply) == 0 { fail win_error("continue process") }
+        record_exit(mut open, event)
+        if exit { return }
+    }
+}

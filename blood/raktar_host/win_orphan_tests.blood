@@ -1,0 +1,62 @@
+namespace raktar_host
+
+priv fn leave_writer() -> u32
+    needs { std.sys.Process, std.sys.Env }
+    fails { HostError, std.sys.IoError }
+{
+    let cmd = command_for(peer_spec("late-writer")?)?
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = false
+    options.detached = true
+    options.stdin = .Null
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options)?
+    match child.detach() {
+        .Ok(pid) => pid,
+        .Err(std.sys.IoDetachError { child: owned, error }) => {
+            owned.abort()
+            fail error
+        },
+    }
+}
+
+priv fn check_orphan()
+    needs { ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, HostError, std.os.Errno }
+{
+    let child = spawn_refused(peer_spec("leave-writer")?)?
+    defer child.dispose()?
+    assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+    let start = now_ns()
+    let writer = descendant_pid(mut child)?
+    let late = child.read_stdout_within(TEST_WAIT_NS)?
+    let end = child.read_stdout_within(TEST_WAIT_NS)?
+    let elapsed = now_ns() - start
+    std.sys.Process.kill(writer, SIGKILL)?
+    assert wait_gone(writer)?
+    assert late == .Message("late")
+    assert end is .Closed
+    assert elapsed >= 4_900_000_000 && elapsed < 6_000_000_000
+}
+
+@target(os: "windows")
+@timeout(secs: 45)
+test "job refusal drains late stdout under stderr pressure for only five seconds" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        match std.sys.Env.var(PEER_MODE) {
+            .Some("leave-writer") => {
+                let pid = leave_writer()?
+                std.sys.Stdio.write_out("$pid\n")?
+                std.sys.Process.exit(7)
+            },
+            .Some("late-writer") => {
+                sleep_ns(1_500_000_000)
+                std.sys.Stdio.write_err_bytes(std.text.repeat("x", 2_097_152))?
+                std.sys.Stdio.write_out("late\npartial")?
+                sleep_ns(TEST_WAIT_NS)
+            },
+            _ => check_orphan()?,
+        }
+    }
+}

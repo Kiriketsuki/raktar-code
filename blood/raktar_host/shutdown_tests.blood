@@ -1,0 +1,86 @@
+namespace raktar_host
+
+priv const SHORT_STOP_NS: u64 = 200_000_000
+priv const SLOW_STOP_NS: u64 = 2_000_000_000
+
+priv fn clean_writer(pid: u64) needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.os.Errno } {
+    if owner_alive(pid)? { std.sys.Process.kill(pid, SIGKILL)? }
+    assert wait_gone(pid)?
+}
+
+priv fn check_cutoff(mut child: Child, writer: u64)
+    needs { ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError, std.os.Errno }
+{
+    defer clean_writer(writer)?
+    assert owner_alive(writer)?
+    let start = now_ns()
+    child.begin_stop(Deadline.after(SHORT_STOP_NS))?
+    child.begin_stop(Deadline.after(TEST_WAIT_NS))?
+    assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+    let elapsed = now_ns() - start
+    assert elapsed >= SHORT_STOP_NS && elapsed < SLOW_STOP_NS
+    assert owner_alive(writer)?
+}
+
+@target(os: "windows")
+@timeout(secs: 35)
+test "a stop cuts the exit drain short after an ungrouped Windows leader exits" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let role = std.sys.Env.var(PEER_MODE)
+        assert role is .None | .Some("leave") | .Some("late-writer")
+        match role {
+            .Some("leave") => {
+                let pid = leave_writer()?
+                std.sys.Stdio.write_out("$pid\n")?
+                std.sys.Process.exit(7)
+            },
+            .Some("late-writer") => sleep_ns(TEST_WAIT_NS),
+            _ => {
+                let child = spawn_refused(peer_spec("leave")?)?
+                defer child.dispose()?
+                assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+                let writer = descendant_pid(mut child)?
+                check_cutoff(mut child, writer)?
+            },
+        }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 35)
+test "a stop cuts the exit drain short when a writer left the process group" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
+        for natural_exit in [true, false] {
+            let child = spawn(script_spec(
+                r#"setsid sh -c 'echo $$; exec sleep 20' & read -r gate; exit 0"#,
+                "",
+            ))?
+            defer child.dispose()?
+            let writer = descendant_pid(mut child)?
+            if natural_exit {
+                assert child.write(LEAVE)? == LEAVE.len()
+                assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+            }
+            check_cutoff(mut child, writer)?
+        }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 45)
+test "a final line survives stderr at and above the sibling buffer limit" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
+        for size in [134_217_728u64, 134_217_729u64] {
+            let script = "sh -c 'trap \"\" TERM; echo $$$$; sleep 0.35; head -c $size /dev/zero >&2; echo done' & read -r gate; exit 0"
+            let child = spawn(script_spec(script, ""))?
+            defer child.dispose()?
+            let writer = descendant_pid(mut child)?
+            assert child.write(LEAVE)? == LEAVE.len()
+            assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+            assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("done")
+            assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+            assert wait_gone(writer)?
+        }
+    }
+}

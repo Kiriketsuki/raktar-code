@@ -1,0 +1,198 @@
+namespace raktar_transport
+
+priv const TEST_TIMEOUT_MS: u64 = 8_000
+priv const CARD: str = "GET /v1/environment/card HTTP/1.1\r\nHost: localhost\r\n\r\n"
+priv const JSON: str = r#"{"ok":true}"#
+
+priv fn test_deadline() -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), TEST_TIMEOUT_MS)
+}
+
+priv fn accepted_client(listener: Listener) -> Accepted
+    needs { std.sys.Net, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
+    let result = accept(listener, 0, raktar_addresses.WarningState {})?
+    let .Some(client) = move result.connection else { fail std.sys.io(.Denied, "loopback") }
+    move client
+}
+
+priv fn socket_pair() -> (http.Socket, ServerConnection)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
+    fails { ListenError, std.sys.IoError, std.os.Errno } {
+    let listener = listen(.One, "localhost", 0)?
+    defer listener.close()
+    let fd = std.sys.Net.connect(listener.local, .None)?
+    let peer = try { accepted_client(listener)? } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+    let server = try { peer.plain()? } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+    let client = try { http.Socket.from_fd(move fd)? } catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
+    (move client, move server)
+}
+
+priv fn read_test_response(mut client: http.Socket, deadline: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, http.BadReply } {
+    let raw = std.bytes.Bytes.new()
+    let scan = 0u64
+    while client.read(mut raw, 1024, deadline)? != 0 {
+        assert raw.len() < 1024
+        if (try http.scan_head(raw.view_of(), mut scan)) is .Ok(end) {
+            let head = http.parse_reply_head(raw.view_of(), false)?
+            if head.framing is .Sized { len } && raw.len() == end + len { break }
+        }
+    }
+    raw
+}
+
+priv fn check_card(move connection: Accepted)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    let server = connection.plain()?
+    defer server.close()
+    let deadline = test_deadline()
+    let request = server.read_request(deadline)?
+    assert request.method() is .Get
+    assert request.path() == "/v1/environment/card"
+    assert request.body().len() == 0
+    server.write_response(deadline, 200, [("Content-Type", "application/json")], JSON)?
+}
+
+test "01 A33 admit a private network, a VPN and a link local peer for the card" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        for ip in ["192.168.7.4", "100.64.0.9", "169.254.3.3"] {
+            let peer = address(ip)?
+            let local = address("10.1.2.3")?
+            let client = std.sys.Net.connect(listener.local, .None)?
+            defer std.sys.Net.close_quiet(move client)
+            std.sys.Net.send(client, CARD)?
+            let fd = std.sys.Net.accept(listener.fd)?
+            let gate = admit(move fd, .Ok(peer), .Ok(local), 0, raktar_addresses.WarningState {})?
+            let .Some(conn) = move gate.connection else { fail std.sys.io(.Denied, "card") }
+            check_card(move conn)?
+            let bytes = std.bytes.Bytes.new()
+            while std.sys.Net.recv_upto(client, mut bytes, 1024)? != 0 { assert bytes.len() < 1024 }
+            let reply = http.parse_reply(bytes.view_of(), false)?
+            assert reply.status == 200 && http.body_text(reply)? == JSON
+        }
+    }
+}
+
+test "02 B1 B5 parse consecutive HTTP requests and preserve headers and the exact body" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer server.close()
+        defer client.close()
+        let deadline = test_deadline()
+        let post = "POST /v1/commands?q=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test"
+        client.write_all(post, deadline)?
+        client.write_all("\r\nContent-Length: 4\r\n\r\nabcd$CARD", deadline)?
+        let request = server.read_request(deadline, 4)?
+        assert !server.is_tls()
+        assert request.method() is .Post
+        assert request.path() == "/v1/commands"
+        assert request.target() == "/v1/commands?q=1"
+        assert request.header("authorization") == .Some("Bearer test")
+        assert std.bytes.eq(request.body(), b"abcd")
+        assert server.read_request(deadline)?.path() == "/v1/environment/card"
+    }
+}
+
+test "02 B5 reject the declared request size before the body and write a 413 response" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        assert MAX_REQUEST_BYTES == 1_048_576
+        let (client, server) = socket_pair()?
+        defer client.close()
+        let deadline = test_deadline()
+        defer server.close()
+        let request = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1048577\r\n\r\n"
+        client.write_all(request, deadline)?
+        let over = try {
+            let _ = server.read_request(deadline)?
+            false
+        } catch {
+            ProtocolError.PayloadTooLarge => true,
+            _ => ?,
+        }
+        assert over
+        let error = r#"{"tag":"payload-too-large"}"#
+        server.write_response(deadline, 413, [("X-Test", "reply")], error)?
+        let raw = read_test_response(mut client, deadline)?
+        let reply = http.parse_reply(raw.view_of(), false)?
+        assert reply.status == 413 && http.reply_header(reply, "X-Test")? == "reply"
+        assert http.body_text(reply)? == error
+    }
+}
+
+test "02 B1 refuse HTTP 1.0 and invalid request lines" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        for head in ["GET / HTTP/1.0\r\n\r\n", "BAD REQUEST\r\n\r\n"] {
+            let (client, server) = socket_pair()?
+            defer server.close()
+            defer client.close()
+            let deadline = test_deadline()
+            client.write_all(head, deadline)?
+            let invalid = try {
+                let _ = server.read_request(deadline)?
+                false
+            } catch {
+                ProtocolError.InvalidRequest(_) => true,
+                _ => ?,
+            }
+            assert invalid
+        }
+    }
+}
+
+test "02 B1 expire a partial request at the read deadline" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer server.close()
+        defer client.close()
+        client.write_all(b"GET /", test_deadline())?
+        let expired = try {
+            let _ = server.read_request(http.read_deadline(std.sys.Clock.now(), 50))?
+            false
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            _ => ?,
+        }
+        assert expired
+    }
+}
+
+test "02 B3 write status 426 and reject injected or conflicting response headers" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer client.close()
+        let deadline = test_deadline()
+        defer server.close()
+        for header in [("X-Test", "a\r\nExtra: b"), ("Content-Length", "0"), ("Transfer-Encoding", "chunked")] {
+            let invalid = try {
+                server.write_response(deadline, 200, [header.clone()], JSON)?
+                false
+            } catch {
+                ProtocolError.InvalidResponse => true,
+                _ => ?,
+            }
+            assert invalid
+        }
+        server.write_response(deadline, 426, [("Upgrade", "v1")], JSON)?
+        let raw = read_test_response(mut client, deadline)?
+        assert http.parse_reply(raw.view_of(), false)?.status == 426
+    }
+}

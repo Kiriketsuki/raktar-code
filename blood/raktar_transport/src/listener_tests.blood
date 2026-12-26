@@ -1,0 +1,154 @@
+namespace raktar_transport
+
+test "01 B18 B35 to B38 bind only the resolved IPv4 address" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames } {
+        for host in ["127.0.0.1", "LOCALHOST", "::1", "[::1]"] {
+            let listener = listen(.One, host, 0)?
+            defer listener.close()
+            assert listener.local.port() != 0
+            assert listener.local.ip().text() == "127.0.0.1"
+            assert endpoint(listener.fd, .Local)? == listener.local
+        }
+        let wildcard = listen(.Two, "0.0.0.0", 0)?
+        defer wildcard.close()
+        assert wildcard.local.ip().text() == "0.0.0.0"
+        assert endpoint(wildcard.fd, .Local)? == wildcard.local
+    }
+}
+
+test "01 E15 E16 refuse a network bind outside the selected slice" {
+    provide { std.sys.Net.Live } {
+        for slice in [raktar_addresses.Slice.One, .Two] {
+            for host in ["0.0.0.0", "192.168.7.4", "198.51.100.21", "::", "invalid"] {
+                if slice == .Two && host == "0.0.0.0" { continue }
+                let candidate = try listen(slice, host, 0)
+                match move candidate {
+                    .Ok(listener) => {
+                        listener.close()
+                        assert false
+                    },
+                    .Err(err) => assert err is .InvalidHost,
+                }
+            }
+        }
+    }
+}
+
+test "01 B16 B17 E9 scan upward and hold the first free loopback port" {
+    provide { std.sys.Net.Live } {
+        assert FIRST_PORT == 28173 && LAST_PORT == 65535
+        let first = scan_loopback_port()?
+        defer first.close()
+        let port = first.local.port()
+        assert port >= FIRST_PORT && port < LAST_PORT
+        let second = scan_loopback_port(port, LAST_PORT)?
+        defer second.close()
+        assert second.local.ip().text() == "127.0.0.1"
+        assert second.local.port() > port
+        let candidate = try scan_loopback_port(port, port)
+        match move candidate {
+            .Ok(extra) => {
+                extra.close()
+                assert false
+            },
+            .Err(err) => assert err is .PortsExhausted,
+        }
+    }
+}
+
+test "01 B52 accepts a silent client and reports both socket addresses" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let client = std.sys.Net.connect(listener.local, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let result = accept(listener, 0, raktar_addresses.WarningState {})?
+        let .Some(connection) = move result.connection else { fail std.sys.io(.Denied, "accept") }
+        defer connection.close()
+        assert result.warning.is_none()
+        assert connection.peer == std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        assert connection.local == listener.local
+        assert std.sys.Net.readable(connection.fd)? == 0
+    }
+}
+
+test "01 B52 native endpoint errors include the operating system error" {
+    for side in [Side.Peer, .Local] {
+        if std.os.target() is .Windows {
+            provide { SocketNames } {
+                let result = try windows_endpoint(std.u64.MAX, side)
+                assert result is .Err(err) && err.code != 0
+            }
+        } else {
+            provide { std.os.Libc } {
+                let result = try unix_endpoint(-1, side)
+                assert result is .Err(err) && err.code == std.os.EBADF
+            }
+        }
+    }
+}
+
+priv fn address(ip: str) -> std.sys.SocketAddr fails { std.Malformed } {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(ip)?, FIRST_PORT)
+}
+
+priv fn check_silent_close(client: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let reply = std.bytes.Bytes.new()
+    assert std.sys.Net.recv_upto(client, mut reply, 1)? == 0
+    assert reply.is_empty()
+}
+
+test "01 B52 close before any request when either endpoint lookup fails" {
+    provide { std.sys.Net.Live } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let missing: Result<std.sys.SocketAddr, std.os.Errno> = .Err(std.os.Errno { code: std.os.EBADF })
+        let good: Result<std.sys.SocketAddr, std.os.Errno> = .Ok(listener.local)
+        for side in [Side.Peer, .Local] {
+            let client = std.sys.Net.connect(listener.local, .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let fd = std.sys.Net.accept(listener.fd)?
+            let peer = if side == .Peer { missing } else { good }
+            let local = if side == .Local { missing } else { good }
+            let candidate = try admit(move fd, peer, local, 0, raktar_addresses.WarningState {})
+            match move candidate {
+                .Ok(result) => {
+                    let Admission { connection, .. } = move result
+                    if move connection is .Some(conn) { conn.close() }
+                    assert false
+                },
+                .Err(err) => assert err.code == std.os.EBADF,
+            }
+            check_silent_close(client)?
+        }
+    }
+}
+
+test "01 A33 E20 close a public peer or local address with zero reply bytes" {
+    provide { std.sys.Net.Live } {
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let state = raktar_addresses.WarningState {}
+        for i in 0..51u64 {
+            let client = std.sys.Net.connect(listener.local, .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let fd = std.sys.Net.accept(listener.fd)?
+            let peer = if i == 50 { "192.168.7.4" } else { "198.51.100.20" }
+            let local = if i == 50 { "198.51.100.21" } else { "10.0.0.1" }
+            let at = if i == 50 { 60 } else { i / 5 }
+            let result = admit(move fd, .Ok(address(peer)?), .Ok(address(local)?), at, state)?
+            if move result.connection is .Some(conn) {
+                conn.close()
+                assert false
+            }
+            check_silent_close(client)?
+            state = result.state
+            if i == 0 || i == 50 {
+                let count: u64 = if i == 0 { 0 } else { 49 }
+                assert result.warning == .Some(raktar_addresses.PublicWarning { peer, local, suppressed: count })
+            } else {
+                assert result.warning.is_none()
+            }
+        }
+    }
+}

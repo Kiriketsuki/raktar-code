@@ -1,0 +1,204 @@
+namespace raktar_transport
+
+priv const HOST: str = "loopback.test"
+priv const WRONG_NAME: str = "other.test"
+priv const DAY_NS: i64 = 86_400_000_000_000
+
+priv layer TestLookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host != HOST && host != WRONG_NAME { fail .NoAddress { host: host.clone() } }
+        ["127.0.0.1"]
+    }
+}
+
+// Each run creates its own CA and certificate. Only the test client trusts this CA.
+priv fn credentials() -> (tls.TlsServer, Vec<u8>) needs { std.sys.Random, std.sys.Clock }
+    fails { tls.CertWriteError, tls.ServerConfigError, std.os.Errno } {
+    let now = std.sys.Clock.wall().ns
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now - DAY_NS },
+        not_after: std.time.Timestamp { ns: now + DAY_NS },
+    }
+    let ca_key = random_seed()?
+    defer std.crypto.Wipe.wipe_in_place(mut ca_key)
+    let leaf_key = random_seed()?
+    defer std.crypto.Wipe.wipe_in_place(mut leaf_key)
+    // These leading bytes keep both test scalars nonzero and within the P-256 range.
+    ca_key[0] = 1
+    leaf_key[0] = 2
+    let root = tls.cert_ca_p256(tls.CertAuthority {
+        common_name: "Loopback test CA", key: ca_key, serial: [1; 16], validity,
+    })?
+    let leaf = tls.cert_leaf_p256(HOST, validity, root.view_of(), ca_key, leaf_key, [2; 16])?
+    // Route both names to this identity so the client must reject the second name.
+    let identity = tls.ServerIdentity {
+        chain: [leaf], key: tls.ServerKey.p256(leaf_key)?, names: [HOST, WRONG_NAME],
+    }
+    let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], alpn: [HTTP_11] })?
+    (move server, root)
+}
+
+test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root])
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork {
+                let result = ""
+                let url = "wss://$HOST:$port/v1/socket?pass=test"
+                if (try ws_caller(url, true)) is .Err(error) { error.show(mut result) }
+                result
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("")
+            }
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            let server = peer.secure(identity, test_deadline())?
+            assert server.socket.alpn() == .Some(HTTP_11)
+            ws_peer(move server, true)?
+        }
+    }
+}
+
+priv fn refused_ws(port: u16, wrong_name: bool, root: [u8]) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup } {
+    let roots = tls.TrustStore.new()
+    if wrong_name && (try roots.insert_der(root)).is_err() { return false }
+    let name = if wrong_name { WRONG_NAME } else { HOST }
+    let url = "wss://$name:$port/v1/socket"
+    let outcome = try connect_websocket_with_roots(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, roots)
+    match move outcome {
+        .Ok(client) => {
+            client.abort()
+            false
+        },
+        .Err(.Transport(.Tls { err: .Cert { fault, .. } })) => {
+            if wrong_name { fault is .NameMismatch } else { fault is .UnknownIssuer }
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn expect_tls_rejection(listener: Listener, identity: tls.TlsServer)
+    needs { std.os.Libc, SocketNames, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno } {
+    wait_for_client(listener)?
+    let peer = accepted_client(listener)?
+    let accepted: Option<ServerConnection> = try peer.secure(identity, test_deadline())
+    if move accepted is .Some(unexpected) {
+        unexpected.close()
+        assert false
+    }
+}
+
+test "02 B1 WSS refuses a mismatched host and an unknown authority" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        for wrong in [false, true] {
+            let mismatch = wrong
+            scope {
+                let task = fork {
+                    if refused_ws(port, mismatch, root.view_of()) { "refused" } else { "unexpected handshake" }
+                }
+                defer {
+                    let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                    assert result is .Ok("refused")
+                }
+                expect_tls_rejection(listener, identity)?
+            }
+        }
+    }
+}
+
+priv fn provider_client(port: u16)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, http.Tls }
+    fails { http.ClientError } {
+    let timeout = http.ClientTimeout { total_ms: TEST_TIMEOUT_MS }
+    let req = http.ClientRequest.get("https://$HOST:$port/v1/environment/card").with_timeout(timeout)
+    let cfg = http.StreamConfig { allow_private_ips: true, max_body_bytes: .Some(MAX_REQUEST_BYTES) }
+    let stream = http.HttpStream.open(req, cfg)?
+    defer stream.close()
+    assert stream.is_tls() && stream.status() == 200
+    assert stream.read_all_text()? == JSON
+}
+
+test "02 B1 serve HTTPS to the live HTTP TLS provider" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root])
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork {
+                provide { http.tls.Live } {
+                    let result = ""
+                    if (try provider_client(port)) is .Err(error) { error.show(mut result) }
+                    result
+                }
+            }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("")
+            }
+            wait_for_client(listener)?
+            let peer = accepted_client(listener)?
+            let server = peer.secure(identity, test_deadline())?
+            defer server.close()
+            let deadline = test_deadline()
+            assert server.read_request(deadline)?.path() == "/v1/environment/card"
+            server.write_response(deadline, 200, [], JSON)?
+        }
+    }
+}
+
+test "02 B1 load system trust roots" {
+    provide { std.sys.TlsRoots.Live } {
+        assert tls.TrustStore.system()?.len() > 0
+    }
+}
+
+test "02 B1 expire a silent TLS handshake before any HTTP exchange" {
+    provide {
+        std.os.Libc, SocketNames, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live,
+    } {
+        let (identity, _) = credentials()?
+        defer identity.close()
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let client = std.sys.Net.connect(listener.local, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let peer = accepted_client(listener)?
+        let expired = try {
+            let server = peer.secure(identity, http.read_deadline(std.sys.Clock.now(), 50))?
+            server.close()
+            false
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            _ => ?,
+        }
+        assert expired
+        check_silent_close(client)?
+    }
+}

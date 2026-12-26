@@ -1,0 +1,152 @@
+namespace raktar_tools
+
+pub const ENDPOINT_PATH: str = "/mcp"
+pub const STATEFUL: str = "2025-06-18"
+pub const STATELESS: str = "2026-07-28"
+priv const CONTENT_JSON: str = "application/json"
+priv const UNSUPPORTED_VERSION: i32 = -32022
+priv const EVENT_STREAM: str = "text/event-stream"
+priv const INVALID_CREDENTIAL: str = r#"{"error":"invalid-tool-credential","message":"A valid session tool credential is required."}"#
+
+pub struct Header { name: str, value: str }
+
+pub struct Request {
+    method: str = "POST",
+    path: str = ENDPOINT_PATH,
+    peer_is_loopback: bool,
+    headers: Vec<Header> = [],
+    body: str = "",
+}
+
+@derive(Copy, Eq, std.Name)
+pub enum Warning { NonLoopback, Proxy, MissingOrMalformed, InvalidCredential }
+
+pub struct Response {
+    status: u64,
+    headers: Vec<Header> = [],
+    body: str = "",
+    warning: Option<Warning> = .None,
+}
+
+priv fn field_count(headers: Vec<Header>, name: str) -> u64 {
+    let count: u64 = 0
+    for item in headers {
+        if std.text.eq_ignore_ascii_case(item.name, name) { count += 1 }
+    }
+    count
+}
+
+priv fn field_value(headers: Vec<Header>, name: str) -> view str from { headers } {
+    for item in headers {
+        if std.text.eq_ignore_ascii_case(item.name, name) { return item.value }
+    }
+    ""
+}
+
+pub fn Response.header(response: Response, name: str) -> view str from { response } {
+    field_value(response.headers, name)
+}
+
+priv fn json_response(status: u64, move body: str) -> Response {
+    Response { status, body, headers: [Header { name: "Content-Type", value: CONTENT_JSON }] }
+}
+
+priv fn unauthorized(category: Warning) -> Action {
+    let challenge = if category == .MissingOrMalformed { "Bearer" } else { r#"Bearer error="invalid_token""# }
+    let response = json_response(401, INVALID_CREDENTIAL.clone())
+    response.warning = .Some(category)
+    response.headers.push(Header { name: "Cache-Control", value: "no-store" })
+    response.headers.push(Header { name: "WWW-Authenticate", value: challenge })
+    .Reply(response)
+}
+
+priv fn accept_media(headers: Vec<Header>) -> bool {
+    let json = false
+    let stream = false
+    for item in headers {
+        if !std.text.eq_ignore_ascii_case(item.name, "Accept") { continue }
+        for media in item.value.split(",") {
+            let parts = media.split(";")
+            let name = parts[0].trim()
+            if !positive_quality(parts) { continue }
+            if std.text.eq_ignore_ascii_case(name, CONTENT_JSON) { json = true }
+            if std.text.eq_ignore_ascii_case(name, EVENT_STREAM) { stream = true }
+        }
+    }
+    json && stream
+}
+
+priv fn positive_quality(parts: Vec<str>) -> bool {
+    for index in 1..parts.len() {
+        let param = parts[index].split("=")
+        if !std.text.eq_ignore_ascii_case(param[0].trim(), "q") { continue }
+        if param.len() != 2 { return false }
+        let .Ok(n) = try std.num.parse_f64(param[1].trim()) else { return false }
+        if n <= 0.0 || n > 1.0 { return false }
+    }
+    true
+}
+
+priv fn media_check(headers: Vec<Header>) -> Option<Response> {
+    let parts = field_value(headers, "Content-Type").to_owned().split(";")
+    if field_count(headers, "Content-Type") != 1 || !std.text.eq_ignore_ascii_case(parts[0].trim(), CONTENT_JSON) {
+        return .Some(invalid_request(415, "Content-Type must be application/json."))
+    }
+    if !accept_media(headers) {
+        return .Some(invalid_request(406, "Accept must include application/json and text/event-stream."))
+    }
+    .None
+}
+
+priv fn end_session(mut book: Sessions, headers: Vec<Header>, owner: str) -> Response {
+    let id = field_value(headers, "Mcp-Session-Id")
+    if id.is_empty() || field_count(headers, "Mcp-Session-Id") != 1 { return Response { status: 400 } }
+    if !book.end(id, owner) { return missing_session() }
+    Response { status: 204 }
+}
+
+priv fn authenticated_request(
+    mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
+    fresh_id: str, move guard: raktar_tool_keys.CredentialFilter,
+) -> Action {
+    let version = field_value(request.headers, "MCP-Protocol-Version")
+    if version == STATELESS && unknown_notification(request.body) { return .Reply(Response { status: 202 }) }
+    if request.method == "DELETE" {
+        return .Reply(end_session(mut endpoint.sessions, request.headers, caller.credential_id))
+    }
+    if request.method != "POST" {
+        return .Reply(Response { status: 405, headers: [Header { name: "Allow", value: "POST, DELETE" }] })
+    }
+    if media_check(request.headers) is .Some(response) { return .Reply(response) }
+    let versions = field_count(request.headers, "MCP-Protocol-Version")
+    if versions > 1 || (versions == 1 && version != STATELESS && version != STATEFUL) {
+        return .Reply(protocol_error(400, .Null, UNSUPPORTED_VERSION, "Unsupported MCP protocol version."))
+    }
+    let session = field_value(request.headers, "Mcp-Session-Id")
+    let ids = field_count(request.headers, "Mcp-Session-Id")
+    if ids > 1 || (ids == 1 && !endpoint.sessions.touch(session, caller.credential_id)) {
+        return .Reply(missing_session())
+    }
+    dispatch_post(mut endpoint, request, move caller, fresh_id, move guard)
+}
+
+pub fn Endpoint.handle(
+    mut endpoint: Endpoint, mut keys: raktar_tool_keys.CredentialStore, request: Request,
+    environment_id: str, now: raktar_tool_keys.ClockReading, fresh_session_id: str = "",
+) -> Action {
+    if request.path != ENDPOINT_PATH { return .Reply(Response { status: 404 }) }
+    let headers = request.headers
+    if field_count(headers, "Origin") != 0 { return .Reply(Response { status: 403 }) }
+    if !request.peer_is_loopback { return unauthorized(.NonLoopback) }
+    if field_count(headers, "Forwarded") != 0 || field_count(headers, "X-Forwarded-For") != 0 {
+        return unauthorized(.Proxy)
+    }
+    if field_count(headers, "Authorization") != 1 { return unauthorized(.MissingOrMalformed) }
+    let .Presented(secret) = raktar_tool_keys.parse_bearer_header(field_value(headers, "Authorization")) else {
+        return unauthorized(.MissingOrMalformed)
+    }
+    let .Ok(caller) = try keys.authenticate(environment_id, secret, now) else {
+        return unauthorized(.InvalidCredential)
+    }
+    authenticated_request(mut endpoint, request, move caller, fresh_session_id, keys.credential_filter())
+}

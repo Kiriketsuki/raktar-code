@@ -1,0 +1,65 @@
+namespace raktar_tools
+
+test "22 B56 and B65 canonical order precedes full case folding in both search paths" {
+    let subscript = std.text.from_scalar(0x345)
+    let acute = std.text.from_scalar(0x301)
+    let first = "α$subscript$acute"
+    let second = "α$acute$subscript"
+    assert folded_nfd(first) == folded_nfd(second)
+    assert folded_nfc(first) == folded_nfc(second)
+    assert folded_nfd(first) == "α${acute}ι"
+    let data = snapshot()
+    data.threads[1].record.title = first.clone()
+    data.providers[0].models[0].name = first.clone()
+    let models = read_value(.Models(second.clone()), data)?.get("providers")?.at(0)?.get("models")?
+    let threads = read_value(.Threads(ThreadQuery { title_has: second }), data)?.get("threads")?
+    assert models.len() == 1 && threads.len() == 1
+}
+
+test "22 B54 omit model labels with the same full case fold" {
+    let sharp = model_row(raktar_messages.ModelEntry { id: "strasse", name: "Straße" })
+    let ligature = model_row(raktar_messages.ModelEntry { id: "FFL", name: "ﬄ" })
+    let different = model_row(raktar_messages.ModelEntry { id: "cafe", name: "CAFÉ" })
+    assert sharp.get_view("label") is .None && ligature.get_view("label") is .None
+    assert different.get("label")?.as_str() == .Some("CAFÉ")
+}
+
+test "22 B89 the first line ends at each supported line break after full title validation" {
+    for separator in [r#"\r\n"#, r#"\n"#, r#"\r"#, r#"\u2028"#, r#"\u2029"#] {
+        let raw = "{\"title\":\" $separator  One  ${separator}Two \"}"
+        let .Begin(input) = arguments(.BeginThread, raw)? else { fail FixtureError.Shape }
+        assert input.title == "One"
+        let extra = repeat_text("x", 510)
+        bad_input(.BeginThread, "{\"title\":\"One$separator$extra\"}", "title")?
+    }
+}
+
+test "22 B82 impossible timeline identities fail safely and never become truncated ids" {
+    let data = history()
+    for id in [repeat_text("n", REPLY_BYTES + 1), repeat_text("\"", 15_000), repeat_text("界", 10_000)] {
+        let row = item(1, .Message, "x")
+        row.item_id = id.clone()
+        data.threads[1].items = [row]
+        let .Err(error) = try plan(caller(), .Thread(TimelineQuery { thread_id: "target" }), data) else {
+            fail FixtureError.Shape
+        }
+        assert error.code == .EndpointFault && !error.message.contains(id)
+    }
+    let row = item(1, .Message, "x")
+    row.item_id = repeat_text("n", 15_000)
+    row.body.message_id = .Some(repeat_text("m", 15_000))
+    data.threads[1].items = [row]
+    assert (try plan(caller(), .Thread(TimelineQuery { thread_id: "target" }), data)) is .Err(e) && e.code == .EndpointFault
+}
+
+test "22 B82 preserve large valid identities when text must shrink" {
+    let data = history()
+    let row = item(1, .Message, repeat_text("x", 20_000))
+    let id = repeat_text("i", 19_000)
+    row.item_id = id.clone()
+    data.threads[1].items = [row]
+    let page = timeline(data, thread_id: "target", char_limit: 20_000)?
+    let first = page.get("items")?.at(0)?
+    assert page.encode().len() <= REPLY_BYTES && first.get("item_id")?.as_str() == .Some(id)
+    assert first.get("is_cut")?.as_bool() == .Some(true)
+}

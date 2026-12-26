@@ -1,0 +1,46 @@
+namespace raktar_tool_keys
+
+// The unpadded base64url encoding of 32 random bytes has 43 characters.
+priv const SECRET_WIDTH: u64 = 43
+
+@derive(Copy)
+priv struct Digest { bytes: [u8; 32] }
+
+impl std.Hash for Digest {
+    fn hash(value: Digest) -> u64 { std.bytes.load_u64_le(value.bytes, 0) }
+}
+
+impl std.Eq for Digest {
+    fn eq(a: Digest, b: Digest) -> bool { raktar_crypto.ct_eq_fixed(a.bytes, b.bytes) }
+}
+
+pub struct CredentialFilter {
+    priv digests: Set<Digest>,
+}
+
+// An admitted call may outlive a worker. The snapshot holds no secret or store reference.
+pub fn CredentialStore.credential_filter(store: CredentialStore) -> CredentialFilter {
+    let digests = Set.new<Digest>()
+    for session in store.threads.values_view() {
+        let _ = digests.insert(Digest { bytes: session.record.digest })
+    }
+    CredentialFilter { digests }
+}
+
+pub fn CredentialFilter.detects(filter: CredentialFilter, bytes: [u8]) -> bool {
+    if bytes.len() < SECRET_WIDTH || filter.digests.is_empty() { return false }
+    let count: u64 = 0
+    for index in 0..bytes.len() {
+        let byte = bytes[index]
+        if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' {
+            count = 0
+            continue
+        }
+        count += 1
+        if count < SECRET_WIDTH { continue }
+        let end = index + 1
+        let digest = Digest { bytes: std.crypto.sha256(bytes[end - SECRET_WIDTH..end]) }
+        if filter.digests.contains(digest) { return true }
+    }
+    false
+}

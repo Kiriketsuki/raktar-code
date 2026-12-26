@@ -1,0 +1,153 @@
+namespace raktar_tools
+
+priv const RECORDS_PER_ROW: u64 = 6
+priv const HEX_WIDTH: u64 = 5
+priv const MAPPING_FIELDS: u64 = 5
+priv const HANGUL_BASE: u32 = 0xac00
+priv const LEADING_BASE: u32 = 0x1100
+priv const VOWEL_BASE: u32 = 0x1161
+priv const TRAILING_BASE: u32 = 0x11a7
+priv const LEADING_COUNT: u32 = 19
+priv const VOWEL_COUNT: u32 = 21
+priv const TRAILING_COUNT: u32 = 28
+priv const BLOCK_SIZE: u32 = VOWEL_COUNT * TRAILING_COUNT
+priv const SYLLABLE_COUNT: u32 = LEADING_COUNT * BLOCK_SIZE
+
+priv fn entry(table: [str], index: u64, width: u64, column: u64) -> u32 {
+    let row = index / RECORDS_PER_ROW
+    let start = (index % RECORDS_PER_ROW) * (width * HEX_WIDTH + 1) + column * HEX_WIDTH
+    let value: u32 = 0
+    for offset in start..start + HEX_WIDTH {
+        let digit = table[row].byte(offset)
+        let n = if digit <= '9' { digit - '0' } else { digit - 'a' + 10 }
+        value = (value << 4) + n.to_u32()
+    }
+    value
+}
+
+priv fn lower_bound(table: [str], size: u64, width: u64, code: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = size
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if entry(table, mid, width, 0) < code { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn is_word(c: u32) -> bool {
+    if c < 128 { return std.text.is_ascii_alnum(c.to_u8()) }
+    let high = lower_bound(WORDS, WORDS_COUNT, 2, c + 1)
+    high > 0 && entry(WORDS, high - 1, 2, 1) >= c
+}
+
+priv fn combining(c: u32) -> u32 {
+    if c < 0x300 { return 0 }
+    let i = lower_bound(CLASSES, CLASSES_COUNT, 2, c)
+    if i == CLASSES_COUNT || entry(CLASSES, i, 2, 0) != c { return 0 }
+    entry(CLASSES, i, 2, 1)
+}
+
+@derive(Copy)
+priv struct Scalar { code: u32, order: u32 }
+
+priv fn ordered(mut output: Vec<Scalar>, c: u32) {
+    let order = combining(c)
+    let i = output.len()
+    output.push(Scalar { code: c, order })
+    if order == 0 { return }
+    while i > 0 && output[i - 1].order > order {
+        output[i] = output[i - 1]
+        i -= 1
+    }
+    output[i] = Scalar { code: c, order }
+}
+
+priv fn mapped(mut output: Vec<Scalar>, c: u32, table: [str], count: u64) {
+    let i = lower_bound(table, count, MAPPING_FIELDS, c)
+    if i == count || entry(table, i, MAPPING_FIELDS, 0) != c {
+        ordered(mut output, c)
+        return
+    }
+    for column in 1..MAPPING_FIELDS {
+        let code = entry(table, i, MAPPING_FIELDS, column)
+        if code == 0 { break }
+        ordered(mut output, code)
+    }
+}
+
+priv fn decompose(mut output: Vec<Scalar>, c: u32) {
+    if c < 128 {
+        ordered(mut output, c)
+    } else if c >= HANGUL_BASE && c < HANGUL_BASE + SYLLABLE_COUNT {
+        let s = c - HANGUL_BASE
+        ordered(mut output, LEADING_BASE + s / BLOCK_SIZE)
+        ordered(mut output, VOWEL_BASE + (s % BLOCK_SIZE) / TRAILING_COUNT)
+        if s % TRAILING_COUNT != 0 { ordered(mut output, TRAILING_BASE + s % TRAILING_COUNT) }
+    } else {
+        mapped(mut output, c, DECOMPOSITIONS, DECOMPOSITIONS_COUNT)
+    }
+}
+
+priv fn folded_scalars(value: str) -> Vec<Scalar> {
+    // U+0345 folds to a starter. Reorder adjacent marks before the fold changes their classes.
+    let decomposed = Vec.new<Scalar>()
+    for c in value.chars() { decompose(mut decomposed, c) }
+    let folded = Vec.new<Scalar>()
+    for scalar in decomposed {
+        if scalar.code < 128 {
+            ordered(mut folded, std.text.fold_char(std.text.Char(scalar.code)))
+        } else {
+            mapped(mut folded, scalar.code, FOLDS, FOLDS_COUNT)
+        }
+    }
+    folded
+}
+
+priv fn compose_pair(a: u32, b: u32) -> Option<u32> {
+    if a >= LEADING_BASE && a < LEADING_BASE + LEADING_COUNT && b >= VOWEL_BASE && b < VOWEL_BASE + VOWEL_COUNT {
+        return .Some(HANGUL_BASE + (a - LEADING_BASE) * BLOCK_SIZE + (b - VOWEL_BASE) * TRAILING_COUNT)
+    }
+    if a >= HANGUL_BASE && a < HANGUL_BASE + SYLLABLE_COUNT && (a - HANGUL_BASE) % TRAILING_COUNT == 0
+        && b > TRAILING_BASE && b < TRAILING_BASE + TRAILING_COUNT {
+        return .Some(a + (b - TRAILING_BASE))
+    }
+    if b < 0x300 { return .None }
+    let i = lower_bound(PAIRS, PAIRS_COUNT, 3, a)
+    while i < PAIRS_COUNT && entry(PAIRS, i, 3, 0) == a {
+        if entry(PAIRS, i, 3, 1) == b { return .Some(entry(PAIRS, i, 3, 2)) }
+        i += 1
+    }
+    .None
+}
+
+priv fn composed(values: Vec<Scalar>) -> str {
+    let result = Vec.new<u32>()
+    let starter: u64 = 0
+    let last: u32 = 0
+    for value in values {
+        if !result.is_empty() && (last == 0 || last < value.order) {
+            if compose_pair(result[starter], value.code) is .Some(joined) {
+                result[starter] = joined
+                continue
+            }
+        }
+        if value.order == 0 { starter = result.len() }
+        result.push(value.code)
+        last = value.order
+    }
+    let text = ""
+    for code in result { text.push_char(std.text.Char(code)) }
+    text
+}
+
+priv fn folded_nfc(value: str) -> str {
+    composed(folded_scalars(value))
+}
+
+priv fn folded_nfd(value: str) -> str {
+    let values = folded_scalars(value)
+    let text = ""
+    for scalar in values { text.push_char(std.text.Char(scalar.code)) }
+    text
+}

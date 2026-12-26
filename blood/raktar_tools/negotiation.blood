@@ -1,0 +1,80 @@
+namespace raktar_tools
+
+priv fn protocol_reply(definitions: mcp.Catalog, body: str) -> Option<jsonrpc.Response> {
+    let config = mcp.Session.Config.new("raktar", "0.3.0")
+    let .Ok(session) = try mcp.Session.new(move config, definitions.clone()) else { return .None }
+    if session.feed(body) is .Some(event) && !(event is .Initialized { .. }) { return .None }
+    let wire = session.take_outbound()
+    if wire.len() != 1 { return .None }
+    let .Ok(response) = try jsonrpc.parse_response_bytes(wire[0].bytes.view_of()) else { return .None }
+    .Some(response)
+}
+
+priv fn initialize(
+    mut endpoint: Endpoint, rpc: jsonrpc.Request, params: std.json.Value, id: str, owner: str,
+) -> Response {
+    if !(params.get_view("protocolVersion") is .Some(.Str(_))) {
+        return protocol_error(200, rpc.id, INVALID_PARAMS, "Supply protocolVersion.")
+    }
+    let .Some(info) = params.get_view("clientInfo") else {
+        return protocol_error(200, rpc.id, INVALID_PARAMS, "Supply clientInfo.")
+    }
+    let .Some(capabilities) = params.get_view("capabilities") else {
+        return protocol_error(200, rpc.id, INVALID_PARAMS, "Supply capabilities.")
+    }
+    // Only the older revision negotiates a session, even for an unknown offer.
+    let init = std.json.object()
+    init.push("protocolVersion", .Str(STATEFUL))
+    init.push("clientInfo", info)
+    init.push("capabilities", capabilities)
+    let .Ok(request) = try jsonrpc.Request.with_params(rpc.id.clone(), "initialize", init.finish()) else {
+        return broken_service(rpc.id)
+    }
+    let .Ok(body) = try jsonrpc.encode_request(request) else { return broken_service(rpc.id) }
+    let .Some(packet) = protocol_reply(endpoint.definitions, body) else { return broken_service(rpc.id) }
+    if packet.is_err() { return protocol_error(200, rpc.id, INVALID_PARAMS, "Invalid initialization parameters.") }
+    if !endpoint.sessions.open(id, owner) { return broken_service(rpc.id) }
+    let response = encoded(200, packet)
+    response.headers.push(Header { name: "Mcp-Session-Id", value: id.clone() })
+    response.headers.push(Header { name: "MCP-Protocol-Version", value: STATEFUL })
+    response
+}
+
+priv fn discover(definitions: mcp.Catalog, body: str, id: jsonrpc.Id) -> Response {
+    let .Some(packet) = protocol_reply(definitions, body) else { return broken_service(id) }
+    if packet.is_err() { return required_meta(id) }
+    let .Ok(value) = try packet.decode_result<std.json.Value>() else { return broken_service(id) }
+    let .Object { keys, values } = value else { return broken_service(id) }
+    let filtered = std.json.object()
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if key != "supportedVersions" { filtered.push(key, values.get(i)) }
+    }
+    filtered.push("supportedVersions", strings([STATELESS, STATEFUL]))
+    encoded(200, jsonrpc.Response.ok(id.clone(), filtered.finish()))
+}
+
+@derive(std.Json)
+priv struct Entry {
+    name: str,
+    title: Option<str>,
+    description: Option<str>,
+    @std.Json(rename: "inputSchema")
+    schema: std.json.Value,
+    annotations: Option<mcp.Tool.Annotations>,
+}
+
+@derive(std.Json)
+priv struct Listing { tools: Vec<Entry> }
+
+priv fn listing(definitions: mcp.Catalog, id: jsonrpc.Id) -> Response {
+    let tools = Vec.new<Entry>()
+    for tool in definitions.tools() {
+        let .Ok(schema) = try std.json.Value.parse(tool.input_schema.as_str()) else { return broken_service(id) }
+        tools.push(Entry {
+            name: tool.name.clone(), title: tool.title.clone(), description: tool.description.clone(),
+            schema, annotations: tool.annotations.clone(),
+        })
+    }
+    encoded(200, jsonrpc.Response.ok(id.clone(), Listing { tools }))
+}

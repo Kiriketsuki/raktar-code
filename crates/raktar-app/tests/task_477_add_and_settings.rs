@@ -138,8 +138,7 @@ fn open_main_at(
     draw_settled(&mut visual);
     let cat = CatalogData {
         phase: CatalogPhase::Live,
-        projects: [].into(),
-        threads: [].into(),
+        ..CatalogData::default()
     };
     with_main_view(&mut visual, window, |v, _, c| {
         v.apply_shell_event(connected_snapshot(), Duration::ZERO, c);

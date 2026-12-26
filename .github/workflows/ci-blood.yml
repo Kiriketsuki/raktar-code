@@ -71,9 +71,11 @@ jobs:
             exit 1
           fi
           echo "$install_dir" >> "$GITHUB_PATH"
-          echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux" >> "$GITHUB_ENV"
-          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
-          echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-pkgs-linux" >> "$GITHUB_ENV"
+          {
+            echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux"
+            echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux"
+            echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-pkgs-linux"
+          } >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
       - name: Fetch locked Blood packages

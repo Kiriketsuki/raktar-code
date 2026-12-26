@@ -120,10 +120,7 @@ fn inspect_client(mut client: TcpStream, mut server: TcpStream, count: Arc<Atomi
     let mut msg_buf = Vec::new();
     let mut chunk = [0u8; READ_BUF_LEN];
     let mut mode = ConnMode::HttpHeader;
-    loop {
-        let Ok(n) = client.read(&mut chunk) else {
-            break;
-        };
+    while let Ok(n) = client.read(&mut chunk) {
         if n == 0 || server.write_all(&chunk[..n]).is_err() {
             break;
         }

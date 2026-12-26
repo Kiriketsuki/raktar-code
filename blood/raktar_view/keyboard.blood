@@ -1,0 +1,181 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum Platform { Windows, Linux, Mac }
+
+@derive(Eq)
+pub struct Chord {
+    pub key: str = "",
+    pub control: bool = false,
+    pub command: bool = false,
+    pub shift: bool = false,
+    pub alt: bool = false,
+}
+
+pub fn parse_chord(text: str, platform: Platform) -> Option<Chord> {
+    let chord = Chord {}
+    let normalized = search_key(raktar_messages.trim_text(text))
+    if raktar_messages.utf16_length(normalized) > raktar_messages.MAX_CHORD_UNITS { return .None }
+    for word in normalized.split("+") {
+        let key = raktar_messages.trim_text(word)
+        if key.is_empty() { return .None }
+        if key == "primary" {
+            if platform is .Mac { chord.command = true } else { chord.control = true }
+        } else if key == "control" || key == "ctrl" { chord.control = true }
+        else if key == "command" || key == "cmd" { chord.command = true }
+        else if key == "shift" { chord.shift = true }
+        else if key == "alt" { chord.alt = true }
+        else {
+            if !chord.key.is_empty() || key.contains(" ") { return .None }
+            chord.key = key
+        }
+    }
+    if chord.key.is_empty() { return .None }
+    .Some(chord)
+}
+
+pub fn binding_conflict(a: raktar_messages.KeyboardBindingRule, b: raktar_messages.KeyboardBindingRule,
+    platform: Platform) -> bool {
+    if !raktar_messages.known_keyboard_action(a.action) || !raktar_messages.known_keyboard_action(b.action) {
+        return false
+    }
+    let .Some(first) = parse_chord(a.chord, platform) else { return false }
+    if parse_chord(b.chord, platform) != .Some(first) { return false }
+    let .Some(left) = condition_order(a.condition) else { return false }
+    let .Some(right) = condition_order(b.condition) else { return false }
+    left.is_empty() || right.is_empty() || left == right
+}
+
+priv fn new_thread_binding(chord: str) -> raktar_messages.KeyboardBindingRule {
+    raktar_messages.KeyboardBindingRule { action: "new_thread", chord: chord.clone(), condition: .Some("!terminal") }
+}
+
+pub fn default_bindings() -> Vec<raktar_messages.KeyboardBindingRule> {
+    [
+        raktar_messages.KeyboardBindingRule { action: "sidebar_show_hide", chord: "Primary+B" },
+        raktar_messages.KeyboardBindingRule { action: "work_panel_show_hide", chord: "Primary+Alt+B" },
+        raktar_messages.KeyboardBindingRule { action: "close_panel_tab", chord: "Primary+W", condition: .Some("!terminal") },
+        raktar_messages.KeyboardBindingRule {
+            action: "stop_work", chord: "Escape", condition: .Some("!terminal && !work_panel && (!editable || empty_composer)"),
+        },
+        new_thread_binding("Primary+N"), new_thread_binding("Primary+Shift+O"),
+    ]
+}
+
+pub fn effective_bindings(saved: Vec<raktar_messages.KeyboardBindingRule>) -> Vec<raktar_messages.KeyboardBindingRule> {
+    let active: Vec<raktar_messages.KeyboardBindingRule> = []
+    for rule in saved {
+        if !raktar_messages.known_keyboard_action(rule.action) || parse_chord(rule.chord, .Windows) is .None ||
+            condition_order(rule.condition) is .None { continue }
+        active.push(rule.clone())
+    }
+    let rules: Vec<raktar_messages.KeyboardBindingRule> = []
+    for rule in default_bindings() {
+        let replaced = for other in active {
+            if rule.action == other.action { break true }
+        } else { false }
+        if !replaced { rules.push(rule.clone()) }
+    }
+    for rule in move active { rules.push(rule) }
+    if rules.len() <= raktar_messages.MAX_BINDINGS { return rules }
+    let tail: Vec<raktar_messages.KeyboardBindingRule> = []
+    for i in rules.len() - raktar_messages.MAX_BINDINGS..rules.len() { tail.push(rules[i].clone()) }
+    tail
+}
+
+pub fn same_binding(a: raktar_messages.KeyboardBindingRule, b: raktar_messages.KeyboardBindingRule) -> bool {
+    if a.action != b.action { return false }
+    let .Some(condition) = condition_order(a.condition) else { return false }
+    if condition_order(b.condition) != .Some(condition) { return false }
+    // Primary has a distinct meaning. Equal rules must agree on both platforms.
+    for platform in [Platform.Mac, Platform.Windows] {
+        let .Some(chord) = parse_chord(a.chord, platform) else { return false }
+        if parse_chord(b.chord, platform) != .Some(chord) { return false }
+    }
+    true
+}
+
+pub fn reset_binding(rules: Vec<raktar_messages.KeyboardBindingRule>) -> raktar_messages.KeyboardBindingRule {
+    let first = new_thread_binding("Primary+N")
+    let second = new_thread_binding("Primary+Shift+O")
+    let found_first = false
+    let found_second = false
+    for rule in rules {
+        if same_binding(rule, first) { found_first = true }
+        if same_binding(rule, second) { found_second = true }
+    }
+    if found_first && !found_second { return second }
+    first
+}
+
+@derive(Eq)
+pub struct BindingWarnings {
+    pub last: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct WarningUpdate {
+    pub state: BindingWarnings,
+    pub message: Option<str> = .None,
+}
+
+pub fn BindingWarnings.observe(state: BindingWarnings, machine: Environment, problems: Vec<str>) -> WarningUpdate {
+    let result = WarningUpdate { state: state.clone() }
+    if !machine.local { return result }
+    result.state.last = problems.get_cloned(0)
+    if state.last != result.state.last { result.message = result.state.last.clone() }
+    result
+}
+
+@derive(Eq)
+pub struct ShortcutContext {
+    pub platform: Platform,
+    pub terminal: bool = false,
+    pub settings: bool = false,
+    pub popup: bool = false,
+    pub repeat: bool = false,
+    pub composing: bool = false,
+    pub work_panel: bool = false,
+    pub editable: bool = false,
+    pub empty_composer: bool = false,
+    pub active_names: Vec<str> = [],
+}
+
+pub fn resolve_shortcut(rules: Vec<raktar_messages.KeyboardBindingRule>, pressed: str,
+    input: ShortcutContext) -> Option<str> {
+    if input.popup || input.composing || input.repeat { return .None }
+    let .Some(chord) = parse_chord(pressed, input.platform) else { return .None }
+    let result: Option<str> = .None
+    for rule in rules {
+        if !raktar_messages.known_keyboard_action(rule.action) { continue }
+        if input.settings && rule.action != "sidebar_show_hide" { continue }
+        if input.terminal && rule.action == "sidebar_show_hide" && input.platform != .Mac { continue }
+        if parse_chord(rule.chord, input.platform) != .Some(chord.clone()) { continue }
+        let .Some(words) = condition_order(rule.condition) else { continue }
+        if condition_value(words, input) { result = .Some(rule.action.clone()) }
+    }
+    result
+}
+
+@derive(Eq)
+pub struct ShortcutEdit {
+    pub recording: bool,
+    pub original: raktar_messages.KeyboardBindingRule,
+    pub rule: raktar_messages.KeyboardBindingRule,
+}
+
+pub fn ShortcutEdit.begin(rule: raktar_messages.KeyboardBindingRule) -> ShortcutEdit {
+    ShortcutEdit { recording: true, original: rule.clone(), rule: rule.clone() }
+}
+
+pub fn ShortcutEdit.press(edit: ShortcutEdit, chord: str) -> ShortcutEdit {
+    let next = edit.clone()
+    if !edit.recording || parse_chord(chord, .Windows) is .None { return next }
+    next.recording = false
+    if !std.text.eq_fold(chord, "Escape") { next.rule.chord = raktar_messages.trim_text(chord) }
+    next
+}
+
+pub fn ShortcutEdit.save_enabled(edit: ShortcutEdit) -> bool {
+    !edit.recording && !edit.rule.chord.is_empty() && !same_binding(edit.rule, edit.original)
+}

@@ -1,0 +1,85 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ApprovalContext {
+    pub thread: ThreadKey,
+    pub text: str,
+    pub requests: Vec<ApprovalInput>,
+}
+
+@derive(Eq)
+pub struct DeclinePlan {
+    pub thread: ThreadKey,
+    pub text: str,
+    priv known: Vec<str> = [],
+    priv visible: Vec<str> = [],
+    priv index: u64 = 0,
+}
+
+@derive(Eq)
+pub enum SendBlock { AnswerInProgress, NewRequest, Changed, Failed(str) }
+
+@derive(Eq)
+pub enum DeclineState {
+    Declining(DeclinePlan),
+    Send { thread: ThreadKey, text: str },
+    Blocked(SendBlock),
+    LeftThread,
+}
+
+pub fn DeclinePlan.new(input: ApprovalContext) -> DeclinePlan {
+    let plan = DeclinePlan { thread: input.thread.clone(), text: input.text.clone() }
+    for row in input.requests {
+        let request = row.request
+        if request.status != .Pending || request.thread_id != input.thread.thread_id { continue }
+        if plan.known.contains(request.request_id) { continue }
+        plan.known.push(request.request_id.clone())
+        if row.visible && request.answer_state is .Live { plan.visible.push(request.request_id.clone()) }
+    }
+    plan
+}
+
+priv fn continue_declines(plan: DeclinePlan, current: ApprovalContext) -> DeclineState {
+    if current.text != plan.text { return .Blocked(.Changed) }
+    for row in current.requests {
+        let request = row.request
+        if request.thread_id != plan.thread.thread_id || request.status != .Pending { continue }
+        if !plan.known.contains(request.request_id) { return .Blocked(.NewRequest) }
+        if row.answering && plan.visible.contains(request.request_id) { return .Blocked(.AnswerInProgress) }
+    }
+    if plan.index < plan.visible.len() { return .Declining(plan.clone()) }
+    .Send { thread: plan.thread.clone(), text: plan.text.clone() }
+}
+
+pub fn DeclinePlan.start(plan: DeclinePlan, current: ApprovalContext) -> DeclineState {
+    if current.thread != plan.thread { return .Send { thread: plan.thread.clone(), text: plan.text.clone() } }
+    continue_declines(plan, current)
+}
+
+pub fn begin_declines(input: ApprovalContext) -> DeclineState {
+    DeclinePlan.new(input).start(input)
+}
+
+pub fn DeclineState.command(state: DeclineState) -> Option<ServerCommand> {
+    let .Declining(plan) = state else { return .None }
+    let .Some(request_id) = plan.visible.get_cloned(plan.index) else { return .None }
+    .Some(ServerCommand {
+        environment_id: plan.thread.environment_id.clone(),
+        body: .AnswerRequest { thread_id: plan.thread.thread_id.clone(), request_id, decision: .Decline },
+    })
+}
+
+pub fn DeclineState.repeat_blocked(state: DeclineState) -> bool {
+    state is .Declining(_)
+}
+
+pub fn DeclineState.reply(state: DeclineState, id: str, failure: Option<str>,
+    current: ApprovalContext) -> DeclineState {
+    let .Declining(plan) = state else { return state.clone() }
+    if plan.visible.get_cloned(plan.index) != .Some(id.clone()) { return state.clone() }
+    if current.thread != plan.thread { return .LeftThread }
+    if failure is .Some(reason) { return .Blocked(.Failed(reason.clone())) }
+    let next = plan.clone()
+    next.index += 1
+    continue_declines(next, current)
+}

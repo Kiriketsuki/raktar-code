@@ -1,0 +1,188 @@
+namespace raktar_view
+
+priv fn test_timeline(status: raktar_messages.RunStatus) -> TimelineInput {
+    let run = test_run(1, status)
+    run.started_at = .Some(100)
+    if status is .Failed | .Completed | .Interrupted | .Cancelled { run.completed_at = .Some(1_000) }
+    TimelineInput {
+        key: test_key("a"), runs: [run], items: [test_message(1, .User, "begin")], now: 2_000,
+    }
+}
+
+test "an_ended_run_keeps_the_final_message_late_failures_notices_and_errors" {
+    let input = test_timeline(.Failed)
+    input.items.push(test_item(2, .Command, .Failed, "early"))
+    input.items.push(test_message(3, .Assistant, "first"))
+    input.items.push(test_message(4, .Assistant, "final"))
+    input.items.push(test_item(5, .Command, .Completed, "ok"))
+    input.items.push(test_item(6, .Command, .Failed, "late"))
+    input.items.push(test_item(7, .Command, .Cancelled, "declined"))
+    input.declined = ["i7"]
+    input.items.push(test_item(8, .Plan, .Running, "plan"))
+    input.items.push(test_item(9, .Notice, .Completed, "notice"))
+    input.items.push(test_item(10, .Error, .Failed, "safe reason"))
+    let projected = timeline(input)
+    let closed = projected.visible([])
+    assert closed.len() == 8
+    assert closed[1].kind is .RunFold(RunFold { duration_ms: 900, .. })
+    assert closed[2].item_id == "i4" && closed[3].item_id == "i6" && closed[4].item_id == "i7"
+    assert closed[5].kind is .Plan(_) && closed[6].kind is .Notice(_) && closed[7].kind is .Error { .. }
+    let open = projected.visible([.Run("r1")])
+    assert open.len() == 11 && open[2].item_id == "i2" && open[5].item_id == "i5"
+}
+
+test "a_run_without_a_final_answer_folds_failed_and_declined_calls_together" {
+    let input = test_timeline(.Completed)
+    input.items.push(test_item(2, .Request, .Completed, "answer"))
+    input.items.push(test_item(3, .Command, .Cancelled, "call"))
+    input.declined = ["i3"]
+    let projected = timeline(input)
+    assert projected.visible([]).len() == 2
+    let open = projected.visible([.Run("r1")])
+    assert open.len() == 3
+    assert open[2].kind is .Group(ToolGroup { count: 1, trailing: .Declined, .. })
+    assert projected.visible([.Run("r1"), .Group("i2")]).len() == 5
+}
+
+test "two_tools_fold_but_the_four_barriers_and_a_new_attempt_end_the_group" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "thought"))
+    input.items.push(test_item(3, .Command, .Completed, "first"))
+    input.items.push(test_item(4, .Request, .Waiting, "waiting"))
+    input.items.push(test_item(5, .Command, .Completed, "second"))
+    input.items.push(test_item(6, .Plan, .Running, "plan"))
+    input.items.push(test_item(7, .Command, .Completed, "third"))
+    input.items.push(test_item(8, .Error, .Failed, "failure"))
+    input.items.push(test_item(9, .Command, .Completed, "fourth"))
+    input.items.push(test_item(10, .Notice, .Completed, "notice"))
+    input.items.push(test_item(11, .Command, .Completed, "fifth"))
+    let other = test_item(12, .Command, .Completed, "another")
+    other.attempt_id = .Some("a2")
+    input.items.push(other)
+    let visible = timeline(input).visible([])
+    assert visible.len() == 12
+    assert visible[2].kind is .Group(ToolGroup { count: 1, .. }) && visible[3].kind is .Waiting(_)
+    assert visible[5].kind is .Plan(_) && visible[7].kind is .Error { .. } && visible[9].kind is .Notice(_)
+    assert visible[10].kind is .Tool(_) && visible[11].kind is .Tool(_)
+}
+
+test "tool_counts_ignore_thoughts_unless_the_group_has_only_thoughts" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "One. More."))
+    input.items.push(test_item(3, .Reasoning, .Completed, "Two. More."))
+    let thoughts = timeline(input).visible([])
+    assert thoughts[2].kind is .Group(ToolGroup { count: 2, thought: "Two.", .. })
+    input.items.push(test_item(4, .Request, .Completed, "done"))
+    let requests = timeline(input).visible([])
+    assert requests[2].kind is .Group(ToolGroup { count: 1, .. })
+    input.items.push(test_item(5, .Command, .Running, "active"))
+    let group = timeline(input).visible([])
+    assert group.len() == 3 && group[2].kind is .Group(ToolGroup {
+        count: 1, active_item: .Some("i5"), thought: "Two.", ..
+    })
+}
+
+test "interruption_folds_only_after_a_newer_run_is_presented" {
+    let input = test_timeline(.Interrupted)
+    input.runs[0].stopped_by = .Some(.Agent)
+    input.runs[0].stop_reason = .Some("Change course")
+    input.items.push(test_item(2, .Command, .Completed, "before"))
+    input.items.push(test_item(3, .Command, .Interrupted, "stop"))
+    let shown = timeline(input).visible([])
+    assert shown.len() == 3 && shown[1].kind is .Group(_)
+    assert shown[2].kind == .Interrupted { maker: .Agent, reason: .Some("Change course") }
+    input.runs.push(test_run(2, .Running))
+    let next = timeline(input).visible([])
+    assert next[1].kind is .RunFold(RunFold { interrupted: true, .. })
+    assert next[2].kind is .Interrupted { .. }
+}
+
+test "streaming_or_waiting_suppresses_activity_and_blank_duplicate_responses_disappear" {
+    let input = test_timeline(.Running)
+    let active = timeline(input).visible([])
+    assert active.len() == 3 && active[1].kind is .WorkTime(_) && active[2].kind is .Activity(.Working)
+    input.items.push(test_message(2, .Assistant, " "))
+    let empty = timeline(input).visible([])
+    assert empty[2].kind is .Message(MessageRow { empty_response: true, .. })
+    let streaming = test_message(3, .Assistant, "part")
+    streaming.body.streaming = .Some(true)
+    streaming.status = .Running
+    input.items.push(streaming)
+    let current = timeline(input).visible([])
+    assert current.len() == 3 && current[2].kind is .Message(MessageRow { streaming: true, .. })
+    input.items[2].body.streaming = .Some(false)
+    input.items[2].status = .Completed
+    input.items.push(test_item(4, .Request, .Waiting, "approve"))
+    let waiting = timeline(input).visible([])
+    assert waiting.len() == 4 && waiting[3].kind is .Waiting(_)
+}
+
+test "a_single_answer_without_intermediate_work_has_no_fold" {
+    let input = test_timeline(.Completed)
+    input.items.push(test_message(2, .Assistant, "final"))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 2 && rows[1].kind is .Message(MessageRow { can_copy: true, .. })
+}
+
+test "failed_tail_group_shows_an_activity_note_and_retains_its_failed_hint" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "Check. More"))
+    input.items.push(test_item(3, .Command, .Failed, "fail"))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 3 && rows[2].kind is .Group(ToolGroup {
+        trailing: .Failed, activity: .Some(.Working), ..
+    })
+    input.turn_ended = true
+    assert timeline(input).visible([])[2].kind is .Group(ToolGroup { activity: .None, .. })
+}
+
+test "a_steer_splits_ended_work_and_folds_the_superseded_attempt_on_its_own" {
+    let input = test_timeline(.Running)
+    input.attempts = [raktar_messages.AttemptRecord {
+        attempt_id: "a1", run_id: "r1", ordinal: 1, status: .Superseded, reason: .Initial,
+        provider_conversation_id: "conversation",
+    }]
+    input.items.push(test_item(2, .Command, .Completed, "before"))
+    input.items.push(test_item(3, .Command, .Interrupted, "cut"))
+    input.items.push(test_message(4, .User, "change"))
+    input.items.push(test_message(5, .User, "and again"))
+    let after = test_item(6, .Command, .Completed, "after")
+    after.attempt_id = .Some("a2")
+    input.items.push(after)
+    let final = test_message(7, .Assistant, "done")
+    final.attempt_id = .Some("a2")
+    input.items.push(final)
+    let running = timeline(input).visible([])
+    assert running[2].kind is .AttemptFold(_) && running[3].item_id == "i4"
+    input.runs[0].status = .Completed
+    input.runs[0].completed_at = .Some(1_000)
+    let ended = timeline(input)
+    let closed = ended.visible([])
+    assert closed.len() == 6 && closed[1].kind is .RunFold(_) && closed[4].kind is .RunFold(_)
+    assert closed[4].toggle == .Some(.Segment { run_id: "r1", message_id: "u5" })
+    assert closed[5].item_id == "i7"
+    assert ended.visible([.Run("r1")])[2].kind is .AttemptFold(_)
+    let open = ended.visible([.Run("r1"), .Attempt("a1")])
+    assert open[3].item_id == "i2" && open[4].item_id == "i3"
+    let second = ended.visible([.Segment { run_id: "r1", message_id: "u5" }])
+    assert second[5].item_id == "i6" && second[2].item_id == "i4"
+    input.runs[0].status = .Failed
+    for row in timeline(input).rows { assert !(row.kind is .AttemptFold(_)) }
+}
+
+test "optimistic_messages_leave_when_the_server_queues_or_commits_them" {
+    let input = test_timeline(.Completed)
+    let message = raktar_messages.QueuedMessage { message_id: "u2", text: "new", created_at: 200 }
+    input.optimistic = .Some(message.clone())
+    assert timeline(input).visible([]).len() == 2
+    let queued = test_run(2, .Queued)
+    queued.queued_message = .Some(message)
+    input.runs.push(queued)
+    assert timeline(input).visible([]).len() == 1
+    input.runs[1].status = .Completed
+    input.runs[1].queued_message = .None
+    let item = test_message(2, .User, "new")
+    item.run_id = .Some("r2")
+    input.items.push(item)
+    assert timeline(input).visible([]).len() == 2
+}

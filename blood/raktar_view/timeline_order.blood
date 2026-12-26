@@ -1,0 +1,34 @@
+namespace raktar_view
+
+priv struct StandaloneRows {
+    indices: Vec<u64> = [],
+    next: u64 = 0,
+}
+
+priv fn append_standalone(input: TimelineInput, mut standalone: StandaloneRows,
+    before: Option<u64>, mut output: Vec<TimelineRow>) -> () {
+    while standalone.next < standalone.indices.len() {
+        let index = standalone.indices[standalone.next]
+        let item = input.items[index]
+        if before is .Some(limit) && item.ordinal >= limit { break }
+        output.push(timeline_item(item, input))
+        standalone.next += 1
+    }
+}
+
+priv fn interleave_rows(input: TimelineInput, rows: Vec<TimelineRow>,
+    mut standalone: StandaloneRows) -> Vec<TimelineRow> {
+    // A standalone item breaks a group but never belongs to a run or attempt fold.
+    let output: Vec<TimelineRow> = []
+    for row in rows {
+        if row.ordinal.is_some() {
+            append_standalone(input, mut standalone, row.ordinal, mut output)
+            break
+        }
+    }
+    for row in rows {
+        if row.ordinal.is_some() { append_standalone(input, mut standalone, row.ordinal, mut output) }
+        output.push(row.clone())
+    }
+    output
+}

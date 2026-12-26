@@ -1,0 +1,92 @@
+namespace raktar_view
+
+pub const STOP_TIMEOUT_MS: i64 = 10_000
+
+@derive(Eq)
+pub enum StopState {
+    Idle,
+    Pending { target: RunKey, since: i64 },
+    Unanswered { target: RunKey, since: i64 },
+}
+
+@derive(Eq)
+pub struct StopUpdate {
+    pub state: StopState,
+    pub command: Option<ServerCommand> = .None,
+}
+
+pub fn StopState.observe(state: StopState, active: Option<RunKey>, now: i64) -> StopState {
+    let .Some(current) = active else { return .Idle }
+    match state {
+        .Idle => .Idle,
+        .Pending { target, since } | .Unanswered { target, since } => {
+            if current != target { return .Idle }
+            if now.saturating_sub(since) >= STOP_TIMEOUT_MS {
+                return .Unanswered { target: target.clone(), since }
+            }
+            state.clone()
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub struct StopLine {
+    pub elapsed_ms: i64,
+    pub unanswered: bool,
+    pub emergency: bool,
+}
+
+pub fn StopState.event(state: StopState, current: RunKey,
+    event: raktar_messages.DomainEvent, at: i64) -> StopState {
+    let notice = match event {
+        .StopRequested(value) | .StopUnanswered(value) | .EmergencyStopped(value) => value.clone(),
+        _ => return state.clone(),
+    }
+    if notice.thread_id != current.thread.thread_id || notice.run_id != .Some(current.run_id.clone()) {
+        return state.clone()
+    }
+    if event is .EmergencyStopped(_) { return .Idle }
+    if event is .StopRequested(_) { return .Pending { target: current.clone(), since: at } }
+    let since = match state {
+        .Pending { target, since } | .Unanswered { target, since } if target == current => since,
+        _ => at.saturating_sub(STOP_TIMEOUT_MS),
+    }
+    .Unanswered { target: current.clone(), since }
+}
+
+pub fn StopState.line(state: StopState, current: RunKey, machine: Environment, now: i64) -> Option<StopLine> {
+    let observed = state.observe(.Some(current.clone()), now)
+    let start = match observed {
+        .Idle => return .None,
+        .Pending { since, .. } | .Unanswered { since, .. } => since,
+    }
+    .Some(StopLine {
+        elapsed_ms: std.num.max(0i64, now.saturating_sub(start)), unanswered: observed is .Unanswered { .. },
+        emergency: observed.emergency(current, machine).is_some(),
+    })
+}
+
+pub fn StopState.request(state: StopState, target: RunKey, status: raktar_messages.ThreadStatus,
+    machine: Environment, now: i64) -> StopUpdate {
+    if !at_work(status) { return StopUpdate { state: .Idle } }
+    let observed = state.observe(.Some(target.clone()), now)
+    if observed is .Pending { .. } || !machine.can_operate() ||
+        target.thread.environment_id != machine.environment_id {
+        return StopUpdate { state: observed }
+    }
+    let command = ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .StopThread(target.thread.thread_id.clone()),
+    }
+    StopUpdate { state: .Pending { target: target.clone(), since: now }, command: .Some(command) }
+}
+
+pub fn StopState.emergency(state: StopState, current: RunKey, machine: Environment) -> Option<ServerCommand> {
+    let .Unanswered { target, .. } = state else { return .None }
+    if target != current || machine.environment_id != target.thread.environment_id ||
+        !machine.can_operate() { return .None }
+    .Some(ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .EmergencyStop { thread_id: target.thread.thread_id.clone(), run_id: .Some(target.run_id.clone()) },
+    })
+}

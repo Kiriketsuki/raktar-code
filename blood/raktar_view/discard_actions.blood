@@ -1,0 +1,48 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct DiscardUpdate {
+    pub history: RouteHistory,
+    pub buffer: DiscardUndoBuffer,
+    pub write: ViewIntent,
+}
+
+@derive(Eq)
+pub struct RestoreUpdate {
+    pub history: RouteHistory,
+    pub buffer: DiscardUndoBuffer,
+    pub conflicts: Vec<ComposerKey>,
+    pub writes: Vec<ViewIntent>,
+}
+
+pub fn DiscardUndoBuffer.advance(buffer: DiscardUndoBuffer, now: i64) -> DiscardUndoBuffer {
+    if now >= buffer.expires_at { return DiscardUndoBuffer {} }
+    buffer.clone()
+}
+
+pub fn DiscardUndoBuffer.remove(buffer: DiscardUndoBuffer, content: ComposerContent,
+    history: RouteHistory, now: i64) -> DiscardUpdate {
+    let next = history.clone()
+    let change: DeviceChange = match content {
+        .Draft(draft) => {
+            if history.current() == .Draft(draft.draft_id.clone()) { next = history.replace(.Home) }
+            .RemoveDraft(draft.draft_id.clone())
+        },
+        .Thread(thread) => .SaveThreadText(ThreadText { key: thread.key.clone(), text: "" }),
+    }
+    DiscardUpdate { history: next, buffer: buffer.discard(content, now), write: .Persist(change) }
+}
+
+pub fn DiscardUndoBuffer.restore(buffer: DiscardUndoBuffer, current: Vec<ComposerContent>,
+    history: RouteHistory, now: i64) -> RestoreUpdate {
+    let result = buffer.undo(current, now)
+    let writes: Vec<ViewIntent> = []
+    for content in result.restored {
+        let change: DeviceChange = match content {
+            .Draft(draft) => .SaveDraft(draft.clone()),
+            .Thread(thread) => .SaveThreadText(thread.clone()),
+        }
+        writes.push(.Persist(change))
+    }
+    RestoreUpdate { history: history.clone(), buffer: DiscardUndoBuffer {}, conflicts: result.conflicts, writes }
+}

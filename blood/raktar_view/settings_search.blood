@@ -1,0 +1,57 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct SettingEntry {
+    pub page: SettingsPage,
+    pub anchor: str,
+    pub name: str,
+    pub description: str,
+}
+
+pub fn SettingsPage.name(page: SettingsPage) -> str {
+    match page {
+        .Basic => "Basic preferences",
+        .Look => "Look settings",
+        .Composer => "Composer preferences",
+        .KeyboardBindings => "Keyboard bindings",
+        .Providers => "Providers",
+        .Environments => "Environments",
+        .Access => "Access",
+    }
+}
+
+priv fn setting(page: SettingsPage, anchor: str, name: str, description: str) -> SettingEntry {
+    SettingEntry { page, anchor: anchor.clone(), name: name.clone(), description: description.clone() }
+}
+
+pub fn settings_index(remote: bool) -> Vec<SettingEntry> {
+    let entries: Vec<SettingEntry> = [
+        setting(.Basic, "language", "Interface language", "Use English or the system language."),
+        setting(.Basic, "clock", "Clock format", "Use a 12 hour or 24 hour clock, or follow the system."),
+        setting(.Basic, "delete", "Confirm deletion", "Ask before deleting a thread."),
+        setting(.Basic, "defaults", "Restore device defaults", "Reset the preferences on this device."),
+        setting(.Look, "appearance", "Appearance", "Use the light or dark theme, or follow the system."),
+        setting(.Composer, "send", "Send shortcut", "Set when Enter sends a message or inserts a line break."),
+        setting(.KeyboardBindings, "new_thread", "New thread", "Record or reset a keyboard shortcut."),
+        setting(.Providers, "agent", "Local agent", "Enable the agent and check its status."),
+        setting(.Providers, "name", "Display name", "Change the name of the agent."),
+        setting(.Providers, "program", "Executable", "Set the program that starts the agent."),
+        setting(.Providers, "arguments", "Arguments", "Choose launch arguments in order."),
+        setting(.Providers, "variables", "Environment variables", "Set values for the agent."),
+    ]
+    if remote {
+        entries.push(setting(.Environments, "machines", "Environment list", "Add a machine or manage its routes."))
+        entries.push(setting(.Access, "network", "Network exposure", "Choose network or loopback mode."))
+        entries.push(setting(.Access, "sessions", "Access sessions", "Create invitations and revoke sessions."))
+    }
+    entries
+}
+
+pub fn settings_search(entries: Vec<SettingEntry>, query: str) -> Vec<SettingEntry> {
+    let result: Vec<SettingEntry> = []
+    for entry in entries {
+        if matches_text(entry.page.name(), query) || matches_text(entry.name, query) ||
+            matches_text(entry.description, query) { result.push(entry.clone()) }
+    }
+    result
+}

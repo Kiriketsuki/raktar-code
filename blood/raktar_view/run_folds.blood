@@ -1,0 +1,143 @@
+namespace raktar_view
+
+priv fn final_answer(rows: Vec<TimelineRow>) -> Option<u64> {
+    let final: Option<u64> = .None
+    for i in 0..rows.len() {
+        if rows[i].kind is .Message(MessageRow { role: .Assistant, .. }) { final = .Some(i) }
+    }
+    final
+}
+
+priv fn late_failure(row: TimelineRow) -> bool {
+    if row.status is .Failed { return true }
+    if row.kind is .Tool(tool) { return tool.state is .Failed | .Declined }
+    false
+}
+
+priv fn keep_visible(row: TimelineRow, index: u64, final: Option<u64>) -> bool {
+    if person_message(row) || row.kind is .Notice(_) | .Error { .. } | .Waiting(_) { return true }
+    if final is .Some(at) {
+        if index == at { return true }
+        if index > at {
+            return late_failure(row) || (row.kind is .Plan(_) && row.status is .Running)
+        }
+    }
+    false
+}
+
+priv fn foldable_run(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>, presented: bool) -> bool {
+    if run.status is .Interrupted && presented { return false }
+    if !(run.status is .Completed | .Cancelled | .Failed | .Interrupted) { return false }
+    for row in rows {
+        if row.kind is .Message(MessageRow { streaming: true, .. }) { return false }
+    }
+    true
+}
+
+@derive(Eq)
+priv struct FoldSection {
+    key: FoldKey,
+    insert_at: u64,
+    start: i64,
+    end: i64,
+    hidden: bool = false,
+}
+
+priv fn sections(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>, final: Option<u64>) -> Vec<FoldSection> {
+    let start = run.started_at ?? run.requested_at
+    let result: Vec<FoldSection> = [FoldSection {
+        key: .Run(run.run_id.clone()), insert_at: 0, start, end: run.completed_at ?? start,
+    }]
+    let has_work = false
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.kind is .Message(message) && message.role is .User {
+            if !has_work {
+                if i == 0 { result[0].insert_at = 1 }
+                continue
+            }
+            let key = FoldKey.Segment { run_id: run.run_id.clone(), message_id: message.message_id.clone() }
+            let section = FoldSection { key, insert_at: i + 1, start: row.at, end: row.at }
+            if i > 0 && person_message(rows[i - 1]) {
+                let previous = result.len() - 1
+                result[previous] = section
+            } else { result.push(section) }
+            continue
+        }
+        if !(row.kind is .Notice(_)) { has_work = true }
+        let index = result.len() - 1
+        if index > 0 { result[index].end = std.num.max(result[index].end, row.at) }
+        if !keep_visible(row, i, final) {
+            result[index].hidden = true
+            result[0].hidden = true
+        }
+    }
+    let last = result.len() - 1
+    if last > 0 && run.status is .Interrupted && run.completed_at is .Some(end) { result[last].end = end }
+    result
+}
+
+priv fn fold_header(run: raktar_messages.RunRecord, section: FoldSection) -> TimelineRow {
+    let duration_ms = std.num.max(0i64, section.end.saturating_sub(section.start))
+    let interrupted = run.status is .Interrupted && section.key is .Run(_)
+    TimelineRow {
+        run_id: run.run_id.clone(), at: section.start, kind: .RunFold(RunFold { duration_ms, interrupted }),
+        toggle: .Some(section.key.clone()),
+    }
+}
+
+priv fn fold_ended(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>,
+    final: Option<u64>) -> Vec<TimelineRow> {
+    let parts = sections(run, rows, final)
+    let result: Vec<TimelineRow> = []
+    let section: u64 = 0
+    for i in 0..rows.len() {
+        if section + 1 < parts.len() && parts[section + 1].insert_at == i { section += 1 }
+        let part = parts[section]
+        if part.insert_at == i && part.hidden { result.push(fold_header(run, part)) }
+        let row = rows[i].clone()
+        if !keep_visible(row, i, final) { row.parents.push(part.key.clone()) }
+        result.push(row)
+    }
+    result
+}
+
+priv fn superseded_ids(run: raktar_messages.RunRecord, input: TimelineInput) -> Vec<str> {
+    let ids: Vec<str> = []
+    if run.status is .Failed { return ids }
+    for attempt in input.attempts {
+        if attempt.run_id == run.run_id && attempt.status is .Superseded { ids.push(attempt.attempt_id.clone()) }
+    }
+    ids
+}
+
+priv fn fold_attempts(rows: Vec<TimelineRow>, superseded: Vec<str>) -> Vec<TimelineRow> {
+    let result: Vec<TimelineRow> = []
+    let seen = Set.new<str>()
+    for source in rows {
+        let row = source.clone()
+        if superseded.contains(row.attempt_id) && !person_message(row) && !(row.kind is .Notice(_)) {
+            let key = FoldKey.Attempt(row.attempt_id.clone())
+            if seen.insert(row.attempt_id.clone()) {
+                result.push(TimelineRow {
+                    kind: .AttemptFold(row.attempt_id.clone()), toggle: .Some(key.clone()), at: row.at,
+                    run_id: row.run_id.clone(), parents: row.parents.clone(),
+                })
+            }
+            row.parents.push(key)
+            // Opening cut work must expose its commands directly.
+            row.separate = true
+        }
+        result.push(row)
+    }
+    result
+}
+
+priv fn interruption(run: raktar_messages.RunRecord) -> TimelineRow {
+    let maker = run.stopped_by ?? raktar_messages.StopMaker.Person
+    let reason: Option<str> = if maker is .Agent { run.stop_reason.clone() } else { .None }
+    TimelineRow {
+        run_id: run.run_id.clone(), at: run.completed_at ?? run.requested_at,
+        kind: .Interrupted { maker, reason },
+    }
+}

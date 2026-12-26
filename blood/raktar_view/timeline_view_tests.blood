@@ -1,0 +1,78 @@
+namespace raktar_view
+
+test "a_remote_stop_shows_the_pending_line_and_only_the_matching_run_can_end_it" {
+    let local = test_environment("local")
+    let key = RunKey { thread: test_key("a"), run_id: "r" }
+    let notice = raktar_messages.StopNotice { thread_id: "a", run_id: .Some("r"), stopped_by: .Agent }
+    let state = StopState.Idle.event(key, .StopRequested(notice.clone()), 100)
+    assert state.line(key, local, 9_999) == .Some(StopLine { elapsed_ms: 9_899, unanswered: false, emergency: false })
+    let late = state.event(key, .StopUnanswered(notice.clone()), 10_100)
+    assert late.line(key, local, 10_101) == .Some(StopLine { elapsed_ms: 10_001, unanswered: true, emergency: true })
+    local.scopes = .None
+    assert late.line(key, local, 10_101) is .Some(StopLine { unanswered: true, emergency: false, .. })
+    assert late.event(key, .EmergencyStopped(notice.clone()), 10_102) is .Idle
+    notice.run_id = .Some("other")
+    assert late.event(key, .EmergencyStopped(notice), 10_102) == late
+    assert late.line(RunKey { thread: test_key("b"), run_id: "r" }, local, 10_103) is .None
+}
+
+test "changed_file_controls_show_safe_names_and_send_the_original_path_inside_the_app" {
+    let item = test_item(1, .FileChange, .Completed, "edit")
+    let mark = std.text.from_scalar(0x202e)
+    let path = "a${mark}b.txt"
+    item.body.changed_files = [path.clone(), "second"]
+    let controls = changed_files(test_key("a"), item)
+    assert controls.len() == 2 && controls[0].name.plain() == "aU+202Eb.txt"
+    assert controls[0].intent == .OpenDiff { key: test_key("a"), path }
+    assert changed_files(test_key("other"), item).is_empty()
+    item.item_type = .Command
+    assert changed_files(test_key("a"), item).is_empty()
+}
+
+test "timeline_width_and_person_message_height_have_independent_thresholds" {
+    assert timeline_layout(1_200, 1_100).width == 736
+    assert timeline_layout(640, 640).width == 544
+    let narrow = timeline_layout(639, 524)
+    assert narrow.width == 500 && narrow.user_width == 400 && narrow.left == 12
+    assert timeline_layout(10, 10).width == 0
+    assert message_height(351, false) == 351
+    assert message_height(352, false) == 176
+    assert message_height(352, true) == 352
+}
+
+test "timeline_navigation_yields_to_scrollable_text_and_loads_older_pages_before_home" {
+    let input = TimelineKeys { composer_focused: true, empty: true }
+    assert timeline_scroll(.Home, input, .Hidden) is .Start
+    assert timeline_scroll(.Home, input, .Ready { token: "p", generation: 2 }) is .LoadOlder
+    assert timeline_scroll(.Home, input, .Loading { token: "p", generation: 2 }) is .Ignore
+    assert timeline_scroll(.End, input, .Hidden) is .End
+    input.empty = false
+    assert timeline_scroll(.End, input, .Hidden) is .Ignore
+    input.can_scroll_up = true
+    assert timeline_scroll(.PageUp, input, .Hidden) is .Ignore
+    assert timeline_scroll(.PageDown, input, .Hidden) == .Page { up: false, fast: false }
+    input.held_ms = 800
+    assert timeline_scroll(.PageDown, input, .Hidden) == .Page { up: false, fast: true }
+    input.composing = true
+    assert timeline_scroll(.PageDown, input, .Hidden) is .Ignore
+}
+
+test "a_declined_or_failed_thread_read_opens_the_known_target_only_after_the_read_ends" {
+    let machine = test_catalog("local")
+    let key = test_key("a")
+    let live = thread_read(key, "Read thread", .Running, [machine.clone()])
+    assert live.title == "Thread a" && live.intent is .None
+    let denied = thread_read(key, "Read thread", .Declined, [machine])
+    assert denied.state == .Declined && denied.intent is .Some(.Navigate { .. })
+    let missing = thread_read(key, "Read thread", .Failed, [])
+    assert missing.title == "Read thread" && missing.intent is .None
+}
+
+test "digits_around_a_joiner_do_not_hide_it_as_an_emoji" {
+    let joiner = std.text.from_scalar(0x200d)
+    assert safe_text("1${joiner}2").plain() == "1U+200D2"
+    let selector = std.text.from_scalar(0xfe0f)
+    let keycap = std.text.from_scalar(0x20e3)
+    let sequence = "1$selector$keycap"
+    assert safe_text(sequence).plain() == sequence
+}

@@ -1,0 +1,90 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ModelChoice {
+    pub provider_id: str,
+    pub model_id: str,
+}
+
+@derive(Eq)
+pub enum DraftPhase {
+    Saved,
+    Promoting { thread_id: str, message_id: str, command_id: str },
+}
+
+@derive(Eq)
+pub struct Draft {
+    pub draft_id: str,
+    pub project: ProjectKey,
+    pub text: str,
+    pub created_at: i64,
+    pub choice: Option<ModelChoice> = .None,
+    pub chosen_by_person: bool = false,
+    pub permission_mode: raktar_messages.PermissionMode = .Unrestricted,
+    pub phase: DraftPhase = .Saved,
+}
+
+@derive(Eq)
+pub struct DraftSnapshot {
+    pub draft_id: str,
+    pub text: str,
+}
+
+@derive(Eq)
+pub struct ThreadText {
+    pub key: ThreadKey,
+    pub text: str,
+}
+
+@derive(Eq)
+pub struct DraftRow {
+    pub draft_id: str,
+    pub project: str,
+    pub preview: str,
+    pub created_at: i64,
+    pub speech: str,
+}
+
+priv fn draft_project_name(key: ProjectKey, entries: Vec<ProjectEntry>) -> str {
+    for entry in entries {
+        if entry.key == key { return entry.title.clone() }
+    }
+    ""
+}
+
+priv fn first_line(text: str) -> str {
+    let trimmed = raktar_messages.trim_text(text)
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '\r' || trimmed.byte(i) == '\n' {
+            return raktar_messages.trim_text(trimmed[0..i])
+        }
+    }
+    trimmed
+}
+
+pub fn draft_rows(drafts: Vec<Draft>, projects: Vec<ProjectEntry>,
+    snapshot: Option<DraftSnapshot>) -> Vec<DraftRow> {
+    let rows: Vec<DraftRow> = []
+    for draft in drafts {
+        if draft.phase != .Saved { continue }
+        let preview = match snapshot {
+            .Some(open) if open.draft_id == draft.draft_id => first_line(open.text),
+            _ => first_line(draft.text),
+        }
+        if preview.is_empty() { continue }
+        let project = draft_project_name(draft.project, projects)
+        let speech = "Draft, $preview, $project"
+        rows.push(DraftRow { draft_id: draft.draft_id.clone(), project, preview, created_at: draft.created_at, speech })
+    }
+    rows.sort_by { a, b => b.created_at.cmp(a.created_at) }
+    rows
+}
+
+pub fn empty_draft(drafts: Vec<Draft>, project: ProjectKey) -> Option<Draft> {
+    for draft in drafts {
+        if draft.project == project && draft.phase is .Saved && raktar_messages.trim_text(draft.text).is_empty() {
+            return .Some(draft.clone())
+        }
+    }
+    .None
+}

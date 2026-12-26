@@ -1,0 +1,121 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum RevokeControl { Hidden, Disabled, Enabled, Busy }
+
+priv fn revoke_control(machine: Environment, busy: bool) -> RevokeControl {
+    if !machine.has_scope(SESSIONS_MANAGE) || machine.connection != .Connected { return .Disabled }
+    if busy { return .Busy }
+    .Enabled
+}
+
+@derive(Eq)
+pub struct InvitationRecord {
+    pub id: str,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub label: str = "",
+    pub scopes: Vec<str> = [],
+    pub spent: bool = false,
+    pub revoked: bool = false,
+    pub revoking: bool = false,
+}
+
+@derive(Eq)
+pub struct InvitationRow {
+    pub environment_id: str,
+    pub id: str,
+    pub title: str,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub remaining_ms: i64,
+    pub scopes: Vec<str>,
+    pub revoke: RevokeControl,
+}
+
+pub fn invitation_rows(data: Vec<InvitationRecord>, machine: Environment, now: i64) -> Vec<InvitationRow> {
+    let rows: Vec<InvitationRow> = []
+    if !machine.has_scope(SESSIONS_READ) { return rows }
+    for entry in data {
+        if entry.spent || entry.revoked || entry.expires_at <= now { continue }
+        let label = raktar_messages.trim_text(entry.label)
+        rows.push(InvitationRow {
+            environment_id: machine.environment_id.clone(),
+            id: entry.id.clone(), title: if label.is_empty() { "Invitation" } else { label },
+            created_at: entry.created_at, expires_at: entry.expires_at,
+            remaining_ms: entry.expires_at.saturating_sub(now),
+            scopes: entry.scopes.clone(), revoke: revoke_control(machine, entry.revoking),
+        })
+    }
+    rows.sort_by { a, b =>
+        if a.created_at != b.created_at { b.created_at.cmp(a.created_at) } else { std.text.cmp(a.id, b.id) }
+    }
+    rows
+}
+
+@derive(Eq)
+pub struct SessionRecord {
+    pub id: str,
+    pub issued_at: i64,
+    pub kind: str,
+    pub os: str = "",
+    pub ip: Option<str> = .None,
+    pub label: str = "",
+    pub scopes: Vec<str> = [],
+    pub current: bool = false,
+    pub connected: bool = false,
+    pub last_connected: Option<i64> = .None,
+    pub revoking: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum SessionStatus { Connected(Option<i64>), LastConnected(i64), NeverConnected }
+
+@derive(Eq)
+pub struct SessionRow {
+    pub environment_id: str,
+    pub id: str,
+    pub title: str,
+    pub record: SessionRecord,
+    pub status: SessionStatus,
+    pub revoke: RevokeControl,
+}
+
+priv fn session_title(record: SessionRecord) -> str {
+    let label = raktar_messages.trim_text(record.label)
+    if !label.is_empty() { return label }
+    if !record.os.is_empty() { return record.os.clone() }
+    record.kind.clone()
+}
+
+priv fn session_status(record: SessionRecord, now: i64) -> SessionStatus {
+    let live = record.current || record.connected
+    if record.last_connected is .Some(at) {
+        if live { return .Connected(.Some(std.num.max(0i64, now.saturating_sub(at)))) }
+        return .LastConnected(at)
+    }
+    if live { return .Connected(.None) }
+    .NeverConnected
+}
+
+priv fn session_order(a: SessionRecord, b: SessionRecord) -> Ordering {
+    if a.current != b.current { return if a.current { .Less } else { .Greater } }
+    if a.connected != b.connected { return if a.connected { .Less } else { .Greater } }
+    if a.issued_at != b.issued_at { return b.issued_at.cmp(a.issued_at) }
+    std.text.cmp(a.id, b.id)
+}
+
+pub fn session_rows(records: Vec<SessionRecord>, machine: Environment, now: i64) -> Vec<SessionRow> {
+    let rows: Vec<SessionRow> = []
+    if !machine.has_scope(SESSIONS_READ) { return rows }
+    for record in records {
+        let revoke: RevokeControl = if record.current { .Hidden } else { revoke_control(machine, record.revoking) }
+        rows.push(SessionRow {
+            environment_id: machine.environment_id.clone(),
+            id: record.id.clone(), title: session_title(record), record: record.clone(),
+            status: session_status(record, now), revoke,
+        })
+    }
+    rows.sort_by { a, b => session_order(a.record, b.record) }
+    rows
+}

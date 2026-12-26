@@ -1,0 +1,150 @@
+namespace raktar_view
+
+pub const SETTINGS_FULL_WIDTH: u64 = 640
+pub const SETTINGS_COMPACT_WIDTH: u64 = 768
+pub const SETTINGS_WIDE_WIDTH: u64 = 1_024
+pub const SETTINGS_MAX_WIDTH: u64 = 1_280
+pub const SETTINGS_MAX_HEIGHT: u64 = 960
+pub const SETTINGS_NAV_WIDTH: u64 = 240
+pub const SETTINGS_STRIP_WIDTH: u64 = 56
+priv const SETTINGS_MARGIN: u64 = 24
+priv const SETTINGS_WIDE_MARGIN: u64 = 40
+
+@derive(Copy, Eq)
+pub enum SettingsPage { Basic, Look, Composer, KeyboardBindings, Providers, Environments, Access }
+
+@derive(Eq)
+pub struct NavigationGroup {
+    pub heading: str,
+    pub heading_visible: bool = true,
+    pub pages: Vec<SettingsPage>,
+}
+
+pub fn settings_navigation(remote: bool) -> Vec<NavigationGroup> {
+    let groups: Vec<NavigationGroup> = [
+        NavigationGroup {
+            heading: "Preferences", heading_visible: false, pages: [.Basic, .Look, .Composer, .KeyboardBindings],
+        },
+        NavigationGroup { heading: "Agents", pages: [.Providers] },
+    ]
+    if remote { groups.push(NavigationGroup { heading: "Connections", pages: [.Environments, .Access] }) }
+    groups
+}
+
+@derive(Copy, Eq)
+pub struct SettingsLayout {
+    pub width: u64,
+    pub height: u64,
+    pub full: bool,
+    pub navigation: u64,
+}
+
+pub fn settings_layout(width: u64, height: u64, button_strip: u64) -> SettingsLayout {
+    let full = width < SETTINGS_FULL_WIDTH
+    let margin = if width < SETTINGS_WIDE_WIDTH { SETTINGS_MARGIN } else { SETTINGS_WIDE_MARGIN }
+    let navigation = if width < SETTINGS_COMPACT_WIDTH { SETTINGS_STRIP_WIDTH } else { SETTINGS_NAV_WIDTH }
+    let available = height.saturating_sub(button_strip)
+    if full { return SettingsLayout { width, height: available, full, navigation } }
+    SettingsLayout {
+        width: std.num.min(SETTINGS_MAX_WIDTH, width.saturating_sub(2 * margin)),
+        height: std.num.min(SETTINGS_MAX_HEIGHT, available.saturating_sub(2 * margin)),
+        full, navigation,
+    }
+}
+
+@derive(Eq)
+pub enum SettingsTarget { AllEnvironments, One(str) }
+
+@derive(Eq)
+pub struct SettingsModal {
+    pub open: bool = true,
+    pub page: SettingsPage = .Basic,
+    pub anchor: str = "",
+    pub query: str = "",
+    pub search_overlay: bool = false,
+    pub selected: Option<SettingsTarget> = .None,
+}
+
+pub fn SettingsModal.new() -> SettingsModal {
+    SettingsModal {}
+}
+
+pub fn SettingsModal.providers(environment_id: str) -> SettingsModal {
+    SettingsModal { page: .Providers, selected: .Some(.One(environment_id.clone())) }
+}
+
+pub fn SettingsModal.target(modal: SettingsModal, page: SettingsPage, local: str) -> SettingsTarget {
+    if modal.selected is .Some(.One(id)) { return .One(id.clone()) }
+    if page is .KeyboardBindings { return .AllEnvironments }
+    .One(local.clone())
+}
+
+pub fn SettingsModal.select(modal: SettingsModal, setting: SettingEntry) -> SettingsModal {
+    let next = modal.clone()
+    next.page = setting.page
+    next.anchor = setting.anchor.clone()
+    if next.search_overlay {
+        next.search_overlay = false
+        next.query = ""
+    }
+    next
+}
+
+pub fn SettingsModal.close(modal: SettingsModal) -> SettingsModal {
+    SettingsModal { open: false, page: modal.page }
+}
+
+@derive(Eq)
+pub struct EnvironmentChoice {
+    pub target: SettingsTarget,
+    pub name: str,
+    pub offline: bool = false,
+}
+
+priv fn ordered_environments(machines: Vec<Environment>) -> Vec<Environment> {
+    let ordered: Vec<Environment> = []
+    for pinned in [true, false] {
+        for local in [true, false] {
+            for machine in machines {
+                if machine.pinned == pinned && machine.local == local { ordered.push(machine.clone()) }
+            }
+        }
+    }
+    ordered
+}
+
+pub fn settings_environments(page: SettingsPage, machines: Vec<Environment>) -> Vec<EnvironmentChoice> {
+    let options: Vec<EnvironmentChoice> = []
+    if page is .KeyboardBindings {
+        options.push(EnvironmentChoice { target: .AllEnvironments, name: "All environments" })
+    } else if page != .Providers && page != .Access { return options }
+    for machine in ordered_environments(machines) {
+        if page is .Access && machine.connection is .Off && !machine.local { continue }
+        options.push(EnvironmentChoice {
+            target: .One(machine.environment_id.clone()), name: machine.display_name.clone(),
+            offline: machine.connection != .Connected,
+        })
+    }
+    options
+}
+
+@derive(Eq)
+pub struct BindingTargets {
+    pub display: Option<str> = .None,
+    pub editable: bool = true,
+    pub destinations: Vec<str> = [],
+}
+
+pub fn binding_targets(target: SettingsTarget, machines: Vec<Environment>) -> BindingTargets {
+    let result = BindingTargets {}
+    for machine in ordered_environments(machines) {
+        if target is .One(id) && machine.environment_id != id { continue }
+        if machine.connection != .Connected { continue }
+        if machine.local || result.display is .None { result.display = .Some(machine.environment_id.clone()) }
+        result.destinations.push(machine.environment_id.clone())
+        if !machine.has_scope(SETTINGS_UPDATE) { result.editable = false }
+    }
+    if result.destinations.is_empty() { result.editable = false }
+    if !result.editable { result.destinations = [] }
+    result
+}

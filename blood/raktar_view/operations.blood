@@ -1,0 +1,90 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ServerCommand {
+    pub environment_id: str,
+    pub body: raktar_messages.CommandBody,
+}
+
+@derive(Eq)
+pub struct RunKey {
+    pub thread: ThreadKey,
+    pub run_id: str,
+}
+
+priv fn active_run(run: raktar_messages.RunRecord) -> bool {
+    run.status is .Preparing | .Starting | .Running
+}
+
+priv fn earlier_outlives(run: raktar_messages.RunRecord, runs: Vec<raktar_messages.RunRecord>,
+    hidden: Vec<str>) -> bool {
+    if run.status != .Cancelled || run.started_at is .Some(_) { return false }
+    for older in runs {
+        if older.thread_id != run.thread_id || older.ordinal >= run.ordinal ||
+            older.status is .Queued || hidden.contains(older.run_id) { continue }
+        if older.completed_at is .None { return true }
+        if older.completed_at is .Some(ended) && run.completed_at is .Some(cancelled) &&
+            ended >= cancelled { return true }
+    }
+    false
+}
+
+pub fn presented_run(thread_id: str, runs: Vec<raktar_messages.RunRecord>,
+    hidden: Vec<str>) -> Option<raktar_messages.RunRecord> {
+    let best: Option<u64> = .None
+    for i in 0..runs.len() {
+        let run = runs[i]
+        if run.thread_id != thread_id || hidden.contains(run.run_id) { continue }
+        if best is .Some(prior) && runs[prior].ordinal >= run.ordinal { continue }
+        if run.status is .Queued && run.on_hold { continue }
+        if !earlier_outlives(run, runs, hidden) { best = .Some(i) }
+    }
+    if best is .Some(index) { return .Some(runs[index].clone()) }
+    .None
+}
+
+pub fn thread_status(presented: Option<raktar_messages.RunRecord>) -> raktar_messages.ThreadStatus {
+    let .Some(run) = presented else { return .Idle }
+    match run.status {
+        .Queued => .Queued,
+        .Preparing => .Preparing,
+        .Starting => .Starting,
+        .Running => .Running,
+        .Completed => .Completed,
+        .Interrupted => .Interrupted,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+    }
+}
+
+pub fn at_work(status: raktar_messages.ThreadStatus) -> bool {
+    status is .Queued | .Preparing | .Starting | .Running
+}
+
+@derive(Copy, Eq)
+pub enum Unread { None, CompletionUnread, FailureUnread }
+
+pub fn unread(status: raktar_messages.ThreadStatus, finished: Option<i64>,
+    last_visit: Option<i64>) -> Unread {
+    let .Some(at) = finished else { return .None }
+    if last_visit is .Some(visit) && visit >= at { return .None }
+    if status is .Failed { return .FailureUnread }
+    if status is .Completed && last_visit is .Some(_) { return .CompletionUnread }
+    .None
+}
+
+@derive(Eq)
+pub struct FailureDismissals {
+    pub dismissed: Vec<RunKey> = [],
+}
+
+pub fn FailureDismissals.dismiss(state: FailureDismissals, target: RunKey) -> FailureDismissals {
+    let next = state.clone()
+    if !next.dismissed.contains(target) { next.dismissed.push(target.clone()) }
+    next
+}
+
+pub fn FailureDismissals.show(state: FailureDismissals, target: RunKey,
+    status: raktar_messages.ThreadStatus) -> bool {
+    status is .Failed && !state.dismissed.contains(target)
+}

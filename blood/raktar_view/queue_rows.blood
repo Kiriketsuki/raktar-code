@@ -1,0 +1,40 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct QueueRow {
+    pub target: RunKey,
+    pub message_id: str,
+    pub text: str,
+    pub agent: Option<AgentMessage>,
+    pub editing: bool,
+}
+
+pub fn QueueRow.sender_control(row: QueueRow, hover_or_focus: bool) -> Option<ThreadKey> {
+    let .Some(sender) = row.agent else { return .None }
+    if hover_or_focus || sender.expanded { return sender.target.clone() }
+    .None
+}
+
+pub fn queue_rows(key: ThreadKey, runs: Vec<raktar_messages.RunRecord>,
+    catalogs: Vec<Catalog>, edit: Option<QueueEdit>) -> Vec<QueueRow> {
+    let order: Vec<u64> = []
+    for i in 0..runs.len() {
+        if runs[i].thread_id == key.thread_id && runs[i].status is .Queued { order.push(i) }
+    }
+    order.sort_by { a, b => runs[a].ordinal.cmp(runs[b].ordinal) }
+    let rows: Vec<QueueRow> = []
+    for index in order {
+        let run = runs[index]
+        let .Some(message) = run.queued_message else { continue }
+        let agent: Option<AgentMessage> = .None
+        if message.maker is .Agent {
+            agent = .Some(sender_message(message.sending_thread_id, message.text, key.environment_id, catalogs))
+        }
+        let target = RunKey { thread: key.clone(), run_id: run.run_id.clone() }
+        let editing = edit is .Some(active) && active.target == target
+        rows.push(QueueRow {
+            target, message_id: message.message_id.clone(), text: message.text.clone(), agent, editing,
+        })
+    }
+    rows
+}

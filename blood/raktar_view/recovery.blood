@@ -1,0 +1,49 @@
+namespace raktar_view
+
+pub fn Draft.recover(draft: Draft, catalog: Catalog) -> Option<ViewIntent> {
+    let .Promoting { thread_id, .. } = draft.phase else { return .None }
+    if !catalog.live || catalog.environment.environment_id != draft.project.environment_id { return .None }
+    for thread in catalog.threads {
+        if thread.record.thread_id == thread_id { return .Some(.Persist(.RemoveDraft(draft.draft_id.clone()))) }
+    }
+    let restored = draft.clone()
+    restored.phase = .Saved
+    .Some(.Persist(.SaveDraft(restored)))
+}
+
+@derive(Eq)
+pub struct PendingText {
+    pub key: ThreadKey,
+    pub message_id: str,
+    pub text: str,
+}
+
+@derive(Eq)
+pub enum TextRecovery {
+    Waiting,
+    Remove(ViewIntent),
+    Restore(ThreadText),
+    OfferCopy(Notice),
+}
+
+pub fn PendingText.persist(pending: PendingText) -> ViewIntent {
+    let composer = ThreadText { key: pending.key.clone(), text: pending.text.clone() }
+    .Persist(.SavePendingText { message_id: pending.message_id.clone(), composer })
+}
+
+pub fn PendingText.remove(pending: PendingText) -> ViewIntent {
+    .Persist(.RemovePendingText { key: pending.key.clone(), message_id: pending.message_id.clone() })
+}
+
+@derive(Copy, Eq)
+pub enum MessageEvidence { Waiting, Accepted, Missing }
+
+pub fn PendingText.recover(pending: PendingText, key: ThreadKey, evidence: MessageEvidence, current: str) -> TextRecovery {
+    if pending.key != key || evidence is .Waiting { return .Waiting }
+    if evidence is .Accepted { return .Remove(pending.remove()) }
+    if current.is_empty() { return .Restore(ThreadText { key: key.clone(), text: pending.text.clone() }) }
+    .OfferCopy(Notice {
+        id: pending.message_id.clone(), message: "The message was not sent. Copy the earlier text.",
+        persistent: true, copy: .UnsentText(pending.text.clone()),
+    })
+}

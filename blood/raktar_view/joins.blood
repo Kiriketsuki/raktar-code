@@ -1,0 +1,85 @@
+namespace raktar_view
+
+@derive(Eq)
+priv struct PendingJoin {
+    origin: str,
+    code: str,
+    target: Option<str>,
+}
+
+@derive(Eq)
+pub struct JoinDialog {
+    pub open: bool = true,
+    pub address: str = "",
+    pub code: str = "",
+    pub target: Option<str> = .None,
+    pub busy: bool = false,
+    priv pending: Option<PendingJoin> = .None,
+    pub failure: Option<str> = .None,
+}
+
+@derive(Eq)
+pub enum JoinCheck { NoStorage, MissingAddress, MissingCode, InvalidAddress, Busy, ReadCard(str) }
+
+@derive(Copy, Eq)
+pub enum JoinIdentity { Local, DifferentMachine, AlreadySaved, ReplaceRoute, AddRoute, AddEnvironment }
+
+@derive(Eq)
+pub struct JoinResult {
+    pub dialog: JoinDialog,
+    pub notify: bool,
+}
+
+pub fn JoinDialog.new(target: Option<str>) -> JoinDialog {
+    JoinDialog { target: target.clone() }
+}
+
+pub fn JoinDialog.paste(dialog: JoinDialog, value: str) -> JoinDialog {
+    let next = dialog.clone()
+    if dialog.busy || !dialog.open { return next }
+    if parse_invitation(value) is .Some(link) {
+        next.address = link.origin.clone()
+        next.code = link.code.clone()
+    } else { next.address = value.clone() }
+    next
+}
+
+pub fn JoinDialog.check(dialog: JoinDialog, secure_storage: bool) -> JoinCheck {
+    if dialog.busy || !dialog.open { return .Busy }
+    if !secure_storage { return .NoStorage }
+    let address = raktar_messages.trim_text(dialog.address)
+    if address.is_empty() { return .MissingAddress }
+    if raktar_messages.trim_text(dialog.code).is_empty() && fragment_code(address) is .None {
+        return .MissingCode
+    }
+    let .Some(origin) = environment_origin(address) else { return .InvalidAddress }
+    .ReadCard(origin.clone())
+}
+
+pub fn join_identity(identity: str, local: str, target: Option<str>, address: str,
+    entries: Vec<EnvironmentEntry>) -> JoinIdentity {
+    if identity == local { return .Local }
+    if target is .Some(expected) && identity != expected { return .DifferentMachine }
+    for entry in entries {
+        if entry.machine.environment_id != identity { continue }
+        for route in entry.routes {
+            if environment_origin(route.address) is .Some(known) &&
+                environment_origin(address) == .Some(known.clone()) { return .ReplaceRoute }
+        }
+        if target is .None { return .AlreadySaved }
+    }
+    if target is .Some(_) { return .AddRoute }
+    .AddEnvironment
+}
+
+pub fn JoinDialog.close(dialog: JoinDialog) -> JoinDialog {
+    JoinDialog { open: false, busy: dialog.busy, pending: dialog.pending.clone() }
+}
+
+pub fn JoinDialog.finish(dialog: JoinDialog, failure: Option<str>) -> JoinResult {
+    let next = if dialog.open && failure is .Some(_) { dialog.clone() } else { JoinDialog { open: false } }
+    next.pending = .None
+    next.busy = false
+    next.failure = failure.clone()
+    JoinResult { dialog: next, notify: dialog.open || failure is .Some(_) }
+}

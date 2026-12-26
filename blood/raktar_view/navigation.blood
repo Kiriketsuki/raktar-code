@@ -1,0 +1,75 @@
+namespace raktar_view
+
+pub fn return_home() -> ViewIntent {
+    .Navigate { route: .Home, change: .Replace }
+}
+
+pub fn RouteHistory.apply(history: RouteHistory, intent: ViewIntent) -> RouteHistory {
+    let .Navigate { route, change } = intent else { return history.clone() }
+    match change {
+        .Push => history.push(route),
+        .Replace => history.replace(route),
+    }
+}
+
+pub fn RouteHistory.reconcile_drafts(history: RouteHistory, drafts: Vec<Draft>, ready: bool) -> RouteHistory {
+    let .Draft(id) = history.current() else { return history.clone() }
+    if !ready { return history.clone() }
+    for draft in drafts {
+        if draft.draft_id == id { return history.clone() }
+    }
+    history.replace(.Home)
+}
+
+pub fn HomeView.intent(view: HomeView, history: RouteHistory, drafts: Vec<Draft>) -> Option<ViewIntent> {
+    if history.current() != .Home { return .None }
+    let .OpenDraft(project) = view else { return .None }
+    if empty_draft(drafts, project) is .Some(draft) {
+        return .Some(.Navigate { route: .Draft(draft.draft_id.clone()), change: .Replace })
+    }
+    .Some(.NewDraft { project: project.clone(), change: .Replace })
+}
+
+pub fn RouteHistory.after_draft(history: RouteHistory, change: HistoryChange, id: str) -> RouteHistory {
+    if change is .Replace && history.current() != .Home { return history.clone() }
+    history.apply(.Navigate { route: .Draft(id.clone()), change })
+}
+
+pub fn ThreadView.action(view: ThreadView) -> Option<ViewIntent> {
+    match view {
+        .ReplaceHome => .Some(return_home()),
+        .NoConnection => .Some(.OpenSettings { page: .Environments }),
+        _ => .None,
+    }
+}
+
+pub fn link_intent(address: str, source: ThreadKey, windows: bool, catalogs: Vec<Catalog>) -> Option<ViewIntent> {
+    match classify_link(address, windows) {
+        .Web(url) => .Some(.OpenWeb(url.clone())),
+        .Thread(key) => {
+            let .Some(open) = thread_link(key, source.environment_id, address, catalogs).open else { return .None }
+            .Some(.Navigate { route: open.route(), change: .Push })
+        },
+        .File(path) => .Some(.OpenPreview { key: source.clone(), target: path.clone() }),
+        .Inert | .Text => .None,
+    }
+}
+
+@derive(Eq)
+pub struct HistoryUpdate {
+    pub state: HistoryState,
+    pub intent: Option<ViewIntent> = .None,
+}
+
+pub fn HistoryState.load(state: HistoryState, key: ThreadKey, trigger: PageTrigger) -> HistoryUpdate {
+    let next = state.request(trigger)
+    if state == next { return HistoryUpdate { state: next } }
+    let .Loading { token, generation } = next else { return HistoryUpdate { state: next } }
+    let intent = ViewIntent.LoadHistory { key: key.clone(), token: token.clone(), generation }
+    HistoryUpdate { state: next, intent: .Some(intent) }
+}
+
+pub fn PanelUpdate.intent(update: PanelUpdate) -> Option<ViewIntent> {
+    let .Some(read) = update.read else { return .None }
+    .Some(.ReadPanel(read.clone()))
+}

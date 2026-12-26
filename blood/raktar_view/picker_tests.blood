@@ -1,0 +1,64 @@
+namespace raktar_view
+
+test "the_picker_prioritizes_the_open_project_and_keeps_away_entries_separate" {
+    let local = test_catalog("local")
+    let far = test_catalog("far")
+    far.environment.connection = .Failed
+    far.threads[0].latest_person_message = .Some(30)
+    far.projects.push(test_project("Café", 20))
+    let off = test_catalog("off")
+    off.environment.connection = .Off
+    let picker = ProjectPicker.new([far, local, off], test_target("local"))
+    assert picker.entries.len() == 3 && picker.entries[0].key == test_target("local")
+    assert picker.entries[1].key == test_target("far") && picker.entries[2].title == "Café"
+    assert picker.show_machine(picker.entries[1]) && !picker.show_machine(picker.entries[0])
+    assert picker.selection() == .Current
+    assert picker.move_highlight(.Down).selection() == .Project(test_target("far"))
+    assert picker.move_highlight(.Up).selection() is .AddProject
+    let search = picker.search("  CAFÉ ")
+    assert search.matches.len() == 1 && !search.show_add()
+    assert search.selection() is .Project(ProjectKey { project_id: "Café", .. })
+    let empty = search.search("no match")
+    assert empty.empty() && empty.selection() is .None
+    assert empty.close().query == "" && !empty.close().open
+}
+
+test "moving_a_nonblank_draft_preserves_choices_and_removes_only_an_empty_destination" {
+    let draft = test_draft("d", "move", 1)
+    draft.chosen_by_person = true
+    draft.permission_mode = .AskFirst
+    draft.choice = .Some(ModelChoice { provider_id: "agent", model_id: "absent" })
+    let destination = test_draft("old", " ", 2)
+    destination.project = test_target("far")
+    let moved = select_project(draft, destination.project, [destination.clone()], .None, [test_provider()])
+    assert moved is .Move {
+        draft: Draft { draft_id: "d", text: "move", permission_mode: .AskFirst,
+            choice: .Some(ModelChoice { model_id: "absent", .. }), .. },
+        remove_empty: .Some("old"),
+    }
+    destination.text = "keep"
+    let next = select_project(draft, destination.project, [destination.clone()], .None, [test_provider()])
+    assert next is .Move { remove_empty: .None, .. }
+    assert select_project(draft, draft.project, [], .None, []) is .Unchanged
+}
+
+test "empty_and_promoting_drafts_open_another_draft_without_moving" {
+    let draft = test_draft("d", "", 1)
+    let target = test_target("far")
+    let reuse = test_draft("reuse", "", 2)
+    reuse.project = target.clone()
+    assert select_project(draft, target, [reuse], .None, []) is .OpenOther { reuse_id: .Some("reuse"), .. }
+    draft.text = "not sent"
+    draft.phase = .Promoting { thread_id: "t", command_id: "c", message_id: "m" }
+    assert select_project(draft, target, [], .None, []) is .OpenOther { reuse_id: .None, .. }
+}
+
+test "an_unavailable_provider_falls_back_to_the_destination_default" {
+    let draft = test_draft("d", "text", 1)
+    draft.choice = .Some(ModelChoice { provider_id: "unavailable", model_id: "fast" })
+    draft.chosen_by_person = true
+    let action = select_project(draft, test_target("far"), [], .None, [test_provider()])
+    assert action is .Move { draft: Draft {
+        choice: .Some(ModelChoice { provider_id: "agent", model_id: "second" }), ..
+    }, .. }
+}

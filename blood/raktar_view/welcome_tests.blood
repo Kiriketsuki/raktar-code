@@ -1,0 +1,75 @@
+namespace raktar_view
+
+test "welcome_waits_for_settings_then_starts_its_evidence_clock" {
+    let input = WelcomeInput {}
+    assert welcome_gate(input, []) == .Pending
+    input.settings = .Failed
+    assert welcome_gate(input, []) == .SettingsRecovery
+    input.settings = .Retrying
+    assert welcome_gate(input, []) == .SettingsRetry
+    input.settings = .Loaded { at: 100 }
+    input.now = 4_099
+    assert welcome_gate(input, []) == .Pending
+    input.now = 4_100
+    assert welcome_gate(input, []) == .ConnectionRecovery
+    input.done = true
+    assert welcome_gate(input, []) == .App
+}
+
+test "welcome_counts_only_the_current_unused_local_startup_project_and_thread" {
+    let input = WelcomeInput {
+        settings: .Loaded(0), local_live: true,
+        startup: .Some(StartupEvidence {
+            project_id: .Some("one"), start_folder: "/work/one", thread_id: .Some("a"),
+        }),
+    }
+    let local = test_catalog("local")
+    assert welcome_gate(input, [local.clone()]) == .Welcome
+    local.threads[0].run_requested = .Some(7)
+    assert welcome_gate(input, [local.clone()]) == .App
+    local.threads = []
+    local.projects[0].workspace_root = "/other"
+    assert welcome_gate(input, [local]) == .App
+    let empty = Catalog { environment: test_environment("local"), live: true }
+    assert welcome_gate(input, [empty, test_catalog("far")]) == .App
+}
+
+test "welcome_skips_many_projects_immediately_and_observes_the_away_threshold" {
+    let input = WelcomeInput { settings: .Loaded(0) }
+    let local = test_catalog("local")
+    let remote = test_catalog("far")
+    assert welcome_gate(input, [local.clone(), remote.clone()]) == .App
+    local.projects = []
+    local.threads = []
+    remote.projects = []
+    remote.threads = []
+    remote.first_catalog = false
+    remote.live = false
+    remote.environment.connection = .Reconnecting
+    input.local_live = true
+    input.startup = .Some(StartupEvidence {})
+    assert welcome_gate(input, [local.clone(), remote.clone()]) == .Pending
+    remote.environment.failed_attempts = 3
+    assert welcome_gate(input, [local, remote]) == .Welcome
+}
+
+test "welcome_actions_track_agent_status_and_persist_a_start_before_leaving" {
+    let pending = welcome_actions(.None)
+    assert !pending.primary && pending.without_agent && pending.checking
+    let ready = welcome_actions(.Some(.Ready))
+    assert ready.primary && !ready.without_agent && !ready.open_providers
+    assert welcome_actions(.Some(.Warning)).open_providers
+    assert !welcome_actions(.Some(.Disabled)).open_providers
+    assert finish_welcome(.Start, false) is .RetryStart
+    assert finish_welcome(.Skip, false) is .Open { saved: false }
+    assert finish_welcome(.Start, true) is .Open { saved: true }
+}
+
+test "a_non_home_route_does_not_mark_welcome_complete" {
+    let input = WelcomeInput { settings: .Loaded(0), on_home: false }
+    assert welcome_gate(input, []) == .App
+    assert !should_mark_welcome(input, [])
+    input.on_home = true
+    input.local_live = true
+    assert should_mark_welcome(input, [test_catalog("local"), test_catalog("remote")])
+}

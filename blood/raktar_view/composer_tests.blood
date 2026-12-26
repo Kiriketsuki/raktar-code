@@ -1,0 +1,127 @@
+namespace raktar_view
+
+test "a_draft_write_cannot_authorize_a_send_after_a_change_in_access" {
+    let draft = test_draft("d", "original", 1)
+    draft.choice = .Some(ModelChoice { provider_id: "agent", model_id: "fast" })
+    let ids = PromotionIds { thread_id: "t", message_id: "m", command_id: "c" }
+    let input = ComposerInput { machine: test_environment("local"), draft: true, provider_available: true }
+    let .Some(start) = start_draft(draft, ids, input) else {
+        assert false
+        return
+    }
+    assert start.persist() is .Persist(.SaveDraft(_))
+    let target = test_promotion_target()
+    target.catalog.environment.scopes = .None
+    let result = start.after_save(true, .Some(target), "")
+    assert result.intent == .Persist(.SaveDraft(draft))
+    assert result.notice is .Some(note) && note.message.contains("permission to change threads")
+}
+
+test "validation_trims_before_counting_utf16_and_reports_excess" {
+    let limit = std.text.repeat("a", 120_000)
+    let pair = std.text.from_scalar(0x1f343)
+    assert validate_message("  $limit  ") == .Ready(limit.clone())
+    assert validate_message("$limit$pair ") == .TooLong { excess: 2 }
+    assert validate_message(" \t\r\n ") == .Blank
+}
+
+test "the_primary_action_distinguishes_send_steer_stop_and_disabled" {
+    let input = ComposerInput { machine: test_environment("local"), provider_available: true }
+    assert composer_action(input, "") is .Disabled
+    assert composer_action(input, "hi") is .Send
+    input.working = true
+    assert composer_action(input, "hi") is .Steer
+    assert composer_action(input, " ") is .Stop
+    input.stop_pending = true
+    assert composer_action(input, "") is .Disabled
+    input.machine.scopes = .None
+    assert composer_action(input, "hi") is .Disabled
+    input.machine = test_environment("local")
+    input.machine.connection = .Reconnecting
+    assert composer_action(input, "hi") is .Disabled
+}
+
+test "draft_send_needs_a_project_and_enabled_provider" {
+    let input = ComposerInput { machine: test_environment("local"), draft: true }
+    assert composer_action(input, "hi") is .Disabled
+    input.provider_available = true
+    input.project_available = false
+    assert composer_action(input, "hi") is .Disabled
+    input.project_available = true
+    assert composer_action(input, "hi") is .Send
+    input.submitting = true
+    assert composer_action(input, "hi") is .Disabled
+}
+
+test "permission_modes_keep_the_provider_subset_in_order_and_fall_back_to_ask" {
+    let supported: Vec<raktar_messages.PermissionMode> = [.Unrestricted, .AskFirst, .AcceptEdits]
+    let modes = permission_options(supported)
+    assert modes.len() == 3 && modes[0] == .AskFirst && modes[1] == .AcceptEdits
+    assert modes[2] == .Unrestricted
+    assert shown_permission(.RoutineActions, supported) is .AskFirst
+    assert shown_permission(.AcceptEdits, supported) is .AcceptEdits
+    assert test_draft("d", "hi", 1).permission_mode == .Unrestricted
+}
+
+test "first_send_promotes_the_draft_and_keeps_later_text_on_success_or_failure" {
+    let draft = test_draft("d", " A   title ", 1)
+    draft.choice = .Some(ModelChoice { provider_id: "agent", model_id: "fast" })
+    let ids = PromotionIds { thread_id: "t", message_id: "m", command_id: "c" }
+    let input = ComposerInput { machine: test_environment("local"), draft: true, provider_available: true }
+    let .Some(start) = start_draft(draft, ids, input) else {
+        assert false
+        return
+    }
+    assert start.draft.phase is .Promoting { message_id: "m", .. } && start.draft.text.is_empty()
+    assert start.command.body is .CreateThread {
+        title: "A title", project_id: "one", model: "fast", permission_mode: .Unrestricted,
+        work_style: .NormalWork, first_message: .Some(raktar_messages.FirstMessage { text: "A   title", .. }), ..
+    }
+    assert start.saved_draft().text == draft.text && start.saved_draft().phase == start.draft.phase
+    assert start.persist() == .Persist(.SaveDraft(start.saved_draft()))
+    let failed_write = start.after_save(false, .Some(test_promotion_target()), "")
+    assert failed_write.intent == .Persist(.SaveDraft(draft.clone())) && failed_write.notice is .Some(_)
+    let saved = start.after_save(true, .Some(test_promotion_target()), "after")
+    assert saved.intent is .Promote { environment_id: "local", .. } && saved.notice is .None
+    assert start_draft(start.draft, ids, input) is .None
+    let success = start.accept("after")
+    assert success.route == test_key("t").route() && success.text == "after"
+    let failed = start.reject("after")
+    assert failed.draft.text == "after" && failed.draft.phase is .Saved
+    assert failed.copy == .Some(" A   title ")
+    assert start.reject("").draft == draft
+}
+
+test "a_changed_permission_must_succeed_before_sending_the_steer" {
+    let message = ThreadMessage {
+        key: test_key("a"), message_id: "m", text: "new", current_mode: .AskFirst,
+        selected_mode: .AcceptEdits,
+    }
+    let input = ComposerInput { machine: test_environment("local"), working: true, provider_available: true }
+    let .Some(plan) = prepare_message(message, input) else {
+        assert false
+        return
+    }
+    assert plan.first.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+    assert plan.after_permission(false) is .None
+    assert plan.after_permission(true) is .Some(ServerCommand {
+        body: .SendMessage { delivery: .Steer, text: "new", .. }, ..
+    })
+}
+
+test "composer_geometry_handles_short_windows_growth_and_connection_banners" {
+    let metrics = ComposerMetrics {
+        window_height: 545, area_height: 500, line_height: 20, text_height: 10, controls_height: 40,
+    }
+    let draft = composer_layout(.Draft, metrics)
+    assert draft.top == 170 && draft.text_height == 40 && draft.banner_below
+    metrics.window_height = 544
+    assert composer_layout(.Draft, metrics).top == 308
+    metrics.text_height = 300
+    metrics.banner_height = 42
+    let grown = composer_layout(.Draft, metrics)
+    assert grown.text_height == 208 && grown.top == 210 && grown.scroll
+    let thread = composer_layout(.Thread, metrics)
+    assert thread.top == 252 && !thread.banner_below
+    assert composer_layout(.Promoting, metrics) == thread
+}

@@ -1,0 +1,19 @@
+namespace raktar_view
+
+priv fn test_item(ordinal: u64, kind: raktar_messages.ActivityItemType,
+    status: raktar_messages.ActivityItemStatus, text: str) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        item_id: "i$ordinal", thread_id: "a", run_id: .Some("r1"), attempt_id: .Some("a1"),
+        ordinal, item_type: kind, status, updated_at: ordinal.to_i64() * 100,
+        body: raktar_messages.ActivityBody { label: "Action", text: .Some(text.clone()) },
+    }
+}
+
+priv fn test_message(ordinal: u64, role: raktar_messages.MessageRole,
+    text: str) -> raktar_messages.ActivityItemRecord {
+    let item = test_item(ordinal, .Message, .Completed, text)
+    item.body.role = .Some(role)
+    item.body.message_id = .Some("u$ordinal")
+    item.body.streaming = .Some(false)
+    item
+}

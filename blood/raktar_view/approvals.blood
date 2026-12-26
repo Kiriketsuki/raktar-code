@@ -1,0 +1,78 @@
+namespace raktar_view
+
+pub const APPROVAL_TYPING_HIDE_MS: i64 = 1_500
+pub const APPROVAL_DETAIL_HEIGHT: u64 = 160
+
+@derive(Copy, Eq)
+pub struct ApprovalTyping {
+    pub focused: bool = false,
+    pub changed_at: Option<i64> = .None,
+    pub now: i64,
+    pub sending: bool = false,
+}
+
+pub fn ApprovalTyping.show(input: ApprovalTyping, already_visible: bool) -> bool {
+    if already_visible || !input.focused || input.sending { return true }
+    let .Some(at) = input.changed_at else { return true }
+    input.now.saturating_sub(at) >= APPROVAL_TYPING_HIDE_MS
+}
+
+@derive(Eq)
+pub struct ApprovalInput {
+    pub request: raktar_messages.RequestRecord,
+    pub body: raktar_messages.ActivityBody,
+    pub visible: bool = true,
+    pub answering: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum CardActions { Enabled, Disabled, Stale, Ended, Hidden }
+
+@derive(Eq)
+pub struct ApprovalCard {
+    pub request_id: str,
+    pub kind: raktar_messages.RequestKind,
+    pub detail: SafeText,
+    pub reason: SafeText,
+    pub paths_unknown: bool,
+    pub actions: CardActions,
+}
+
+priv fn card_actions(input: ApprovalInput, machine: Environment) -> CardActions {
+    if input.request.status != .Pending { return .Ended }
+    if !input.visible { return .Hidden }
+    if input.request.answer_state is .Unavailable { return .Stale }
+    if input.answering || !machine.has_scope(STATE_OPERATE) { return .Disabled }
+    .Enabled
+}
+
+priv fn card_detail(input: ApprovalInput) -> str {
+    let text = input.body.text.clone() ?? ""
+    if input.request.kind is .FileChange {
+        let paths = input.body.changed_files.clone()
+        if !text.is_empty() { paths.push(text) }
+        return std.text.join(paths, "\n")
+    }
+    if !raktar_messages.trim_text(text).is_empty() { return text }
+    if !raktar_messages.trim_text(input.body.label).is_empty() { return input.body.label.clone() }
+    "The agent gave no text for this call."
+}
+
+pub fn approval_card(input: ApprovalInput, machine: Environment) -> ApprovalCard {
+    ApprovalCard {
+        request_id: input.request.request_id.clone(), kind: input.request.kind,
+        detail: safe_text(card_detail(input)), reason: safe_text(input.body.reason.clone() ?? ""),
+        paths_unknown: input.body.paths_unknown, actions: card_actions(input, machine),
+    }
+}
+
+pub fn answer_request(input: ApprovalInput, machine: Environment,
+    decision: raktar_messages.ApprovalDecision) -> Option<ServerCommand> {
+    if card_actions(input, machine) != .Enabled { return .None }
+    .Some(ServerCommand {
+        environment_id: machine.environment_id.clone(),
+        body: .AnswerRequest {
+            thread_id: input.request.thread_id.clone(), request_id: input.request.request_id.clone(), decision,
+        },
+    })
+}

@@ -1,0 +1,179 @@
+namespace raktar_files
+
+priv fn project(title: str, path: str, create: bool = false) -> ProjectRequest {
+    ProjectRequest { title: title.clone(), workspace_root: path.clone(), create_folder: create }
+}
+
+test "title_uses_the_last_folder_share_or_root" {
+    assert default_title_in(.Linux, " /work/notes/// ") == "notes"
+    assert default_title_in(.Linux, "/work/notes/./child/..") == "notes"
+    assert default_title_in(.Linux, "/") == "/"
+    assert default_title_in(.Windows, r"D:\") == r"D:\"
+    assert default_title_in(.Windows, "D:/") == "D:/"
+    assert default_title_in(.Windows, r"D:\Work\Notes\..") == "Work"
+    assert default_title_in(.Windows, r"\\host\Paper\") == "Paper"
+    assert default_title_in(.Windows, "//host/Paper/") == "Paper"
+    assert default_title_in(.Windows, r"\\host\Paper\Folder/") == "Folder"
+}
+
+test "typed_input_and_folder_dialog_treat_whitespace_differently" {
+    assert project_input_in(.Linux, "  /work/name \t", .Typed, .None)? == "/work/name"
+    for path in ["/work/name ", "/work/name /", "/work/name　"] {
+        assert (try project_input_in(.Linux, path, .Dialog, .None)) is .Err(.TrailingWhitespace)
+    }
+    assert (try project_input_in(.Linux, "/work/name /", .Typed, .None)) is .Err(.TrailingWhitespace)
+    let request = project("A", "/work/name　/")
+    assert (try plan_project_in(.Linux, "/work", "/home", request)) is .Err(.TrailingWhitespace)
+    for empty in ["", "   ", "\t\n", "　 "] {
+        assert (try project_input_in(.Linux, empty, .Typed, .None)) is .Err(.InvalidRequest)
+    }
+}
+
+test "explicit_relative_input_needs_an_open_project" {
+    for path in [".", "..", "./notes", "../notes", r".\notes", r"..\notes"] {
+        assert (try project_input_in(.Linux, path, .Typed, .None)) is .Err(.OpenProjectRequired)
+    }
+    let root: Option<str> = .Some("/work/paper")
+    assert project_input_in(.Linux, " ../notes/./a ", .Typed, root)? == "/work/notes/a"
+    assert project_input_in(.Linux, r".\notes", .Typed, root)? == "/work/paper/notes"
+    assert project_input_in(.Linux, ".", .Typed, root)? == "/work/paper"
+    assert project_input_in(.Linux, "notes", .Typed, root)? == "notes"
+    assert project_input_in(.Windows, r"..\notes", .Typed, .Some("D:/work/paper"))? == r"D:\work\notes"
+}
+
+test "reject_windows_input_on_other_hosts" {
+    for path in [r"C:\Home\Me", "d:/notes", r"\\host\share", r"\root", "//host/share"] {
+        for source in [InputSource.Typed, InputSource.Dialog] {
+            assert (try project_input_in(.Linux, path, source, .None)) is .Err(.WindowsPath)
+        }
+        let request = project("Notes", path)
+        assert (try plan_project_in(.Linux, "/work", "/home", request)) is .Err(.WindowsPath)
+    }
+}
+
+test "check_title_and_root_character_limits_before_expanding_home" {
+    let title = "草".repeat(1000)
+    let tail = "草".repeat(4094)
+    let request = project("　$title ", " ~/$tail　")
+    let planned = plan_project_in(.Linux, "/work", "/home/me", request)?
+    assert planned.title == title
+    assert planned.workspace_root == "/home/me/$tail"
+    for bad in [project(" ", "a"), project("$title!", "a"), project("a", " \t"),
+        project("a", "~/$tail!"), project("a", "path\0name")] {
+        assert (try plan_project_in(.Linux, "/work", "/home/me", bad)) is .Err(.InvalidRequest)
+    }
+}
+
+test "server_anchors_plain_and_dot_paths_to_the_working_folder" {
+    let request = project(" Paper ", " notes/../paper// ")
+    let planned = plan_project_in(.Linux, "/work", "/home", request)?
+    assert planned.workspace_root == "/work/paper" && planned.title == "Paper"
+    let other = plan_project_in(.Windows, "D:/work", "C:/Home", project("A", "../a/"))?
+    assert other.workspace_root == r"D:\a"
+}
+
+test "wsl_shares_get_a_specific_error_before_disk_access" {
+    for path in [r"\\wsl$\Ubuntu\home", "//WSL.localhost/Ubuntu/home", r"\/WsL$\Ubuntu\a"] {
+        let result = try plan_project_in(.Windows, "C:/work", "C:/Home", project("A", path, true))
+        assert result is .Err(.WslShare)
+    }
+    assert ProjectError.WslShare.message().contains("WSL")
+    assert ProjectError.WorktreeRequired.message().contains("worktree folder")
+    assert ProjectError.InvalidRequest.reason() == "invalid-request"
+}
+
+test "desktop_can_open_an_active_match_without_creating_a_project" {
+    let roots = ["C:/other", r"D:\Work\Paper"]
+    assert active_project_in(.Windows, "d:/work/PAPER/.", roots) is .Some(1)
+    assert active_project_in(.Windows, r"D:\Work\Papers", roots).is_none()
+    assert active_project_in(.Linux, "/Work", ["/work"]).is_none()
+}
+
+test "invalid_commands_and_duplicates_never_create_directories" {
+    provide { raktar_paths.NativePaths, std.sys.Fs.Empty } {
+        let root = if std.os.target() is .Windows { "C:/Home" } else { "/home" }
+        for bad in [project(" ", "new", true), project("a", "x".repeat(4097), true)] {
+            assert (try prepare_project(root, root, bad, [])) is .Err(.InvalidRequest)
+        }
+        let request = project("A", ".", true)
+        assert (try prepare_project(root, root, request, [root.clone()])) is .Err(.DuplicateRoot)
+    }
+}
+
+@target(os: "windows")
+test "server_refuses_a_windows_case_or_separator_variant_without_a_lookup" {
+    provide { raktar_paths.NativePaths, std.sys.Fs.Empty } {
+        let roots = [r"D:\Work\Paper"]
+        let request = project("Paper", "d:/work/PAPER/.", true)
+        assert (try prepare_project("D:/work", "C:/Home", request, roots)) is .Err(.DuplicateRoot)
+    }
+}
+
+test "create_missing_parents_only_on_request_and_refuse_an_active_root" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let home = dir.path()
+        let request = project(" Notes ", "~/one/two/./")
+        assert (try prepare_project(home, home, request, [])) is .Err(.MissingFolder)
+        assert !std.sys.Fs.exists(dir.join("one")?)?
+        request.create_folder = true
+        let created = prepare_project(home, home, request, [])?
+        assert created.title == "Notes"
+        assert raktar_paths.same_path_in(std.os.target(), created.workspace_root, dir.join("one/two")?)
+        assert std.sys.Fs.stat(created.workspace_root)?.kind is .Dir
+        let again = try prepare_project(home, home, request, [created.workspace_root.clone()])
+        assert again is .Err(.DuplicateRoot)
+        request.create_folder = false
+        assert prepare_project(home, home, request, [])?.workspace_root == created.workspace_root
+    }
+}
+
+test "project_rejects_a_file_and_cannot_create_parents_through_one" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        std.sys.write_text(dir.join("doc")?, "keep")?
+        let file = try prepare_project(root, root, project("File", "doc", true), [])
+        assert file is .Err(.NotDirectory)
+        let child = try prepare_project(root, root, project("Child", "doc/child", true), [])
+        assert child is .Err(.CreateFailed)
+        assert std.sys.Fs.read_text(dir.join("doc")?)? == "keep"
+    }
+}
+
+priv layer DenyCreation: std.sys.Fs needs { std.sys.Fs } {
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, path)
+    }
+    ..
+}
+
+test "report_a_failed_folder_creation" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        provide { DenyCreation } {
+            let result = try prepare_project(dir.path(), dir.path(), project("A", "missing", true), [])
+            assert result is .Err(.CreateFailed)
+        }
+        assert !std.sys.Fs.exists(dir.join("missing")?)?
+    }
+}
+
+test "reject_worktree_metadata_but_accept_a_checkout" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join(".git/worktrees/paper")?
+        std.sys.Fs.make_dir_all(path)?
+        for name in ["gitdir", "commondir", "HEAD"] {
+            std.sys.write_text(std.path.join(path, name), "ref")?
+        }
+        let request = project("Paper", path)
+        assert (try prepare_project(dir.path(), dir.path(), request, [])) is .Err(.WorktreeRequired)
+        std.sys.write_text(std.path.join(path, ".git"), "gitdir: ../store")?
+        assert (try prepare_project(dir.path(), dir.path(), request, [])).is_ok()
+    }
+}

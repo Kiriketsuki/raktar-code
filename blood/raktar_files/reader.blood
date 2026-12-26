@@ -1,0 +1,88 @@
+namespace raktar_files
+
+priv const NS_PER_MS: u64 = 1_000_000
+priv const MAX_PENDING: u64 = 4
+
+// A blocked host call cannot be cancelled safely. Keep its handle until it returns.
+pub linear struct PreviewReader {
+    priv pending: Vec<std.sys.Thread<()>>,
+}
+
+priv linear struct ReadJob {
+    request: PreviewRequest,
+    file: raktar_paths.InspectedFile,
+    reply: std.sync.Sink<std.Result<FilePreview, PreviewError>>,
+}
+
+pub fn PreviewReader.new() -> PreviewReader {
+    PreviewReader { pending: Vec.new() }
+}
+
+pub fn PreviewReader.close(move reader: PreviewReader) {
+    let PreviewReader { pending } = move reader
+    pending.drain_with({ move thread => thread.join() })
+}
+
+priv fn reap(mut reader: PreviewReader) fails { PreviewError } {
+    let index = reader.pending.len()
+    while index > 0 {
+        index -= 1
+        if reader.pending[index].is_finished() {
+            let finished = reader.pending.swap_remove(index) ?? { fail PreviewError { reason: .FileAccessFailed } }
+            finished.join()
+        }
+    }
+}
+
+priv fn run_read(move job: ReadJob) needs { std.sys.Fs, std.os.Libc } {
+    let ReadJob { request, file, reply } = move job
+    defer reply.release()
+    let result = try read_inspected(request, file)
+    // The receiver closes the channel when the deadline passes.
+    if reply.send(move result) is .Err(_) { return }
+}
+
+priv fn start_read(move job: ReadJob) -> std.sys.Thread<()>
+    needs { std.sys.Threads, std.sys.Fs, std.os.Libc } fails { PreviewError } {
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_read) {
+        .Ok(thread) => thread,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let ReadJob { reply, request, .. } = move arg
+            reply.release()
+            fail read_error(request, .FileAccessFailed)
+        },
+    }
+}
+
+/// Keep the reader across requests. A late result cannot reach another request.
+pub fn PreviewReader.read(mut reader: PreviewReader, request: PreviewRequest) -> FilePreview
+    needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, raktar_paths.NativePaths } fails { PreviewError } {
+    if std.text.char_count(request.file_path) > raktar_paths.MAX_PATH_CHARS {
+        fail PreviewError { reason: .InvalidRequest }
+    }
+    let ms = request.timeout_ms ?? DEFAULT_TIMEOUT_MS
+    let budget = std.num.min(ms, DEFAULT_TIMEOUT_MS) * NS_PER_MS
+    let start = std.sys.Clock.now()
+    reap(mut reader)?
+    let file = inspect_preview(request)?
+    if std.sys.Clock.now().saturating_sub(start) >= budget || reader.pending.len() >= MAX_PENDING {
+        fail read_error(request, .FileAccessFailed)
+    }
+    let channel = std.sync.Channel.new<std.Result<FilePreview, PreviewError>>(1)
+    defer channel.release()
+    defer channel.close()
+    let job = ReadJob { request: request.clone(), file, reply: channel.sink() }
+    let thread = start_read(move job)?
+    let elapsed = std.sys.Clock.now().saturating_sub(start)
+    match channel.recv_timeout(budget.saturating_sub(elapsed)) {
+        .Ok(result) => {
+            thread.join()
+            if std.sys.Clock.now().saturating_sub(start) > budget { fail read_error(request, .FileAccessFailed) }
+            result?
+        },
+        .Err(_) => {
+            reader.pending.push(move thread)
+            fail read_error(request, .FileAccessFailed)
+        },
+    }
+}

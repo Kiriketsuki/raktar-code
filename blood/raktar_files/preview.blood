@@ -1,0 +1,144 @@
+namespace raktar_files
+
+pub const PREVIEW_LIMIT: u64 = 1_048_576
+pub const DEFAULT_TIMEOUT_MS: u64 = 10_000
+priv const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf]
+
+pub struct PreviewRequest {
+    pub folder: str,
+    pub file_path: str,
+    pub session_kind: SessionKind,
+    pub allowed_roots: Vec<str>,
+    pub server_files: raktar_paths.ServerFiles,
+    pub home_dir: str,
+    pub working_dir: str,
+    pub timeout_ms: Option<u64> = .None,
+}
+
+pub struct FilePreview {
+    pub file_path: str,
+    pub contents: str,
+    pub size_in_bytes: u64,
+    pub is_truncated: bool,
+    pub is_read_only: Option<bool>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PreviewReason {
+    FolderNotAllowed,
+    PathOutsideFolder,
+    PathResolvesOutsideFolder,
+    NotAFile,
+    UnreadableAsText,
+    FileAccessFailed,
+    InvalidRequest,
+}
+
+pub fn PreviewReason.tag(reason: PreviewReason) -> str {
+    match reason {
+        .FolderNotAllowed => "folder-not-allowed",
+        .PathOutsideFolder => "path-outside-folder",
+        .PathResolvesOutsideFolder => "path-resolves-outside-folder",
+        .NotAFile => "not-a-file",
+        .UnreadableAsText => "unreadable-as-text",
+        .FileAccessFailed => "file-access-failed",
+        .InvalidRequest => "invalid-request",
+    }
+}
+
+@derive(Eq, Show)
+pub struct PreviewError {
+    pub reason: PreviewReason,
+    pub attempted_path: Option<str> = .None,
+    pub resolved_path: Option<str> = .None,
+}
+
+priv fn read_error(request: PreviewRequest, reason: PreviewReason, resolved: Option<str> = .None) -> PreviewError {
+    if request.session_kind is .Remote { return PreviewError { reason } }
+    let attempted = try raktar_paths.file_path_in(std.os.target(), request.folder, request.home_dir, request.file_path)
+    let path: Option<str> = match attempted {
+        .Ok(name) => .Some(name.clone()),
+        .Err(_) => if reason is .NotAFile { .Some(request.file_path.clone()) } else { .None },
+    }
+    PreviewError { reason, attempted_path: path, resolved_path: resolved.clone() }
+}
+
+// The path service rejects DOS device names before a file type lookup is possible.
+priv fn device_leaf(path: str) -> bool {
+    if !(std.os.target() is .Windows) { return false }
+    let leaf = std.path.file_name_in(.Windows, path) ?? { return false }
+    let stem = std.text.ascii_upper_str(leaf.split(".")[0].trim())
+    match stem {
+        "NUL" | "CON" | "PRN" | "AUX" | "CONIN$" | "CONOUT$" => true,
+        _ => {
+            if !stem.starts_with("COM") && !stem.starts_with("LPT") { return false }
+            let suffix = stem[3..stem.len]
+            std.text.char_count(suffix) == 1 && "123456789¹²³".contains(suffix)
+        },
+    }
+}
+
+priv fn inspection_error(request: PreviewRequest, error: raktar_paths.PathError) -> PreviewError {
+    match error {
+        .FolderNotAllowed => PreviewError { reason: .FolderNotAllowed },
+        .PathOutsideFolder => PreviewError { reason: .PathOutsideFolder },
+        .PathResolvesOutsideFolder { target } => read_error(request, .PathResolvesOutsideFolder, .Some(target.clone())),
+        .NotAFile => read_error(request, .NotAFile),
+        .InvalidPath => if device_leaf(request.file_path) {
+            read_error(request, .NotAFile)
+        } else { PreviewError { reason: .InvalidRequest } },
+        .DriveRelative => PreviewError { reason: .InvalidRequest },
+        _ => read_error(request, .FileAccessFailed),
+    }
+}
+
+priv fn inspect_preview(request: PreviewRequest) -> raktar_paths.InspectedFile
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { PreviewError } {
+    let scope: raktar_paths.ReadScope = match request.session_kind {
+        .LocalDesktop => .Local,
+        .Remote => .Remote { roots: request.allowed_roots.clone() },
+    }
+    try {
+        raktar_paths.inspect_file(request.folder, request.home_dir, request.file_path, scope, request.server_files)?
+    } catch { e => fail inspection_error(request, e) }
+}
+
+priv fn relative_request(path: str) -> bool {
+    if path == "~" || path.starts_with("~/") || path.starts_with("~\\") { return false }
+    if std.os.target() is .Windows { return std.path.parse_win_prefix(path).kind is .Relative }
+    !path.starts_with("/")
+}
+
+priv fn result_name(path: str) -> str {
+    if !relative_request(path) { return path.clone() }
+    let clean = std.path.normalize_in(std.path.host_flavor(), path)
+    if std.os.target() is .Windows { clean.replace("\\", "/") } else { clean }
+}
+
+priv fn preview_text(bytes: std.bytes.Bytes, truncated: bool) -> str fails { PreviewReason } {
+    let data = bytes.view_of()
+    if std.bytes.find_byte_opt(data, 0).is_some() { fail .UnreadableAsText }
+    let end = if truncated { std.bytes.utf8_safe_prefix_len(data, data.len) } else { data.len }
+    let start: u64 = if std.bytes.starts_with(data, UTF8_BOM) { UTF8_BOM.len } else { 0 }
+    try { bytes.to_str_range(start, end)? } catch { _ => fail PreviewReason.UnreadableAsText }
+}
+
+priv fn read_inspected(request: PreviewRequest, file: raktar_paths.InspectedFile) -> FilePreview
+    needs { std.os.Libc, std.sys.Fs } fails { PreviewError } {
+    let bytes = try { raktar_paths.read_verified(file, PREVIEW_LIMIT)? } catch {
+        _ => fail read_error(request, .FileAccessFailed, .Some(file.path())),
+    }
+    let size = file.size()
+    if bytes.len() != std.num.min(size, PREVIEW_LIMIT) {
+        fail read_error(request, .FileAccessFailed, .Some(file.path()))
+    }
+    let truncated = size > PREVIEW_LIMIT
+    let contents = try { preview_text(bytes, truncated)? } catch {
+        e => fail read_error(request, e, .Some(file.path())),
+    }
+    let read_only = relative_request(request.file_path) && file.is_read_only()
+    FilePreview {
+        file_path: result_name(request.file_path), contents, size_in_bytes: size, is_truncated: truncated,
+        is_read_only: if read_only { .Some(true) } else { .None },
+    }
+}

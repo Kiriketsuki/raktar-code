@@ -1,0 +1,254 @@
+namespace raktar_files
+
+priv bundle FileTestHost = {
+    raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live,
+}
+
+priv fn request_for(root: str, name: str, session: SessionKind = .LocalDesktop) -> PreviewRequest {
+    let files = raktar_paths.ServerFiles {
+        state_home: root.clone(), secrets_dir: std.path.join(root, "secrets"),
+        database_suffix: ".sqlite", lock_file: "server.lock",
+    }
+    PreviewRequest {
+        folder: root.clone(), file_path: name.clone(), session_kind: session,
+        allowed_roots: [root.clone()], server_files: files,
+        home_dir: root.clone(), working_dir: root.clone(),
+    }
+}
+
+priv fn preview(request: PreviewRequest) -> FilePreview
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { PreviewError } {
+    let reader = PreviewReader.new()
+    defer reader.close()
+    reader.read(request)?
+}
+
+test "preview_reasons_use_the_wire_spelling" {
+    assert PreviewReason.FolderNotAllowed.tag() == "folder-not-allowed"
+    assert PreviewReason.PathOutsideFolder.tag() == "path-outside-folder"
+    assert PreviewReason.PathResolvesOutsideFolder.tag() == "path-resolves-outside-folder"
+    assert PreviewReason.NotAFile.tag() == "not-a-file"
+    assert PreviewReason.UnreadableAsText.tag() == "unreadable-as-text"
+    assert PreviewReason.FileAccessFailed.tag() == "file-access-failed"
+    assert PreviewReason.InvalidRequest.tag() == "invalid-request"
+}
+
+test "validate_the_preview_character_limit_before_any_file_lookup" {
+    provide { raktar_paths.NativePaths, std.sys.Fs.Empty, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let root = if std.os.target() is .Windows { "C:/work" } else { "/work" }
+        let request = request_for(root, "草".repeat(4097), .Remote)
+        let result = try preview(request)
+        assert result is .Err(e) && e.reason is .InvalidRequest && e.attempted_path.is_none()
+        assert DEFAULT_TIMEOUT_MS == 10_000
+        assert PREVIEW_LIMIT == 1_048_576
+    }
+}
+
+test "a_missing_file_at_the_limit_passes_request_validation" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let request = request_for(dir.path(), "a".repeat(4096))
+        assert (try preview(request)) is .Err(e) && e.reason is .FileAccessFailed
+    }
+}
+
+test "a_preview_accepts_4096_scalars_even_when_the_path_uses_more_bytes" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("草文")?, "ok")?
+        let name = "./".repeat(2047).concat("草文")
+        let read = preview(request_for(dir.path(), name, .Remote))?
+        assert read.contents == "ok" && read.file_path == "草文"
+    }
+}
+
+test "relative_results_use_the_normalized_request_and_absolute_results_keep_its_spelling" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("notes/file")?
+        std.sys.Fs.create_dir(dir.join("notes")?)?
+        std.sys.write_text(path, "naïve\n")?
+        let request = request_for(dir.path(), "./tmp/../notes/./file")
+        let result = preview(request)?
+        assert result.file_path == "notes/file" && result.contents == "naïve\n"
+        assert result.size_in_bytes == 7 && !result.is_truncated && result.is_read_only.is_none()
+        for name in [path.clone(), "~/notes/./file"] {
+            request.file_path = name.clone()
+            assert preview(request)?.file_path == name
+        }
+    }
+}
+
+test "empty_files_and_a_single_leading_bom_keep_the_full_byte_size" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("file")?
+        let request = request_for(dir.path(), "file")
+        std.sys.write_text(path, "")?
+        let empty = preview(request)?
+        assert empty.size_in_bytes == 0 && !empty.is_truncated && empty.contents == ""
+        std.sys.Fs.write(path, [0xef, 0xbb, 0xbf])?
+        let mark = preview(request)?
+        assert mark.size_in_bytes == 3 && mark.contents.is_empty()
+        std.sys.Fs.write(path, [0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 97])?
+        let text = preview(request)?
+        assert text.contents.len == 4 && text.contents.ends_with("a")
+        assert text.size_in_bytes == 7 && !text.is_truncated
+    }
+}
+
+test "cut_only_an_incomplete_valid_scalar_at_the_byte_limit" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("text")?
+        let request = request_for(dir.path(), "text", .Remote)
+        for take in 1u64..=4 {
+            let body = "a".repeat(PREVIEW_LIMIT - take)
+            let text = body.concat("𐍈")
+            std.sys.write_text(path, text)?
+            let result = preview(request)?
+            assert result.is_truncated == (take < 4)
+            assert result.size_in_bytes == text.len
+            if take < 4 {
+                assert result.contents == body
+            } else {
+                assert result.contents == text
+            }
+        }
+    }
+}
+
+test "reject_invalid_prefixes_at_the_cut_and_incomplete_utf8_at_eof" {
+    let cases: Vec<Vec<u8>> = [[0x80], [0xc0], [0xf5], [0xe0, 0x80], [0xed, 0xa0],
+        [0xf4, 0x90], [0xf0, 0x80, 0x80], [0xff, 0xf0]]
+    for suffix in cases {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("ok")
+        bytes.push_bytes(suffix)
+        assert (try preview_text(bytes, true)) is .Err(.UnreadableAsText)
+    }
+    let incomplete = std.bytes.Bytes.new()
+    incomplete.push_bytes([0xf0, 0x90])
+    assert (try preview_text(incomplete, false)) is .Err(.UnreadableAsText)
+    assert preview_text(incomplete, true)? == ""
+}
+
+test "read_only_the_first_mebibyte_and_report_the_full_length" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("long")?
+        let text = "a".repeat(PREVIEW_LIMIT)
+        std.sys.write_text(path, text.concat("\0outside"))?
+        let previewed = preview(request_for(dir.path(), "long"))?
+        assert previewed.contents == text && previewed.is_truncated
+        assert previewed.size_in_bytes == PREVIEW_LIMIT + 8
+    }
+}
+
+test "a_local_read_error_identifies_the_attempt_without_returning_partial_text" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("doc")?
+        let request = request_for(dir.path(), "doc")
+        let absent = try preview(request)
+        assert absent is .Err(e) && e.reason is .FileAccessFailed && e.attempted_path.is_some()
+        for bytes in [[0u8, 97], [97u8, 0], [97u8, 0xff], [0xc3u8, 40]] {
+            std.sys.Fs.write_atomic(path, bytes)?
+            let result = try preview(request)
+            assert result is .Err(e) && e.reason is .UnreadableAsText && e.attempted_path.is_some()
+        }
+        std.sys.Fs.create_dir(dir.join("folder")?)?
+        let folder = try preview(request_for(dir.path(), "folder"))
+        assert folder is .Err(e) && e.reason is .NotAFile && e.attempted_path.is_some()
+    }
+}
+
+test "absolute_host_and_home_reads_are_local_without_a_workspace_grant" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("private")?
+        let folder = dir.join("project")?
+        std.sys.Fs.create_dir(folder)?
+        std.sys.write_text(file, "local")?
+        for name in [file, "~/private"] {
+            let request = request_for(folder, name)
+            request.allowed_roots = []
+            request.home_dir = dir.path()
+            let result = preview(request)?
+            assert result.contents == "local" && result.file_path == name
+            assert result.is_read_only.is_none()
+        }
+    }
+}
+
+@target(os: "windows")
+test "dos_device_names_report_a_special_file_without_an_open" {
+    provide { raktar_paths.NativePaths, std.sys.Fs.Empty, std.sys.Clock.Live, std.sys.Threads.Denied } {
+        for name in ["NUL", "con", "aux.txt", "COM1", "lpt2.log", "CONOUT$"] {
+            let result = try preview(request_for("C:/work", name))
+            assert result is .Err(e) && e.reason is .NotAFile && e.attempted_path.is_some()
+        }
+        let invalid = try preview(request_for("C:/work", "data:stream"))
+        assert invalid is .Err(e) && e.reason is .InvalidRequest
+    }
+}
+
+@target(os: "windows")
+test "windows_preview_anchors_drive_less_paths_to_the_request_folder" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("notes/file")?.replace("/", "\\")
+        std.sys.Fs.create_dir(dir.join("notes")?)?
+        std.sys.write_text(file, "ok")?
+        let drive = std.text.ascii_lower_str(file[0..1].clone())
+        let rooted = file[2..file.len].clone()
+        let shell = "/$drive".concat(rooted.replace("\\", "/"))
+        for name in [rooted, shell] {
+            let request = request_for(dir.path(), name)
+            request.working_dir = "Z:/other"
+            let result = preview(request)?
+            assert result.contents == "ok" && result.file_path == name
+        }
+        let relative = preview(request_for(dir.path(), r"notes\.\file"))?
+        assert relative.file_path == "notes/file"
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a_drive_letter_is_part_of_a_literal_unix_file_name" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let name = r"C:\notes\a.md"
+        let request = request_for(dir.path(), name, .Remote)
+        assert (try preview(request)) is .Err(e) && e.reason is .FileAccessFailed
+        std.sys.write_text(std.path.join(dir.path(), name), "local")?
+        let result = preview(request)?
+        assert result.file_path == name && result.contents == "local"
+    }
+}
+
+@target(os: "linux", os: "macos")
+@timeout(secs: 8)
+test "reject_a_fifo_without_a_writer_and_a_character_device" {
+    provide { FileTestHost, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let cmd = std.sys.command("/usr/bin/mkfifo")
+        std.sys.arg(mut cmd, dir.join("fifo")?)
+        let _ = std.sys.Process.run(cmd)?
+        for name in ["fifo", "/dev/null"] {
+            let error = try preview(request_for(dir.path(), name))
+            assert error is .Err(e) && e.reason is .NotAFile
+        }
+    }
+}

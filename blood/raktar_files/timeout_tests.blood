@@ -1,0 +1,114 @@
+namespace raktar_files
+
+priv layer SlowRead: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Clock.sleep(std.time.millis(1200))
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    ..
+}
+
+test "a_timed_out_read_never_blocks_the_reply_or_a_later_request" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("slow")?, "late")?
+        std.sys.write_text(dir.join("next")?, "fresh")?
+        let reader = PreviewReader.new()
+        defer reader.close()
+        let request = request_for(dir.path(), "slow", .Remote)
+        request.timeout_ms = .Some(200)
+        provide { SlowRead } {
+            let result = try reader.read(request)
+            assert result is .Err(e) && e.reason is .FileAccessFailed && e.resolved_path.is_none()
+            assert reader.pending.len() == 1 && !reader.pending[0].is_finished()
+        }
+        let next = reader.read(request_for(dir.path(), "next"))?
+        assert next.contents == "fresh"
+    }
+}
+
+priv fn stalled(move gate: std.sync.Shared<std.sync.Latch>) {
+    defer gate.release()
+    gate.with({ latch => latch.wait() })
+}
+
+priv fn resume(gate: std.sync.Shared<std.sync.Latch>) {
+    gate.with({ latch => latch.count_down() })
+}
+
+test "a_reader_limits_the_number_of_stalled_workers" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("doc")?, "ok")?
+        let gate = std.sync.Shared.new(std.sync.Latch.new(1))
+        defer gate.release()
+        let reader = PreviewReader.new()
+        defer reader.close()
+        defer resume(gate)
+        for _ in 0..MAX_PENDING {
+            match std.sys.Thread.spawn(gate.share(), std.sys.Thread.Options {}, stalled) {
+                .Ok(thread) => reader.pending.push(move thread),
+                .Err(std.sys.Thread.SpawnError { arg, error }) => {
+                    arg.release()
+                    fail error
+                },
+            }
+        }
+        let result = try reader.read(request_for(dir.path(), "doc"))
+        assert result is .Err(e) && e.reason is .FileAccessFailed
+        assert reader.pending.len() == MAX_PENDING
+    }
+}
+
+test "an_expired_deadline_and_a_thread_failure_return_no_data" {
+    provide { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Denied } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("doc")?, "ok")?
+        let request = request_for(dir.path(), "doc", .Remote)
+        refused(request, .FileAccessFailed)
+        request.timeout_ms = .Some(0)
+        refused(request, .FileAccessFailed)
+    }
+}
+
+priv layer ShortRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Fs.read_at(fd, at, len / 2, mut into)?
+    }
+    ..
+}
+
+test "early_end_of_file_is_an_access_failure" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("doc")?, "not complete")?
+        provide { ShortRead } {
+            refused(request_for(dir.path(), "doc", .Remote), .FileAccessFailed)
+        }
+    }
+}
+
+priv layer DenyRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "private target")
+    }
+    ..
+}
+
+test "an_io_error_never_exposes_a_host_error_or_a_remote_target" {
+    provide { FileTestHost, DenyRead } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("doc")?, "unavailable")?
+        let request = request_for(dir.path(), "doc")
+        let local = try preview(request)
+        assert local is .Err(e) && e.reason is .FileAccessFailed
+            && e.attempted_path is .Some(path) && path.ends_with("doc")
+        request.session_kind = .Remote
+        refused(request, .FileAccessFailed)
+    }
+}

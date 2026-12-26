@@ -1,0 +1,106 @@
+namespace raktar_store
+
+/// The session owns the request queue. A reader can retain a published snapshot with share and release.
+pub trait Session {
+    fn report(mut s: Self, step: MigrationReport)
+    fn action_error(s: Self, action: Action) -> Option<str>
+    fn publish(mut s: Self, snapshot: Snapshot)
+    fn ready(mut s: Self, settings: Settings, recovery: Recovery)
+    fn next(mut s: Self) -> Option<Request>
+    fn reply(mut s: Self, move result: Result<Reply, StoreError>)
+}
+
+pub enum Request {
+    Commit(Commit),
+    Reject { command: Command, error_text: str },
+    ReadCommand(str),
+    RedactEvent { event_id: str, replacement: str },
+    RedactReply { command_id: str, replacement: str },
+    Events(EventRange),
+    LatestSequence,
+    LatestStreamSequence(str),
+    ProjectionPosition,
+    ReplayBoundary,
+    Cursor,
+    ReadModel { kind: str, key: str },
+    Models(str),
+    ThreadModels { kind: str, thread: str },
+    Page { kind: str, thread: str, before: i64, limit: i64 },
+    ReadAction(str),
+    Claim { thread: str, owner: str, now_ms: i64 },
+    Complete { id: str, owner: str, now_ms: i64 },
+    Fail { id: str, owner: str, error: str, now_ms: i64 },
+    Cancel { id: str, owner: Option<str>, reason: str, now_ms: i64 },
+    Unreadable { id: str, owner: Option<str>, error: str, now_ms: i64 },
+    SpendProof { proof_id: str, now_secs: i64 },
+    PurgeProofs(i64),
+    Remember { key: RepeatKey, target: str, reply: str },
+}
+
+pub enum Reply {
+    Outcome(Outcome),
+    Command(Option<CommandRecord>),
+    Events(EventPage),
+    Number(i64),
+    Cursor(Cursor),
+    Model(Option<ReadModel>),
+    Models(Vec<ReadModel>),
+    Action(Option<Action>),
+    Spent(bool),
+    Stored(str),
+    Done,
+}
+
+priv fn dispatch(request: Request) -> Reply needs { sql.Db } fails { StoreError } {
+    match request {
+        .Commit(input) => return .Outcome(commit(input)?),
+        .Reject { command, error_text } => return .Outcome(commit_rejection(command, error_text)?),
+        .ReadCommand(id) => return .Command(read_command(id)?),
+        .RedactEvent { event_id, replacement } => stage_redaction(.Payload, event_id, replacement)?,
+        .RedactReply { command_id, replacement } => stage_redaction(.Reply, command_id, replacement)?,
+        .Events(filter) => return .Events(read_events(filter)?),
+        .LatestSequence => return .Number(try { latest_sequence()? } catch { e => fail database_error(e) }),
+        .LatestStreamSequence(stream) => {
+            if blank(stream) { fail .InvalidRequest }
+            return .Number(try { latest_stream_sequence(stream)? } catch { e => fail database_error(e) })
+        },
+        .ProjectionPosition => return .Number(try { projection_position()? } catch { e => fail database_error(e) }),
+        .ReplayBoundary => return .Number(try { replay_boundary()? } catch { e => fail database_error(e) }),
+        .Cursor => return .Cursor(try { cursor()? } catch { e => fail database_error(e) }),
+        .ReadModel { kind, key } => return .Model(read_model(kind, key)?),
+        .Models(kind) => return .Models(list_models(kind)?),
+        .ThreadModels { kind, thread } => return .Models(thread_models(kind, thread)?),
+        .Page { kind, thread, before, limit } => return .Models(page_models(kind, thread, before, limit)?),
+        .ReadAction(id) => return .Action(read_action(id)?),
+        .Claim { thread, owner, now_ms } => return .Action(claim_next(thread, owner, now_ms)?),
+        .Complete { id, owner, now_ms } => complete_action(id, owner, now_ms)?,
+        .Fail { id, owner, error, now_ms } => fail_action(id, owner, error, now_ms)?,
+        .Cancel { id, owner, reason, now_ms } => cancel_action(id, owner, reason, now_ms)?,
+        .Unreadable { id, owner, error, now_ms } => mark_action_unreadable(id, owner, error, now_ms)?,
+        .SpendProof { proof_id, now_secs } => return .Spent(spend_dpop_proof(proof_id, now_secs)?),
+        .PurgeProofs(now) => return .Number(purge_expired_dpop_proofs(now)?),
+        .Remember { key, target, reply } => return .Stored(remember_repeat(key, target, reply)?),
+    }
+    .Done
+}
+
+priv fn serve<S: ?Discard + Session>(mut session: S, settings: Settings, now_ms: i64)
+    needs { sql.Db } fails { sql.Error } {
+    let issues = inspect_actions(session)?
+    let recovery = recover_checked(now_ms, issues)?
+    let current = load_snapshot()?
+    defer Snapshot.release(move current)
+    session.publish(current)
+    session.ready(settings, recovery)
+    loop {
+        let .Some(request) = session.next() else { break }
+        let result = try dispatch(request)
+        if request is .Commit(input) && result is .Ok(.Outcome(saved)) && !saved.repeated {
+            let next = updated(current, input.changes, saved.cursor)
+            let previous = std.mem.replace(mut current, move next)
+            Snapshot.release(move previous)
+            session.publish(current)
+        }
+        session.reply(move result)
+    }
+}

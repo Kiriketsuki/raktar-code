@@ -1,0 +1,90 @@
+namespace raktar_store
+
+@derive(Copy, sql.Row, Eq)
+pub struct Cursor {
+    pub generation: i64,
+    pub latest_sequence: i64,
+    pub projection_position: i64,
+    pub replay_boundary: i64,
+}
+
+priv const CURSOR_SQL: str = """
+    SELECT generation, (SELECT coalesce(max(seq),0) FROM events) AS latest_sequence,
+           projection_position, replay_boundary
+    FROM projection_meta WHERE id=1
+    """
+
+priv fn cursor() -> Cursor needs { sql.Db } fails { sql.Error } {
+    sql.query_one<Cursor>(CURSOR_SQL, [])?
+}
+
+priv fn projection_position() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT projection_position FROM projection_meta WHERE id=1", [])?
+}
+
+priv fn replay_boundary() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT replay_boundary FROM projection_meta WHERE id=1", [])?
+}
+
+priv const UPSERT_MODEL: str = """
+    INSERT INTO read_models(kind,key,record_text,thread_id,place,updated_at)
+    VALUES(?,?,?,?,?,?)
+    ON CONFLICT(kind,key) DO UPDATE SET
+        record_text=excluded.record_text,thread_id=excluded.thread_id,
+        place=excluded.place,updated_at=excluded.updated_at
+    """
+
+priv fn apply_change(change: ModelChange) needs { sql.Db } fails { sql.Error } {
+    match change {
+        .Upsert(m) => {
+            let _ = sql.exec(UPSERT_MODEL, [
+                sql.text(m.kind), sql.text(m.key), sql.text(m.record_text),
+                text_param(m.thread_id), sql.int(m.place), sql.int(m.updated_at),
+            ])?
+        },
+        .Delete { kind, key } => {
+            let _ = sql.exec("DELETE FROM read_models WHERE kind=? AND key=?", [
+                sql.text(kind), sql.text(key),
+            ])?
+        },
+    }
+}
+
+pub fn read_model(kind: str, key: str) -> Option<ReadModel> needs { sql.Db } fails { StoreError } {
+    if blank(kind) || blank(key) { fail .InvalidRequest }
+    try {
+        sql.query_opt<ReadModel>("SELECT * FROM read_models WHERE kind=? AND key=?", [
+            sql.text(kind), sql.text(key),
+        ])?
+    } catch { e => fail database_error(e) }
+}
+
+pub fn list_models(kind: str) -> Vec<ReadModel> needs { sql.Db } fails { StoreError } {
+    if blank(kind) { fail .InvalidRequest }
+    try {
+        sql.query_as<ReadModel>("SELECT * FROM read_models WHERE kind=? ORDER BY key", [sql.text(kind)])?
+    } catch { e => fail database_error(e) }
+}
+
+pub fn thread_models(kind: str, thread: str) -> Vec<ReadModel> needs { sql.Db } fails { StoreError } {
+    if blank(kind) || blank(thread) { fail .InvalidRequest }
+    let statement = "SELECT * FROM read_models WHERE kind=? AND thread_id=? ORDER BY place DESC"
+    try {
+        sql.query_as<ReadModel>(statement, [sql.text(kind), sql.text(thread)])?
+    } catch { e => fail database_error(e) }
+}
+
+priv const PAGE_SQL: str = """
+    SELECT * FROM read_models WHERE kind=? AND thread_id=? AND place < ?
+    ORDER BY place DESC LIMIT ?
+    """
+
+pub fn page_models(kind: str, thread: str, before: i64, limit: i64)
+    -> Vec<ReadModel> needs { sql.Db } fails { StoreError } {
+    if blank(kind) || blank(thread) || limit < 0 { fail .InvalidRequest }
+    try {
+        sql.query_as<ReadModel>(PAGE_SQL, [
+            sql.text(kind), sql.text(thread), sql.int(before), sql.int(limit),
+        ])?
+    } catch { e => fail database_error(e) }
+}

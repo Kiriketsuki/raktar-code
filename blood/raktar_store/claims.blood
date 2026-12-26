@@ -1,0 +1,62 @@
+namespace raktar_store
+
+priv const RUNNING: str = """
+    SELECT * FROM follow_up_actions WHERE thread_id=? AND status='running'
+    """
+priv const HEAD: str = """
+    SELECT * FROM follow_up_actions WHERE thread_id=? AND status='pending'
+    ORDER BY enqueue_seq LIMIT 1
+    """
+priv const AFTER_STEERS: str = """
+    SELECT * FROM follow_up_actions WHERE thread_id=? AND status='pending' AND kind<>'steer_turn'
+    ORDER BY enqueue_seq LIMIT 1
+    """
+priv const TAKE: str = """
+    UPDATE follow_up_actions
+    SET status='running',owner=?,updated_at=?,attempt_count=attempt_count+1
+    WHERE action_id=? AND status='pending'
+    """
+priv const INTERRUPT_STEER: str = """
+    UPDATE follow_up_actions
+    SET status='cancelled',owner=NULL,cancel_reason='Stop interrupted the steer.',updated_at=?,completed_at=?
+    WHERE action_id=? AND status='running' AND kind='steer_turn'
+    """
+
+priv fn eligible(thread: str, running: Option<Action>, now_ms: i64)
+    -> Option<Action> needs { sql.Db } fails { sql.Error } {
+    if running is .Some(active) && active.kind != "steer_turn" { return .None }
+    let .Some(head) = sql.query_opt<Action>(HEAD, [sql.text(thread)])? else { return .None }
+    if head.kind == "steer_turn" {
+        let next = sql.query_opt<Action>(AFTER_STEERS, [sql.text(thread)])?
+        if move next is .Some(a) && a.kind == "stop_turn" && a.available_at <= now_ms {
+            return .Some(move a)
+        }
+    }
+    if running.is_some() && head.kind != "stop_turn" { return .None }
+    if head.available_at > now_ms { return .None }
+    .Some(move head)
+}
+
+priv fn take_next(thread: str, owner: str, now_ms: i64)
+    -> Option<Action> needs { sql.Db } fails { sql.Error } {
+    let running = sql.query_opt<Action>(RUNNING, [sql.text(thread)])?
+    let .Some(action) = eligible(thread, running, now_ms)? else { return .None }
+    // A stop takes the only running slot. The old steer owner must lose it in the same transaction.
+    if running is .Some(steer) {
+        let count = sql.exec(INTERRUPT_STEER, [sql.int(now_ms), sql.int(now_ms), sql.text(steer.action_id)])?
+        if count != 1 { fail .Transaction }
+    }
+    if action.attempt_count == std.i64.MAX { fail .Constraint }
+    let count = sql.exec(TAKE, [sql.text(owner), sql.int(now_ms), sql.text(action.action_id)])?
+    if count != 1 { fail .Transaction }
+    .Some(sql.query_one<Action>(ACTION_LOOKUP, [sql.text(action.action_id)])?)
+}
+
+pub fn claim_next(thread: str, owner: str, now_ms: i64) -> Option<Action> needs { sql.Db } fails { StoreError } {
+    if blank(thread) || blank(owner) { fail .InvalidRequest }
+    try {
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } { take_next(thread, owner, now_ms)? }
+        }?
+    } catch { e => fail database_error(e) }
+}

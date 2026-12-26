@@ -24,7 +24,7 @@ priv fn recover_catalog(mut socket: SocketStreams, i: u64, cut: Cut, batch: rakt
 
 priv fn recover_thread(mut socket: SocketStreams, i: u64, cut: Cut, batch: raktar_queries.EventBatch)
     fails { raktar_wire.ErrorPayload } {
-    if !batch.skipped.is_empty() {
+    if !batch.skipped.is_empty() || (socket.streams[i].position.is_none() && !batch.events.is_empty()) {
         lost_range(mut socket, i)?
         return
     }

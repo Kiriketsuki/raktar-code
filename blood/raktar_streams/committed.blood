@@ -6,6 +6,7 @@ priv struct Cut {
     view: raktar_queries.Projections,
     head: u64,
     position: Option<u64>,
+    prior_position: Option<u64>,
     batch: Option<raktar_queries.EventBatch>,
 }
 
@@ -46,18 +47,21 @@ priv fn missed<S: ?Discard + StateSource>(mut source: S, sub: Subscription, head
     source.events(filter)?
 }
 
-// A thread can skip unrelated global sequences. Its own position detects a dropped first live event.
-priv fn last_position<S: ?Discard + StateSource>(mut source: S, thread: Option<str>, head: i64, boundary: i64)
-    -> Option<u64> fails { raktar_queries.QueryError } {
-    if thread.is_none() { return .None }
-    if head == 0 { return .Some(0) }
-    if head <= boundary { return .None }
-    let tail = source.events(.{ after_seq: head - 1, end_seq: .Some(head), thread_id: thread.clone() })?
-    if tail.events.len() == 1 && tail.events[0].event_sequence == head.to_u64() {
-        return .Some(tail.events[0].stream_position)
+// Global sequences can skip other threads. Only the event at this cursor proves the thread position.
+priv fn position_at<S: ?Discard + StateSource>(mut source: S, thread: Option<str>, seq: i64,
+    required: bool) -> Option<u64> fails { raktar_queries.QueryError } {
+    let .Some(id) = thread else { return .None }
+    if seq == 0 { return .Some(0) }
+    let page = source.events(.{ after_seq: seq - 1, end_seq: .Some(seq), thread_id: thread.clone() })?
+    if !page.skipped.is_empty() { return .None }
+    if page.events.len() == 1 {
+        let event = page.events[0]
+        if event.stream == id && event.event_sequence == seq.to_u64() && event.stream_position > 0 {
+            return .Some(event.stream_position)
+        }
     }
-    if !tail.skipped.is_empty() { return .None }
-    fail .InvalidRecord
+    if required { fail .InvalidRecord }
+    .None
 }
 
 priv fn one_cut<S: ?Discard + StateSource>(mut source: S, sub: Subscription, lag: bool)
@@ -74,14 +78,18 @@ priv fn one_cut<S: ?Discard + StateSource>(mut source: S, sub: Subscription, lag
         requested_replay(mut source, sub, head, cursor.replay_boundary)?
     }
     let position = if lag { sub.position } else {
-        last_position(mut source, sub.input.thread_id, head, cursor.replay_boundary)?
+        position_at(mut source, sub.input.thread_id, head, head > cursor.replay_boundary)?
+    }
+    let prior_position: Option<u64> = .None
+    if !lag && batch is .Some(replay) && !replay.events.is_empty() && sub.input.cursor is .Some(after) {
+        prior_position = position_at(mut source, sub.input.thread_id, after.sequence.to_i64(), false)?
     }
     // A commit can change the rows without changing the latest event sequence.
     if !source.current(view)? { fail .ChangedGeneration }
     if head > cursor.latest_sequence { fail .InvalidRecord }
     if batch is .Some(page) && (page.latest_sequence != cursor.latest_sequence ||
         page.replay_boundary != cursor.replay_boundary) { fail .ChangedGeneration }
-    Cut { view, head: head.to_u64(), position, batch }
+    Cut { view, head: head.to_u64(), position, prior_position, batch }
 }
 
 priv fn committed<S: ?Discard + StateSource>(mut source: S, sub: Subscription, lag: bool)

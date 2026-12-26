@@ -1,0 +1,99 @@
+namespace raktar_sessions
+
+@derive(Copy, std.Json)
+pub struct EndReply {
+    pub ended_count: u64
+}
+
+priv enum Targets {
+    One(u64)
+    Key(str)
+    Others(u64)
+}
+
+priv fn end_session(mut changes: Changes, index: u64, status: SessionStatus) {
+    let id = changes.state.sessions[index].access_session_id.clone()
+    changes.state.sessions[index].status = status
+    if changes.state.sessions[index].open_socket_count > 0 {
+        changes.close_sessions.push(id.clone())
+        // The writer will also see the socket closes. They must not emit duplicate removals.
+        changes.state.sessions[index].open_socket_count = 0
+    }
+    emit(mut changes, .SessionRemoved(id))
+}
+
+priv fn selected(targets: Targets, session: Session, index: u64) -> bool {
+    if session.status is .Revoked | .Replaced { return false }
+    match targets {
+        .One(target) => index == target
+        .Key(key) => session.jkt is .Some(jkt) && raktar_crypto.ct_eq_fixed(jkt, key)
+        .Others(caller) => index != caller
+    }
+}
+
+priv fn revoke_targets(mut changes: Changes, targets: Targets) -> EndReply fails { raktar_wire.ErrorPayload } {
+    let sessions: Vec<u64> = []
+    let invitations: Vec<u64> = []
+    for i in 0u64..changes.state.sessions.len() {
+        if selected(targets, changes.state.sessions[i], i) { sessions.push(i) }
+    }
+    if targets is .Others(_) {
+        for i in 0u64..changes.state.invitations.len() {
+            if changes.state.invitations[i].status is .Open | .Expired { invitations.push(i) }
+        }
+    }
+    reserve_updates(changes.state, sessions.len() + invitations.len())?
+    for i in sessions { end_session(mut changes, i, .Revoked) }
+    for i in invitations { remove_invitation(mut changes, i, .Revoked) }
+    EndReply { ended_count: sessions.len() }
+}
+
+priv fn revoke_session(
+    mut changes: Changes, now_seconds: i64, caller: Credentials, access_session_id: str,
+) -> RevokeReply fails { raktar_wire.ErrorPayload } {
+    let viewer = manager(mut changes.state, now_seconds, caller, .AccessSessionRevoke)?
+    let id = raktar_wire.validate_id(access_session_id)?
+    let .Some(index) = session_index(changes.state, id) else { return RevokeReply { revoked: false } }
+    if index == viewer { fail conflict(raktar_wire.OWN_SESSION) }
+    let session = changes.state.sessions[index]
+    if session.status is .Revoked | .Replaced { return RevokeReply { revoked: false } }
+    let targets = if session.jkt is .Some(key) && session.jkt != changes.state.sessions[viewer].jkt {
+        Targets.Key(key.clone())
+    } else {
+        Targets.One(index)
+    }
+    let count = revoke_targets(mut changes, targets)?.ended_count
+    RevokeReply { revoked: count > 0 }
+}
+
+pub fn access_session_revoke(
+    move state: AccessState, now_seconds: i64, caller: Credentials, access_session_id: str,
+) -> Decision<RevokeReply> {
+    let changes = Changes { state }
+    let reply = try revoke_session(mut changes, now_seconds, caller, access_session_id)
+    finish(move changes, move reply)
+}
+
+pub fn other_access_sessions_revoke(
+    move state: AccessState, now_seconds: i64, caller: Credentials,
+) -> Decision<EndReply> {
+    let changes = Changes { state }
+    let reply = try {
+        let index = manager(mut changes.state, now_seconds, caller, .OtherAccessSessionsRevoke)?
+        revoke_targets(mut changes, .Others(index))?
+    }
+    finish(move changes, move reply)
+}
+
+pub fn own_session_end(move state: AccessState, now_seconds: i64, caller: Credentials) -> Decision<EndReply> {
+    let changes = Changes { state }
+    let reply = try {
+        let found = authorize(mut changes.state, now_seconds, caller, "POST", .Some(.OwnSessionEnd), .None)?
+        let targets = match changes.state.sessions[found.index].jkt {
+            .None => Targets.One(found.index)
+            .Some(key) => Targets.Key(key.clone())
+        }
+        revoke_targets(mut changes, targets)?
+    }
+    finish(move changes, move reply)
+}

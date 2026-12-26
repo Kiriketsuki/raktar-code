@@ -1,0 +1,118 @@
+namespace raktar_sessions
+
+priv fn group() -> AccessState fails {
+    raktar_crypto.StartupError, raktar_wire.ErrorPayload, raktar_crypto.ProofError,
+} {
+    let first = remote()?
+    let _ = first.reply?
+    let second = join_session(move first.state, "second", SECOND_CODE, 1)?
+    let _ = second.reply?
+    let third = join_session(move second.state, "third", THIRD_CODE, 2)?
+    let _ = third.reply?
+    third.state.sessions[2].open_socket_count = 2
+    third.state
+}
+
+test "own target conflicts and unknown or already revoked targets return false" {
+    let state = invited()?
+    let own = access_session_revoke(move state, NOW, desktop_call(), "desktop")
+    assert denied(own, .Conflict, raktar_wire.OWN_SESSION) && own.state.sessions[0].status is .Active
+    let unknown = access_session_revoke(move own.state, NOW, desktop_call(), "unknown")
+    assert !unknown.reply?.revoked && unknown.updates.is_empty() && unknown.close_sessions.is_empty()
+    let started = remote()?
+    let ended = access_session_revoke(move started.state, NOW, desktop_call(), "remote")
+    assert ended.reply?.revoked
+    let repeat = access_session_revoke(move ended.state, NOW, desktop_call(), "remote")
+    assert !repeat.reply?.revoked && repeat.updates.is_empty() && repeat.close_sessions.is_empty()
+}
+
+test "another possession key revokes its entire group including expired siblings" {
+    let state = group()?
+    state.sessions[1].expires_at = NOW
+    let result = access_session_revoke(move state, NOW, desktop_call(), "remote")
+    assert result.reply?.revoked && result.updates.len() == 2
+    assert result.state.sessions[1].status is .Revoked && result.state.sessions[2].status is .Revoked
+    assert result.state.sessions[3].status is .Active && result.state.sessions[2].open_socket_count == 0
+    assert result.close_sessions.contains("second")
+    assert result.updates[0].change is .SessionRemoved(a) && a == "remote"
+    assert result.updates[1].change is .SessionRemoved(b) && b == "second"
+    assert result.updates[1].revision == result.updates[0].revision + 1
+    let late_close = socket_close(move result.state, NOW, "second")
+    assert late_close.updates.is_empty()
+    for id in ["remote", "second"] {
+        let refused = authenticate(late_close.state.clone(), NOW, credentials(token_draw(id).value), "POST", .None)
+        assert denied(refused, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+    }
+}
+
+test "a remote caller can revoke its sibling or the desktop without ending itself" {
+    let state = group()?
+    let call = signed_request(token_draw("remote").value, 1, REVOKE, "same")?
+    let same = access_session_revoke(move state, NOW, call, "second")
+    assert same.reply?.revoked && same.updates.len() == 1
+    assert same.state.sessions[1].status is .Active && same.state.sessions[2].status is .Revoked
+    let next = signed_request(token_draw("remote").value, 1, REVOKE, "local")?
+    let local = access_session_revoke(move same.state, NOW, next, "desktop")
+    assert local.reply?.revoked && local.updates.len() == 1
+    assert local.state.sessions[0].status is .Revoked && local.state.sessions[1].status is .Active
+    let bad = authenticate(move local.state, NOW, desktop_call(), "POST", .None)
+    assert denied(bad, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+}
+
+test "revoke others counts all nonrevoked peers and removes all unused invitations" {
+    let state = group()?
+    state.sessions[3].expires_at = NOW
+    let one = invitation(move state, "expired", "ABCD2345EFGJ")
+    let two = invitation(move one.state, "open", "ABCD2345EFGK")
+    two.state.invitations[3].record.expires_at = NOW
+    let call = signed_request(token_draw("remote").value, 1, OTHERS, "others")?
+    let result = other_access_sessions_revoke(move two.state, NOW, call)
+    assert result.reply?.ended_count == 3 && result.updates.len() == 5
+    assert result.state.sessions[1].status is .Active
+    for index in [0u64, 2, 3] { assert result.state.sessions[index].status is .Revoked }
+    for index in [0u64, 1, 2] { assert result.state.invitations[index].status is .Spent }
+    for index in [3u64, 4] { assert result.state.invitations[index].status is .Revoked }
+    assert result.close_sessions.contains("second")
+    for update in result.updates { assert update.update_type() is .Removed }
+    let again = signed_request(token_draw("remote").value, 1, OTHERS, "again")?
+    let repeat = other_access_sessions_revoke(move result.state, NOW, again)
+    assert repeat.reply?.ended_count == 0 && repeat.updates.is_empty()
+}
+
+test "own end has no scope and ends only the caller key including its other open sockets" {
+    let state = group()?
+    state.sessions[1].scopes = [.FilesRead]
+    let request = signed_request(token_draw("remote").value, 1, END, "end")?
+    let ended = own_session_end(move state, NOW, request)
+    assert ended.reply?.ended_count == 2 && ended.updates.len() == 2
+    assert ended.close_sessions.contains("second") && ended.state.sessions[2].open_socket_count == 0
+    assert ended.state.sessions[0].status is .Active && ended.state.sessions[3].status is .Active
+    for id in ["remote", "second"] {
+        let refused = authenticate(ended.state.clone(), NOW, credentials(token_draw(id).value), "GET", .None)
+        assert denied(refused, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+    }
+    let other = signed_request(token_draw("third").value, 2, COMMANDS, "still-active")?
+    let live = authenticate(move ended.state, NOW, other, "POST", .Some(.StateRead))
+    let _ = live.reply?
+    let next = join_session(move live.state, "after", "ABCD2345EFGL", 1)?
+    assert next.reply is .Ok(_) && next.state.sessions[4].status is .Active
+}
+
+test "local own end leaves every remote session active" {
+    let state = group()?
+    let ended = own_session_end(move state, NOW, desktop_call())
+    assert ended.reply?.ended_count == 1 && ended.state.sessions[0].status is .Revoked
+    assert ended.updates.len() == 1 && ended.updates[0].change is .SessionRemoved(id) && id == "desktop"
+    for i in 1u64..4 { assert ended.state.sessions[i].status is .Active }
+    assert ended.state.sessions[2].open_socket_count == 2
+}
+
+test "own end requires valid authentication without a bearer fallback" {
+    let started = remote()?
+    let plain = credentials(started.reply?.session_token)
+    let result = own_session_end(move started.state, NOW, plain)
+    assert denied(result, .Unauthenticated, raktar_wire.WRONG_PROOF)
+    let missing = own_session_end(move result.state, NOW, Credentials {})
+    assert denied(missing, .Unauthenticated, raktar_wire.INVALID_SESSION)
+    assert missing.state.sessions[1].status is .Active && missing.updates.is_empty()
+}

@@ -1,0 +1,63 @@
+namespace raktar_sessions
+
+test "a bad startup token changes nothing" {
+    for token in ["", "bad", raktar_crypto.startup_token(SECRET, NOW - 86_400)?] {
+        let attempt = session_start(AccessState {}, NOW, SECRET, token, session_draw("local"))
+        assert attempt.reply is .Err(e) && e.tag is .Unauthenticated && e.tag.http_status() == 401
+        assert attempt.state.sessions.is_empty() && attempt.state.tokens.is_empty()
+        assert attempt.state.revision == 1 && attempt.updates.is_empty()
+    }
+}
+
+test "each accepted startup window gives the desktop all scopes and one 30 day credential" {
+    for delta in [-43_200i64, 0, 43_200] {
+        let token = raktar_crypto.startup_token(SECRET, NOW + delta)?
+        let start = session_start(AccessState {}, NOW, SECRET, token, session_draw("local"))
+        let reply = start.reply?
+        assert reply.expires_at == NOW + 2_592_000
+        assert reply.scopes.len() == raktar_wire.STANDARD_GRANT_SCOPES.len()
+        for scope in raktar_wire.STANDARD_GRANT_SCOPES { assert reply.scopes.contains(scope) }
+        assert start.state.sessions.len() == 1 && start.state.tokens.len() == 1
+        let local = start.state.sessions[0]
+        assert local.jkt is .None && local.status is .Active
+        assert local.expires_at == reply.expires_at && local.issued_at == NOW
+        assert start.state.tokens[0].digest == raktar_crypto.sha256(reply.session_token)
+        assert start.updates.len() == 1 && start.updates[0].revision == 2
+        assert start.updates[0].kind() is .Session && start.updates[0].update_type() is .Added
+    }
+}
+
+test "replacement closes desktop sockets and refuses the old credential and pass" {
+    let local = desktop()?
+    let session = credentials(local.reply?.session_token)
+    let issued = connection_pass(move local.state, NOW, session, token_draw("pass"))
+    let request = SocketRequest { pass: issued.reply?.pass }
+    let opened = socket_open(move issued.state, NOW, request)
+    let id = opened.reply?.access_session_id
+    let token = raktar_crypto.startup_token(SECRET, NOW)?
+    let next = session_start(move opened.state, NOW, SECRET, token, session_draw("second"))
+    let _ = next.reply?
+    assert next.close_sessions.len() == 1 && next.close_sessions[0] == id
+    assert next.state.sessions[0].status is .Replaced && next.state.sessions[1].status is .Active
+    assert next.updates.len() == 2 && next.updates[0].update_type() is .Removed
+    assert next.updates[1].update_type() is .Added
+    assert authenticate(next.state.clone(), NOW, session, "GET", .None).reply is .Err(e) &&
+        e.tag is .Unauthenticated
+    assert socket_open(move next.state, NOW, request).reply is .Err(e) && e.tag is .Unauthenticated
+}
+
+test "a local token works until the session end and never renews" {
+    let local = desktop()?
+    let reply = local.reply?
+    let session = credentials(reply.session_token)
+    for scope in raktar_wire.SLICE1_SCOPES {
+        let call = authenticate(local.state.clone(), reply.expires_at - 1, session, "POST", .Some(scope))
+        assert call.reply is .Ok(_) && call.state.proofs.is_empty()
+    }
+    let expired = authenticate(local.state.clone(), reply.expires_at, session, "POST", .None)
+    assert expired.reply is .Err(e) && e.details.reason == .Some(raktar_wire.EXPIRED_SESSION)
+    let request = Credentials { proof: .Some("bad"), ..session }
+    let renew = session_renewal(move local.state, NOW, request, .None, token_draw("renew"))
+    assert renew.reply is .Err(e) && e.details.reason == .Some(raktar_wire.INVALID_SESSION)
+    assert renew.state.tokens.len() == 1 && renew.updates.is_empty()
+}

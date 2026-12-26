@@ -1,0 +1,74 @@
+namespace raktar_sessions
+
+pub struct SocketRequest {
+    pub pass: str = ""
+    pub url: str = ""
+    pub proof: Option<str> = .None
+}
+
+pub struct SocketGrant {
+    pub access_session_id: str
+    pub scopes: Vec<raktar_wire.Scope>
+}
+
+priv fn admit(
+    mut changes: Changes, now_seconds: i64, request: SocketRequest,
+) -> SocketGrant fails { raktar_wire.ErrorPayload } {
+    let pass = pass_index(changes.state, now_seconds, request.pass)?
+    let entry = changes.state.passes[pass]
+    let index = active_index(changes.state, now_seconds, entry.access_session_id)?
+    let session = changes.state.sessions[index]
+    if entry.jkt != session.jkt || entry.scopes != session.scopes {
+        fail unauthenticated(raktar_wire.INVALID_SESSION)
+    }
+    protected_proof(mut changes.state, now_seconds, index, request.proof, request.pass, "GET", request.url, .Some(.Socket))?
+    // Refusal here spends a remote proof but leaves the reusable pass intact.
+    if changes.state.sessions[index].open_socket_count >= raktar_wire.MAX_OPEN_SOCKETS_PER_SESSION {
+        fail conflict(raktar_wire.TOO_MANY_SOCKETS)
+    }
+    reserve_updates(changes.state, 1)?
+    changes.state.sessions[index].open_socket_count += 1
+    changes.state.sessions[index].last_connected_at = .Some(now_seconds)
+    let row = session_record(changes.state.sessions[index], "")
+    let grant = SocketGrant { access_session_id: row.access_session_id.clone(), scopes: row.scopes.clone() }
+    emit(mut changes, .SessionChanged(row))
+    grant
+}
+
+pub fn socket_open(move state: AccessState, now_seconds: i64, request: SocketRequest) -> Decision<SocketGrant> {
+    let changes = Changes { state }
+    let reply = try admit(mut changes, now_seconds, request)
+    finish(move changes, move reply)
+}
+
+// Expiry requests a close. The observed socket ends drive the stream updates.
+pub fn expired_sockets(state: AccessState, now_seconds: i64) -> Vec<str> {
+    let ids: Vec<str> = []
+    for session in state.sessions {
+        if session.open_socket_count > 0 && session.status_at(now_seconds) is .Expired {
+            ids.push(session.access_session_id.clone())
+        }
+    }
+    ids
+}
+
+priv fn disconnect(mut changes: Changes, now_seconds: i64, id: str) fails { raktar_wire.ErrorPayload } {
+    let .Some(index) = session_index(changes.state, id) else { return }
+    if changes.state.sessions[index].open_socket_count == 0 { return }
+    reserve_updates(changes.state, 1)?
+    changes.state.sessions[index].open_socket_count -= 1
+    changes.state.sessions[index].last_connected_at = .Some(now_seconds)
+    let session = changes.state.sessions[index]
+    let change = if visible(session, now_seconds) {
+        AccessChange.SessionChanged(session_record(session, ""))
+    } else {
+        AccessChange.SessionRemoved(id.clone())
+    }
+    emit(mut changes, move change)
+}
+
+pub fn socket_close(move state: AccessState, now_seconds: i64, access_session_id: str) -> Decision<()> {
+    let changes = Changes { state }
+    let reply = try disconnect(mut changes, now_seconds, access_session_id)
+    finish(move changes, move reply)
+}

@@ -1,0 +1,120 @@
+namespace raktar_sessions
+
+test "an access snapshot needs read scope and marks only the viewer as current" {
+    let started = remote()?
+    let first = access_snapshot(started.state, NOW, "desktop")?
+    assert first.revision == 5 && first.sessions.len() == 2 && first.invitations.is_empty()
+    assert first.sessions[0].current && first.sessions[0].kind == "local desktop session"
+    assert !first.sessions[1].current && first.sessions[1].last_connected_at is .None
+    let other = access_snapshot(started.state, NOW, "remote")?
+    assert !other.sessions[0].current && other.sessions[1].current
+    started.state.sessions[1].scopes = [.SessionsManage]
+    assert (try access_snapshot(started.state, NOW, "remote")) is .Err(e) &&
+        e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsRead)
+    assert (try access_snapshot(started.state, NOW, "unknown")) is .Err(e) && e.tag is .Unauthenticated
+}
+
+test "a snapshot and its updates never expose credentials proof details or digests" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let call = signed_request(token, 1, PASS, "issue")?
+    let issued = connection_pass(move started.state, NOW, call, token_draw("pass"))
+    let pass = issued.reply?.pass
+    let socket = signed_socket(pass, "open")?
+    let open = socket_open(move issued.state, NOW, socket)
+    let _ = open.reply?
+    let offered = invitation(move open.state, "other", SECOND_CODE)
+    let snapshot = access_snapshot(offered.state, NOW, "remote")?
+    let session = open.updates[0].encode("remote")
+    assert session.contains(r#""current":true"#)
+    assert open.updates[0].encode("desktop").contains(r#""current":false"#)
+    let added = offered.updates[0].encode("remote")
+    assert added.contains(r#""kind":"invitation""#) && added.contains(r#""type":"added""#)
+    assert added.contains(r#""record":{"#) && added.contains(r#""invitation_id":"other""#)
+    let jkt = offered.state.sessions[1].jkt ?? ""
+    assert !jkt.is_empty()
+    let secrets = [CODE, SECOND_CODE, token, pass, jkt.clone(), (socket.proof ?? "").clone(),
+                   raktar_crypto.sha256_base64url(CODE)]
+    for text in [std.json.encode(snapshot), session, added] {
+        for secret in secrets { assert !text.contains(secret) }
+        for field in ["digest", "proof", "jkt", "session_token", "invitation_code", "open_socket_count"] {
+            assert !text.contains(field)
+        }
+    }
+}
+
+test "removed updates identify only the record and each change advances the revision" {
+    let state = invited()?
+    let snapshot = access_snapshot(state, NOW, "desktop")?
+    assert snapshot.revision == 3 && snapshot.invitations.len() == 1
+    let revoke = access_invitation_revoke(move state, NOW, desktop_call(), "offer")
+    assert revoke.updates.len() == 1 && revoke.state.revision == 4
+    let update = revoke.updates[0].encode("desktop")
+    assert update.contains(r#""revision":4"#) && update.contains(r#""id":"offer""#)
+    assert update.contains(r#""type":"removed""#) && !update.contains("record")
+    assert access_snapshot(revoke.state, NOW, "desktop")?.invitations.is_empty()
+}
+
+test "expiry alone changes no revision and the last expired socket removes the session" {
+    let started = remote()?
+    started.state.sessions[1].expires_at = NOW + 300
+    let offer = invitation(move started.state, "other", SECOND_CODE)
+    let after = NOW + 300
+    let revision = offer.state.revision
+    let silent = access_snapshot(offer.state, after, "desktop")?
+    assert silent.sessions.len() == 1 && silent.invitations.is_empty()
+    assert silent.revision == revision && expired_sockets(offer.state, after).is_empty()
+    offer.state.sessions[1].open_socket_count = 2
+    let pending = access_snapshot(offer.state, after, "desktop")?
+    assert pending.sessions.len() == 2 && pending.sessions[1].connected
+    assert expired_sockets(offer.state, after).contains("remote")
+    let one = socket_close(move offer.state, after, "remote")
+    assert one.updates.len() == 1 && one.updates[0].change is .SessionChanged(row) && row.connected
+    assert one.state.revision == revision + 1 && one.state.sessions[1].open_socket_count == 1
+    let last = socket_close(move one.state, after, "remote")
+    assert last.updates.len() == 1 && last.updates[0].change is .SessionRemoved(id) && id == "remote"
+    assert last.state.revision == revision + 2
+    assert access_snapshot(last.state, after, "desktop")?.sessions.len() == 1
+    let repeat = socket_close(move last.state, after, "remote")
+    assert repeat.updates.is_empty() && repeat.state.sessions[1].open_socket_count == 0
+}
+
+test "the last active socket leaves a disconnected row and the observed time" {
+    let issued = remote_pass()?
+    let socket = signed_socket(issued.reply?.pass, "open")?
+    let open = socket_open(move issued.state, NOW, socket)
+    let _ = open.reply?
+    let closed = socket_close(move open.state, NOW + 8, "remote")
+    assert closed.updates.len() == 1 && closed.updates[0].change is .SessionChanged(row) &&
+        !row.connected && row.last_connected_at == .Some(NOW + 8)
+    let next = socket_close(move closed.state, NOW + 9, "missing")
+    assert next.updates.is_empty()
+}
+
+test "a pass outlives the remote token without extending the session" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let call = signed_request(token, 1, PASS, "late", NOW + 3_599)?
+    let issued = connection_pass(move started.state, NOW + 3_599, call, token_draw("late"))
+    let pass = issued.reply?.pass
+    let proof = sign(1, "GET", SOCKET, "after", NOW + 3_601, .Some(pass.clone()))?
+    let socket = SocketRequest { pass, url: SOCKET, proof: .Some(proof) }
+    let open = socket_open(move issued.state, NOW + 3_601, socket)
+    assert open.reply is .Ok(_) && open.state.sessions[1].expires_at == NOW + 2_592_000
+    assert expired_sockets(open.state, NOW + 4_000).is_empty()
+    assert expired_sockets(open.state, NOW + 2_592_000).contains("remote")
+}
+
+test "an exhausted revision cannot split a group revoke or a remote start" {
+    let state = group()?
+    state.revision = std.u64.MAX - 1
+    let ended = access_session_revoke(move state, NOW, desktop_call(), "remote")
+    assert ended.reply is .Err(e) && e.tag is .InternalError && ended.updates.is_empty()
+    assert ended.state.sessions[1].status is .Active && ended.state.sessions[2].status is .Active
+    assert ended.state.sessions[2].open_socket_count == 2 && ended.close_sessions.is_empty()
+    let fresh = invited()?
+    fresh.revision = std.u64.MAX - 1
+    let request = start_request(CODE, 1, "fresh")?
+    let result = remote_session_start(move fresh, NOW, request, session_draw("remote"))
+    assert result.reply is .Err(e) && e.tag is .InternalError && no_spend(result)
+}

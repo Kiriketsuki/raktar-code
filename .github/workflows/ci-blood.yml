@@ -120,10 +120,18 @@ jobs:
               echo "Blood executed ${executed:-no} tests. Expected at least $expected." >&2
               exit 1
             fi
+            if [ "${1:-}" = raktar_checks ] && [ "$executed" -ne "$expected" ]; then
+              echo "Blood ran $executed workspace guards. Expected $expected." >&2
+              exit 1
+            fi
           }
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
+            # Count the guards separately so extra tests cannot hide a missing guard.
+            expected_guards=112
+            expected_tests=$((expected_tests + expected_guards))
+            run_tests "$expected_guards" raktar_checks
             run_tests "$store_tests" raktar_store
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$launch_tests" raktar_launch
@@ -271,7 +279,11 @@ jobs:
             if ($executed -lt $ExpectedTests) {
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
+            if ($Package -eq 'raktar_checks' -and $executed -ne $ExpectedTests) {
+              throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
+            }
           }
+          Test-BloodPackage raktar_checks 112
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

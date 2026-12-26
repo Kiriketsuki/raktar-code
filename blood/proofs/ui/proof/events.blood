@@ -1,0 +1,103 @@
+namespace proof
+
+const POLL_MS: u64 = 20
+const POLL_LIMIT: u64 = 100
+const EVENT_CAP: u64 = 32
+const COMPLETION: u32 = 1
+const WAIT_NS: u64 = 2_000_000_000
+const JOBS_DONE: u64 = 7
+const SUBPIXELS: f32 = 16.0
+const CTRL: u32 = 1
+const WHEEL_STEP: i32 = -768
+
+// Consume only the event under test. A desktop can also send focus and paint events.
+priv fn receive(window: ui.Window, kind: u32, a: i32, b: i32) -> Option<ui.engine.HostEvent> needs {
+    ui.WindowHost,
+} {
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, empty)
+    for _ in 0..POLL_LIMIT {
+        let count = {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, EVENT_CAP)
+            window.poll(POLL_MS, mut into)
+        }
+        for i in 0..count {
+            let event = events.get(i)
+            if event.kind == ui.engine.EV_QUIT { return .None }
+            if event.kind == kind && event.a == a && event.b == b { return .Some(event) }
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Notice { ticket: u64, count: u64 }
+
+priv struct Job { ticket: u64, sink: std.sync.Sink<Notice> }
+
+priv fn complete(move job: Job) -> bool {
+    let Job { ticket, sink } = move job
+    defer std.sync.Sink.release(move sink)
+    sink.try_send(Notice { ticket, count: JOBS_DONE }) is .Ok
+}
+
+// Only the UI thread can call WindowHost. The worker sends a ticket through a bounded channel.
+fn dispatch(mut scene: ui.Scene<Message>, mut model: Model) -> bool needs { std.sys.Threads } {
+    let table = ui.inbox.TicketTable.new(1, 1)
+    let .Some(endpoint) = table.open_endpoint() else { return false }
+    let .Ok(ticket) = table.reserve(endpoint) else { return false }
+    let channel = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(move channel)
+    let job = Job { ticket: ticket.raw(), sink: channel.sink() }
+    let worker = match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, complete) {
+        .Ok(thread) => move thread
+        .Err(err) => {
+            std.sync.Sink.release(move err.arg.sink)
+            return false
+        }
+    }
+    let received = channel.recv_timeout(WAIT_NS)
+    if !std.sys.Thread.join(move worker) { return false }
+    let .Ok(notice) = received else { return false }
+    let id = ui.inbox.Ticket.from_raw(notice.ticket)
+    if !(table.finish(id, .Ready { tag: COMPLETION, payload_id: notice.count }) is .Accepted) { return false }
+    let batch: Vec<ui.inbox.Completed> = []
+    if table.drain(mut batch, 1) != 1 || batch[0].ticket != ticket { return false }
+    let .Ready { tag, payload_id } = batch[0].outcome else { return false }
+    if tag != COMPLETION || payload_id != JOBS_DONE { return false }
+    model.completed = payload_id
+    scene.invalidate()
+    true
+}
+
+fn send_event(
+    window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model,
+    kind: u32, a: i32, b: i32, mods: u32 = 0,
+) -> bool needs { ui.WindowHost } {
+    if !window.post_event(kind, mods, a, b) { return false }
+    let .Some(event) = receive(window, kind, a, b) else { return false }
+    event.mods == mods && window.route_event_with(event, mut scene, mut model, draw, update)
+}
+
+fn click(window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model, id: ui.Id) -> bool needs {
+    ui.WindowHost,
+} {
+    let .Some(rect) = scene.rect_of(id) else { return false }
+    let x = ((rect.x + rect.w / 2.0) * SUBPIXELS).to_i32()
+    let y = ((rect.y + rect.h / 2.0) * SUBPIXELS).to_i32()
+    send_event(window, mut scene, mut model, ui.engine.EV_DOWN, x, y)
+        && send_event(window, mut scene, mut model, ui.engine.EV_UP, x, y)
+}
+
+fn scroll(window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model) -> bool needs {
+    ui.WindowHost,
+} {
+    let id = ui.key("root").child("log")
+    let .Some(rect) = scene.rect_of(id) else { return false }
+    let x = ((rect.x + rect.w / 2.0) * SUBPIXELS).to_i32()
+    let y = ((rect.y + rect.h / 2.0) * SUBPIXELS).to_i32()
+    let before = scene.scroll_of(id)
+    send_event(window, mut scene, mut model, ui.engine.EV_MOVE, x, y)
+        && send_event(window, mut scene, mut model, ui.engine.EV_SCROLL, 0, WHEEL_STEP)
+        && scene.scroll_of(id) > before
+}

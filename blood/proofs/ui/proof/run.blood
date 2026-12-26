@@ -1,0 +1,88 @@
+namespace proof
+
+const TEXT_SIZE: f32 = 22.0
+const MIN_ADVANCE: f32 = 40.0
+
+fn show_frame(mut window: ui.Window, mut scene: ui.Scene<Message>, model: Model) -> bool needs {
+    ui.WindowHost, std.sys.Stdio,
+} {
+    let kind = scene.step_host_with(model, mut window, draw)
+    if kind is .Idle {
+        std.sys.Stdio.eprintln("The scene did not produce a frame")
+        return false
+    }
+    if !layout_ok(scene) {
+        std.sys.Stdio.eprintln("The heading, controls or log have invalid bounds")
+        return false
+    }
+    let elapsed = window.present(mut scene, kind, false)
+    std.sys.Stdio.eprintln("present_us=$elapsed light=${model.light} completed=${model.completed}")
+    elapsed > 0
+}
+
+priv fn snapshot(window: ui.Window, path: str) -> bool needs {
+    ui.WindowHost, std.sys.Fs, std.sys.Stdio,
+} {
+    if !window.screenshot(path) {
+        std.sys.Stdio.eprintln("The host could not write the PNG")
+        return false
+    }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else {
+        std.sys.Stdio.eprintln("The proof could not read the PNG")
+        return false
+    }
+    if !valid_png(bytes.view_of()) {
+        std.sys.Stdio.eprintln("The PNG failed the format, size or pixel check")
+        return false
+    }
+    std.sys.Stdio.eprintln("PNG ${WIDTH}x${HEIGHT} bytes=${bytes.len()} background, bar and text passed")
+    true
+}
+
+priv fn run(path: Option<str>, sandbox: bool) -> u8 needs {
+    ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Threads,
+} {
+    let size = ui.app.Size.new(WIDTH.to_f32(), HEIGHT.to_f32())
+    let spec = ui.app.WindowSpec.standard(size.w, size.h)
+    let mode = if path is .Some { spec.kind.headless_mode(.Scale1x) } else { spec.kind.surface_mode(false) }
+    let window = ui.Window.open(size.w, size.h, "Raktar UI proof", spec.theme, mode)
+    if !window.is_open() {
+        std.sys.Stdio.eprintln("The host could not open the surface")
+        return 2
+    }
+    defer window.close()
+    let advance = window.measure_text(HEADING, TEXT_SIZE, 0, "")
+    std.sys.Stdio.eprintln("text_advance=$advance ime=${window.has_cap(ui.CAP_IME)} a11y=${window.has_cap(ui.CAP_A11Y)}")
+    if advance <= MIN_ADVANCE { return 3 }
+    let scene = ui.Scene.open<Message>(CAPACITY, size.w, size.h)
+    scene.prefer(.Instant)
+    let model = Model {}
+    if !show_frame(mut window, mut scene, model) { return 4 }
+    if !dispatch(mut scene, mut model) {
+        std.sys.Stdio.eprintln("The worker did not deliver the completion")
+        return 7
+    }
+    if !show_frame(mut window, mut scene, model) { return 4 }
+    if path is .Some(file) {
+        if !snapshot(window, file) { return 5 }
+    } else {
+        return native(mut window, mut scene, mut model, sandbox)
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Threads.Live, ui.WindowHost } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if mode == "--native" && std.sys.Env.arg(1) is .None { return run(.None, false) }
+        if mode == "--window" && std.os.target() is .Windows && std.sys.Env.arg(1) is .None
+            && std.sys.Env.var("CI") is .None {
+            return run(.None, true)
+        }
+        if mode == "--png" && std.sys.Env.arg(2) is .None {
+            if std.sys.Env.arg(1) is .Some(path) && !path.is_empty() { return run(.Some(path), false) }
+        }
+        std.sys.Stdio.eprintln("Use --native, --png FILE or --window on an isolated Windows desktop")
+        1u8
+    }
+}

@@ -29,6 +29,152 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ui:
+    name: UI (${{ matrix.os }})
+    if: inputs.test_filter == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: blood/proofs/ui
+    env:
+      BLOOD_JOBS: "2"
+      BLOOD_THREADS: "2"
+      BLOOD_NO_VERDICT_CACHE: "1"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Linux UI libraries and Mesa
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
+            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth xclip unzip
+          zip="$RUNNER_TEMP/wgpu.zip"
+          url=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
+          curl -fsSL --retry 3 --proto '=https' "$url/wgpu-linux-x86_64-release.zip" -o "$zip"
+          sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          echo "$sha  $zip" | sha256sum -c -
+          unzip -q "$zip" 'include/webgpu/*.h' lib/libwgpu_native.so -d "$RUNNER_TEMP/wgpu"
+          sudo install -d /usr/local/include/webgpu
+          sudo install -m 644 "$RUNNER_TEMP"/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo install -m 755 "$RUNNER_TEMP/wgpu/lib/libwgpu_native.so" /usr/local/lib/
+          sudo ldconfig
+          # Blood clears CPATH. Pass the D-Bus include paths directly to Clang.
+          cat > "$RUNNER_TEMP/ui-clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          read -ra flags <<< "$(pkg-config --cflags dbus-1)"
+          exec clang-19 -fuse-ld=lld-19 -Wno-unused-command-line-argument \
+            -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/ui-clang"
+          echo "BLOOD_CC=$RUNNER_TEMP/ui-clang" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+          install -d -m 700 "$RUNNER_TEMP/xdg"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
+
+      - name: Install Blood 0.0.23
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($IsWindows) {
+            $archive = "blood-0.0.23-windows-x86_64.zip"
+            $sha = "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+          } else {
+            $archive = "blood-0.0.23-linux-x86_64.tar.gz"
+            $sha = "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+          }
+          $base = "https://github.com/anomalyco/blood/releases/download/v0.0.23"
+          $file = Join-Path $env:RUNNER_TEMP $archive
+          $root = Join-Path $env:RUNNER_TEMP "blood-ui"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o $file
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) {
+            throw "Blood archive checksum mismatch"
+          }
+          tar -xf $file -C $root
+          if ($IsWindows) { "$root/bin" >> $env:GITHUB_PATH } else { $root >> $env:GITHUB_PATH }
+          "BLOOD_DB=$root/store" >> $env:GITHUB_ENV
+          "BLOOD_CACHE_DIR=$root/cache" >> $env:GITHUB_ENV
+          "BLOOD_OBJ_CACHE=$root/objs" >> $env:GITHUB_ENV
+          "BLOOD_PKG_CACHE=$root/pkgs" >> $env:GITHUB_ENV
+
+      - name: Build and run the native tests and check the PNG
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($IsWindows) {
+            $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+            $env:BLOOD_CC = "C:\Program Files\LLVM\bin\clang.exe"
+            $env:BLOOD_UI_FORCE_WARP = "1"
+          }
+          & $env:BLOOD_CC --version
+          blood --version
+          blood pkg fetch
+          blood check
+          blood lint
+          $log = Join-Path $env:RUNNER_TEMP "test.log"
+          blood test --engine native 2>&1 | Tee-Object -FilePath $log
+          if (!(Select-String -Path $log -Pattern 'picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\b' -Quiet)) {
+            throw "Expected five fresh native tests"
+          }
+          $exe = if ($IsWindows) { "ui-proof.exe" } else { "ui-proof" }
+          $bin = Join-Path $env:RUNNER_TEMP $exe
+          blood build proof.main -o $bin
+          & $bin --png "$env:RUNNER_TEMP/frame.png"
+
+      - name: Run the Win32 window with the system clipboard
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Clipboard -Value "Raktar clipboard probe"
+          & "$env:RUNNER_TEMP/ui-proof.exe" --native
+          if ((Get-Clipboard -Raw) -cne "Raktar café") { throw "Win32 clipboard mismatch" }
+
+      - name: Run the XCB window with the X11 clipboard
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ui-proof"
+          ldd "$bin" | tee "$RUNNER_TEMP/linked.txt"
+          grep -Fq 'libwgpu_native.so => /usr/local/lib/' "$RUNNER_TEMP/linked.txt"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -euo pipefail -c '
+            printf %s "Raktar clipboard probe" | xclip -selection clipboard -in
+            "$RUNNER_TEMP/ui-proof" --native
+          '
+
+      - name: Save the verified frame
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/frame.png
+          if-no-files-found: error
+          retention-days: 7
+
   blood:
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -1,0 +1,42 @@
+namespace proof
+
+const WIDTH: u64 = 480
+const HEIGHT: u64 = 272
+const CHANNELS: u64 = 4
+const OPAQUE: u8 = 240
+const DIM: u8 = 96
+const BRIGHT: u8 = 170
+const HEADER_BOTTOM: u64 = 56
+const LABEL_LEFT: u64 = 36
+const MIN_INK: u64 = 64
+
+// The heading has a cyan bar on the left. Only glyphs can add white to its right.
+fn has_ink(rgba: [u8], width: u64, height: u64) -> bool {
+    if width != WIDTH || height != HEIGHT || rgba.len != width * height * CHANNELS {
+        return false
+    }
+    let background = 0u64
+    let bar = 0u64
+    let letters = 0u64
+    for y in 0..HEADER_BOTTOM {
+        for x in 0..width {
+            let offset = (y * width + x) * CHANNELS
+            if rgba[offset + 3] < OPAQUE { continue }
+            let r = rgba[offset]
+            let g = rgba[offset + 1]
+            let b = rgba[offset + 2]
+            if r < DIM && g < DIM && b < DIM { background += 1 }
+            if x < LABEL_LEFT && r < DIM && g > BRIGHT && b > BRIGHT { bar += 1 }
+            if x >= LABEL_LEFT && r > BRIGHT && g > BRIGHT && b > BRIGHT { letters += 1 }
+        }
+    }
+    background > width * HEADER_BOTTOM / 2 && bar >= MIN_INK && letters >= MIN_INK
+}
+
+fn valid_png(bytes: [u8]) -> bool {
+    let caps = image.Caps { max_pixels: WIDTH * HEIGHT }
+    let .Some(header) = image.probe(bytes, caps) else { return false }
+    if !(header.format is .Png) { return false }
+    let .Ok(frame) = try image.decode(bytes, caps) else { return false }
+    has_ink(frame.pixels.view_of(), frame.w.to_u64(), frame.h.to_u64())
+}

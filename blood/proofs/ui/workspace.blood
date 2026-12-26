@@ -1,0 +1,4 @@
+Workspace {
+    members: ["proof"]
+    toolchain: "0.0.23"
+}

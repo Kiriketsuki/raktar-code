@@ -1,0 +1,81 @@
+namespace proof
+
+const CLIP: str = "Raktar café"
+const CLIP_SEED: str = "Raktar clipboard probe"
+const MOVE_PT: f32 = 12.0
+const MAX_ROUNDING: f32 = 1.0
+
+priv fn toggle(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model) -> bool needs {
+    ui.WindowHost, std.sys.Stdio,
+} {
+    let before = model.light
+    let button = ui.key("root").child("controls").child("theme")
+    if !click(window, mut scene, mut model, button) || model.light == before { return false }
+    let chrome = if model.light { window.set_theme(.Light) } else { window.set_theme(.Dark) }
+    std.sys.Stdio.eprintln("native_chrome=$chrome")
+    show_frame(mut window, mut scene, model)
+}
+
+priv fn type_in_field(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model) -> bool needs {
+    ui.WindowHost, std.sys.Stdio,
+} {
+    let field = ui.key("root").child("controls").child("filter")
+    if !click(window, mut scene, mut model, field) || scene.focused() != field { return false }
+    let .Some(rect) = scene.rect_of(field) else { return false }
+    let cursor = window.set_ime_cursor(ui.ImeCursor.at(rect, 0, 0))
+    std.sys.Stdio.eprintln("ime_cursor=$cursor")
+    if std.os.target() is .Windows && !cursor { return false }
+    if !send_event(window, mut scene, mut model, ui.engine.EV_TEXT, 0, 'r') { return false }
+    if model.field.value != "r" || !show_frame(mut window, mut scene, model) { return false }
+    if !send_event(window, mut scene, mut model, ui.engine.EV_KEY, 'a', 0, CTRL) { return false }
+    model.field.selected() == "r"
+}
+
+priv fn copy_paste(window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model) -> bool needs {
+    ui.WindowHost,
+} {
+    if !send_event(window, mut scene, mut model, ui.engine.EV_KEY, 'c', 0, CTRL) { return false }
+    if (window.clipboard_read() ?? "") != "r" { return false }
+    if !window.clipboard_write(CLIP) || (window.clipboard_read() ?? "") != CLIP { return false }
+    if !send_event(window, mut scene, mut model, ui.engine.EV_KEY, 'v', 0, CTRL) { return false }
+    model.field.value == CLIP && model.field.selected() == ""
+}
+
+priv fn near(a: f32, b: f32) -> bool {
+    a >= b - MAX_ROUNDING && a <= b + MAX_ROUNDING
+}
+
+priv fn position(mut window: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some((x, y)) = window.panel_origin() else { return false }
+    if !window.set_panel_origin(x + MOVE_PT, y + MOVE_PT) { return false }
+    let moved = window.panel_origin()
+    if !window.set_panel_origin(x, y) { return false }
+    let .Some((mx, my)) = moved else { return false }
+    let .Some((rx, ry)) = window.panel_origin() else { return false }
+    near(mx, x + MOVE_PT) && near(my, y + MOVE_PT) && near(rx, x) && near(ry, y)
+}
+
+fn native(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model, sandbox: bool) -> u8 needs {
+    ui.WindowHost, std.sys.Stdio,
+} {
+    if !window.set_title("Raktar UI proof | Ready") { return 6 }
+    if !toggle(mut window, mut scene, mut model) || !toggle(mut window, mut scene, mut model) { return 8 }
+    std.sys.Stdio.eprintln("Pointer and dark to light to dark switch passed")
+    if !scroll(window, mut scene, mut model) || !show_frame(mut window, mut scene, model) { return 9 }
+    std.sys.Stdio.eprintln("Vertical scroll passed")
+    if !type_in_field(mut window, mut scene, mut model) { return 10 }
+    std.sys.Stdio.eprintln("Text input, focus and select all passed")
+    if !position(mut window) { return 12 }
+    std.sys.Stdio.eprintln("Window position restore passed")
+    if sandbox {
+        std.sys.Stdio.eprintln("Window only. The sandbox run excludes the system clipboard")
+        return 0
+    }
+    if (window.clipboard_read() ?? "") != CLIP_SEED {
+        std.sys.Stdio.eprintln("The disposable clipboard does not contain the test seed")
+        return 13
+    }
+    if !copy_paste(window, mut scene, mut model) || !show_frame(mut window, mut scene, model) { return 11 }
+    std.sys.Stdio.eprintln("Host clipboard copy and paste passed")
+    0
+}

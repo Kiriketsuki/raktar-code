@@ -1,0 +1,65 @@
+namespace proof
+
+priv fn shortcut(code: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: code, b: 0, t_ns: 1 }
+}
+
+test "editor preserves selection through cut, paste and undo" {
+    let field = ui.TextField {}
+    field.set("first line")
+    field.select(6, 10)
+    assert field.key(shortcut('c')) is .Copy
+    let copied = field.selected()
+    assert copied == "line"
+    assert field.key(shortcut('x')) is .Cut
+    assert field.cut() is .Changed
+    assert field.value == "first "
+    assert field.key(shortcut('v')) is .Paste
+    assert field.paste(copied) is .Changed
+    assert field.value == "first line"
+    assert field.key(shortcut('z')) is .Changed
+    assert field.value == "first "
+}
+
+test "composition stays provisional until the editor accepts the text" {
+    let field = ui.TextField {}
+    field.set("go")
+    field.preedit("に", 3, 3)
+    assert field.marked_line == "goに" && field.value == "go"
+    assert field.commit("日本", 2) is .Changed
+    assert field.value == "go日本" && field.marked_line == ""
+}
+
+test "inbox discards cancelled work even when the slot goes to another message" {
+    let inbox = ui.inbox.TicketTable.new(1, 1)
+    let .Some(endpoint) = inbox.open_endpoint() else { assert false; return }
+    let .Ok(first) = inbox.reserve(endpoint) else { assert false; return }
+    assert inbox.cancel(first)
+    assert inbox.finish(first, .Ready { tag: 1, payload_id: 5 }) is .Cancelled
+    let .Ok(second) = inbox.reserve(endpoint) else { assert false; return }
+    assert inbox.finish(first, .Cancelled) is .Stale
+    assert inbox.finish(second, .Ready { tag: 1, payload_id: 6 }) is .Accepted
+    let batch: Vec<ui.inbox.Completed> = []
+    assert inbox.drain(mut batch, 1) == 1
+    assert batch[0].outcome is .Ready { tag: 1, payload_id: 6 }
+}
+
+test "desktop validates links and reports missing Linux services" {
+    assert (try ui.desktop.validate_open_url("https://example.org/")) is .Ok
+    provide { ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        assert (try ui.desktop.open_url("file:///private")) is .Err(.InvalidUrl { .. })
+        if std.os.target() is .Linux {
+            assert (try ui.desktop.open_url("https://example.org/")) is .Err(.Unsupported)
+            assert (try ui.desktop.open_files(ui.desktop.OpenFileOptions {})) is .Err(.Unsupported)
+            assert (try ui.desktop.clipboard_read_png()) is .Err(.Unsupported)
+        }
+    }
+}
+
+test "blank frames and corrupt images fail the PNG check" {
+    let blank: Vec<u8> = Vec.filled(WIDTH * HEIGHT * 4, 0)
+    assert !has_ink(blank.view_of(), WIDTH, HEIGHT)
+    let white: Vec<u8> = Vec.filled(WIDTH * HEIGHT * 4, 255)
+    assert !has_ink(white.view_of(), WIDTH, HEIGHT)
+    assert !valid_png([137, 80, 78, 71])
+}

@@ -1,0 +1,65 @@
+namespace proof
+
+const CAPACITY: u64 = 96
+const ROWS: u64 = 18
+const HEADING: str = "Build results"
+
+enum Message {
+    Toggle
+    Edit { change: ui.FieldChange }
+}
+
+struct Model {
+    field: ui.TextField = ui.TextField {}
+    light: bool = false
+    completed: u64 = 0
+}
+
+fn draw(model: Model, mut view: ui.View<Message>) {
+    let theme = if model.light { ui.Theme.light() } else { ui.Theme.dark() }
+    let panel = view.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(16.0) })
+    let bar = view.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x18d5e3, 1.0)) })
+    let heading = view.style(ui.Style { color: .Some(theme.text), font: ui.Font { size_pt: 22.0 } })
+    let ink = view.style(ui.Style { color: .Some(theme.text) })
+    let list = view.style(ui.Style { bg: .Some(theme.surface), pad: ui.Insets.all(8.0) })
+    view.col("root", ui.Box { h: .Fill, gap: 12.0, style: panel }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center }) { mut row =>
+            row.rect("bar", ui.Box { w: .Fixed(8.0), h: .Fixed(26.0), style: bar })
+            row.text("title", HEADING, heading)
+        }
+        v.row("controls", ui.Box { gap: 12.0, align: .Center }) { mut row =>
+            row.button("theme", "Theme", .Toggle)
+            row.text_field("filter", "Filter", model.field, ui.FieldSpec {}) { move change =>
+                .Edit { change: move change }
+            }
+        }
+        v.scroll("log", ui.Box { h: .Fill, gap: 8.0, style: list }) { mut log =>
+            log.text("status", "Completed: ${model.completed}", ink)
+            for i in 0..ROWS {
+                log.text("entry$i", "Task $i    Passed", ink)
+            }
+        }
+    }
+}
+
+fn update(mut model: Model, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match move msg {
+        .Toggle => model.light = !model.light
+        .Edit { change } => { let _ = model.field.apply_change(change) }
+    }
+    move cmds
+}
+
+fn layout_ok(scene: ui.Scene<Message>) -> bool {
+    let root = ui.key("root")
+    let header = root.child("header")
+    let controls = root.child("controls")
+    let .Some(title) = scene.rect_of(header.child("title")) else { return false }
+    let .Some(bar) = scene.rect_of(header.child("bar")) else { return false }
+    let .Some(button) = scene.rect_of(controls.child("theme")) else { return false }
+    let .Some(field) = scene.rect_of(controls.child("filter")) else { return false }
+    let .Some(log) = scene.rect_of(root.child("log")) else { return false }
+    bar.w > 0.0 && title.x > bar.x + bar.w && title.w > 0.0 && title.h > 0.0
+        && field.x >= button.x + button.w && field.w > button.w && field.y > title.y
+        && log.y >= field.y + field.h && log.h > 0.0 && log.y + log.h <= HEIGHT.to_f32()
+}

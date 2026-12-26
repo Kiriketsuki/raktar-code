@@ -4,7 +4,9 @@ mod support;
 
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, Background, Bounds, Pixels, TestAppContext, VisualTestContext, rgb};
+use gpui::{
+    AnyWindowHandle, Background, Bounds, Hsla, Pixels, TestAppContext, VisualTestContext, rgb,
+};
 use jiff::Timestamp;
 use raktar_app::file_preview_view::{
     FILE_PREVIEW_LINE_NUMBER_ID, FILE_PREVIEW_LINE_TEXT_ID, FILE_PREVIEW_LINES_ID,
@@ -18,6 +20,7 @@ use raktar_client::{ClientError, EmergencyStopOutcome, EmergencyStopReply};
 use serde_json::Value;
 use support::composer::{THREAD_ID, with_main_view};
 use support::file_preview::{apply_result, open_panel, open_preview, text_result};
+use support::recording_text_system::{RecordingTextSystem, test_context};
 use support::stop::{
     RUN_ID, advance_stop_clock, apply_projection, click_selector, open_running_thread,
     run_projection,
@@ -34,6 +37,12 @@ const SAMPLE_RUST_LINES: [&str; 6] = [
     "answer",
     "}",
 ];
+const SAMPLE_RUST_COLORED_LINES: [&str; 3] = [
+    "fn compute() -> i32 {",
+    "    let answer = 42;",
+    "    let label = \"ok\";",
+];
+const MIN_SYNTAX_RUNS_PER_LINE: usize = 2;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const WIDTH_CHANGE_MIN: f32 = 0.5;
 const COMPOSER_STOP_SELECTOR: &str = "composer-stop";
@@ -207,8 +216,49 @@ fn assert_ordered_preview_lines(visual: &mut VisualTestContext, expected_lines: 
     }
 }
 
+fn assert_stop_line_text(recorder: &RecordingTextSystem, expected: &str) {
+    assert!(
+        recorder.has_line(expected),
+        "missing drawn stop line text {expected:?}"
+    );
+}
+
+fn assert_light_preview_lines_and_colors(recorder: &RecordingTextSystem) {
+    for number in 1..=SAMPLE_RUST_LINES.len() {
+        let digits = number.to_string();
+        assert!(recorder.has_line(&digits), "missing line number {digits}");
+    }
+    for line in SAMPLE_RUST_COLORED_LINES {
+        assert!(
+            recorder.has_line_with_min_runs(line, MIN_SYNTAX_RUNS_PER_LINE),
+            "expected multiple color runs for {line:?}"
+        );
+    }
+    let palette = Theme::light().palette;
+    for (name, hex) in [
+        ("keyword", palette.code_keyword),
+        ("number", palette.code_number),
+        ("string", palette.code_string),
+        ("comment", palette.code_comment),
+    ] {
+        assert!(
+            recorder.has_painted_color(Hsla::from(rgb(hex))),
+            "missing light theme {name} color #{hex:06X}"
+        );
+    }
+    assert!(
+        recorder.has_painted_glyph_color('4', Hsla::from(rgb(palette.code_number))),
+        "digit '4' was not painted with light number color"
+    );
+    assert!(
+        recorder.has_painted_glyph_color('/', Hsla::from(rgb(palette.code_comment))),
+        "slash '/' was not painted with light comment color"
+    );
+}
+
 fn assert_theme_row_quads(
     visual: &mut VisualTestContext,
+    recorder: &RecordingTextSystem,
     lines_bounds: Bounds<Pixels>,
     min_rows: usize,
 ) {
@@ -228,26 +278,38 @@ fn assert_theme_row_quads(
         preview_row_quad_count(visual, lines_bounds, light_bg) >= min_rows,
         "missing light theme row background quads"
     );
+    recorder.clear();
     visual.update(|_window, cx| cx.set_global(Theme::dark()));
     support::draw(visual);
     assert!(
         preview_row_quad_count(visual, lines_bounds, dark_bg) >= min_rows,
         "missing dark theme row background quads after theme switch"
     );
+    let dark = Theme::dark().palette;
+    assert!(
+        recorder.has_painted_color(Hsla::from(rgb(dark.code_keyword))),
+        "missing dark theme keyword color"
+    );
+    assert!(
+        recorder.has_painted_color(Hsla::from(rgb(dark.code_comment))),
+        "missing dark theme comment color"
+    );
 }
 
-// Row 94: Spec 16 A3, B18. File preview draws gutter, ordered lines, and theme row quads.
-// Note: render_line_number draws digits without an aria_label, and GPUI TestWindow does not expose Scene monochrome_sprites or painted glyph foreground colors.
-#[gpui::test]
-fn spec16_a3_b18_file_preview_shows_line_numbers_and_distinct_code_colors(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_panel(cx, "spec16-a3-b18-preview", WORK_FOLDER);
+// Row 94: Spec 16 A3, B18. File preview draws gutter, line numbers, code colors, and theme quads.
+#[test]
+fn spec16_a3_b18_file_preview_shows_line_numbers_and_distinct_code_colors() {
+    let (recorder, mut cx) = test_context("spec16_a3_b18");
+    let (_dir, window, mut visual) = open_panel(&mut cx, "spec16-a3-b18-preview", WORK_FOLDER);
     let read = open_preview(&mut visual, window, SAMPLE_RUST_PATH, None);
+    recorder.clear();
     apply_result(
         &mut visual,
         window,
         read,
         Ok(text_result(SAMPLE_RUST_PATH, SAMPLE_RUST_SOURCE, false)),
     );
+    assert_light_preview_lines_and_colors(&recorder);
     let lines_bounds = visual
         .debug_bounds(FILE_PREVIEW_LINES_ID)
         .expect("preview lines bounds");
@@ -265,39 +327,52 @@ fn spec16_a3_b18_file_preview_shows_line_numbers_and_distinct_code_colors(cx: &m
         "line number gutter must draw left of code text"
     );
     assert_ordered_preview_lines(&mut visual, &SAMPLE_RUST_LINES);
-    assert_theme_row_quads(&mut visual, lines_bounds, SAMPLE_RUST_LINES.len());
+    assert_theme_row_quads(
+        &mut visual,
+        &recorder,
+        lines_bounds,
+        SAMPLE_RUST_LINES.len(),
+    );
 }
 
 // Row 103: Spec 13 A14, B46. Stop line switches to unanswered with emergency stop after ten seconds.
-// Note: stop-line-text has no aria_label, so GPUI TestWindow cannot read its exact rendered seconds digits.
-#[gpui::test]
-fn spec13_a14_b46_stop_line_shows_elapsed_time_and_counts_on(cx: &mut TestAppContext) {
-    let (_dir, _window, mut visual, _calls) = open_running_thread(cx, "spec13-a14-count");
+#[test]
+fn spec13_a14_b46_stop_line_shows_elapsed_time_and_counts_on() {
+    let (recorder, mut cx) = test_context("spec13_a14_b46");
+    let (_dir, _window, mut visual, _calls) = open_running_thread(&mut cx, "spec13-a14-count");
     // Advance past MainWindow clock_start so monotonic deltas stay exact to the second.
     advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
+    recorder.clear();
     click_selector(&mut visual, COMPOSER_STOP_SELECTOR);
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(0));
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_THREE_SECS);
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(3));
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_SIX_SECS);
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(9));
     let width_9s = assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_unanswered_text(10));
     let width_10s = assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_UNANSWERED_ARIA, true);
     assert!(
         (width_10s - width_9s).abs() > WIDTH_CHANGE_MIN,
         "stop line text width must change at 10s: width_9s={width_9s}, width_10s={width_10s}"
     );
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_TWO_SECS);
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_unanswered_text(12));
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_UNANSWERED_ARIA, true);
 }
 
 // Row 104: Spec 13 A20, B20, B46. Remote stop keeps emergency hidden at 9s and shows it at 10s.
-// Note: stop-line-text has no aria_label, so GPUI TestWindow cannot read its exact rendered seconds digits.
-#[gpui::test]
-fn spec13_a20_b20_b46_other_client_stop_shows_line_and_emergency_after_ten_seconds(
-    cx: &mut TestAppContext,
-) {
-    let (_dir, window, mut visual, calls) = open_running_thread(cx, "spec13-a20-other-client");
+#[test]
+fn spec13_a20_b20_b46_other_client_stop_shows_line_and_emergency_after_ten_seconds() {
+    let (recorder, mut cx) = test_context("spec13_a20_b20_b46");
+    let (_dir, window, mut visual, calls) = open_running_thread(&mut cx, "spec13-a20-other-client");
     // Advance past MainWindow clock_start so monotonic deltas stay exact to the second.
     advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
     visual.update(|_window, cx| {
@@ -308,21 +383,29 @@ fn spec13_a20_b20_b46_other_client_stop_shows_line_and_emergency_after_ten_secon
     let stop_at = Timestamp::from_second(FIXED_NOW_UNIX_SECONDS - OTHER_CLIENT_ELAPSED_SECS)
         .expect("stop timestamp")
         .to_string();
+    recorder.clear();
     apply_projection(
         &mut visual,
         window,
         run_projection(RUN_ID, "running", Some(&stop_at), false, Vec::new()),
     );
     assert!(calls.stops().is_empty());
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(3));
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_SIX_SECS + STOP_STEP_ONE_SEC);
     assert!(calls.stops().is_empty());
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(10));
     assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_TWO_SECS);
     assert!(calls.stops().is_empty());
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_pending_text(12));
     let width_9s = assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_PENDING_ARIA, false);
+    recorder.clear();
     advance_stop_clock(&mut visual, STOP_STEP_ONE_SEC);
     assert!(calls.stops().is_empty());
+    assert_stop_line_text(&recorder, &stop_texts::stop_line_unanswered_text(13));
     let width_10s = assert_stop_line_step(&mut visual, stop_texts::STOP_LINE_UNANSWERED_ARIA, true);
     assert!(
         (width_10s - width_9s).abs() > WIDTH_CHANGE_MIN,

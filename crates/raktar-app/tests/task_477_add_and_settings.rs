@@ -3,39 +3,54 @@
 
 mod support;
 
-use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Decorations, Modifiers, MouseButton, Pixels, TestAppContext,
-    Tiling, VisualTestContext, point, px, size,
+    AnyWindowHandle, Bounds, Decorations, Modifiers, MouseButton, Pixels, TestAppContext, Tiling,
+    VisualTestContext, point, px, size,
 };
-use raktar_app::add_step_model::{ProjectCreateCall, ProjectCreateRequest};
-use raktar_app::add_step_texts::{
-    ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, MISSING_FOLDER_NOTE, RELATIVE_PATH_NOTE,
-};
-use raktar_app::add_step_view::{ADD_STEP_ADD_ID, ADD_STEP_CHECK_DELAY, ADD_STEP_PANEL_ID};
-use raktar_app::control_hint::{active_control_hint_id, has_pending_control_hint_timer};
-use raktar_app::local_time::{ClockStyle, LocalZone, PresentTime, TimeDisplay, format_server_time};
-use raktar_app::main_window::{AppRuntime, MainWindow, install_quit_observer, open_main_window};
-use raktar_app::preferences::{ClockFormat, DevicePreferences, SendShortcut};
-use raktar_app::storage::{FileStateStore, LocalStateStore};
-use raktar_app::system_clock::{
-    AppClock, ClockPatternRead, SystemClockFormat, TWELVE_HOUR_PATTERN, TWENTY_FOUR_HOUR_PATTERN,
-};
-use raktar_app::theme::{TOP_BAR_HEIGHT, Theme};
-use raktar_app::window_placement::{Placement, PlacementTracker};
 use raktar_app::{
-    catalog_data::CatalogData, control_hint_rule::HINT_HOVER_DELAY, home_view::HOME_ADD_CONTROL_ID,
-    settings_texts, shared_texts::DISABLED_DESCRIPTION, shell_runner::ShellHandle,
-    sidebar_view::SIDEBAR_SETTINGS_ID, texts, top_bar::TOP_BAR_FREE_DRAG_ID,
-    window_frame::set_window_system_override, window_frame_rule::WindowSystem,
+    add_step_model::{ProjectCreateCall, ProjectCreateRequest},
+    add_step_texts::{
+        ADD_PROJECT_CREATE_LABEL, ADD_PROJECT_LABEL, MISSING_FOLDER_NOTE, RELATIVE_PATH_NOTE,
+    },
+    add_step_view::{ADD_STEP_ADD_ID, ADD_STEP_CHECK_DELAY, ADD_STEP_PANEL_ID},
+    catalog_data::CatalogData,
+    control_hint::{active_control_hint_id, has_pending_control_hint_timer},
+    control_hint_rule::HINT_HOVER_DELAY,
+    home_view::HOME_ADD_CONTROL_ID,
+    local_time::{ClockStyle, LocalZone, PresentTime, TimeDisplay, format_server_time},
+    main_window::{AppRuntime, install_quit_observer, open_main_window, start_app},
+    preferences::{ClockFormat, DevicePreferences, SendShortcut},
+    server_binary::{SERVER_BINARY_ENV, find_server_binary},
+    settings_texts,
+    shared_texts::DISABLED_DESCRIPTION,
+    sidebar_view::SIDEBAR_SETTINGS_ID,
+    storage::{FileStateStore, LocalStateStore},
+    system_clock::{
+        AppClock, ClockPatternRead, SystemClockFormat, TWELVE_HOUR_PATTERN,
+        TWENTY_FOUR_HOUR_PATTERN,
+    },
+    texts,
+    theme::{TOP_BAR_HEIGHT, Theme},
+    top_bar::TOP_BAR_FREE_DRAG_ID,
+    welcome_gate_view::WELCOME_GATE_ID,
+    window_frame::set_window_system_override,
+    window_frame_rule::WindowSystem,
+    window_placement::{Placement, PlacementTracker},
 };
 use raktar_client::CatalogPhase;
 use serde_json::{Value, json};
-use support::composer::{TempDir, connected_snapshot, setup_thread, with_main_view};
+use support::composer::{
+    OTHER_THREAD_ID, THREAD_ID, TempDir, connected_snapshot, live_catalog, thread_data,
+    thread_route, with_main_view,
+};
+use support::real_server::TempHome;
 
 const DRAW_PASSES: usize = 3;
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -70,17 +85,13 @@ const MESSAGE_TEXT: &str = "clock check message";
 const MESSAGE_TIMESTAMP: &str = "2026-01-15T17:00:00Z";
 const FIXED_PRESENT_UNIX_SEC: i64 = 1_768_496_400;
 const ROLE_BUTTON: &str = "Button";
+const CLOCK_CHILD_ENV: &str = "RAKTAR_TASK477_CLOCK_ROLE";
+const CLOCK_CHILD_ROLE: &str = "system-clock";
+const CLOCK_TEST_NAME: &str = "spec15_a8_b19_timeline_follows_system_clock_under_system_default";
+const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+const SERVER_WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 struct RecordingCreateCall(Mutex<Vec<ProjectCreateRequest>>);
-
-impl RecordingCreateCall {
-    fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Vec::new())))
-    }
-    fn requests(&self) -> Vec<ProjectCreateRequest> {
-        self.0.lock().expect("requests lock").clone()
-    }
-}
 
 impl ProjectCreateCall for RecordingCreateCall {
     fn start_project_create(&self, request: ProjectCreateRequest) {
@@ -94,44 +105,30 @@ fn draw_settled(visual: &mut VisualTestContext) {
     }
 }
 
-fn empty_catalog() -> CatalogData {
-    CatalogData {
-        phase: CatalogPhase::Live,
-        projects: Vec::new().into(),
-        threads: Vec::new().into(),
-    }
-}
-
 fn open_main_at(
     cx: &mut TestAppContext,
     name: &str,
-    width: i32,
-    height: i32,
     system: Option<WindowSystem>,
     prepare: impl FnOnce(&TempDir),
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let dir = TempDir::new(name);
     prepare(&dir);
-    let store = FileStateStore::new(dir.path());
-    let placement = Placement {
+    let place = Placement {
         x: 0,
         y: 0,
-        width,
-        height,
+        width: WIDE_WIDTH,
+        height: WIDE_HEIGHT,
         maximized: false,
     };
     cx.update(|app| {
-        if let Some(window_system) = system {
-            set_window_system_override(app, Some(window_system));
+        if let Some(ws) = system {
+            set_window_system_override(app, Some(ws));
         }
         app.set_global(DevicePreferences::defaults());
         app.set_global(Theme::light());
-        app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
-            PlacementTracker::new(placement),
-            Some(store),
-            Instant::now(),
-        ));
+        let store = Some(FileStateStore::new(dir.path()));
+        let rt = AppRuntime::new(None, PlacementTracker::new(place), store, Instant::now());
+        app.set_global(rt);
         install_quit_observer(app);
         open_main_window(app);
     });
@@ -139,20 +136,25 @@ fn open_main_at(
     let window = cx.windows()[0];
     let mut visual = VisualTestContext::from_window(window, cx);
     draw_settled(&mut visual);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
-        view.apply_catalog_data(empty_catalog(), cx);
-        view.welcome_start_without_agent(cx);
-        view.poll_at(Duration::ZERO, cx);
+    let cat = CatalogData {
+        phase: CatalogPhase::Live,
+        projects: [].into(),
+        threads: [].into(),
+    };
+    with_main_view(&mut visual, window, |v, _, c| {
+        v.apply_shell_event(connected_snapshot(), Duration::ZERO, c);
+        v.apply_catalog_data(cat, c);
+        v.welcome_start_without_agent(c);
+        v.poll_at(Duration::ZERO, c);
     });
     draw_settled(&mut visual);
     (dir, window, visual)
 }
 
-fn click_id(visual: &mut VisualTestContext, selector: &'static str) {
+fn click_id(visual: &mut VisualTestContext, id: &'static str) {
     let bounds = visual
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("missing bounds for {selector}"));
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     draw_settled(visual);
 }
@@ -166,144 +168,111 @@ fn open_add_step(
     VisualTestContext,
     Arc<RecordingCreateCall>,
 ) {
-    let (dir, window, mut visual) = open_main_at(cx, name, WIDE_WIDTH, WIDE_HEIGHT, None, |_| {});
-    let call = RecordingCreateCall::new();
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.add_step().update(cx, |step, _| {
-            step.set_call(call.clone());
-        });
+    let (dir, win, mut v) = open_main_at(cx, name, None, |_| {});
+    let call = Arc::new(RecordingCreateCall(Mutex::new(Vec::new())));
+    with_main_view(&mut v, win, |m, _, c| {
+        m.add_step().update(c, |s, _| s.set_call(call.clone()))
     });
-    click_id(&mut visual, HOME_ADD_CONTROL_ID);
-    assert!(visual.debug_bounds(ADD_STEP_PANEL_ID).is_some());
-    (dir, window, visual, call)
+    click_id(&mut v, HOME_ADD_CONTROL_ID);
+    assert!(v.debug_bounds(ADD_STEP_PANEL_ID).is_some());
+    (dir, win, v, call)
 }
 
-fn set_add_path(visual: &mut VisualTestContext, window: AnyWindowHandle, path: &str) {
-    with_main_view(visual, window, |view, window, cx| {
-        view.add_step()
-            .update(cx, |step, cx| step.set_path_text(path, window, cx));
+fn set_add_path(v: &mut VisualTestContext, w: AnyWindowHandle, path: &str) {
+    with_main_view(v, w, |m, win, c| {
+        m.add_step().update(c, |s, c| s.set_path_text(path, win, c))
     });
-    draw_settled(visual);
+    draw_settled(v);
 }
 
-fn wait_ui(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    mut done: impl FnMut(&MainWindow, &mut Context<MainWindow>) -> bool,
-) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < WAIT_LIMIT {
-        let ready = with_main_view(visual, window, |view, _window, cx| {
-            view.poll_at(POLL_STEP, cx);
-            done(view, cx)
-        });
-        if ready {
-            return true;
-        }
-        std::thread::sleep(WAIT_STEP);
-    }
-    false
+fn find_node<'a>(root: &'a Value, id: &str) -> Option<&'a Value> {
+    let matches = |n: &&Value| {
+        let raw = n.get("element_id").and_then(Value::as_str);
+        raw.is_some_and(|r| support::normalize_element_id(r) == id)
+    };
+    root.get("nodes")?.as_object()?.values().find(matches)
 }
 
-fn find_node_by_id<'a>(root: &'a Value, target_id: &str) -> Option<&'a Value> {
-    root.get("nodes")
-        .and_then(Value::as_object)?
-        .values()
-        .find(|node| {
-            node.get("element_id")
-                .and_then(Value::as_str)
-                .is_some_and(|raw| support::normalize_element_id(raw) == target_id)
-        })
+fn aria<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
+    node.get("aria")?.get(field)?.as_str()
 }
 
-fn node_aria_str<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
-    node.get("aria")
-        .and_then(|aria| aria.get(field))
-        .and_then(Value::as_str)
+fn assert_hover_reaches(v: &mut VisualTestContext, id: &'static str) {
+    let center = v.debug_bounds(id).expect("button bounds").center();
+    v.simulate_mouse_move(center, None::<MouseButton>, Modifiers::none());
+    draw_settled(v);
+    assert!(v.update(|w, c| has_pending_control_hint_timer(w, c)));
+    v.executor().advance_clock(HINT_HOVER_DELAY);
+    v.run_until_parked();
+    draw_settled(v);
+    let active = v.update(|w, c| active_control_hint_id(w, c));
+    assert_eq!(active.as_deref(), Some(id));
 }
 
-fn assert_window_button_hover_reaches(visual: &mut VisualTestContext, id: &'static str) {
-    let bounds = visual.debug_bounds(id).expect("window button bounds");
-    visual.simulate_mouse_move(bounds.center(), None::<MouseButton>, Modifiers::none());
-    draw_settled(visual);
-    assert!(visual.update(|w, cx| has_pending_control_hint_timer(w, cx)));
-    visual.executor().advance_clock(HINT_HOVER_DELAY);
-    visual.run_until_parked();
-    draw_settled(visual);
-    assert_eq!(
-        visual
-            .update(|w, cx| active_control_hint_id(w, cx))
-            .as_deref(),
-        Some(id)
-    );
-}
-
-fn assert_window_buttons_above_settings(visual: &mut VisualTestContext) {
-    let settings = visual.debug_bounds(SETTINGS_SCREEN_ID).expect("settings");
-    let parsed: Value = serde_json::from_str(&support::a11y_tree(visual)).expect("parse a11y");
+fn assert_buttons_above_settings(v: &mut VisualTestContext) {
+    let s = v.debug_bounds(SETTINGS_SCREEN_ID).expect("settings");
+    let tree: Value = serde_json::from_str(&support::a11y_tree(v)).expect("a11y");
     for (id, label) in WINDOW_BUTTON_LABELS {
-        let button: Bounds<Pixels> = visual.debug_bounds(id).expect("window button bounds");
-        assert!(button.size.width.as_f32() > 0.0 && button.size.height.as_f32() > 0.0);
-        assert!(button.bottom().as_f32() <= settings.origin.y.as_f32() + PIXEL_TOLERANCE);
-        let node = find_node_by_id(&parsed, id).expect("window button a11y node");
-        assert_eq!(node_aria_str(node, "role"), Some(ROLE_BUTTON));
-        assert_eq!(node_aria_str(node, "label"), Some(label));
+        let b: Bounds<Pixels> = v.debug_bounds(id).expect("button bounds");
+        assert!(b.size.width.as_f32() > 0.0 && b.size.height.as_f32() > 0.0);
+        assert!(b.bottom().as_f32() <= s.origin.y.as_f32() + PIXEL_TOLERANCE);
+        let n = find_node(&tree, id).expect("button a11y node");
+        assert_eq!(
+            (aria(n, "role"), aria(n, "label")),
+            (Some(ROLE_BUTTON), Some(label))
+        );
     }
 }
 
-fn drag_free_top_strip(visual: &mut VisualTestContext) {
-    let bar = visual
-        .debug_bounds(TOP_BAR_FREE_DRAG_ID)
-        .expect("free drag strip bounds");
+fn drag_free_top_strip(v: &mut VisualTestContext) {
+    let bar = v.debug_bounds(TOP_BAR_FREE_DRAG_ID).expect("drag strip");
     let end = point(bar.center().x + px(DRAG_DELTA_X), bar.center().y);
-    visual.simulate_mouse_down(bar.center(), MouseButton::Left, Modifiers::none());
-    visual.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
-    visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-    draw_settled(visual);
+    v.simulate_mouse_down(bar.center(), MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    draw_settled(v);
 }
 
-fn current_preferences(visual: &mut VisualTestContext) -> DevicePreferences {
-    visual.update(|_window, app| {
-        app.try_global::<DevicePreferences>()
-            .copied()
-            .unwrap_or_default()
-    })
-}
-
-fn wait_folder_note(visual: &mut VisualTestContext, window: AnyWindowHandle, expect_missing: bool) {
+fn wait_folder_note(v: &mut VisualTestContext, w: AnyWindowHandle, expect: bool) {
     assert!(FOLDER_CHECK_ADVANCE > ADD_STEP_CHECK_DELAY);
-    visual.executor().advance_clock(FOLDER_CHECK_ADVANCE);
-    visual.run_until_parked();
-    let started = Instant::now();
-    while started.elapsed() < WAIT_LIMIT {
-        visual.run_until_parked();
-        let matched = with_main_view(visual, window, |view, _window, cx| {
-            view.poll_at(POLL_STEP, cx);
-            view.add_step()
-                .read_with(cx, |step, _| step.model().missing_folder_note_visible())
-                == expect_missing
+    v.executor().advance_clock(FOLDER_CHECK_ADVANCE);
+    v.run_until_parked();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while Instant::now() < deadline {
+        v.run_until_parked();
+        let ok = with_main_view(v, w, |m, _, c| {
+            m.poll_at(POLL_STEP, c);
+            let shown = m
+                .add_step()
+                .read_with(c, |s, _| s.model().missing_folder_note_visible());
+            shown == expect
         });
-        if matched {
-            draw_settled(visual);
-            return;
+        if ok {
+            return draw_settled(v);
         }
-        std::thread::sleep(WAIT_STEP);
+        thread::sleep(WAIT_STEP);
     }
-    panic!("folder check did not reach missing_folder_note_visible={expect_missing}");
+    panic!("folder check did not reach missing_folder_note_visible={expect}");
 }
 
-fn opposite_clock(style: ClockStyle) -> (ClockStyle, &'static str) {
-    match style {
-        ClockStyle::TwentyFourHour => (ClockStyle::TwelveHour, TWELVE_HOUR_PATTERN),
-        ClockStyle::TwelveHour => (ClockStyle::TwentyFourHour, TWENTY_FOUR_HOUR_PATTERN),
-    }
+fn hover_message_tree(v: &mut VisualTestContext) -> String {
+    let center = v.debug_bounds(MESSAGE_ROW_ID).expect("row").center();
+    v.simulate_mouse_move(center, None::<MouseButton>, Modifiers::none());
+    draw_settled(v);
+    support::a11y_tree(v)
 }
 
-fn hover_message_tree(visual: &mut VisualTestContext) -> String {
-    let row = visual.debug_bounds(MESSAGE_ROW_ID).expect("message row");
-    visual.simulate_mouse_move(row.center(), None::<MouseButton>, Modifiers::none());
-    draw_settled(visual);
-    support::a11y_tree(visual)
+fn assert_clock(tree: &str, shown: &TimeDisplay, hidden: &TimeDisplay) {
+    let ok = tree.contains(&shown.time) && tree.contains(&shown.hint);
+    assert!(ok && !tree.contains(&hidden.time));
+}
+
+fn assert_add_label(v: &mut VisualTestContext, missing: bool, label: &str) {
+    let raw = support::a11y_tree(v);
+    assert_eq!(raw.contains(MISSING_FOLDER_NOTE), missing);
+    let tree: Value = serde_json::from_str(&raw).expect("parse tree");
+    let add = find_node(&tree, ADD_STEP_ADD_ID).expect("add button");
+    assert_eq!(aria(add, "label"), Some(label));
 }
 
 // Row 31 (07 A19): relative path shows note and disables add button on screen.
@@ -311,35 +280,18 @@ fn hover_message_tree(visual: &mut VisualTestContext) -> String {
 fn spec07_a19_relative_path_shows_note_and_disables_add_button_on_screen(cx: &mut TestAppContext) {
     let (_dir, window, mut visual, call) = open_add_step(cx, "spec07-a19-relative");
     set_add_path(&mut visual, window, RELATIVE_CHILD_PATH);
-    let tree_json = support::a11y_tree(&mut visual);
-    assert!(
-        tree_json.contains(RELATIVE_PATH_NOTE),
-        "missing relative path note in tree"
-    );
-    let parsed: Value = serde_json::from_str(&tree_json).expect("parse a11y tree json");
-    let add_node = find_node_by_id(&parsed, ADD_STEP_ADD_ID).expect("add button a11y node");
-    assert_eq!(node_aria_str(add_node, "role"), Some(ROLE_BUTTON));
-    let description = node_aria_str(add_node, "description").expect("disabled description");
-    assert!(description.contains(DISABLED_DESCRIPTION));
-    assert!(description.contains(RELATIVE_PATH_NOTE));
+    let raw = support::a11y_tree(&mut visual);
+    assert!(raw.contains(RELATIVE_PATH_NOTE), "missing relative note");
+    let tree: Value = serde_json::from_str(&raw).expect("parse a11y tree json");
+    let add = find_node(&tree, ADD_STEP_ADD_ID).expect("add button a11y node");
+    assert_eq!(aria(add, "role"), Some(ROLE_BUTTON));
+    let desc = aria(add, "description").expect("disabled description");
+    assert!(desc.contains(DISABLED_DESCRIPTION) && desc.contains(RELATIVE_PATH_NOTE));
     assert!(visual.debug_bounds(ADD_STEP_ADD_ID).is_some());
     click_id(&mut visual, ADD_STEP_ADD_ID);
     support::press(&mut visual, "enter");
     draw_settled(&mut visual);
-    assert!(call.requests().is_empty());
-}
-
-fn assert_tree_shows_clock(tree: &str, shown: &TimeDisplay, hidden: &TimeDisplay) {
-    assert!(tree.contains(&shown.time) && tree.contains(&shown.hint));
-    assert!(!tree.contains(&hidden.time));
-}
-
-fn assert_add_button_label(visual: &mut VisualTestContext, expect_missing: bool, label: &str) {
-    let json = support::a11y_tree(visual);
-    assert_eq!(json.contains(MISSING_FOLDER_NOTE), expect_missing);
-    let tree: Value = serde_json::from_str(&json).expect("parse tree");
-    let button = find_node_by_id(&tree, ADD_STEP_ADD_ID).expect("add button");
-    assert_eq!(node_aria_str(button, "label"), Some(label));
+    assert!(call.0.lock().expect("requests lock").is_empty());
 }
 
 // Row 32 (07 A19): add button label switches between missing and existing folders.
@@ -349,45 +301,45 @@ fn spec07_a19_add_button_label_switches_between_create_missing_and_existing_fold
 ) {
     let (dir, window, mut visual, _call) = open_add_step(cx, "spec07-a19-missing-existing");
     let target = dir.path().join(MISSING_FOLDER_NAME);
-    let target_text = target.to_string_lossy().into_owned();
-    set_add_path(&mut visual, window, &target_text);
+    let text = target.to_string_lossy().into_owned();
+    set_add_path(&mut visual, window, &text);
     wait_folder_note(&mut visual, window, true);
-    assert_add_button_label(&mut visual, true, ADD_PROJECT_CREATE_LABEL);
+    assert_add_label(&mut visual, true, ADD_PROJECT_CREATE_LABEL);
     fs::create_dir_all(&target).expect("create target folder");
-    set_add_path(&mut visual, window, &target_text);
+    set_add_path(&mut visual, window, &text);
     wait_folder_note(&mut visual, window, false);
-    assert_add_button_label(&mut visual, false, ADD_PROJECT_LABEL);
+    assert_add_label(&mut visual, false, ADD_PROJECT_LABEL);
 }
 
 fn assert_x11_drag_and_close(
     cx: &mut TestAppContext,
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
+    v: &mut VisualTestContext,
+    w: AnyWindowHandle,
     moves: &Arc<AtomicUsize>,
 ) {
     // GPUI 0.3.0 leaves TestWindow::minimize and TestWindow::zoom unimplemented.
     // Clicking Minimize or Maximize on X11 client decorations panics in GPUI.
     // Hover checks prove settings never blocks pointer hit testing on either button.
-    visual.update(|_, app| set_window_system_override(app, Some(WindowSystem::X11)));
-    let client = Decorations::Client {
-        tiling: Tiling::default(),
-    };
-    visual.simulate_window_decorations_change(window, client);
-    draw_settled(visual);
-    assert_window_buttons_above_settings(visual);
-    drag_free_top_strip(visual);
+    v.update(|_, app| set_window_system_override(app, Some(WindowSystem::X11)));
+    v.simulate_window_decorations_change(
+        w,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    draw_settled(v);
+    assert_buttons_above_settings(v);
+    drag_free_top_strip(v);
     assert_eq!(moves.load(Ordering::Acquire), 1);
-    visual.simulate_resize(size(px(WIDE_WIDTH as f32), px(WIDE_HEIGHT as f32)));
-    draw_settled(visual);
-    assert_window_buttons_above_settings(visual);
-    assert_window_button_hover_reaches(visual, WINDOW_MINIMIZE_ID);
-    assert_window_button_hover_reaches(visual, WINDOW_MAXIMIZE_ID);
-    drag_free_top_strip(visual);
+    v.simulate_resize(size(px(WIDE_WIDTH as f32), px(WIDE_HEIGHT as f32)));
+    draw_settled(v);
+    assert_buttons_above_settings(v);
+    assert_hover_reaches(v, WINDOW_MINIMIZE_ID);
+    assert_hover_reaches(v, WINDOW_MAXIMIZE_ID);
+    drag_free_top_strip(v);
     assert_eq!(moves.load(Ordering::Acquire), 2);
-    let close = visual
-        .debug_bounds(WINDOW_CLOSE_ID)
-        .expect("window close bounds");
-    visual.simulate_click(close.center(), Modifiers::none());
+    let close = v.debug_bounds(WINDOW_CLOSE_ID).expect("close bounds");
+    v.simulate_click(close.center(), Modifiers::none());
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 }
@@ -397,30 +349,31 @@ fn assert_x11_drag_and_close(
 fn spec15_a63_b214_settings_top_strip_moves_window_and_window_buttons_work(
     cx: &mut TestAppContext,
 ) {
-    let win_sys = Some(WindowSystem::Windows);
     let (_dir, window, mut visual) =
-        open_main_at(cx, "spec15-a63", WIDE_WIDTH, WIDE_HEIGHT, win_sys, |_| {});
+        open_main_at(cx, "spec15-a63", Some(WindowSystem::Windows), |_| {});
     let moves = Arc::new(AtomicUsize::new(0));
-    let moves_hook = Arc::clone(&moves);
-    with_main_view(&mut visual, window, |view, window, cx| {
+    let hook = Arc::clone(&moves);
+    with_main_view(&mut visual, window, |view, win, cx| {
         view.set_window_move_hook(move |_| {
-            moves_hook.fetch_add(1, Ordering::AcqRel);
+            hook.fetch_add(1, Ordering::AcqRel);
         });
-        view.open_settings(None, window, cx);
+        view.open_settings(None, win, cx);
     });
     draw_settled(&mut visual);
-    assert_window_buttons_above_settings(&mut visual);
-    assert_window_button_hover_reaches(&mut visual, WINDOW_MINIMIZE_ID);
-    assert_window_button_hover_reaches(&mut visual, WINDOW_MAXIMIZE_ID);
+    assert_buttons_above_settings(&mut visual);
+    assert_hover_reaches(&mut visual, WINDOW_MINIMIZE_ID);
+    assert_hover_reaches(&mut visual, WINDOW_MAXIMIZE_ID);
     click_id(&mut visual, WINDOW_MINIMIZE_ID);
     assert!(visual.debug_bounds(SETTINGS_SCREEN_ID).is_some());
     click_id(&mut visual, WINDOW_MAXIMIZE_ID);
     assert!(visual.debug_bounds(SETTINGS_SCREEN_ID).is_some());
     visual.simulate_resize(size(px(NARROW_WIDTH), px(NARROW_HEIGHT)));
     draw_settled(&mut visual);
-    assert_window_buttons_above_settings(&mut visual);
-    let narrow_settings = visual.debug_bounds(SETTINGS_SCREEN_ID).expect("narrow");
-    assert!((narrow_settings.origin.y.as_f32() - TOP_BAR_HEIGHT).abs() <= PIXEL_TOLERANCE);
+    assert_buttons_above_settings(&mut visual);
+    assert_hover_reaches(&mut visual, WINDOW_MINIMIZE_ID);
+    assert_hover_reaches(&mut visual, WINDOW_MAXIMIZE_ID);
+    let narrow = visual.debug_bounds(SETTINGS_SCREEN_ID).expect("narrow");
+    assert!((narrow.origin.y.as_f32() - TOP_BAR_HEIGHT).abs() <= PIXEL_TOLERANCE);
     assert_x11_drag_and_close(cx, &mut visual, window, &moves);
 }
 
@@ -429,165 +382,219 @@ fn spec15_a63_b214_settings_top_strip_moves_window_and_window_buttons_work(
 fn spec15_a16_e2_failed_clock_and_send_shortcut_save_keeps_values_without_notice(
     cx: &mut TestAppContext,
 ) {
-    let (dir, window, mut visual) = open_main_at(
-        cx,
-        "spec15-a16-e2-clock-send",
-        WIDE_WIDTH,
-        WIDE_HEIGHT,
-        None,
-        |dir| {
-            fs::create_dir(dir.path().join(PREFERENCES_FILE)).expect("block preferences file");
-        },
-    );
-    click_id(&mut visual, SIDEBAR_SETTINGS_ID);
-    assert!(visual.debug_bounds(SETTINGS_SCREEN_ID).is_some());
-    click_id(&mut visual, SETTINGS_CLOCK_24_ID);
-    click_id(&mut visual, SETTINGS_NAV_COMPOSER_ID);
-    click_id(&mut visual, SETTINGS_SEND_ALWAYS_ID);
+    let block = |d: &TempDir| fs::create_dir(d.path().join(PREFERENCES_FILE)).expect("block");
+    let (dir, window, mut visual) = open_main_at(cx, "spec15-a16-e2-clock-send", None, block);
+    for id in [
+        SIDEBAR_SETTINGS_ID,
+        SETTINGS_CLOCK_24_ID,
+        SETTINGS_NAV_COMPOSER_ID,
+        SETTINGS_SEND_ALWAYS_ID,
+    ] {
+        click_id(&mut visual, id);
+    }
     let kept = DevicePreferences::defaults()
         .with_clock_format(ClockFormat::TwentyFourHour)
         .with_send_shortcut(SendShortcut::PrimaryModifierEnterAlways);
-    assert_eq!(current_preferences(&mut visual), kept);
-    let settled = wait_ui(&mut visual, window, |view, cx| {
-        !view.preference_writes_pending(cx)
-    });
-    assert!(settled, "preference writes did not settle");
+    let get_p = |v: &mut VisualTestContext| v.update(|_, a| *a.global::<DevicePreferences>());
+    assert_eq!(get_p(&mut visual), kept);
+    let end = Instant::now() + WAIT_LIMIT;
+    let pending = |v: &mut VisualTestContext| {
+        with_main_view(v, window, |m, _, c| {
+            m.poll_at(POLL_STEP, c);
+            m.preference_writes_pending(c)
+        })
+    };
+    while Instant::now() < end && pending(&mut visual) {
+        thread::sleep(WAIT_STEP);
+    }
+    assert!(!pending(&mut visual), "writes pending");
     draw_settled(&mut visual);
-    assert_eq!(current_preferences(&mut visual), kept);
+    assert_eq!(get_p(&mut visual), kept);
     assert!(visual.debug_bounds(NOTICE_ITEM_0_ID).is_none());
-    let tree = support::a11y_tree(&mut visual);
-    assert!(!tree.contains(settings_texts::THEME_NOT_SAVED_NOTICE));
-    let store = FileStateStore::new(dir.path());
-    assert_eq!(store.load_preferences(), DevicePreferences::defaults());
-}
-
-fn clock_message_item() -> Value {
-    json!({
-        "item_id": MESSAGE_ITEM_ID, "thread_id": support::composer::THREAD_ID, "run_id": "r1",
-        "ordinal": 1, "type": "message", "status": "completed", "updated_at": MESSAGE_TIMESTAMP,
-        "body": { "role": "user", "maker": "user", "text": MESSAGE_TEXT, "created_at": MESSAGE_TIMESTAMP }
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn assert_windows_activation_restores_clock(
-    visual: &mut VisualTestContext,
-    expected_loaded: &TimeDisplay,
-    expected_opposite: &TimeDisplay,
-) {
-    visual.deactivate_window();
-    visual.run_until_parked();
-    draw_settled(visual);
-    visual.update(|window, _| window.activate_window());
-    visual.run_until_parked();
-    assert_tree_shows_clock(
-        &hover_message_tree(visual),
-        expected_loaded,
-        expected_opposite,
+    assert!(!support::a11y_tree(&mut visual).contains(settings_texts::THEME_NOT_SAVED_NOTICE));
+    assert_eq!(
+        FileStateStore::new(dir.path()).load_preferences(),
+        DevicePreferences::defaults()
     );
 }
 
-// Row 38 (15 A8, B19): timeline follows SystemClockFormat::load under SystemDefault.
-#[gpui::test]
-fn spec15_a8_b19_timeline_follows_system_clock_under_system_default(cx: &mut TestAppContext) {
-    // Tests cannot change the host registry or locale. Start from the real load,
-    // refresh with the opposite pattern, and reactivate on Windows to re-read it.
-    let now = PresentTime::from_unix_seconds(FIXED_PRESENT_UNIX_SEC);
-    let zone = LocalZone::system();
-    let loaded = SystemClockFormat::load();
-    let loaded_style = loaded.style(ClockFormat::SystemDefault);
-    let (opposite_style, opposite_pattern) = opposite_clock(loaded_style);
-    let expected_loaded =
-        format_server_time(MESSAGE_TIMESTAMP, &zone, now, loaded_style).expect("loaded");
-    let expected_opposite =
-        format_server_time(MESSAGE_TIMESTAMP, &zone, now, opposite_style).expect("opposite");
-    let (_dir, window, mut visual) =
-        open_main_at(cx, "spec15-a8", WIDE_WIDTH, WIDE_HEIGHT, None, |_| {});
-    let items = json!({ "runs": [], "items": [clock_message_item()] });
-    setup_thread(&mut visual, window, items);
-    cx.update(|app| {
-        app.set_global(loaded.clone());
-        app.set_global(DevicePreferences::defaults());
-        app.set_global(AppClock(now));
-        app.refresh_windows();
-    });
-    let tree_loaded = hover_message_tree(&mut visual);
-    assert_tree_shows_clock(&tree_loaded, &expected_loaded, &expected_opposite);
-    cx.update(|app| {
-        let mut refreshed = loaded.clone();
+fn spawn_clock_child(home: &Path, bin: &Path) {
+    let (out, err) = (home.join("clock-out.log"), home.join("clock-err.log"));
+    let mut cmd = Command::new(std::env::current_exe().expect("test exe"));
+    cmd.args(["--exact", CLOCK_TEST_NAME])
+        .env(CLOCK_CHILD_ENV, CLOCK_CHILD_ROLE);
+    cmd.env("RUST_BACKTRACE", "0")
+        .env("LOCALAPPDATA", home)
+        .env("XDG_DATA_HOME", home);
+    cmd.env(SERVER_BINARY_ENV, bin).stdin(Stdio::null());
+    cmd.stdout(fs::File::create(&out).expect("stdout log"))
+        .stderr(fs::File::create(&err).expect("stderr log"));
+    let mut child = cmd.spawn().expect("spawn clock child");
+    let end = Instant::now() + CHILD_TIMEOUT;
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("try wait") {
+            break s;
+        }
+        if Instant::now() >= end {
+            if let Err(e) = child.kill() {
+                eprintln!("kill failed: {e}");
+            }
+            if let Err(e) = child.wait() {
+                eprintln!("wait failed: {e}");
+            }
+            panic!("timed out waiting for clock child");
+        }
+        thread::sleep(WAIT_STEP);
+    };
+    let (o, e) = (
+        fs::read_to_string(&out).unwrap_or_default(),
+        fs::read_to_string(&err).unwrap_or_default(),
+    );
+    assert!(status.success(), "clock child: {status}\n{o}\n{e}");
+}
+
+fn open_clock_thread(v: &mut VisualTestContext, w: AnyWindowHandle, started: Instant) {
+    while v.debug_bounds(WELCOME_GATE_ID).is_none() {
+        with_main_view(v, w, |m, _, c| m.poll_at(started.elapsed(), c));
+        support::draw(v);
+        assert!(started.elapsed() < SERVER_WAIT_LIMIT, "welcome timeout");
+        thread::sleep(WAIT_STEP);
+    }
+    let body = json!({ "role": "user", "maker": "user", "text": MESSAGE_TEXT, "created_at": MESSAGE_TIMESTAMP });
+    let item = json!({ "item_id": MESSAGE_ITEM_ID, "thread_id": THREAD_ID, "run_id": "r1", "ordinal": 1, "type": "message", "status": "completed", "updated_at": MESSAGE_TIMESTAMP, "body": body });
+    let items = json!({ "runs": [], "items": [item] });
+    macro_rules! step {
+        ($f:expr) => {
+            with_main_view(v, w, $f);
+            support::draw(v);
+        };
+    }
+    step!(|m, _, c| m.welcome_start_without_agent(c));
+    step!(|m, _, c| m.apply_shell_event(connected_snapshot(), Duration::ZERO, c));
+    step!(|m, _, c| m.apply_catalog_data(live_catalog(&[THREAD_ID, OTHER_THREAD_ID]), c));
+    step!(|m, win, c| m.open_route(thread_route(THREAD_ID), win, c));
+    step!(|m, _, c| m.apply_thread_data(Some(thread_data(THREAD_ID, items)), c));
+    support::activate(v);
+    draw_settled(v);
+}
+
+fn verify_clock_refresh(
+    cx: &mut TestAppContext,
+    v: &mut VisualTestContext,
+    loaded: &SystemClockFormat,
+    pat: &'static str,
+    exp: (&TimeDisplay, &TimeDisplay),
+) {
+    assert_clock(&hover_message_tree(v), exp.0, exp.1);
+    cx.update(|a| {
+        let mut next = loaded.clone();
         assert!(
-            refreshed
-                .refresh_with(|| ClockPatternRead::Pattern(opposite_pattern.to_string()))
+            next.refresh_with(|| ClockPatternRead::Pattern(pat.to_string()))
                 .is_none()
         );
-        app.set_global(refreshed);
-        app.refresh_windows();
+        a.set_global(next);
+        a.refresh_windows();
     });
-    let tree_opposite = hover_message_tree(&mut visual);
-    assert_tree_shows_clock(&tree_opposite, &expected_opposite, &expected_loaded);
+    assert_clock(&hover_message_tree(v), exp.1, exp.0);
     #[cfg(target_os = "windows")]
-    assert_windows_activation_restores_clock(&mut visual, &expected_loaded, &expected_opposite);
-}
-
-#[cfg(target_os = "windows")]
-fn parse_reg_short_time(stdout: &str) -> Option<String> {
-    stdout.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix("sShortTime")?.trim_start();
-        let value = rest.split_once(char::is_whitespace)?.1.trim();
-        (!value.is_empty()).then(|| value.to_string())
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn pattern_is_24_hour(pattern: &str) -> bool {
-    let mut quote: Option<char> = None;
-    for ch in pattern.chars() {
-        match (quote, ch) {
-            (Some(open), c) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(ch),
-            (None, 'H') => return true,
-            (None, 'h') => return false,
-            (None, _) => {}
-        }
+    {
+        v.deactivate_window();
+        v.run_until_parked();
+        draw_settled(v);
+        v.update(|w, _| w.activate_window());
+        v.run_until_parked();
+        assert_clock(&hover_message_tree(v), exp.0, exp.1);
     }
-    true
+}
+
+fn run_clock_child(cx: &mut TestAppContext) {
+    let (now, zone, loaded) = (
+        PresentTime::from_unix_seconds(FIXED_PRESENT_UNIX_SEC),
+        LocalZone::system(),
+        SystemClockFormat::load(),
+    );
+    let st = loaded.style(ClockFormat::SystemDefault);
+    let (opp, pat) = if st == ClockStyle::TwentyFourHour {
+        (ClockStyle::TwelveHour, TWELVE_HOUR_PATTERN)
+    } else {
+        (ClockStyle::TwentyFourHour, TWENTY_FOUR_HOUR_PATTERN)
+    };
+    let exp_l = format_server_time(MESSAGE_TIMESTAMP, &zone, now, st).expect("loaded");
+    let exp_o = format_server_time(MESSAGE_TIMESTAMP, &zone, now, opp).expect("opposite");
+    let started = Instant::now();
+    cx.update(start_app);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(
+        cx.update(|a| a.try_global::<SystemClockFormat>().cloned()),
+        Some(loaded.clone())
+    );
+    assert_eq!(
+        cx.update(|a| a.try_global::<DevicePreferences>().copied()),
+        Some(DevicePreferences::defaults())
+    );
+    let window = cx.windows()[0];
+    let mut visual = VisualTestContext::from_window(window, cx);
+    cx.update(|a| {
+        a.set_global(AppClock(now));
+        a.refresh_windows();
+    });
+    open_clock_thread(&mut visual, window, started);
+    verify_clock_refresh(cx, &mut visual, &loaded, pat, (&exp_l, &exp_o));
+    drop(visual);
+    cx.update(|a| a.shutdown());
+}
+
+// Row 38 (15 A8, B19): start_app loads SystemClockFormat for SystemDefault timeline display.
+#[gpui::test]
+fn spec15_a8_b19_timeline_follows_system_clock_under_system_default(cx: &mut TestAppContext) {
+    if std::env::var(CLOCK_CHILD_ENV).ok().as_deref() == Some(CLOCK_CHILD_ROLE) {
+        return run_clock_child(cx);
+    }
+    let home = TempHome::new("spec15-a8");
+    spawn_clock_child(home.path(), &find_server_binary().expect("server binary"));
 }
 
 // Row 38 (15 A8, B19): live Windows registry read matches SystemClockFormat::load().
 #[cfg(target_os = "windows")]
 #[test]
 fn spec15_a8_b19_windows_system_clock_reads_registry_under_system_default() {
-    use std::process::Command;
-    const REG_EXE: &str = "reg.exe";
-    const REG_KEY: &str = r"HKCU\Control Panel\International";
-    const REG_VALUE: &str = "sShortTime";
+    let (reg_key, reg_val) = (r"HKCU\Control Panel\International", "sShortTime");
     let loaded = SystemClockFormat::load();
-    let output = Command::new(REG_EXE)
-        .args(["query", REG_KEY, "/v", REG_VALUE])
+    let out = Command::new("reg.exe")
+        .args(["query", reg_key, "/v", reg_val])
         .output()
-        .expect("query Windows short time registry value");
-    let expected = output
+        .expect("reg");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pat = out
         .status
         .success()
-        .then(|| parse_reg_short_time(&String::from_utf8_lossy(&output.stdout)))
-        .flatten();
-    match expected {
-        Some(pattern) => {
-            assert_eq!(loaded.short_time(), Some(pattern.as_str()));
-            let style = if pattern_is_24_hour(&pattern) {
-                ClockStyle::TwentyFourHour
-            } else {
-                ClockStyle::TwelveHour
-            };
-            assert_eq!(loaded.style(ClockFormat::SystemDefault), style);
-        }
-        None => {
-            assert_eq!(loaded.short_time(), None);
-            assert_eq!(
-                loaded.style(ClockFormat::SystemDefault),
-                ClockStyle::TwentyFourHour
-            );
-        }
-    }
+        .then(|| text.lines().find(|l| l.trim().starts_with(reg_val)))
+        .flatten()
+        .and_then(|l| l.trim().strip_prefix(reg_val))
+        .and_then(|r| r.trim_start().split_once(char::is_whitespace))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty());
+    let mut quote = None;
+    let is_12h = pat.is_some_and(|p| {
+        p.chars().find_map(|c| match (quote, c) {
+            (Some(q), x) if x == q => {
+                quote = None;
+                None
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                None
+            }
+            (None, 'H' | 'h') => Some(c == 'h'),
+            _ => None,
+        }) == Some(true)
+    });
+    let st = if is_12h {
+        ClockStyle::TwelveHour
+    } else {
+        ClockStyle::TwentyFourHour
+    };
+    assert_eq!(loaded.short_time(), pat);
+    assert_eq!(loaded.style(ClockFormat::SystemDefault), st);
 }

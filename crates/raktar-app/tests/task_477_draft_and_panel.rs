@@ -36,6 +36,7 @@ use support::composer::{
     open_window, set_composer_text, settle_poll, setup_thread, wait_for, wait_send_calls,
     with_main_view,
 };
+use support::recording_text_system::{RecordingTextSystem, test_context};
 
 const DRAFT_ID: &str = "draft-477";
 const PROJECT_TITLE: &str = "Harbor";
@@ -172,6 +173,7 @@ fn open_seeded_draft(
     text: &str,
     catalog: CatalogData,
     environment: Option<EnvironmentViewData>,
+    recorder: Option<&RecordingTextSystem>,
 ) -> (TempDir, AnyWindowHandle, VisualTestContext) {
     let seeded = make_draft(text);
     let (dir, window, mut visual) = open_window(cx, name, move |dir| {
@@ -191,6 +193,9 @@ fn open_seeded_draft(
         }
     });
     draw_settled(&mut visual);
+    if let Some(recorder) = recorder {
+        recorder.clear();
+    }
     with_main_view(&mut visual, window, |view, window, cx| {
         view.open_route(
             Route::Draft {
@@ -326,6 +331,7 @@ fn assert_draft_send_with_warning_agent(cx: &mut TestAppContext) {
         WARNING_DRAFT_TEXT,
         live_catalog(&[]),
         Some(warning_environment()),
+        None,
     );
     let call = RecordingCreateCall::new();
     with_main_view(&mut visual, window, |view, _window, _cx| {
@@ -397,8 +403,6 @@ fn shaped_top_bar_width(visual: &mut VisualTestContext, text: &str) -> f32 {
 }
 
 fn assert_draft_top_bar_title(visual: &mut VisualTestContext, tree: &Value) {
-    // default_title_slot renders DRAFT_NEW_THREAD_TEXT as a plain div without aria_label.
-    // TestWindow exposes its shaped element bounds and window_title().
     let project_bounds = visual
         .debug_bounds(TOP_BAR_PROJECT_NAME_ID)
         .expect("top bar project name bounds");
@@ -434,15 +438,24 @@ fn assert_draft_top_bar_title(visual: &mut VisualTestContext, tree: &Value) {
 }
 
 // Row 40 (10 A1, B2, B3): draft shows New thread in top bar and project heading.
-#[gpui::test]
-fn spec10_a1_b2_b3_draft_draws_new_thread_in_top_bar_and_project_heading(cx: &mut TestAppContext) {
+#[test]
+fn spec10_a1_b2_b3_draft_draws_new_thread_in_top_bar_and_project_heading() {
+    let (recorder, mut cx) = test_context("spec10_a1_b2_b3");
     let (_dir, _window, mut visual) = open_seeded_draft(
-        cx,
+        &mut cx,
         "spec10-a1-draft-title-heading",
         "",
         catalog_with_project(PROJECT_TITLE),
         None,
+        Some(&recorder),
     );
+    assert!(recorder.has_line(texts::DRAFT_NEW_THREAD_TEXT));
+    assert!(recorder.has_line(PROJECT_TITLE));
+    assert!(recorder.lines().iter().any(|line| {
+        const FONT_SIZE_TOL: f32 = 0.1;
+        line.text == texts::DRAFT_NEW_THREAD_TEXT
+            && (line.font_size.as_f32() - TOP_BAR_TEXT_SIZE).abs() <= FONT_SIZE_TOL
+    }));
     let tree: Value = serde_json::from_str(&support::a11y_tree(&mut visual)).expect("parse tree");
     assert_draft_top_bar_title(&mut visual, &tree);
     let heading = visual
@@ -476,6 +489,7 @@ fn spec14_a12_e12_failed_draft_write_keeps_text_and_writes_on_retry(cx: &mut Tes
         "spec14-a12-e12-draft-write-fail",
         OLDER_DRAFT_TEXT,
         live_catalog(&[THREAD_ID]),
+        None,
         None,
     );
     assert_eq!(

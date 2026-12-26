@@ -2,11 +2,10 @@
 
 mod support;
 
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::Path;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
@@ -14,28 +13,34 @@ use raktar_app::approval_card::{ApprovalAnswerCall, ApprovalAnswerPort};
 use raktar_app::approval_texts::{
     APPROVAL_CONNECTION_NOT_READY_REASON, APPROVAL_STATUS_COMPLETED, answer_error_text,
 };
+use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
 use raktar_app::home_view::HOME_ADD_CONTROL_ID;
+use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::main_window::{AppRuntime, install_quit_observer, open_main_window};
 use raktar_app::providers_texts as ptexts;
-use raktar_app::route_view::{CatalogData, Route, ThreadData};
-use raktar_app::shell_runner::{ShellEvent, ShellHandle};
-use raktar_client::{ApprovalDecision, CatalogPhase};
-use serde_json::{Map, Value, json};
-use support::composer::{
-    THREAD_ID as CMP_THREAD, TempDir, connected_snapshot, open_window, reconnecting_snapshot,
-    setup_thread, with_main_view,
+use raktar_app::route_view::{CatalogData, Route};
+use raktar_app::shell_runner::{ShellEvent, ShellHandle, ShellSnapshot};
+use raktar_app::storage::FileStateStore;
+use raktar_app::window_placement::{PlacementTracker, initial_placement};
+use raktar_client::{
+    CatalogPhase, CheckRequestInput, ClientError, ConnectionState, ConnectionUpdate,
+    CreateProjectInput, CreateThreadInput, FailureReason, LocalAgentSettingsUpdate,
+    MessageDelivery, PermissionMode, SendMessageInput, WorkStyle,
 };
+use serde_json::{Map, Value, json};
+use support::composer::{TempDir, connected_snapshot, reconnecting_snapshot, with_main_view};
 
 const DRAW_PASSES: usize = 3;
-const SAMPLE_TIME: &str = "2026-12-23T18:00:00Z";
-const TURN_CONTINUED: &str = "Turn continued after approval";
-const APPROVED_CURSOR: i64 = 2;
-const SECOND_REV: u64 = 2;
-const APPROVE_R1: &str = "timeline-approval-approve-r1";
-const DECLINE_R1: &str = "timeline-approval-decline-r1";
-const DONE_R1: &str = "timeline-approval-done-r1";
-const ERROR_R1: &str = "timeline-approval-error-r1";
-const ROW_A1: &str = "timeline-row-a1";
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+const POLL_STEP: Duration = Duration::from_millis(25);
+const AGENT_EXE_STEM: &str = "two_approval_agent";
+const AGENT_LOG_FILE: &str = "agent.log";
+const PROVIDER_ID: &str = "local-acp";
+const PROJECT_ID: &str = "project-a19-real";
+const THREAD_ID: &str = "thread-a19-real";
+const FIRST_MSG_ID: &str = "msg-a19-start";
+const FIRST_MSG_TEXT: &str = "start";
+const FIRST_TURN_DONE: &str = "First turn ended.";
 const ENV_NAME: &str = "Local";
 const PROBLEM_TEXT: &str = "The server rejected the stored settings, so default settings apply.";
 const PROV_HIDDEN: [&str; 5] = [
@@ -50,67 +55,197 @@ const CHROME_BTNS: [&str; 6] = [
     "window-minimize",
     "window-maximize",
     "window-close",
-    raktar_app::sidebar_view::SIDEBAR_TOGGLE_ID,
-    raktar_app::sidebar_view::SIDEBAR_SETTINGS_ID,
+    "sidebar-toggle",
+    "sidebar-settings",
     HOME_ADD_CONTROL_ID,
 ];
 
-struct RecordingPort(Rc<RefCell<Vec<ApprovalAnswerCall>>>);
-impl ApprovalAnswerPort for RecordingPort {
-    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
-        self.0.borrow_mut().push(call);
-        Ok(())
+macro_rules! sh_ok {
+    ($sh:expr, $evs:expr, $c:expr, $v:ident, $m:ident, $arg:expr) => {{
+        let (id, val) = ($c.to_string(), $arg);
+        $sh.with(|h| h.for_identity(h.live_connection().1).$m(id, val)).expect($c);
+        wait_event($sh, $evs, |e| matches!(e, ShellEvent::$v { command_id, result } if command_id == $c && result.is_ok()))
+    }};
+}
+
+#[derive(Clone)]
+struct SharedShell(Arc<Mutex<Option<ShellHandle>>>);
+impl SharedShell {
+    fn new(handle: ShellHandle) -> Self {
+        Self(Arc::new(Mutex::new(Some(handle))))
     }
+    fn with<R>(&self, f: impl FnOnce(&ShellHandle) -> R) -> R {
+        f(self.0.lock().expect("lock").as_ref().expect("live"))
+    }
+    fn shutdown(&self) {
+        if let Some(h) = self.0.lock().expect("lock").take() {
+            h.shutdown().expect("shutdown shell");
+        }
+    }
+}
+impl ApprovalAnswerPort for SharedShell {
+    fn start_answer(&mut self, call: ApprovalAnswerCall) -> Result<(), String> {
+        self.with(|h| {
+            h.for_identity(h.live_connection().1)
+                .start_approval_answer(call.command_id, call.input)
+                .map_err(|e| e.message().to_string())
+        })
+    }
+}
+
+struct ShellGuard(SharedShell);
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+struct RealA19Harness {
+    _guard: ShellGuard,
+    _home: TempDir,
+    shell: SharedShell,
+    window: AnyWindowHandle,
+    visual: VisualTestContext,
+    started: Instant,
+    environment_id: String,
+    connected_snapshot: ShellEvent,
+    latest_projection: Option<Value>,
 }
 
 fn draw(v: &mut VisualTestContext) {
     (0..DRAW_PASSES).for_each(|_| support::draw(v));
 }
-
-fn visible(v: &mut VisualTestContext, sel: &'static str) {
-    let b = v
-        .debug_bounds(sel)
-        .unwrap_or_else(|| panic!("missing {sel}"));
+fn visible(v: &mut VisualTestContext, sel: &str) {
+    let b = support::bounds_of(v, sel).unwrap_or_else(|| panic!("missing {sel}"));
     assert!(b.size.width.as_f32() > 0.0 && b.size.height.as_f32() > 0.0);
 }
-
-fn click(v: &mut VisualTestContext, sel: &'static str) {
-    let b = v
-        .debug_bounds(sel)
-        .unwrap_or_else(|| panic!("missing {sel}"));
+fn click(v: &mut VisualTestContext, sel: &str) {
+    let b = support::bounds_of(v, sel).unwrap_or_else(|| panic!("missing {sel}"));
     v.simulate_click(b.center(), Modifiers::none());
     draw(v);
 }
-
-fn deliver(v: &mut VisualTestContext, w: AnyWindowHandle, ev: ShellEvent) {
+fn deliver(v: &mut VisualTestContext, w: AnyWindowHandle, ev: ShellEvent, now: Duration) {
     with_main_view(v, w, |m, _, cx| {
-        m.apply_shell_event(ev, Duration::ZERO, cx);
-        m.poll_at(Duration::ZERO, cx);
+        m.apply_shell_event(ev, now, cx);
+        m.poll_at(now, cx);
     });
     draw(v);
 }
 
-fn aria<'a>(n: &'a Value, k: &str) -> Option<&'a str> {
-    n.get("aria")?.get(k)?.as_str()
+fn reconnecting_snapshot_for(environment_id: &str) -> ShellEvent {
+    let fail = ClientError::transport(FailureReason::ConnectionBreak, "connection break");
+    let update = ConnectionUpdate {
+        state: ConnectionState::Reconnecting,
+        failure: Some(fail),
+        retry_delay: None,
+        address_generation: 0,
+        identity: Some(environment_id.to_string()),
+    };
+    ShellEvent::Snapshot(ShellSnapshot {
+        view: raktar_app::local_connection::LocalConnectionView::initial().apply_update(update),
+        server_ready: true,
+        readiness_seen: true,
+    })
+}
+
+fn agent_binary() -> PathBuf {
+    let server = raktar_app::server_binary::find_server_binary().expect("find server binary");
+    let exe = format!("{AGENT_EXE_STEM}{}", std::env::consts::EXE_SUFFIX);
+    let helper = server.parent().expect("profile").join("examples").join(exe);
+    assert!(helper.is_file(), "missing example at {}", helper.display());
+    helper
+}
+
+fn wait_event(
+    shell: &SharedShell,
+    buf: &mut Vec<ShellEvent>,
+    mut done: impl FnMut(&ShellEvent) -> bool,
+) -> ShellEvent {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        shell.with(|h| buf.extend(h.drain_events()));
+        if let Some(ev) = buf.iter().find(|e| done(e)) {
+            return ev.clone();
+        }
+        assert!(Instant::now() < deadline, "real server event timed out");
+        thread::sleep(POLL_STEP);
+    }
+}
+
+fn configure_agent(sh: &SharedShell, evs: &mut Vec<ShellEvent>, log: &Path) -> String {
+    let up = LocalAgentSettingsUpdate {
+        enabled: true,
+        display_name: Some("Two approval agent".into()),
+        executable: agent_binary().to_string_lossy().into_owned(),
+        arguments: vec!["--log".into(), log.to_string_lossy().into_owned()],
+        environment_variables: Vec::new(),
+    };
+    sh_ok!(
+        sh,
+        evs,
+        "s",
+        LocalAgentSettingsUpdate,
+        start_local_agent_settings_update,
+        up
+    );
+    let ck = CheckRequestInput {
+        provider_id: Some(PROVIDER_ID.into()),
+    };
+    let ShellEvent::CheckRequest { result: Ok(r), .. } =
+        sh_ok!(sh, evs, "c", CheckRequest, request_check, ck)
+    else {
+        unreachable!("check reply");
+    };
+    r.provider_records
+        .iter()
+        .find(|x| x.provider_id == PROVIDER_ID)
+        .and_then(|x| x.models.first())
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| "default".into())
+}
+
+fn create_project_and_thread(
+    sh: &SharedShell,
+    evs: &mut Vec<ShellEvent>,
+    ws: &Path,
+    model: String,
+) {
+    let proj = CreateProjectInput {
+        project_id: PROJECT_ID.into(),
+        title: "Project".into(),
+        workspace_root: ws.to_string_lossy().into_owned(),
+        create_folder: true,
+    };
+    sh_ok!(sh, evs, "p", ProjectCreate, start_project_create, proj);
+    let thread = CreateThreadInput {
+        thread_id: Some(THREAD_ID.into()),
+        project_id: PROJECT_ID.into(),
+        title: "Approval thread".into(),
+        provider_id: PROVIDER_ID.into(),
+        model,
+        permission_mode: PermissionMode::AskFirst,
+        work_style: WorkStyle::NormalWork,
+        first_message: None,
+    };
+    sh_ok!(sh, evs, "t", CreateThread, start_create_thread, thread);
+    sh.with(|h| {
+        h.for_identity(h.live_connection().1)
+            .set_thread(Some(THREAD_ID.into()))
+    })
+    .expect("sub");
 }
 
 fn open_app(
     cx: &mut TestAppContext,
-    sh: Option<ShellHandle>,
     dir: &Path,
     t0: Instant,
 ) -> (AnyWindowHandle, VisualTestContext) {
-    let p = raktar_app::window_placement::initial_placement(None, None, None, &[]);
     cx.update(|a| {
         a.set_global(raktar_app::preferences::DevicePreferences::defaults());
         a.set_global(raktar_app::theme::Theme::light());
-        let rt = AppRuntime::new(
-            sh,
-            raktar_app::window_placement::PlacementTracker::new(p),
-            Some(raktar_app::storage::FileStateStore::new(dir)),
-            t0,
-        );
-        a.set_global(rt);
+        let p = initial_placement(None, None, None, &[]);
+        let store = Some(FileStateStore::new(dir));
+        a.set_global(AppRuntime::new(None, PlacementTracker::new(p), store, t0));
         install_quit_observer(a);
         open_main_window(a);
     });
@@ -121,98 +256,210 @@ fn open_app(
     (w, v)
 }
 
-fn approval_proj(ok: bool) -> Value {
-    let (ist, pending) = if ok {
-        ("completed", json!([]))
-    } else {
-        (
-            "waiting",
-            json!([{"request_id":"r1","kind":"command","state":"pending","answer_state":"live","created_at":SAMPLE_TIME}]),
-        )
+fn two_pending_ids(proj: &Value) -> Option<(String, String)> {
+    let pending = proj.get("pending_requests")?.as_array()?;
+    let items = proj.get("items")?.as_array()?;
+    let req = |d: &str| {
+        items.iter().find_map(|i| {
+            let b = i.get("body")?;
+            let ok =
+                i.get("type")?.as_str()? == "approval_request" && b.get("detail")?.as_str()? == d;
+            ok.then(|| b.get("request_id")?.as_str().map(str::to_string))?
+        })
     };
-    let mut items = vec![
-        json!({"item_id":"request:r1","thread_id":CMP_THREAD,"run_id":"run-1","ordinal":1,"type":"approval_request","status":ist,"body":{"request_id":"r1","kind":"command","detail":"cargo test","reason":null,"paths_unknown":false,"started_at":SAMPLE_TIME},"updated_at":SAMPLE_TIME}),
-    ];
-    if ok {
-        items[0]["body"]["decision"] = json!("approved");
-        items.push(json!({"item_id":"a1","thread_id":CMP_THREAD,"run_id":"run-1","ordinal":2,"type":"message","status":"completed","body":{"role":"assistant","maker":"assistant","text":TURN_CONTINUED,"created_at":SAMPLE_TIME},"updated_at":SAMPLE_TIME}));
-    }
-    json!({"thread":{"thread_id":CMP_THREAD,"title":"Release plan"},"runs":[{"run_id":"run-1","status":"running"}],"pending_requests":pending,"items":items})
+    let (f, s) = (pending.len() == 2).then(|| (req("echo first"), req("echo second")))?;
+    let (f, s) = (f?, s?);
+    let has = |id: &str| pending.iter().any(|e| e["request_id"].as_str() == Some(id));
+    (has(&f) && has(&s)).then_some((f, s))
 }
 
-fn finish_turn(v: &mut VisualTestContext, w: AnyWindowHandle, command_id: String) {
-    let result = Ok(raktar_client::AnswerApprovalRequestReply {
-        cursor: APPROVED_CURSOR,
-    });
-    let data = ThreadData {
-        revision: SECOND_REV,
-        ..support::composer::thread_data(CMP_THREAD, approval_proj(true))
+fn start_real_a19(cx: &mut TestAppContext) -> (RealA19Harness, String, String) {
+    let home = TempDir::new("a19-real");
+    let binary = raktar_app::server_binary::find_server_binary().expect("find server");
+    let cfg = LauncherConfig::new(home.path().to_path_buf());
+    let launcher = LocalServerLauncher::with_binary(cfg, binary).expect("launcher");
+    let mut local_shell = raktar_app::shell_connection::LocalConnectionShell::new(launcher);
+    local_shell.start(Duration::ZERO).expect("start shell");
+    let shell = SharedShell::new(ShellHandle::spawn(local_shell, Instant::now()).expect("spawn"));
+    let _guard = ShellGuard(shell.clone());
+    let mut evs = Vec::new();
+    let connected = wait_event(
+        &shell,
+        &mut evs,
+        |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state == ConnectionState::Connected),
+    );
+    let ShellEvent::Snapshot(ref snap) = connected else {
+        unreachable!()
     };
-    with_main_view(v, w, |m, _, cx| {
-        m.apply_shell_event(
-            ShellEvent::ApprovalAnswer { command_id, result },
-            Duration::ZERO,
-            cx,
-        );
-        m.apply_thread_data(Some(data), cx);
-    });
-    draw(v);
+    let environment_id = snap.view.identity.clone().expect("environment id");
+    let model = configure_agent(&shell, &mut evs, &home.path().join(AGENT_LOG_FILE));
+    create_project_and_thread(&shell, &mut evs, &home.path().join("workspace"), model);
+    let started = Instant::now();
+    let (window, visual) = open_app(cx, home.path(), started);
+    let connected_snapshot = connected;
+    let latest_projection = None;
+    let mut h = RealA19Harness {
+        _guard,
+        _home: home,
+        shell,
+        window,
+        visual,
+        started,
+        environment_id,
+        connected_snapshot,
+        latest_projection,
+    };
+    h.open_thread(evs);
+    let (first_id, second_id) = h.send_start_and_wait_cards();
+    (h, first_id, second_id)
+}
+
+impl RealA19Harness {
+    fn feed(&mut self, events: Vec<ShellEvent>) {
+        let now = self.started.elapsed();
+        for ev in &events {
+            if let ShellEvent::Thread(Some(d)) = ev
+                && d.thread_id == THREAD_ID
+                && let Some(c) = d.content()
+            {
+                self.latest_projection = Some(c.clone());
+            }
+        }
+        with_main_view(&mut self.visual, self.window, |v, _, cx| {
+            events
+                .into_iter()
+                .for_each(|e| v.apply_shell_event(e, now, cx));
+            v.poll_at(now, cx);
+        });
+        draw(&mut self.visual);
+    }
+
+    fn open_thread(&mut self, initial_events: Vec<ShellEvent>) {
+        let port = Box::new(self.shell.clone());
+        let route = Route::Thread {
+            environment_id: self.environment_id.clone(),
+            thread_id: THREAD_ID.into(),
+        };
+        let (thread_evs, other_evs): (Vec<_>, Vec<_>) = initial_events
+            .into_iter()
+            .partition(|e| matches!(e, ShellEvent::Thread(_)));
+        with_main_view(&mut self.visual, self.window, |v, win, cx| {
+            v.welcome_start_without_agent(cx);
+            v.set_timeline_answer_port(port, cx);
+            v.open_route(route, win, cx);
+        });
+        self.feed(other_evs);
+        self.feed(thread_evs);
+    }
+
+    fn wait_pumped(&mut self, label: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            let evs = self.shell.with(ShellHandle::drain_events);
+            self.feed(evs);
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            thread::sleep(POLL_STEP);
+        }
+    }
+
+    fn send_start_and_wait_cards(&mut self) -> (String, String) {
+        let msg = SendMessageInput {
+            thread_id: THREAD_ID.into(),
+            message_id: FIRST_MSG_ID.into(),
+            text: FIRST_MSG_TEXT.into(),
+            delivery: MessageDelivery::Automatic,
+        };
+        let cmd = "cmd-start".to_string();
+        self.shell
+            .with(|h| {
+                h.for_identity(h.live_connection().1)
+                    .start_send_message(cmd, msg)
+            })
+            .expect("send start");
+        let mut pair = None;
+        self.wait_pumped("two pending approval cards", |h| {
+            let Some((f, s)) = h.latest_projection.as_ref().and_then(two_pending_ids) else {
+                return false;
+            };
+            let fk = format!("timeline-approval-approve-{f}");
+            let sk = format!("timeline-approval-approve-{s}");
+            let ok = support::bounds_of(&mut h.visual, &fk).is_some()
+                && support::bounds_of(&mut h.visual, &sk).is_some();
+            if ok {
+                pair = Some((f, s));
+            }
+            ok
+        });
+        pair.expect("two pending request ids")
+    }
 }
 
 // Answer a question. Approve after reconnect and finish the turn on screen. 12 A19.
 #[gpui::test]
 fn spec12_a19_approve_after_reconnect_completes_turn_on_screen(cx: &mut TestAppContext) {
-    let (_d, w, mut v) = open_window(cx, "a19-complete-turn", |_| {});
-    setup_thread(&mut v, w, approval_proj(false));
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    with_main_view(&mut v, w, |m, _, cx| {
-        m.set_timeline_answer_port(Box::new(RecordingPort(Rc::clone(&calls))), cx)
-    });
-    deliver(&mut v, w, reconnecting_snapshot());
-    click(&mut v, APPROVE_R1);
-    assert_eq!(calls.borrow().len(), 0);
-    visible(&mut v, ERROR_R1);
+    let (mut h, f, s) = start_real_a19(cx);
+    let sel = |p: &str, id: &str| format!("timeline-approval-{p}-{id}");
+    let (af, as_, df_done) = (sel("approve", &f), sel("approve", &s), sel("done", &f));
+    let (df, ds, ef) = (sel("decline", &f), sel("decline", &s), sel("error", &f));
+    deliver(
+        &mut h.visual,
+        h.window,
+        reconnecting_snapshot_for(&h.environment_id),
+        h.started.elapsed(),
+    );
+    click(&mut h.visual, &af);
+    visible(&mut h.visual, &ef);
     let err = answer_error_text(APPROVAL_CONNECTION_NOT_READY_REASON);
-    assert!(support::a11y_tree(&mut v).contains(&err));
-    deliver(&mut v, w, connected_snapshot());
-    click(&mut v, APPROVE_R1);
-    let cid = {
-        let r = calls.borrow();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].input.request_id, "r1");
-        assert_eq!(r[0].input.decision, ApprovalDecision::Approve);
-        r[0].command_id.clone()
-    };
-    assert!(v.debug_bounds(ERROR_R1).is_none());
-    finish_turn(&mut v, w, cid);
-    for sel in [APPROVE_R1, DECLINE_R1, ERROR_R1] {
-        assert!(v.debug_bounds(sel).is_none());
+    assert!(support::a11y_tree(&mut h.visual).contains(&err));
+    visible(&mut h.visual, &af);
+    deliver(
+        &mut h.visual,
+        h.window,
+        h.connected_snapshot.clone(),
+        h.started.elapsed(),
+    );
+    click(&mut h.visual, &af);
+    assert!(support::bounds_of(&mut h.visual, &ef).is_none());
+    h.wait_pumped("first approval reply on screen", |h| {
+        support::bounds_of(&mut h.visual, &af).is_none()
+            && support::bounds_of(&mut h.visual, &df_done).is_some()
+            && support::a11y_tree(&mut h.visual).contains(APPROVAL_STATUS_COMPLETED)
+    });
+    click(&mut h.visual, &as_);
+    h.wait_pumped("real turn completion", |h| {
+        support::bounds_of(&mut h.visual, &as_).is_none()
+            && support::a11y_tree(&mut h.visual).contains(FIRST_TURN_DONE)
+    });
+    for k in [&af, &as_, &df, &ds, &ef] {
+        assert!(
+            support::bounds_of(&mut h.visual, k).is_none(),
+            "{k} visible"
+        );
     }
-    visible(&mut v, DONE_R1);
-    visible(&mut v, ROW_A1);
-    let tree = support::a11y_tree(&mut v);
-    assert!(tree.contains(APPROVAL_STATUS_COMPLETED) && tree.contains(TURN_CONTINUED));
+    assert!(support::a11y_tree(&mut h.visual).contains(FIRST_TURN_DONE));
 }
 
 fn rejected_env() -> raktar_app::environment_data::EnvironmentViewData {
     let ss = json!({"display_name":"","problem":{"kind":raktar_wire::SETTINGS_FILE_REJECTED,"message":PROBLEM_TEXT}});
-    let agent = raktar_app::environment_parts::LocalAgentSettings {
-        provider_id: raktar_app::providers_form_model::DEFAULT_PROVIDER_ID.to_string(),
+    let agent = LocalAgentSettings {
+        provider_id: raktar_app::providers_form_model::DEFAULT_PROVIDER_ID.into(),
         enabled: true,
-        display_name: Some("Agent".to_string()),
-        executable: "/bin/agent".to_string(),
+        display_name: Some("Agent".into()),
+        executable: "/bin/agent".into(),
         arguments: Vec::new(),
         environment_variables: Vec::new(),
     };
-    let parts = raktar_app::environment_parts::EnvironmentParts {
+    raktar_app::environment_data::EnvironmentViewData::Live(Arc::new(EnvironmentParts {
         environment_profile: Arc::new(json!({"display_name": ENV_NAME})),
         server_settings: Arc::new(ss),
         provider_records: Arc::new(json!([])),
         keyboard_bindings: Arc::new(raktar_app::environment_bindings::KeyboardBindings::default()),
         local_agent_settings: Arc::new(vec![agent]),
         startup_report: Arc::new(None),
-    };
-    raktar_app::environment_data::EnvironmentViewData::Live(Arc::new(parts))
+    }))
 }
 
 // Set up the agent. Disconnected rejected providers page shows only the connection note. 15 A70, B212.
@@ -220,18 +467,16 @@ fn rejected_env() -> raktar_app::environment_data::EnvironmentViewData {
 fn spec15_a70_b212_disconnected_rejected_providers_shows_only_connection_note(
     cx: &mut TestAppContext,
 ) {
-    let (_d, w, mut v) = open_window(cx, "a70-b212-rejected", |_| {});
+    let dir = TempDir::new("a70-b212-rejected");
+    let (w, mut v) = open_app(cx, dir.path(), Instant::now());
+    let page = Some(raktar_app::settings_model::SettingsPageId::Providers);
     with_main_view(&mut v, w, |m, win, cx| {
         m.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
         m.apply_catalog_data(CatalogData::default(), cx);
         m.welcome_start_without_agent(cx);
         m.apply_environment_data(rejected_env(), cx);
         m.apply_shell_event(reconnecting_snapshot(), Duration::ZERO, cx);
-        m.open_settings(
-            Some(raktar_app::settings_model::SettingsPageId::Providers),
-            win,
-            cx,
-        );
+        m.open_settings(page, win, cx);
         m.poll_at(Duration::ZERO, cx);
     });
     draw(&mut v);
@@ -240,43 +485,43 @@ fn spec15_a70_b212_disconnected_rejected_providers_shows_only_connection_note(
         support::a11y_tree(&mut v),
     );
     assert!(down.contains(&note));
-    for sel in PROV_HIDDEN {
-        assert!(v.debug_bounds(sel).is_none(), "{sel} online");
+    for s in PROV_HIDDEN {
+        assert!(v.debug_bounds(s).is_none(), "{s} online");
     }
-    for t in [
+    let labels = [
         ptexts::DISPLAY_NAME_LABEL,
         ptexts::EXECUTABLE_LABEL,
         ptexts::RECORD_HEADING,
-    ] {
+    ];
+    for t in labels {
         assert!(!down.contains(t), "form text {t:?} offline");
     }
+    deliver(&mut v, w, connected_snapshot(), Duration::ZERO);
     with_main_view(&mut v, w, |m, _, cx| {
-        m.apply_shell_event(connected_snapshot(), Duration::ZERO, cx);
         m.apply_environment_data(rejected_env(), cx);
         m.poll_at(Duration::ZERO, cx);
     });
     draw(&mut v);
     assert!(!support::a11y_tree(&mut v).contains(&note));
-    for sel in [PROV_HIDDEN[0], PROV_HIDDEN[1], PROV_HIDDEN[2]] {
-        visible(&mut v, sel);
+    for s in &PROV_HIDDEN[..3] {
+        visible(&mut v, s);
     }
 }
 
+fn aria<'a>(n: &'a Value, k: &str) -> Option<&'a str> {
+    n.get("aria")?.get(k)?.as_str()
+}
 fn subtree(nodes: &Map<String, Value>, root: &str) -> HashSet<String> {
     let (mut seen, mut st) = (HashSet::new(), vec![root.to_string()]);
     while let Some(id) = st.pop() {
         if seen.insert(id.clone())
-            && let Some(ch) = nodes
-                .get(&id)
-                .and_then(|n| n.get("children"))
-                .and_then(Value::as_array)
+            && let Some(ch) = nodes.get(&id).and_then(|n| n["children"].as_array())
         {
             st.extend(ch.iter().filter_map(Value::as_str).map(str::to_string));
         }
     }
     seen
 }
-
 fn has_text(val: &Value, needle: &str) -> bool {
     match val {
         Value::String(s) => s.contains(needle),
@@ -289,9 +534,6 @@ fn has_text(val: &Value, needle: &str) -> bool {
 fn assert_home_tree(v: &mut VisualTestContext) {
     let root: Value = serde_json::from_str(&support::a11y_tree(v)).expect("parse a11y json");
     let nodes = root["nodes"].as_object().expect("nodes map");
-    let disabled = raktar_app::shared_texts::DISABLED_DESCRIPTION;
-    let new_thread_id = raktar_app::thread_list_view::SIDEBAR_NEW_THREAD_ID;
-    let new_thread_text = raktar_app::texts::DRAFT_NEW_THREAD_TEXT;
     let (mut saw_add, mut allowed_nt) = (false, HashSet::new());
     for (nid, n) in nodes {
         let role = aria(n, "role");
@@ -306,8 +548,9 @@ fn assert_home_tree(v: &mut VisualTestContext) {
         if id == HOME_ADD_CONTROL_ID {
             saw_add = true;
             assert_eq!(aria(n, "label"), Some(raktar_app::texts::ADD_PROJECT_LABEL));
-        } else if id == new_thread_id {
-            assert!(aria(n, "description").unwrap_or("").contains(disabled));
+        } else if id == raktar_app::thread_list_view::SIDEBAR_NEW_THREAD_ID {
+            let desc = aria(n, "description").unwrap_or("");
+            assert!(desc.contains(raktar_app::shared_texts::DISABLED_DESCRIPTION));
             allowed_nt.extend(subtree(nodes, nid));
         } else {
             assert!(CHROME_BTNS.contains(&id), "extra button {id:?}");
@@ -316,8 +559,9 @@ fn assert_home_tree(v: &mut VisualTestContext) {
     assert!(saw_add, "missing home-add-project");
     for (nid, n) in nodes {
         assert!(!has_text(n, "Send"), "Send in {nid}");
+        let nt = raktar_app::texts::DRAFT_NEW_THREAD_TEXT;
         assert!(
-            allowed_nt.contains(nid) || !has_text(n, new_thread_text),
+            allowed_nt.contains(nid) || !has_text(n, nt),
             "New thread in {nid}"
         );
     }
@@ -327,7 +571,7 @@ fn assert_home_tree(v: &mut VisualTestContext) {
 #[gpui::test]
 fn spec08_a23_b44_empty_home_shows_only_add_project_and_no_thread_actions(cx: &mut TestAppContext) {
     let dir = TempDir::new("a23-b44-empty-home");
-    let (w, mut v) = open_app(cx, None, dir.path(), Instant::now());
+    let (w, mut v) = open_app(cx, dir.path(), Instant::now());
     let empty = CatalogData {
         phase: CatalogPhase::Live,
         ..Default::default()
@@ -339,8 +583,8 @@ fn spec08_a23_b44_empty_home_shows_only_add_project_and_no_thread_actions(cx: &m
         m.poll_at(Duration::ZERO, cx);
     });
     draw(&mut v);
-    let r = with_main_view(&mut v, w, |m, _, _| m.route_view().route().clone());
-    assert_eq!(r, Route::Home);
+    let route = with_main_view(&mut v, w, |m, _, _| m.route_view().route().clone());
+    assert_eq!(route, Route::Home);
     visible(&mut v, HOME_ADD_CONTROL_ID);
     let gone = [
         raktar_app::draft_view::DRAFT_VIEW_ID,
@@ -348,8 +592,7 @@ fn spec08_a23_b44_empty_home_shows_only_add_project_and_no_thread_actions(cx: &m
         raktar_app::home_view::HOME_RETRY_CONTROL_ID,
         "composer-send",
     ];
-    for sel in gone {
-        assert!(v.debug_bounds(sel).is_none(), "{sel} visible");
-    }
+    gone.iter()
+        .for_each(|s| assert!(v.debug_bounds(s).is_none(), "{s} visible"));
     assert_home_tree(&mut v);
 }

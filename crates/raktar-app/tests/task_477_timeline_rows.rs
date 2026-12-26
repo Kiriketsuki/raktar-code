@@ -5,8 +5,8 @@ mod support;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, Background, Bounds, Modifiers, MouseButton, Pixels, TestAppContext,
-    VisualTestContext, point, px, rgb,
+    AnyWindowHandle, Background, Bounds, FontStyle, FontWeight, Modifiers, MouseButton, Pixels,
+    TestAppContext, VisualTestContext, point, px, rgb,
 };
 use raktar_app::catalog_data::{CatalogData, PresentedRunRow, ProjectRow, ThreadRow};
 use raktar_app::message_text_model::PARSE_MIN_INTERVAL;
@@ -22,6 +22,7 @@ use support::composer::{
     PROJECT_ID, THREAD_ID, connected_snapshot, open_window, thread_data, thread_route, user_item,
     with_main_view,
 };
+use support::recording_text_system::{RecordingTextSystem, test_context};
 
 const DRAW_PASSES: usize = 3;
 const PIXEL_TOLERANCE: f32 = 1.0;
@@ -413,18 +414,26 @@ fn assert_plain_has_no_underlines(cx: &mut TestAppContext) {
     assert_eq!(count, 0, "plain text must draw no underlines");
 }
 
-// Row 89: Spec 11 A5, A14. Opened thought row renders Markdown roles, exact text, and code highlight.
-// Note: GPUI TestWindow does not expose Scene monochrome_sprites or font-weight and font-style on glyphs for bold and italic.
-#[gpui::test]
-fn spec11_a5_a14_thought_row_shows_markdown_marks_when_opened(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_window(cx, "spec11-a5-a14-thought", |_| {});
+fn assert_markdown_runs(rec: &RecordingTextSystem, bold: &str, italic: &str, plain: &str) {
+    assert!(rec.has_run_with_style(bold, Some(FontWeight::BOLD), Some(FontStyle::Normal)));
+    assert!(rec.has_run_with_style(italic, Some(FontWeight::NORMAL), Some(FontStyle::Italic)));
+    assert!(rec.has_run_with_style(plain, Some(FontWeight::NORMAL), Some(FontStyle::Normal)));
+}
+
+// Row 89: Spec 11 A5, A14. Opened thought row renders Markdown roles, bold/italic runs, and code.
+#[test]
+fn spec11_a5_a14_thought_row_shows_markdown_marks_when_opened() {
+    let (recorder, mut cx) = test_context("spec11_a5_a14");
+    let (_dir, window, mut visual) = open_window(&mut cx, "spec11-a5-a14-thought", |_| {});
     let items = vec![
         user_item(USER_ID, "Explain the plan"),
         reasoning_item(THOUGHT_ID, 2, "running", THOUGHT_MARKDOWN),
     ];
     open_thread_with_items(&mut visual, window, "running", items);
+    recorder.clear();
     click_selector(&mut visual, THOUGHT_HEADER_SELECTOR);
     advance_and_settle(&mut visual);
+    assert_markdown_runs(&recorder, "bold", "italic", "code");
     let timeline = must_bounds(&mut visual, TIMELINE_BODY_SELECTOR);
     let detail = assert_inside_vertical(&mut visual, THOUGHT_DETAIL_SELECTOR, timeline);
     let paragraph = assert_inside_vertical(&mut visual, THOUGHT_PARAGRAPH_SELECTOR, detail);
@@ -440,10 +449,7 @@ fn spec11_a5_a14_thought_row_shows_markdown_marks_when_opened(cx: &mut TestAppCo
     assert!(has_role_with_text(&tree, "Blockquote", "note"));
     assert_exact_label(&nodes, THOUGHT_PARAGRAPH_EXACT);
     assert_no_marks(&tree, &THOUGHT_FORBIDDEN_MARKS);
-    assert!(
-        has_inline_code_quad(&mut visual, paragraph),
-        "missing inline code background quad inside thought paragraph"
-    );
+    assert!(has_inline_code_quad(&mut visual, paragraph));
 }
 
 // Row 90: Spec 11 A6, 13 A15. Error item row draws label, icon, and server-cleaned safe message.
@@ -561,29 +567,25 @@ fn spec11_a7_b23_b24_answer_and_thought_text_grow_in_place(cx: &mut TestAppConte
     assert_triplet_unique(&mut visual, "after");
 }
 
-// Row 117: Spec 11 A14, B48. Message view draws strikethrough underline and horizontal rule.
-// Note: GPUI TestWindow does not expose Scene monochrome_sprites or font-weight and font-style on glyphs for bold and italic.
-#[gpui::test]
-fn spec11_a14_b48_window_draws_bold_italic_strike_and_horizontal_rule(cx: &mut TestAppContext) {
-    assert_plain_has_no_underlines(cx);
+// Row 117: Spec 11 A14, B48. Message view draws bold, italic, strike, and horizontal rule.
+#[test]
+fn spec11_a14_b48_window_draws_bold_italic_strike_and_horizontal_rule() {
+    let (recorder, mut cx) = test_context("spec11_a14_b48");
+    assert_plain_has_no_underlines(&mut cx);
+    recorder.clear();
     let (_view, visual) =
         cx.add_window_view(|_, cx| MessageTextView::new(MARKDOWN_SAMPLE, false, cx));
     support::activate(visual);
     draw_settled(visual);
+    assert_markdown_runs(&recorder, "bold", "slanted", "after rule");
     let first_para = must_bounds(visual, MARKDOWN_FIRST_SELECTOR);
     let after_para = must_bounds(visual, MARKDOWN_AFTER_RULE_SELECTOR);
-    assert!(
-        has_strike_underline(visual, first_para),
-        "missing strikethrough underline inside first paragraph"
-    );
-    assert!(
-        has_rule_quad_between(
-            visual,
-            first_para.bottom().as_f32(),
-            after_para.origin.y.as_f32()
-        ),
-        "missing painted horizontal rule quad between paragraphs"
-    );
+    assert!(has_strike_underline(visual, first_para));
+    assert!(has_rule_quad_between(
+        visual,
+        first_para.bottom().as_f32(),
+        after_para.origin.y.as_f32()
+    ));
     let tree = support::a11y_tree(visual);
     let nodes = parse_nodes(&tree);
     assert_exact_label(&nodes, MARKDOWN_FIRST_EXACT);

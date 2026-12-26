@@ -43,6 +43,7 @@ $modules = @(
     'work_panel.ps1',
     'run-file-diff.ps1',
     'run-scroll-bars.ps1',
+    'run-window-frame-and-clock.ps1',
     'main.ps1'
 )
 foreach ($module in $modules) {

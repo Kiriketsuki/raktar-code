@@ -440,13 +440,23 @@ fn spec08_a5_b9_window_uses_client_frame_and_app_top_bar_replaces_titlebar(
 }
 
 // Row 16 (08 A11, B20): top bar draws letter tile, project name, separator and thread title.
-// Note: top_bar_text renders TOP_BAR_SEPARATOR as a plain div without an aria_label.
-#[gpui::test]
-fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut TestAppContext) {
+#[test]
+fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title() {
+    let (recorder, mut cx) = support::recording_text_system::test_context("spec08_a11_b20");
     let (_dir, window, mut visual) =
-        open_window_for_system(cx, "project-thread-title", WindowSystem::Windows);
+        open_window_for_system(&mut cx, "project-thread-title", WindowSystem::Windows);
+    recorder.clear();
     open_project_thread(&mut visual, window, PROJECT_TITLE, THREAD_TITLE);
+    assert!(recorder.has_line(texts::TOP_BAR_SEPARATOR));
+    assert!(recorder.has_line(PROJECT_TITLE));
+    assert!(recorder.has_line(THREAD_TITLE));
+    assert_top_bar_project_and_thread(&mut visual);
+    assert_narrow_top_bar_overflow(&mut visual, window);
+    drop(visual);
+    cx.update(|app| app.shutdown());
+}
 
+fn assert_top_bar_project_and_thread(visual: &mut VisualTestContext) {
     let tile_info = letter_tile(PROJECT_TITLE);
     let tile_selector = format!("top-bar-letter-tile-{}", tile_info.signs);
     let expected_bg = Background::from(rgb(letter_tile_color(tile_info.color_index)));
@@ -456,7 +466,7 @@ fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut Tes
     let project_drag = visual
         .debug_bounds(TOP_BAR_PROJECT_DRAG_ID)
         .expect("project drag bounds");
-    let tile = support::bounds_of(&mut visual, &tile_selector).expect("letter tile bounds");
+    let tile = support::bounds_of(visual, &tile_selector).expect("letter tile bounds");
     let project = visual
         .debug_bounds(PROJECT_NAME_ID)
         .expect("project name bounds");
@@ -465,17 +475,17 @@ fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut Tes
         .expect("thread title bounds");
 
     assert!(tile.size.width.as_f32() > ZERO_PX && tile.size.height.as_f32() > ZERO_PX);
-    assert!(has_tile_quad_in_bar(&mut visual, bar, expected_bg));
+    assert!(has_tile_quad_in_bar(visual, bar, expected_bg));
     assert!(tile.right().as_f32() <= project.origin.x.as_f32() + PIXEL_TOLERANCE);
     assert!(project.right().as_f32() < thread.origin.x.as_f32());
     // Separator text sits inside project_drag with one gap on each side.
     let separator_width = project_drag.right().as_f32() - project.right().as_f32() - TWO_GAPS;
-    let shaped_width = shaped_separator_width(&mut visual);
+    let shaped_width = shaped_separator_width(visual);
     assert!(separator_width > ZERO_PX);
     assert_close("top bar separator width", separator_width, shaped_width);
     assert!(project_drag.right().as_f32() <= thread.origin.x.as_f32() + PIXEL_TOLERANCE);
 
-    let tree = support::a11y_tree(&mut visual);
+    let tree = support::a11y_tree(visual);
     assert!(has_label_value(&tree, PROJECT_TITLE));
     assert!(has_label_value(&tree, THREAD_TITLE));
     let expected_window_title = format!(
@@ -486,8 +496,6 @@ fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut Tes
         visual.window_title().as_deref(),
         Some(expected_window_title.as_str())
     );
-
-    assert_narrow_top_bar_overflow(&mut visual, window);
 }
 
 fn assert_narrow_top_bar_overflow(visual: &mut VisualTestContext, window: AnyWindowHandle) {

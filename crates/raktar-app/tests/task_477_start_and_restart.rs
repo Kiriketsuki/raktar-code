@@ -3,41 +3,47 @@
 
 mod support;
 
-use std::ffi::OsStr;
-use std::fs;
-use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, Instant},
+};
 
-use gpui::{AnyWindowHandle, Background, TestAppContext, VisualTestContext, rgb};
-use raktar_app::error_notice::ErrorOrigin;
-use raktar_app::error_window::{ErrorDialog, open_error_window_with_quit};
-use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
-use raktar_app::local_connection::StartupNotice;
-use raktar_app::main_window::{
-    MainWindow, install_quit_observer, open_main_window, reopen_main_window, start_app,
+use gpui::{AnyWindowHandle, Background, Hsla, TestAppContext, VisualTestContext, px, rgb};
+use raktar_app::{
+    error_notice::ErrorOrigin,
+    error_window::{ErrorDialog, open_error_window_with_quit},
+    launcher::{LauncherConfig, LocalServerLauncher},
+    local_connection::StartupNotice,
+    main_window::{
+        MainWindow, install_quit_observer, open_main_window, reopen_main_window, start_app,
+    },
+    port_scan::DEFAULT_PORT,
+    preferences::DevicePreferences,
+    server_binary::{SERVER_BINARY_ENV, find_server_binary},
+    shell_connection::LocalConnectionShell,
+    shell_runner::ShellHandle,
+    storage::{APP_FOLDER_NAME, PREFERENCES_FILE, app_data_dir},
+    supervision::{StartupFailureKind, SupervisionEffect, SupervisionState},
+    texts,
+    theme::{
+        APP_ICON_FONT_SIZE, APP_ICON_SIZE, TOP_BAR_HEIGHT, Theme, WINDOW_DEFAULT_HEIGHT,
+        WINDOW_DEFAULT_WIDTH,
+    },
+    welcome_gate_texts,
+    welcome_gate_view::{WELCOME_GATE_ID, WELCOME_RECOVERY_ID},
 };
-use raktar_app::port_scan::DEFAULT_PORT;
-use raktar_app::preferences::DevicePreferences;
-use raktar_app::server_binary::{SERVER_BINARY_ENV, find_server_binary};
-use raktar_app::shell_connection::LocalConnectionShell;
-use raktar_app::shell_runner::ShellHandle;
-use raktar_app::storage::{APP_FOLDER_NAME, PREFERENCES_FILE, app_data_dir};
-use raktar_app::supervision::{StartupFailureKind, SupervisionEffect, SupervisionState};
-use raktar_app::texts;
-use raktar_app::theme::{
-    APP_ICON_SIZE, TOP_BAR_HEIGHT, Theme, WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
-};
-use raktar_app::welcome_gate_texts;
-use raktar_app::welcome_gate_view::{WELCOME_GATE_ID, WELCOME_RECOVERY_ID};
 use raktar_client::ConnectionState;
 use serde_json::Value;
-use support::composer::with_main_view;
-use support::real_server::TempHome;
+use support::{
+    composer::with_main_view, real_server::TempHome, recording_text_system::RecordingTextSystem,
+};
 
 const CHILD_ROLE_ENV: &str = "RAKTAR_TASK477_START_ROLE";
 const CHILD_HOME_ENV: &str = "RAKTAR_TASK477_START_HOME";
@@ -50,7 +56,8 @@ const UNWRITABLE_TEST: &str =
     "spec03_a20_01_e8_unwritable_state_shows_startup_failure_and_recovers";
 const DEFAULTS_TEST: &str = "spec07_a24_no_saved_settings_starts_with_defaults_and_welcome_gate";
 const PROBE_EXE_STEM: &str = "launcher_probe_server";
-const PROBE_EXIT_DIR: &str = "probe-exit-after-ready";
+const PROBE_EXIT_DIR: &str = "probe-exit-before-ready-port";
+const RECORDED_PORTS_FILE: &str = "probe-recorded-ports.txt";
 const STATE_DB_FILE: &str = "state.db";
 const STATE_DB_WAL_FILE: &str = "state.db-wal";
 const STATE_DB_SHM_FILE: &str = "state.db-shm";
@@ -79,7 +86,6 @@ fn lock_launcher() -> MutexGuard<'static, ()> {
 }
 
 struct ReadOnlyAccess(PathBuf, fs::Permissions);
-
 impl ReadOnlyAccess {
     fn take(path: &Path) -> Self {
         let orig = fs::metadata(path).expect("metadata").permissions();
@@ -90,38 +96,31 @@ impl ReadOnlyAccess {
         fs::set_permissions(&self.0, self.1.clone()).expect("restore permissions");
     }
 }
-
 impl Drop for ReadOnlyAccess {
     fn drop(&mut self) {
-        if let Err(err) = fs::set_permissions(&self.0, self.1.clone())
-            && err.kind() != io::ErrorKind::NotFound
+        if let Err(e) = fs::set_permissions(&self.0, self.1.clone())
+            && e.kind() != io::ErrorKind::NotFound
         {
-            // Best-effort restore must not mask a test panic during unwind.
-            eprintln!("could not restore permissions: {err}");
+            eprintln!("could not restore permissions: {e}");
         }
     }
 }
-
 #[cfg(unix)]
 fn set_readonly(path: &Path, orig: &fs::Permissions) {
     use std::os::unix::fs::PermissionsExt;
-    const WRITE_BITS: u32 = 0o222;
-    let mode = orig.mode() & !WRITE_BITS;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("clear write bits");
+    fs::set_permissions(path, fs::Permissions::from_mode(orig.mode() & !0o222)).expect("ro");
 }
-
 #[cfg(not(unix))]
 fn set_readonly(path: &Path, orig: &fs::Permissions) {
     let mut ro = orig.clone();
     ro.set_readonly(true);
     fs::set_permissions(path, ro).expect("set read-only");
 }
-
 fn remove_if_exists(path: &Path) {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => panic!("failed to remove {}: {err}", path.display()),
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        panic!("failed to remove {}: {e}", path.display());
     }
 }
 
@@ -148,14 +147,12 @@ fn spawn_child(test: &str, role: &str, envs: &[(&str, &OsStr)]) {
 fn read_pipe(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut s = String::new();
-        if let Err(err) = pipe.read_to_string(&mut s) {
-            // Preserve the read error so a failed child keeps diagnostic context.
-            s.push_str(&format!("\n<pipe read error: {err}>"));
+        if let Err(e) = pipe.read_to_string(&mut s) {
+            s.push_str(&format!("\n<pipe read error: {e}>"));
         }
         s
     })
 }
-
 fn wait_child(child: &mut Child, label: &str) -> std::process::ExitStatus {
     let deadline = Instant::now() + CHILD_TIMEOUT;
     loop {
@@ -163,27 +160,23 @@ fn wait_child(child: &mut Child, label: &str) -> std::process::ExitStatus {
             return status;
         }
         if Instant::now() >= deadline {
-            if let Err(err) = child.kill() {
-                eprintln!("could not kill timed out {label}: {err}");
+            if let Err(e) = child.kill() {
+                eprintln!("could not kill timed out {label}: {e}");
             }
-            if let Err(err) = child.wait() {
-                eprintln!("could not wait for timed out {label}: {err}");
+            if let Err(e) = child.wait() {
+                eprintln!("could not wait for timed out {label}: {e}");
             }
             panic!("timed out waiting for {label}");
         }
         thread::sleep(POLL_STEP);
     }
 }
-
 fn launcher_with(home: &Path, bin: PathBuf) -> LocalServerLauncher {
-    LocalServerLauncher::with_binary(LauncherConfig::new(home.to_path_buf()), bin)
-        .expect("create launcher")
+    LocalServerLauncher::with_binary(LauncherConfig::new(home.to_path_buf()), bin).expect("launch")
 }
-
 fn real_launcher(home: &Path) -> LocalServerLauncher {
     launcher_with(home, find_server_binary().expect("find server binary"))
 }
-
 fn probe_bin() -> PathBuf {
     let server = find_server_binary().expect("find server binary");
     let exe = format!("{PROBE_EXE_STEM}{}", std::env::consts::EXE_SUFFIX);
@@ -257,16 +250,11 @@ fn wait_until(
 fn wait_running(launcher: &mut LocalServerLauncher, now: Duration) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     while !matches!(launcher.state(), SupervisionState::Running) {
-        assert!(
-            Instant::now() < deadline,
-            "wait running: {:?}",
-            launcher.state()
-        );
+        assert!(Instant::now() < deadline, "wait: {:?}", launcher.state());
         launcher.step(now).expect("step");
         thread::sleep(POLL_STEP);
     }
 }
-
 fn wait_restart(launcher: &mut LocalServerLauncher, now: Duration) -> Duration {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
@@ -276,15 +264,10 @@ fn wait_restart(launcher: &mut LocalServerLauncher, now: Duration) -> Duration {
         {
             return *retry_at;
         }
-        assert!(
-            Instant::now() < deadline,
-            "wait exit: {:?}",
-            launcher.state()
-        );
+        assert!(Instant::now() < deadline, "exit: {:?}", launcher.state());
         thread::sleep(POLL_STEP);
     }
 }
-
 fn app_icon_matches(tree_json: &str) -> bool {
     let parsed: Value = serde_json::from_str(tree_json).expect("valid a11y json");
     let nodes = parsed.get("nodes").and_then(Value::as_object);
@@ -299,7 +282,6 @@ fn app_icon_matches(tree_json: &str) -> bool {
                 && n.get("view").and_then(Value::as_str) == Some(MAIN_VIEW_NAME)
         })
 }
-
 fn icon_quads(visual: &mut VisualTestContext, bg: Background) -> Vec<(f32, f32, f32, f32)> {
     // GPUI splits a rounded quad into inner and corner strip primitives with identical bounds.
     let (quads, scale) = visual.update(|w, _| (w.painted_quads(), w.scale_factor()));
@@ -319,7 +301,6 @@ fn icon_quads(visual: &mut VisualTestContext, bg: Background) -> Vec<(f32, f32, 
     }
     unique
 }
-
 fn close_all_windows(cx: &mut TestAppContext) {
     for window in cx.windows() {
         let mut visual = VisualTestContext::from_window(window, cx);
@@ -329,7 +310,6 @@ fn close_all_windows(cx: &mut TestAppContext) {
         drop(visual);
     }
 }
-
 fn bind_port(port: u16) -> Option<TcpListener> {
     match TcpListener::bind((LOOPBACK, port)) {
         Ok(l) => Some(l),
@@ -337,8 +317,7 @@ fn bind_port(port: u16) -> Option<TcpListener> {
         Err(e) => panic!("bind port {port}: {e}"),
     }
 }
-
-fn check_port(launcher: &LocalServerLauncher, port: u16) {
+fn check_earlier_occupied(port: u16) {
     for earlier in DEFAULT_PORT..port {
         match TcpListener::bind((LOOPBACK, earlier)) {
             Ok(_) => panic!("port {earlier} in {DEFAULT_PORT}..{port} was free"),
@@ -346,18 +325,41 @@ fn check_port(launcher: &LocalServerLauncher, port: u16) {
             Err(e) => panic!("bind error on port {earlier}: {e}"),
         }
     }
-    assert_eq!(
-        launcher.local_address(),
-        Some(format!("http://{LOOPBACK}:{port}").as_str())
-    );
 }
-
+fn read_recorded_ports(path: &Path) -> Vec<u16> {
+    let raw = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("read recorded ports: {e}"),
+    };
+    if !raw.ends_with('\n') {
+        return Vec::new();
+    }
+    raw.lines()
+        .filter_map(|l| (!l.trim().is_empty()).then(|| l.trim().parse().expect("port")))
+        .collect()
+}
+fn wait_recorded_ports(
+    p: &mut LocalServerLauncher,
+    path: &Path,
+    now: Duration,
+    n: usize,
+) -> Vec<u16> {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        p.step(now).expect("step");
+        let ports = read_recorded_ports(path);
+        if ports.len() >= n {
+            return ports;
+        }
+        assert!(Instant::now() < deadline, "ports: {ports:?}");
+        thread::sleep(POLL_STEP);
+    }
+}
 fn check_card_ok(port: u16) {
-    let mut s = TcpStream::connect((LOOPBACK, port)).expect("connect real server");
-    s.set_read_timeout(Some(HTTP_TIMEOUT))
-        .expect("read timeout");
-    s.set_write_timeout(Some(HTTP_TIMEOUT))
-        .expect("write timeout");
+    let mut s = TcpStream::connect((LOOPBACK, port)).expect("connect real");
+    s.set_read_timeout(Some(HTTP_TIMEOUT)).expect("read");
+    s.set_write_timeout(Some(HTTP_TIMEOUT)).expect("write");
     let req =
         format!("GET {CARD_PATH} HTTP/1.1\r\nHost: {LOOPBACK}:{port}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).expect("write request");
@@ -391,11 +393,8 @@ fn spec03_a20_01_e8_unwritable_state_shows_startup_failure_and_recovers(cx: &mut
     remove_if_exists(&home.path().join(STATE_DB_WAL_FILE));
     remove_if_exists(&home.path().join(STATE_DB_SHM_FILE));
     let ro = ReadOnlyAccess::take(&db);
-    spawn_child(
-        UNWRITABLE_TEST,
-        ROLE_UNWRITABLE,
-        &[(CHILD_HOME_ENV, home.path().as_os_str())],
-    );
+    let env = [(CHILD_HOME_ENV, home.path().as_os_str())];
+    spawn_child(UNWRITABLE_TEST, ROLE_UNWRITABLE, &env);
     ro.restore();
     let (window, mut visual, started) = open_real_window(cx, home.path());
     wait_until(&mut visual, window, started, "recovery", |v, ok| {
@@ -416,15 +415,13 @@ fn spec07_a24_no_saved_settings_starts_with_defaults_and_welcome_gate(cx: &mut T
     let prefs = home.path().join(APP_FOLDER_NAME).join(PREFERENCES_FILE);
     assert!(!prefs.exists());
     let bin = find_server_binary().expect("find server binary");
-    spawn_child(
-        DEFAULTS_TEST,
-        ROLE_DEFAULTS,
-        &[
-            (LOCALAPPDATA_ENV, home.path().as_os_str()),
-            (XDG_DATA_HOME_ENV, home.path().as_os_str()),
-            (SERVER_BINARY_ENV, bin.as_os_str()),
-        ],
-    );
+    let p = home.path().as_os_str();
+    let envs = [
+        (LOCALAPPDATA_ENV, p),
+        (XDG_DATA_HOME_ENV, p),
+        (SERVER_BINARY_ENV, bin.as_os_str()),
+    ];
+    spawn_child(DEFAULTS_TEST, ROLE_DEFAULTS, &envs);
     assert!(!prefs.exists());
 }
 
@@ -454,17 +451,28 @@ fn run_defaults_child(cx: &mut TestAppContext) {
     cx.update(|app| app.shutdown());
 }
 
-// Row 10 (08 A1, B4): boot screen exposes the app icon image role and rounded accent quad.
-// Note: app_icon has no debug_selector and renders APP_ICON_MARK without an a11y node.
-#[gpui::test]
-fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role(cx: &mut TestAppContext) {
+fn assert_app_icon_mark(recorder: &RecordingTextSystem, panel_rgb: u32) {
+    let (mark, size) = (texts::APP_ICON_MARK, px(APP_ICON_FONT_SIZE));
+    assert!(recorder.has_line(mark));
+    let lines = recorder.lines();
+    assert!(lines.iter().any(|l| l.text == mark && l.font_size == size));
+    let ch = mark.chars().next().expect("mark");
+    assert!(recorder.has_painted_glyph_color(ch, Hsla::from(rgb(panel_rgb))));
+}
+
+// Row 10 (08 A1, B4): boot screen exposes the app icon image role, quad and mark glyph.
+#[test]
+fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role() {
+    let (recorder, mut cx) = support::recording_text_system::test_context("spec08_a1_b4");
     let home = TempHome::new("boot-icon");
     let shell = support::spawn_unstarted_worker(home.path());
-    let (window, mut visual) = open_window_with(cx, home.path(), shell);
+    let (window, mut visual) = open_window_with(&mut cx, home.path(), shell);
+    recorder.clear();
     with_main_view(&mut visual, window, |view, _, cx| view.poll_at(ZERO, cx));
     support::draw(&mut visual);
     let tree = support::a11y_tree(&mut visual);
     assert!(app_icon_matches(&tree), "missing app-icon: {tree}");
+    assert_app_icon_mark(&recorder, Theme::light().palette.panel);
     let light = Background::from(rgb(Theme::light().palette.accent));
     let dark = Background::from(rgb(Theme::dark().palette.accent));
     let light_q = icon_quads(&mut visual, light);
@@ -473,11 +481,13 @@ fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role(cx: &mut TestAppC
     let vp = visual.update(|w, _| w.viewport_size());
     assert!((left + width / HALF - vp.width.as_f32() / HALF).abs() <= CENTER_TOL);
     assert!(top > TOP_BAR_HEIGHT && top + height < vp.height.as_f32());
+    recorder.clear();
     cx.update(|app| {
         app.set_global(Theme::dark());
         app.refresh_windows();
     });
     support::draw(&mut visual);
+    assert_app_icon_mark(&recorder, Theme::dark().palette.panel);
     let dark_q = icon_quads(&mut visual, dark);
     assert_eq!(dark_q.len(), ONE);
     assert!(icon_quads(&mut visual, light).is_empty());
@@ -491,74 +501,64 @@ fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role(cx: &mut TestAppC
 fn spec01_a15_b17_b28_restart_scans_from_default_port_and_reuses_freed_port() {
     let _guard = lock_launcher();
     let probe_home = TempHome::new(PROBE_EXIT_DIR);
-    let mut default_guard = bind_port(DEFAULT_PORT);
+    let ports_path = probe_home.path().join(RECORDED_PORTS_FILE);
+    let default_guard = bind_port(DEFAULT_PORT);
     let mut probe = launcher_with(probe_home.path(), probe_bin());
     let mut now = ZERO;
     probe.start(now).expect("start probe");
-    wait_running(&mut probe, now);
-    let p1 = probe.selected_port().expect("first port");
-    assert!(p1 >= DEFAULT_PORT && (default_guard.is_none() || p1 == DEFAULT_PORT + 1));
-    check_port(&probe, p1);
     now = wait_restart(&mut probe, now);
-    let mut first_guard = bind_port(p1);
-    assert!(
-        probe
-            .step(now)
-            .expect("retry")
-            .contains(&SupervisionEffect::LaunchServer)
-    );
-    wait_running(&mut probe, now);
-    let p2 = probe.selected_port().expect("second port");
-    assert!(p2 > p1);
-    check_port(&probe, p2);
-    reuse_and_verify_real(
-        &mut probe,
-        &mut now,
-        p1,
-        p2,
-        &mut default_guard,
-        &mut first_guard,
-    );
+    assert!(!probe.readiness_seen());
+    let ports1 = read_recorded_ports(&ports_path);
+    assert_eq!(ports1.len(), ONE);
+    let p1 = ports1[0];
+    assert!(p1 >= DEFAULT_PORT && (default_guard.is_none() || p1 == DEFAULT_PORT + 1));
+    check_earlier_occupied(p1);
+    let first_guard = bind_port(p1);
+    let fx = probe.step(now).expect("retry");
+    assert!(fx.contains(&SupervisionEffect::LaunchServer));
+    now = wait_restart(&mut probe, now);
+    assert!(!probe.readiness_seen());
+    let ports2 = read_recorded_ports(&ports_path);
+    let [a, p2] = *ports2.as_slice() else {
+        panic!("expected 2 ports: {ports2:?}");
+    };
+    assert!(a == p1 && p2 > p1);
+    check_earlier_occupied(p2);
+    let guards = (default_guard, first_guard);
+    reuse_and_verify_real(&mut probe, &ports_path, now, (p1, p2), guards);
 }
 
 fn reuse_and_verify_real(
     probe: &mut LocalServerLauncher,
-    now: &mut Duration,
-    p1: u16,
-    p2: u16,
-    default_guard: &mut Option<TcpListener>,
-    first_guard: &mut Option<TcpListener>,
+    ports_path: &Path,
+    now: Duration,
+    (p1, p2): (u16, u16),
+    (def, first): (Option<TcpListener>, Option<TcpListener>),
 ) {
-    *now = wait_restart(probe, *now);
-    let freed = if let Some(l) = default_guard.take() {
-        drop(l);
-        DEFAULT_PORT
-    } else if let Some(l) = first_guard.take() {
-        drop(l);
-        p1
-    } else {
-        panic!("expected a held port to release");
+    let (freed, keep) = match (def, first) {
+        (Some(_), g) => (DEFAULT_PORT, g),
+        (None, Some(_)) => (p1, None),
+        (None, None) => panic!("expected a held port to release"),
     };
-    assert!(
-        probe
-            .step(*now)
-            .expect("reuse")
-            .contains(&SupervisionEffect::LaunchServer)
-    );
-    wait_running(probe, *now);
-    let p3 = probe.selected_port().expect("third port");
-    assert_eq!(p3, freed);
-    assert!(p3 < p2);
-    check_port(probe, p3);
-    probe.quit(*now + POLL_STEP).expect("quit probe");
-    drop(first_guard.take());
+    let fx = probe.step(now).expect("reuse");
+    assert!(fx.contains(&SupervisionEffect::LaunchServer));
+    let ports3 = wait_recorded_ports(probe, ports_path, now, 3);
+    let [a, b, p3] = *ports3.as_slice() else {
+        panic!("expected 3 ports: {ports3:?}");
+    };
+    assert!(a == p1 && b == p2 && p3 == freed && p3 < p2 && !probe.readiness_seen());
+    check_earlier_occupied(p3);
+    probe.quit(now + POLL_STEP).expect("quit probe");
+    drop(keep);
     let real_home = TempHome::new("real-port-card");
     let _real_default = bind_port(DEFAULT_PORT);
     let mut real = real_launcher(real_home.path());
     real.start(ZERO).expect("start real server");
     wait_running(&mut real, ZERO);
     let rp = real.selected_port().expect("real port");
-    check_port(&real, rp);
+    check_earlier_occupied(rp);
+    let addr = format!("http://{LOOPBACK}:{rp}");
+    assert_eq!(real.local_address(), Some(addr.as_str()));
     check_card_ok(rp);
     real.quit(POLL_STEP).expect("quit real");
 }
@@ -580,13 +580,9 @@ fn spec08_a6_b12_reopen_main_window_reopens_after_close_and_skips_after_fatal(
     cx.update(reopen_main_window);
     cx.run_until_parked();
     assert_single_main(cx);
+    let quit = Arc::new(|_| {});
     cx.update(|app| {
-        open_error_window_with_quit(
-            app,
-            ErrorOrigin::Startup,
-            FATAL_TEXT.into(),
-            Arc::new(|_| {}),
-        );
+        open_error_window_with_quit(app, ErrorOrigin::Startup, FATAL_TEXT.into(), quit)
     });
     cx.run_until_parked();
     close_all_windows(cx);

@@ -13,7 +13,6 @@ use crate::route_view::ItemOverrides;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_rows::TimelineRow;
 
-const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 const REQUEST_ID_FIELD: &str = "request_id";
 const ANSWER_STATE_FIELD: &str = "answer_state";
 const ITEM_ID_FIELD: &str = "item_id";
@@ -113,16 +112,7 @@ impl TimelineModel {
         seen: &BTreeSet<String>,
         snapshots: &mut Vec<PendingRequestSnapshot>,
     ) {
-        let Some(content) = self.content.as_deref() else {
-            return;
-        };
-        let Some(pending) = content
-            .get(PENDING_REQUESTS_FIELD)
-            .and_then(serde_json::Value::as_array)
-        else {
-            return;
-        };
-        for value in pending {
+        for value in self.content.pending_requests() {
             let Some(request_id) = value
                 .get(REQUEST_ID_FIELD)
                 .and_then(serde_json::Value::as_str)

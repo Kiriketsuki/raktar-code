@@ -62,14 +62,12 @@ impl TimelineView {
         let mut changed = false;
         let status = self.model.refresh_status_labels_at_counted(present);
         self.frame_work.add_rows_visited(status.rows_visited);
-        self.frame_work.add_run_lookups(status.run_lookups);
         if let Some(index) = status.changed {
             self.sync_row_at(index);
             changed = true;
         }
         let thinking = self.model.refresh_thinking_labels_at_counted(present);
         self.frame_work.add_rows_visited(thinking.rows_visited);
-        self.frame_work.add_run_lookups(thinking.run_lookups);
         if let Some(index) = thinking.changed {
             self.sync_row_at(index);
             changed = true;

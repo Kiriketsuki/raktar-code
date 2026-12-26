@@ -20,7 +20,6 @@ pub(super) struct FoldEvents {
 pub(crate) struct LabelRefreshCount {
     pub(crate) changed: Option<usize>,
     pub(crate) rows_visited: usize,
-    pub(crate) run_lookups: usize,
 }
 
 impl TimelineModel {
@@ -278,17 +277,9 @@ impl TimelineModel {
             self.base_rows = base_rows;
             self.row_context = context;
             self.rebuild_base_positions();
-            let runs = self
-                .content
-                .as_deref()
-                .map(|content| array_field(content, RUNS_FIELD))
-                .unwrap_or(&[]);
+            let runs = self.content.runs();
             self.active_run = crate::run_status_row::ActiveRunFacts::from_runs(runs);
-            let items = self
-                .content
-                .as_deref()
-                .map(|content| array_field(content, ITEMS_FIELD))
-                .unwrap_or(&[]);
+            let items = self.content.items();
             migrate_open_group_keys(
                 &self.base_rows,
                 runs,
@@ -329,10 +320,7 @@ impl TimelineModel {
     }
 
     fn content_runs(&self) -> &[Value] {
-        self.content
-            .as_deref()
-            .map(|content| array_field(content, RUNS_FIELD))
-            .unwrap_or(&[])
+        self.content.runs()
     }
 
     fn content_items(&self) -> &[Value] {
@@ -351,11 +339,7 @@ impl TimelineModel {
             return LabelRefreshCount::default();
         }
         let Some(active) = self.active_run.as_ref() else {
-            return LabelRefreshCount {
-                changed: None,
-                rows_visited: 0,
-                run_lookups: 1,
-            };
+            return LabelRefreshCount::default();
         };
         let now_s = now.unix_seconds();
         let _ = crate::run_status_row::refresh_status_labels_with_active(
@@ -378,7 +362,6 @@ impl TimelineModel {
         LabelRefreshCount {
             changed,
             rows_visited,
-            run_lookups: 1,
         }
     }
 
@@ -390,11 +373,7 @@ impl TimelineModel {
             return LabelRefreshCount::default();
         }
         let Some(active) = self.active_run.as_ref() else {
-            return LabelRefreshCount {
-                changed: None,
-                rows_visited: 0,
-                run_lookups: 1,
-            };
+            return LabelRefreshCount::default();
         };
         let now_s = now.unix_seconds();
         let _ = crate::run_status_row::refresh_thinking_labels_with_active(
@@ -417,7 +396,6 @@ impl TimelineModel {
         LabelRefreshCount {
             changed,
             rows_visited,
-            run_lookups: 1,
         }
     }
 
@@ -442,17 +420,13 @@ impl TimelineModel {
 }
 
 pub(super) fn fold_events(
-    old_content: Option<&Value>,
-    new_content: Option<&Value>,
+    old_runs: &[Value],
+    new_runs: &[Value],
     old_rows: &[TimelineRow],
 ) -> FoldEvents {
-    let Some(new_content) = new_content else {
+    if new_runs.is_empty() {
         return FoldEvents::default();
-    };
-    let old_runs = old_content
-        .map(|content| array_field(content, RUNS_FIELD))
-        .unwrap_or(&[]);
-    let new_runs = array_field(new_content, RUNS_FIELD);
+    }
     FoldEvents {
         close_fold_key: close_fold_key(old_runs, new_runs, old_rows),
     }

@@ -25,10 +25,12 @@ use crate::timeline_selection::TimelineSelection;
 use crate::tool_rows::{DetailSection, ToolDetailCache, sync_tool_details};
 
 mod approvals;
+mod content;
 mod folds;
 mod history;
 mod selection;
 
+use content::{PENDING_REQUESTS_FIELD, ProjectionContent, RUNS_FIELD, array_field};
 use folds::{FoldEvents, fold_events};
 pub use history::HistoryApplyChange;
 use history::TimelineHistoryData;
@@ -40,10 +42,6 @@ pub use selection::{
 };
 
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
-
-const RUNS_FIELD: &str = "runs";
-const ITEMS_FIELD: &str = "items";
-const PENDING_REQUESTS_FIELD: &str = "pending_requests";
 
 pub trait ClipboardPort {
     fn write(&mut self, text: &str) -> Result<(), String>;
@@ -76,7 +74,7 @@ struct CopiedMark {
 pub struct TimelineModel {
     thread_id: Option<String>,
     loaded_revision: Option<u64>,
-    content: Option<Arc<Value>>,
+    content: ProjectionContent,
     item_overrides: Option<Arc<ItemOverrides>>,
     rows: Vec<TimelineRow>,
     base_rows: Vec<TimelineRow>,
@@ -124,7 +122,7 @@ impl TimelineModel {
         Self {
             thread_id: None,
             loaded_revision: None,
-            content: None,
+            content: ProjectionContent::new(),
             item_overrides: None,
             rows: Vec::new(),
             base_rows: Vec::new(),
@@ -251,6 +249,14 @@ impl TimelineModel {
         self.present
     }
 
+    pub(crate) fn reset_run_reads(&self) {
+        self.content.reset_run_reads();
+    }
+
+    pub(crate) fn run_reads(&self) -> usize {
+        self.content.run_reads()
+    }
+
     pub fn has_active_run_status(&self) -> bool {
         !self.status_indices.is_empty()
     }
@@ -299,15 +305,10 @@ impl TimelineModel {
     }
 
     pub fn refresh_tool_details(&mut self) {
-        let content_tag = self
-            .content
-            .as_ref()
-            .map(|content| Arc::as_ptr(content) as usize)
-            .unwrap_or(0)
-            ^ self.history_data.content_version();
-        let items = self.history_data.effective_items(self.content.as_deref());
+        let content_tag = self.content.ptr_tag() ^ self.history_data.content_version();
+        let items = self.history_data.effective_items(self.content.items());
         let overrides = self.item_overrides.as_deref();
-        let content_ready = self.content.is_some();
+        let content_ready = self.content.is_loaded();
         let mut open_rows = std::mem::take(&mut self.open_rows);
         sync_tool_details(
             &mut open_rows,
@@ -352,7 +353,7 @@ impl TimelineModel {
         self.thread_id = thread_id;
         self.reset_history(self.thread_id.clone());
         self.loaded_revision = None;
-        self.content = None;
+        self.content.clear();
         self.item_overrides = None;
         self.rows.clear();
         self.base_rows.clear();
@@ -400,7 +401,7 @@ impl TimelineModel {
     }
 
     pub fn has_loaded_thread(&self) -> bool {
-        self.content.is_some()
+        self.content.is_loaded()
     }
 
     pub(crate) fn apply_thread_data_change(&mut self, data: Option<&ThreadData>) -> TimelineChange {
@@ -417,23 +418,19 @@ impl TimelineModel {
         self.loaded_revision = Some(data.revision);
         let history_reset = self.sync_history_snapshot(data);
         self.observe_pending(data);
-        let old_content = self.content.clone();
-        let content_same = match (&self.content, &data.projection) {
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-            (None, None) => true,
-            _ => false,
-        };
+        let content_same = self.content.ptr_eq_option(data.projection.as_ref());
         if first_load || !content_same || history_reset {
             let events = if first_load {
                 FoldEvents::default()
             } else {
-                fold_events(
-                    old_content.as_deref(),
-                    data.projection.as_deref(),
-                    &self.rows,
-                )
+                let new_runs = data
+                    .projection
+                    .as_deref()
+                    .map(|content| array_field(content, RUNS_FIELD))
+                    .unwrap_or(&[]);
+                fold_events(self.content.runs(), new_runs, &self.rows)
             };
-            self.content = data.projection.clone();
+            self.content.set(data.projection.clone());
             self.item_overrides = data.item_overrides.clone();
             self.rebuild_merged_items();
             return self.replace_all_rows(first_load, events);
@@ -670,7 +667,7 @@ impl TimelineModel {
     }
 
     fn build_rows_with_context(&self) -> (Vec<TimelineRow>, RowContext) {
-        let Some(content) = self.content.as_deref() else {
+        if !self.content.is_loaded() {
             return match &self.early {
                 Some(early) => (
                     timeline_rows_with_context(&[], &[], &[], Some(early), None).0,
@@ -678,9 +675,9 @@ impl TimelineModel {
                 ),
                 None => (Vec::new(), RowContext::default()),
             };
-        };
-        let runs = array_field(content, RUNS_FIELD);
-        let pending_requests = array_field(content, PENDING_REQUESTS_FIELD);
+        }
+        let runs = self.content.runs();
+        let pending_requests = self.content.pending_requests();
         let items = self.effective_items();
         let (mut rows, context) = if self.held_approvals.is_empty() {
             timeline_rows_with_context(
@@ -721,22 +718,11 @@ impl TimelineModel {
     }
 
     fn compute_empty_note(&self) -> bool {
-        if self.history_phase().is_visible() {
+        if self.history_phase().is_visible() || !self.content.is_loaded() {
             return false;
         }
-        let Some(content) = self.content.as_deref() else {
-            return false;
-        };
-        shows_empty_note(&self.rows, array_field(content, RUNS_FIELD))
+        shows_empty_note(&self.rows, self.content.runs())
     }
-}
-
-fn array_field<'a>(content: &'a Value, field: &str) -> &'a [Value] {
-    content
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
 }
 
 fn changed_override_ids(old: Option<&ItemOverrides>, new: Option<&ItemOverrides>) -> Vec<String> {

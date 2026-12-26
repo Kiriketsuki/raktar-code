@@ -24,7 +24,6 @@ const SMALL_ROW_COUNT: usize = 100;
 const LARGE_ROW_COUNT: usize = 10_000;
 const MAX_VISIBLE_ROWS_RENDERED: usize = 100;
 const MAX_ACTIVE_ROWS_VISITED: usize = 4;
-const MAX_ACTIVE_RUN_LOOKUPS: usize = 2;
 const MAX_LINK_SOURCES_WHEN_FOCUSED: usize = 2;
 const MIDDLE_RENDERED_ROW_TOLERANCE: usize = 4;
 const MIDDLE_TRACK_FRACTION: f32 = 0.5;
@@ -425,11 +424,11 @@ fn frame_work_matches_between_100_and_10000_rows_at_ends_and_active_run(cx: &mut
     let large_active = draw_steady_frame(&mut visual, window);
     assert_row_positions_shared(&mut visual, window, "large active");
 
+    assert!(small_active.rows_visited > 0);
     assert_eq!(small_active.rows_visited, large_active.rows_visited);
     assert!(large_active.rows_visited <= MAX_ACTIVE_ROWS_VISITED);
-    assert!(small_active.run_lookups > 0);
-    assert_eq!(small_active.run_lookups, large_active.run_lookups);
-    assert!(large_active.run_lookups <= MAX_ACTIVE_RUN_LOOKUPS);
+    assert_eq!(small_active.run_lookups, 0);
+    assert_eq!(large_active.run_lookups, 0);
     assert_eq!(small_active.rows_rendered, large_active.rows_rendered);
     assert!(large_active.rows_rendered < MAX_VISIBLE_ROWS_RENDERED);
     assert_eq!(

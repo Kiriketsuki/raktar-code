@@ -495,6 +495,7 @@ impl TimelineView {
 
     pub fn last_frame_work(&self) -> TimelineFrameWork {
         let mut work = self.frame_work.snapshot();
+        work.run_lookups = self.model.run_reads();
         work.approval_text_bytes_copied = work
             .approval_text_bytes_copied
             .saturating_add(self.approval.frame_copied_bytes());
@@ -513,6 +514,7 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frame_work.reset();
+        self.model.reset_run_reads();
         self.approval.reset_frame_copied_bytes();
         let theme = current_theme(cx);
         self.prepare_frame(window, cx);

@@ -20,7 +20,6 @@ pub struct TimelineFrameWork {
 pub(crate) struct FrameWorkCounter {
     rows_visited: Cell<usize>,
     rows_rendered: Cell<usize>,
-    run_lookups: Cell<usize>,
     link_sources_checked: Cell<usize>,
 }
 
@@ -29,7 +28,6 @@ impl FrameWorkCounter {
         Self {
             rows_visited: Cell::new(0),
             rows_rendered: Cell::new(0),
-            run_lookups: Cell::new(0),
             link_sources_checked: Cell::new(0),
         }
     }
@@ -37,7 +35,6 @@ impl FrameWorkCounter {
     pub(crate) fn reset(&self) {
         self.rows_visited.set(0);
         self.rows_rendered.set(0);
-        self.run_lookups.set(0);
         self.link_sources_checked.set(0);
     }
 
@@ -51,11 +48,6 @@ impl FrameWorkCounter {
             .set(self.rows_rendered.get().saturating_add(count));
     }
 
-    pub(crate) fn add_run_lookups(&self, count: usize) {
-        self.run_lookups
-            .set(self.run_lookups.get().saturating_add(count));
-    }
-
     pub(crate) fn add_link_sources_checked(&self, count: usize) {
         self.link_sources_checked
             .set(self.link_sources_checked.get().saturating_add(count));
@@ -65,7 +57,7 @@ impl FrameWorkCounter {
         TimelineFrameWork {
             rows_visited: self.rows_visited.get(),
             rows_rendered: self.rows_rendered.get(),
-            run_lookups: self.run_lookups.get(),
+            run_lookups: 0,
             link_sources_checked: self.link_sources_checked.get(),
             approval_text_bytes_copied: 0,
             total_approval_text_bytes_copied: 0,

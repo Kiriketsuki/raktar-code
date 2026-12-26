@@ -171,6 +171,7 @@ fn open_case1_draft_window(
             .save_drafts(&drafts)
             .expect("save draft");
     });
+    cx.update(raktar_app::main_window::install_quit_observer);
     visual.simulate_resize(size(px(WIN_W as f32), px(WIN_H as f32)));
     let env = env_a.to_string();
     composer::with_main_view(&mut visual, window, |v, _, cx| {

@@ -121,3 +121,34 @@ test "fake_invalid_approval_replies_cannot_release_a_pending_request" {
     assert exchange(mut peer, SELECTED)?.encode().contains("allowed")
     check_stop(mut peer, "end_turn")?
 }
+
+test "fake_wait_for_cancel_requires_an_active_prompt_even_in_branches" {
+    let wait = r#"[{"waitForCancel":true}]"#
+    let branch = "[{\"method\":\"session/request_permission\",\"on\":{\"selected\":$wait}}]"
+    for steps in [wait, branch] {
+        for source in [
+            "{\"startup\":$steps}",
+            "{\"turns\":[{\"after\":$steps}]}",
+            "{\"calls\":{\"session/prompt\":{\"after\":$steps}}}",
+            "{\"calls\":{\"initialize\":{\"messages\":$steps}}}",
+            "{\"calls\":{\"session/new\":[{},{\"after\":$steps}]}}"
+        ] {
+            let result = try script(source)
+            assert result is .Err(e) && e.message.contains("waitForCancel")
+        }
+    }
+}
+
+test "fake_prompt_messages_can_wait_for_cancel_inside_a_selected_branch" {
+    let peer = script("""
+        {"calls":{"session/prompt":[{"messages":[{
+          "method":"session/request_permission",
+          "on":{"selected":[{"waitForCancel":true}]}
+        }]}]}}
+        """)?
+    assert exchange(mut peer, PROMPT)?.get("id")?.as_str() == .Some("permission-1")
+    peer.receive(SELECTED)?
+    assert peer.next()? is .Read
+    peer.receive(CANCEL)?
+    check_stop(mut peer, "cancelled")?
+}

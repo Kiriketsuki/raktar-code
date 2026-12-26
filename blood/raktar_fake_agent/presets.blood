@@ -140,6 +140,7 @@ priv fn initialize_script(name: str) -> str {
 priv fn session_errors(name: str) -> str {
     let missing = r#"{"error":{"code":-32002,"message":"Session not found"}}"#
     let refused = r#"{"error":{"code":-32602,"message":"Refused mcpServers entry"}}"#
+    let mode = r#"{"error":{"code":-32602,"message":"Mode refused"}}"#
     match name {
         "refuse-mcp" => """
             {"calls":{"session/new":$refused,"session/load":$refused,"session/resume":$refused}}
@@ -150,7 +151,9 @@ priv fn session_errors(name: str) -> str {
         "model-error" => """
             {"calls":{"session/set_config_option":{"error":{"code":-32602,"message":"Model refused"}}}}
             """,
-        _ => r#"{"calls":{"session/set_mode":{"error":{"code":-32602,"message":"Mode refused"}}}}"#,
+        _ => """
+            {"calls":{"session/set_config_option:mode":$mode,"session/set_mode":$mode}}
+            """,
     }
 }
 

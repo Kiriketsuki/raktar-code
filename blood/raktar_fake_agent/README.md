@@ -24,6 +24,7 @@ The peer returns the handshake, session `s`, a message chunk with `Hello`, and t
 It keeps string, integer and null IDs distinct. A notification has no ID.
 The input limit is 16 MiB per line, excluding LF or CRLF.
 EOF ends the input loop. The peer drops an incomplete input line.
+It finishes scheduled output with the time left in each delay.
 
 ## Choose a script or preset
 
@@ -58,7 +59,8 @@ Absent variables yield null.
 | `pre-reply`, `replay` | Send mode and option updates before setup replies or replay history during load. |
 | `delayed-models` | Offer one choice at first. Send two choices one second after the new session reply. |
 | `refuse-mcp`, `reactivation-error` | Refuse new, load and resume for injection or refuse only load and resume for missing history. |
-| `model-error`, `mode-error` | Refuse `session/set_config_option` or `session/set_mode`. |
+| `model-error` | Refuse `session/set_config_option`. |
+| `mode-error` | Refuse the `mode` option through `session/set_config_option` and refuse `session/set_mode`. Accept model changes. |
 | `stream`, `malformed-update` | Stream thought, Markdown and resource chunks or put a bad update between good chunks. |
 | `tools`, `mcp`, `plan` | Report tool activity, one `raktar-code.show_thread` call or ordered plan steps. |
 | `approval` | Ask once and report the chosen outcome. |
@@ -121,14 +123,18 @@ The first permission request uses ID `permission-1`. To select the option, send 
 
 - `startup` lists steps that run before the first input frame.
 - `calls` maps a method to one call or a nonempty list of calls. Each method advances separately and repeats its last call.
+- Use `session/set_config_option:mode` to target the option with `configId` equal to `mode`.
+  Replace `mode` with any option ID. Each option entry advances separately and takes precedence over `session/set_config_option`.
 - `turns` is the list for `session/prompt`. Use either `turns` or a prompt entry in `calls`.
 - A call runs `messages` before its reply and `after` afterwards. Both fields take step lists.
 - Set `result` to the complete ACP result, including any desired capabilities, models, modes or config options.
   For example, `calls.initialize.result` replaces the default handshake.
 - Set `error` to an object with integer `code`, string `message` and optional `data`.
+  The peer preserves all digits of the code. Fractions, exponents and quoted numbers fail validation.
   Set `silent` to true to omit a reply. Use one reply form per call.
 - A prompt accepts `stopReason`. It defaults to `end_turn`. The other values match the four stop presets.
-  A matching cancel interrupts a delay or a pending request and discards the remaining steps of that turn.
+  A `session/cancel` notification must carry a string `params.sessionId` that matches the active session.
+  It interrupts a delay or a pending request and discards the remaining steps of that turn.
   Set `ignoreCancel` to true on that turn to ignore the notification.
 
 ### Steps
@@ -141,7 +147,7 @@ A delay can last up to seven days. Set `times` from 1 to 1,000,000 to repeat a s
 | `text` or `thought` | Send one plain text block in a message or thought chunk. |
 | `update` | Send the value as `params.update` with the current session ID. Any JSON shape works. |
 | `method`, `params` | Send raw parameters. Use an explicit `id` to send a request. Permission requests get an ID automatically. |
-| `waitForCancel` | Set to true to hold a turn until cancellation. |
+| `waitForCancel` | Set to true to hold a turn until cancellation. Use it only in prompt `messages` or their `on` branches. |
 | `stderr` | Write the given text without an extra line end. |
 | `lineBytes` | Pad a text update to the given size before LF. Use 160 bytes to 32 MiB and allow space for the session ID. |
 | `exit` | Exit with a code from 0 to 255. Add `partial` for a final string with no line end. |

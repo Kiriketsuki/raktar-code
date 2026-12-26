@@ -89,8 +89,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests and 45 fake agent tests.
-          expected_tests=69
+          # Linux runs 22 capture tests, two group signal tests and 52 fake agent tests.
+          expected_tests=76
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -241,7 +241,7 @@ jobs:
           }
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
-          Test-BloodPackage raktar_fake_agent 45
+          Test-BloodPackage raktar_fake_agent 52
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

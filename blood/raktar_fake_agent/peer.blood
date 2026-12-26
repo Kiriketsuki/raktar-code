@@ -43,11 +43,18 @@ pub struct Peer {
     serial: u64 = 0,
 }
 
+// The JSON parser checks the sign and leading zeros. Keep integers wider than i64.
+priv fn json_integer(number: std.json.Value) -> bool {
+    let .Number { value } = number else { return false }
+    !value.text.contains(".") && !value.text.contains("e") && !value.text.contains("E")
+}
+
 priv fn valid_id(id: std.json.Value) -> bool {
-    if id.is_null() || id.is_str() { return true }
-    if !id.is_number() { return false }
-    let raw = id.encode()
-    !raw.contains(".") && !raw.contains("e") && !raw.contains("E")
+    id.is_null() || id.is_str() || json_integer(id)
+}
+
+priv fn valid_error(error: std.json.Value) -> bool {
+    json_integer(field(error, "code")) && field(error, "message").is_str()
 }
 
 priv fn response(id: str, key: str, body: str) -> str {
@@ -61,7 +68,8 @@ priv fn rpc_error(id: str, code: i64, message: str) -> str {
 
 priv fn Peer.cancel(mut peer: Peer, params: std.json.Value) {
     if peer.prompt_id.is_empty() || peer.ignore_cancel { return }
-    if has(params, "sessionId") && string(params, "sessionId") != peer.session { return }
+    let .Some(session) = field(params, "sessionId").as_str() else { return }
+    if session != peer.session { return }
     peer.waiting = .None
     peer.steps.clear()
     peer.immediate = .Some(response(peer.prompt_id, "result", r#"{"stopReason":"cancelled"}"#))
@@ -70,9 +78,7 @@ priv fn Peer.cancel(mut peer: Peer, params: std.json.Value) {
 
 priv fn valid_answer(reply: std.json.Value, permission: bool) -> bool {
     if has(reply, "error") == has(reply, "result") { return false }
-    if reply.get_view("error") is .Some(error) {
-        return field(error, "code").as_i64() is .Some(_) && field(error, "message").is_str()
-    }
+    if reply.get_view("error") is .Some(error) { return valid_error(error) }
     if !permission { return true }
     let outcome = field(field(reply, "result"), "outcome")
     match string(outcome, "outcome") {
@@ -150,18 +156,21 @@ priv fn next_call(mut calls: Map<str, u64>, method: str, series: std.json.Value)
     items[index].clone()
 }
 
-priv fn Peer.select_call(mut peer: Peer, method: str) -> std.json.Value {
+priv fn Peer.select_call(mut peer: Peer, method: str, params: std.json.Value) -> std.json.Value {
     if method == PROMPT_METHOD && peer.script.get_view("turns") is .Some(turns) {
         return next_call(mut peer.calls, method, turns)
     }
-    if peer.script.get_view("calls") is .Some(calls) && calls.get_view(method) is .Some(series) {
-        return next_call(mut peer.calls, method, series)
+    let .Some(calls) = peer.script.get_view("calls") else { return .Null }
+    if method == "session/set_config_option" && field(params, "configId").as_str() is .Some(id) {
+        let key = "session/set_config_option:$id"
+        if calls.get_view(key) is .Some(series) { return next_call(mut peer.calls, key, series) }
     }
+    if calls.get_view(method) is .Some(series) { return next_call(mut peer.calls, method, series) }
     .Null
 }
 
 priv fn Peer.start(mut peer: Peer, method: str, id: str, params: std.json.Value) fails { Invalid } {
-    let call = peer.select_call(method)
+    let call = peer.select_call(method, params)
     let prompt = method == PROMPT_METHOD
     if prompt {
         peer.prompt_id = id.clone()

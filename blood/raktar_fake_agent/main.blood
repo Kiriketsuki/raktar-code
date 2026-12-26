@@ -40,15 +40,18 @@ priv fn pause(mut peer: Peer, inbox: std.sync.Channel<str>, log: str, ms: u64)
     }
     let duration = ms * NS_PER_MS
     let start = std.sys.Clock.now()
+    let closed = false
     loop {
         let elapsed = std.sys.Clock.now() - start
         if elapsed >= duration { return }
-        match inbox.recv_timeout(duration - elapsed) {
-            .Err(.Timeout) => return,
-            .Err(.Closed) => {
-                std.sys.Clock.sleep(std.time.Duration { ns: (duration - elapsed).to_i64() })
-                return
-            },
+        let remaining = duration - elapsed
+        if closed {
+            std.sys.Clock.sleep(std.time.Duration { ns: remaining.to_i64() })
+            return
+        }
+        match inbox.recv_timeout(remaining) {
+            .Err(.Timeout) => continue,
+            .Err(.Closed) => { closed = true },
             .Ok(line) => {
                 accept_line(mut peer, line, log)?
                 if peer.prompt_id.is_empty() { return }

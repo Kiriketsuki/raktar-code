@@ -111,6 +111,43 @@ function Test-Interrupt {
     } finally { Close-Peer $peer }
 }
 
+function Test-LongErrorCode {
+    $code = '1' + ('0' * 128)
+    $data = '{"turns":[{"error":{"code":' + $code + ',"message":"long code"}}]}'
+    [IO.File]::WriteAllText($scriptPath, $data, $utf8)
+    $peer = Start-Peer @('--script', $scriptPath)
+    try {
+        $peer.StandardInput.WriteLine($prompt)
+        $peer.StandardInput.Close()
+        $timeout = [TimeSpan]::FromMilliseconds($limitMs)
+        $line = $peer.StandardOutput.ReadLineAsync().WaitAsync($timeout).GetAwaiter().GetResult()
+        if ($line -cnotmatch ('"code":' + $code + '(?=[,}])')) { throw 'The peer lost the 129-digit code' }
+        $frame = $line | ConvertFrom-Json -AsHashtable
+        if ($frame.id -ne 3 -or $frame.error.message -cne 'long code') { throw 'Expected a prompt error' }
+        Assert-Exit $peer 0
+    } finally { Close-Peer $peer }
+}
+
+function Test-EofDuringDelay {
+    $peer = Start-Peer @('--scenario', 'stream')
+    try {
+        $peer.StandardInput.WriteLine($prompt)
+        if ((Read-Frame $peer).params.update.sessionUpdate -cne 'agent_thought_chunk') { throw 'Missing thought' }
+        $first = (Read-Frame $peer).params.update.content.text
+        if (!$first.StartsWith('First paragraph.')) { throw 'Missing first chunk' }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        [void][Threading.Tasks.Task]::Delay(360).GetAwaiter().GetResult()
+        $peer.StandardInput.Close()
+        $second = (Read-Frame $peer).params.update.content.text
+        $elapsed = $watch.ElapsedMilliseconds
+        if (!$second.StartsWith('## Plan')) { throw 'Missing delayed chunk' }
+        if ($elapsed -lt 400 -or $elapsed -ge 800) { throw "The 500 ms delay took $elapsed ms across EOF" }
+        if ((Read-Frame $peer).params.update.content.type -cne 'resource_link') { throw 'Missing resource' }
+        if ((Read-Frame $peer).result.stopReason -cne 'end_turn') { throw 'Missing final reply' }
+        Assert-Exit $peer 0
+    } finally { Close-Peer $peer }
+}
+
 function Test-SetupLog {
     $setupLog = Join-Path $folder.FullName 'setup.jsonl'
     $data = '{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR"]}'
@@ -214,12 +251,14 @@ try {
     Test-Exchange
     Test-Approval
     Test-Interrupt
+    Test-LongErrorCode
+    Test-EofDuringDelay
     Test-SetupLog
     Test-PartialExit
     Test-DelayedModels
     Test-StderrFlood
     Test-LineBoundary
-    Write-Host 'The eight ACP pipe checks passed.'
+    Write-Host 'The ten ACP pipe checks passed.'
 } finally {
     [IO.File]::Delete($log)
     [IO.File]::Delete($scriptPath)

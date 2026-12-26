@@ -64,7 +64,7 @@ priv fn check_keys(value: std.json.Value, allowed: [str]) fails { Invalid } {
     }
 }
 
-priv fn check_on(step: std.json.Value) fails { Invalid } {
+priv fn check_on(step: std.json.Value, in_prompt: bool) fails { Invalid } {
     let .Some(branches) = step.get_view("on") else { return }
     let .Object { keys, values } = branches else { fail invalid("Expected outcome branches") }
     if !has(step, "method") || field(step, "wait").as_bool() == .Some(false) {
@@ -75,7 +75,7 @@ priv fn check_on(step: std.json.Value) fails { Invalid } {
         if key != "selected" && key != "cancelled" && key != "error" && !key.starts_with("option:") {
             fail invalid("Invalid outcome branch")
         }
-        check_steps(values[i])?
+        check_steps(values[i], in_prompt)?
     }
 }
 
@@ -106,7 +106,7 @@ priv fn check_action(step: std.json.Value) fails { Invalid } {
     }
 }
 
-priv fn check_steps(steps: std.json.Value) fails { Invalid } {
+priv fn check_steps(steps: std.json.Value, in_prompt: bool) fails { Invalid } {
     let .List { items } = steps else { fail invalid("Expected a step list") }
     for step in items.view_of() {
         check_keys(step, ["method", "params", "id", "wait", "on", "times", "expect", "card",
@@ -116,15 +116,17 @@ priv fn check_steps(steps: std.json.Value) fails { Invalid } {
         check_number(step, "lineBytes", MIN_LINE, MAX_OUTPUT)?
         check_number(step, "exit", 0, MAX_EXIT)?
         check_action(step)?
-        check_on(step)?
+        if !in_prompt && has(step, "waitForCancel") {
+            fail invalid("Use waitForCancel only in prompt messages")
+        }
+        check_on(step, in_prompt)?
     }
 }
 
-priv fn check_call(call: std.json.Value) fails { Invalid } {
+priv fn check_call(call: std.json.Value, prompt: bool) fails { Invalid } {
     check_keys(call, ["messages", "after", "result", "error", "stopReason", "silent", "ignoreCancel"])?
-    for key in ["messages", "after"] {
-        if call.get_view(key) is .Some(steps) { check_steps(steps)? }
-    }
+    if call.get_view("messages") is .Some(steps) { check_steps(steps, prompt)? }
+    if call.get_view("after") is .Some(steps) { check_steps(steps, false)? }
     for key in ["silent", "ignoreCancel"] {
         if call.get_view(key) is .Some(v) && !v.is_bool() { fail invalid("Expected a flag for $key") }
     }
@@ -133,10 +135,8 @@ priv fn check_call(call: std.json.Value) fails { Invalid } {
         if has(call, key) { replies += 1 }
     }
     if replies > 1 || (replies > 0 && flag(call, "silent")) { fail invalid("Conflicting replies") }
-    if call.get_view("error") is .Some(error) {
-        if field(error, "code").as_i64() is .None || !field(error, "message").is_str() {
-            fail invalid("An error needs an integer code and a message")
-        }
+    if call.get_view("error") is .Some(error) && !valid_error(error) {
+        fail invalid("An error needs an integer code and a message")
     }
     if has(call, "stopReason") {
         match string(call, "stopReason") {
@@ -146,11 +146,11 @@ priv fn check_call(call: std.json.Value) fails { Invalid } {
     }
 }
 
-priv fn check_series(series: std.json.Value) fails { Invalid } {
+priv fn check_series(series: std.json.Value, prompt: bool) fails { Invalid } {
     if series is .List { items } {
         if items.len() == 0 { fail invalid("Expected one or more calls") }
-        for call in items.view_of() { check_call(call)? }
-    } else { check_call(series)? }
+        for call in items.view_of() { check_call(call, prompt)? }
+    } else { check_call(series, prompt)? }
 }
 
 priv fn test_variable(key: str) -> bool {
@@ -170,17 +170,17 @@ priv fn validate(script_value: std.json.Value) fails { Invalid } {
     check_keys(script_value, ["calls", "turns", "startup", "logStartup", "logEnv",
         "name", "rules", "mode", "make", "system"])?
     if script_value.get_view("calls") is .Some(calls) {
-        let .Object { values, .. } = calls else { fail invalid("Expected a method table") }
-        for entry in values.view_of() { check_series(entry)? }
-        if has(calls, "session/prompt") && has(script_value, "turns") {
+        let .Object { keys, values } = calls else { fail invalid("Expected a method table") }
+        for i in 0..keys.len() { check_series(values[i], keys[i] == PROMPT_METHOD)? }
+        if has(calls, PROMPT_METHOD) && has(script_value, "turns") {
             fail invalid("Define prompt calls or turns once")
         }
     }
     if script_value.get_view("turns") is .Some(turns) {
         if !turns.is_array() { fail invalid("Expected a turn list") }
-        check_series(turns)?
+        check_series(turns, true)?
     }
-    if script_value.get_view("startup") is .Some(startup) { check_steps(startup)? }
+    if script_value.get_view("startup") is .Some(startup) { check_steps(startup, false)? }
     if script_value.get_view("logStartup") is .Some(log) && !log.is_bool() {
         fail invalid("Expected a startup log flag")
     }

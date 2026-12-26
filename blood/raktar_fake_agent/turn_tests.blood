@@ -92,6 +92,40 @@ test "fake_prompt_presets_cover_each_stop_reason_and_error_data" {
     assert reply.get("message")?.is_str() && reply.get_view("data") is .Some(_)
 }
 
+test "fake_prompt_errors_keep_integer_tokens_beyond_the_display_limit" {
+    let zeros = "0".repeat(128)
+    for code in ["1$zeros", "-1$zeros", "-0", "0"] {
+        let peer = script("""
+            {"turns":[{"error":{"code":$code,"message":"long code","data":true}}]}
+            """)?
+        let reply = exchange(mut peer, PROMPT)?
+        let error = reply.get("error")?
+        assert reply.get("id")?.as_u64() == .Some(42)
+        assert error.get("code")?.encode() == code
+        assert error.get("message")?.as_str() == .Some("long code")
+        assert error.get("data")?.as_bool() == .Some(true)
+    }
+}
+
+test "fake_errors_require_integer_syntax_in_scripts_and_permission_replies" {
+    let peer = preset("approval")?
+    assert exchange(mut peer, PROMPT)?.get("id")?.as_str() == .Some("permission-1")
+    for code in ["1.0", "-1.5", "1e3", "1E-2", "null", "true", "\"42\""] {
+        let error = "{\"code\":$code,\"message\":\"invalid\"}"
+        assert (try script("{\"turns\":[{\"error\":$error}]}")) is .Err(_)
+        peer.receive("{\"jsonrpc\":\"2.0\",\"id\":\"permission-1\",\"error\":$error}")?
+        assert peer.next()? is .Read
+    }
+    for code in ["01", "-01", "+1", "-"] {
+        assert (try script("{\"turns\":[{\"error\":{\"code\":$code,\"message\":\"bad\"}}]}")) is .Err(_)
+    }
+    let code = "9".repeat(129)
+    peer.receive("{\"jsonrpc\":\"2.0\",\"id\":\"permission-1\",\"error\":{\"code\":-$code,\"message\":\"long\"}}")?
+    let update = take_frame(mut peer)?.get("params")?.get("update")?
+    assert update.get("content")?.get("text")?.as_str() == .Some("error")
+    check_stop(mut peer, "end_turn")?
+}
+
 test "fake_turn_series_escapes_multiline_text_and_sends_post_turn_messages" {
     let peer = script("""
         {"turns":[
@@ -248,6 +282,30 @@ test "fake_cancel_respects_the_session_and_the_ignore_flag" {
     assert stubborn.next()? is .Read
     stubborn.receive(CANCEL)?
     assert stubborn.next()? is .Read
+}
+
+test "fake_unscoped_cancel_keeps_the_permission_and_its_prompt_open" {
+    let peer = preset("approval")?
+    assert exchange(mut peer, PROMPT)?.get("method")?.as_str() == .Some("session/request_permission")
+    for invalid in [
+        r#"{"jsonrpc":"2.0","method":"session/cancel"}"#,
+        r#"{"jsonrpc":"2.0","method":"session/cancel","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":null}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":7}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"other"}}"#
+    ] {
+        peer.receive(invalid)?
+        assert peer.next()? is .Read
+    }
+    let answer = exchange(mut peer, SELECTED)?.get("params")?.get("update")?
+    assert answer.get("content")?.get("text")?.as_str() == .Some("allowed")
+    check_stop(mut peer, "end_turn")?
+    let empty = r#"{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":""}}"#
+    assert exchange(mut peer, empty)?.get("id")?.as_str() == .Some("permission-2")
+    peer.receive(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":false}}"#)?
+    assert peer.next()? is .Read
+    peer.receive(r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":""}}"#)?
+    check_stop(mut peer, "cancelled")?
 }
 
 test "fake_cancel_discards_delayed_branches_and_keeps_the_next_turn" {

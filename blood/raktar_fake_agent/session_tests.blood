@@ -220,3 +220,39 @@ test "fake_call_series_advances_per_method_and_repeats_the_last_answer" {
         assert exchange(mut peer, LOAD)?.get("result")?.get("configOptions")?.len() == 0
     }
 }
+
+test "fake_mode_error_refuses_the_advertised_mode_method_and_keeps_model_changes" {
+    let peer = preset("mode-error")?
+    for setup in [NEW_REQUEST, LOAD, RESUME] {
+        let options = exchange(mut peer, setup)?.get("result")?.get("configOptions")?
+        let route = MODE.clone()
+        for i in 0..options.len() {
+            let option = options.at(i)?
+            if option.get("category")?.as_str() == .Some("mode") {
+                let id = option.get("id")?.encode()
+                let params = "{\"configId\":$id,\"value\":\"plan\"}"
+                route = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/set_config_option\",\"params\":$params}"
+            }
+        }
+        let changed = exchange(mut peer, CONFIG)?.get("result")?.get("configOptions")?
+        assert changed.at(0)?.get("currentValue")?.as_str() == .Some("large")
+        for request in [route, MODE] {
+            let answer = exchange(mut peer, request)?
+            assert answer.get("id")?.as_u64() == .Some(5)
+            assert answer.get("error")?.get("message")?.as_str() == .Some("Mode refused")
+        }
+    }
+}
+
+test "fake_config_calls_advance_per_option_and_fall_back_to_the_method" {
+    let peer = script("""
+        {"calls":{
+          "session/set_config_option:mode":[{"error":{"code":-1,"message":"mode"}},{"result":{"ok":true}}],
+          "session/set_config_option":{"result":{"fallback":true}}
+        }}
+        """)?
+    let mode = r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"configId":"mode","value":"plan"}}"#
+    assert exchange(mut peer, mode)?.get("error")?.get("message")?.as_str() == .Some("mode")
+    assert exchange(mut peer, CONFIG)?.get("result")?.get("fallback")?.as_bool() == .Some(true)
+    assert exchange(mut peer, mode)?.get("result")?.get("ok")?.as_bool() == .Some(true)
+}

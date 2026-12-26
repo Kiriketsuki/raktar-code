@@ -1,0 +1,182 @@
+namespace raktar_messages
+
+priv fn provider_record_text(fields: str) -> str {
+    r#"{"schema_version":2,"payload":{"kind":"provider_config","record":BODY}}"#.replace("BODY", fields)
+}
+
+test "a_stored_display_name_keeps_only_the_trimmed_text" {
+    let value = copies("𐐀", 32)
+    let body = r#"{"display_name":"\ufeff TEXT \u3000"}"#.replace("TEXT", value)
+    let event = decode_event(event_text("settings.server", body))?
+    let expected = ServerSettings { display_name: value.clone() }
+    assert event.payload == .ServerSettingsSaved(expected.clone())
+    assert encode_event(event)?.contains(value)
+    let record = r#"{"schema_version":1,"payload":{"kind":"server_settings","record":BODY}}"#.replace("BODY", body)
+    assert decode_record(record)? == .ServerSettings(expected)
+    let extra = body.replace(r" \u3000", "x ")
+    assert (try decode_event(event_text("settings.server", extra))) is .Err(.InvalidField("display_name"))
+}
+
+test "blank_and_missing_stored_display_names_select_the_host_default" {
+    for body in [r#"{"display_name":" \t\ufeff \u2028"}"#, "{}", r#"{"display_name":""}"#] {
+        let event = decode_event(event_text("settings.server", body))?
+        assert event.payload == .ServerSettingsSaved(ServerSettings { display_name: "" })
+    }
+}
+
+test "display_names_are_canonical_in_replies_events_and_changes" {
+    let padded = ServerSettings { display_name: " Room \t" }
+    let reply = environment_command(.ServerSettings(padded.clone()))
+    let saved = encode_command_record(reply)?
+    assert saved.contains(r#""display_name":"Room""#)
+    let input = saved.replace(r#""Room""#, r#"" Room  ""#)
+    assert decode_command_record(input)?.stored_reply == .Some(.ServerSettings(settings()))
+    let change = ReadModelChange.Upsert {
+        key: "env", thread_id: .None, place: .None, record: .ServerSettings(padded.clone()),
+    }
+    let text = encode_change(change)?
+    assert text.contains(r#""display_name":"Room""#)
+    let stored = decode_change(text.replace(r#""Room""#, r#"" Room ""#))?
+    let .Upsert { record, .. } = stored else { fail CodecError.InvalidShape }
+    assert record == .ServerSettings(settings())
+    assert encode_event(envelope(.ServerSettingsSaved(padded)))?.contains(r#""display_name":"Room""#)
+}
+
+test "the_settings_record_rejects_invalid_provider_identity_or_metadata" {
+    for body in [
+        r#"{"provider_id":"p","driver":"acp","accent_color":" \t "}"#,
+        r#"{"provider_id":"p","driver":"acp","accent_color":1}"#,
+        r#"{"provider_id":"p","driver":"acp","display_name":"\u3000"}"#,
+        r#"{"provider_id":"p"}"#,
+        r#"{"provider_id":"p","driver":9}"#,
+        r#"{"provider_id":"p","driver":"_bad"}"#,
+        r#"{"provider_id":"1","driver":"acp"}"#,
+        r#"{"provider_id":"p","driver":"acp","variables":[{"name":"2x"}]}"#,
+        r#"{"provider_id":"p","driver":"acp","variables":[{}]}"#,
+    ] {
+        assert (try decode_record(provider_record_text(body))) is .Err(_)
+        assert (try decode_event(event_text("settings.provider_config", body))) is .Err(_)
+    }
+    let long = r#"{"provider_id":"p","driver":"DRIVER"}"#.replace("DRIVER", copies("a", 65))
+    assert (try decode_record(provider_record_text(long))) is .Err(_)
+}
+
+test "an_accent_and_driver_configuration_survive_each_stored_form" {
+    let body = r#"{"provider_id":"p","driver":"acp","accent_color":" #47a ","driver_config":{"source":"registry","agent_id":" primary ","executable_override":" /bin/start ","arguments":["one"," two "],"auth_method_id":" local ","distribution_preference":"binary"},"future":true}"#
+    let first = decode_record(provider_record_text(body))?
+    let saved = encode_record(first)?
+    assert saved.contains(r##""accent_color":"#47a""##)
+    assert saved.contains(r#""source":"registry""#)
+    assert saved.contains(r#""agent_id":"primary""#)
+    assert saved.contains(r#""executable_override":"/bin/start""#)
+    assert saved.contains(r#""arguments":["one"," two "]"#)
+    assert saved.contains(r#""auth_method_id":"local""#)
+    assert saved.contains(r#""distribution_preference":"binary""#)
+    assert decode_record(saved)? == first
+    let .ProviderConfig(config) = first else { fail CodecError.InvalidShape }
+    assert config.driver_state() == .Valid
+    assert config.accent_color == .Some("#47a")
+    let .Some(driver) = config.driver_config else { fail CodecError.InvalidShape }
+    assert driver.agent_id == .Some("primary")
+    let event = decode_event(event_text("settings.provider_config", body))?
+    assert event.payload == .ProviderConfigSaved(config.clone())
+    assert decode_event(encode_event(event)?)? == event
+    check_command_record(environment_command(.ProviderConfig(config)))?
+}
+
+test "a_bad_executable_disables_only_its_provider" {
+    let body = r#"{"provider_id":"p","driver":"acp","display_name":"Kept","executable":17,"variables":[{"name":"X","value":"visible"}]}"#
+    let record = decode_record(provider_record_text(body))?
+    let .ProviderConfig(config) = record else { fail CodecError.InvalidShape }
+    assert config.driver_state() == .Invalid(.InvalidExecutable)
+    assert config.display_name == .Some("Kept")
+    assert config.variables[0] == .Plain { name: "X", value: "visible" }
+    assert decode_event(event_text("settings.provider_config", body))?.payload == .ProviderConfigSaved(config)
+    let missing = body.replace(r#""driver":"acp","#, "")
+    assert (try decode_record(provider_record_text(missing))) is .Err(.InvalidShape)
+}
+
+test "only_a_driver_value_can_fail_without_rejecting_the_record" {
+    let input = r#"{"provider_id":"  id  ","driver":" acp ","display_name":" Local ","accent_color":" blue ","variables":[{"name":" A "}],"executable":" path ","arguments":[2]}"#
+    let record = decode_record(provider_record_text(input))?
+    let .ProviderConfig(config) = record else { fail CodecError.InvalidShape }
+    assert config.provider_id == "id" && config.driver == "acp"
+    assert config.display_name == .Some("Local")
+    assert config.executable == "path"
+    assert config.driver_state() == .Invalid(.InvalidArguments)
+    assert config.variables[0] == .Plain { name: "A", value: "" }
+    let blank = input.replace("blue", " ")
+    assert (try decode_record(provider_record_text(blank))) is .Err(.InvalidField("accent_color"))
+    let invalid = input.replace(" A ", " 1 ")
+    assert (try decode_record(provider_record_text(invalid))) is .Err(.InvalidField("variable_name"))
+    let secret = input.replace(r#""name":" A ""#, r#""name":"X","sensitive":true,"value":"private sample""#)
+    assert (try decode_record(provider_record_text(secret))) is .Err(.InvalidShape)
+}
+
+test "invalid_driver_values_stay_invalid_after_a_replay" {
+    let template = r#"{"provider_id":"p","driver":"acp","accent_color":"red","driver_config":VALUE}"#
+    for value in [
+        "4", "[]", r#"{"source":"other"}"#, r#"{"source":{"registry":{}}}"#,
+        r#"{"distribution_preference":"unknown"}"#, r#"{"arguments":["one",2]}"#,
+        r#"{"executable_override":1}"#, r#"{"executable":4}"#, r#"{"local_command":[]}"#,
+    ] {
+        let body = template.replace("VALUE", value)
+        let record = decode_record(provider_record_text(body))?
+        let .ProviderConfig(config) = record else { fail CodecError.InvalidShape }
+        assert config.driver_state() == .Invalid(.InvalidConfiguration)
+        assert config.accent_color == .Some("red") && config.enabled
+        assert config.driver_config is .None
+        assert decode_record(encode_record(.ProviderConfig(config.clone()))?)? == .ProviderConfig(config.clone())
+        check_event(.ProviderConfigSaved(config.clone()), "settings.provider_config")?
+        check_command_record(environment_command(.ProviderConfig(config)))?
+    }
+}
+
+test "unknown_drivers_keep_their_name_and_settings" {
+    let body = r#"{"provider_id":"p","driver":"future_1","enabled":false,"driver_config":{"source":"local_command","local_command":" start ","distribution_preference":"uvx"}}"#
+    let record = decode_record(provider_record_text(body))?
+    let .ProviderConfig(config) = record else { fail CodecError.InvalidShape }
+    assert config.driver_state() == .UnknownDriver("future_1")
+    assert !config.enabled
+    let .Some(driver) = config.driver_config else { fail CodecError.InvalidShape }
+    assert driver.local_command == .Some("start")
+    check_record(.ProviderConfig(config), .ProviderConfig)?
+}
+
+test "provider_changes_match_the_key_that_the_reader_will_see" {
+    let config = ProviderConfig { provider_id: " p ", driver: "acp", accent_color: .Some(" red ") }
+    let change = ReadModelChange.Upsert {
+        key: "p", thread_id: .None, place: .None, record: .ProviderConfig(config.clone()),
+    }
+    let result = decode_change(encode_change(change)?)?
+    let .Upsert { record: .ProviderConfig(saved), .. } = result else { fail CodecError.InvalidShape }
+    assert saved.provider_id == "p" && saved.accent_color == .Some("red")
+    let wrong = ReadModelChange.Upsert {
+        key: " p ", thread_id: .None, place: .None, record: .ProviderConfig(config),
+    }
+    assert (try encode_change(wrong)) is .Err(.InvalidField("key"))
+}
+
+test "an_invalid_driver_choice_cannot_report_a_valid_state" {
+    let bad = DriverConfig { source: .Some("missing") }
+    let config = ProviderConfig { provider_id: "p", driver: "acp", driver_config: .Some(bad) }
+    assert config.driver_state() == .Invalid(.InvalidConfiguration)
+    assert (try encode_record(.ProviderConfig(config))) is .Err(.InvalidField("source"))
+}
+
+test "replies_and_changes_keep_only_the_failure_for_a_malformed_executable" {
+    let body = r#"{"provider_id":"p","driver":"acp","executable":{"value":"private sample"},"arguments":["keep"]}"#
+    let .ProviderConfig(config) = decode_record(provider_record_text(body))? else { fail CodecError.InvalidShape }
+    assert config.driver_state() == .Invalid(.InvalidExecutable)
+    assert config.arguments == ["keep"] && config.executable.is_empty()
+    let command = environment_command(.ProviderConfig(config.clone()))
+    let reply = encode_command_record(command)?
+    assert !reply.contains("private sample")
+    assert decode_command_record(reply)? == command
+    let change = ReadModelChange.Upsert {
+        key: "p", thread_id: .None, place: .None, record: .ProviderConfig(config),
+    }
+    let text = encode_change(change)?
+    assert !text.contains("private sample")
+    assert decode_change(text)? == change
+}

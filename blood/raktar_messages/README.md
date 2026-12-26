@@ -49,6 +49,26 @@ A first message keeps its spaces. A caller send trims its text before the length
 A queue edit rejects blank text and defers the send limit until the run starts.
 Records keep older text that exceeds a current input limit.
 
+## Activity and approvals
+
+A message row requires a message id, a role, text, a streaming flag and both timestamps.
+Use `Some(false)` for a message that has stopped streaming.
+A request row requires a run id, a request id and a `request_kind`.
+Its state is waiting, completed, cancelled, failed or interrupted.
+An approval decision is the text `approve` or `decline`.
+
+## Stored settings
+
+The codec trims the server display name before it applies the length limit.
+An empty name selects the host default.
+
+A bad provider id, driver name, display name, accent color or variable name rejects the record.
+Use `ProviderConfig.driver_state()` to check the driver after a read.
+`UnknownDriver` carries the driver name.
+`Invalid` identifies a bad executable, argument list or nested driver configuration.
+Only that provider becomes unavailable. The other settings stay readable.
+The codec preserves the error across writes and leaves out the malformed value.
+
 A configuration command can contain a new sensitive value.
 Keep command text out of storage and logs.
 Use `ProviderConfigInput.redacted()` for the event, projection and reply.

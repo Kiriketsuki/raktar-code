@@ -70,7 +70,7 @@ priv fn matches_key(value: ReadModelRecord, key: str) -> bool {
         .Attempt(attempt) => attempt.attempt_id == key,
         .ActivityItem(item) => item.item_id == key,
         .Request(request) => request.request_id == key,
-        .ProviderConfig(config) => config.provider_id == key,
+        .ProviderConfig(config) => trim_text(config.provider_id) == key,
         _ => true,
     }
 }

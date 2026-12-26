@@ -1,0 +1,82 @@
+namespace raktar_messages
+
+pub const ACP_DRIVER: str = "acp"
+
+@derive(Eq, std.Json)
+pub struct DriverConfig {
+    @std.Json(omit_empty)
+    pub source: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub agent_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub local_command: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub executable: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub executable_override: Option<str> = .None,
+    pub arguments: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub auth_method_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub distribution_preference: Option<str> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DriverConfigError {
+    InvalidExecutable,
+    InvalidArguments,
+    InvalidConfiguration,
+}
+
+@derive(Eq)
+pub enum DriverConfigState {
+    Valid,
+    Invalid(DriverConfigError),
+    UnknownDriver(str),
+}
+
+pub fn ProviderConfig.driver_state(config: ProviderConfig) -> DriverConfigState {
+    let name = trim_text(config.driver)
+    if name != ACP_DRIVER { return .UnknownDriver(name) }
+    if config.driver_error is .Some(problem) { return .Invalid(problem) }
+    if (try validate_driver_choices(config.driver_config)) is .Err(_) {
+        return .Invalid(.InvalidConfiguration)
+    }
+    .Valid
+}
+
+priv fn validate_provider_labels(name: Option<str>, accent: Option<str>) -> () fails { CodecError } {
+    if name is .Some(value) { require_text(value, "display_name")? }
+    if accent is .Some(value) { require_text(value, "accent_color")? }
+}
+
+priv fn validate_driver_choices(driver: Option<DriverConfig>) -> () fails { CodecError } {
+    let .Some(config) = driver else { return }
+    if config.source is .Some(source) {
+        if source != "registry" && source != "local_command" { fail .InvalidField("source") }
+    }
+    if config.distribution_preference is .Some(choice) {
+        if choice != "automatic" && choice != "binary" && choice != "npx" && choice != "uvx" {
+            fail .InvalidField("distribution_preference")
+        }
+    }
+}
+
+priv fn trim_optional(text: Option<str>) -> Option<str> {
+    match text {
+        .Some(value) => .Some(trim_text(value)),
+        .None => .None,
+    }
+}
+
+priv fn trim_driver(driver: Option<DriverConfig>) -> Option<DriverConfig> {
+    let .Some(config) = driver else { return .None }
+    .Some(DriverConfig {
+        source: config.source.clone(), agent_id: trim_optional(config.agent_id),
+        local_command: trim_optional(config.local_command), executable: trim_optional(config.executable),
+        executable_override: trim_optional(config.executable_override), arguments: config.arguments.clone(),
+        auth_method_id: trim_optional(config.auth_method_id),
+        distribution_preference: config.distribution_preference.clone(),
+    })
+}

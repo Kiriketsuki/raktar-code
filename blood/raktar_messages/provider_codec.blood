@@ -1,0 +1,90 @@
+namespace raktar_messages
+
+// Only these three values may fail to decode without rejecting the other settings.
+@derive(std.Json)
+priv struct StoredProvider {
+    provider_id: str,
+    driver: str,
+    enabled: bool = true,
+    display_name: Option<str> = .None,
+    @std.Json(omit_empty)
+    accent_color: Option<str> = .None,
+    variables: Vec<ProviderVariable> = [],
+    @std.Json(raw)
+    executable: str = r#""""#,
+    @std.Json(raw)
+    arguments: str = "[]",
+    @std.Json(raw)
+    driver_config: str = "null",
+    @std.Json(omit_empty)
+    driver_error: Option<DriverConfigError> = .None,
+}
+
+priv fn stored_provider(config: ProviderConfig) -> StoredProvider {
+    StoredProvider {
+        provider_id: trim_text(config.provider_id), driver: trim_text(config.driver),
+        enabled: config.enabled, display_name: trim_optional(config.display_name),
+        accent_color: trim_optional(config.accent_color), variables: config.variables.clone(),
+        executable: std.json.encode(trim_text(config.executable)),
+        arguments: std.json.encode(config.arguments),
+        driver_config: std.json.encode(trim_driver(config.driver_config)),
+        driver_error: config.driver_error,
+    }
+}
+
+priv fn read_driver(text: str) -> Option<DriverConfig> fails { CodecError } {
+    let config = read_payload<Option<DriverConfig>>(text)?
+    validate_driver_choices(config)?
+    trim_driver(config)
+}
+
+// Keep the failure across a replay without copying malformed input into a reply.
+priv fn restore_provider(move saved: StoredProvider) -> ProviderConfig {
+    let problem = saved.driver_error
+    let executable: str = match (try std.json.decode<str>(saved.executable)) {
+        .Ok(value) => trim_text(value),
+        .Err(_) => {
+            problem = .Some(.InvalidExecutable)
+            ""
+        },
+    }
+    let arguments: Vec<str> = match (try std.json.decode<Vec<str>>(saved.arguments)) {
+        .Ok(values) => values,
+        .Err(_) => {
+            problem = .Some(.InvalidArguments)
+            []
+        },
+    }
+    let driver_config: Option<DriverConfig> = match (try read_driver(saved.driver_config)) {
+        .Ok(value) => value,
+        .Err(_) => {
+            problem = .Some(.InvalidConfiguration)
+            .None
+        },
+    }
+    ProviderConfig {
+        provider_id: trim_text(saved.provider_id), driver: trim_text(saved.driver),
+        enabled: saved.enabled, display_name: trim_optional(saved.display_name),
+        accent_color: trim_optional(saved.accent_color), variables: saved.variables,
+        executable, arguments, driver_config, driver_error: problem,
+    }
+}
+
+impl std.Json for ProviderConfig {
+    fn to_json(config: ProviderConfig, mut out: [u8], mut at: u64) {
+        std.Json.to_json(stored_provider(config), mut out, mut at)
+    }
+
+    fn absent() -> ProviderConfig fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "provider configuration", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ProviderConfig fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ProviderConfig fails { std.json.Bad } {
+        let saved: StoredProvider = std.Json.from_json_at(bytes, mut at, depth)?
+        restore_provider(saved)
+    }
+}

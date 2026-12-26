@@ -153,8 +153,7 @@ pub enum StopMaker {
     Agent,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq)
 pub enum RequestKind {
     Command,
     FileChange,
@@ -170,8 +169,7 @@ pub enum RequestStatus {
     Cancelled,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq)
 pub enum ApprovalDecision {
     Approve,
     Decline,

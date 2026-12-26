@@ -18,8 +18,8 @@ priv struct StoredVariable {
 
 priv fn stored_variable(variable: ProviderVariable) -> StoredVariable {
     match variable {
-        .Plain { name, value } => StoredVariable { name: name.clone(), value: .Some(value.clone()) },
-        .Sensitive { name, redacted } => StoredVariable { name: name.clone(), sensitive: true, redacted },
+        .Plain { name, value } => StoredVariable { name: trim_text(name), value: .Some(value.clone()) },
+        .Sensitive { name, redacted } => StoredVariable { name: trim_text(name), sensitive: true, redacted },
     }
 }
 
@@ -42,10 +42,10 @@ impl std.Json for ProviderVariable {
             if input.value is .Some(_) {
                 fail std.json.Bad { at, expected: "no sensitive value", found: .Str }
             }
-            return .Sensitive { name: input.name, redacted: input.redacted }
+            return .Sensitive { name: trim_text(input.name), redacted: input.redacted }
         }
         if input.redacted { fail std.json.Bad { at, expected: "plain value", found: .True } }
-        .Plain { name: input.name, value: input.value ?? "" }
+        .Plain { name: trim_text(input.name), value: input.value ?? "" }
     }
 }
 
@@ -67,8 +67,9 @@ pub fn ProviderConfigInput.redacted(input: ProviderConfigInput) -> ProviderConfi
         variables.push(public_variable(entry))
     }
     ProviderConfig {
-        provider_id: config.provider_id, driver: "acp", enabled: config.enabled,
-        display_name: config.display_name, executable: config.executable,
+        provider_id: config.provider_id, driver: config.driver, enabled: config.enabled,
+        display_name: config.display_name, accent_color: config.accent_color,
+        driver_config: config.driver_config, executable: config.executable,
         arguments: config.arguments, variables,
     }
 }

@@ -90,7 +90,6 @@ priv fn check_command_choices(body: CommandBody, doc: std.json.Doc) -> () fails 
         },
         .SetThreadPermissionMode { .. } => check_choice(node, "permission_mode")?,
         .SendMessage { .. } | .ToolSendMessage { .. } => check_choice(node, "delivery")?,
-        .AnswerRequest { .. } => check_choice(node, "decision")?,
         _ => (),
     }
 }

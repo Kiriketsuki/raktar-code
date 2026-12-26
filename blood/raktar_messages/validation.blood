@@ -72,16 +72,20 @@ pub fn checked_model(text: str) -> str fails { CodecError } {
     bounded(text, MAX_MODEL_UNITS, "model")?
 }
 
-pub fn checked_provider_id(text: str) -> str fails { CodecError } {
-    let id = bounded(text, MAX_PROVIDER_ID_UNITS, "provider_id")?
-    if !std.text.is_ascii_alpha(id.byte(0)) { fail .InvalidField("provider_id") }
+priv fn provider_key(text: str, field: str) -> str fails { CodecError } {
+    let id = bounded(text, MAX_PROVIDER_ID_UNITS, field)?
+    if !std.text.is_ascii_alpha(id.byte(0)) { fail .InvalidField(field.clone()) }
     for i in 1..id.len() {
         let b = id.byte(i)
         if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' {
-            fail .InvalidField("provider_id")
+            fail .InvalidField(field.clone())
         }
     }
     id
+}
+
+pub fn checked_provider_id(text: str) -> str fails { CodecError } {
+    provider_key(text, "provider_id")?
 }
 
 pub fn checked_message(text: str) -> str fails { CodecError } {
@@ -93,9 +97,13 @@ pub fn checked_caller_text(text: str) -> str fails { CodecError } {
     bounded(text, MAX_MESSAGE_UNITS, "text")?
 }
 
+priv fn validate_display_length(name: str) -> () fails { CodecError } {
+    if utf16_length(name) > MAX_DISPLAY_NAME_UNITS { fail .InvalidField("display_name") }
+}
+
 pub fn checked_display_name(text: str) -> str fails { CodecError } {
     let name = trim_text(text)
-    if utf16_length(name) > MAX_DISPLAY_NAME_UNITS { fail .InvalidField("display_name") }
+    validate_display_length(name)?
     name
 }
 

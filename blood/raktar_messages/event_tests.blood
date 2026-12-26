@@ -1,5 +1,11 @@
 namespace raktar_messages
 
+priv fn event_text(name: str, payload: str) -> str {
+    let stream = if name.starts_with("settings.") { "environment:e" } else { "thread:t" }
+    let template = r#"{"schema_version":2,"event_id":"e","event_sequence":1,"stream":"STREAM","stream_position":1,"occurred_at":1,"event_type":"NAME","payload":BODY}"#
+    template.replace("STREAM", stream).replace("NAME", name).replace("BODY", payload)
+}
+
 priv fn envelope(payload: DomainEvent) -> EventEnvelope {
     EventEnvelope {
         event_sequence: 901, event_id: "e", command_id: .Some("c"),

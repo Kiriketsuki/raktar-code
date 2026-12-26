@@ -1,0 +1,86 @@
+namespace raktar_messages
+
+// These choices have one spelling across commands, actions, records and events.
+// The default enum reader also accepts objects with a variant name as their key.
+impl std.Json for ApprovalDecision {
+    fn to_json(value: ApprovalDecision, mut out: [u8], mut at: u64) {
+        let text = match value {
+            .Approve => "approve",
+            .Decline => "decline",
+        }
+        std.Json.to_json(text, mut out, mut at)
+    }
+
+    fn absent() -> ApprovalDecision fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "approval decision", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ApprovalDecision fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ApprovalDecision fails { std.json.Bad } {
+        let name: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match name {
+            "approve" => .Approve,
+            "decline" => .Decline,
+            _ => fail std.json.Bad { at, expected: "approval decision", found: .Str },
+        }
+    }
+}
+
+impl std.Json for RequestKind {
+    fn to_json(value: RequestKind, mut out: [u8], mut at: u64) {
+        let text = match value {
+            .Command => "command",
+            .FileChange => "file_change",
+            .FileRead => "file_read",
+        }
+        std.Json.to_json(text, mut out, mut at)
+    }
+
+    fn absent() -> RequestKind fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "request kind", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> RequestKind fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RequestKind fails { std.json.Bad } {
+        let name: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match name {
+            "command" => .Command,
+            "file_change" => .FileChange,
+            "file_read" => .FileRead,
+            _ => fail std.json.Bad { at, expected: "request kind", found: .Str },
+        }
+    }
+}
+
+impl std.Json for MessageRole {
+    fn to_json(value: MessageRole, mut out: [u8], mut at: u64) {
+        let text = match value {
+            .User => "user",
+            .Assistant => "assistant",
+        }
+        std.Json.to_json(text, mut out, mut at)
+    }
+
+    fn absent() -> MessageRole fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "message role", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> MessageRole fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> MessageRole fails { std.json.Bad } {
+        let name: str = std.Json.from_json_at(bytes, mut at, depth)?
+        match name {
+            "user" => .User,
+            "assistant" => .Assistant,
+            _ => fail std.json.Bad { at, expected: "message role", found: .Str },
+        }
+    }
+}

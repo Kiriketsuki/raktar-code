@@ -40,7 +40,7 @@ priv fn activity_record() -> ActivityItemRecord {
         ordinal: 2, item_type: .Message, status: .Completed,
         body: ActivityBody {
             label: "Message", text: .Some(" hello "), message_id: .Some("m"), role: .Some(.User),
-            maker: .Agent, sending_thread_id: .Some("caller"), created_at: .Some(1),
+            maker: .Agent, sending_thread_id: .Some("caller"), created_at: .Some(1), streaming: .Some(false),
         },
         updated_at: 2,
     }

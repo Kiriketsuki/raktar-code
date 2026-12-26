@@ -8,6 +8,10 @@ priv fn environment_command(reply: CommandReply) -> CommandRecord {
 }
 
 priv fn check_command_record(record: CommandRecord) -> () fails { CodecError } {
+    // These refusals depend on live state. A repeat must check that state again.
+    if record.error is .Some(error) {
+        assert !(error.details.reason is .PermissionLimitExceeded | .PolicyLimitExceeded | .PendingQuestion)
+    }
     let text = encode_command_record(record)?
     assert decode_command_record(text)? == record
 }

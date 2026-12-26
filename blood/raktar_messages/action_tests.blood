@@ -38,6 +38,25 @@ test "all_five_actions_round_trip_with_typed_requests" {
     check_action(.ReleaseWorker(release), "release_worker", .ReleaseWorker)?
 }
 
+test "a_pending_answer_action_requires_a_text_decision" {
+    let text = r#"{"schema_version":2,"action_id":"a","command_id":"c","thread_id":"t","kind":"answer_request","request":{"request_id":"q","decision":"approve"},"status":"pending","attempt_count":0,"available_at":0,"created_at":0,"updated_at":0}"#
+    let action = decode_action(text)?
+    assert action.request == .AnswerRequest(AnswerRequest { request_id: "q", decision: .Approve })
+    let decline = decode_action(text.replace("approve", "decline"))?
+    assert decline.request == .AnswerRequest(AnswerRequest { request_id: "q", decision: .Decline })
+    for wrong in [r#"{"approve":{}}"#, r#"{"decline":{}}"#, "[]", "1", "null", "true", r#""later""#] {
+        assert (try decode_action(text.replace(r#""approve""#, wrong))) is .Err(.InvalidShape)
+    }
+}
+
+test "stored_approval_decisions_also_require_text" {
+    let record = encode_record(.Request(request_record()))?
+    let event = encode_event(envelope(.RequestResolved(request_record())))?
+    let wrapped = r#"{"approve":{}}"#
+    assert (try decode_record(record.replace(r#""approve""#, wrapped))) is .Err(.InvalidShape)
+    assert (try decode_event(event.replace(r#""approve""#, wrapped))) is .Err(.InvalidShape)
+}
+
 test "an_unknown_action_preserves_the_name_and_original_request" {
     let body = r#"{"foo": [1.20, true], "more":{"n":1e5}}"#
     let request = ActionRequest.Unknown { kind: "new_action", body: body.clone() }

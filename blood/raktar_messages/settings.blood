@@ -31,20 +31,23 @@ pub struct SettingsFileProblem {
     pub message: str,
 }
 
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct ServerSettings {
     pub display_name: str = "",
     pub problem: Option<SettingsFileProblem> = .None,
 }
 
-@derive(Eq, std.Json)
+@derive(Eq)
 pub struct ProviderConfig {
     pub provider_id: str,
     pub driver: str,
     pub enabled: bool = true,
     pub display_name: Option<str> = .None,
+    pub accent_color: Option<str> = .None,
     pub executable: str = "",
     pub arguments: Vec<str> = [],
+    pub driver_config: Option<DriverConfig> = .None,
+    pub driver_error: Option<DriverConfigError> = .None,
     pub variables: Vec<ProviderVariable> = [],
 }
 

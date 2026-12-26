@@ -65,3 +65,21 @@ test "variable_names_check_the_initial_character_the_alphabet_and_the_limit" {
         assert (try decode_command(text)) is .Err(.InvalidField("variable_name"))
     }
 }
+
+test "configuration_commands_keep_the_accent_and_local_command" {
+    let save = r#"{"kind":"save_provider_config","config":{"provider_id":"local","accent_color":" blue ","driver_config":{"source":"local_command","local_command":" start ","arguments":[" one "],"distribution_preference":"automatic"}}}"#
+    let command = decode_command(command_text(save))?
+    let encoded = encode_command(command)?
+    assert encoded.contains(r#""accent_color":"blue""#)
+    assert encoded.contains(r#""local_command":"start""#)
+    assert encoded.contains(r#""arguments":[" one "]"#)
+    assert decode_command(encoded)? == command
+    let .SaveProviderConfig { config } = command.body else { fail CodecError.InvalidShape }
+    let visible = config.redacted()?
+    let saved = encode_record(.ProviderConfig(visible))?
+    assert saved.contains(r#""accent_color":"blue""#)
+    assert saved.contains(r#""local_command":"start""#)
+    assert (try decode_command(command_text(save.replace("blue", " ")))) is .Err(.InvalidField("accent_color"))
+    assert (try decode_command(command_text(save.replace("automatic", "unknown")))) is .Err(_)
+    assert (try decode_command(command_text(save.replace(r#"" one ""#, "1")))) is .Err(_)
+}

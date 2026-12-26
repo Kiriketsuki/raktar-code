@@ -1,7 +1,6 @@
 namespace raktar_messages
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq)
 pub enum MessageRole {
     User,
     Assistant,
@@ -33,7 +32,8 @@ pub struct ActivityBody {
     pub maker: Maker = .User,
     @std.Json(omit_empty)
     pub sending_thread_id: Option<str> = .None,
-    pub streaming: bool = false,
+    @std.Json(omit_empty)
+    pub streaming: Option<bool> = .None,
     // JSON null represents absence. An outer option would give it two representations.
     pub input: std.json.Value = .Null,
     pub output: std.json.Value = .Null,
@@ -44,6 +44,8 @@ pub struct ActivityBody {
     pub steps: Vec<PlanStep> = [],
     @std.Json(omit_empty)
     pub request_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub request_kind: Option<RequestKind> = .None,
     @std.Json(omit_empty)
     pub reason: Option<str> = .None,
     pub paths_unknown: bool = false,

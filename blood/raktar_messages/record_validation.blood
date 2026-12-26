@@ -53,6 +53,24 @@ priv fn validate_attempt(attempt: AttemptRecord) -> () fails { CodecError } {
     require_text(attempt.provider_conversation_id, "provider_conversation_id")?
 }
 
+priv fn validate_message_row(body: ActivityBody) -> () fails { CodecError } {
+    if body.message_id is .None { fail .InvalidField("message_id") }
+    if body.role is .None { fail .InvalidField("role") }
+    if body.text is .None { fail .InvalidField("text") }
+    if body.streaming is .None { fail .InvalidField("streaming") }
+    if body.created_at is .None { fail .InvalidField("created_at") }
+}
+
+priv fn validate_request_row(item: ActivityItemRecord) -> () fails { CodecError } {
+    if item.run_id is .None { fail .InvalidField("run_id") }
+    if item.body.request_id is .None { fail .InvalidField("request_id") }
+    if item.body.request_kind is .None { fail .InvalidField("request_kind") }
+    if !(item.body.detail is .Null | .Str(_)) { fail .InvalidField("detail") }
+    if !(item.status is .Waiting | .Completed | .Cancelled | .Failed | .Interrupted) {
+        fail .InvalidField("status")
+    }
+}
+
 priv fn validate_activity(item: ActivityItemRecord) -> () fails { CodecError } {
     require_text(item.item_id, "item_id")?
     require_text(item.thread_id, "thread_id")?
@@ -60,6 +78,8 @@ priv fn validate_activity(item: ActivityItemRecord) -> () fails { CodecError } {
     if item.attempt_id is .Some(id) { require_text(id, "attempt_id")? }
     if item.body.message_id is .Some(id) { require_text(id, "message_id")? }
     if item.body.request_id is .Some(id) { require_text(id, "request_id")? }
+    if item.item_type == .Message { validate_message_row(item.body)? }
+    if item.item_type == .Request { validate_request_row(item)? }
     if item.body.role is .Some(.User) || item.body.sending_thread_id is .Some(_) {
         validate_sender(item.body.maker, item.body.sending_thread_id)?
     }
@@ -79,8 +99,9 @@ priv fn validate_request(request: RequestRecord) -> () fails { CodecError } {
 
 priv fn validate_provider(config: ProviderConfig) -> () fails { CodecError } {
     let _ = checked_provider_id(config.provider_id)?
-    let _ = checked_provider_id(config.driver)?
-    if config.display_name is .Some(name) { require_text(name, "display_name")? }
+    let _ = provider_key(config.driver, "driver")?
+    validate_provider_labels(config.display_name, config.accent_color)?
+    validate_driver_choices(config.driver_config)?
     for variable in config.variables {
         match variable {
             .Plain { name, .. } | .Sensitive { name, .. } => {
@@ -97,7 +118,7 @@ priv fn validate_project(project: ProjectRecord) -> () fails { CodecError } {
 }
 
 priv fn validate_settings(settings: ServerSettings) -> () fails { CodecError } {
-    let _ = checked_display_name(settings.display_name)?
+    validate_display_length(trim_text(settings.display_name))?
 }
 
 priv fn validate_record(record: ReadModelRecord) -> () fails { CodecError } {

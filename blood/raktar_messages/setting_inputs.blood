@@ -18,10 +18,13 @@ pub struct VariableInput {
 @derive(Eq, std.Json)
 pub struct ProviderConfigInput {
     pub provider_id: str,
+    pub driver: str = ACP_DRIVER,
     pub enabled: bool = true,
     pub display_name: Option<str> = .None,
+    pub accent_color: Option<str> = .None,
     pub executable: str = "",
     pub arguments: Vec<str> = [],
+    pub driver_config: Option<DriverConfig> = .None,
     pub variables: Vec<VariableInput> = [],
 }
 
@@ -68,20 +71,16 @@ priv fn checked_variable(input: VariableInput) -> VariableInput fails { CodecErr
 }
 
 priv fn checked_config(input: ProviderConfigInput) -> ProviderConfigInput fails { CodecError } {
-    let display_name: Option<str> = match input.display_name {
-        .Some(text) => {
-            let name = trim_text(text)
-            if name.is_empty() { fail .InvalidField("display_name") }
-            .Some(name)
-        },
-        .None => .None,
-    }
+    validate_provider_labels(input.display_name, input.accent_color)?
+    validate_driver_choices(input.driver_config)?
     let variables: Vec<VariableInput> = []
     for item in input.variables {
         variables.push(checked_variable(item)?)
     }
     ProviderConfigInput {
-        provider_id: checked_provider_id(input.provider_id)?, enabled: input.enabled, display_name,
+        provider_id: checked_provider_id(input.provider_id)?, enabled: input.enabled,
+        driver: provider_key(input.driver, "driver")?, driver_config: trim_driver(input.driver_config),
+        display_name: trim_optional(input.display_name), accent_color: trim_optional(input.accent_color),
         executable: trim_text(input.executable), arguments: input.arguments.clone(), variables,
     }
 }

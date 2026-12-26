@@ -123,7 +123,7 @@ test "check_results_keep_capabilities_and_display_choices" {
     check_command_record(environment_command(.ProviderCheck([result])))?
 }
 
-test "a_permission_refusal_keeps_both_sides_of_the_limit" {
+test "a_transient_permission_refusal_keeps_both_sides_of_the_limit" {
     let error = DomainError {
         tag: .Conflict, message: "The target exceeds the permission limit.",
         details: ErrorDetails {
@@ -131,6 +131,14 @@ test "a_permission_refusal_keeps_both_sides_of_the_limit" {
             permission_mode: .Some(.Unrestricted), work_style: .Some(.NormalWork),
             permission_limit: .Some(.AcceptEdits), work_style_limit: .Some(.PlanOnly),
         },
+    }
+    assert std.json.decode<DomainError>(std.json.encode(error))? == error
+}
+
+test "a_stored_refusal_keeps_the_unknown_thread" {
+    let error = DomainError {
+        tag: .NotFound, message: "This thread does not exist.",
+        details: ErrorDetails { reason: .UnknownThread, thread_id: .Some("t") },
     }
     check_command_record(CommandRecord {
         command_id: "c", target_kind: .Thread, target: "t", command_name: "send_message",

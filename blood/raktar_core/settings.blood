@@ -1,0 +1,168 @@
+namespace raktar_core
+
+priv const SERVER_KEY: str = "server"
+
+pub enum SettingKey {
+    Server,
+    Provider(str),
+    File,
+}
+
+// Keep other current settings out of use until replay reaches a replacement or reset.
+@derive(Eq)
+priv struct RejectedSettings {
+    settings: raktar_messages.ServerSettings,
+    configs: Vec<raktar_messages.ProviderConfig>,
+    bad_server: bool = false,
+    bad_file: bool = false,
+    bad_providers: Vec<str> = [],
+}
+
+priv fn pending_settings(state: CoreState) -> RejectedSettings {
+    if state.quarantined is .Some(saved) { return saved.clone() }
+    RejectedSettings { settings: state.settings.clone(), configs: state.configs.clone() }
+}
+
+priv fn install_settings(mut state: CoreState, values: RejectedSettings) {
+    state.rejected = values.bad_server || values.bad_file || !values.bad_providers.is_empty()
+    if state.rejected {
+        let problem = raktar_messages.SettingsFileProblem { message: "The server rejected the stored settings. Default settings apply." }
+        state.settings = raktar_messages.ServerSettings { problem: .Some(problem) }
+        state.configs.clear()
+        state.quarantined = .Some(values.clone())
+    } else {
+        state.settings = values.settings.clone()
+        state.configs = values.configs.clone()
+        state.quarantined = .None
+    }
+}
+
+priv fn bad_value(mut values: RejectedSettings, key: SettingKey) {
+    match key {
+        .Server => values.bad_server = true,
+        .Provider(id) => {
+            let name = raktar_messages.trim_text(id)
+            if !values.bad_providers.contains(name) { values.bad_providers.push(name) }
+        },
+        .File => values.bad_file = true,
+    }
+}
+
+// The reader supplies a key when the value failed to decode. No invalid bytes enter the state.
+pub fn unreadable_setting(state: CoreState, key: SettingKey) -> CoreState {
+    let next = state.clone()
+    let values = pending_settings(state)
+    bad_value(mut values, key)
+    install_settings(mut next, values)
+    next
+}
+
+priv fn fold_name(mut state: CoreState, settings: raktar_messages.ServerSettings) {
+    let values = pending_settings(state)
+    match try raktar_messages.checked_display_name(settings.display_name) {
+        .Ok(name) => {
+            values.settings = raktar_messages.ServerSettings { display_name: name }
+            values.bad_server = false
+        },
+        .Err(_) => bad_value(mut values, .Server),
+    }
+    install_settings(mut state, values)
+}
+
+priv fn fold_provider(mut state: CoreState, config: raktar_messages.ProviderConfig) {
+    let values = pending_settings(state)
+    let saved = config.clone()
+    saved.provider_id = raktar_messages.trim_text(config.provider_id)
+    if config.driver_state() is .Invalid(error) {
+        saved.driver_config = .None
+        saved.driver_error = .Some(error)
+    }
+    if (try raktar_messages.encode_record(.ProviderConfig(saved.clone()))) is .Err(_) {
+        bad_value(mut values, .Provider(saved.provider_id))
+        install_settings(mut state, values)
+        return
+    }
+    let bad: Vec<str> = []
+    for id in values.bad_providers {
+        if id != saved.provider_id { bad.push(id.clone()) }
+    }
+    values.bad_providers = bad
+    let replaced = false
+    for existing in mut values.configs {
+        if existing.provider_id == saved.provider_id {
+            existing = saved.clone()
+            replaced = true
+        }
+    }
+    if !replaced { values.configs.push(saved) }
+    install_settings(mut state, values)
+}
+
+priv fn change_settings(mut out: DecisionOutcome, body: raktar_messages.CommandBody, input: DecisionFacts) -> () fails { DecisionError } {
+    match body {
+        .SaveServerSettings(display_name) => {
+            let name = display_name.clone() ?? out.state.settings.display_name.clone()
+            let settings = raktar_messages.ServerSettings { display_name: name }
+            emit(mut out, .ServerSettingsSaved(settings.clone()), input.now)?
+            out.reply = .Some(.ServerSettings(settings))
+        },
+        .ResetServerSettings => {
+            if !out.state.rejected { fail conflict(.SettingsFileNotRejected, "The current settings are valid.") }
+            emit(mut out, .ServerSettingsReset, input.now)?
+            out.reply = .Some(.ServerSettings(out.state.settings.clone()))
+        },
+        .SaveProviderConfig(config) => {
+            let saved = match try config.redacted() {
+                .Ok(value) => value,
+                .Err(error) => fail invalid_input(error),
+            }
+            emit(mut out, .ProviderConfigSaved(saved.clone()), input.now)?
+            out.reply = .Some(.ProviderConfig(saved))
+        },
+        .RequestProviderCheck(id) => {
+            let results: Vec<raktar_messages.ProviderCheckResult> = []
+            for result in input.checks {
+                if id is .Some(target) && target != result.provider_id { continue }
+                if result.models.is_empty() { fail missing_fact("offered models") }
+                results.push(result.clone())
+            }
+            if results.is_empty() { fail missing_fact("provider check") }
+            out.reply = .Some(.ProviderCheck(results))
+        },
+        _ => fail invalid_field("command"),
+    }
+}
+
+priv fn project_settings(
+    mut out: DecisionOutcome, event: raktar_messages.DomainEvent, previous: Vec<raktar_messages.ProviderConfig>, was_rejected: bool,
+) {
+    if out.state.rejected && was_rejected { return }
+    if out.state.rejected || event is .ServerSettingsReset {
+        for old in previous {
+            out.changes.push(.Delete { kind: .ProviderConfig, key: old.provider_id.clone(), thread_id: .None, place: .None })
+        }
+    }
+    if out.state.rejected {
+        if out.state.settings.problem is .Some(problem) {
+            let row = raktar_messages.ReadModelRecord.SettingsFileProblem(problem.clone())
+            upsert(mut out, SERVER_KEY, .None, .None, row)
+        }
+    } else if was_rejected || event is .ServerSettingsReset {
+        out.changes.push(.Delete { kind: .SettingsFileProblem, key: SERVER_KEY, thread_id: .None, place: .None })
+        let restored = out.state.configs.clone()
+        for config in restored {
+            upsert(mut out, config.provider_id, .None, .None, .ProviderConfig(config.clone()))
+        }
+    } else if event is .ProviderConfigSaved(saved) {
+        let key = raktar_messages.trim_text(saved.provider_id)
+        for config in out.state.configs {
+            if config.provider_id == key {
+                let row = raktar_messages.ReadModelRecord.ProviderConfig(config.clone())
+                upsert(mut out, key, .None, .None, row)
+                return
+            }
+        }
+    }
+    let value = out.state.settings.clone()
+    upsert(mut out, SERVER_KEY, .None, .None, .ServerSettings(value))
+}

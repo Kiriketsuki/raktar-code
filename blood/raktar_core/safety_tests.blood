@@ -1,0 +1,76 @@
+namespace raktar_core
+
+test "turn_cleanup_cannot_cancel_another_run_with_the_same_provider_turn_id" {
+    let result = turn_ended(running_state()?, "run-3", turn(.Completed), facts(5))?
+    let selection = result.cancellations[0]
+    let other = stop_action("other", "another")
+    assert !cancels(selection, other)
+    let matching = queued_action("stop", "t", .StopTurn(raktar_messages.StopTurn {
+        run_id: "run-3", conversation_id: "conversation", turn_id: "turn",
+    }))
+    assert cancels(selection, matching)
+}
+
+test "a_rejected_file_removes_old_provider_rows_and_restores_them_only_on_repair" {
+    let state = apply_event(CoreState {}, event_at(.ProviderConfigSaved(local_config()), 1, 1))?
+    let broken = event_at(stored_name(copies("a", 65)), 2, 2)
+    let changes = project_event(state, broken, facts(2))?
+    assert changes[0] is .Delete { kind: .ProviderConfig, key: "local", .. }
+    assert changes[1] is .Upsert { record: .SettingsFileProblem(_), .. }
+    assert changes[2] is .Upsert { record: .ServerSettings(raktar_messages.ServerSettings { display_name: "", .. }), .. }
+    let rejected = apply_event(state, broken)?
+    let repaired = project_event(rejected, event_at(stored_name("Desk"), 3, 3), facts(3))?
+    assert repaired[0] is .Delete { kind: .SettingsFileProblem, .. }
+    assert repaired[1] is .Upsert { record: .ProviderConfig(_), .. }
+    assert repaired[2] is .Upsert { record: .ServerSettings(raktar_messages.ServerSettings { display_name: "Desk", .. }), .. }
+}
+
+test "a_repeat_with_no_other_messages_uses_the_first_run_preparation_path" {
+    let created = command(running_state()?, create_call(.None), facts(5))?
+    let record = stored_call(created, "p", true)
+    let plan = admitted(created.state, create_call(.Some(" new ")), facts(6))?
+    let result = repeat_call(created.state, plan, record, facts(6))?
+    assert result.state.threads[1].status == .Preparing && result.actions.is_empty()
+    assert activity(result)[0].body.text == .Some(" new ")
+    assert_commit(created.state, result, 6)?
+}
+
+test "only_the_provider_copy_gets_one_quoted_sender_line" {
+    let sent = command(paired()?, caller_send("other"), facts(6))?
+    let message = require_start(sent)?.message
+    assert message.text == "Text"
+    let marked = provider_message_text(message)?
+    assert marked.contains("\"t\"") && marked.contains("agent") && marked.contains("user")
+    assert marked.ends_with("\n\nText")
+    let unmarked = raktar_messages.QueuedMessage { message_id: "m", text: "  Text  ", created_at: 3 }
+    assert provider_message_text(unmarked)? == "  Text  "
+    let invalid = raktar_messages.QueuedMessage { message_id: "m", text: "Text", maker: .Agent, created_at: 3 }
+    assert (try provider_message_text(invalid)) is .Err(_)
+}
+
+test "the_provider_check_rejects_a_mismatched_result" {
+    let input = facts(2)
+    input.checks = [raktar_messages.ProviderCheckResult {
+        provider_id: "unrelated", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 2,
+        models: [raktar_messages.ModelEntry { id: "plain", name: "Plain" }],
+    }]
+    let error = rejection(CoreState {}, .RequestProviderCheck(.Some("local")), input)?
+    assert !error.storable
+}
+
+test "a_completed_run_cannot_accept_a_stale_start_or_open_request" {
+    let done = turn_ended(running_state()?, "run-3", turn(.Completed), facts(5))?
+    assert (try turn_start_failed(done.state, "run-3", "attempt-3", "Late", facts(6))) is .Err(_)
+    assert (try raise(done.state, "q", 7)) is .Err(_)
+    assert (try turn_started(done.state, "run-3", turn(.Running), facts(8))) is .Err(_)
+}
+
+test "bad_attempt_ids_and_scope_keys_cannot_collide_across_live_runs" {
+    let state = paired()?
+    let active = command(state, caller_send("other"), facts(6))?
+    let input = facts(7)
+    input.attempt_id = "attempt-6"
+    assert (try command(active.state, send_input("fresh", .Steer), input)) is .Err(_)
+    let plan = admitted(state, caller_send("other"), facts(7))?
+    assert (try repeat_key(plan, "")) is .Err(_)
+}

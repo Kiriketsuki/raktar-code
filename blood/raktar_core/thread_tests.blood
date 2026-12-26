@@ -1,0 +1,138 @@
+namespace raktar_core
+
+test "a_visit_moves_forward_and_mark_unread_preserves_the_time_of_the_last_change" {
+    let result = turn_ended(running_state()?, "run-3", turn(.Completed), facts(5))?
+    assert unread(result.state, "t")? == .Completion
+    let visit = raktar_messages.CommandBody.RecordThreadVisit { thread_id: "t", visited_at: 5 }
+    let read = command(result.state, visit, facts(6))?
+    assert read.state.threads[0].updated_at == 5
+    assert unread(read.state, "t")? == .None
+    let older = raktar_messages.CommandBody.RecordThreadVisit { thread_id: "t", visited_at: 4 }
+    assert command(read.state, older, facts(7))?.events.is_empty()
+    let mark = command(read.state, .MarkThreadUnread("t"), facts(8))?
+    assert mark.state.threads[0].last_visit_at == .Some(4)
+    assert mark.state.threads[0].updated_at == 5
+    assert unread(mark.state, "t")? == .Completion
+    assert (try command(idle_state()?, .MarkThreadUnread("t"), facts(9))) is .Err(_)
+    assert_commit(read.state, mark, 8)?
+}
+
+test "a_missing_visit_marks_only_a_failure_unread" {
+    let ended = turn_ended(running_state()?, "run-3", turn(.Completed), facts(5))?
+    ended.state.threads[0].last_visit_at = .None
+    assert unread(ended.state, "t")? == .None
+    ended.state.runs[0].record.status = .Failed
+    assert unread(ended.state, "t")? == .Failure
+}
+
+test "rename_checks_the_trimmed_title_while_work_continues" {
+    let state = running_state()?
+    let rename = raktar_messages.CommandBody.RenameThread { thread_id: "t", title: "  Two  " }
+    let result = command(state, rename, facts(5))?
+    assert result.state.threads[0].title == "Two"
+    assert result.state.threads[0].updated_at == 5
+    assert result.state.threads[0].status == .Running
+    for title in [" ", copies("x", 1001)] {
+        let bad = raktar_messages.CommandBody.RenameThread { thread_id: "t", title: title.clone() }
+        assert rejection(state, bad, facts(6))?.error.tag == .InvalidRequest
+    }
+    assert_commit(state, result, 5)?
+}
+
+test "retirement_preserves_its_time_and_a_send_reactivates_first" {
+    let idle = idle_state()?
+    let retired = command(idle, .RetireThread("t"), facts(4))?
+    assert retired.state.threads[0].retired && retired.state.threads[0].retired_at == .Some(4)
+    assert retired.actions[0].kind() == .ReleaseWorker
+    let again = command(retired.state, .RetireThread("t"), facts(5))?
+    assert again.events.is_empty() && again.state.threads[0].retired_at == .Some(4)
+    let active = command(again.state, send_input("again", .Automatic), facts(6))?
+    assert active.events[0] is .ThreadReactivated(_)
+    assert !active.state.threads[0].retired && active.state.threads[0].retired_at is .None
+    assert_commit(again.state, active, 6)?
+}
+
+test "each_blocker_prevents_retirement" {
+    let body = raktar_messages.CommandBody.RetireThread("t")
+    let blocked = facts(6)
+    blocked.retire_blocked = true
+    assert rejection(idle_state()?, body, blocked)?.error.details.reason == .RetireBlocked
+    let state = queued_state()?
+    assert rejection(state, body, facts(6))?.error.details.reason == .RetireBlocked
+    state.runs[0].record.status = .Completed
+    assert rejection(state, body, facts(6))?.error.details.reason == .RetireBlocked
+    let idle = idle_state()?
+    idle.threads[0].pending_request = .Some(raktar_messages.PendingRequest { request_id: "q", kind: .Command, created_at: 3 })
+    assert rejection(idle, body, facts(6))?.error.details.reason == .RetireBlocked
+}
+
+test "deleted_threads_keep_their_first_delete_time_and_allow_only_three_commands" {
+    let state = queued_state()?
+    let result = command(state, .DeleteThread("t"), facts(6))?
+    for run in result.state.runs {
+        assert run.record.status == .Cancelled
+        assert require_attempt(run)?.status == .Cancelled
+    }
+    assert result.state.runs[0].turn is .Some(raktar_messages.TurnState { status: .Cancelled, .. })
+    assert result.actions[0].kind() == .ReleaseWorker
+    assert result.cancellations.contains(.ThreadStarts("t"))
+    let second = command(result.state, .DeleteThread("t"), facts(7))?
+    assert second.state.threads[0].deleted_at == .Some(6) && second.state.threads[0].updated_at == 7
+    assert command(second.state, .StopThread("t"), facts(8))?.events.is_empty()
+    let emergency = raktar_messages.CommandBody.EmergencyStop { thread_id: "t", run_id: .Some("old") }
+    assert command(second.state, emergency, facts(9))?.reply is .Some(.EmergencyStop { outcome: .Released, .. })
+    for body in [send_input("new", .Queue), .RetireThread("t"), .MarkThreadUnread("t"),
+        .RecordThreadVisit { thread_id: "t", visited_at: 8 }, .RenameThread { thread_id: "t", title: "New" },
+        .EditQueuedMessage { thread_id: "t", run_id: "run-5", text: "test" },
+        .RemoveQueuedMessage { thread_id: "t", run_id: "run-5" },
+        .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }] {
+        assert rejection(second.state, body, facts(9))?.error.details.reason == .UnknownThread
+    }
+    assert_commit(state, result, 6)?
+}
+
+test "stop_interrupts_a_start_immediately_and_leaves_an_idle_thread_alone" {
+    assert command(idle_state()?, .StopThread("t"), facts(3))?.events.is_empty()
+    let state = starting_state()?
+    let result = command(state, .StopThread("t"), facts(4))?
+    assert result.state.threads[0].status == .Interrupted
+    assert result.state.runs[0].record.stopped_by == .Some(.Person)
+    assert result.state.runs[0].record.stop_reason is .None
+    assert require_attempt(result.state.runs[0])?.status == .Interrupted
+    assert result.cancellations.contains(.StartAttempt("attempt-3"))
+    assert result.actions.is_empty()
+    assert_commit(state, result, 4)?
+}
+
+test "running_stop_waits_for_the_turn_and_holds_the_queue_until_a_person_sends" {
+    let state = queued_state()?
+    let stop = command(state, .StopThread("t"), queued_facts(6))?
+    assert stop.state.threads[0].status == .Running && stop.actions[0].kind() == .StopTurn
+    assert stop.state.runs[1].record.on_hold
+    assert stop.state.runs[0].record.stopped_by is .None
+    let done = turn_ended(stop.state, "run-3", turn(.Interrupted), facts(7))?
+    assert done.state.threads[0].status == .Interrupted && done.actions.is_empty()
+    assert done.state.runs[0].record.stopped_by == .Some(.Person)
+    let next = command(done.state, send_input("fresh", .Queue), queued_facts(8))?
+    assert !next.state.runs[1].record.on_hold && next.state.runs[1].record.status == .Queued
+    assert require_start(next)?.message.message_id == "fresh"
+    assert_commit(state, stop, 6)?
+    assert_commit(done.state, next, 8)?
+}
+
+test "emergency_stop_refuses_a_stale_target_and_ends_the_current_turn" {
+    let state = queued_state()?
+    let stale = raktar_messages.CommandBody.EmergencyStop { thread_id: "t", run_id: .Some("run-1") }
+    assert rejection(state, stale, facts(6))?.error.details.reason == .Superseded
+    let body = raktar_messages.CommandBody.EmergencyStop { thread_id: "t", run_id: .None }
+    let input = queued_facts(6)
+    input.worker_releasing = true
+    let result = command(state, body, input)?
+    assert result.reply is .Some(.EmergencyStop { outcome: .Releasing, .. })
+    assert result.state.runs[0].record.status == .Interrupted
+    assert result.state.runs[0].record.stopped_by == .Some(.Person)
+    assert result.state.runs[1].record.on_hold
+    assert result.state.runs[0].turn is .Some(raktar_messages.TurnState { status: .Interrupted, .. })
+    assert result.actions[0].kind() == .ReleaseWorker
+    assert_commit(state, result, 6)?
+}

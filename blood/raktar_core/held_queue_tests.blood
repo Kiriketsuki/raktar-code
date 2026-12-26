@@ -1,0 +1,81 @@
+namespace raktar_core
+
+priv fn held_inputs(now: i64) -> DecisionFacts {
+    let input = facts(now)
+    input.messages = [
+        raktar_messages.QueuedMessage { message_id: "user", text: " text ", created_at: 6 },
+        raktar_messages.QueuedMessage {
+            message_id: "message-7", text: "Text", created_at: 7,
+            maker: .Agent, sending_thread_id: .Some("t"),
+        },
+    ]
+    input
+}
+
+priv fn held_mix() -> CoreState fails { DecisionError } {
+    let target = command(paired()?, caller_send("other"), facts(5))?
+    let send_user = raktar_messages.CommandBody.SendMessage { thread_id: "other", message_id: "user", text: " text ", delivery: .Queue }
+    let person = command(target.state, send_user, facts(6))?
+    let other = command(person.state, caller_send("other"), facts(7))?
+    let stop = command(other.state, .StopThread("other"), held_inputs(8))?
+    stop.state
+}
+
+test "a_caller_leaves_both_holds_until_its_latest_clean_completion" {
+    let state = held_mix()?
+    let next = command(state, caller_send("other"), facts(9))?
+    assert run_for(next.state, "run-6")?.record.on_hold && run_for(next.state, "run-7")?.record.on_hold
+    let other = raktar_messages.TurnState { attempt_id: "attempt-9", conversation_id: "conversation", turn_id: "second", status: .Running }
+    let running = turn_started(next.state, "run-9", other, facts(10))?
+    let waiting = command(running.state, caller_send("other"), facts(11))?
+    assert run_for(waiting.state, "run-11")?.record.on_hold
+    let removed = command(waiting.state, .RemoveQueuedMessage { thread_id: "other", run_id: "run-11" }, facts(12))?
+    other.status = .Completed
+    let done = turn_ended(removed.state, "run-9", other, held_inputs(13))?
+    assert run_for(done.state, "run-6")?.record.on_hold
+    assert run_for(done.state, "run-7")?.record.status == .Starting
+    assert require_start(done)?.message.sending_thread_id == .Some("t")
+    assert require_start(done)?.message.text == "Text"
+    assert_commit(removed.state, done, 13)?
+}
+
+test "an_interrupted_or_failed_caller_run_never_releases_held_work" {
+    let next = command(held_mix()?, caller_send("other"), facts(9))?
+    let other = raktar_messages.TurnState { attempt_id: "attempt-9", conversation_id: "conversation", turn_id: "second", status: .Running }
+    let running = turn_started(next.state, "run-9", other, facts(10))?
+    for status in [raktar_messages.TurnStatus.Failed, .Interrupted, .Cancelled] {
+        other.status = status
+        let ended = turn_ended(running.state, "run-9", other, facts(11))?
+        assert ended.actions.is_empty() && run_for(ended.state, "run-7")?.record.on_hold
+    }
+}
+
+test "a_person_starts_first_then_earlier_runs_follow_in_send_order" {
+    let state = held_mix()?
+    let send_user = raktar_messages.CommandBody.SendMessage { thread_id: "other", message_id: "fresh", text: "new", delivery: .Queue }
+    let next = command(state, send_user, held_inputs(9))?
+    assert require_start(next)?.message.message_id == "fresh"
+    let other = raktar_messages.TurnState { attempt_id: "attempt-9", conversation_id: "conversation", turn_id: "second", status: .Running }
+    let running = turn_started(next.state, "run-9", other, facts(10))?
+    other.status = .Completed
+    let first = turn_ended(running.state, "run-9", other, held_inputs(11))?
+    assert require_start(first)?.message.message_id == "user"
+    assert run_for(first.state, "run-6")?.record.ordinal > run_for(next.state, "run-9")?.record.ordinal
+    other.status = .Running
+    other.attempt_id = "attempt-6"
+    other.turn_id = "third"
+    let started = turn_started(first.state, "run-6", other, facts(12))?
+    other.status = .Completed
+    let second = turn_ended(started.state, "run-6", other, held_inputs(13))?
+    assert require_start(second)?.message.message_id == "message-7"
+    assert activity(second)[0].ordinal > activity(first)[0].ordinal
+    assert_projection(state, next, held_inputs(9))?
+}
+
+test "a_start_from_a_caller_is_cancelled_on_restart_even_before_its_turn" {
+    let sent = command(paired()?, caller_send("other"), facts(6))?
+    let recovered = recover_on_startup(sent.state, facts(7))?
+    assert run_for(recovered.state, "run-6")?.record.status == .Cancelled
+    assert activity(recovered).len() == 2
+    assert_commit(sent.state, recovered, 7)?
+}

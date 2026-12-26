@@ -1,0 +1,53 @@
+namespace raktar_core
+
+priv fn before(time: i64) -> i64 {
+    if time == std.i64.MIN { return time }
+    time - 1
+}
+
+priv fn thread_status(status: raktar_messages.RunStatus) -> raktar_messages.ThreadStatus {
+    match status {
+        .Queued => .Queued,
+        .Preparing => .Preparing,
+        .Starting => .Starting,
+        .Running => .Running,
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+        .Cancelled => .Cancelled,
+    }
+}
+
+priv fn outlived(state: CoreState, run: raktar_messages.RunRecord) -> bool {
+    if run.status != .Cancelled || run.started_at is .Some(_) { return false }
+    let .Some(finish) = run.completed_at else { return false }
+    for other in state.runs {
+        let earlier = other.record
+        if earlier.thread_id != run.thread_id || earlier.ordinal >= run.ordinal || earlier.status == .Queued {
+            continue
+        }
+        if earlier.completed_at is .None || (earlier.completed_at ?? 0) >= finish { return true }
+    }
+    historical_overlap(state, run, finish)
+}
+
+pub fn presented_run(state: CoreState, thread_id: str) -> Option<raktar_messages.RunRecord> {
+    let best: Option<raktar_messages.RunRecord> = .None
+    for slot in state.runs {
+        let run = slot.record
+        if run.thread_id != thread_id || (run.status == .Queued && run.on_hold) { continue }
+        if best is .Some(previous) && previous.ordinal >= run.ordinal { continue }
+        if !outlived(state, run) { best = .Some(run.clone()) }
+    }
+    best
+}
+
+pub fn presented_status(state: CoreState, id: str) -> raktar_messages.ThreadStatus {
+    let .Some(run) = presented_run(state, id) else { return .Idle }
+    thread_status(run.status)
+}
+
+priv fn update_status(mut out: DecisionOutcome, id: str, now: i64) -> () fails { DecisionError } {
+    let change = raktar_messages.ThreadState { thread_id: id.clone(), status: presented_status(out.state, id) }
+    emit(mut out, .ThreadStatusChanged(change), now)?
+}

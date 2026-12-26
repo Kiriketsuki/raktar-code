@@ -1,5 +1,68 @@
 namespace raktar_view
 
+priv fn reference_targets() -> Vec<str> {
+    [":12", ":12:3", ":12-20", "#L12", "#L12-L20", "#L12C5", "#L12C5-L14C2"]
+}
+
+priv fn reference_hosts() -> Vec<str> {
+    ["example.com", "host.co.uk", "host.xn--p1ai", "Host.Co.UK.", "sub.domain.tld", "lib.foo",
+        "localhost", "127.0.0.1", "host.co.uk/a.rs", "host.xn--p1ai/a.rs"]
+}
+
+test "a_line_target_never_turns_a_host_into_an_inline_path" {
+    for host in reference_hosts() {
+        for suffix in reference_targets() {
+            assert path_reference("$host$suffix", .Inline, false) is .None
+            assert path_reference("$host$suffix", .Inline, true) is .None
+        }
+    }
+}
+
+test "a_markdown_host_with_or_without_a_line_target_never_opens_a_file" {
+    let key = test_key("a")
+    for host in reference_hosts() {
+        assert path_reference(host, .Markdown, false) is .None
+        for suffix in reference_targets() {
+            let address = "$host$suffix"
+            assert path_reference(address, .Markdown, true) is .None
+            assert !(classify_link(address, false) is .File(_))
+            assert link_intent(address, key, false, []) is .None
+        }
+    }
+}
+
+test "file_links_check_the_host_after_decoding_the_line_target" {
+    for address in ["example.com#L12", "host.co.uk#L12-L20", "host.xn--p1ai#L12", "example.com:12:3",
+        "host.co.uk:12-20", "example.com#L12C5-L14C2", "example.com%23L12", "host.co.uk%3A12%3A3"] {
+        assert path_reference("file:$address", .Markdown, false) is .None
+        assert !(classify_link("file:$address", true) is .File(_))
+    }
+    assert classify_link("file:./example.com%23L12", false) == .File(PathReference {
+        path: "./example.com", line: .Some(12),
+    })
+}
+
+test "a_file_name_or_explicit_path_keeps_its_first_line_in_both_contexts" {
+    for path in ["main.rs", "lib.test.rs", "src/main.rs", "./example.com", "./host.co.uk/a.rs",
+        "../host.xn--p1ai", "~/host.co.uk", "/example.com", "C:\\host.co.uk\\a.rs", "./lib.foo"] {
+        for suffix in reference_targets() {
+            let expected = PathReference { path: path.clone(), line: .Some(12) }
+            let address = "$path$suffix"
+            assert path_reference(address, .Inline, true) == .Some(expected.clone())
+            assert path_reference(address, .Markdown, true) == .Some(expected.clone())
+            assert classify_link(address, true) == .File(expected.clone())
+        }
+    }
+}
+
+test "only_a_complete_line_target_can_follow_a_hash_in_a_path" {
+    for address in ["main.rs#tag", "main.rs?line=12", "./example.com#L12?x", "./a.rs#L1#L2",
+        "./a.rs#L12-L", "lib.test.rs#L12C0", "src/name#part/a.rs:12", "src/name?part/a.rs#L12"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, false) is .None
+    }
+}
+
 test "bare_host_names_with_ports_are_never_file_line_targets" {
     for address in ["host.co.uk:8443", "sub.domain.tld:443", "host.domain:3000", "example.uk:80",
         "sub.service.example:1", "Host.Co.UK:12", "server.local:9999", "host.xn--p1ai:8080"] {
@@ -28,7 +91,7 @@ test "file_lines_and_explicit_paths_survive_the_host_check" {
         assert path_reference(path, .Inline, true) == .Some(PathReference { path: path.clone() })
     }
     for text in ["index.test.ts:3", "app.config.blood:19", "docs.md:4", "main.py:22",
-        "./host.co.uk:8443", "README:8", "src/data.format:12", "lib.foo:2:3", "lib.foo#L7"] {
+        "./host.co.uk:8443", "README:8", "src/data.format:12", "./lib.foo:2:3", "./lib.foo#L7"] {
         assert path_reference(text, .Inline, false) is .Some(_)
     }
 }
@@ -57,7 +120,7 @@ test "multi_label_hosts_are_inert_unless_an_explicit_path_prefix_precedes_them" 
 }
 
 test "path_line_formats_extract_the_first_line_without_the_range_or_column" {
-    for suffix in [":12", ":12:3", ":12-20", "#L12", "#L12-L20", "#L12C5", "#L12C5-L14C2"] {
+    for suffix in reference_targets() {
         let reference = path_reference("src/file.rs$suffix", .Inline, false)
         assert reference == .Some(PathReference { path: "src/file.rs", line: .Some(12) })
     }

@@ -67,8 +67,9 @@ Thread links use `raktar://thread/<environment>/<thread>`.
 Use `thread_address` to encode each identifier as one URL segment.
 Only a web link produces an external open intent.
 Use the server platform for file paths and the client platform for keyboard bindings.
-The parser treats a bare name and number as a file line when it recognizes the file extension.
-Use an explicit path such as `./host.co.uk/a.rs` when a folder name looks like a host.
+The parser separates the line target before it checks the first path segment for a host name.
+It accepts a bare name such as `main.rs#L12` when it recognizes the file extension.
+Use an explicit path such as `./example.com#L12` or `./host.co.uk/a.rs` when a name looks like a host.
 
 Keep one `WorkPanelState` per thread.
 Route each read reply to its thread and pass the generation from `PanelRead`.

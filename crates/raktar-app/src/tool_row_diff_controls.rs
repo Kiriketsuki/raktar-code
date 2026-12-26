@@ -13,7 +13,7 @@ use crate::approval_text::ApprovalText;
 use crate::control_look::{ControlLook, apply_control_look};
 use crate::theme::{
     CONTENT_GAP, CONTROL_PADDING_X, SIDEBAR_STATUS_FONT_SIZE, TIMELINE_TEXT_LINE_HEIGHT,
-    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, Theme, code_font,
+    TIMELINE_TOOL_DETAIL_MAX_HEIGHT, Theme,
 };
 use crate::timeline_row_view::{RenderContext, measured_text_height, measured_text_height_in_font};
 use crate::timeline_view::{DragTextProps, render_drag_text};
@@ -62,7 +62,7 @@ fn cached_detail_height(
     let measure = || {
         detail_height(detail, TIMELINE_TEXT_LINE_HEIGHT, |text, code| {
             if code {
-                measured_text_height_in_font(window, text, width, &code_font())
+                measured_text_height_in_font(window, text, width, &context.code_font)
             } else {
                 measured_text_height(window, text, width)
             }
@@ -203,7 +203,7 @@ pub(crate) fn cached_diff_controls(
         &row.changed_files,
         &context.theme,
         key,
-        |items| changed_files_block_height(window, items, width),
+        |items| changed_files_block_height(window, items, width, &context.code_font),
     )
 }
 
@@ -225,6 +225,7 @@ pub(crate) fn changed_files_block_height(
     window: &Window,
     items: &[(String, ApprovalDisplay)],
     width: f32,
+    code_font: &Font,
 ) -> f32 {
     if items.is_empty() {
         return 0.0;
@@ -233,13 +234,12 @@ pub(crate) fn changed_files_block_height(
     let heading_h = measured_text_height(window, &heading, width);
     let inner_width =
         (width - CONTROL_PADDING_X * 2.0 - DIFF_BUTTON_BORDER_WIDTH * 2.0).max(DIFF_PATH_MIN_WIDTH);
-    let font = code_font();
     let row_gap = CONTENT_GAP / 2.0;
     let action_h = measured_text_height(window, texts::OPEN_DIFF_CONTROL_LABEL, inner_width)
         .max(DIFF_ACTION_LINE_HEIGHT);
     let mut total = heading_h;
     for (_, display) in items {
-        let path_h = measured_text_height_in_font(window, &display.text, inner_width, &font)
+        let path_h = measured_text_height_in_font(window, &display.text, inner_width, code_font)
             .max(TIMELINE_TEXT_LINE_HEIGHT);
         total += row_gap
             + path_h
@@ -313,7 +313,7 @@ fn detail_section(
         context,
     ));
     if section.code {
-        text = text.font(code_font());
+        text = text.font(context.code_font.clone());
     }
     block.child(text)
 }
@@ -401,7 +401,7 @@ fn diff_file_path(
     div()
         .w_full()
         .min_w(px(0.0))
-        .font(code_font())
+        .font(context.code_font.clone())
         .child(render_drag_text(
             DragTextProps {
                 row_id,

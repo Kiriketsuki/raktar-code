@@ -63,6 +63,7 @@ impl TimelineView {
         let now = self.now(cx);
         RenderContext {
             theme: *theme,
+            code_font: crate::theme::code_font(cx),
             focus_origin: window_focus_origin(window, cx),
             column_width,
             clock: Rc::new(self.model.clock_config()),

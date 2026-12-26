@@ -81,8 +81,8 @@ pub type PreviewUnitAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Copy-selection callback returning true when text was copied.
 pub type PreviewBoolAction = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
-pub fn preview_line_font() -> Font {
-    theme::code_font()
+pub fn preview_line_font(cx: &App) -> Font {
+    theme::code_font(cx)
 }
 
 #[derive(Clone)]
@@ -600,7 +600,7 @@ fn render_wrapped_lines(
     let visible = handlers.lists.visible_layouts().clone();
     let on_line_down = handlers.on_line_mouse_down.clone();
     let theme = *theme;
-    let body = list(state, move |index, _window, _cx| {
+    let body = list(state, move |index, _window, cx| {
         let line = visible_text_lines(language, &text_rows, index, 1, marked)
             .into_iter()
             .next();
@@ -608,6 +608,7 @@ fn render_wrapped_lines(
             Some(line) => {
                 let row_ctx = RowRenderContext {
                     theme: &theme,
+                    code_font: preview_line_font(cx),
                     text: &text_rows,
                     wrap_on: true,
                     total_lines,
@@ -734,10 +735,11 @@ fn render_plain_lines(
     uniform_list(
         FILE_PREVIEW_LIST_ID,
         total_lines,
-        move |range, _window, _cx| {
+        move |range, _window, cx| {
             let lines = visible_text_lines(language, &text_rows, range.start, range.len(), marked);
             let row_ctx = RowRenderContext {
                 theme: &theme,
+                code_font: preview_line_font(cx),
                 text: &text_rows,
                 wrap_on: false,
                 total_lines,

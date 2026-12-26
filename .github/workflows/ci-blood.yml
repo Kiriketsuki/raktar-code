@@ -97,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 58 store tests and 45 tool key tests.
+          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 59 store tests and 45 tool key tests.
           # The sessions package adds 68 tests.
           # The host package adds 46 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
@@ -105,7 +105,10 @@ jobs:
           # The query package adds 77 tests.
           # The device package adds 132 tests.
           # The view package adds 238 tests.
-          store_tests=58
+          # The stream package adds 65 tests.
+          # The values package adds 45 tests.
+          store_tests=59
+          runtime_tests=80
           tool_key_tests=45
           launch_tests=44
           core_tests=132
@@ -114,7 +117,9 @@ jobs:
           file_tests=61
           device_tests=132
           view_tests=238
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests))
+          stream_tests=65
+          value_tests=45
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests))
           run_tests() {
             local expected=$1
             shift
@@ -135,9 +140,10 @@ jobs:
           else
             # Count the guards separately so extra tests cannot hide a missing guard.
             expected_guards=112
-            expected_tests=$((expected_tests + expected_guards))
+            expected_tests=$((expected_tests + expected_guards + runtime_tests))
             run_tests "$expected_guards" raktar_checks
             run_tests "$store_tests" raktar_store
+            run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
@@ -146,6 +152,8 @@ jobs:
             run_tests "$file_tests" raktar_files
             run_tests "$device_tests" raktar_device
             run_tests "$view_tests" raktar_view
+            run_tests "$stream_tests" raktar_streams
+            run_tests "$value_tests" raktar_values
             # Native UI tests use the pinned host packages in a separate workspace.
             targets=()
             for manifest in */package.blood; do
@@ -351,7 +359,8 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_store 58
+          Test-BloodPackage raktar_store 59
+          Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 54
@@ -364,6 +373,8 @@ jobs:
           Test-BloodPackage raktar_files 59
           Test-BloodPackage raktar_device 132
           Test-BloodPackage raktar_view 238
+          Test-BloodPackage raktar_streams 65
+          Test-BloodPackage raktar_values 45
       - name: Run native UI tests on Windows
         working-directory: blood
         env:

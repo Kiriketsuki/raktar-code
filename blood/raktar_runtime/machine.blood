@@ -1,0 +1,98 @@
+namespace raktar_runtime
+
+priv const QUERY_NS: u64 = 5_000_000_000
+priv const FIXED_NAME: str = "Raktar Environment"
+priv const PRETTY_KEY: str = "PRETTY_HOSTNAME="
+priv const MACHINE_INFO: str = "/etc/machine-info"
+priv const PROC_VERSION: str = "/proc/version"
+
+@derive(Copy)
+pub enum NameQuery { LinuxPretty, ComputerName }
+
+pub struct Machine {
+    pub os: std.os.Os,
+    pub hostname: Option<str> = .None,
+    pub machine_info: Option<str> = .None,
+    pub distribution: Option<str> = .None,
+    pub proc_version: Option<str> = .None,
+    pub start_folder: str,
+}
+
+priv fn name_value(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let name = text.trim()
+    if name.is_empty() || name.contains("\0") { .None } else { .Some(name) }
+}
+
+priv fn unquote(raw: str) -> Option<str> {
+    let value = raw.trim()
+    if value.is_empty() { return .None }
+    let quote = value.byte(0)
+    let quoted = quote == '"' || quote == '\''
+    if quoted && (value.len() < 2 || value.byte(value.len() - 1) != quote) { return .None }
+    let body = if quoted { value[1..value.len() - 1].clone() } else { value }
+    let result = ""
+    let escaped = false
+    for c in body.chars() {
+        if escaped {
+            if quote == '"' && c != '"' && c != '\\' && c != '$' && c != '`' {
+                result.push("\\")
+            }
+            escaped = false
+        } else if c == '\\' && quote != '\'' {
+            escaped = true
+            continue
+        } else if quoted && c == quote.to_u32() {
+            return .None
+        }
+        std.text.push_scalar(mut result, c)
+    }
+    if escaped { return .None }
+    name_value(.Some(result))
+}
+
+pub fn pretty_hostname(contents: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in contents.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with(PRETTY_KEY) { found = unquote(trimmed[PRETTY_KEY.len()..]) }
+    }
+    found
+}
+
+priv fn wsl_hostname(machine: Machine, host: str) -> str {
+    if !(machine.os is .Linux) { return host.clone() }
+    if name_value(machine.distribution) is .Some(name) { return "$host (WSL: $name)" }
+    if machine.proc_version is .Some(version) {
+        let lower = std.text.ascii_lower_str(version)
+        if lower.contains("microsoft") || lower.contains("wsl") { return "$host (WSL)" }
+    }
+    host.clone()
+}
+
+priv fn fallback(machine: Machine) -> str {
+    if name_value(machine.hostname) is .Some(host) { return wsl_hostname(machine, host) }
+    let flavor: std.path.PathFlavor = if machine.os is .Windows { .Windows } else { .Posix }
+    let path = std.path.normalize_in(flavor, machine.start_folder)
+    if std.path.is_root_in(flavor, path) || path == "." || path == ".." { return FIXED_NAME }
+    name_value((try std.path.file_name_in(flavor, path)).ok()) ?? FIXED_NAME
+}
+
+pub fn display_name(
+    configured: Option<str>, machine: Machine,
+    query: (NameQuery, raktar_host.Deadline) -> Option<str>,
+) -> str needs { std.sys.Clock } {
+    if name_value(configured) is .Some(name) { return name }
+    if machine.os is .Linux && machine.machine_info is .Some(text) {
+        if pretty_hostname(text) is .Some(pretty) { return pretty }
+    }
+    let kind = match machine.os {
+        .Linux => NameQuery.LinuxPretty,
+        .MacOs => NameQuery.ComputerName,
+        _ => return fallback(machine),
+    }
+    let limit = raktar_host.Deadline.after(QUERY_NS)
+    let result = query(kind, limit)
+    if raktar_host.now_ns() <= limit.end_ns && name_value(result) is .Some(answer) { return answer }
+    fallback(machine)
+}

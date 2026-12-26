@@ -1,0 +1,26 @@
+namespace raktar_runtime
+
+priv const UNAVAILABLE: u64 = 503
+priv const RETRY_SECONDS: str = "1"
+
+@derive(Copy, Eq)
+pub enum Phase { Stopped, Starting, Ready, Stopping, Failed(u8) }
+
+pub struct EarlyResponse {
+    pub status: u64,
+    pub code: str,
+    pub header: str,
+    pub value: str,
+}
+
+pub enum Gate { Closed, Unavailable(EarlyResponse), Accept }
+
+pub fn gate(phase: Phase) -> Gate {
+    match phase {
+        .Starting => .Unavailable(EarlyResponse {
+            status: UNAVAILABLE, code: "unavailable", header: "Retry-After", value: RETRY_SECONDS,
+        }),
+        .Ready => .Accept,
+        .Stopped | .Stopping | .Failed(_) => .Closed,
+    }
+}

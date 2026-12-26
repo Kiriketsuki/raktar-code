@@ -1,0 +1,52 @@
+namespace raktar_runtime
+
+pub const EXIT_STARTUP: u8 = 1
+pub const EXIT_OWNED_HOME: u8 = 10
+pub const EXIT_INCOMPATIBLE_DATABASE: u8 = 11
+
+pub enum Failure {
+    Launch,
+    Home,
+    OwnedHome(Option<OwnerRuntimeRecord>),
+    UnwritablePaths(Vec<str>),
+    Identity,
+    Profile,
+    Listener,
+    OwnerRecord,
+    IncompatibleDatabase,
+    Database,
+    Control,
+    Shutdown,
+}
+
+pub fn Failure.exit_code(error: Failure) -> u8 {
+    match error {
+        .OwnedHome(_) => EXIT_OWNED_HOME,
+        .IncompatibleDatabase => EXIT_INCOMPATIBLE_DATABASE,
+        _ => EXIT_STARTUP,
+    }
+}
+
+pub fn Failure.message(error: Failure) -> str {
+    match error {
+        .Launch => "The server could not read a valid launch message.",
+        .Home => "The server could not secure or lock the state home.",
+        .OwnedHome(owner) => owner_message(owner),
+        .UnwritablePaths(paths) => {
+            let names = std.text.join(paths, "\n")
+            "Make these paths writable.\n$names"
+        },
+        .Identity => "The server could not read or create the environment identity.",
+        .Profile => "The server could not build the environment profile.",
+        .Listener => "The server could not start the listener.",
+        .OwnerRecord => "The server could not save the owner record.",
+        .IncompatibleDatabase => "This server cannot use the migration history in the state database.",
+        .Database => "The server could not open or recover the state database.",
+        .Control => "The server lost the private stream.",
+        .Shutdown => "The server could not finish shutdown cleanly.",
+    }
+}
+
+impl std.Show for Failure {
+    fn show(error: Failure, mut out: str) { out.push(error.message()) }
+}

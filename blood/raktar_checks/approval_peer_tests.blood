@@ -1,0 +1,146 @@
+namespace raktar_checks
+
+const LIVE_SESSION: str = "live-case"
+const MARKED_CALL_LIMIT: u64 = 4096
+// Each boundary case follows the repeated updates with one mark, a fresh call and its request.
+const MARK_TRAILER: u64 = 3
+
+priv struct LiveTurn {
+    messages: u64,
+    after: u64,
+    replies: Vec<PeerObservation>,
+}
+
+priv struct LiveScript {
+    mode: str,
+    system: CaseSystem,
+    turns: Vec<LiveTurn>,
+}
+
+priv struct LiveTrace {
+    project: str = "",
+    turn: u64 = 0,
+    messages: u64 = 0,
+    requests: u64 = 0,
+    ended: bool = false,
+    awaiting: bool = false,
+}
+
+priv fn live_turn(move replies: Vec<PeerObservation>, messages: u64 = 1, after: u64 = 0) -> LiveTurn {
+    LiveTurn { messages, after, replies }
+}
+
+priv fn add_script(
+    mut table: Map<str, LiveScript>, move name: str, move mode: str, move turns: Vec<LiveTurn>, system: CaseSystem = .Any,
+) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(table.lookup(name) is .None, "Duplicate observations for $name.")
+    table.insert(name, LiveScript { mode, system, turns })
+}
+
+priv fn check_live_project(name: str, path: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert std.sys.Fs.lstat(path)?.kind is .Dir
+    match name {
+        "link inside leads inside" => {
+            assert std.sys.Fs.lstat("$path/real")?.kind is .Dir
+            assert std.sys.Fs.lstat("$path/real/a.txt")?.kind is .File
+            assert std.sys.Fs.lstat("$path/link")?.kind is .Symlink
+            assert std.sys.Fs.resolve("$path/link/a.txt")? == std.sys.Fs.resolve("$path/real/a.txt")?
+        },
+        "link inside leads outside" => {
+            assert std.sys.Fs.lstat("$path/out")?.kind is .Symlink
+            assert std.sys.Fs.stat("$path/out/a.txt")?.kind is .File
+        },
+        "path through a file" => assert std.sys.Fs.lstat("$path/f.txt")?.kind is .File,
+        "uppercase inside path on windows" => assert std.sys.Fs.lstat("$path/a.txt")?.kind is .File,
+        _ => (),
+    }
+}
+
+priv fn check_live_input(name: str, params: str, trace: LiveTrace, turn: LiveTurn)
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
+    let input = std.json.Value.parse(params)?
+    assert !params.contains("{session}")
+    if !name.contains("session id") {
+        assert input.get("sessionId")?.as_str() == .Some(LIVE_SESSION)
+    }
+    if name is "4096 marked calls then good edit" | "4097 marked calls then good edit" {
+        if trace.messages > turn.messages - MARK_TRAILER { return }
+        let update = input.get("update")?
+        assert update.get("toolCallId")?.as_str() == .Some("${trace.messages}")
+        let location = update.get("locations")?.at(0)?.get("path")?
+        assert location.as_str() == .Some("${trace.project}/a.txt")
+    }
+}
+
+priv fn observe_send(name: str, turn: LiveTurn, mut trace: LiveTrace, method: str, params: str) -> PeerObservation
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
+    let total = turn.messages + turn.after
+    assert !trace.awaiting && trace.messages < total
+    assert trace.ended == (trace.messages >= turn.messages)
+    trace.messages += 1
+    check_live_input(name, params, trace, turn)?
+    // In these scripts all updates precede the requests, including a request after turn end.
+    if trace.messages <= total - turn.replies.len() {
+        assert method == UPDATE_METHOD
+        return .Quiet
+    }
+    assert method == PERMISSION_METHOD
+    assert trace.requests < turn.replies.len()
+    let observed = turn.replies[trace.requests].clone()
+    trace.requests += 1
+    trace.awaiting = observed is .Card(_)
+    observed
+}
+
+priv fn check_turn_complete(script: LiveScript, trace: LiveTrace) needs { std.r#test.Asserts } {
+    assert trace.ended && !trace.awaiting
+    let turn = script.turns[trace.turn - 1]
+    assert trace.messages == turn.messages + turn.after
+    assert trace.requests == turn.replies.len()
+}
+
+priv fn observe_step(name: str, script: LiveScript, mut trace: LiveTrace, step: PeerStep) -> PeerObservation
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    match step {
+        .Begin { turn, mode, session, project } => {
+            assert turn == trace.turn + 1 && turn <= script.turns.len()
+            assert mode == script.mode && session == LIVE_SESSION
+            if trace.turn > 0 {
+                check_turn_complete(script, trace)
+                assert project == trace.project
+            }
+            check_live_project(name, project)?
+            trace = LiveTrace { project: project.clone(), turn }
+        },
+        .Send { method, params } => {
+            assert trace.turn > 0
+            return observe_send(name, script.turns[trace.turn - 1], mut trace, method, params)?
+        },
+        .Approve => {
+            assert trace.awaiting
+            trace.awaiting = false
+        },
+        .End(turn) => {
+            assert turn == trace.turn && !trace.ended && !trace.awaiting
+            assert trace.messages == script.turns[turn - 1].messages
+            trace.ended = true
+        },
+    }
+    .Quiet
+}
+
+priv fn run_live_script(table: Map<str, LiveScript>, item: ApprovalCase, mut trace: LiveTrace)
+    -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts }
+    fails { StageError, std.sys.IoError, ReplayError, NotFound, std.json.Bad } {
+    let name = item.name.clone()
+    let .Some(script) = table.lookup(name) else { fail NotFound {} }
+    let status = run_approval_case(item, LIVE_SESSION) { step =>
+        observe_step(name, script, mut trace, step)?
+    }?
+    if status is .Ran {
+        assert trace.turn == script.turns.len()
+        check_turn_complete(script, trace)
+        assert !trace.project.is_empty() && !std.sys.Fs.exists(trace.project)?
+    }
+    status
+}

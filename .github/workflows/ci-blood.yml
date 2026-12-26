@@ -139,8 +139,8 @@ jobs:
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            # Count 112 guards, 19 parity tests, 28 approval tests and 30 archive tests.
-            verification_tests=189
+            # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
+            verification_tests=190
             expected_tests=$((expected_tests + verification_tests + runtime_tests))
             run_tests "$verification_tests" raktar_checks
             run_tests "$store_tests" raktar_store
@@ -299,7 +299,7 @@ jobs:
               throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 189
+          Test-BloodPackage raktar_checks 190
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

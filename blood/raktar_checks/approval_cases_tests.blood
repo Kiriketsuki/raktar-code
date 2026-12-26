@@ -411,28 +411,28 @@ priv fn observe_once(item: ApprovalCase, reply: PeerObservation) fails { ReplayE
 test "approval replay detects a wrong outcome including an unexpected card" {
     let item = sample_case(SIMPLE_CASE)?
     for reply in [PeerObservation.Cancelled, PeerObservation.Error, PeerObservation.Card(.Empty), PeerObservation.Quiet] {
-        assert (try observe_once(item, reply)) is .Err(.Outcome { expected: .Pass, .. })
+        assert (try observe_once(item, reply)) is .Err(.OutcomeMismatch { expected: .Pass, .. })
     }
     let expected = sample_case(SIMPLE_CASE.replace("pass", "ask"))?
-    assert (try observe_once(expected, .Pass)) is .Err(.Outcome { expected: .Ask, .. })
+    assert (try observe_once(expected, .Pass)) is .Err(.OutcomeMismatch { expected: .Ask, .. })
     observe_once(expected, .Card(.Title("any title")))?
 }
 
 test "approval replay checks card kind whitespace and the empty fallback" {
     let command = sample_case(request_case(r#","expect":"ask","card":{"command":"git  diff "}"#))?
-    assert (try observe_once(command, .Card(.Command("git diff")))) is .Err(.CardText { .. })
-    assert (try observe_once(command, .Card(.Title("git  diff ")))) is .Err(.CardText { .. })
+    assert (try observe_once(command, .Card(.Command("git diff")))) is .Err(.CardMismatch { .. })
+    assert (try observe_once(command, .Card(.Title("git  diff ")))) is .Err(.CardMismatch { .. })
     let title = sample_case(request_case(r#","expect":"ask","card":{"title":"Run"}"#))?
     observe_once(title, .Card(.Title("Run")))?
-    assert (try observe_once(title, .Card(.Title("Other")))) is .Err(.CardText { .. })
+    assert (try observe_once(title, .Card(.Title("Other")))) is .Err(.CardMismatch { .. })
     let empty = sample_case(request_case(r#","expect":"ask","card":{}"#))?
     observe_once(empty, .Card(.Empty))?
-    assert (try observe_once(empty, .Card(.Title("Run")))) is .Err(.CardText { .. })
+    assert (try observe_once(empty, .Card(.Title("Run")))) is .Err(.CardMismatch { .. })
 }
 
 test "approval replay rejects an update reply and a failed approval" {
     let item = sample_case(SCRIPTED_TURNS)?
-    assert (try observe_once(item, .Pass)) is .Err(.Outcome { expected: .Quiet, .. })
+    assert (try observe_once(item, .Pass)) is .Err(.OutcomeMismatch { expected: .Quiet, .. })
     let ask = sample_case(SIMPLE_CASE.replace("pass", "ask"))?
     let outcome = try replay_approval(ask, unix_marks(), { step =>
         match step {

@@ -22,8 +22,8 @@ priv struct MessagePosition {
 
 @derive(Show)
 priv enum ReplayError {
-    Outcome { at: MessagePosition, expected: ExpectedReply, actual: ExpectedReply },
-    CardText { at: MessagePosition, expected: CardText, actual: CardText },
+    OutcomeMismatch { at: MessagePosition, expected: ExpectedReply, actual: ExpectedReply },
+    CardMismatch { at: MessagePosition, expected: CardText, actual: CardText },
     Control { name: str, turn: u64, action: str },
 }
 
@@ -40,10 +40,10 @@ priv fn reply_kind(reply: PeerObservation) -> ExpectedReply {
 priv fn check_reply(message: ApprovalMessage, reply: PeerObservation, at: MessagePosition) fails { ReplayError } {
     let actual = reply_kind(reply)
     if actual != message.expect {
-        fail ReplayError.Outcome { at: at.clone(), expected: message.expect, actual }
+        fail ReplayError.OutcomeMismatch { at: at.clone(), expected: message.expect, actual }
     }
     if message.card is .Some(want) && reply is .Card(got) && want != got {
-        fail ReplayError.CardText { at: at.clone(), expected: want.clone(), actual: got.clone() }
+        fail ReplayError.CardMismatch { at: at.clone(), expected: want.clone(), actual: got.clone() }
     }
 }
 

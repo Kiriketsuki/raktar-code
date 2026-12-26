@@ -1,0 +1,38 @@
+namespace raktar_tool_keys
+
+priv const BEARER_PREFIX: str = "Bearer "
+
+@derive(Copy)
+pub enum BearerHeader { MissingOrMalformed, Presented(view str) }
+
+impl std.Show for BearerHeader {
+    fn show(header: BearerHeader, mut out: str) {
+        match header {
+            .MissingOrMalformed => out.push("MissingOrMalformed"),
+            .Presented(_) => out.push("Presented([redacted])"),
+        }
+    }
+}
+
+priv fn token_byte(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+        || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_'
+        || byte == '.' || byte == '~' || byte == '+' || byte == '/'
+}
+
+pub fn parse_bearer_header(header: str) -> BearerHeader {
+    let start = BEARER_PREFIX.len()
+    if header.len() <= start { return .MissingOrMalformed }
+    if !std.bytes.eq_ignore_ascii_case(header, 0, start, BEARER_PREFIX) { return .MissingOrMalformed }
+    // Other credential types can have padding. They still count as a presented value.
+    let padding = false
+    for i in start..header.len() {
+        let byte = header.byte(i)
+        if byte == '=' && i > start {
+            padding = true
+        } else if padding || !token_byte(byte) {
+            return .MissingOrMalformed
+        }
+    }
+    .Presented(header[start..])
+}

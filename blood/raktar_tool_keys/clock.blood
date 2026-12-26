@@ -1,0 +1,56 @@
+namespace raktar_tool_keys
+
+pub const IDLE_WINDOW_MS: i64 = 86_400_000
+pub const TURN_REFRESH_INTERVAL_MS: i64 = 3_600_000
+
+@derive(Copy, Eq)
+pub struct ClockReading {
+    wall_ms: i64,
+    mono_ms: u64,
+}
+
+priv fn idle(last: ClockReading, now: ClockReading) -> bool {
+    // Either clock can reach the positive threshold, even if the other moved back.
+    let wall = std.i64.saturating_sub(now.wall_ms, last.wall_ms)
+    let mono = std.u64.saturating_sub(now.mono_ms, last.mono_ms)
+    wall >= IDLE_WINDOW_MS || mono >= IDLE_WINDOW_MS.to_u64()
+}
+
+priv fn check_live(mut store: CredentialStore, index: u64, now: ClockReading) -> bool {
+    let sessions = store.threads.values_view_mut()
+    let records = store.records.values_view_mut()
+    let key = sessions[index].record_index
+    if records[key].state != .Live { return false }
+    if !idle(records[key].last_live, now) { return true }
+    records[key].state = .Expired
+    std.text.zeroize(mut sessions[index].secret)
+    false
+}
+
+pub fn CredentialStore.expire_idle(mut store: CredentialStore, now: ClockReading) -> u64 {
+    let expired: u64 = 0
+    for index in 0..store.threads.len() {
+        let key = store.threads.values_view()[index].record_index
+        let live = store.records.values_view()[key].state == .Live
+        if live && !check_live(mut store, index, now) { expired += 1 }
+    }
+    expired
+}
+
+priv fn refresh(mut store: CredentialStore, index: u64, now: ClockReading) -> bool {
+    if !check_live(mut store, index, now) { return false }
+    let key = store.threads.values_view()[index].record_index
+    let records = store.records.values_view_mut()
+    records[key].last_live = now
+    true
+}
+
+pub fn CredentialStore.refresh_live(mut store: CredentialStore, id: str, now: ClockReading) -> bool {
+    let .Some(index) = session_index(store, id) else { return false }
+    refresh(mut store, index, now)
+}
+
+pub fn CredentialStore.refresh_thread_live(mut store: CredentialStore, thread_id: str, now: ClockReading) -> bool {
+    let .Some(index) = store.threads.index_of_str_opt(thread_id) else { return false }
+    refresh(mut store, index, now)
+}

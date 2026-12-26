@@ -1,0 +1,67 @@
+namespace raktar_tool_keys
+
+pub enum Holder { Unclaimed, Worker(str), Claim(str) }
+
+priv struct Holders {
+    workers: Set<str>,
+    claims: Set<str>,
+}
+
+priv fn valid_holder(holder: Holder) -> bool {
+    match holder {
+        .Unclaimed => true,
+        .Worker(id) => !blank(id),
+        .Claim(id) => !blank(id),
+    }
+}
+
+priv fn track(mut holders: Holders, holder: Holder) {
+    // A repeated start for the same ID must still need only one release.
+    match holder {
+        .Unclaimed => {},
+        .Worker(id) => { let _ = holders.workers.insert(id.clone()) },
+        .Claim(id) => { let _ = holders.claims.insert(id.clone()) },
+    }
+}
+
+priv fn attach(mut store: CredentialStore, thread_id: str, holder: Holder) -> bool {
+    if !valid_holder(holder) { return false }
+    let .Some(index) = store.threads.index_of_str_opt(thread_id) else { return false }
+    let sessions = store.threads.values_view_mut()
+    let record = store.records.values_view()[sessions[index].record_index]
+    if record.state != .Live { return false }
+    track(mut sessions[index].holders, holder)
+    true
+}
+
+priv fn release(mut store: CredentialStore, thread_id: str, holder: Holder) -> bool {
+    let .Some(index) = store.threads.index_of_str_opt(thread_id) else { return false }
+    let sessions = store.threads.values_view_mut()
+    let removed = match holder {
+        .Worker(id) => sessions[index].holders.workers.remove(id),
+        .Claim(id) => sessions[index].holders.claims.remove(id),
+        .Unclaimed => false,
+    }
+    if !removed { return false }
+    let empty = sessions[index].holders.workers.is_empty() && sessions[index].holders.claims.is_empty()
+    if empty {
+        return store.revoke_thread(thread_id)
+    }
+    true
+}
+
+pub fn CredentialStore.claim_for_start(mut store: CredentialStore, thread_id: str, claim_id: str) -> bool {
+    attach(mut store, thread_id, .Claim(claim_id.clone()))
+}
+
+pub fn CredentialStore.release_claim(mut store: CredentialStore, thread_id: str, claim_id: str) -> bool {
+    release(mut store, thread_id, .Claim(claim_id.clone()))
+}
+
+pub fn CredentialStore.attach_worker(mut store: CredentialStore, thread_id: str, worker_id: str) -> bool {
+    attach(mut store, thread_id, .Worker(worker_id.clone()))
+}
+
+pub fn CredentialStore.release_worker(mut store: CredentialStore, thread_id: str, worker_id: str) -> bool {
+    release(mut store, thread_id, .Worker(worker_id.clone()))
+}

@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
+    AnyWindowHandle, Bounds, Hsla, Modifiers, Pixels, TestAppContext, TextRun, VisualTestContext,
+    px, rgb, size,
 };
 use raktar_app::chooser_texts;
 use raktar_app::composer_host::CreateThreadCall;
@@ -23,7 +24,7 @@ use raktar_app::route_view::{CatalogData, ProjectRow, Route, ThreadRow};
 use raktar_app::shell_runner::ShellEvent;
 use raktar_app::storage::{DRAFTS_FILE, FileStateStore, LocalStateStore, TEMP_FILE_SUFFIX};
 use raktar_app::texts;
-use raktar_app::theme::TOP_BAR_HEIGHT;
+use raktar_app::theme::{TOP_BAR_HEIGHT, TOP_BAR_TEXT_SIZE};
 use raktar_app::top_bar::TOP_BAR_THREAD_TITLE_ID;
 use raktar_app::work_panel_view::{
     WORK_PANEL_OVERLAY_DIM_ID, WORK_PANEL_PANEL_ID, WORK_PANEL_TOGGLE_ID,
@@ -63,6 +64,8 @@ const EXPECTED_PANEL_WIDTH_400: f32 = 352.0;
 const PIXEL_TOLERANCE: f32 = 1.0;
 const SEND_SELECTOR: &str = "composer-send";
 const ROLE_BUTTON: &str = "Button";
+const TOP_BAR_PROJECT_NAME_ID: &str = "top-bar-project-name";
+const TEXT_COLOR_BLACK: u32 = 0x000000;
 
 struct RecordingCreateCall {
     requests: Mutex<Vec<(String, CreateThreadInput)>>,
@@ -211,6 +214,12 @@ fn find_node_by_id<'a>(root: &'a Value, target_id: &str) -> Option<&'a Value> {
                 .and_then(Value::as_str)
                 .is_some_and(|raw| support::normalize_element_id(raw) == target_id)
         })
+}
+
+fn node_aria_str<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
+    node.get("aria")
+        .and_then(|aria| aria.get(field))
+        .and_then(Value::as_str)
 }
 
 fn send_button_description(tree: &str) -> Option<String> {
@@ -369,35 +378,78 @@ fn assert_thread_send_with_warning_agent(cx: &mut TestAppContext) {
     assert_eq!(requests[0].1.text, WARNING_THREAD_TEXT);
 }
 
-fn assert_draft_top_bar_title(visual: &mut VisualTestContext, window: AnyWindowHandle) {
-    let top_bar_title = visual
+fn shaped_top_bar_width(visual: &mut VisualTestContext, text: &str) -> f32 {
+    visual.update(|window, _cx| {
+        let runs = [TextRun {
+            len: text.len(),
+            font: window.text_style().font(),
+            color: Hsla::from(rgb(TEXT_COLOR_BLACK)),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        window
+            .text_system()
+            .layout_line(text, px(TOP_BAR_TEXT_SIZE), &runs, None)
+            .width
+            .as_f32()
+    })
+}
+
+fn assert_draft_top_bar_title(visual: &mut VisualTestContext, tree: &Value) {
+    // default_title_slot renders DRAFT_NEW_THREAD_TEXT as a plain div without aria_label.
+    // TestWindow exposes its shaped element bounds and window_title().
+    let project_bounds = visual
+        .debug_bounds(TOP_BAR_PROJECT_NAME_ID)
+        .expect("top bar project name bounds");
+    let title_bounds = visual
         .debug_bounds(TOP_BAR_THREAD_TITLE_ID)
         .expect("top bar title bounds");
-    assert_positive("top-bar-thread-title", top_bar_title);
+    assert_positive("top-bar-thread-title", title_bounds);
     assert!(
-        top_bar_title.origin.y.as_f32() < TOP_BAR_HEIGHT,
+        title_bounds.origin.y.as_f32() < TOP_BAR_HEIGHT,
         "title y {:?} is below top bar {TOP_BAR_HEIGHT}",
-        top_bar_title.origin.y
+        title_bounds.origin.y
     );
-    let top = with_main_view(visual, window, |view, _window, cx| view.top_bar_content(cx));
+    assert!(
+        project_bounds.right().as_f32() < title_bounds.origin.x.as_f32(),
+        "project right {:?} does not sit left of title x {:?}",
+        project_bounds.right(),
+        title_bounds.origin.x
+    );
+    let expected_width = shaped_top_bar_width(visual, texts::DRAFT_NEW_THREAD_TEXT);
+    assert!(expected_width > 0.0, "expected positive shaped width");
+    assert_approx(
+        "top-bar-thread-title width",
+        title_bounds.size.width.as_f32(),
+        expected_width,
+    );
+    let expected_window_title = format!(
+        "{PROJECT_TITLE} {} {}",
+        texts::TOP_BAR_SEPARATOR,
+        texts::DRAFT_NEW_THREAD_TEXT
+    );
     assert_eq!(
-        top.thread_title.as_deref(),
-        Some(texts::DRAFT_NEW_THREAD_TEXT)
+        visual.window_title().as_deref(),
+        Some(expected_window_title.as_str())
     );
-    assert_eq!(top.project_title.as_deref(), Some(PROJECT_TITLE));
+    let project_node =
+        find_node_by_id(tree, TOP_BAR_PROJECT_NAME_ID).expect("top bar project name a11y node");
+    assert_eq!(node_aria_str(project_node, "value"), Some(PROJECT_TITLE));
 }
 
 // Row 40 (10 A1, B2, B3): draft shows New thread in top bar and project heading.
 #[gpui::test]
 fn spec10_a1_b2_b3_draft_draws_new_thread_in_top_bar_and_project_heading(cx: &mut TestAppContext) {
-    let (_dir, window, mut visual) = open_seeded_draft(
+    let (_dir, _window, mut visual) = open_seeded_draft(
         cx,
         "spec10-a1-draft-title-heading",
         "",
         catalog_with_project(PROJECT_TITLE),
         None,
     );
-    assert_draft_top_bar_title(&mut visual, window);
+    let tree: Value = serde_json::from_str(&support::a11y_tree(&mut visual)).expect("parse tree");
+    assert_draft_top_bar_title(&mut visual, &tree);
     let heading = visual
         .debug_bounds(DRAFT_HEADING_ID)
         .expect("draft heading bounds");
@@ -411,15 +463,8 @@ fn spec10_a1_b2_b3_draft_draws_new_thread_in_top_bar_and_project_heading(cx: &mu
         heading.bottom(),
         composer.origin.y
     );
-    let tree: Value = serde_json::from_str(&support::a11y_tree(&mut visual)).expect("parse tree");
     let heading_node = find_node_by_id(&tree, DRAFT_HEADING_ID).expect("draft heading a11y node");
-    assert_eq!(
-        heading_node
-            .get("aria")
-            .and_then(|aria| aria.get("label"))
-            .and_then(Value::as_str),
-        Some(PROJECT_TITLE)
-    );
+    assert_eq!(node_aria_str(heading_node, "label"), Some(PROJECT_TITLE));
 }
 
 fn disk_draft_text(root: &Path) -> Option<String> {

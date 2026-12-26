@@ -4,16 +4,14 @@
 mod support;
 
 use std::cell::Cell;
-use std::fs;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AppContext, Background, Bounds, Context, Modifiers, MouseButton, Pixels, Quad,
-    TestAppContext, VisualTestContext, Window, WindowDecorations, point, px, rgb, size,
+    AnyWindowHandle, AppContext, Background, Bounds, Context, Decorations, Hsla, Modifiers,
+    MouseButton, Pixels, Quad, TestAppContext, TextRun, Tiling, VisualTestContext, Window,
+    WindowDecorations, point, px, rgb, size,
 };
 use raktar_app::catalog_data::{CatalogData, ProjectRow, ThreadRow};
 use raktar_app::environment_bindings::KeyboardBindings;
@@ -26,8 +24,8 @@ use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_app::storage::FileStateStore;
 use raktar_app::texts;
 use raktar_app::theme::{
-    LETTER_TILE_SIZE, TOP_BAR_GAP, TOP_BAR_HEIGHT, WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
-    WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, letter_tile_color,
+    LETTER_TILE_SIZE, TOP_BAR_GAP, TOP_BAR_HEIGHT, TOP_BAR_TEXT_SIZE, WINDOW_DEFAULT_HEIGHT,
+    WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, letter_tile_color,
 };
 use raktar_app::top_bar::{
     TOP_BAR_FREE_DRAG_ID, TOP_BAR_FREE_DRAG_MIN_WIDTH, TOP_BAR_PROJECT_DRAG_ID,
@@ -36,11 +34,14 @@ use raktar_app::top_bar::{
 use raktar_app::welcome_gate_view::{
     WELCOME_GATE_ID, WELCOME_OPEN_PROVIDERS_ID, WELCOME_START_PRIMARY_ID,
 };
-use raktar_app::window_frame::{main_window_options, set_window_system_override};
+use raktar_app::window_frame::{
+    WINDOW_FRAME_OVERLAY_ID, main_window_options, set_window_system_override,
+};
 use raktar_app::window_frame_rule::WindowSystem;
 use raktar_app::window_placement::{Placement, PlacementTracker, initial_placement};
 use raktar_client::{CatalogPhase, ThreadPhase};
 use serde_json::{Value, json};
+use support::real_server::TempHome;
 
 const TOP_BAR_DRAG_ID: &str = "top-bar-drag";
 const PROJECT_NAME_ID: &str = "top-bar-project-name";
@@ -65,29 +66,6 @@ const DRAG_DELTA_X: f32 = 12.0;
 const TWO_GAPS: f32 = 2.0 * TOP_BAR_GAP;
 const INITIAL_REVISION: u64 = 1;
 const UPDATED_REVISION: u64 = 2;
-
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "raktar-app-task477-topbar-{name}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn with_main_view<R>(
     visual: &mut VisualTestContext,
@@ -115,9 +93,9 @@ fn open_window_for_system(
     cx: &mut TestAppContext,
     name: &str,
     system: WindowSystem,
-) -> (TempDir, AnyWindowHandle, VisualTestContext) {
-    let dir = TempDir::new(name);
-    let store = FileStateStore::new(dir.0.clone());
+) -> (TempHome, AnyWindowHandle, VisualTestContext) {
+    let dir = TempHome::new(name);
+    let store = FileStateStore::new(dir.path());
     cx.update(|app| {
         set_window_system_override(app, Some(system));
         let placement = PlacementTracker::new(initial_placement(None, None, None, &[]));
@@ -331,14 +309,78 @@ fn assert_client_frame_options() {
     );
 }
 
-// Row 11 (08 A5, B9): client frame and app top bar replace the native titlebar.
-#[gpui::test]
-fn spec08_a5_b9_window_uses_client_frame_and_app_top_bar_replaces_titlebar(
-    cx: &mut TestAppContext,
-) {
-    assert_client_frame_options();
-    let (_dir, _window, mut visual) =
-        open_window_for_system(cx, "client-frame", WindowSystem::Windows);
+fn close_all_windows(cx: &mut TestAppContext) {
+    for window in cx.windows() {
+        let mut visual = VisualTestContext::from_window(window, cx);
+        assert!(visual.simulate_close(), "window should allow close");
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        drop(visual);
+    }
+}
+
+fn assert_window_buttons_visible(visual: &mut VisualTestContext, expected: bool) {
+    for id in [MINIMIZE_BUTTON_ID, MAXIMIZE_BUTTON_ID, CLOSE_BUTTON_ID] {
+        assert_eq!(visual.debug_bounds(id).is_some(), expected, "button {id}");
+    }
+}
+
+fn assert_x11_decoration_toggle(cx: &mut TestAppContext) {
+    let (_dir, window, mut visual) =
+        open_window_for_system(cx, "client-frame-x11", WindowSystem::X11);
+    assert!(matches!(
+        visual.update(|window, _| window.window_decorations()),
+        Decorations::Server
+    ));
+    assert_window_buttons_visible(&mut visual, false);
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_none());
+
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    support::draw(&mut visual);
+    assert!(matches!(
+        visual.update(|window, _| window.window_decorations()),
+        Decorations::Client { .. }
+    ));
+    assert_window_buttons_visible(&mut visual, true);
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_some());
+
+    visual.simulate_window_decorations_change(window, Decorations::Server);
+    support::draw(&mut visual);
+    assert!(matches!(
+        visual.update(|window, _| window.window_decorations()),
+        Decorations::Server
+    ));
+    assert_window_buttons_visible(&mut visual, false);
+    assert!(visual.debug_bounds(WINDOW_FRAME_OVERLAY_ID).is_none());
+}
+
+fn shaped_separator_width(visual: &mut VisualTestContext) -> f32 {
+    visual.update(|window, _| {
+        let runs = [TextRun {
+            len: texts::TOP_BAR_SEPARATOR.len(),
+            font: window.text_style().font(),
+            color: Hsla::from(rgb(0)),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        let layout = window.text_system().layout_line(
+            texts::TOP_BAR_SEPARATOR,
+            px(TOP_BAR_TEXT_SIZE),
+            &runs,
+            None,
+        );
+        layout.width.as_f32()
+    })
+}
+
+fn assert_windows_top_bar_frame(visual: &mut VisualTestContext) {
+    let viewport = visual.update(|window, _| window.viewport_size());
     let root = visual.debug_bounds(MAIN_ROOT_ID).expect("main root bounds");
     let top_bar = visual
         .debug_bounds(TOP_BAR_DRAG_ID)
@@ -350,7 +392,18 @@ fn spec08_a5_b9_window_uses_client_frame_and_app_top_bar_replaces_titlebar(
         .debug_bounds(MAXIMIZE_BUTTON_ID)
         .expect("maximize bounds");
     let close = visual.debug_bounds(CLOSE_BUTTON_ID).expect("close bounds");
-
+    assert_close("root origin x", root.origin.x.as_f32(), ZERO_PX);
+    assert_close("root origin y", root.origin.y.as_f32(), ZERO_PX);
+    assert_close(
+        "root width",
+        root.size.width.as_f32(),
+        viewport.width.as_f32(),
+    );
+    assert_close(
+        "root height",
+        root.size.height.as_f32(),
+        viewport.height.as_f32(),
+    );
     assert_close("top bar top", top_bar.origin.y.as_f32(), ZERO_PX);
     assert_close(
         "top bar height",
@@ -371,7 +424,23 @@ fn spec08_a5_b9_window_uses_client_frame_and_app_top_bar_replaces_titlebar(
     }
 }
 
+// Row 11 (08 A5, B9): client frame and app top bar replace the native titlebar.
+// Note: GPUI TestWindow::new defaults decorations to Server regardless of WindowOptions.
+#[gpui::test]
+fn spec08_a5_b9_window_uses_client_frame_and_app_top_bar_replaces_titlebar(
+    cx: &mut TestAppContext,
+) {
+    assert_client_frame_options();
+    let (_dir, _window, mut visual) =
+        open_window_for_system(cx, "client-frame", WindowSystem::Windows);
+    assert_windows_top_bar_frame(&mut visual);
+    drop(visual);
+    close_all_windows(cx);
+    assert_x11_decoration_toggle(cx);
+}
+
 // Row 16 (08 A11, B20): top bar draws letter tile, project name, separator and thread title.
+// Note: top_bar_text renders TOP_BAR_SEPARATOR as a plain div without an aria_label.
 #[gpui::test]
 fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut TestAppContext) {
     let (_dir, window, mut visual) =
@@ -400,7 +469,10 @@ fn spec08_a11_b20_top_bar_shows_project_tile_slash_and_thread_title(cx: &mut Tes
     assert!(tile.right().as_f32() <= project.origin.x.as_f32() + PIXEL_TOLERANCE);
     assert!(project.right().as_f32() < thread.origin.x.as_f32());
     // Separator text sits inside project_drag with one gap on each side.
-    assert!(project_drag.right().as_f32() - project.right().as_f32() > TWO_GAPS);
+    let separator_width = project_drag.right().as_f32() - project.right().as_f32() - TWO_GAPS;
+    let shaped_width = shaped_separator_width(&mut visual);
+    assert!(separator_width > ZERO_PX);
+    assert_close("top bar separator width", separator_width, shaped_width);
     assert!(project_drag.right().as_f32() <= thread.origin.x.as_f32() + PIXEL_TOLERANCE);
 
     let tree = support::a11y_tree(&mut visual);

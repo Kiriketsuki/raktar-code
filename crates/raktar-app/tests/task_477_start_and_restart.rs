@@ -3,506 +3,565 @@
 
 mod support;
 
+use std::ffi::OsStr;
 use std::fs;
-use std::io;
-use std::net::TcpListener;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyWindowHandle, AppContext, Background, Context, Quad, TestAppContext, VisualTestContext,
-    Window, rgb,
-};
-use raktar_app::environment_bindings::KeyboardBindings;
-use raktar_app::environment_data::EnvironmentViewData;
-use raktar_app::environment_parts::{EnvironmentParts, LocalAgentSettings};
+use gpui::{AnyWindowHandle, AppContext, Background, TestAppContext, VisualTestContext, rgb};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::{ErrorDialog, open_error_window_with_quit};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::local_connection::StartupNotice;
 use raktar_app::main_window::{
-    AppRuntime, MainWindow, install_quit_observer, open_main_window, reopen_main_window,
+    MainWindow, install_quit_observer, open_main_window, reopen_main_window, start_app,
 };
+use raktar_app::port_scan::DEFAULT_PORT;
 use raktar_app::preferences::DevicePreferences;
-use raktar_app::route_view::CatalogData;
-use raktar_app::server_binary::find_server_binary;
-use raktar_app::shell_runner::{ShellEvent, ShellHandle};
-use raktar_app::storage::{FileStateStore, PREFERENCES_FILE};
-use raktar_app::supervision::{
-    FAILED_START_LIMIT, StartupFailureKind, SupervisionEffect, SupervisionState,
-};
+use raktar_app::server_binary::{SERVER_BINARY_ENV, find_server_binary};
+use raktar_app::shell_connection::LocalConnectionShell;
+use raktar_app::shell_runner::ShellHandle;
+use raktar_app::storage::{APP_FOLDER_NAME, PREFERENCES_FILE, app_data_dir};
+use raktar_app::supervision::{StartupFailureKind, SupervisionEffect, SupervisionState};
 use raktar_app::texts;
-use raktar_app::theme::{APP_ICON_SIZE, Theme, WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH};
-use raktar_app::welcome_gate_model::LocalSettingsState;
+use raktar_app::theme::{
+    APP_ICON_SIZE, TOP_BAR_HEIGHT, Theme, WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
+};
+use raktar_app::welcome_gate_texts;
 use raktar_app::welcome_gate_view::{WELCOME_GATE_ID, WELCOME_RECOVERY_ID};
-use raktar_app::window_placement::{Placement, PlacementTracker};
-use raktar_client::CatalogPhase;
-use serde_json::{Value, json};
+use raktar_client::ConnectionState;
+use serde_json::Value;
+use support::composer::with_main_view;
+use support::real_server::TempHome;
 
+const CHILD_ROLE_ENV: &str = "RAKTAR_TASK477_START_ROLE";
+const CHILD_HOME_ENV: &str = "RAKTAR_TASK477_START_HOME";
+const LOCALAPPDATA_ENV: &str = "LOCALAPPDATA";
+const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
+const RUST_BACKTRACE_ENV: &str = "RUST_BACKTRACE";
+const ROLE_UNWRITABLE: &str = "unwritable-failure";
+const ROLE_DEFAULTS: &str = "defaults-welcome";
+const UNWRITABLE_TEST: &str =
+    "spec03_a20_01_e8_unwritable_state_shows_startup_failure_and_recovers";
+const DEFAULTS_TEST: &str = "spec07_a24_no_saved_settings_starts_with_defaults_and_welcome_gate";
+const PROBE_EXE_STEM: &str = "launcher_probe_server";
+const PROBE_EXIT_DIR: &str = "probe-exit-after-ready";
 const STATE_DB_FILE: &str = "state.db";
 const STATE_DB_WAL_FILE: &str = "state.db-wal";
 const STATE_DB_SHM_FILE: &str = "state.db-shm";
-const IDENTITY_FILE: &str = "environment-identity";
-const LOOPBACK_HOST: &str = "127.0.0.1";
-const TEST_ENV_ID: &str = "env-task-477";
+const LOOPBACK: &str = "127.0.0.1";
+const APP_ICON_ID: &str = "app-icon";
+const MAIN_VIEW_NAME: &str = "raktar_app::main_window::MainWindow";
 const IMAGE_ROLE: &str = "Image";
-const FATAL_STARTUP_TEXT: &str = "fatal startup refusal";
-const PIXEL_TOLERANCE: f32 = 1.0;
-const SINGLE_WINDOW_COUNT: usize = 1;
-const ZERO_RADIUS: f32 = 0.0;
-const SERVER_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const ZERO_TIME: Duration = Duration::ZERO;
+const FATAL_TEXT: &str = "fatal startup refusal";
+const CARD_PATH: &str = "/v1/environment/card";
+const HTTP_OK: &str = "HTTP/1.1 200 OK";
+const PIXEL_TOL: f32 = 1.0;
+const CENTER_TOL: f32 = 2.0;
+const HALF: f32 = 2.0;
+const ONE: usize = 1;
+const ZERO_F: f32 = 0.0;
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_STEP: Duration = Duration::from_millis(20);
+const ZERO: Duration = Duration::ZERO;
 
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 static LAUNCHER_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_launcher() -> MutexGuard<'static, ()> {
-    LAUNCHER_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    LAUNCHER_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-struct TempHome {
-    path: PathBuf,
-}
-
-impl TempHome {
-    fn new(name: &str) -> Self {
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "raktar-app-task477-{name}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp home");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempHome {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-struct ReadOnlyAccess {
-    path: PathBuf,
-    original: fs::Permissions,
-}
+struct ReadOnlyAccess(PathBuf, fs::Permissions);
 
 impl ReadOnlyAccess {
     fn take(path: &Path) -> Self {
-        let original = take_write_access(path);
-        Self {
-            path: path.to_path_buf(),
-            original,
-        }
+        let orig = fs::metadata(path).expect("metadata").permissions();
+        set_readonly(path, &orig);
+        Self(path.to_path_buf(), orig)
     }
-
     fn restore(&self) {
-        fs::set_permissions(&self.path, self.original.clone()).expect("restore file permissions");
+        fs::set_permissions(&self.0, self.1.clone()).expect("restore permissions");
     }
 }
 
 impl Drop for ReadOnlyAccess {
     fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.path, self.original.clone());
+        if let Err(err) = fs::set_permissions(&self.0, self.1.clone())
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            // Best-effort restore must not mask a test panic during unwind.
+            eprintln!("could not restore permissions: {err}");
+        }
     }
 }
 
 #[cfg(unix)]
-fn take_write_access(path: &Path) -> fs::Permissions {
+fn set_readonly(path: &Path, orig: &fs::Permissions) {
     use std::os::unix::fs::PermissionsExt;
     const WRITE_BITS: u32 = 0o222;
-    let original = fs::metadata(path)
-        .expect("read file metadata")
-        .permissions();
-    let mode = original.mode() & !WRITE_BITS;
+    let mode = orig.mode() & !WRITE_BITS;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("clear write bits");
-    original
 }
 
 #[cfg(not(unix))]
-fn take_write_access(path: &Path) -> fs::Permissions {
-    let original = fs::metadata(path)
-        .expect("read file metadata")
-        .permissions();
-    let mut readonly = original.clone();
-    readonly.set_readonly(true);
-    fs::set_permissions(path, readonly).expect("set read-only attribute");
-    original
+fn set_readonly(path: &Path, orig: &fs::Permissions) {
+    let mut ro = orig.clone();
+    ro.set_readonly(true);
+    fs::set_permissions(path, ro).expect("set read-only");
 }
 
 fn remove_if_exists(path: &Path) {
     match fs::remove_file(path) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => panic!("failed to remove {}: {error}", path.display()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => panic!("failed to remove {}: {err}", path.display()),
     }
 }
 
-fn default_placement() -> Placement {
-    Placement {
-        x: 0,
-        y: 0,
-        width: WINDOW_DEFAULT_WIDTH,
-        height: WINDOW_DEFAULT_HEIGHT,
-        maximized: false,
+fn spawn_child(test: &str, role: &str, envs: &[(&str, &OsStr)]) {
+    let mut cmd = Command::new(std::env::current_exe().expect("current test exe"));
+    cmd.args(["--exact", test])
+        .env(CHILD_ROLE_ENV, role)
+        .env(RUST_BACKTRACE_ENV, "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn test child");
+    let out_t = child.stdout.take().map(read_pipe);
+    let err_t = child.stderr.take().map(read_pipe);
+    let status = wait_child(&mut child, role);
+    let out = out_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    let err = err_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    assert!(status.success(), "{role}: {status}\n{out}\n{err}");
+}
+
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut s = String::new();
+        if let Err(err) = pipe.read_to_string(&mut s) {
+            // Preserve the read error so a failed child keeps diagnostic context.
+            s.push_str(&format!("\n<pipe read error: {err}>"));
+        }
+        s
+    })
+}
+
+fn wait_child(child: &mut Child, label: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + CHILD_TIMEOUT;
+    loop {
+        if let Some(status) = child.try_wait().expect("try wait child") {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            if let Err(err) = child.kill() {
+                eprintln!("could not kill timed out {label}: {err}");
+            }
+            if let Err(err) = child.wait() {
+                eprintln!("could not wait for timed out {label}: {err}");
+            }
+            panic!("timed out waiting for {label}");
+        }
+        thread::sleep(POLL_STEP);
     }
 }
 
-fn real_launcher(home: &Path) -> LocalServerLauncher {
-    let binary = find_server_binary().expect("find real server binary");
-    LocalServerLauncher::with_binary(LauncherConfig::new(home.to_path_buf()), binary)
+fn launcher_with(home: &Path, bin: PathBuf) -> LocalServerLauncher {
+    LocalServerLauncher::with_binary(LauncherConfig::new(home.to_path_buf()), bin)
         .expect("create launcher")
 }
 
-fn wait_for_running(launcher: &mut LocalServerLauncher, sim_now: Duration) {
-    let deadline = Instant::now() + SERVER_WAIT_TIMEOUT;
-    loop {
-        launcher.step(sim_now).expect("launcher step");
-        if matches!(launcher.state(), SupervisionState::Running) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for running server, state {:?}",
-            launcher.state()
-        );
-        thread::sleep(POLL_INTERVAL);
-    }
+fn real_launcher(home: &Path) -> LocalServerLauncher {
+    launcher_with(home, find_server_binary().expect("find server binary"))
 }
 
-fn wait_for_restart_wait(
-    launcher: &mut LocalServerLauncher,
-    sim_now: Duration,
-) -> (Duration, Vec<SupervisionEffect>) {
-    let deadline = Instant::now() + SERVER_WAIT_TIMEOUT;
-    let mut effects = Vec::new();
-    loop {
-        effects.extend(launcher.step(sim_now).expect("launcher step"));
-        if let SupervisionState::RestartWaiting { retry_at, .. } = launcher.state()
-            && launcher.selected_port().is_none()
-        {
-            return (*retry_at, effects);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for child exit, state {:?}",
-            launcher.state()
-        );
-        thread::sleep(POLL_INTERVAL);
-    }
+fn probe_bin() -> PathBuf {
+    let server = find_server_binary().expect("find server binary");
+    let exe = format!("{PROBE_EXE_STEM}{}", std::env::consts::EXE_SUFFIX);
+    let probe = server.parent().expect("profile").join("examples").join(exe);
+    assert!(probe.is_file(), "missing probe {}", probe.display());
+    probe
 }
 
-fn run_repeated_early_exits(
-    launcher: &mut LocalServerLauncher,
-) -> (Duration, Vec<SupervisionEffect>) {
-    let mut sim_now = ZERO_TIME;
-    let mut all_effects = launcher.start(sim_now).expect("start launcher");
-    for attempt in 0..FAILED_START_LIMIT {
-        let (retry_at, step_effects) = wait_for_restart_wait(launcher, sim_now);
-        all_effects.extend(step_effects);
-        sim_now = retry_at;
-        if attempt + 1 < FAILED_START_LIMIT {
-            all_effects.extend(launcher.step(sim_now).expect("retry launch step"));
-        }
-    }
-    (sim_now, all_effects)
-}
-
-fn with_main_view<R>(
-    visual: &mut VisualTestContext,
-    window: AnyWindowHandle,
-    change: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) -> R,
-) -> R {
-    visual
-        .update_window(window, |root, window, cx| {
-            let view = root
-                .downcast::<MainWindow>()
-                .map_err(|_| ())
-                .expect("main window view");
-            view.update(cx, |view, cx| change(view, window, cx))
-        })
-        .expect("update main window")
-}
-
-fn open_plain_main_window(
+fn open_window_with(
     cx: &mut TestAppContext,
     home: &Path,
-    preferences: Option<DevicePreferences>,
+    shell: ShellHandle,
 ) -> (AnyWindowHandle, VisualTestContext) {
-    let store = FileStateStore::new(home);
-    cx.update(|app| {
-        if let Some(prefs) = preferences {
-            app.set_global(prefs);
-        }
-        app.set_global(AppRuntime::new(
-            None::<ShellHandle>,
-            PlacementTracker::new(default_placement()),
-            Some(store),
-            Instant::now(),
-        ));
-        open_main_window(app);
-    });
+    let (w, h) = (WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT);
+    support::install_shell_runtime(cx, home, w, h, shell);
+    cx.update(install_quit_observer);
+    cx.update(open_main_window);
     cx.run_until_parked();
-    let window = cx.windows()[0];
+    let window = assert_single_main(cx);
     let mut visual = VisualTestContext::from_window(window, cx);
     support::draw(&mut visual);
     (window, visual)
 }
 
-fn empty_catalog() -> CatalogData {
-    CatalogData {
-        phase: CatalogPhase::Live,
-        projects: Vec::new().into(),
-        threads: Vec::new().into(),
+fn open_real_window(
+    cx: &mut TestAppContext,
+    home: &Path,
+) -> (AnyWindowHandle, VisualTestContext, Instant) {
+    let mut shell = LocalConnectionShell::new(real_launcher(home));
+    shell.start(ZERO).expect("start local shell");
+    let started = Instant::now();
+    let handle = ShellHandle::spawn(shell, started).expect("spawn shell worker");
+    let (window, visual) = open_window_with(cx, home, handle);
+    (window, visual, started)
+}
+
+fn assert_single_main(cx: &mut TestAppContext) -> AnyWindowHandle {
+    assert_eq!(cx.windows().len(), ONE);
+    let w = cx.windows()[0];
+    assert!(w.downcast::<MainWindow>().is_some() && w.downcast::<ErrorDialog>().is_none());
+    w
+}
+
+fn wait_until(
+    visual: &mut VisualTestContext,
+    window: AnyWindowHandle,
+    started: Instant,
+    label: &str,
+    mut done: impl FnMut(&mut VisualTestContext, bool) -> bool,
+) {
+    loop {
+        let ok = with_main_view(visual, window, |view, _, cx| {
+            view.poll_at(started.elapsed(), cx);
+            let conn = view.connection_view();
+            conn.state == ConnectionState::Connected && conn.startup_notice.is_none()
+        });
+        support::draw(visual);
+        visual.update(|_, app| {
+            assert_eq!(app.windows().len(), ONE);
+            let w = app.windows()[0];
+            assert!(w.downcast::<MainWindow>().is_some() && w.downcast::<ErrorDialog>().is_none());
+        });
+        if done(visual, ok) {
+            return;
+        }
+        assert!(started.elapsed() < WAIT_TIMEOUT, "timed out: {label}");
+        thread::sleep(POLL_STEP);
     }
 }
 
-fn ready_environment_data() -> EnvironmentViewData {
-    let agent = LocalAgentSettings {
-        provider_id: "local-acp".to_string(),
-        enabled: true,
-        display_name: Some("Agent".to_string()),
-        executable: String::new(),
-        arguments: Vec::new(),
-        environment_variables: Vec::new(),
-    };
-    let parts = EnvironmentParts {
-        environment_profile: Arc::new(json!({
-            "environment_identity": TEST_ENV_ID,
-            "display_name": "Workstation",
-            "platform": {"os": "windows", "architecture": "x86_64"},
-            "server_version": "0.1.0",
-            "protocol_version": 1
-        })),
-        server_settings: Arc::new(json!({"display_name": "Workstation"})),
-        keyboard_bindings: Arc::new(KeyboardBindings {
-            effective: Vec::new(),
-            problems: Vec::new(),
-        }),
-        provider_records: Arc::new(json!([{
-            "provider_id": "local-acp",
-            "status": "ready",
-            "found": true,
-            "version": "1.0.0",
-            "sign_in_status": "unknown",
-            "message": "Ready",
-            "checked_at": "2027-01-01T00:00:00Z",
-            "models": [{"id": "default", "name": "Default", "default_flag": true}]
-        }])),
-        local_agent_settings: Arc::new(vec![agent]),
-        startup_report: Arc::new(Some(json!({
-            "start_folder": "/work",
-            "start_folder_name": "work"
-        }))),
-    };
-    EnvironmentViewData::Live(Arc::new(parts))
+fn wait_running(launcher: &mut LocalServerLauncher, now: Duration) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while !matches!(launcher.state(), SupervisionState::Running) {
+        assert!(
+            Instant::now() < deadline,
+            "wait running: {:?}",
+            launcher.state()
+        );
+        launcher.step(now).expect("step");
+        thread::sleep(POLL_STEP);
+    }
 }
 
-fn has_image_role_with_label(tree_json: &str, expected_label: &str) -> bool {
-    let parsed: Value = serde_json::from_str(tree_json).expect("valid a11y tree json");
-    parsed
-        .get("nodes")
-        .and_then(Value::as_object)
+fn wait_restart(launcher: &mut LocalServerLauncher, now: Duration) -> Duration {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        launcher.step(now).expect("step");
+        if let SupervisionState::RestartWaiting { retry_at, .. } = launcher.state()
+            && launcher.selected_port().is_none()
+        {
+            return *retry_at;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "wait exit: {:?}",
+            launcher.state()
+        );
+        thread::sleep(POLL_STEP);
+    }
+}
+
+fn app_icon_matches(tree_json: &str) -> bool {
+    let parsed: Value = serde_json::from_str(tree_json).expect("valid a11y json");
+    let nodes = parsed.get("nodes").and_then(Value::as_object);
+    nodes
         .into_iter()
         .flat_map(serde_json::Map::values)
-        .any(|node| {
-            node.pointer("/aria/role").and_then(Value::as_str) == Some(IMAGE_ROLE)
-                && node.pointer("/aria/label").and_then(Value::as_str) == Some(expected_label)
+        .any(|n| {
+            let id = n.get("element_id").and_then(Value::as_str);
+            id.map(support::normalize_element_id) == Some(APP_ICON_ID)
+                && n.pointer("/aria/role").and_then(Value::as_str) == Some(IMAGE_ROLE)
+                && n.pointer("/aria/label").and_then(Value::as_str) == Some(texts::APP_ICON_LABEL)
+                && n.get("view").and_then(Value::as_str) == Some(MAIN_VIEW_NAME)
         })
 }
 
-fn is_rounded_icon_quad(quad: &Quad, scale_factor: f32, expected_bg: Background) -> bool {
-    let width = quad.bounds.size.width.as_f32() / scale_factor;
-    let height = quad.bounds.size.height.as_f32() / scale_factor;
-    let size_matches = (width - APP_ICON_SIZE).abs() <= PIXEL_TOLERANCE
-        && (height - APP_ICON_SIZE).abs() <= PIXEL_TOLERANCE;
-    let rounded = quad.corner_radii.top_left.as_f32() > ZERO_RADIUS;
-    size_matches && rounded && quad.background == expected_bg
+fn icon_quads(visual: &mut VisualTestContext, bg: Background) -> Vec<(f32, f32, f32, f32)> {
+    let (quads, scale) = visual.update(|w, _| (w.painted_quads(), w.scale_factor()));
+    quads
+        .iter()
+        .filter_map(|q| {
+            let (x, y) = (
+                q.bounds.origin.x.as_f32() / scale,
+                q.bounds.origin.y.as_f32() / scale,
+            );
+            let (w, h) = (
+                q.bounds.size.width.as_f32() / scale,
+                q.bounds.size.height.as_f32() / scale,
+            );
+            let sized =
+                (w - APP_ICON_SIZE).abs() <= PIXEL_TOL && (h - APP_ICON_SIZE).abs() <= PIXEL_TOL;
+            let rounded = q.corner_radii.top_left.as_f32() > ZERO_F;
+            (sized && rounded && q.background == bg).then_some((x, y, w, h))
+        })
+        .collect()
 }
 
 fn close_all_windows(cx: &mut TestAppContext) {
     for window in cx.windows() {
         let mut visual = VisualTestContext::from_window(window, cx);
         assert!(visual.simulate_close(), "window should allow close");
-        visual.update(|window, _| window.remove_window());
+        visual.update(|w, _| w.remove_window());
         visual.run_until_parked();
         drop(visual);
     }
 }
 
-fn bind_occupied_port(port: u16) -> Option<TcpListener> {
-    match TcpListener::bind((LOOPBACK_HOST, port)) {
-        Ok(listener) => Some(listener),
-        Err(error) if error.kind() == io::ErrorKind::AddrInUse => None,
-        Err(error) => panic!("failed to bind occupied port {port}: {error}"),
+fn bind_port(port: u16) -> Option<TcpListener> {
+    match TcpListener::bind((LOOPBACK, port)) {
+        Ok(l) => Some(l),
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => None,
+        Err(e) => panic!("bind port {port}: {e}"),
     }
+}
+
+fn check_port(launcher: &LocalServerLauncher, port: u16) {
+    for earlier in DEFAULT_PORT..port {
+        match TcpListener::bind((LOOPBACK, earlier)) {
+            Ok(_) => panic!("port {earlier} in {DEFAULT_PORT}..{port} was free"),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
+            Err(e) => panic!("bind error on port {earlier}: {e}"),
+        }
+    }
+    assert_eq!(
+        launcher.local_address(),
+        Some(format!("http://{LOOPBACK}:{port}").as_str())
+    );
+}
+
+fn check_card_ok(port: u16) {
+    let mut s = TcpStream::connect((LOOPBACK, port)).expect("connect real server");
+    s.set_read_timeout(Some(HTTP_TIMEOUT))
+        .expect("read timeout");
+    s.set_write_timeout(Some(HTTP_TIMEOUT))
+        .expect("write timeout");
+    let req =
+        format!("GET {CARD_PATH} HTTP/1.1\r\nHost: {LOOPBACK}:{port}\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).expect("write request");
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).expect("read reply");
+    let first = reply.lines().next().unwrap_or("");
+    assert!(first.starts_with(HTTP_OK), "got {first:?}");
 }
 
 // Row 6 (03 A20, 01 E8): unwritable database reports repeated early exit and recovers.
 #[gpui::test]
 fn spec03_a20_01_e8_unwritable_state_shows_startup_failure_and_recovers(cx: &mut TestAppContext) {
+    let failure = StartupNotice::Failure(StartupFailureKind::RepeatedEarlyExit).message();
+    if std::env::var(CHILD_ROLE_ENV).ok().as_deref() == Some(ROLE_UNWRITABLE) {
+        let home = PathBuf::from(std::env::var_os(CHILD_HOME_ENV).expect("child home"));
+        let (window, mut visual, started) = open_real_window(cx, &home);
+        wait_until(&mut visual, window, started, failure, |v, _| {
+            support::a11y_tree(v).contains(failure)
+        });
+        drop(visual);
+        return cx.update(|app| app.shutdown());
+    }
     let _guard = lock_launcher();
     let home = TempHome::new("unwritable-state");
     let mut launcher = real_launcher(home.path());
-    launcher.start(ZERO_TIME).expect("initial start");
-    wait_for_running(&mut launcher, ZERO_TIME);
-    launcher.quit(ZERO_TIME).expect("initial quit");
-
-    let db_path = home.path().join(STATE_DB_FILE);
-    assert!(db_path.is_file(), "initial start must create state.db");
+    launcher.start(ZERO).expect("initial start");
+    wait_running(&mut launcher, ZERO);
+    launcher.quit(ZERO).expect("initial quit");
+    let db = home.path().join(STATE_DB_FILE);
+    assert!(db.is_file(), "initial start must create state.db");
     remove_if_exists(&home.path().join(STATE_DB_WAL_FILE));
     remove_if_exists(&home.path().join(STATE_DB_SHM_FILE));
-    let readonly = ReadOnlyAccess::take(&db_path);
-
-    let (sim_now, effects) = run_repeated_early_exits(&mut launcher);
-    let failure_effect =
-        SupervisionEffect::ReportStartupFailure(StartupFailureKind::RepeatedEarlyExit);
-    assert!(effects.contains(&failure_effect), "effects: {effects:?}");
-
-    let (window, mut visual) = open_plain_main_window(cx, home.path(), None);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(ShellEvent::Effects(effects), sim_now, cx);
-        view.poll_at(sim_now, cx);
-    });
-    support::draw(&mut visual);
-    assert_eq!(cx.windows().len(), SINGLE_WINDOW_COUNT);
-    assert!(window.downcast::<MainWindow>().is_some());
-    assert!(window.downcast::<ErrorDialog>().is_none());
-    let expected_text = StartupNotice::Failure(StartupFailureKind::RepeatedEarlyExit).message();
-    let tree = support::a11y_tree(&mut visual);
-    assert!(
-        tree.contains(expected_text),
-        "missing {expected_text:?} in {tree}"
+    let ro = ReadOnlyAccess::take(&db);
+    spawn_child(
+        UNWRITABLE_TEST,
+        ROLE_UNWRITABLE,
+        &[(CHILD_HOME_ENV, home.path().as_os_str())],
     );
+    ro.restore();
+    let (window, mut visual, started) = open_real_window(cx, home.path());
+    wait_until(&mut visual, window, started, "recovery", |v, ok| {
+        ok && !support::a11y_tree(v).contains(failure)
+    });
     drop(visual);
-
-    launcher.quit(sim_now).expect("quit failing launcher");
-    readonly.restore();
-    launcher.start(ZERO_TIME).expect("recovery start");
-    wait_for_running(&mut launcher, ZERO_TIME);
-    assert_eq!(launcher.state(), &SupervisionState::Running);
-    launcher.quit(ZERO_TIME).expect("recovery quit");
+    cx.update(|app| app.shutdown());
 }
 
 // Row 7 (07 A24): missing device-preferences.json uses defaults and opens the welcome gate.
 #[gpui::test]
 fn spec07_a24_no_saved_settings_starts_with_defaults_and_welcome_gate(cx: &mut TestAppContext) {
+    if std::env::var(CHILD_ROLE_ENV).ok().as_deref() == Some(ROLE_DEFAULTS) {
+        return run_defaults_child(cx);
+    }
+    let _guard = lock_launcher();
     let home = TempHome::new("defaults-welcome");
-    let prefs_path = home.path().join(PREFERENCES_FILE);
-    assert!(!prefs_path.exists());
-    let loaded = FileStateStore::new(home.path())
-        .read_preferences_checked()
-        .expect("missing preferences file returns defaults");
-    assert_eq!(loaded, DevicePreferences::defaults());
-
-    let (window, mut visual) = open_plain_main_window(cx, home.path(), Some(loaded));
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.apply_shell_event(support::connected_snapshot(TEST_ENV_ID), ZERO_TIME, cx);
-        view.apply_catalog_data(empty_catalog(), cx);
-        view.apply_shell_event(
-            ShellEvent::Environment(ready_environment_data()),
-            ZERO_TIME,
-            cx,
-        );
-        view.poll_at(ZERO_TIME, cx);
-    });
-    support::draw(&mut visual);
-
-    let active_prefs = cx.update(|app| *app.global::<DevicePreferences>());
-    assert_eq!(active_prefs, DevicePreferences::defaults());
-    let settings_state = with_main_view(&mut visual, window, |view, _window, _cx| {
-        view.welcome_local_settings_state()
-    });
-    assert_eq!(settings_state, LocalSettingsState::Ready);
-    assert!(visual.debug_bounds(WELCOME_GATE_ID).is_some());
-    assert!(visual.debug_bounds(WELCOME_RECOVERY_ID).is_none());
-    assert!(!prefs_path.exists());
+    let prefs = home.path().join(APP_FOLDER_NAME).join(PREFERENCES_FILE);
+    assert!(!prefs.exists());
+    let bin = find_server_binary().expect("find server binary");
+    spawn_child(
+        DEFAULTS_TEST,
+        ROLE_DEFAULTS,
+        &[
+            (LOCALAPPDATA_ENV, home.path().as_os_str()),
+            (XDG_DATA_HOME_ENV, home.path().as_os_str()),
+            (SERVER_BINARY_ENV, bin.as_os_str()),
+        ],
+    );
+    assert!(!prefs.exists());
 }
 
-// Row 10 (08 A1, B4): boot screen exposes the app icon image role and rounded accent quad.
-#[gpui::test]
-fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role(cx: &mut TestAppContext) {
-    let home = TempHome::new("boot-icon");
-    let shell = support::spawn_unstarted_worker(home.path());
-    support::install_shell_runtime(
-        cx,
-        home.path(),
-        WINDOW_DEFAULT_WIDTH,
-        WINDOW_DEFAULT_HEIGHT,
-        shell,
-    );
-    cx.update(install_quit_observer);
-    cx.update(open_main_window);
+fn run_defaults_child(cx: &mut TestAppContext) {
+    let prefs = app_data_dir().expect("data dir").join(PREFERENCES_FILE);
+    assert!(!prefs.exists());
+    let started = Instant::now();
+    cx.update(start_app);
     cx.run_until_parked();
-
-    let window = cx.windows()[0];
+    let window = assert_single_main(cx);
     let mut visual = VisualTestContext::from_window(window, cx);
-    with_main_view(&mut visual, window, |view, _window, cx| {
-        view.poll_at(ZERO_TIME, cx);
+    wait_until(&mut visual, window, started, "welcome gate", |v, _| {
+        v.debug_bounds(WELCOME_GATE_ID).is_some()
     });
-    support::draw(&mut visual);
-
+    let active = cx.update(|app| *app.global::<DevicePreferences>());
+    assert_eq!(active, DevicePreferences::defaults());
+    let gate = visual.debug_bounds(WELCOME_GATE_ID).expect("gate bounds");
+    assert!(gate.size.width.as_f32() > ZERO_F && gate.size.height.as_f32() > ZERO_F);
+    assert!(visual.debug_bounds(WELCOME_RECOVERY_ID).is_none());
     let tree = support::a11y_tree(&mut visual);
-    assert!(
-        has_image_role_with_label(&tree, texts::APP_ICON_LABEL),
-        "boot tree missing Image role labeled {:?}: {tree}",
-        texts::APP_ICON_LABEL
-    );
-    let theme = cx.update(|app| {
-        app.try_global::<Theme>()
-            .copied()
-            .unwrap_or_else(Theme::light)
-    });
-    let expected_bg = Background::from(rgb(theme.palette.accent));
-    let (quads, scale_factor) = visual.update(|window, _| {
-        let scale = window.scale_factor();
-        (window.painted_quads(), scale)
-    });
-    assert!(
-        quads
-            .iter()
-            .any(|quad| is_rounded_icon_quad(quad, scale_factor, expected_bg)),
-        "expected rounded {APP_ICON_SIZE}x{APP_ICON_SIZE} accent quad on boot screen"
-    );
+    assert!(tree.contains(welcome_gate_texts::HEADLINE));
+    assert!(tree.contains(welcome_gate_texts::START_PRIMARY_ARIA_LABEL));
+    assert!(!tree.contains(welcome_gate_texts::SETTINGS_RECOVERY_HEADING));
+    assert!(!tree.contains(texts::ERROR_HEADING));
+    assert!(!prefs.exists());
     drop(visual);
     cx.update(|app| app.shutdown());
 }
 
-// Row 18 (01 A15): restart picks a new free port when the previous port is occupied.
+// Row 10 (08 A1, B4): boot screen exposes the app icon image role and rounded accent quad.
+// Note: app_icon has no debug_selector and renders APP_ICON_MARK without an a11y node.
+#[gpui::test]
+fn spec08_a1_b4_boot_screen_draws_app_icon_quad_and_image_role(cx: &mut TestAppContext) {
+    let home = TempHome::new("boot-icon");
+    let shell = support::spawn_unstarted_worker(home.path());
+    let (window, mut visual) = open_window_with(cx, home.path(), shell);
+    with_main_view(&mut visual, window, |view, _, cx| view.poll_at(ZERO, cx));
+    support::draw(&mut visual);
+    let tree = support::a11y_tree(&mut visual);
+    assert!(app_icon_matches(&tree), "missing app-icon: {tree}");
+    let light = Background::from(rgb(Theme::light().palette.accent));
+    let dark = Background::from(rgb(Theme::dark().palette.accent));
+    let light_q = icon_quads(&mut visual, light);
+    assert_eq!(light_q.len(), ONE);
+    let (left, top, width, height) = light_q[0];
+    let vp = visual.update(|w, _| w.viewport_size());
+    assert!((left + width / HALF - vp.width.as_f32() / HALF).abs() <= CENTER_TOL);
+    assert!(top > TOP_BAR_HEIGHT && top + height < vp.height.as_f32());
+    cx.update(|app| {
+        app.set_global(Theme::dark());
+        app.refresh_windows();
+    });
+    support::draw(&mut visual);
+    let dark_q = icon_quads(&mut visual, dark);
+    assert_eq!(dark_q.len(), ONE);
+    assert!(icon_quads(&mut visual, light).is_empty());
+    assert!((dark_q[0].0 - left).abs() <= PIXEL_TOL && (dark_q[0].1 - top).abs() <= PIXEL_TOL);
+    drop(visual);
+    cx.update(|app| app.shutdown());
+}
+
+// Row 18 (01 A15, B17, B28): scan from DEFAULT_PORT, skip occupied, reuse freed earlier port.
 #[test]
-fn spec01_a15_restart_scans_for_new_free_port_when_previous_port_occupied() {
+fn spec01_a15_b17_b28_restart_scans_from_default_port_and_reuses_freed_port() {
     let _guard = lock_launcher();
-    let home = TempHome::new("restart-port-scan");
-    fs::create_dir(home.path().join(IDENTITY_FILE)).expect("block identity file");
-    let mut launcher = real_launcher(home.path());
-    let mut sim_now = ZERO_TIME;
-    launcher.start(sim_now).expect("start first launch");
-    let first_port = launcher.selected_port().expect("first selected port");
+    let probe_home = TempHome::new(PROBE_EXIT_DIR);
+    let mut default_guard = bind_port(DEFAULT_PORT);
+    let mut probe = launcher_with(probe_home.path(), probe_bin());
+    let mut now = ZERO;
+    probe.start(now).expect("start probe");
+    wait_running(&mut probe, now);
+    let p1 = probe.selected_port().expect("first port");
+    assert!(p1 >= DEFAULT_PORT && (default_guard.is_none() || p1 == DEFAULT_PORT + 1));
+    check_port(&probe, p1);
+    now = wait_restart(&mut probe, now);
+    let mut first_guard = bind_port(p1);
+    assert!(
+        probe
+            .step(now)
+            .expect("retry")
+            .contains(&SupervisionEffect::LaunchServer)
+    );
+    wait_running(&mut probe, now);
+    let p2 = probe.selected_port().expect("second port");
+    assert!(p2 > p1);
+    check_port(&probe, p2);
+    reuse_and_verify_real(
+        &mut probe,
+        &mut now,
+        p1,
+        p2,
+        &mut default_guard,
+        &mut first_guard,
+    );
+}
 
-    let (retry_at, _effects) = wait_for_restart_wait(&mut launcher, sim_now);
-    let occupied = bind_occupied_port(first_port);
-
-    sim_now = retry_at;
-    let retried = launcher.step(sim_now).expect("retry launch");
-    assert!(retried.contains(&SupervisionEffect::LaunchServer));
-    let second_port = launcher.selected_port().expect("second selected port");
-    assert_ne!(second_port, first_port);
-
-    launcher
-        .quit(sim_now + POLL_INTERVAL)
-        .expect("quit launcher");
-    drop(occupied);
+fn reuse_and_verify_real(
+    probe: &mut LocalServerLauncher,
+    now: &mut Duration,
+    p1: u16,
+    p2: u16,
+    default_guard: &mut Option<TcpListener>,
+    first_guard: &mut Option<TcpListener>,
+) {
+    *now = wait_restart(probe, *now);
+    let freed = if let Some(l) = default_guard.take() {
+        drop(l);
+        DEFAULT_PORT
+    } else if let Some(l) = first_guard.take() {
+        drop(l);
+        p1
+    } else {
+        panic!("expected a held port to release");
+    };
+    assert!(
+        probe
+            .step(*now)
+            .expect("reuse")
+            .contains(&SupervisionEffect::LaunchServer)
+    );
+    wait_running(probe, *now);
+    let p3 = probe.selected_port().expect("third port");
+    assert_eq!(p3, freed);
+    assert!(p3 < p2);
+    check_port(probe, p3);
+    probe.quit(*now + POLL_STEP).expect("quit probe");
+    drop(first_guard.take());
+    let real_home = TempHome::new("real-port-card");
+    let _real_default = bind_port(DEFAULT_PORT);
+    let mut real = real_launcher(real_home.path());
+    real.start(ZERO).expect("start real server");
+    wait_running(&mut real, ZERO);
+    let rp = real.selected_port().expect("real port");
+    check_port(&real, rp);
+    check_card_ok(rp);
+    real.quit(POLL_STEP).expect("quit real");
 }
 
 // Row 20 (08 A6, B12): reopen restores a closed main window and skips after fatal error.
@@ -511,36 +570,25 @@ fn spec08_a6_b12_reopen_main_window_reopens_after_close_and_skips_after_fatal(
     cx: &mut TestAppContext,
 ) {
     let home = TempHome::new("reopen-main");
-    let (_window, visual) = open_plain_main_window(cx, home.path(), None);
-    assert_eq!(cx.windows().len(), SINGLE_WINDOW_COUNT);
-    assert!(cx.windows()[0].downcast::<MainWindow>().is_some());
-
+    let shell = support::spawn_unstarted_worker(home.path());
+    let (_w, visual) = open_window_with(cx, home.path(), shell);
     cx.update(reopen_main_window);
     cx.run_until_parked();
-    assert_eq!(cx.windows().len(), SINGLE_WINDOW_COUNT);
+    assert_eq!(cx.windows().len(), ONE);
     drop(visual);
-
     close_all_windows(cx);
     assert!(cx.windows().is_empty());
-
     cx.update(reopen_main_window);
     cx.run_until_parked();
-    assert_eq!(cx.windows().len(), SINGLE_WINDOW_COUNT);
-    assert!(cx.windows()[0].downcast::<MainWindow>().is_some());
-
+    assert_single_main(cx);
     cx.update(|app| {
-        open_error_window_with_quit(
-            app,
-            ErrorOrigin::Startup,
-            FATAL_STARTUP_TEXT.to_string(),
-            Arc::new(|_| {}),
-        );
+        let quit = Arc::new(|_| {});
+        open_error_window_with_quit(app, ErrorOrigin::Startup, FATAL_TEXT.into(), quit);
     });
     cx.run_until_parked();
     close_all_windows(cx);
-    assert!(cx.windows().is_empty());
-
     cx.update(reopen_main_window);
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
+    cx.update(|app| app.shutdown());
 }

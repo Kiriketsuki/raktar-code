@@ -303,8 +303,7 @@ fn b57_second_start_passes_and_clears_activation_token() {
         "token:none"
     };
     assert_eq!(first.read_line(WAIT_LIMIT), expected);
-    let remaining = fs::read(home.path.join(second_start::SHOW_REQUEST_FILE)).unwrap_or_default();
-    assert!(remaining.is_empty(), "request file must be cleared");
+    assert_no_token_files(&home.path);
 }
 
 fn b57_second_start_answers_and_exits() {
@@ -352,11 +351,30 @@ fn b58_hung_app_shows_error_after_deadline() {
     let mut hung = TestChild::spawn(&home.path, "hung");
     assert_eq!(hung.read_line(WAIT_LIMIT), "hung");
     let hung_pid = hung.pid();
-    let mut second = TestChild::spawn(&home.path, "start");
+    let mut second =
+        TestChild::spawn_with_token(&home.path, "start", Some("timeout-wayland-token-750"));
     let line = second.read_line(LATE_WAIT_LIMIT);
     assert!(line.starts_with("timeout:"), "got {line}");
     assert!(line.contains(&hung_pid.to_string()), "{line}");
     assert!(line.contains(&HUNG_PORT.to_string()), "{line}");
+    assert!(second.wait_exit(WAIT_LIMIT).success());
+    assert_no_token_files(&home.path);
+}
+
+fn assert_no_token_files(home: &Path) {
+    assert!(
+        fs::symlink_metadata(home.join(second_start::SHOW_TOKEN_FILE)).is_err(),
+        "second-start.token must be gone"
+    );
+    let temp_prefix = format!("{}.", second_start::SHOW_TOKEN_FILE);
+    for entry in fs::read_dir(home).expect("read home").flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with(&temp_prefix),
+            "leftover temp token file {name}"
+        );
+    }
 }
 
 fn wait_for_lock_pid(home: &Path, process_id: u32, timeout: Duration) -> bool {

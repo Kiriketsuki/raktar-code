@@ -104,9 +104,9 @@ if ! run_wayland_walk_session "$APP_BIN"; then
 fi
 summary_add ''
 
-sway_trial_rc=0
-if ! run_sway_second_start_trial_session "$APP_BIN"; then
-    sway_trial_rc=1
+sway_second_start_rc=0
+if ! run_sway_second_start_session "$APP_BIN"; then
+    sway_second_start_rc=1
 fi
 summary_add ''
 
@@ -155,6 +155,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$sway_trial_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$token_leak_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_walk_rc" -ne 0 ] || [ "$wayland_walk_rc" -ne 0 ] || [ "$sway_second_start_rc" -ne 0 ] || [ "$scale_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$token_leak_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

@@ -21,11 +21,14 @@ use crate::store_probe::{
 };
 use crate::walk_lifecycle::{SecondStartVerdict, evaluate_second_start};
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale, expected_window_size};
-use crate::walk_second_start_trial::{
+use crate::walk_second_start::{
     LaunchProbe, TokenProbeScriptConfig, build_desktop_entry, build_token_probe_script,
-    check_thread_texts_cleared, parse_launch_probe,
+    check_activation_log_lines, check_cleared_clipboard_result, check_thread_texts_cleared,
+    parse_launch_probe,
 };
-use crate::walk_token_leak::{bytes_contain_subslice, scan_files_for_tokens};
+use crate::walk_token_leak::{
+    bytes_contain_subslice, collect_all_scan_files, load_captured_tokens, scan_files_for_tokens,
+};
 use crate::window_checks::LIGHT_PANEL;
 
 pub(crate) const DARK_INK: Rgb = Rgb {
@@ -513,5 +516,55 @@ fn thread_texts_clear_and_token_leak_scan_helpers() {
     let hits = scan_files_for_tokens(&[clean_file, dirty_file.clone()], &needles)
         .expect_err("expected leak hit");
     assert_eq!(hits, vec![dirty_file.display().to_string()]);
+
+    let token_dir = dir.join("captured-tokens");
+    let scan_dir = dir.join("out");
+    let state_home = dir
+        .join("work")
+        .join("wayland-walk")
+        .join("data")
+        .join("raktar-code");
+    std::fs::create_dir_all(&token_dir).expect("mkdir token_dir");
+    std::fs::create_dir_all(&scan_dir).expect("mkdir scan_dir");
+    std::fs::create_dir_all(&state_home).expect("mkdir state_home");
+    std::fs::write(token_dir.join("labwc.token"), b"only-labwc-token").expect("write labwc token");
+    let (loaded, missing) = load_captured_tokens(&token_dir);
+    assert_eq!(loaded, vec![b"only-labwc-token".to_vec()]);
+    assert_eq!(missing.len(), 1);
+    let req_file = state_home.join("second-start.token");
+    let fail_file = dir.join("work").join("failures.txt");
+    std::fs::write(&req_file, b"state-home-entry").expect("write state file");
+    std::fs::write(&fail_file, b"failure-entry").expect("write failures");
+    let collected = collect_all_scan_files(&scan_dir, &dir.join("work"), &token_dir);
+    assert!(collected.contains(&req_file));
+    assert!(collected.contains(&fail_file));
+
+    assert!(check_cleared_clipboard_result(Ok("sentinel".into()), "sentinel").is_ok());
+    assert!(check_cleared_clipboard_result(Ok(String::new()), "sentinel").is_ok());
+    assert!(check_cleared_clipboard_result(Ok("leftover".into()), "sentinel").is_err());
+    assert!(
+        check_cleared_clipboard_result(
+            Err("clipboard read failed: Nothing is copied".into()),
+            "sentinel"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_cleared_clipboard_result(
+            Err("clipboard read failed: no compositor".into()),
+            "sentinel"
+        )
+        .is_err()
+    );
+
+    let good_logs = vec![
+        "t1 event=second_start_show token=absent".to_string(),
+        "t2 event=second_start_show token=present".to_string(),
+        "t3 event=second_start_wayland_activate result=sent".to_string(),
+    ];
+    assert!(check_activation_log_lines(&good_logs).is_ok());
+    let mut bad_logs = good_logs;
+    bad_logs.push("t4 event=second_start_wayland_activate result=timed_out".to_string());
+    assert!(check_activation_log_lines(&bad_logs).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

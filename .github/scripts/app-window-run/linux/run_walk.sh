@@ -112,10 +112,10 @@ run_wayland_walk_session() {
     return "$rc"
 }
 
-run_sway_second_start_trial_session() {
+run_sway_second_start_session() {
     local app_bin="$1"
-    local wl_runtime="$WORK_ROOT/sway-trial-runtime"
-    local sway_conf="$WORK_ROOT/sway-trial.conf"
+    local wl_runtime="$WORK_ROOT/sway-second-start-runtime"
+    local sway_conf="$WORK_ROOT/sway-second-start.conf"
     local comp_rc=0 rc=0
 
     WAYLAND_SOCKET_NAME=''
@@ -131,12 +131,12 @@ run_sway_second_start_trial_session() {
         export XDG_RUNTIME_DIR="$wl_runtime" XDG_SESSION_TYPE='wayland'
         export WLR_BACKENDS='headless' WLR_LIBINPUT_NO_DEVICES='1' WLR_RENDERER='pixman'
         exec sway -c "$sway_conf" -d
-    ) >"$LOG_DIR/sway-trial-compositor.log" 2>&1 &
+    ) >"$LOG_DIR/sway-second-start-compositor.log" 2>&1 &
     ACTIVE_SWAY_PID=$!
 
     wayland_wait_for_compositor "$wl_runtime" "$ACTIVE_SWAY_PID" || comp_rc=$?
     if [ "$comp_rc" -ne 0 ]; then
-        failure_add "Sway second-start trial: headless sway did not start (rc=$comp_rc)."
+        failure_add "Sway second-start check: headless sway did not start (rc=$comp_rc)."
         cleanup_all
         return 1
     fi

@@ -19,9 +19,9 @@ mod tests_extra;
 mod walk_lifecycle;
 mod walk_open_points;
 mod walk_scale;
-mod walk_second_start_trial;
+mod walk_second_start;
 mod walk_steps;
-mod walk_sway_trial;
+mod walk_sway;
 mod walk_token_leak;
 
 use std::fs::{self, File};
@@ -33,7 +33,7 @@ use crate::backend::{BackendConfig, BackendKind, DisplayBackend};
 use crate::image::RgbImage;
 use crate::walk_scale::{ScaleConfig, run_scale_check};
 use crate::walk_steps::{WalkConfig, run_walk};
-use crate::walk_sway_trial::{SwayTrialConfig, run_sway_second_start_trial};
+use crate::walk_sway::{SwaySecondStartConfig, run_sway_second_start};
 use crate::walk_token_leak::{TokenLeakConfig, run_token_leak_check};
 
 const EXIT_OK: u8 = 0;
@@ -248,7 +248,7 @@ fn run_sway_second_start_cli(args: &[String]) -> u8 {
         eprintln!("missing required sway-second-start arguments");
         return EXIT_USAGE;
     };
-    let report = run_sway_second_start_trial(&SwayTrialConfig {
+    let report = run_sway_second_start(&SwaySecondStartConfig {
         backend: backend_from_flags(BackendKind::Wayland, &flags),
         app_bin,
         server_bin,

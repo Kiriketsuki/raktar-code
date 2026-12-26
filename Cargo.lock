@@ -4852,6 +4852,7 @@ name = "raktar-wayland"
 version = "0.1.0"
 dependencies = [
  "raw-window-handle",
+ "rustix",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

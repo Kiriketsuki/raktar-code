@@ -1,4 +1,4 @@
-//! Labwc Wayland second-start activation token trial and shared probe helpers (#750).
+//! Labwc Wayland second-start activation check and shared helpers (#750).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,6 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use raktar_app::second_start::SHOW_TOKEN_FILE;
 use serde_json::Value;
 
 use crate::backend::{BackendKind, DisplayBackend, Key, WindowInfo};
@@ -25,6 +26,7 @@ use crate::walk_token_leak::{CAPTURED_TOKENS_DIR_NAME, LABWC_TOKEN_FILE_NAME};
 pub const CONTROL_SETTLE: Duration = Duration::from_secs(2);
 pub const TOKEN_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const TOKEN_FOCUS_TIMEOUT: Duration = Duration::from_secs(5);
+const LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 const FUZZEL_MAP_TIMEOUT: Duration = Duration::from_secs(10);
 const FUZZEL_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 const FUZZEL_POPULATE_SETTLE: Duration = Duration::from_millis(500);
@@ -33,6 +35,7 @@ pub const POLL_STEP: Duration = Duration::from_millis(250);
 pub const WAYLAND_KEEP_TEXT: &str = "keep-wayland-text-750";
 const WAYLAND_CLIP_SENTINEL: &str = "cleared-before-750";
 const WAYLAND_EMPTY_SENTINEL: &str = "composer-empty-check-750";
+const WL_PASTE_EMPTY_TEXT: &str = "Nothing is copied";
 pub const LABWC_LAUNCH_SCRIPT_NAME: &str = "labwc-second-start.sh";
 const DESKTOP_ENTRY_FILE_NAME: &str = "raktar-code.desktop";
 const FUZZEL_ARGS: [&str; 7] = [
@@ -46,6 +49,7 @@ const FUZZEL_ARGS: [&str; 7] = [
 ];
 const EXPECTED_LOG_ABSENT: &str = "event=second_start_show token=absent";
 const EXPECTED_LOG_PRESENT: &str = "event=second_start_show token=present";
+const ACTIVATE_EVENT_TAG: &str = "event=second_start_wayland_activate";
 const EXPECTED_LOG_SENT: &str = "event=second_start_wayland_activate result=sent";
 
 pub struct TokenProbeScriptConfig<'a> {
@@ -162,6 +166,42 @@ pub fn check_thread_texts_cleared(raw: &str, forbidden: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Distinguish an empty clipboard from a real wl-paste failure after clearing the composer.
+pub fn check_cleared_clipboard_result(
+    res: Result<String, String>,
+    sentinel: &str,
+) -> Result<(), String> {
+    match res {
+        Ok(text) if text == sentinel || text.is_empty() => Ok(()),
+        Ok(other) => Err(format!(
+            "composer field not empty after clear (copied {} bytes)",
+            other.len()
+        )),
+        Err(err) if err.contains(WL_PASTE_EMPTY_TEXT) => Ok(()),
+        Err(err) => Err(format!("clipboard read error after clear: {err}")),
+    }
+}
+
+/// Validate collected second_start log lines: require expected markers and reject non-sent results.
+pub fn check_activation_log_lines(lines: &[String]) -> Result<(), Vec<String>> {
+    let mut problems = Vec::new();
+    for marker in [EXPECTED_LOG_ABSENT, EXPECTED_LOG_PRESENT, EXPECTED_LOG_SENT] {
+        if !lines.iter().any(|line| line.contains(marker)) {
+            problems.push(format!("missing expected marker: {marker}"));
+        }
+    }
+    for line in lines {
+        if line.contains(ACTIVATE_EVENT_TAG) && !line.contains(EXPECTED_LOG_SENT) {
+            problems.push(format!("unexpected activation result: {line}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
@@ -186,6 +226,91 @@ pub fn write_executable_script(path: &Path, content: &str) -> Result<(), String>
             .map_err(|e| format!("chmod {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+pub struct ControlSecondStart<'a> {
+    pub backend: &'a DisplayBackend,
+    pub app_bin: &'a Path,
+    pub data_home: &'a Path,
+    pub out_log: PathBuf,
+    pub err_log: PathBuf,
+    pub path_override: Option<&'a str>,
+    pub label: &'a str,
+}
+
+/// Run a second start without a token and wait for it to exit 0 cleanly.
+pub fn run_control_second_start(spec: ControlSecondStart<'_>, report: &mut WalkReport) -> bool {
+    let mut child = match spec.backend.spawn_app(
+        spec.app_bin,
+        spec.data_home,
+        &spec.out_log,
+        &spec.err_log,
+        spec.path_override,
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            report.fail(format!("{} control spawn failed: {e}", spec.label));
+            return false;
+        }
+    };
+    report.record_stdio_logs(spec.out_log, spec.err_log);
+    let pid = child.id();
+    let Some(status) = wait_child_bounded(&mut child, TOKEN_EXIT_TIMEOUT) else {
+        report.fail(format!("{} control timed out", spec.label));
+        cleanup_session_only(&mut child);
+        return false;
+    };
+    terminate_session_children(pid);
+    if !status.success() {
+        report.fail(format!("{} control exited {status}", spec.label));
+        return false;
+    }
+    true
+}
+
+/// Verify second-start.token and any second-start.token.* temp files are gone from state_home.
+pub fn verify_token_files_gone(state_home: &Path, label: &str, report: &mut WalkReport) {
+    let token_path = state_home.join(SHOW_TOKEN_FILE);
+    if fs::symlink_metadata(&token_path).is_ok() {
+        report.fail(format!("{label}: {SHOW_TOKEN_FILE} was left in state home"));
+    }
+    let temp_prefix = format!("{SHOW_TOKEN_FILE}.");
+    let Ok(entries) = fs::read_dir(state_home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with(&temp_prefix) {
+            report.fail(format!("{label}: leftover temp token file {name_str}"));
+        }
+    }
+}
+
+/// Poll a window until `ready` holds or `timeout` elapses, returning the last seen state.
+pub fn poll_window_until(
+    backend: &DisplayBackend,
+    pid: u32,
+    timeout: Duration,
+    ready: impl Fn(&WindowInfo) -> bool,
+) -> Option<WindowInfo> {
+    let deadline = Instant::now() + timeout;
+    let mut last = None;
+    while Instant::now() < deadline {
+        if !process_alive(pid) {
+            return last;
+        }
+        if let Ok(found) = backend.find_window(pid) {
+            if let Some(ref info) = found
+                && ready(info)
+            {
+                return found;
+            }
+            last = found;
+        }
+        thread::sleep(POLL_STEP);
+    }
+    last
 }
 
 /// Run Wayland (labwc) step 6b: type text, minimize, control without token, fuzzel with token.
@@ -251,32 +376,24 @@ fn prime_wayland_composer_text(
 fn run_labwc_control_step(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &mut WalkReport) {
     let out2 = env.log_dir.join(format!("{}-control-stdout.log", env.tag));
     let err2 = env.log_dir.join(format!("{}-control-stderr.log", env.tag));
-    let mut child2 = match cfg.backend.spawn_app(
-        &cfg.app_bin,
-        &env.data_home,
-        &out2,
-        &err2,
-        Some(&env.fake_path),
+    let label = format!("{} step 6b", env.tag);
+    if !run_control_second_start(
+        ControlSecondStart {
+            backend: &cfg.backend,
+            app_bin: &cfg.app_bin,
+            data_home: &env.data_home,
+            out_log: out2,
+            err_log: err2,
+            path_override: Some(&env.fake_path),
+            label: &label,
+        },
+        report,
     ) {
-        Ok(c) => c,
-        Err(e) => {
-            report.fail(format!("{} step 6b control spawn failed: {e}", env.tag));
-            return;
-        }
-    };
-    report.record_stdio_logs(out2, err2);
-    let pid2 = child2.id();
-    let Some(status) = wait_child_bounded(&mut child2, TOKEN_EXIT_TIMEOUT) else {
-        report.fail(format!("{} step 6b control timed out", env.tag));
-        cleanup_session_only(&mut child2);
-        return;
-    };
-    terminate_session_children(pid2);
-    if !status.success() {
-        report.fail(format!("{} step 6b control exited {status}", env.tag));
         return;
     }
-    let after = poll_window_until_front(&cfg.backend, pid1, CONTROL_SETTLE);
+    let after = poll_window_until(&cfg.backend, pid1, CONTROL_SETTLE, |info| {
+        info.focused && !info.minimized
+    });
     match after {
         Some(ref info) if info.minimized && !info.focused => report.note(format!(
             "- {} step 6b control (no token) passed: exited 0, window stayed minimized.",
@@ -287,6 +404,7 @@ fn run_labwc_control_step(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &m
             env.tag
         )),
     }
+    verify_token_files_gone(&env.state_home, "labwc control", report);
 }
 
 fn run_labwc_token_step(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &mut WalkReport) {
@@ -309,6 +427,7 @@ fn run_labwc_token_step(cfg: &WalkConfig, env: &WalkEnv, pid1: u32, report: &mut
         env.tag, probe.token_present, probe.exit_code
     ));
     finish_labwc_token_step(cfg, env, pid1, &probe, report);
+    verify_token_files_gone(&env.state_home, "labwc launcher", report);
 }
 
 fn trigger_labwc_fuzzel(
@@ -454,7 +573,9 @@ fn finish_labwc_token_step(
     probe: &LaunchProbe,
     report: &mut WalkReport,
 ) {
-    let final_win = poll_window_until_front(&cfg.backend, pid1, TOKEN_FOCUS_TIMEOUT);
+    let final_win = poll_window_until(&cfg.backend, pid1, TOKEN_FOCUS_TIMEOUT, |info| {
+        info.focused && !info.minimized
+    });
     let png = cfg
         .out_dir
         .join(format!("{}-step6-second-start.png", env.tag));
@@ -589,14 +710,7 @@ fn verify_composer_clipboard_empty(cfg: &WalkConfig, env: &WalkEnv, report: &mut
         .and_then(|()| copy_focused_composer_text(cfg))
         .and_then(|()| {
             thread::sleep(CLEAR_CLIP_SETTLE);
-            match cfg.backend.read_clipboard() {
-                Ok(text) if text == WAYLAND_EMPTY_SENTINEL || text.is_empty() => Ok(()),
-                Ok(other) => Err(format!(
-                    "composer field not empty after clear (copied {} bytes)",
-                    other.len()
-                )),
-                Err(_) => Ok(()),
-            }
+            check_cleared_clipboard_result(cfg.backend.read_clipboard(), WAYLAND_EMPTY_SENTINEL)
         });
     match field_empty {
         Ok(()) => report.note(format!(
@@ -620,55 +734,38 @@ pub fn wait_for_probe(token_file: &Path, exit_file: &Path) -> Result<LaunchProbe
     })
 }
 
-fn poll_window_until_front(
-    backend: &DisplayBackend,
-    pid: u32,
-    timeout: Duration,
-) -> Option<WindowInfo> {
-    let deadline = Instant::now() + timeout;
-    let mut last = None;
-    while Instant::now() < deadline {
-        if !process_alive(pid) {
-            return last;
-        }
-        if let Ok(found) = backend.find_window(pid) {
-            if let Some(ref info) = found
-                && info.focused
-                && !info.minimized
-            {
-                return found;
-            }
-            last = found;
-        }
-        thread::sleep(POLL_STEP);
+pub fn verify_activation_log_lines(logs_dir: &Path, label: &str, report: &mut WalkReport) {
+    let _ = wait_until("second_start activation logs", LOG_FLUSH_TIMEOUT, || {
+        let lines = read_activation_log_lines(logs_dir);
+        check_activation_log_lines(&lines).map_err(|errs| errs.join(", "))
+    });
+    let found = read_activation_log_lines(logs_dir);
+    for line in &found {
+        report.note(format!("- {label} app log: {line}"));
     }
-    last
+    if let Err(problems) = check_activation_log_lines(&found) {
+        for problem in problems {
+            report.fail(format!("{label} app log: {problem}"));
+        }
+    }
 }
 
-pub fn verify_activation_log_lines(logs_dir: &Path, label: &str, report: &mut WalkReport) {
+fn read_activation_log_lines(logs_dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    if let Ok(entries) = fs::read_dir(logs_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file()
-                && let Ok(text) = fs::read_to_string(&path)
-            {
-                for line in text.lines() {
-                    if line.contains("second_start_show")
-                        || line.contains("second_start_wayland_activate")
-                    {
-                        found.push(line.to_string());
-                    }
+    let Ok(entries) = fs::read_dir(logs_dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && let Ok(text) = fs::read_to_string(&path)
+        {
+            for line in text.lines() {
+                if line.contains("second_start_show") || line.contains(ACTIVATE_EVENT_TAG) {
+                    found.push(line.to_string());
                 }
             }
         }
     }
-    for line in &found {
-        report.note(format!("- {label} app log: {line}"));
-    }
-    for marker in [EXPECTED_LOG_ABSENT, EXPECTED_LOG_PRESENT, EXPECTED_LOG_SENT] {
-        if !found.iter().any(|line| line.contains(marker)) {
-            report.fail(format!("{label} app log missing expected marker: {marker}"));
-        }
-    }
+    found
 }

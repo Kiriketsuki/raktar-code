@@ -1,22 +1,19 @@
-//! Sway Wayland second-start activation token trial (#750).
+//! Sway Wayland second-start activation check (#750).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::backend::{DisplayBackend, WindowInfo};
-use crate::backend_proc::{
-    cleanup_failed_start, cleanup_session_only, terminate_session_children, wait_child_bounded,
-};
+use crate::backend_proc::{cleanup_failed_start, wait_child_bounded};
 use crate::walk_lifecycle::{
     capture_log_baseline, copy_server_logs_to, wait_server_ready, wait_until,
 };
-use crate::walk_second_start_trial::{
-    CONTROL_SETTLE, POLL_STEP, TOKEN_EXIT_TIMEOUT, TOKEN_FOCUS_TIMEOUT, TokenProbeScriptConfig,
-    build_token_probe_script, ensure_private_dir, verify_activation_log_lines, wait_for_probe,
-    write_executable_script,
+use crate::walk_second_start::{
+    CONTROL_SETTLE, ControlSecondStart, TOKEN_FOCUS_TIMEOUT, TokenProbeScriptConfig,
+    build_token_probe_script, ensure_private_dir, poll_window_until, run_control_second_start,
+    verify_activation_log_lines, verify_token_files_gone, wait_for_probe, write_executable_script,
 };
 use crate::walk_steps::WalkReport;
 use crate::walk_token_leak::{CAPTURED_TOKENS_DIR_NAME, SWAY_TOKEN_FILE_NAME};
@@ -25,7 +22,7 @@ const WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub struct SwayTrialConfig {
+pub struct SwaySecondStartConfig {
     pub backend: DisplayBackend,
     pub app_bin: PathBuf,
     pub server_bin: PathBuf,
@@ -33,17 +30,17 @@ pub struct SwayTrialConfig {
     pub work_dir: PathBuf,
 }
 
-/// Run the sway Wayland second-start trial with another focused window, control and swaymsg exec.
-pub fn run_sway_second_start_trial(cfg: &SwayTrialConfig) -> WalkReport {
+/// Run the sway Wayland second-start check with another focused window, control and swaymsg exec.
+pub fn run_sway_second_start(cfg: &SwaySecondStartConfig) -> WalkReport {
     let mut report = WalkReport::new();
-    report.note("## Wayland second-start token trial (sway)");
-    let root = cfg.work_dir.join("sway-trial");
+    report.note("## Wayland second-start check (sway)");
+    let root = cfg.work_dir.join("sway-second-start");
     let data1 = root.join("data1");
     let data2 = root.join("data2");
     let log_dir = cfg.out_dir.join("logs");
     for dir in [&data1, &data2, &log_dir] {
         if let Err(e) = fs::create_dir_all(dir) {
-            report.fail(format!("sway trial mkdir {}: {e}", dir.display()));
+            report.fail(format!("sway mkdir {}: {e}", dir.display()));
             return report;
         }
     }
@@ -53,7 +50,7 @@ pub fn run_sway_second_start_trial(cfg: &SwayTrialConfig) -> WalkReport {
         cfg,
         &data1,
         &log_dir,
-        "sway-trial-app1",
+        "sway-second-start-app1",
         &targets,
         &mut report,
     ) else {
@@ -64,27 +61,25 @@ pub fn run_sway_second_start_trial(cfg: &SwayTrialConfig) -> WalkReport {
         cfg,
         &data2,
         &log_dir,
-        "sway-trial-app2",
+        "sway-second-start-app2",
         &targets,
         &mut report,
     ) else {
-        close_trial_app(&cfg.backend, &win1, &mut child1, pid1, &targets);
+        close_sway_app(&cfg.backend, &win1, &mut child1, pid1, &targets);
         return report;
     };
     let pid2 = child2.id();
-    run_sway_trial_steps(cfg, &root, &data1, &log_dir, pid1, pid2, &mut report);
-    let _ = copy_server_logs_to(
-        &data1.join("raktar-code"),
-        &log_dir.join("sway-trial-server"),
-    );
-    verify_activation_log_lines(&data1.join("raktar-code").join("logs"), "sway", &mut report);
-    close_trial_app(&cfg.backend, &win2, &mut child2, pid2, &targets);
-    close_trial_app(&cfg.backend, &win1, &mut child1, pid1, &targets);
+    run_sway_steps(cfg, &root, &data1, &log_dir, pid1, pid2, &mut report);
+    let state_home = data1.join("raktar-code");
+    let _ = copy_server_logs_to(&state_home, &log_dir.join("sway-second-start-server"));
+    verify_activation_log_lines(&state_home.join("logs"), "sway", &mut report);
+    close_sway_app(&cfg.backend, &win2, &mut child2, pid2, &targets);
+    close_sway_app(&cfg.backend, &win1, &mut child1, pid1, &targets);
     report
 }
 
 fn spawn_sway_app(
-    cfg: &SwayTrialConfig,
+    cfg: &SwaySecondStartConfig,
     data_home: &Path,
     log_dir: &Path,
     tag: &str,
@@ -101,7 +96,7 @@ fn spawn_sway_app(
     {
         Ok(c) => c,
         Err(e) => {
-            report.fail(format!("sway trial {tag} spawn failed: {e}"));
+            report.fail(format!("sway {tag} spawn failed: {e}"));
             return None;
         }
     };
@@ -109,21 +104,21 @@ fn spawn_sway_app(
     let win = match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
         Ok(w) => w,
         Err(e) => {
-            report.fail(format!("sway trial {tag} window wait failed: {e}"));
+            report.fail(format!("sway {tag} window wait failed: {e}"));
             cleanup_failed_start(&mut child, targets);
             return None;
         }
     };
     if let Err(e) = wait_server_ready(&state_home, &baseline, SERVER_TIMEOUT) {
-        report.fail(format!("sway trial {tag} server ready failed: {e}"));
+        report.fail(format!("sway {tag} server ready failed: {e}"));
         cleanup_failed_start(&mut child, targets);
         return None;
     }
     Some((child, win))
 }
 
-fn run_sway_trial_steps(
-    cfg: &SwayTrialConfig,
+fn run_sway_steps(
+    cfg: &SwaySecondStartConfig,
     root: &Path,
     data1: &Path,
     log_dir: &Path,
@@ -140,54 +135,40 @@ fn run_sway_trial_steps(
         }
     });
     if let Err(e) = focus_shifted {
-        report.fail(format!("sway trial setup: {e}"));
+        report.fail(format!("sway setup: {e}"));
         return;
     }
-    run_sway_control_step(cfg, data1, log_dir, pid1, report);
-    run_sway_token_step(cfg, root, data1, log_dir, pid1, report);
-}
-
-fn run_sway_control_step(
-    cfg: &SwayTrialConfig,
-    data1: &Path,
-    log_dir: &Path,
-    pid1: u32,
-    report: &mut WalkReport,
-) {
-    let out = log_dir.join("sway-control-stdout.log");
-    let err = log_dir.join("sway-control-stderr.log");
-    let mut second = match cfg.backend.spawn_app(&cfg.app_bin, data1, &out, &err, None) {
-        Ok(c) => c,
-        Err(e) => {
-            report.fail(format!("sway control spawn failed: {e}"));
-            return;
+    let state_home = data1.join("raktar-code");
+    if run_control_second_start(
+        ControlSecondStart {
+            backend: &cfg.backend,
+            app_bin: &cfg.app_bin,
+            data_home: data1,
+            out_log: log_dir.join("sway-control-stdout.log"),
+            err_log: log_dir.join("sway-control-stderr.log"),
+            path_override: None,
+            label: "sway",
+        },
+        report,
+    ) {
+        let after = poll_window_until(&cfg.backend, pid1, CONTROL_SETTLE, |info| info.focused);
+        match after {
+            Some(ref info) if !info.focused => report.note(format!(
+                "- sway control (no token) passed: exited 0, main window stayed unfocused (focused={} urgent={}).",
+                info.focused, info.urgent
+            )),
+            other => report.fail(format!(
+                "sway control (no token) unexpectedly took focus: {other:?}"
+            )),
         }
-    };
-    let pid_sec = second.id();
-    let Some(status) = wait_child_bounded(&mut second, TOKEN_EXIT_TIMEOUT) else {
-        report.fail("sway control second start timed out");
-        cleanup_session_only(&mut second);
-        return;
-    };
-    terminate_session_children(pid_sec);
-    if !status.success() {
-        report.fail(format!("sway control exited with {status}"));
-        return;
+        verify_token_files_gone(&state_home, "sway control", report);
     }
-    let after = poll_window_until_focused(&cfg.backend, pid1, CONTROL_SETTLE);
-    match after {
-        Some(ref info) if !info.focused => report.note(format!(
-            "- sway control (no token) passed: exited 0, main window stayed unfocused (focused={} urgent={}).",
-            info.focused, info.urgent
-        )),
-        other => report.fail(format!(
-            "sway control (no token) unexpectedly took focus: {other:?}"
-        )),
-    }
+    run_sway_token_step(cfg, root, data1, log_dir, pid1, report);
+    verify_token_files_gone(&state_home, "sway token", report);
 }
 
 fn run_sway_token_step(
-    cfg: &SwayTrialConfig,
+    cfg: &SwaySecondStartConfig,
     root: &Path,
     data1: &Path,
     log_dir: &Path,
@@ -207,7 +188,7 @@ fn run_sway_token_step(
             return;
         }
     };
-    let after = poll_window_until_focused(&cfg.backend, pid1, TOKEN_FOCUS_TIMEOUT);
+    let after = poll_window_until(&cfg.backend, pid1, TOKEN_FOCUS_TIMEOUT, |info| info.focused);
     match after {
         Some(ref info) if probe.token_present && probe.exit_code == 0 && info.focused => {
             report.note(format!(
@@ -223,7 +204,7 @@ fn run_sway_token_step(
 }
 
 fn trigger_sway_exec(
-    cfg: &SwayTrialConfig,
+    cfg: &SwaySecondStartConfig,
     root: &Path,
     data1: &Path,
     log_dir: &Path,
@@ -263,28 +244,7 @@ fn trigger_sway_exec(
     cfg.backend.run_swaymsg_exec(&script.to_string_lossy())
 }
 
-fn poll_window_until_focused(
-    backend: &DisplayBackend,
-    pid: u32,
-    timeout: Duration,
-) -> Option<WindowInfo> {
-    let deadline = Instant::now() + timeout;
-    let mut last = None;
-    while Instant::now() < deadline {
-        if let Ok(found) = backend.find_window(pid) {
-            if let Some(ref info) = found
-                && info.focused
-            {
-                return found;
-            }
-            last = found;
-        }
-        thread::sleep(POLL_STEP);
-    }
-    last
-}
-
-fn close_trial_app(
+fn close_sway_app(
     backend: &DisplayBackend,
     win: &WindowInfo,
     child: &mut Child,

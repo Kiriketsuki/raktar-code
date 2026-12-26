@@ -299,7 +299,7 @@ fn check_second_start(
     report: &mut WalkReport,
 ) {
     if cfg.backend.kind() == BackendKind::Wayland {
-        crate::walk_second_start_trial::run_labwc_second_start_step(cfg, env, win1, pid1, report);
+        crate::walk_second_start::run_labwc_second_start_step(cfg, env, win1, pid1, report);
         return;
     }
     if let Err(e) = cfg.backend.minimize_window(win1, pid1) {

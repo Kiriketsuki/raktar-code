@@ -1,4 +1,4 @@
-//! Check that no captured Wayland activation token value leaks into logs or summary.
+//! Check that no captured Wayland activation token value leaks into logs, state homes or summary.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,8 @@ pub const CAPTURED_TOKENS_DIR_NAME: &str = "captured-tokens";
 pub const LABWC_TOKEN_FILE_NAME: &str = "labwc.token";
 pub const SWAY_TOKEN_FILE_NAME: &str = "sway.token";
 const EXPECTED_TOKEN_FILES: [&str; 2] = [LABWC_TOKEN_FILE_NAME, SWAY_TOKEN_FILE_NAME];
+const FAILURES_FILE_NAME: &str = "failures.txt";
+const STATE_HOME_DIR_NAME: &str = "raktar-code";
 
 pub struct TokenLeakConfig {
     pub token_dir: PathBuf,
@@ -26,26 +28,22 @@ impl Drop for TokenDirGuard {
     }
 }
 
-/// Read captured tokens, delete the private token folder and scan all logs and summary.
+/// Read captured tokens, delete the private token folder and scan logs, state homes and summary.
 pub fn run_token_leak_check(cfg: &TokenLeakConfig) -> WalkReport {
     let mut report = WalkReport::new();
     let _cleanup = TokenDirGuard {
         dir: cfg.token_dir.clone(),
     };
     report.note("## Activation token leak check");
-    let tokens = match load_expected_tokens(&cfg.token_dir) {
-        Ok(tokens) => tokens,
-        Err(msg) => {
-            report.fail(format!("token leak check setup failed: {msg}"));
-            return report;
-        }
-    };
+    let (tokens, missing) = load_captured_tokens(&cfg.token_dir);
     let _ = fs::remove_dir_all(&cfg.token_dir);
-    let mut files = Vec::new();
-    collect_scannable_files(&cfg.scan_dir, &cfg.token_dir, &mut files);
-    collect_work_log_files(&cfg.work_dir, &cfg.token_dir, &mut files);
-    files.sort();
-    files.dedup();
+    for msg in missing {
+        report.fail(format!("token leak check: {msg}"));
+    }
+    if tokens.is_empty() {
+        return report;
+    }
+    let files = collect_all_scan_files(&cfg.scan_dir, &cfg.work_dir, &cfg.token_dir);
     match scan_files_for_tokens(&files, &tokens) {
         Ok(scanned) => report.note(format!(
             "- token leak check passed: scanned {scanned} files for {} captured tokens, 0 matches.",
@@ -62,19 +60,41 @@ pub fn run_token_leak_check(cfg: &TokenLeakConfig) -> WalkReport {
     report
 }
 
-fn load_expected_tokens(token_dir: &Path) -> Result<Vec<Vec<u8>>, String> {
+/// Load every available token file and report missing or empty ones without stopping the scan.
+pub fn load_captured_tokens(token_dir: &Path) -> (Vec<Vec<u8>>, Vec<String>) {
     let mut tokens = Vec::new();
+    let mut problems = Vec::new();
     for name in EXPECTED_TOKEN_FILES {
         let path = token_dir.join(name);
-        let bytes = fs::read(&path)
-            .map_err(|_| format!("missing captured activation token file {name}"))?;
-        let trimmed = trim_ascii_whitespace(&bytes);
-        if trimmed.is_empty() {
-            return Err(format!("captured activation token file {name} was empty"));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let trimmed = trim_ascii_whitespace(&bytes);
+                if trimmed.is_empty() {
+                    problems.push(format!("captured activation token file {name} was empty"));
+                } else {
+                    tokens.push(trimmed.to_vec());
+                }
+            }
+            Err(_) => {
+                problems.push(format!("missing captured activation token file {name}"));
+            }
         }
-        tokens.push(trimmed.to_vec());
     }
-    Ok(tokens)
+    (tokens, problems)
+}
+
+/// Collect non-PNG files in `scan_dir`, state homes under `work_dir`, and `work_dir/failures.txt`.
+pub fn collect_all_scan_files(scan_dir: &Path, work_dir: &Path, skip_dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_scannable_files(scan_dir, skip_dir, &mut files);
+    collect_work_state_and_log_files(work_dir, skip_dir, &mut files);
+    let failures = work_dir.join(FAILURES_FILE_NAME);
+    if failures.is_file() {
+        files.push(failures);
+    }
+    files.sort();
+    files.dedup();
+    files
 }
 
 fn trim_ascii_whitespace(bytes: &[u8]) -> &[u8] {
@@ -106,7 +126,7 @@ fn collect_scannable_files(root: &Path, skip_dir: &Path, out: &mut Vec<PathBuf>)
     }
 }
 
-fn collect_work_log_files(root: &Path, skip_dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_work_state_and_log_files(root: &Path, skip_dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -115,10 +135,11 @@ fn collect_work_log_files(root: &Path, skip_dir: &Path, out: &mut Vec<PathBuf>) 
         if path == skip_dir || !path.is_dir() {
             continue;
         }
-        if path.file_name().and_then(|n| n.to_str()) == Some("logs") {
+        let name = path.file_name().and_then(|n| n.to_str());
+        if matches!(name, Some("logs") | Some(STATE_HOME_DIR_NAME)) {
             collect_scannable_files(&path, skip_dir, out);
         } else {
-            collect_work_log_files(&path, skip_dir, out);
+            collect_work_state_and_log_files(&path, skip_dir, out);
         }
     }
 }

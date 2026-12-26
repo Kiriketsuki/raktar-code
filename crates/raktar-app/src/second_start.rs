@@ -1,7 +1,7 @@
 //! App instance lock, second-start message path and request poll of spec 08 B57, B58 and A31.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -10,24 +10,21 @@ use serde::Deserialize;
 
 use crate::main_window::{self, MainWindow};
 use crate::second_start_rule::{
-    ActivationToken, FIRST_APP_SHOW_POLL_INTERVAL, MAX_ACTIVATION_TOKEN_READ_BYTES, OwnerDetails,
-    SECOND_START_POLL_INTERVAL, SECOND_START_WAIT, StartDecision, StartObservation, decide_start,
-    owned_home_error_message,
+    ActivationToken, FIRST_APP_SHOW_POLL_INTERVAL, OwnerDetails, SECOND_START_POLL_INTERVAL,
+    SECOND_START_WAIT, StartDecision, StartObservation, decide_start, owned_home_error_message,
 };
+use crate::second_start_token;
 use crate::supervision::{RefusalKind, SupervisionEffect};
 
 pub const APP_LOCK_FILE: &str = "app-instance.lock";
 pub const APP_PID_FILE: &str = "app-instance.pid";
 pub const SHOW_REQUEST_FILE: &str = "second-start.request";
 pub const SHOW_ACK_FILE: &str = "second-start.ack";
+pub const SHOW_TOKEN_FILE: &str = second_start_token::SHOW_TOKEN_FILE;
 const SERVER_LOCK_FILE: &str = "state-home.lock";
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
-#[cfg(target_os = "linux")]
-const XDG_ACTIVATION_TOKEN_ENV_VAR: &str = "XDG_ACTIVATION_TOKEN";
 #[cfg(unix)]
 const UNIX_DATA_FOLDER_MODE: u32 = 0o700;
-#[cfg(unix)]
-const UNIX_HANDSHAKE_FILE_MODE: u32 = 0o600;
 const DATA_FOLDER_FAILED_MESSAGE: &str = "the app data folder could not be used";
 
 #[derive(Debug, Deserialize)]
@@ -55,9 +52,19 @@ struct PollState {
 }
 
 struct ShowRequestState {
+    state_home: PathBuf,
+    pid: u32,
     foreground_passed: bool,
+    token_prepared: bool,
     token: Option<ActivationToken>,
     guard: Option<File>,
+}
+
+impl Drop for ShowRequestState {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        second_start_token::cleanup_second_process_files(&self.state_home, self.pid);
+    }
 }
 
 /// Decide whether this process starts the app, answers as a second start or shows an error.
@@ -138,7 +145,7 @@ impl StartGuard {
         self.poll_show_request_with_token().is_some()
     }
 
-    /// Service one show request and take any validated activation token from the request file.
+    /// Service one show request and take any validated activation token before locking ack.
     pub fn poll_show_request_with_token(&mut self) -> Option<Option<ActivationToken>> {
         if self.ack_guard.is_some() {
             if !request_is_locked(&self.state_home) {
@@ -149,9 +156,10 @@ impl StartGuard {
         if !request_is_locked(&self.state_home) {
             return None;
         }
+        let token = second_start_token::take_token(&self.state_home);
         let ack = lock_ack_file(&self.state_home)?;
         self.ack_guard = Some(ack);
-        Some(take_request_token(&self.state_home))
+        Some(token)
     }
 }
 
@@ -305,6 +313,7 @@ fn start_first(state_home: &Path, file: File, deadline: Instant) -> StartOutcome
 }
 
 fn prepare_first_lock(state_home: &Path, file: File) -> Result<File, ()> {
+    second_start_token::remove_token_file(state_home);
     if write_pid_file(state_home).is_err() || ensure_handshake_files(state_home).is_err() {
         return Err(());
     }
@@ -319,45 +328,20 @@ fn write_pid_file(state_home: &Path) -> io::Result<()> {
 }
 
 fn ensure_handshake_files(state_home: &Path) -> io::Result<()> {
-    let request_path = state_home.join(SHOW_REQUEST_FILE);
-    ensure_file(&request_path)?;
-    if let Ok(mut file) = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&request_path)
-    {
-        let _ = clear_open_file(&mut file);
-    }
+    ensure_file(&state_home.join(SHOW_REQUEST_FILE))?;
     ensure_file(&state_home.join(SHOW_ACK_FILE))
 }
 
 fn ensure_file(path: &Path) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(UNIX_HANDSHAKE_FILE_MODE);
-    }
-    match options.open(path) {
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            tighten_file_permissions(path);
-            Ok(())
-        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
-    }
-}
-
-fn tighten_file_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(UNIX_HANDSHAKE_FILE_MODE));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
     }
 }
 
@@ -392,8 +376,11 @@ fn wait_for_server_lock(state_home: &Path, app_lock: File, deadline: Instant) ->
 
 fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
     let mut show = ShowRequestState {
+        state_home: state_home.to_path_buf(),
+        pid: std::process::id(),
         foreground_passed: false,
-        token: read_env_activation_token(),
+        token_prepared: false,
+        token: second_start_token::read_env_token(),
         guard: None,
     };
     loop {
@@ -401,7 +388,7 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
         let deadline_passed = Instant::now() >= deadline;
         match try_acquire_existing_app_lock(state_home) {
             Ok(Some(file)) => {
-                release_show_guard(&mut show.guard);
+                drop(show);
                 return start_first(state_home, file, deadline);
             }
             Ok(None) => {
@@ -412,12 +399,8 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                     deadline_passed,
                 });
                 match decision {
-                    StartDecision::ExitSecond => {
-                        drop(show.guard.take());
-                        return StartOutcome::Second;
-                    }
+                    StartDecision::ExitSecond => return StartOutcome::Second,
                     StartDecision::ShowError => {
-                        release_show_guard(&mut show.guard);
                         return StartOutcome::TimedOut(error_message_for_state_home(state_home));
                     }
                     StartDecision::Wait => {
@@ -428,28 +411,9 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                 }
             }
             Err(_) => {
-                release_show_guard(&mut show.guard);
                 return StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE));
             }
         }
-    }
-}
-
-fn release_show_guard(guard: &mut Option<File>) {
-    if let Some(mut file) = guard.take() {
-        let _ = clear_open_file(&mut file);
-    }
-}
-
-fn read_env_activation_token() -> Option<ActivationToken> {
-    #[cfg(target_os = "linux")]
-    {
-        let raw = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR).ok()?;
-        ActivationToken::parse(&raw)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
     }
 }
 
@@ -463,14 +427,17 @@ fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> 
     }
 }
 
-/// Pass the foreground right before the request lock, and retry the pass until it works.
+/// Prepare the optional token once, pass the foreground right, and lock the request file.
 fn request_show(state_home: &Path, show: &mut ShowRequestState) {
-    let token = show.token.as_ref();
+    if !show.token_prepared {
+        show.token_prepared = true;
+        second_start_token::write_or_clear_token(state_home, show.pid, show.token.as_ref());
+    }
     with_foreground_first(
         &mut show.foreground_passed,
         &mut show.guard,
         || pass_foreground_for_first(state_home),
-        || lock_show_request_with_token(state_home, token),
+        || lock_show_request(state_home),
     );
 }
 
@@ -505,49 +472,16 @@ fn pass_foreground_for_first(state_home: &Path) -> Result<(), String> {
     pass_foreground_right(pid)
 }
 
-fn lock_show_request_with_token(
-    state_home: &Path,
-    token: Option<&ActivationToken>,
-) -> Option<File> {
-    let path = state_home.join(SHOW_REQUEST_FILE);
-    tighten_file_permissions(&path);
-    let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
-    if let Some(token) = token {
-        let _ = write_token_to_file(&mut file, token);
-    }
+fn lock_show_request(state_home: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_home.join(SHOW_REQUEST_FILE))
+        .ok()?;
     match file.try_lock() {
         Ok(()) => Some(file),
         Err(_) => None,
     }
-}
-
-/// Write one validated activation token into an open request file before locking it.
-fn write_token_to_file(file: &mut File, token: &ActivationToken) -> io::Result<()> {
-    file.seek(SeekFrom::Start(0))?;
-    file.set_len(0)?;
-    file.write_all(token.as_str().as_bytes())?;
-    file.flush()
-}
-
-/// Read one bounded activation token from the request file and clear the file right away.
-fn take_request_token(state_home: &Path) -> Option<ActivationToken> {
-    let path = state_home.join(SHOW_REQUEST_FILE);
-    let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
-    let mut bytes = Vec::new();
-    let read_ok = Read::take(&mut file, MAX_ACTIVATION_TOKEN_READ_BYTES as u64)
-        .read_to_end(&mut bytes)
-        .is_ok();
-    let _ = clear_open_file(&mut file);
-    if !read_ok {
-        return None;
-    }
-    ActivationToken::from_bytes(&bytes)
-}
-
-fn clear_open_file(file: &mut File) -> io::Result<()> {
-    file.seek(SeekFrom::Start(0))?;
-    file.set_len(0)?;
-    file.flush()
 }
 
 fn show_request_answered(state_home: &Path) -> bool {

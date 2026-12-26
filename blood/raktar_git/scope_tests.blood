@@ -1,0 +1,288 @@
+namespace raktar_git
+
+test "only a local file diff counts the start folder without a project" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("doc")?, "in project\n")?
+        let workspace = Workspace { folder: dir.path(), start_folder: .Some(dir.path()) }
+        let git = Git.system()
+        assert git.file_diff(workspace, diff("doc"))?.patch.contains("+in project")
+        workspace.session = .Remote
+        assert (try git.repository_state(workspace)) is .Err(.FolderNotAllowed)
+        assert (try git.file_diff(workspace, diff("doc"))) is .Err(.FolderNotAllowed)
+        workspace.roots.push(dir.path())
+        assert git.repository_state(workspace)?.is_repository
+        assert git.file_diff(workspace, diff("doc"))?.patch.contains("+in project")
+    }
+}
+
+test "a volume root is allowed only for the local start folder" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.path()
+        let volume = if std.os.target() is .Windows { path[0..3].clone() } else { "/" }
+        let workspace = Workspace { folder: path.clone(), roots: [volume.clone()] }
+        assert (try Git.system().file_diff(workspace, diff("file"))) is .Err(.FolderNotAllowed)
+        workspace.start_folder = .Some(volume.clone())
+        assert_empty(Git.system().file_diff(workspace, diff("file"))?)
+        workspace.session = .Remote
+        assert (try Git.system().repository_state(workspace)) is .Err(.FolderNotAllowed)
+    }
+}
+
+test "folder refusal takes precedence over missing paths and missing Git" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let allowed = dir.join("allowed")?
+        std.sys.Fs.create_dir(allowed)?
+        let git = Git.at(dir.join("no-such-git")?)
+        for path in [dir.path(), dir.join("missing")?] {
+            let workspace = Workspace { folder: path.clone(), session: .Remote, roots: [allowed.clone()] }
+            assert (try git.repository_state(workspace)) is .Err(.FolderNotAllowed)
+            assert (try git.file_diff(workspace, diff("any"))) is .Err(.FolderNotAllowed)
+            workspace.session = .Local
+            assert (try git.file_diff(workspace, diff("any"))) is .Err(.FolderNotAllowed)
+        }
+        let missing = remote(allowed)
+        missing.folder = dir.join("allowed/missing")?
+        assert_outside(Git.system().repository_state(missing)?)
+        assert_empty(Git.system().file_diff(missing, diff("file"))?)
+    }
+}
+
+test "remote state includes outer paths but file contents require an allowed root" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let sub = dir.join("sub")?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(dir.join("outside")?, "old\n")?
+        std.sys.write_text(dir.join("sub/inside")?, "old\n")?
+        commit_all(dir.path())?
+        std.sys.write_text(dir.join("outside")?, "outer\n")?
+        std.sys.write_text(dir.join("other")?, "untracked\n")?
+        std.sys.write_text(dir.join("sub/inside")?, "inner\n")?
+        let git = Git.system()
+        let workspace = remote(sub)
+        let state = git.repository_state(workspace)?
+        assert state.changed_files.len() == 3
+        assert state.changed_files[1] == ChangedFile { path: "outside", added_lines: 1, removed_lines: 1 }
+        for path in ["outside", "other", "sub/../outside", "sub/../../missing"] {
+            assert (try git.file_diff(workspace, diff(path))) is .Err(.PathOutsideFolder)
+            let request = DiffRequest { file_path: "sub/inside", previous_path: .Some(path.clone()) }
+            assert (try git.file_diff(workspace, request)) is .Err(.PathOutsideFolder)
+        }
+        assert git.file_diff(project(sub), diff("outside"))?.patch.contains("+outer\n")
+        assert git.file_diff(project(sub), diff("other"))?.patch.contains("+untracked\n")
+        let relative = git.file_diff(workspace, diff("sub/./inside"))?
+        let absolute = git.file_diff(workspace, diff(dir.join("sub/inside")?))?
+        assert absolute == relative && relative.patch.contains("+inner\n")
+    }
+}
+
+test "workspace refusal precedes repository refusal for absolute paths" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        let other = dir.join("other")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(other)?
+        init_repo(repo)?
+        std.sys.write_text(dir.join("other/doc")?, "outside\n")?
+        for name in ["other/doc", "other/missing/file"] {
+            let request = diff(dir.join(name)?)
+            let workspace = remote(repo)
+            assert (try Git.system().file_diff(workspace, request)) is .Err(.PathOutsideFolder)
+            workspace.roots.push(other.clone())
+            assert (try Git.system().file_diff(workspace, request)) is .Err(.PathOutsideRepository)
+            assert (try Git.system().file_diff(project(repo), request)) is .Err(.PathOutsideRepository)
+        }
+    }
+}
+
+test "directory links work for an allowed root and cannot grant access to other files" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        let sub = dir.join("repo/sub")?
+        let alias = dir.join("alias")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(sub)?
+        init_repo(repo)?
+        let doc = dir.join("repo/sub/Doc.txt")?
+        std.sys.write_text(doc, "previous\n")?
+        commit_all(repo)?
+        std.sys.write_text(doc, "new\n")?
+        std.test.make_dir_link(alias, repo)?
+        let git = Git.system()
+        let workspace = remote(alias)
+        let result = git.file_diff(workspace, diff(doc))?
+        assert result.patch.contains("+new\n")
+        assert git.file_diff(workspace, diff(dir.join("alias/sub/Doc.txt")?))? == result
+        if std.os.target() is .Windows {
+            assert git.file_diff(workspace, diff(std.text.upper(doc)))? == result
+        }
+        std.sys.Fs.remove(doc)?
+        let deleted = git.file_diff(workspace, diff(dir.join("alias/sub/Doc.txt")?))?
+        assert deleted.file_change == .Some(FileChange { path: "sub/Doc.txt", change_kind: .Deleted, removed_lines: 1 })
+        assert deleted.patch.contains("-previous\n")
+        let other = dir.join("outside")?
+        std.sys.Fs.create_dir(other)?
+        std.test.make_dir_link(dir.join("repo/sub/link")?, other)?
+        let escape = diff("sub/link/missing")
+        assert (try git.file_diff(remote(sub), escape)) is .Err(.PathOutsideFolder)
+        let from = DiffRequest { file_path: "sub/Doc.txt", previous_path: .Some("sub/link/missing") }
+        assert (try git.file_diff(remote(sub), from)) is .Err(.PathOutsideFolder)
+        let linked = Workspace { folder: dir.join("repo/sub/link")?, session: .Remote, roots: [sub.clone()] }
+        assert (try git.repository_state(linked)) is .Err(.FolderNotAllowed)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "a broken symlink outside the project hides its target for both names" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let sub = dir.join("sub")?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.Fs.symlink("../missing", dir.join("sub/broken")?)?
+        let workspace = remote(sub)
+        let old = DiffRequest { file_path: "sub/now", previous_path: .Some("sub/broken") }
+        assert (try Git.system().file_diff(workspace, old)) is .Err(.PathOutsideFolder)
+        assert (try Git.system().file_diff(workspace, diff("sub/broken"))) is .Err(.PathOutsideFolder)
+    }
+}
+
+test "an inward directory link cannot expose the old tree of a sibling project" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let allowed = dir.join("project")?
+        let sibling = dir.join("sibling")?
+        std.sys.Fs.create_dir(allowed)?
+        std.sys.Fs.create_dir(sibling)?
+        std.sys.write_text(dir.join("project/doc")?, "allowed\n")?
+        std.sys.write_text(dir.join("sibling/doc")?, "outside history\n")?
+        commit_all(root)?
+        std.sys.Fs.remove_tree(sibling)?
+        std.test.make_dir_link(sibling, allowed)?
+        std.sys.write_text(dir.join("project/doc")?, "changed\n")?
+        let workspace = remote(allowed)
+        let git = Git.system()
+        let repository = raktar_paths.resolve_path(root, root)?.path
+        for name in ["sibling/doc", "project/../sibling/doc", dir.join("sibling/doc")?] {
+            assert (try git.file_diff(workspace, diff(name))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "project/doc", previous_path: .Some(name.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+            let original = diff_names(project(root), repository, from)?
+            assert (try recheck(workspace, repository, from, original)) is .Err(.PathOutsideFolder)
+        }
+        let inside = git.file_diff(workspace, diff("project/doc"))?
+        assert inside.patch.contains("+changed\n") && !inside.patch.contains("outside history")
+    }
+}
+
+test "an absolute path through a repository alias must start in the granted project" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repository")?
+        let project = dir.join("repository/project")?
+        let sibling = dir.join("repository/other")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.create_dir(sibling)?
+        std.sys.write_text(dir.join("repository/project/doc")?, "allowed\n")?
+        std.sys.write_text(dir.join("repository/other/doc")?, "private\n")?
+        commit_all(repo)?
+        std.sys.Fs.remove_tree(sibling)?
+        std.test.make_dir_link(sibling, project)?
+        std.test.make_dir_link(dir.join("alias")?, repo)?
+        let workspace = remote(dir.join("alias/project")?)
+        let git = Git.system()
+        let outside = dir.join("alias/other/doc")?
+        assert (try git.file_diff(workspace, diff(outside))) is .Err(.PathOutsideFolder)
+        let old = DiffRequest { file_path: "project/doc", previous_path: .Some(outside.clone()) }
+        assert (try git.file_diff(workspace, old)) is .Err(.PathOutsideFolder)
+        std.sys.write_text(dir.join("repository/project/doc")?, "edited\n")?
+        let real = git.file_diff(workspace, diff("project/doc"))?
+        assert real.patch.contains("+edited\n") && !real.patch.contains("private")
+        assert git.file_diff(workspace, diff(dir.join("alias/project/doc")?))? == real
+        let physical = raktar_paths.resolve_path(repo, dir.join("repository/project/doc")?)?
+        assert git.file_diff(workspace, diff(physical.path))? == real
+    }
+}
+
+test "only a granted external link can name a project below the repository root" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("repo")?
+        let sub = dir.join("repo/project")?
+        let link = dir.join("external")?
+        std.sys.Fs.create_dir(root)?
+        init_repo(root)?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(dir.join("repo/project/doc")?, "before\n")?
+        commit_all(root)?
+        std.sys.write_text(dir.join("repo/project/doc")?, "after\n")?
+        std.test.make_dir_link(link, sub)?
+        std.test.make_dir_link(dir.join("checkout")?, root)?
+        let git = Git.system()
+        let workspace = remote(sub)
+        for path in [dir.join("external/doc")?, dir.join("external/missing")?] {
+            assert (try git.file_diff(workspace, diff(path))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "project/doc", previous_path: .Some(path.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+        }
+        let real = git.file_diff(workspace, diff("project/doc"))?
+        assert real.patch.contains("+after\n")
+        assert git.file_diff(remote(link), diff(dir.join("external/doc")?))? == real
+        assert git.file_diff(workspace, diff(dir.join("checkout/project/doc")?))? == real
+    }
+}
+
+@target(os: "windows")
+test "Windows short project names preserve the grant and short junction names cannot bypass it" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("Repository Folder")?
+        std.sys.Fs.create_dir(root)?
+        init_repo(root)?
+        let sub = dir.join("Repository Folder/Project Folder")?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(std.path.join(sub, "doc"), "before\n")?
+        std.sys.write_text(std.path.join(sub, "gone"), "removed\n")?
+        commit_all(root)?
+        std.sys.write_text(std.path.join(sub, "doc"), "after\n")?
+        std.sys.Fs.remove(std.path.join(sub, "gone"))?
+        std.test.make_dir_link(std.path.join(root, "Sibling Folder"), sub)?
+        let git = Git.system()
+        let workspace = remote(sub)
+        let expected = git.file_diff(workspace, diff("Project Folder/doc"))?
+        assert expected.patch.contains("+after\n")
+        // A volume can disable short name creation.
+        for prefix in [root.clone(), dir.join("REPOSI~1")?] {
+            let short = std.path.join(prefix, "PROJEC~1")
+            if !std.sys.Fs.exists(short)? { continue }
+            assert git.file_diff(workspace, diff(std.path.join(short, "doc")))? == expected
+            assert git.file_diff(workspace, diff(std.path.join(short, "gone")))?.patch.contains("-removed\n")
+            let outside = std.path.join(prefix, "SIBLIN~1/doc")
+            assert (try git.file_diff(workspace, diff(outside))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "Project Folder/doc", previous_path: .Some(outside.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+        }
+    }
+}

@@ -1,0 +1,130 @@
+namespace raktar_host
+
+priv const STDERR_STEPS: u64 = 8
+priv const MAX_PENDING: u64 = 2 * AGENT_LIMIT
+
+// Keep the reader responsive even when diagnostics never stop.
+pub fn Child.drain_stderr(mut child: Child) -> bool
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if child.stderr_closed { return false }
+    let progress = false
+    for _ in 0..STDERR_STEPS {
+        child.discard.clear()
+        let count = try {
+            if std.os.target() is .Windows {
+                read_windows_pipe(child.win.error, mut child.discard, 0)?
+            } else {
+                std.sys.IoChild.read_stderr_within(mut child.unix[0], mut child.discard, 0)?
+            }
+        } catch {
+            e => if e.kind is .TimedOut { return progress } else { fail e },
+        }
+        if count == 0 {
+            child.stderr_closed = true
+            break
+        }
+        progress = true
+    }
+    child.discard.clear()
+    progress
+}
+
+priv fn read_stdout_within(mut child: Child, ns: u64) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if std.os.target() is .Windows {
+        read_windows_pipe(child.win.output, mut child.lines.bytes, ns)?
+    } else {
+        std.sys.IoChild.read_stdout_within(mut child.unix[0], mut child.lines.bytes, ns)?
+    }
+}
+
+// Bound each individual line while a caller waits for exit or writes to stdin.
+priv fn check_append(mut lines: Lines, start: u64) fails { HostError } {
+    let size = lines.bytes.len()
+    let at = start
+    while at < size {
+        let end = std.bytes.find_byte(lines.bytes.view_of(), at, size, '\n')
+        let length = lines.tail + end - at
+        let cr = end > 0 && lines.bytes.view_of()[end - 1] == '\r'
+        if length > lines.limit && !(cr && length == lines.limit + 1) {
+            fail HostError.LineTooLong
+        }
+        lines.tail = if end == size { length } else { 0u64 }
+        at = end + 1
+    }
+}
+
+priv fn fill_stdout(mut child: Child, ns: u64) -> bool
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    if child.lines.bytes.len() >= MAX_PENDING { compact(mut child.lines) }
+    let start = child.lines.bytes.len()
+    if start >= MAX_PENDING { fail std.sys.io(.WouldBlock, "read pending stdout") }
+    let n = try {
+        read_stdout_within(mut child, ns)?
+    } catch {
+        e => if e.kind is .TimedOut { return false } else { fail e },
+    }
+    if n == 0 {
+        child.stdout_closed = true
+        return false
+    }
+    try {
+        check_append(mut child.lines, start)?
+    } catch {
+        e => {
+            child.begin_stop(Deadline.after(STOP_NS))?
+            fail e
+        },
+    }
+    true
+}
+
+priv fn read_budget(child: Child, request: Deadline) -> u64 needs { std.sys.Clock } {
+    // The runtime buffers sibling stderr during a stdout wait, even after exit.
+    let run = child.run ?? request
+    let drain = child.drain ?? request
+    std.num.min(POLL_NS, request.earlier(run).earlier(drain).remaining_ns())
+}
+
+priv fn next_frame(mut child: Child, timeout_ns: u64, control: bool) -> Frame
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    let request = Deadline.after(timeout_ns)
+    child.lines.limit = if control { CONTROL_LIMIT } else { AGENT_LIMIT }
+    let polled = false
+    loop {
+        let _ = child.try_wait()?
+        if take_line(mut child.lines)? is .Some(line) {
+            if control { validate_object(line)? }
+            break .Message(line)
+        }
+        if child.drain is .Some(end) && end.is_expired() { child.stdout_closed = true }
+        let progress = child.drain_stderr()?
+        if child.stdout_closed { break finish_lines(mut child.lines, control)? }
+        if polled && request.is_expired() { break .Timeout }
+        let budget = if progress { 0u64 } else { read_budget(child, request) }
+        let _ = fill_stdout(mut child, budget)?
+        polled = true
+    }
+}
+
+pub fn Child.read_stdout_within(mut child: Child, timeout_ns: u64) -> Frame
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    next_frame(mut child, timeout_ns, false)?
+}
+
+pub fn Child.read_control_within(mut child: Child, timeout_ns: u64) -> Frame
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    next_frame(mut child, timeout_ns, true)?
+}

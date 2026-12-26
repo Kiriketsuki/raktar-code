@@ -1,0 +1,46 @@
+namespace raktar_host
+
+test "deadline has one end and never wraps" {
+    let limit = Deadline.from_start(100, 50)
+    assert limit.remaining_at(110) == 40
+    assert limit.remaining_at(150) == 0
+    assert limit.remaining_at(200) == 0
+    let maximum = Deadline.from_start(50, 18_446_744_073_709_551_615u64)
+    assert maximum.end_ns == 18_446_744_073_709_551_615u64
+}
+
+test "clock and sleep use the same monotonic source" {
+    provide { std.sys.Clock.Live } {
+        let start = now_ns()
+        let limit = Deadline.after(2_000_000)
+        sleep_ns(3_000_000)
+        assert now_ns() > start && limit.is_expired() && limit.remaining_ns() == 0
+    }
+}
+
+test "wall time uses Unix seconds and milliseconds" {
+    provide { std.sys.Clock.Live } {
+        let before = unix_seconds()
+        let millis = unix_millis()
+        assert before > 0 && before <= millis / 1000 && millis / 1000 <= unix_seconds()
+    }
+}
+
+test "twelve hour windows accept only immediate neighbours" {
+    assert window_index(43_199) == 0
+    assert window_index(43_200) == 1
+    assert window_index(-1) == -1
+    for candidate in [2i64, 3i64, 4i64] { assert window_matches(129_600, candidate) }
+    assert !window_matches(129_600, 1)
+    assert !window_matches(129_600, 5)
+    assert !window_matches(129_600, 9_223_372_036_854_775_807i64)
+}
+
+test "all workers share the same earlier force deadline" {
+    let stop = Shutdown.at(100)
+    assert stop.end.end_ns == 5_000_000_100
+    assert stop.force.end_ns < stop.end.end_ns
+    assert stop.force.end_ns >= 4_000_000_100
+    assert stop.force.remaining_at(3_000_000_100) < 2_000_000_000
+    assert stop.force.remaining_at(stop.end.end_ns) == 0
+}

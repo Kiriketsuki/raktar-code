@@ -1,0 +1,49 @@
+namespace raktar_host
+
+// Return after the first successful write. A later error must never hide a prefix.
+pub fn Child.write(mut child: Child, bytes: [u8]) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if bytes.is_empty() { return 0 }
+    if child.input_closed || child.try_wait()?.is_some() { fail std.sys.io(.BrokenPipe, "stdin") }
+    try {
+        if std.os.target() is .Windows {
+            windows_write(child.win.input, bytes)?
+        } else {
+            std.sys.IoChild.write_some(mut child.unix[0], bytes)?
+        }
+    } catch {
+        e => if e.kind is .WouldBlock { 0u64 } else { fail e },
+    }
+}
+
+pub fn Child.write_until(mut child: Child, bytes: [u8], deadline: Deadline) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    if bytes.is_empty() { return 0 }
+    while !deadline.is_expired() {
+        let written = child.write(bytes)?
+        if written > 0 { return written }
+        let progress = child.drain_stderr()?
+        if !child.stdout_closed {
+            let read = try {
+                fill_stdout(mut child, 0)?
+            } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => return 0,
+                e => fail e,
+            }
+            if read { continue }
+        }
+        if !progress { sleep_ns(std.num.min(POLL_NS, deadline.remaining_ns())) }
+    }
+    0
+}
+
+pub fn Child.send_control(mut child: Child, text: str) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError, HostError }
+{
+    child.write(control_line(text)?)?
+}

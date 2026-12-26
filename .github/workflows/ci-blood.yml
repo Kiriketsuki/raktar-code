@@ -165,7 +165,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
             libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
-            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers unzip
+            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth xclip xdotool unzip
           zip="$RUNNER_TEMP/wgpu.zip"
           url=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
           curl -fsSL --retry 3 --proto '=https' "$url/wgpu-linux-x86_64-release.zip" -o "$zip"
@@ -188,10 +189,17 @@ jobs:
       - name: Run native UI tests on Linux
         if: inputs.test_filter == ''
         working-directory: blood
-        shell: pwsh
         env:
           BLOOD_CC: ${{ runner.temp }}/ui-clang
-        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 48 }
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 48 }'
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood

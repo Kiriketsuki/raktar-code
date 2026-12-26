@@ -1,0 +1,46 @@
+namespace raktar_runtime
+
+test "machine queries use absolute programs the requested names and one remaining time" {
+    let linux = query_program(.LinuxPretty, 500)
+    assert linux.program == "/usr/bin/hostnamectl" && linux.arguments == ["--pretty"]
+    assert linux.timeout_ns == .Some(500)
+    let mac = query_program(.ComputerName, 200)
+    assert mac.program == "/usr/sbin/scutil" && mac.arguments == ["--get", "ComputerName"]
+    assert mac.timeout_ns == .Some(200)
+}
+
+@timeout(secs: 20)
+test "the host query reads one successful answer and ends a silent process at the deadline" {
+    provide { raktar_host.ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert query_machine(.LinuxPretty, raktar_host.Deadline.after(0)).is_none()
+        match std.sys.Env.var(TEST_END) {
+            .Some("answer") => std.sys.Stdio.write_out("Pine\n")?,
+            .Some("silent") => raktar_host.sleep_ns(10_000_000_000),
+            _ => {
+                let fast = peer("query", "answer")?
+                assert ask_machine(fast, raktar_host.Deadline.after(QUERY_NS))? == .Some("Pine")
+                let spec = peer("query", "silent")?
+                let limit = raktar_host.Deadline.after(100_000_000)
+                let safety = raktar_host.Deadline.after(QUERY_NS)
+                let late: Option<Option<str>> = try ask_machine(spec, limit)
+                assert (late ?? .None).is_none()
+                assert !safety.is_expired()
+            },
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+@timeout(secs: 12)
+test "an answer followed by a stalled exit cannot start a second wait for termination" {
+    provide { raktar_host.ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let spec = raktar_host.SpawnSpec {
+            program: "/bin/sh", working_folder: "/",
+            arguments: ["-c", "trap '' TERM\nprintf 'Pine\\n'\nexec sleep 10"],
+            timeout_ns: .Some(QUERY_NS),
+        }
+        let safety = raktar_host.Deadline.after(2_000_000_000)
+        let answer: Option<Option<str>> = try ask_machine(spec, raktar_host.Deadline.after(500_000_000))
+        assert (answer ?? .None).is_none() && !safety.is_expired()
+    }
+}

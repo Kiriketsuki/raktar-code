@@ -1,0 +1,82 @@
+namespace raktar_runtime
+
+@derive(Copy)
+priv enum Command {
+    Check,
+    Stop(StopCause),
+}
+
+priv struct Decision {
+    stop: Option<ShutdownReport> = .None,
+    problem: Option<Failure> = .None,
+}
+
+priv service Supervisor {
+    fn exchange(command: Command) -> Decision fails { Failure };
+}
+
+// Each hook finishes before the next request. The input watcher stays on the opening thread.
+priv layer ControlQueue(
+    commands: view std.sync.Channel<Command>, replies: view std.sync.Channel<Decision>,
+): Supervisor {
+    fn exchange(command: Command) -> Decision fails { Failure } {
+        if commands.send(command).is_err() { fail .Shutdown }
+        let .Ok(answer) = try replies.recv() else { fail .Shutdown }
+        answer
+    }
+}
+
+priv fn check_stop() -> Option<StopCause> needs { Supervisor } fails { Failure } {
+    let answer = Supervisor.exchange(.Check)?
+    if answer.problem is .Some(error) { fail error.clone() }
+    if answer.stop is .Some(report) { return .Some(report.cause) }
+    .None
+}
+
+// Only the supervisor sets the deadline. A later callback cannot extend an earlier stop.
+priv fn arm_once(guard: Alarm, mut decision: Decision, cause: StopCause) needs { std.sys.Clock } {
+    if decision.stop.is_some() { return }
+    let limits = raktar_host.Shutdown.start()
+    decision.stop = .Some(ShutdownReport { cause, limits, forced: false })
+    if guard.arm.try_send(limits.end).is_err() { decision.problem = .Some(.Shutdown) }
+}
+
+priv fn observe(guard: Alarm, mut decision: Decision, move result: Result<Option<StopCause>, Failure>)
+    needs { std.sys.Clock } {
+    match move result {
+        .Ok(.None) => (),
+        .Ok(.Some(cause)) => arm_once(guard, mut decision, cause),
+        .Err(error) => {
+            arm_once(guard, mut decision, .Failure)
+            decision.problem = .Some(error.clone())
+        },
+    }
+}
+
+priv fn arm_failure() needs { Supervisor, std.sys.Stdio } {
+    if (try Supervisor.exchange(.Stop(.Failure))).is_err() { secondary(.Timer) }
+}
+
+// The watcher never performs file operations or waits for the shell to read a report.
+priv fn supervise_calls(
+    guard: Alarm, signals: std.sys.SignalWatcher, shell: bool,
+    commands: std.sync.Channel<Command>, replies: std.sync.Channel<Decision>,
+) -> Decision needs { std.sys.Clock, std.sys.Signals, Control } {
+    let decision = Decision {}
+    loop {
+        let next = commands.recv_timeout(POLL_NS)
+        if next is .Err(.Closed) { return decision }
+        if decision.stop.is_none() {
+            observe(guard, mut decision, try poll_stop(shell, signals))
+        }
+        let .Ok(command) = next else { continue }
+        if command is .Stop(cause) { arm_once(guard, mut decision, cause) }
+        if replies.try_send(decision.clone()).is_err() {
+            replies.close()
+            commands.close()
+            arm_once(guard, mut decision, .Failure)
+            decision.problem = .Some(.Shutdown)
+            return decision
+        }
+    }
+}

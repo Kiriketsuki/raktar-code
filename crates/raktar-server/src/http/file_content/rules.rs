@@ -8,9 +8,8 @@ use crate::workspace_folders::AllowedWorkspaceFolders;
 #[cfg(all(windows, test))]
 pub(super) use super::super::file_paths::windows_drive_form;
 use super::super::file_paths::{
-    convert_windows_drive_form, is_absolute_host_path, is_host_network_path,
-    normalize_host_network_path, normalize_lexical, normalized_key, path_is_same,
-    path_is_strictly_within, path_is_within, relative_into_folder,
+    HostPathForm, classify_path, classify_resolved_path, host_path_is_within, normalize_lexical,
+    normalized_key, path_is_same, path_is_strictly_within, relative_into_folder,
 };
 
 pub(super) const MAX_FILE_PATH_CHARS: usize = 4096;
@@ -126,45 +125,36 @@ pub(super) fn plan_request_paths(
     file_path: &str,
     home_folder: Option<&Path>,
 ) -> Result<PathPlan, FileReadFailure> {
-    let folder = normalize_lexical(&PathBuf::from(folder_text));
+    let folder_form = classify_path(folder_text);
+    if matches!(folder_form, HostPathForm::Invalid) {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
+    let folder = normalize_lexical(&folder_form.to_path_buf());
     let expanded = expand_home_marker(file_path, home_folder)?;
-    let network_text = if is_home_marker(file_path) {
+    let request_text = if is_home_marker(file_path) {
         expanded.to_string_lossy().into_owned()
     } else {
         file_path.to_string()
     };
-    if is_request_network_path(&network_text) {
-        return plan_network_path(folder_text, &expanded, &folder, file_path);
+    let request_form = classify_path(&request_text);
+    if is_request_network_path(&request_text) {
+        return plan_network_form(&folder_form, &request_form, file_path);
     }
-    let converted = convert_windows_drive_form(&expanded.to_string_lossy());
-    let candidate = PathBuf::from(converted);
-    if is_absolute_host_path(&candidate) {
-        let target = folder.join(&candidate);
-        if is_request_network_path(&target.to_string_lossy()) {
-            return plan_network_path(folder_text, &target, &folder, file_path);
+    match request_form {
+        HostPathForm::Invalid => Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
+        HostPathForm::Network { .. } => plan_network_form(&folder_form, &request_form, file_path),
+        HostPathForm::LocalAbsolute(candidate) => {
+            plan_absolute_form(&folder_form, &folder, &candidate, file_path)
         }
-        return Ok(PathPlan {
-            target,
-            folder,
-            reply_path: file_path.to_string(),
-            is_relative: false,
-        });
+        HostPathForm::Relative(candidate) => plan_relative_form(&folder, &candidate),
     }
-    let Some((target, reply_path)) = relative_into_folder(&folder, &candidate) else {
-        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
-    };
-    Ok(PathPlan {
-        target,
-        folder,
-        reply_path,
-        is_relative: true,
-    })
 }
 
 pub(super) fn is_request_network_path(text: &str) -> bool {
     starts_with_two_separators(text)
 }
 
+#[cfg(test)]
 pub(super) fn is_resolved_network_path(text: &str) -> bool {
     if !starts_with_two_separators(text) {
         return false;
@@ -211,14 +201,19 @@ pub(super) fn classify_relative_resolution(
     resolved_target: &Path,
     resolved_folder: &Path,
 ) -> RelativeResolution {
-    if path_is_within(resolved_target, resolved_folder) {
+    let target_form = classify_resolved_path(resolved_target);
+    let folder_form = classify_resolved_path(resolved_folder);
+    if target_form == HostPathForm::Invalid || folder_form == HostPathForm::Invalid {
+        return RelativeResolution::OutsideNetwork;
+    }
+    if host_path_is_within(&target_form, &folder_form) {
         return RelativeResolution::Inside;
     }
-    let text = resolved_target.to_string_lossy();
-    if is_resolved_network_path(&text) {
-        RelativeResolution::OutsideNetwork
-    } else {
-        RelativeResolution::OutsideLocal
+    match target_form {
+        HostPathForm::Network { .. } | HostPathForm::Invalid => RelativeResolution::OutsideNetwork,
+        HostPathForm::LocalAbsolute(_) | HostPathForm::Relative(_) => {
+            RelativeResolution::OutsideLocal
+        }
     }
 }
 
@@ -300,41 +295,57 @@ pub(super) fn expand_home_marker(
     Ok(path)
 }
 
-fn plan_network_path(
-    folder_text: &str,
-    expanded: &Path,
-    folder: &Path,
+fn plan_network_form(
+    folder_form: &HostPathForm,
+    target_form: &HostPathForm,
     reply_path: &str,
 ) -> Result<PathPlan, FileReadFailure> {
-    let raw_folder = Path::new(folder_text);
-    if !is_valid_host_network_path(raw_folder) || !is_valid_host_network_path(expanded) {
-        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
-    }
-    let Some(normalized_folder) = normalize_host_network_path(raw_folder) else {
-        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
-    };
-    let Some(target) = normalize_host_network_path(expanded) else {
-        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
-    };
-    if !is_valid_host_network_path(folder)
-        || !is_valid_host_network_path(&normalized_folder)
-        || !is_valid_host_network_path(&target)
+    if !matches!(folder_form, HostPathForm::Network { .. })
+        || !matches!(target_form, HostPathForm::Network { .. })
     {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
-    if !path_is_within(&target, &normalized_folder) {
+    if !host_path_is_within(target_form, folder_form) {
         return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
     }
     Ok(PathPlan {
-        target,
-        folder: normalized_folder,
+        target: target_form.to_path_buf(),
+        folder: folder_form.to_path_buf(),
         reply_path: reply_path.to_string(),
         is_relative: false,
     })
 }
 
-fn is_valid_host_network_path(path: &Path) -> bool {
-    is_host_network_path(path) && is_request_network_path(&path.to_string_lossy())
+fn plan_absolute_form(
+    folder_form: &HostPathForm,
+    folder: &Path,
+    candidate: &Path,
+    reply_path: &str,
+) -> Result<PathPlan, FileReadFailure> {
+    let joined = folder.join(candidate);
+    let joined_text = joined.to_string_lossy();
+    if is_request_network_path(&joined_text) {
+        let joined_form = classify_path(&joined_text);
+        return plan_network_form(folder_form, &joined_form, reply_path);
+    }
+    Ok(PathPlan {
+        target: joined,
+        folder: folder.to_path_buf(),
+        reply_path: reply_path.to_string(),
+        is_relative: false,
+    })
+}
+
+fn plan_relative_form(folder: &Path, candidate: &Path) -> Result<PathPlan, FileReadFailure> {
+    let Some((target, reply_path)) = relative_into_folder(folder, candidate) else {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    };
+    Ok(PathPlan {
+        target,
+        folder: folder.to_path_buf(),
+        reply_path,
+        is_relative: true,
+    })
 }
 
 fn decode_utf8_prefix(prefix: &[u8], is_truncated: bool, limit_bytes: usize) -> Option<&str> {
@@ -350,6 +361,7 @@ fn decode_utf8_prefix(prefix: &[u8], is_truncated: bool, limit_bytes: usize) -> 
     }
 }
 
+#[cfg(test)]
 fn verbatim_target_is_network(after_question: &str) -> bool {
     let Some(after_separator) = strip_separator(after_question) else {
         return false;

@@ -87,6 +87,13 @@ const DEGENERATED_WINDOWS_CASES: [(&str, &str); 3] = [
     (r"\\..", r"\\\Windows\win.ini"),
 ];
 #[cfg(windows)]
+const VERBATIM_UNC_FOLDER: &str = r"\\?\UNC\server-476\share-476\project";
+#[cfg(windows)]
+const VERBATIM_UNC_ESCAPE_CASES: [&str; 2] = [
+    r"\\?\UNC\server-476\share-476\project\..\other-742-dir\secret-742.txt",
+    r"\project\..\other-742-dir\secret-742.txt",
+];
+#[cfg(windows)]
 const SHARE_DEVICE_ID: u64 = 7;
 #[cfg(windows)]
 const SHARE_NOTE_FILE_ID: u64 = 101;
@@ -276,6 +283,93 @@ async fn task_476_16_a21_02_a25_02_relative_link_to_network_path_fails_with_reso
     rig.shutdown().await;
 }
 
+#[cfg(unix)]
+struct ScriptedUnixLinkBackend {
+    target: PathBuf,
+    resolved: PathBuf,
+}
+
+#[cfg(unix)]
+impl FileContentBackend for ScriptedUnixLinkBackend {
+    fn resolve_links(&self, path: &Path) -> Result<PathBuf, PathResolveError> {
+        if path == self.target {
+            return Ok(self.resolved.clone());
+        }
+        resolve_path_links(path)
+    }
+
+    fn read_file(&self, _request: FileContentRequest) -> Option<ReadFileFuture> {
+        let content = FileContent {
+            size_in_bytes: RELATIVE_LINK_SECRET.len() as u64,
+            identity: FileIdentity {
+                device: RELATIVE_LINK_DEVICE,
+                file_id: RELATIVE_LINK_FILE_ID,
+            },
+            bytes: RELATIVE_LINK_SECRET.as_bytes().to_vec(),
+        };
+        Some(Box::pin(async move { Ok(content) }))
+    }
+}
+
+#[cfg(unix)]
+fn unix_invalid_link_cases(project_text: &str) -> Vec<(String, String, String)> {
+    let double_mid = project_text
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(head, tail)| format!("//{head}//{tail}/a.md"))
+        .expect("unix absolute project path");
+    vec![
+        (
+            project_text.to_string(),
+            format!("//.{project_text}/a.md"),
+            format!("//.{project_text}/a.md"),
+        ),
+        (project_text.to_string(), double_mid.clone(), double_mid),
+        (
+            "/".to_string(),
+            "//server".to_string(),
+            "//server".to_string(),
+        ),
+        (
+            "/".to_string(),
+            "//?/UNC/server/share/a.md".to_string(),
+            r"\\server/share/a.md".to_string(),
+        ),
+    ]
+}
+
+// Area 16, A20, A21, A25, B58, B60, E7 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b60_e7_16_a20_03_unix_relative_link_to_invalid_double_slash_fails() {
+    install_log_capture();
+    let probe_rig = spawn_rig("bug-742-r3-probe", FileContentHook::counting()).await;
+    let project = probe_rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    let cases = unix_invalid_link_cases(&path_text(&project));
+    for (index, (folder, resolved_text, expected_display)) in cases.into_iter().enumerate() {
+        let backend = ScriptedUnixLinkBackend {
+            target: PathBuf::from(&folder).join(RELATIVE_LINK_NAME),
+            resolved: PathBuf::from(&resolved_text),
+        };
+        let hook = FileContentHook::counting().with_backend(Arc::new(backend));
+        let counters = hook.counters();
+        let rig = spawn_rig(&format!("bug-742-r3-f1-{index}"), hook).await;
+        let response = post_content(rig.port, SESSION_TOKEN, &folder, RELATIVE_LINK_NAME);
+        let payload = assert_error_payload(
+            &response,
+            "path-resolves-outside-folder",
+            &[RELATIVE_LINK_SECRET],
+        );
+        assert_eq!(payload["details"]["resolved_path"], expected_display);
+        assert!(counters.resolve_calls() > 0);
+        assert_eq!(counters.read_calls(), 0);
+        assert_eq!(counters.identity_calls(), 0);
+        rig.shutdown().await;
+    }
+    probe_rig.shutdown().await;
+}
+
 #[cfg(windows)]
 fn windows_key(path: &Path) -> String {
     path.to_string_lossy()
@@ -443,6 +537,20 @@ fn assert_zero_calls(counters: &raktar_server::http::FileContentCounters) {
     assert_eq!(counters.total_calls(), 0);
 }
 
+#[cfg(windows)]
+fn assert_windows_zero_call_refusal(
+    port: u16,
+    folder: &str,
+    file_path: &str,
+    leaked: &[&str],
+    counters: &raktar_server::http::FileContentCounters,
+) {
+    let response = post_content(port, SESSION_TOKEN, folder, file_path);
+    let payload = assert_error_payload(&response, "path-outside-folder", leaked);
+    assert!(payload["details"].get("resolved_path").is_none());
+    assert_zero_calls(counters);
+}
+
 // Area 16, A20, B58, B59, B63, E6 (recount row 16-A20-03).
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -453,24 +561,32 @@ async fn area_16_b58_b59_b63_e6_16_a20_03_windows_network_folder_refuses_escape_
     let rig = spawn_rig("bug-742-f2-16-a20-03", hook).await;
 
     for file_path in SHARE_ROOTED_OUTSIDE_CASES {
-        let response = post_content(rig.port, SESSION_TOKEN, SHARE_PROJECT_FOLDER, file_path);
-        let payload = assert_error_payload(
-            &response,
-            "path-outside-folder",
+        assert_windows_zero_call_refusal(
+            rig.port,
+            SHARE_PROJECT_FOLDER,
+            file_path,
             &["other-742-dir", "secret-742.txt"],
+            &counters,
         );
-        assert!(payload["details"].get("resolved_path").is_none());
-        assert_zero_calls(&counters);
     }
-
     for (folder, file_path) in DEGENERATED_WINDOWS_CASES {
-        let response = post_content(rig.port, SESSION_TOKEN, folder, file_path);
-        let payload =
-            assert_error_payload(&response, "path-outside-folder", &[file_path, "win.ini"]);
-        assert!(payload["details"].get("resolved_path").is_none());
-        assert_zero_calls(&counters);
+        assert_windows_zero_call_refusal(
+            rig.port,
+            folder,
+            file_path,
+            &[file_path, "win.ini"],
+            &counters,
+        );
     }
-
+    for file_path in VERBATIM_UNC_ESCAPE_CASES {
+        assert_windows_zero_call_refusal(
+            rig.port,
+            VERBATIM_UNC_FOLDER,
+            file_path,
+            &["other-742-dir", "secret-742.txt"],
+            &counters,
+        );
+    }
     for file_path in [
         SHARE_NOTE_FULL,
         SHARE_NOTE_FORWARD_SLASH,

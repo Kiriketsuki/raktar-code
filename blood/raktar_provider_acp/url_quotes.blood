@@ -1,0 +1,185 @@
+namespace raktar_provider_acp
+
+priv fn json_candidate(text: str, start: u64) -> bool {
+    if start == text.len() { return false }
+    let b = text.byte(start)
+    if b == '{' || b == '[' || b == '"' || b == '-' || std.text.is_ascii_digit(b) { return true }
+    if b == '\\' {
+        let at = text.skip_bytes(start) { ch => ch == '\\' }
+        return at < text.len() && text.byte(at) == '"'
+    }
+    prefix_at(text, start, "true") || prefix_at(text, start, "false") || prefix_at(text, start, "null")
+}
+
+// An opening bracket can belong to the login. Only a complete value proves a JSON boundary.
+priv fn json_value_end(text: str, start: u64, level: u64) -> Option<u64> {
+    if start == text.len() { return .None }
+    let b = text.byte(start)
+    let end = if b == '[' || b == '{' {
+        container_end(text, start)
+    } else if b == '"' || b == '\\' {
+        quoted_end(text, start)
+    } else {
+        text.skip_bytes(start) { ch => std.text.is_ascii_alnum(ch) || ch == '.' || ch == '-' || ch == '+' }
+    }
+    if end == start { return .None }
+    let value = text[start..end].clone()
+    let depth = level
+    while depth > 0 && value.contains("\\") {
+        let .Ok(decoded) = try std.json.decode<str>("\"$value\"") else { return .None }
+        value = move decoded
+        depth /= 2
+    }
+    let .Ok(_) = try document(value) else { return .None }
+    .Some(end)
+}
+
+priv fn json_member_end(text: str, start: u64, level: u64) -> Option<u64> {
+    let end = json_value_end(text, start, level)?
+    let at = whitespace_end(text, end)
+    if at == text.len() || text.byte(at) != ':' { return .Some(end) }
+    let key = text.skip_bytes(start) { b => b == '\\' }
+    if key == end || text.byte(key) != '"' { return .None }
+    json_value_end(text, whitespace_end(text, at + 1), level)
+}
+
+// A string in a long list should not cause a second parse of every later value.
+priv struct JsonRun {
+    start: u64 = 0,
+    end: u64 = 0,
+    level: u64 = 0,
+}
+
+priv fn json_sibling(text: str, start: u64, level: u64, mut checked: JsonRun) -> bool {
+    if checked.level == level && start >= checked.start && start < checked.end { return true }
+    let .Some(end) = json_run_end(text, start, level) else { return false }
+    checked = JsonRun { start, end, level }
+    true
+}
+
+priv fn verified_sibling(text: str, at: u64, level: u64, checked: JsonRun) -> bool {
+    if level != checked.level || at >= checked.end { return false }
+    if text.byte(at) != ',' && text.byte(at) != ':' { return false }
+    let start = whitespace_end(text, at + 1)
+    start >= checked.start && start < checked.end
+}
+
+// Without an enclosing array or object, a second quoted link is distinct but a fragment is ambiguous.
+priv fn quoted_tail(text: str, start: u64) -> bool {
+    let quote = text.skip_bytes(start) { ch => ch == '\\' }
+    if quote + 1 >= text.len() || text.byte(quote) != '"' { return false }
+    let b = text.byte(quote + 1)
+    b == '#' || b == '?' || b == '&' || b == '@'
+}
+
+priv fn json_run_end(text: str, start: u64, level: u64) -> Option<u64> {
+    let at = start
+    let needs_close = quoted_tail(text, start)
+    while at < text.len() {
+        let end = json_member_end(text, at, level)?
+        at = whitespace_end(text, end)
+        while at < text.len() && (text.byte(at) == ']' || text.byte(at) == '}') {
+            needs_close = false
+            at = whitespace_end(text, at + 1)
+        }
+        if needs_close && (at == text.len() || text.byte(at) != ',') { return .None }
+        if at == text.len() { return .Some(at) }
+        if text.byte(at) == ',' {
+            at = whitespace_end(text, at + 1)
+            continue
+        }
+        // An attached host, fragment or unmatched quote continues the same broken address.
+        let quote = text.skip_bytes(at) { ch => ch == '\\' }
+        if quote < text.len() && text.byte(quote) == '"' && quote_level(text, quote) < level {
+            return .Some(at)
+        }
+        if text.byte(at) == '@' || text.byte(at) == '#' { return .None }
+        if quote < text.len() && text.byte(quote) == '"' { return .None }
+        if whitespace_start(text, at) < at { return .Some(at) }
+        let tail = text.skip_bytes(at) { b => b == ')' || sentence_mark(b) }
+        if tail == text.len() || protocol_space(text.decode_char(tail).c) { return .Some(at) }
+        return .None
+    }
+    .None
+}
+
+priv fn matching_quote(text: str, at: u64) -> Option<u64> {
+    let mark = text.byte(at)
+    let level = quote_level(text, at)
+    let pos = at + 1
+    while pos < text.len() {
+        pos = text.skip_bytes(pos) { b => b != mark && b != '\r' && b != '\n' }
+        if pos == text.len() || text.byte(pos) != mark { return .None }
+        let current = quote_level(text, pos)
+        if current < level { return .None }
+        if current == level { return .Some(pos) }
+        pos += 1
+    }
+    .None
+}
+
+// A broken login can have an opening quote and only a bracketed part before the host.
+priv fn bracket_end(text: str, start: u64) -> u64 {
+    if start == text.len() { return start }
+    let open = text.byte(start)
+    if open != '[' && open != '(' && open != '{' && open != '<' { return start }
+    let close = if open == '{' { '}' } else { closing_mark(open) }
+    let depth: u64 = 1
+    let at = start + 1
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '\r' || b == '\n' { return start }
+        if b == open { depth += 1 }
+        if b == close {
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        }
+        at += 1
+    }
+    start
+}
+
+priv fn continues_query(text: str, at: u64) -> bool {
+    if at == text.len() { return false }
+    let b = text.byte(at)
+    if b == '?' { return !clear_suffix(text, at, .Quote) }
+    b == '#' || b == '&' || b == '"' || b == ')'
+}
+
+// The host or a fragment can establish that a broken quotation spans a space.
+priv fn broken_segment(text: str, at: u64, private_part: bool) -> u64 {
+    let start = at + 1
+    let end = bracket_end(text, start)
+    if end > start || text.byte(at) == '\'' { return end }
+    let marker = if private_part { '#' } else { '@' }
+    let pos = text.skip_bytes(start) { b => b != marker && b != '"' && b != '\r' && b != '\n' }
+    if pos < text.len() && text.byte(pos) == marker { pos } else { start }
+}
+
+priv fn embedded_segment(text: str, at: u64, enclosing: Option<u64>, argument: bool, private_part: bool) -> u64 {
+    let .Some(close) = matching_quote(text, at) else { return broken_segment(text, at, private_part) }
+    // A comma between arguments belongs to the query even if the next argument resembles JSON.
+    if argument && close + 1 < text.len() && text.byte(close + 1) == ',' { return close + 1 }
+    // Reconsider the enclosing quote in the main scanner if the inner segment never closed.
+    if text.byte(at) == '"' && enclosing is .Some(level) && quote_level(text, close) <= level {
+        if clear_suffix(text, close + 1, .Quote) && !continues_query(text, close + 1) { return close }
+    }
+    if text.byte(at) == '\'' && !argument && !continues_query(text, close + 1) { return at + 1 }
+    close + 1
+}
+
+// A field owns both the quoted value and any continuation of a malformed address.
+priv fn quoted_address_end(text: str, start: u64, opening: u64) -> u64 {
+    let checked = JsonRun {}
+    let mark = text.byte(opening)
+    let level = quote_level(text, opening)
+    let enclosing: Option<u64> = if mark == '"' { .Some(level) } else { .None }
+    let end = url_end(text, opening + 1, enclosing, mut checked)
+    let quoted = quoted_end(text, start)
+    if end < quoted { return quoted }
+    let close = text.skip_bytes(end) { b => b == '\\' }
+    if close < text.len() && text.byte(close) == mark && quote_level(text, close) == level {
+        return close + 1
+    }
+    end
+}

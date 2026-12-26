@@ -12,13 +12,14 @@ pub fn clean_message(message: str, credential: str) -> str {
     let text = clean_controls(input)
     let out = ""
     let quotes: Vec<u64> = []
+    let checked = JsonRun {}
     let at: u64 = 0
     while at < text.len() {
         let b = text.byte(at)
         let enclosing: Option<u64> = if quotes.is_empty() { .None } else { .Some(quotes[quotes.len() - 1]) }
         let gap = escaped_space_end(text, at)
         if web_address(text, at) {
-            let finish = url_end(text, at, enclosing)
+            let finish = url_end(text, at, enclosing, mut checked)
             out.push(public_url(text[at..finish]))
             at = finish
         } else if gap > at {
@@ -27,6 +28,7 @@ pub fn clean_message(message: str, credential: str) -> str {
         } else if (b == ':' || b == '=') && secret_field(text, at) {
             let value = whitespace_end(text, at + 1)
             out.push(text[at..value])
+            if value == text.len() && b == ':' { break }
             out.push(REDACTED)
             at = value_end(text, value, enclosing)
         } else if std.text.is_ascii_alnum(b) {
@@ -236,7 +238,16 @@ priv fn literal_end(text: str, start: u64) -> u64 {
         if protocol_space(scalar.c) || scalar.c == ',' || scalar.c == '"' { break }
         at += scalar.len
     }
-    outer_marks(text, start, at, true)
+    field_edge(text, start, outer_marks(text, start, at, true))
+}
+
+// Apostrophes inside a password are data. A trailing quote can enclose the whole assignment.
+priv fn field_edge(text: str, start: u64, end: u64) -> u64 {
+    let quotes = text.rskip_bytes(end) { ch => sentence_mark(ch) }
+    if quotes > start && text.byte(quotes - 1) == '\'' {
+        return text.rskip_bytes(quotes) { ch => ch == '\'' }
+    }
+    end
 }
 
 // A field can contain a scheme followed by literal or escaped whitespace.
@@ -254,7 +265,14 @@ priv fn value_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
     let end = text.skip_bytes(start) { b => word_byte(b) }
     let value = credential_start(text, start, end)
     // A comma can be part of the user name in a web address.
-    if web_address(text, value) { return url_end(text, value, enclosing) }
+    if web_address(text, value) {
+        let checked = JsonRun {}
+        return field_edge(text, value, url_end(text, value, enclosing, mut checked))
+    }
+    let opening = text.skip_bytes(value) { b => b == '\\' }
+    if opening < text.len() && (text.byte(opening) == '"' || text.byte(opening) == '\'') && web_address(text, opening + 1) {
+        return quoted_address_end(text, value, opening)
+    }
     literal_end(text, value)
 }
 

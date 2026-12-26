@@ -1,0 +1,241 @@
+namespace raktar_provider_acp
+
+test "a path assignment cannot expose a comma inside the query" {
+    check_delimiters("https://x/token=d?a,b", "https://x/token=[redacted]")?
+}
+
+test "a sensitive field owns the full address including path assignments" {
+    check_delimiters("secret=https://x/token=d?x,private#hidden", "secret=[redacted]")?
+}
+
+test "a broken array cannot end a quoted login" {
+    check_delimiters(r#""https://u:p",[private]@example.net""#, r#""[redacted]""#)?
+}
+
+test "a broken array cannot end a quoted query" {
+    check_delimiters(r##""https://example.net?q=x",[private]"#hidden""##, r#""https://example.net""#)?
+}
+
+test "a space inside a broken login cannot expose the rest of the authority" {
+    check_delimiters(r#"https://u:p"[private secondpart]@example.net/p"#, "[redacted]")?
+}
+
+test "a quoted query segment after an ordinary letter can contain a space" {
+    check_delimiters(r##""https://example.net/p?q=x"private secondpart"#hidden""##, r#""https://example.net/p""#)?
+}
+
+test "a secret assignment keeps an enclosing apostrophe" {
+    check_delimiters("'secret=demo'", "'secret=[redacted]'")?
+}
+
+test "a bare address keeps the closing parenthesis of the sentence" {
+    check_delimiters("(see https://example.net/p?x=private)", "(see https://example.net/p)")?
+}
+
+test "the address loses private parts before a path value receives its mark" {
+    let base = "https://x.test/a"
+    for key in ["token", "api_key", "access-token", "Secret", "credentials", "paSSword", "Authorization"] {
+        for suffix in ["", "?a,b", "#one,two", "?q=private,second#hidden", "#part?x,y"] {
+            let url = "$base/$key=demo$suffix"
+            for link in [url.clone(), "($url)", "<$url>", "[$url]", "\"$url\""] {
+                expect_boundary(link, link.replace(url, "$base/$key=[redacted]"))?
+            }
+            expect_boundary("password=$url next", "password=[redacted] next")?
+        }
+    }
+}
+
+test "paths keep public segments and mask sensitive segments" {
+    let full = "https://u:demo@x.test:8443/a/token=demo/read/secret:private/p#hidden"
+    check_delimiters(full, "https://x.test:8443/a/token=[redacted]/read/secret:[redacted]/p")?
+    expect_boundary("https://x.test/api/sk-demo/x?q=private", "https://x.test/api/[redacted]/x")?
+    expect_boundary("https://x.test/a/name=value/b?private", "https://x.test/a/name=value/b")?
+}
+
+test "a separator before a path assignment cannot split off a private suffix" {
+    let base = "https://x.test/p"
+    for sep in [",", "\u{003b}", "/", ".", "!", ":", "|", "&"] {
+        for suffix in ["?a,b", "#a,b", "?q=private,second#hidden"] {
+            let url = "$base${sep}token=demo$suffix"
+            no_private_parts(url)?
+            expect_boundary("secret=$url", "secret=[redacted]")?
+        }
+    }
+}
+
+test "an escaped path can receive a mark longer than its value" {
+    let link = r#"https:\/\/x.test\/token=d?x,private"#
+    let clean = r#"https:\/\/x.test\/token=[redacted]"#
+    check_delimiters(link, clean)?
+    expect_boundary(std.json.encode(link), std.json.encode(clean))?
+}
+
+test "the next array or object must be complete before a quote can close a URL" {
+    let base = "https://example.net/p"
+    for fake in ["[private]", "{private}", "[1,private]", "{\"v\":private}", "[1]", "{}", "[true]", "[[1]]"] {
+        let input = "\"https://u:p\",$fake@example.net/p\""
+        check_delimiters(input, "\"[redacted]\"")?
+        check_delimiters("\"$base?q=x\",$fake\"#hidden\"", "\"$base\"")?
+    }
+}
+
+test "a complete JSON value does not validate an attached private tail" {
+    let base = "https://example.net/p"
+    for value in ["[1]", "true", "false", "null", "-1", "1.5", "\"data\"", "{\"a\":1}"] {
+        no_private_parts("\"https://u:p\",$value@private.test/p#hidden\"")?
+        no_private_parts("\"$base?q=x\",$value#hidden\"")?
+        no_private_parts("\"$base?q=x\",$value\"#hidden\"")?
+    }
+}
+
+test "valid sibling values and keys survive a URL at different escape levels" {
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    for value in ["[1,2]", "true", "false", "null", "-12", "1.25e3", "[]", "{}", "[\"text\",{\"a\":1}]", "\"visible\""] {
+        for line in ["[\"$url\",$value]", "{\"url\":\"$url\",\"item\":$value}"] {
+            let input = line.clone()
+            let expected = line.replace(url, "https://example.net/p")
+            for _ in 0..3 {
+                expect_boundary(input, expected)?
+                input = std.json.encode(input)
+                expected = std.json.encode(expected)
+            }
+        }
+    }
+}
+
+test "a closing quote cannot detach a login after a bracketed space" {
+    for text in ["[private second]", "(private second)", "{private second}", "[[private] second]", "[private second third]"] {
+        let url = "https://u:p\"$text@example.net/p"
+        check_delimiters("See $url now", "See [redacted] now")?
+        check_delimiters("Read \"$url\" now", "Read \"[redacted]\" now")?
+        expect_boundary("password=$url now", "password=[redacted] now")?
+    }
+}
+
+test "spaces in a quoted login with a matching quote are private" {
+    for login in ["u:p\"private second\"", "u:p\"[private second]\"", "u:p\\\"private second\\\""] {
+        let url = "https://$login@example.net/p?q=hidden"
+        check_delimiters("See $url now", "See [redacted] now")?
+        expect_boundary("Read \"$url\" now", "Read \"[redacted]\" now")?
+    }
+}
+
+test "the start of a quoted private segment can follow any path text" {
+    let base = "https://example.net/p"
+    for part in ["?q=x", "#part", "?x=first-", "?p=/a", "?query=abc+", "#field.x"] {
+        for argument in ["\"private second\"", "\\\"private second\\\"", "\"[private second]\""] {
+            let url = "$base$part$argument#hidden"
+            for line in ["See $url now", "See \"$url\" now", "See ($url) now", "See [$url] now"] {
+                expect_boundary(line, line.replace(url, base))?
+            }
+        }
+    }
+}
+
+test "only outer apostrophes follow an unquoted secret" {
+    for line in ["'secret=demo'", "'secret=demo', next", "See 'secret=demo' now", "('secret=demo').", "'Bearer demo'"] {
+        expect_boundary(line, line.replace("demo", "[redacted]"))?
+    }
+    no_private_parts("password=a'private next")?
+}
+
+test "surrounding prose and balanced parentheses survive a bare link" {
+    let base = "https://example.net/a(b)"
+    for part in ["", "?x=private", "?x=(private)", "#q=((private))"] {
+        let input = "See (read $base$part), then (try $base$part)."
+        expect_boundary(input, "See (read $base), then (try $base).")?
+    }
+}
+
+test "a valid first sibling cannot expose a malformed continuation" {
+    let base = "https://x.test/p"
+    for first in ["[1]", "true", "\"visible\"", "{\"a\":\"private\"}", "[[1], 2]", "null,\"text\""] {
+        check_delimiters("\"$base?q=x\",$first,private#hidden\"", "\"$base\"")?
+        no_private_parts("\"https://u:p\",$first,private@example.net/p\"")?
+    }
+}
+
+test "an empty query before a JSON value keeps the next string intact" {
+    let base = "https://x.test/p"
+    for value in ["\"#next\"", "\"?next\"", "\"&next\"", "[\"#in\"]", "[\"?next\"]"] {
+        check_delimiters("[\"$base?q=\",$value]", "[\"$base\",$value]")?
+    }
+}
+
+test "a broken quote cannot expose a later host or fragment after a space" {
+    for piece in ["private second", "private second third", "a[b] private second"] {
+        check_delimiters("Read https://u:p\"$piece@x.test/p now", "Read [redacted] now")?
+        check_delimiters("See https://x.test/p?q=x\"$piece#hidden now", "See https://x.test/p now")?
+    }
+}
+
+test "a space after a comma cannot turn private URL text into prose" {
+    let base = "https://example.net/p"
+    for part in ["(private)", "<private>", "[private]", "{private}", "private", "private second"] {
+        check_delimiters("\"https://u:p\", $part@example.net/p\"", "\"[redacted]\"")?
+        check_delimiters("\"$base?q=x\", $part\"#hidden\"", "\"$base\"")?
+    }
+}
+
+test "a final colon after a quoted assignment cannot create a second value" {
+    for field in ["token=demo", "secret=demo", "Bearer demo", "Basic demo"] {
+        let input = "See '$field':"
+        check_delimiters(input, input.replace("demo", "[redacted]"))?
+    }
+}
+
+test "a sensitive field owns a quoted address across a false closing quote" {
+    let base = "https://example.net/p"
+    for link in ["https://u:p\",[private]@x.test", "$base?q=x\",[private]\"#hidden", "$base?q=x\"private second\"#hidden"] {
+        check_delimiters("secret=\"$link\" now", "secret=[redacted] now")?
+        check_delimiters("Bearer \"$link\" now", "Bearer [redacted] now")?
+    }
+}
+
+test "a secret URL in a JSON field leaves later fields visible" {
+    for url in ["https://u:demo@x.test/p?q=private", "https://x.test/token=d?x,private#hidden"] {
+        let input = "{\"secret\":\"$url\",\"next\":\"keep\"}"
+        let want = "{\"secret\":[redacted],\"next\":\"keep\"}"
+        for _ in 0..3 {
+            check_delimiters(input, want)?
+            input = std.json.encode(input)
+            want = std.json.encode(want)
+        }
+    }
+}
+
+test "an apostrophe around a whole field survives a URL value" {
+    for intro in ["secret=", "Basic ", "Bearer "] {
+        let url = "https://x.test/token=d?x,private#hidden"
+        check_delimiters("Read '$intro$url' now", "Read '$intro[redacted]' now")?
+    }
+}
+
+test "a private continuation after whitespace invalidates a JSON boundary" {
+    for value in ["[true]", "[0]", "null", "{\"one\":1}"] {
+        no_private_parts("\"https://u:p\", $value @private.test/p\"")?
+        no_private_parts("\"https://x.test/p?q=x\", $value \"#hidden\"")?
+    }
+}
+
+test "a false closing quote cannot expose a field after an apparent assignment" {
+    for sep in [",", "\u{003b}"] {
+        let url = "https://x.test/p?q=x\"${sep}secret=demo,private#hidden"
+        check_delimiters("password=\"$url\" next", "password=[redacted] next")?
+        check_delimiters("Read \"$url\" next", "Read \"https://x.test/p\" next")?
+    }
+}
+
+test "single quotes around a sensitive address can contain private apostrophes" {
+    for value in ["x'private second'#hidden", "x',[private]'#hidden", "x'[private second]'#hidden"] {
+        check_delimiters("secret='https://x.test/p?q=$value' now", "secret=[redacted] now")?
+    }
+}
+
+test "a pair of quotes without a JSON container cannot release a fragment" {
+    let base = "https://x.test/p"
+    for sep in [",", ",\t", ":"] {
+        check_delimiters("\"$base?q=x\"$sep\"#hidden\"", "\"$base\"")?
+        check_delimiters("{\"$base?q=x\": \"#keep\"}", "{\"$base\": \"#keep\"}")?
+    }
+}

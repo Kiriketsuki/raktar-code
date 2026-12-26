@@ -66,7 +66,7 @@ priv fn url_edge(text: str, start: u64, stop: u64, argument_end: u64) -> u64 {
     let close = closing_mark(open)
     if close == 0 {
         let edge = text.rskip_bytes(stop) { b => sentence_mark(b) }
-        return outer_marks(text, start, edge, false)
+        return outer_marks(text, start, edge, true)
     }
     let end = text.rskip_bytes(stop) { b => b != close && suffix_mark(b) }
     if open == '[' || open == '<' {
@@ -136,13 +136,29 @@ priv fn separates_field(b: u8) -> bool {
     suffix_mark(b) || b == '-' || b == '|' || b == '/' || b == '=' || b == '#' || b == '&'
 }
 
+// A path can contain an assignment before the first query or fragment marker.
+priv fn has_private_tail(text: str, start: u64) -> bool {
+    let at = start
+    while at < text.len() {
+        let scalar = text.decode_char(at)
+        if protocol_space(scalar.c) || escaped_space_end(text, at) > at { return false }
+        if scalar.c == '?' || scalar.c == '#' { return true }
+        at += scalar.len
+    }
+    false
+}
+
 @derive(Copy)
 priv enum LinkEnd { Quote, Destination, Adjacent }
 
-// A closing quote can also belong to a credential or a query.
 priv fn clear_suffix(text: str, start: u64, kind: LinkEnd) -> bool {
+    let checked = JsonRun {}
+    checked_suffix(text, start, kind, mut checked)
+}
+
+// A closing quote can also belong to a credential or a query.
+priv fn checked_suffix(text: str, start: u64, kind: LinkEnd, mut checked: JsonRun) -> bool {
     let at = start
-    let separated = false
     while at < text.len() {
         let b = text.byte(at)
         if b == '[' { return !(kind is .Quote) }
@@ -151,31 +167,25 @@ priv fn clear_suffix(text: str, start: u64, kind: LinkEnd) -> bool {
             let next = text.skip_bytes(at) { ch => ch == '\\' }
             if next == text.len() || text.byte(next) != '"' { return escaped_space_end(text, at) > at }
             // A nested JSON string can end immediately before its parent string.
-            return !(kind is .Quote) || separated || quote_level(text, next) < quote_level(text, start - 1)
+            return !(kind is .Quote) || quote_level(text, next) < quote_level(text, start - 1)
         }
-        if b == ',' || b == ':' || b == '\u{003b}' { separated = true }
-        if (b == ',' || b == '\u{003b}') && following_secret(text, at + 1) is .Some(_) { return true }
-        if kind is .Quote {
-            if b == ',' && json_sibling(text, at + 1) { return true }
-        } else if b == ']' || (kind is .Adjacent && (b == ')' || b == '>')) {
+        if kind is .Quote && (b == ',' || b == ':') {
+            let value = whitespace_end(text, at + 1)
+            if json_candidate(text, value) {
+                return json_sibling(text, value, quote_level(text, start - 1), mut checked)
+            }
+        }
+        if (b == ',' || b == '\u{003b}') && following_secret(text, at + 1) is .Some(value) {
+            if !(kind is .Quote) { return true }
+            let end = literal_end(text, value)
+            return end == text.len() || protocol_space(text.decode_char(end).c) || another_field(text, end)
+        }
+        if !(kind is .Quote) && (b == ']' || (kind is .Adjacent && (b == ')' || b == '>'))) {
             return false
         }
         if !suffix_mark(b) { return false }
         at += 1
     }
-    true
-}
-
-priv fn json_sibling(text: str, start: u64) -> bool {
-    if start == text.len() { return false }
-    let b = text.byte(start)
-    if b == '{' || b == '[' { return true }
-    let stop = text.skip_bytes(start) { ch => ch != ',' && ch != ']' && ch != '}' && ch != ' ' }
-    if stop == text.len() { return false }
-    let value: view str = text[start..stop]
-    if value == "null" || value == "true" || value == "false" { return true }
-    if (b < '0' || b > '9') && b != '-' { return false }
-    let .Ok(_) = try std.json.decode<f64>(value) else { return false }
     true
 }
 
@@ -212,10 +222,8 @@ priv fn adjacent_link(text: str, start: u64, at: u64) -> bool {
 }
 
 // A space after a broken login can precede the rest of the password and the host.
-priv fn partial_login(text: str, start: u64, at: u64) -> bool {
-    let next = whitespace_end(text, at + 1)
-    if next == at + 1 { return false }
-    let stop = text.skip_bytes(next) { b => b != '/' && b != '?' && b != '#' && b != '"' && b != ' ' }
+priv fn partial_login(text: str, start: u64, at: u64, next: u64) -> bool {
+    let stop = text.skip_bytes(next) { b => b != '/' && b != '?' && b != '#' && b != '"' && b != '\r' && b != '\n' }
     if !text[next..stop].contains("@") { return false }
     let .Ok(_) = try std.url.parse(text[start..at]) else { return true }
     false
@@ -238,25 +246,28 @@ priv fn argument_start(b: u8) -> bool {
     b == '=' || b == '#' || b == '?' || b == '(' || b == ',' || b == ':'
 }
 
-// A quoted argument can start with whitespace. Its closing quote can precede another URL part.
-priv fn url_quote(text: str, start: u64, at: u64, enclosing: Option<u64>, private_part: bool) -> u64 {
+// A quoted segment can occur in the middle of a value and contain spaces.
+priv fn url_quote(text: str, start: u64, at: u64, enclosing: Option<u64>, private_part: bool, mut checked: JsonRun) -> u64 {
     let before = text.rskip_bytes(at) { b => b == '\\' }
     let argument = private_part && before > 0 && argument_start(text.byte(before - 1))
     if text.byte(at) == '"' && enclosing is .Some(level) {
         let current = quote_level(text, at)
-        if current <= level && clear_suffix(text, at + 1, .Quote) {
-            if argument {
-                let next = quoted_end(text, before)
-                if next < text.len() {
-                    let b = text.byte(next)
-                    if b == '#' || b == '&' || b == '?' || b == '"' || b == ')' { return next }
+        if current <= level && checked_suffix(text, at + 1, .Quote, mut checked) {
+            if verified_sibling(text, at + 1, current, checked) { return at - current }
+            let marks = text.skip_bytes(at + 1) { b => sentence_mark(b) }
+            let next = whitespace_end(text, marks)
+            if private_part && (argument || next > marks || marks > at + 1) {
+                if matching_quote(text, at) is .Some(close) && continues_query(text, close + 1) {
+                    return close + 1
                 }
             }
-            if !private_part && partial_login(text, start, at) { return at + 1 }
+            if !private_part && next > at + 1 && partial_login(text, start, at, next) { return at + 1 }
             return at - current
         }
+        if !private_part && current <= level { return at + 1 }
     }
-    if argument { quoted_end(text, before) } else { at + 1 }
+    if text.byte(at) == '\'' && !private_part { return at + 1 }
+    embedded_segment(text, at, enclosing, argument, private_part)
 }
 
 // Punctuation can belong to the query. Only a matching delimiter closes the enclosure.
@@ -300,8 +311,16 @@ priv fn field_boundary(text: str, start: u64, at: u64, value: u64, argument_end:
     value
 }
 
-priv fn url_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
+// Look ahead only at the first ambiguous separator. A long list of plain links needs no lookahead.
+priv fn path_boundary(text: str, at: u64, value: u64, mut has_tail: bool) -> u64 {
+    if has_tail || (text.byte(at) != ',' && text.byte(at) != '\u{003b}') { return value }
+    has_tail = has_private_tail(text, at + 1)
+    if has_tail { value } else { at }
+}
+
+priv fn url_end(text: str, start: u64, enclosing: Option<u64>, mut checked: JsonRun) -> u64 {
     let user = userinfo_end(text, start)
+    let has_tail = false
     let at = start
     let argument_end = start
     let private_part = false
@@ -310,7 +329,7 @@ priv fn url_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
         if protocol_space(scalar.c) { break }
         let b = text.byte(at)
         if b == '"' || b == '\'' {
-            let next = url_quote(text, start, at, enclosing, private_part)
+            let next = url_quote(text, start, at, enclosing, private_part, mut checked)
             if next <= at {
                 at = next
                 break
@@ -334,8 +353,11 @@ priv fn url_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
             return at
         }
         if at >= user && separates_field(b) && following_secret(text, at + 1) is .Some(value) {
-            if !private_part { break }
-            let next = field_boundary(text, start, at, value, argument_end)
+            let next = if private_part {
+                field_boundary(text, start, at, value, argument_end)
+            } else {
+                path_boundary(text, at, value, mut has_tail)
+            }
             if next == at { break }
             at = next
             continue
@@ -380,6 +402,9 @@ priv fn public_url(input: str) -> str {
     let end = input.skip_bytes(0) { b => b != '?' && b != '#' }
     let text: view str = input[..end]
     if text.contains("\"") { return REDACTED }
+    for ch in text.chars() {
+        if protocol_space(ch) { return REDACTED }
+    }
     if !text.contains("\\") { return public_parts(text) }
     let start = text.skip_bytes(0) { b => b != ':' } + 1
     let slash = text.skip_bytes(start) { b => b == '\\' }
@@ -388,13 +413,33 @@ priv fn public_url(input: str) -> str {
     let plain = text.to_owned().replace(separator, "/")
     if plain.contains("\\") { return REDACTED }
     let safe = public_parts(plain)
-    // Mixed encodings cannot expand an output beyond the input address.
+    // A mask can exceed the value it replaces. Only the number of escaped slashes limits expansion.
     let separators: u64 = 0
     for ch in safe.chars() {
         if ch == '/' { separators += 1 }
     }
-    if safe.len() + separators * (separator.len() - 1) > end { return REDACTED }
+    if separators > end / separator.len() { return REDACTED }
     safe.replace("/", separator)
+}
+
+// The path is public only after removal of the authority credentials and private URL parts.
+priv fn append_path(path: str, mut out: str) {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < path.len() {
+        let b = path.byte(at)
+        let assignment = (b == ':' || b == '=') && secret_field(path, at)
+        if assignment || prefix_at(path, at, "sk-") {
+            let cut = if assignment { at + 1 } else { at }
+            out.push(path[start..cut])
+            out.push(REDACTED)
+            at = path.skip_bytes(cut) { ch => ch != '/' }
+            start = at
+        } else {
+            at += std.text.scalar_len(b)
+        }
+    }
+    out.push(path[start..])
 }
 
 priv fn public_parts(text: str) -> str {
@@ -403,10 +448,10 @@ priv fn public_parts(text: str) -> str {
     while start < text.len() {
         let .Some(stop) = joined_boundary(text, start) else { return REDACTED }
         let url = try { std.url.parse(text[start..stop])? } catch { std.Malformed {} => return REDACTED }
-        if url.host.is_empty() || url.path.ascii_lower_str().contains("sk-") || url.path.contains("://") { return REDACTED }
+        if url.host.is_empty() || url.path.contains("://") { return REDACTED }
         out.push(url.origin())
         let scheme = text.skip_bytes(start) { b => b != ':' }
-        if text.find_sub_in(scheme + 3, stop, "/") is .Some(_) { out.push(url.path) }
+        if text.find_sub_in(scheme + 3, stop, "/") is .Some(_) { append_path(url.path, mut out) }
         start = stop
     }
     out

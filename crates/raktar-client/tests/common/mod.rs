@@ -323,17 +323,19 @@ pub fn wait_state(updates: &Receiver<ConnectionUpdate>, target: ConnectionState)
     }
 }
 
+pub type GatedRetryServer = (
+    String,
+    Receiver<()>,
+    mpsc::Sender<()>,
+    Arc<Mutex<Vec<String>>>,
+);
+
 /// Server that drops its first card read and holds the second until released.
 pub fn spawn_gated_retry_server(
     identity: &'static str,
     token: &'static str,
     pass: &'static str,
-) -> (
-    String,
-    Receiver<()>,
-    mpsc::Sender<()>,
-    Arc<Mutex<Vec<String>>>,
-) {
+) -> GatedRetryServer {
     let hits = Arc::new(AtomicUsize::new(0));
     let (enter_tx, enter_rx) = mpsc::channel();
     let enter_tx = Mutex::new(enter_tx);

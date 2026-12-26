@@ -1,0 +1,114 @@
+namespace raktar_streams
+
+priv const INITIAL_REVISION: u64 = 1
+
+@derive(std.Json)
+pub struct AccessInvitation {
+    pub invitation_id: str,
+    @std.Json(omit_empty)
+    pub label: Option<str> = .None,
+    pub scopes: Vec<raktar_wire.Scope>,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SessionKind {
+    @std.Json(rename: "local desktop session")
+    LocalDesktop,
+    @std.Json(rename: "remote session")
+    Remote,
+}
+
+@derive(std.Json)
+pub struct AccessSession {
+    pub access_session_id: str,
+    pub kind: SessionKind,
+    @std.Json(omit_empty)
+    pub label: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub device_kind: Option<raktar_wire.DeviceKind> = .None,
+    @std.Json(omit_empty)
+    pub operating_system: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub ip_address: Option<str> = .None,
+    pub scopes: Vec<raktar_wire.Scope>,
+    pub connected: bool,
+    @std.Json(omit_empty)
+    pub last_connected_at: Option<i64> = .None,
+    pub current: bool,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+// Accept only public fields. Credentials have no representation in either record.
+pub struct AccessSnapshot {
+    pub invitations: Vec<AccessInvitation> = [],
+    pub sessions: Vec<AccessSession> = [],
+}
+
+pub enum AccessChange {
+    AddInvitation(AccessInvitation),
+    RemoveInvitation(str),
+    AddSession(AccessSession),
+    ChangeSession(AccessSession),
+    RemoveSession(str),
+}
+
+priv fn open_access(socket: SocketStreams, frame: raktar_wire.Envelope, scopes: [raktar_wire.Scope],
+    snapshot_id: str, records: AccessSnapshot) -> Subscription fails { raktar_wire.ErrorPayload } {
+    let sub = begin(socket, frame, scopes)?
+    if sub.stream != .Access { fail invalid() }
+    sub.revision = INITIAL_REVISION
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_u64("revision", sub.revision)
+    out.field("invitations", records.invitations)
+    out.field("sessions", records.sessions)
+    out.end_object()
+    snapshot(mut sub, out.finish(), snapshot_id)?
+    move sub
+}
+
+pub fn SocketStreams.subscribe_access(mut socket: SocketStreams, frame: raktar_wire.Envelope,
+    scopes: [raktar_wire.Scope], snapshot_id: str, records: AccessSnapshot) fails { raktar_wire.ErrorPayload } {
+    let result = try open_access(socket, frame, scopes, snapshot_id, records)
+    install(mut socket, frame, move result)?
+}
+
+priv fn access_payload(change: AccessChange, revision: u64) -> str {
+    let kind: raktar_wire.AccessUpdateKind = match change {
+        .AddInvitation(_) | .RemoveInvitation(_) => .Invitation,
+        _ => .Session,
+    }
+    let action: raktar_wire.AccessUpdateType = match change {
+        .RemoveSession(_) | .RemoveInvitation(_) => .Removed,
+        .ChangeSession(_) => .Changed,
+        .AddSession(_) | .AddInvitation(_) => .Added,
+    }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_u64("revision", revision)
+    out.field("kind", kind)
+    out.field("type", action)
+    match change {
+        .RemoveSession(id) | .RemoveInvitation(id) => out.field_str("id", id),
+        .AddInvitation(record) => out.field("record", record),
+        .AddSession(record) | .ChangeSession(record) => out.field("record", record),
+    }
+    out.end_object()
+    out.finish()
+}
+
+pub fn SocketStreams.update_access(mut socket: SocketStreams, id: str, change: AccessChange)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if socket.streams[i].stream != .Access { fail invalid() }
+    if socket.streams[i].revision == std.u64.MAX {
+        terminate(mut socket, i, internal())?
+        return
+    }
+    socket.streams[i].revision += 1
+    let text = access_payload(change, socket.streams[i].revision)
+    queue_live(mut socket, i, move text, .None)?
+}

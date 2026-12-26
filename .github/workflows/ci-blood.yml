@@ -104,7 +104,9 @@ jobs:
           # The query package adds 77 tests.
           # The device package adds 132 tests.
           # The view package adds 238 tests.
+          # The stream package adds 65 tests.
           store_tests=59
+          runtime_tests=80
           tool_key_tests=45
           launch_tests=44
           core_tests=132
@@ -113,8 +115,8 @@ jobs:
           file_tests=61
           device_tests=132
           view_tests=238
-          runtime_tests=80
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + runtime_tests))
+          stream_tests=65
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests))
           run_tests() {
             local expected=$1
             shift
@@ -135,9 +137,10 @@ jobs:
           else
             # Count the guards separately so extra tests cannot hide a missing guard.
             expected_guards=112
-            expected_tests=$((expected_tests + expected_guards))
+            expected_tests=$((expected_tests + expected_guards + runtime_tests))
             run_tests "$expected_guards" raktar_checks
             run_tests "$store_tests" raktar_store
+            run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
@@ -146,7 +149,7 @@ jobs:
             run_tests "$file_tests" raktar_files
             run_tests "$device_tests" raktar_device
             run_tests "$view_tests" raktar_view
-            run_tests "$runtime_tests" raktar_runtime
+            run_tests "$stream_tests" raktar_streams
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -300,6 +303,7 @@ jobs:
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 59
+          Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 54
@@ -312,7 +316,7 @@ jobs:
           Test-BloodPackage raktar_files 59
           Test-BloodPackage raktar_device 132
           Test-BloodPackage raktar_view 238
-          Test-BloodPackage raktar_runtime 78
+          Test-BloodPackage raktar_streams 65
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

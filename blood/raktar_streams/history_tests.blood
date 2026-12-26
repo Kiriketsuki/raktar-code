@@ -1,0 +1,73 @@
+namespace raktar_streams
+
+test "history checks state read before resolving a thread or its page token" {
+    let source = feed(0)
+    for id in ["t", "missing"] {
+        let reply = history_page(mut source, [.FilesRead], .Some("a"), id, "bad")
+        assert reply.status == 403 && reply.frame.kind == .Error && reply.frame.id == .Some("a")
+        assert reply.frame.name == "history-page"
+        let error = raktar_wire.ErrorPayload.decode(reply.frame.payload)?
+        assert error.tag == .ScopeDenied && error.details.required_scope == .Some(.StateRead)
+        assert !reply.frame.payload.contains("items")
+    }
+    assert source.reads == 0
+}
+
+test "bad cursors and absent threads have distinct history errors" {
+    let source = feed(0)
+    let bad = history_page(mut source, READ, .None, "t", "bad")
+    assert bad.status == 400
+    let invalid = raktar_wire.ErrorPayload.decode(bad.frame.payload)?
+    assert invalid.tag == .InvalidRequest && invalid.details.reason == .Some("invalid-cursor")
+    source.rows.threads[0].deleted_at = .Some(9)
+    for id in ["missing", "t"] {
+        let reply = history_page(mut source, READ, .None, id, "bad")
+        let error = raktar_wire.ErrorPayload.decode(reply.frame.payload)?
+        assert reply.status == 404 && error.tag == .NotFound && error.details.reason == .Some("unknown-thread")
+    }
+}
+
+@derive(std.Json)
+priv struct PageData {
+    items: Vec<raktar_messages.ActivityItemRecord>,
+    next_cursor: Option<str>,
+    has_older_items: bool,
+}
+
+test "an opaque snapshot token joins consecutive history pages without a repeated item" {
+    let source = feed(3)
+    for n in 1..=230 { source.rows.items.push(item(n, "body")) }
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "one", mut source)?
+    let snapshot = next_frame(mut socket)?
+    let doc = std.json.Value.parse(snapshot.payload)?
+    assert doc.get("cursor")?.as_u64() == .Some(3)
+    assert doc.get("has_older_items")?.as_bool() == .Some(true)
+    let items = doc.get("projection")?.get("items")?
+    assert items.len() == 75 && items.at(0)?.get("ordinal")?.as_u64() == .Some(156)
+    let anchor = doc.get("older_page_token")?.as_str() ?? fail std.NotFound {}
+    let page = history_page(mut source, READ, .Some("id"), "t", anchor)
+    assert page.status == 200 && page.frame.name == "history-page" && page.frame.kind == .Reply
+    let older = std.json.decode<PageData>(page.frame.payload)?
+    assert older.items.len() == 150 && older.has_older_items
+    assert older.items[0].ordinal == 6 && older.items[149].ordinal == 155
+    let last = history_page(mut source, READ, .None, "t", older.next_cursor ?? fail std.NotFound {})
+    let end = std.json.decode<PageData>(last.frame.payload)?
+    assert end.items.len() == 5 && end.items[0].ordinal == 1 && end.items[4].ordinal == 5
+    assert !end.has_older_items && last.frame.payload.contains("\"next_cursor\":null")
+}
+
+test "the snapshot keeps an oversized newest row and the older page keeps an oversized single item" {
+    let source = feed(1)
+    let huge = "x".repeat(raktar_wire.HISTORY_PAGE_MAX_BYTES + 1)
+    source.rows.items = [item(1, "one"), item(2, huge), item(3, huge)]
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "one", mut source)?
+    let frame = next_frame(mut socket)?
+    let doc = std.json.Value.parse(frame.payload)?
+    assert doc.get("projection")?.get("items")?.len() == 1 && frame.payload.contains("item3")
+    let token = doc.get("older_page_token")?.as_str() ?? fail std.NotFound {}
+    let older = history_page(mut source, READ, .None, "t", token)
+    let page = std.json.decode<PageData>(older.frame.payload)?
+    assert page.items.len() == 1 && page.items[0].item_id == "item2" && page.has_older_items
+}

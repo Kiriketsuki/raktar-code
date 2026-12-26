@@ -1,0 +1,132 @@
+namespace raktar_streams
+
+priv const AFTER_ONE: str = r#"{"thread_id":"t","cursor":1,"wait_for_marker":true}"#
+
+priv fn boundary_feed(pruned: bool) -> Feed {
+    let source = feed(1)
+    source.rows.cursor.replay_boundary = 1
+    if pruned {
+        source.thread_head = .Some(1)
+        source.log.clear()
+    }
+    move source
+}
+
+priv fn expect_thread_snapshot(mut socket: SocketStreams, mut source: Feed, payload: str, head: u64)
+    fails { raktar_wire.ErrorPayload, std.NotFound } {
+    socket.subscribe_state(subscribe("a", "thread", payload), READ, "one", mut source)?
+    let frame = next_frame(mut socket)?
+    assert frame.kind == .Snapshot && frame.payload.contains("\"cursor\":$head,")
+    expect_marker(mut socket, "a", .None)?
+    assert socket.active("a") && socket.take()? is .None
+}
+
+priv fn expect_lost_thread(mut socket: SocketStreams, mut source: Feed)
+    fails { raktar_wire.ErrorPayload, std.NotFound } {
+    socket.recover("a", mut source)?
+    let error = expect_error(mut socket, "a", "thread", .InternalError)?
+    assert error.reason == .Some("window-full") && !socket.active("a")
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "thread resume detects a missing first position after a nonzero cursor" {
+    let source = feed(3)
+    source.log = [rename(1), rename(3)]
+    let socket = SocketStreams.new()
+    expect_thread_snapshot(mut socket, mut source, AFTER_ONE, 3)?
+    socket.thread_update("a", rename(4))?
+    assert expect_update(mut socket, "a", 4)?.contains("Name 4")
+}
+
+test "thread resume needs the prior event even when the first replay position looks consecutive" {
+    for boundary in [0i64, 1i64] {
+        let source = feed(2)
+        source.rows.cursor.replay_boundary = boundary
+        source.log = [rename(2)]
+        let socket = SocketStreams.new()
+        expect_thread_snapshot(mut socket, mut source, AFTER_ONE, 2)?
+    }
+}
+
+test "thread resume cannot use a skipped event or another thread at the cursor" {
+    for skipped in [true, false] {
+        let source = feed(2)
+        if skipped { source.log[0].payload = .Unknown { event_type: "future", payload: "{}" } }
+        else { source.log[0].stream = "other" }
+        let socket = SocketStreams.new()
+        expect_thread_snapshot(mut socket, mut source, AFTER_ONE, 2)?
+    }
+}
+
+test "thread resume follows positions across unrelated global sequences on both sides of the cursor" {
+    let source = feed(5)
+    source.rows.cursor.replay_boundary = 3
+    source.log = [rename(3), rename(4), rename(5)]
+    source.log[0].stream_position = 1
+    source.log[1].stream = "other"
+    source.log[2].stream_position = 2
+    let socket = SocketStreams.new()
+    let sub = subscribe("a", "thread", r#"{"thread_id":"t","cursor":3,"wait_for_marker":true}"#)
+    socket.subscribe_state(sub, READ, "one", mut source)?
+    assert expect_update(mut socket, "a", 5)?.contains("Name 5")
+    expect_marker(mut socket, "a", .None)?
+    assert socket.active("a") && socket.take()? is .None
+}
+
+test "thread resume at a pruned head still sends only the requested bare marker" {
+    let source = boundary_feed(true)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", AFTER_ONE), READ, "one", mut source)?
+    expect_marker(mut socket, "a", .None)?
+    assert socket.active("a") && socket.take()? is .None
+}
+
+test "thread recovery detects a missing first position at the retained boundary" {
+    let source = boundary_feed(false)
+    let socket = SocketStreams.new()
+    expect_thread_snapshot(mut socket, mut source, THREAD, 1)?
+    let later = feed(3)
+    later.rows.cursor.replay_boundary = 1
+    later.log = [rename(1), rename(3)]
+    expect_lost_thread(mut socket, mut later)?
+}
+
+test "thread recovery cannot verify new events after a pruned boundary" {
+    let source = boundary_feed(true)
+    let socket = SocketStreams.new()
+    expect_thread_snapshot(mut socket, mut source, THREAD, 1)?
+    let later = feed(2)
+    later.rows.cursor.replay_boundary = 1
+    later.log = [rename(2)]
+    expect_lost_thread(mut socket, mut later)?
+}
+
+test "thread recovery follows a retained boundary position across another stream" {
+    let source = boundary_feed(false)
+    let socket = SocketStreams.new()
+    expect_thread_snapshot(mut socket, mut source, THREAD, 1)?
+    let later = feed(3)
+    later.rows.cursor.replay_boundary = 1
+    later.log[1].stream = "other"
+    later.log[2].stream_position = 2
+    socket.recover("a", mut later)?
+    assert expect_update(mut socket, "a", 3)?.contains("Name 3")
+    assert socket.active("a") && socket.take()? is .None
+}
+
+test "thread recovery at a pruned head stays open when there are no new events" {
+    let source = boundary_feed(true)
+    let socket = SocketStreams.new()
+    expect_thread_snapshot(mut socket, mut source, THREAD, 1)?
+    socket.recover("a", mut source)?
+    assert socket.active("a") && socket.take()? is .None
+}
+
+test "a missing thread head above the replay boundary remains an invalid record" {
+    let source = boundary_feed(true)
+    source.rows.cursor.replay_boundary = 0
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "one", mut source)?
+    let _ = expect_error(mut socket, "a", "thread", .InternalError)?
+    assert !socket.active("a") && socket.take()? is .None
+}

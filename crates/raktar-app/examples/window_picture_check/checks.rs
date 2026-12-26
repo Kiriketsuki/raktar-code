@@ -4,13 +4,15 @@ use raktar_app::theme::{
     ERROR_DIALOG_HEIGHT, ERROR_DIALOG_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 
+#[cfg(test)]
+pub use crate::checks_shared::BadLogHit;
 pub use crate::checks_shared::{
     LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR, SIDEBAR_WIDTH_PX, SidebarMetrics,
     TOP_BAR_HEIGHT_PX, bool_label, check_welcome, find_bad_log_line, measure_sidebar, ratio,
 };
-#[cfg(test)]
-pub use crate::checks_shared::BadLogHit;
-use crate::image::{CheckError, ColorCount, RgbImage, WindowRect, count_colors, measure_window_diff};
+use crate::image::{
+    CheckError, ColorCount, RgbImage, WindowRect, count_colors, measure_window_diff,
+};
 #[cfg(test)]
 pub use crate::walk_shared::LIGHT_PANEL;
 

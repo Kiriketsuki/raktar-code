@@ -1,0 +1,25 @@
+namespace raktar_tool_keys
+
+pub fn CredentialStore.authenticate(
+    mut store: CredentialStore, environment_id: str, secret: str, now: ClockReading,
+) -> AuthenticatedCredential fails { AuthError } {
+    let digest = raktar_crypto.sha256(secret)
+    let found: Option<u64> = .None
+    // Compare every current digest before returning, regardless of the matching position.
+    for index in 0..store.threads.len() {
+        let live = check_live(mut store, index, now)
+        let record = store.threads.values_view()[index].record
+        let matches = raktar_crypto.ct_eq_fixed(digest, record.digest)
+        if live && matches && record.environment_id == environment_id { found = .Some(index) }
+    }
+    let .Some(index) = found else { fail .InvalidCredential }
+    let sessions = store.threads.values_view_mut()
+    sessions[index].record.last_live = now
+    let caller = sessions[index].record
+    AuthenticatedCredential {
+        credential_id: caller.credential_id.clone(),
+        environment_id: caller.environment_id.clone(),
+        thread_id: caller.thread_id.clone(),
+        provider_id: caller.provider_id.clone(),
+    }
+}

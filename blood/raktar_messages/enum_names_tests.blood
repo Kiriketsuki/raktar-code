@@ -1,0 +1,79 @@
+namespace raktar_messages
+
+priv fn check_enum_names<T: std.Json>(names: Vec<str>) -> () fails { std.json.Bad } {
+    for name in names {
+        let text = std.json.encode(name)
+        let value = std.json.decode<T>(text)?
+        assert std.json.encode(value) == text
+        assert (try std.json.decode<T>(wrapped_choice(text, name))) is .Err(_)
+        if name.contains("-") { assert (try std.json.decode<T>(text.replace("-", "_"))) is .Err(_) }
+        if name.contains("_") { assert (try std.json.decode<T>(text.replace("_", "-"))) is .Err(_) }
+    }
+    for invalid in ["null", "false", "0", "[]", "{}", r#""future_choice""#] {
+        assert (try std.json.decode<T>(invalid)) is .Err(_)
+    }
+}
+
+test "command_and_action_choices_have_only_text_spellings" {
+    check_enum_names<TargetKind>(["project", "thread", "environment"])?
+    check_enum_names<CommandStatus>(["accepted", "rejected"])?
+    check_enum_names<ActionStatus>(["pending", "running", "succeeded", "failed", "cancelled"])?
+    check_enum_names<DeliveryChoice>(["automatic", "queue", "steer"])?
+    check_enum_names<DeliveryOutcome>(["started", "queued", "steered"])?
+    check_enum_names<EmergencyOutcome>(["released", "releasing"])?
+    check_enum_names<PermissionMode>(["ask_first", "accept_edits", "routine_actions", "unrestricted"])?
+    check_enum_names<WorkStyle>(["plan_only", "normal_work"])?
+    check_enum_names<Maker>(["user", "agent", "system"])?
+    check_enum_names<StopMaker>(["person", "agent"])?
+}
+
+test "lifecycle_and_activity_choices_have_only_text_spellings" {
+    check_enum_names<ThreadStatus>([
+        "idle", "queued", "preparing", "starting", "running", "completed", "interrupted", "failed", "cancelled",
+    ])?
+    check_enum_names<RunStatus>([
+        "queued", "preparing", "starting", "running", "completed", "interrupted", "failed", "cancelled",
+    ])?
+    check_enum_names<AttemptStatus>([
+        "pending", "running", "completed", "interrupted", "failed", "cancelled", "superseded",
+    ])?
+    check_enum_names<AttemptReason>(["initial", "steer_restart"])?
+    check_enum_names<TurnStatus>(["running", "completed", "failed", "interrupted", "cancelled"])?
+    check_enum_names<MessageRole>(["user", "assistant"])?
+    check_enum_names<PlanStepStatus>(["pending", "running", "completed"])?
+    check_enum_names<RequestKind>(["command", "file_change", "file_read"])?
+    check_enum_names<RequestStatus>(["pending", "resolved", "expired", "cancelled"])?
+    check_enum_names<ApprovalDecision>(["approve", "decline"])?
+    check_enum_names<AnswerState>(["live", "unavailable"])?
+    check_enum_names<ActivityItemType>([
+        "message", "reasoning", "file_change", "command", "search", "web_search",
+        "other_tool_call", "plan", "notice", "error", "request",
+    ])?
+    check_enum_names<ActivityItemStatus>([
+        "pending", "running", "waiting", "completed", "failed", "interrupted", "cancelled",
+    ])?
+}
+
+test "projection_and_settings_choices_have_only_text_spellings" {
+    check_enum_names<ReadModelKind>([
+        "project", "thread", "run", "attempt", "activity_item", "request", "server_settings",
+        "keyboard_binding", "keyboard_binding_problem", "settings_file_problem", "provider_config",
+    ])?
+    check_enum_names<KeyboardProblemKind>(["unreadable-rule"])?
+    check_enum_names<SettingsProblemKind>(["settings-file-rejected"])?
+    check_enum_names<ProviderStatus>(["ready", "warning", "error", "disabled"])?
+    check_enum_names<SignInStatus>(["unknown", "unauthenticated", "authenticated"])?
+    check_enum_names<DriverConfigError>(["invalid_executable", "invalid_arguments", "invalid_configuration"])?
+}
+
+test "error_tags_and_reasons_have_only_text_spellings" {
+    check_enum_names<ErrorTag>(["invalid-request", "conflict", "not-found", "scope-denied", "internal-error"])?
+    check_enum_names<ErrorReason>([
+        "invalid-field", "unknown-project", "unknown-thread", "unknown-provider", "unknown-model",
+        "unknown-run", "unknown-request", "retire-blocked", "binding-list-full", "settings-file-rejected",
+        "settings-file-not-rejected", "permission-limit-exceeded", "policy-limit-exceeded",
+        "inactive-caller", "repeat-conflict", "command-conflict", "message-id-in-use", "request-not-pending",
+        "answer-unavailable", "pending-question", "steer-unavailable", "stop-requested", "not-queued",
+        "superseded", "missing-scope", "internal-error",
+    ])?
+}

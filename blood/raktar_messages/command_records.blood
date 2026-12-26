@@ -1,0 +1,95 @@
+namespace raktar_messages
+
+@derive(Copy, Eq, TextChoice)
+pub enum DeliveryOutcome {
+    Started,
+    Queued,
+    Steered,
+}
+
+@derive(Copy, Eq, TextChoice)
+pub enum EmergencyOutcome {
+    Released,
+    Releasing,
+}
+
+@derive(Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum CommandReply {
+    Project { record: ProjectRecord },
+    Thread { record: ThreadRecord },
+    EmergencyStop { outcome: EmergencyOutcome, shared_thread_ids: Vec<str> },
+    ToolCreateThread { thread_id: str, run_id: Option<str>, status: ThreadStatus },
+    ToolSendMessage { message_id: str, run_id: str, outcome: DeliveryOutcome },
+    ToolStopThread { run_id: Option<str>, stop_requested: bool },
+    ServerSettings { settings: ServerSettings },
+    KeyboardBindings { bindings: KeyboardBindings },
+    ProviderConfig { config: ProviderConfig },
+    ProviderCheck { results: Vec<ProviderCheckResult> },
+}
+
+@derive(Eq, std.Json)
+pub struct CommandRecord {
+    pub command_id: str,
+    pub target_kind: TargetKind,
+    pub target: str,
+    pub command_name: str,
+    pub accepted_at: i64,
+    pub status: CommandStatus,
+    pub outcome_sequence: u64,
+    pub error: Option<DomainError> = .None,
+    pub stored_reply: Option<CommandReply> = .None,
+}
+
+priv fn validate_reply(reply: CommandReply) -> () fails { CodecError } {
+    match reply {
+        .Project(project) => validate_project(project)?,
+        .Thread(thread) => validate_thread(thread)?,
+        .ServerSettings(settings) => validate_settings(settings)?,
+        .KeyboardBindings(bindings) => {
+            if bindings.rules.len() > MAX_BINDINGS { fail .InvalidField("rules") }
+        },
+        .ProviderConfig(config) => validate_provider(config)?,
+        .ProviderCheck(results) => {
+            for result in results {
+                require_text(result.provider_id, "provider_id")?
+                if result.models.is_empty() { fail .InvalidField("models") }
+            }
+        },
+        .ToolCreateThread { thread_id, .. } => require_text(thread_id, "thread_id")?,
+        .ToolSendMessage { message_id, run_id, .. } => {
+            require_text(message_id, "message_id")?
+            require_text(run_id, "run_id")?
+        },
+        .ToolStopThread { run_id, .. } => {
+            if run_id is .Some(id) { require_text(id, "run_id")? }
+        },
+        .EmergencyStop { shared_thread_ids, .. } => {
+            for id in shared_thread_ids { require_text(id, "thread_id")? }
+        },
+    }
+}
+
+priv fn validate_command_record(record: CommandRecord) -> () fails { CodecError } {
+    require_text(record.command_id, "command_id")?
+    require_text(record.target, "target")?
+    require_text(record.command_name, "command_name")?
+    if (record.status == .Rejected) != (record.error is .Some(_)) { fail .InvalidField("error") }
+    if record.stored_reply is .Some(reply) {
+        if record.status == .Rejected { fail .InvalidField("stored_reply") }
+        validate_reply(reply)?
+    } else if record.status == .Accepted && record.target_kind == .Environment {
+        fail .InvalidField("stored_reply")
+    }
+}
+
+pub fn encode_command_record(record: CommandRecord) -> str fails { CodecError } {
+    validate_command_record(record)?
+    encode_frame(record.clone())
+}
+
+pub fn decode_command_record(text: str) -> CommandRecord fails { CodecError } {
+    let record = decode_frame<CommandRecord>(text)?
+    validate_command_record(record)?
+    record
+}

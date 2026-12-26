@@ -1,0 +1,91 @@
+namespace raktar_messages
+
+priv fn validate_event(event: EventEnvelope) -> () fails { CodecError } {
+    check_version(event.schema_version)?
+    require_text(event.event_id, "event_id")?
+    require_text(event.stream, "stream")?
+    if event.command_id is .Some(id) { require_text(id, "command_id")? }
+    if event.run_id is .Some(id) { require_text(id, "run_id")? }
+    if event.turn_step_id is .Some(id) { require_text(id, "turn_step_id")? }
+    validate_event_payload(event.payload)?
+}
+
+priv fn validate_stop(stop: StopNotice, emergency: bool) -> () fails { CodecError } {
+    require_text(stop.thread_id, "thread_id")?
+    if stop.run_id is .Some(id) { require_text(id, "run_id")? }
+    if emergency && stop.stopped_by != .Person { fail .InvalidField("stopped_by") }
+    if stop.stop_reason is .Some(reason) {
+        if stop.stopped_by != .Agent || utf16_length(reason) > MAX_STOP_REASON_UNITS {
+            fail .InvalidField("stop_reason")
+        }
+    }
+}
+
+priv fn validate_request_status(request: RequestRecord, status: RequestStatus) -> () fails { CodecError } {
+    if request.status != status { fail .InvalidField("status") }
+    validate_request(request)?
+}
+
+priv fn validate_turn(turn: TurnState) -> () fails { CodecError } {
+    require_text(turn.attempt_id, "attempt_id")?
+    require_text(turn.conversation_id, "conversation_id")?
+    require_text(turn.turn_id, "turn_id")?
+}
+
+priv fn validate_queue(run: RunRecord) -> () fails { CodecError } {
+    if run.status != .Queued || run.queued_message is .None { fail .InvalidField("queued_message") }
+    validate_run(run)?
+}
+
+priv fn validate_extension(name: str, body: str) -> () fails { CodecError } {
+    require_text(name, "event_type")?
+    validate_object(body)?
+    if !decode_payload(name, body)?.is_unknown() { fail .InvalidField("event_type") }
+}
+
+priv fn validate_event_payload(event: DomainEvent) -> () fails { CodecError } {
+    match event {
+        .ProjectCreated(project) => validate_project(project)?,
+        .ThreadCreated(thread) => validate_thread(thread)?,
+        .ThreadRenamed(change) => {
+            require_text(change.thread_id, "thread_id")?
+            require_text(change.title, "title")?
+        },
+        .ThreadPermissionModeSet(change) => require_text(change.thread_id, "thread_id")?,
+        .ThreadStatusChanged(change) => require_text(change.thread_id, "thread_id")?,
+        .ThreadVisitRecorded(visit) => require_text(visit.thread_id, "thread_id")?,
+        .ThreadRetired(thread) | .ThreadReactivated(thread) | .ThreadDeleted(thread) => {
+            require_text(thread.thread_id, "thread_id")?
+        },
+        .RunCreated(run) | .RunStatusChanged(run) | .RunRecovered(run) => validate_run(run)?,
+        .AttemptCreated(attempt) | .AttemptStatusChanged(attempt) => validate_attempt(attempt)?,
+        .TurnChanged(turn) => validate_turn(turn)?,
+        .MessageQueued(run) => validate_queue(run)?,
+        .QueuedMessageEdited(edit) => {
+            require_text(edit.run_id, "run_id")?
+            require_text(edit.message_id, "message_id")?
+            require_text(edit.text, "text")?
+        },
+        .QueuedMessageRemoved(removal) => {
+            require_text(removal.run_id, "run_id")?
+            require_text(removal.message_id, "message_id")?
+        },
+        .QueueHoldChanged(hold) => require_text(hold.run_id, "run_id")?,
+        .MessageSteered(message) => validate_message(message)?,
+        .ActivityItemUpdated(item) => validate_activity(item)?,
+        .ActivityTextAppended(delta) => require_text(delta.item_id, "item_id")?,
+        .RequestOpened(request) => validate_request_status(request, .Pending)?,
+        .RequestResolved(request) => validate_request_status(request, .Resolved)?,
+        .RequestExpired(request) => validate_request_status(request, .Expired)?,
+        .RequestCancelled(request) => validate_request_status(request, .Cancelled)?,
+        .StopRequested(stop) | .StopUnanswered(stop) => validate_stop(stop, false)?,
+        .EmergencyStopped(stop) => validate_stop(stop, true)?,
+        .ServerSettingsSaved(settings) => validate_settings(settings)?,
+        .ServerSettingsReset => (),
+        .KeyboardBindingsSaved(list) | .KeyboardBindingReset(list) => {
+            if list.rules.len() > MAX_BINDINGS { fail .InvalidField("rules") }
+        },
+        .ProviderConfigSaved(config) => validate_provider(config)?,
+        .Unknown { event_type, payload } => validate_extension(event_type, payload)?,
+    }
+}

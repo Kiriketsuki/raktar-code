@@ -1,0 +1,126 @@
+namespace raktar_tools
+
+priv fn item(ordinal: u64, kind: raktar_messages.ActivityItemType, text: str) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        thread_id: "target", item_id: "i$ordinal", ordinal, item_type: kind, status: .Completed, updated_at: 1,
+        run_id: .Some("target-1"),
+        body: raktar_messages.ActivityBody {
+            label: "Item $ordinal", text: .Some(text.clone()),
+            role: if kind == .Message { .Some(.User) } else { .None },
+            message_id: if kind == .Message { .Some("m$ordinal") } else { .None },
+        },
+    }
+}
+
+priv fn history() -> Snapshot {
+    let data = snapshot()
+    let target = thread("target")
+    target.record.retired = true
+    target.runs = [run("target", 2, .Queued), run("target", 1, .Completed)]
+    target.runs[0].on_hold = true
+    let hidden = item(6, .Message, "hidden")
+    hidden.run_id = .Some("target-2")
+    let foreign = item(7, .Error, "different")
+    foreign.thread_id = "outside"
+    target.items = [item(3, .Message, "second"), item(2, .Reasoning, "idea"), item(1, .Message, "first"),
+                    item(4, .Notice, "detail"), item(5, .Message, "third"), hidden, foreign]
+    data.threads[1] = target
+    data
+}
+
+priv fn timeline(data: Snapshot, query: TimelineQuery) -> std.json.Value fails { Failure, FixtureError } {
+    read_value(.Thread(query.clone()), data)?
+}
+
+test "22 A12 message pages keep activity positions and use the correct reading end" {
+    let data = history()
+    let first = timeline(data, thread_id: "target", limit: 2)?
+    assert first.get("last_at")?.as_u64() == .Some(4) && first.get("older_at")?.as_u64() == .Some(2)
+    assert first.get("more")?.as_bool() == .Some(false) && first.get("items")?.len() == 2
+    assert first.get("runs")?.len() == 1 && first.get("runs")?.at(0)?.get("ordinal")?.as_u64() == .Some(2)
+    assert first.get("items")?.at(0)?.get("text")?.as_str() == .Some("second")
+    assert !first.encode().contains("hidden") && !first.encode().contains("different")
+    let detail = first.get("thread")?
+    assert detail.get("items_total")?.as_u64() == .Some(5) && detail.get("run_total")?.as_u64() == .Some(2)
+    assert detail.get("newest_run")?.as_str() == .Some("target-1") && detail.get("in_flight_run")?.is_null()
+    assert detail.get_view("needs_answer") is .None && detail.get("requests_pending")?.as_u64() == .Some(0)
+    let older = timeline(data, thread_id: "target", before: .Some(2))?
+    assert older.get("items")?.len() == 1 && older.get("more")?.as_bool() == .Some(true)
+    assert older.get("runs")?.len() == 0 && older.get_view("older_at") is .None
+    let forward = timeline(data, thread_id: "target", after: .Some(-1), limit: 2)?
+    assert forward.get("last_at")?.as_u64() == .Some(2) && forward.get("more")?.as_bool() == .Some(true)
+    assert forward.get("runs")?.len() == 0
+    let window = timeline(data, thread_id: "target", after: .Some(-1), before: .Some(4), limit: 1)?
+    assert window.get("last_at")?.as_u64() == .Some(2) && window.get("older_at")?.as_u64() == .Some(2)
+    assert window.get("more")?.as_bool() == .Some(true)
+}
+
+test "22 A34 empty windows and item lookups have distinct more rules" {
+    let data = history()
+    let empty = timeline(data, thread_id: "target", before: .Some(0))?
+    assert empty.get("last_at")?.is_null() && empty.get("more")?.as_bool() == .Some(true)
+    assert empty.get("items")?.len() == 0 && empty.get_view("older_at") is .None
+    let past = timeline(data, thread_id: "target", after: .Some(4))?
+    assert past.get("last_at")?.is_null() && past.get("more")?.as_bool() == .Some(false)
+    let ignored = timeline(data, thread_id: "target", text_from: 5, before: .Some(5))?
+    assert ignored.get("items")?.at(0)?.get("text")?.as_str() == .Some("first") && ignored.get("runs")?.len() == 1
+    let by_id = timeline(data, thread_id: "target", item_id: .Some("i3"), after: .Some(4), before: .Some(2))?
+    assert by_id.get("items")?.len() == 1 && by_id.get("more")?.as_bool() == .Some(true)
+    assert by_id.get_view("older_at") is .None && by_id.get("runs")?.len() == 0
+    for id in ["i6", "missing", "i2"] {
+        let page = timeline(data, thread_id: "target", item_id: .Some(id.clone()))?
+        assert page.get("items")?.len() == 0 && page.get("more")?.as_bool() == .Some(false)
+    }
+    let activity = timeline(data, thread_id: "target", view_kind: .Activity, item_id: .Some("i2"))?
+    assert activity.get("items")?.len() == 1 && activity.get("more")?.as_bool() == .Some(false)
+}
+
+test "22 A13 text cuts keep surrogate pairs and return one continuation note" {
+    let data = history()
+    let pair = std.text.from_scalar(0x10400)
+    data.threads[1].items[2].body.text = .Some("x${pair}yz")
+    let page = timeline(data, thread_id: "target", char_limit: 2)?
+    let row = page.get("items")?.at(0)?
+    assert row.get("text")?.as_str() == .Some("x$pair") && row.get("is_cut")?.as_bool() == .Some(true)
+    assert row.get("next_text_from")?.as_u64() == .Some(3)
+    let note = page.get("note")?.as_str() ?? ""
+    assert note.contains("item_id") && note.contains("text_from") && note.contains("char_limit")
+    assert !note.contains("i1") && !note.contains("i3")
+    let rest = timeline(data, thread_id: "target", item_id: .Some("i1"), text_from: 3)?
+    assert rest.get("items")?.at(0)?.get("text")?.as_str() == .Some("yz")
+    assert rest.get_view("note") is .None && rest.get("items")?.at(0)?.get_view("next_text_from") is .None
+    let past = timeline(data, thread_id: "target", item_id: .Some("i1"), text_from: 500)?
+    assert past.get("items")?.at(0)?.get("text")?.as_str() == .Some("")
+}
+
+test "22 A30 shell text and output share one slice even across a continuation" {
+    let data = history()
+    let command = item(1, .Command, repeat_text("x", 300))
+    command.body.output = .Str(repeat_text("o", 1_000))
+    data.threads[1].items = [command]
+    let page = timeline(data, thread_id: "target", view_kind: .Activity)?
+    let row = page.get("items")?.at(0)?
+    let text = row.get("text")?.as_str() ?? ""
+    assert text.len() == 500 && text.starts_with("$$ ")
+    assert row.get("shell_text")?.as_str() == .Some(repeat_text("x", 300))
+    assert row.get("terminal_out")?.as_str() == .Some(repeat_text("o", 197))
+    let rest = timeline(data, thread_id: "target", view_kind: .Activity, item_id: .Some("i1"), text_from: 500)?
+    let next = rest.get("items")?.at(0)?
+    assert next.get("terminal_out")?.as_str() == .Some(repeat_text("o", 500))
+    assert next.get_view("shell_text") is .None && next.get("next_text_from")?.as_u64() == .Some(1_000)
+}
+
+test "22 A33 run rows expose only the requested stop fields and retain cancelled runs" {
+    let data = history()
+    data.threads[1].runs[0].status = .Interrupted
+    data.threads[1].runs[0].stopped_by = .Some(.Agent)
+    data.threads[1].runs[0].stop_reason = .Some("finished")
+    data.threads[1].runs[1].stopped_by = .Some(.Person)
+    data.threads[1].runs[1].status = .Cancelled
+    let rows = timeline(data, thread_id: "target", run_cap: .Some(2), before: .Some(1))?.get("runs")?
+    assert rows.len() == 2 && rows.at(0)?.len() == 10 && rows.at(1)?.len() == 9
+    assert rows.at(0)?.get("stopped_by")?.as_str() == .Some("agent")
+    assert rows.at(0)?.get("stop_reason")?.as_str() == .Some("finished")
+    assert rows.at(1)?.get("stopped_by")?.as_str() == .Some("person") && rows.at(1)?.get_view("stop_reason") is .None
+    assert rows.at(1)?.get("status")?.as_str() == .Some("cancelled")
+}

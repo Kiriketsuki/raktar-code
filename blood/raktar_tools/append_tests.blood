@@ -1,0 +1,49 @@
+namespace raktar_tools
+
+priv fn idle_prior() -> Prior {
+    prior(.BeginThread, "p", .Committed(.ToolCreateThread { thread_id: "target", run_id: .None, status: .Idle }))
+}
+
+priv fn delayed_start() -> Intent {
+    .Begin(Begin { title: "Repeat", message: .Some("First"), repeat_id: .Some("again") })
+}
+
+test "04 B108 append checks the existing thread after the caller narrows both modes" {
+    let data = snapshot()
+    data.threads[0].record.work_style = .NormalWork
+    let add = planned(delayed_start(), data, .Some(idle_prior()))?
+    data.threads[0].record.permission_mode = .AskFirst
+    data.threads[0].record.work_style = .PlanOnly
+    let priors: Vec<Option<Prior>> = [.Some(idle_prior()), .None]
+    for saved in priors {
+        let .Execute(result) = recheck(add, data, saved)? else { fail FixtureError.Shape }
+        assert result.append_to == .Some("target")
+        assert result.body is .ToolCreateThread { permission_mode: .Some(.AskFirst), work_style: .Some(.PlanOnly), .. }
+    }
+}
+
+test "22 B139 changes to append targets still block a broader permission or style at commit" {
+    let data = snapshot()
+    let add = planned(delayed_start(), data, .Some(idle_prior()))?
+    data.threads[1].record.permission_mode = .Unrestricted
+    assert (try recheck(add, data, .Some(idle_prior()))) is .Err(e) && e.code == .PermissionAboveLimit
+    data.threads[1].record.permission_mode = .AskFirst
+    data.threads[1].record.work_style = .NormalWork
+    assert (try recheck(add, data, .Some(idle_prior()))) is .Err(e) && e.code == .WorkStyleAboveLimit
+    data.threads[1].record.work_style = .PlanOnly
+    data.threads[1].record.deleted_at = .Some(50)
+    assert (try recheck(add, data)) is .Err(e) && e.code == .AbsentThread
+}
+
+test "22 B93 a concurrent idle creation selects its actual target under the writer lock" {
+    let data = snapshot()
+    let create = planned(delayed_start(), data)?
+    data.threads[0].record.permission_mode = .AskFirst
+    let .Execute(add) = recheck(create, data, .Some(idle_prior()))? else { fail FixtureError.Shape }
+    assert add.append_to == .Some("target")
+    assert (try recheck(create, data)) is .Err(e) && e.code == .PermissionAboveLimit
+    let too_wide = Intent.Begin(Begin {
+        title: "T", repeat_id: .Some("again"), permission_mode: .Some(.AcceptEdits), message: .Some("m"),
+    })
+    let _ = refusal(too_wide, data, .PermissionAboveLimit, .Some(idle_prior()))?
+}

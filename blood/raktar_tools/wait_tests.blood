@@ -1,0 +1,61 @@
+namespace raktar_tools
+
+test "22 A19 check the wait target before duration and run" {
+    let data = snapshot()
+    let request = Wait { thread_id: "missing", run_id: .Some("other"), wait_limit_ms: 0.0 }
+    assert (try wait_for(request, data)) is .Err(error) && error.code == .AbsentThread
+    request.thread_id = "target"
+    for ms in [0.0f64, 0.99, 45_001.0] {
+        request.wait_limit_ms = ms
+        assert (try wait_for(request, data)) is .Err(error) && error.code == .InvalidCall
+    }
+    request.wait_limit_ms = 1.5
+    assert (try wait_for(request, data)) is .Err(error) && error.code == .AbsentRun
+    request.run_id = .None
+    let .Answer(idle) = wait_for(request, data)? else { fail FixtureError.Shape }
+    assert idle.len() == 4 && idle.get("run_id")?.is_null()
+    assert idle.get("status")?.as_str() == .Some("idle") && idle.get("timed_out")?.as_bool() == .Some(false)
+}
+
+test "22 A20 the final wait observation wins over timeout and caller deletion" {
+    let data = snapshot()
+    data.threads[1].runs.push(run("target", 1, .Starting))
+    data.threads[1].requests_pending = 1
+    let request = Wait { thread_id: "target", wait_limit_ms: 1.5 }
+    let .Waiting(wait) = wait_for(request, data)? else { fail FixtureError.Shape }
+    assert wait.run_id == "target-1" && wait.limit_ms == 1.5
+    data.threads[0].record.deleted_at = .Some(30)
+    assert wait.poll(data, 1.0, true)? is .Waiting(_)
+    assert wait.poll(data, 1.0, false)? is .Disconnected
+    let .Answer(timed) = wait.poll(data, 1.5, true)? else { fail FixtureError.Shape }
+    assert timed.get("timed_out")?.as_bool() == .Some(true) && timed.get("status")?.as_str() == .Some("starting")
+    for end in [raktar_messages.RunStatus.Completed, .Failed, .Interrupted, .Cancelled] {
+        data.threads[1].runs[0].status = end
+        let .Answer(done) = wait.poll(data, 1.5, true)? else { fail FixtureError.Shape }
+        assert done.get("timed_out")?.as_bool() == .Some(false)
+        assert done.get("status")?.as_str() == .Some(std.Name.name(end).clone())
+    }
+    data.threads[1].record.deleted_at = .Some(31)
+    assert (try wait.poll(data, 2.0, true)) is .Err(e) && e.code == .AbsentThread
+}
+
+test "22 B107 an implicit wait skips held runs and follows a cancelled queued run back" {
+    let data = snapshot()
+    let target = thread("target")
+    target.runs = [run("target", 1, .Running), run("target", 3, .Queued), run("target", 2, .Queued)]
+    target.runs[1].on_hold = true
+    data.threads[1] = target
+    let .Waiting(wait) = wait_for(Wait { thread_id: "target" }, data)? else { fail FixtureError.Shape }
+    assert wait.run_id == "target-2"
+    data.threads[1].runs[2].status = .Cancelled
+    data.threads[1].runs[2].completed_at = .Some(20)
+    let .Waiting(moved) = wait.poll(data, 100.0, true)? else { fail FixtureError.Shape }
+    assert moved.run_id == "target-1"
+    let explicit = Wait { thread_id: "target", run_id: .Some("target-2") }
+    let .Answer(reply_data) = wait_for(explicit, data)? else { fail FixtureError.Shape }
+    assert reply_data.get("status")?.as_str() == .Some("cancelled")
+    data.threads[1].runs[0].status = .Completed
+    data.threads[1].runs[0].completed_at = .Some(20)
+    assert moved.poll(data, 120.0, true)? is .Answer(_)
+    assert data.threads[1].presented() is .Some(r) && r.run_id == "target-1"
+}

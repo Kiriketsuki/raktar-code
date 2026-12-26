@@ -1,0 +1,89 @@
+namespace raktar_core
+
+@derive(Eq)
+pub struct CallKey {
+    pub credential_id: str,
+    pub operation: CallKind,
+    pub repeat_id: str,
+}
+
+// The key uses the public record id. The credential value stays outside the core.
+pub fn repeat_key(plan: CallPlan, credential_id: str) -> Option<CallKey> fails { DecisionError } {
+    let .Some(id) = plan.caller.repeat_id else { return .None }
+    .Some(CallKey {
+        credential_id: supplied_id(credential_id, "credential_id")?, operation: plan.kind, repeat_id: id.clone(),
+    })
+}
+
+pub struct PreviousOutcome {
+    pub outcome_sequence: u64,
+    pub events: Vec<raktar_messages.EventEnvelope>,
+    pub reply: Option<raktar_messages.CommandReply>,
+}
+
+priv fn accepted(record: raktar_messages.CommandRecord) -> () fails { DecisionError } {
+    if record.status == .Accepted && record.error is .None { return }
+    if record.status == .Rejected && record.error is .Some(error) {
+        fail DecisionError { error: error.clone(), storable: storable_rejection(error.details.reason) }
+    }
+    fail missing_fact("stored command result")
+}
+
+pub fn repeat_command(
+    record: raktar_messages.CommandRecord, kind: raktar_messages.TargetKind, target: str, name: str, events: Vec<raktar_messages.EventEnvelope>,
+) -> PreviousOutcome fails { DecisionError } {
+    if record.target_kind != kind || record.target != target || (record.status == .Accepted && record.command_name != name) {
+        fail conflict(.CommandConflict, "The command id belongs to another command.")
+    }
+    accepted(record)?
+    PreviousOutcome {
+        outcome_sequence: record.outcome_sequence, reply: record.stored_reply.clone(),
+        events: if kind == .Thread { events.clone() } else { [] },
+    }
+}
+
+priv fn wrong_repeat() -> DecisionError {
+    conflict(.RepeatConflict, "This repeat id names another target. Choose a new id.")
+}
+
+// The writer supplies the result found under the same CallKey, including a concurrent winner.
+pub fn repeat_call(
+    state: CoreState, plan: CallPlan, record: raktar_messages.CommandRecord, input: DecisionFacts,
+) -> DecisionOutcome fails { DecisionError } {
+    if plan.caller.repeat_id is .None { return commit_call(state, plan, input)? }
+    check_limit(state, plan, input, true)?
+    let target_kind: raktar_messages.TargetKind = if plan.kind == .Create { .Project } else { .Thread }
+    if record.target != plan.target || record.target_kind != target_kind { fail wrong_repeat() }
+    accepted(record)?
+    let .Some(reply) = record.stored_reply else { fail missing_fact("stored reply") }
+    let out = begin(state, plan.command.command_id)
+    match reply {
+        .ToolCreateThread { thread_id, run_id, .. } if plan.kind == .Create => {
+            repeat_creation(mut out, plan, thread_id, run_id, input)?
+        },
+        .ToolSendMessage { .. } if plan.kind == .Send => out.reply = .Some(reply.clone()),
+        .ToolStopThread { .. } if plan.kind == .Stop => out.reply = .Some(reply.clone()),
+        _ => fail wrong_repeat(),
+    }
+    out
+}
+
+priv fn repeat_creation(
+    mut out: DecisionOutcome, plan: CallPlan, id: str, run_id: Option<str>, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    if run_id is .None && plan.command.body is .ToolCreateThread { first_message: .Some(text), .. } {
+        let target = live_thread(out.state, id)?
+        let caller = thread_for(out.state, plan.caller.thread_id)?
+        let limit = effective_mode(configured_provider(input, caller.provider_id)?, caller.permission_mode)
+        check_choices(.Some(id.clone()), target.permission_mode, target.work_style, limit, caller.work_style)?
+        let message = caller_message(plan, text, input)?
+        if next_ordinal(out.state, id)? == 1 {
+            unused_message(out.state, message.message_id)?
+            if target.retired { emit(mut out, .ThreadReactivated(raktar_messages.ThreadRef { thread_id: id.clone() }), input.now)? }
+            new_run(mut out, target, message, .Automatic, .Preparing, input)?
+        } else { send(mut out, id, message, .Automatic, input)? }
+        creation_reply(mut out, id, .Some(input.run_id.clone()))?
+        return
+    }
+    creation_reply(mut out, id, run_id)?
+}

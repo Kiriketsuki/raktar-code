@@ -103,8 +103,9 @@ jobs:
           # The core adds 132 tests.
           store_tests=58
           tool_key_tests=43
+          launch_tests=44
           core_tests=132
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + core_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests))
           run_tests() {
             local expected=$1
             shift
@@ -121,6 +122,7 @@ jobs:
           else
             run_tests "$store_tests" raktar_store
             run_tests "$tool_key_tests" raktar_tool_keys
+            run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
             run_tests "$expected_tests"
           fi
@@ -276,6 +278,7 @@ jobs:
           Test-BloodPackage raktar_host 54
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_transport 42
+          Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood

@@ -39,6 +39,7 @@ After `Ready`, use the loopback session. Keep its token in memory.
 For a reconnect, request `Session` to sign a token for the current twelve-hour window.
 A quit sends a stop request and forces the child down at five seconds.
 After an abrupt app exit, the server detects EOF on the same private stream and stops its agents.
+The [crash test](crash_tests.blood) ends a separate desktop process and checks both EOF and immediate activation takeover.
 
 ## Exposure
 

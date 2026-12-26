@@ -8,6 +8,7 @@ Workspace {
         "raktar_runtime",
         "raktar_files", "raktar_device", "raktar_view",
         "raktar_streams", "raktar_values",
+        "raktar_git",
     ]
     toolchain: "0.0.23"
     grants: [

@@ -455,9 +455,21 @@ fn has_invalid_windows_normal_parts(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
+fn starts_with_windows_nt_prefix(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some('\\' | '/'))
+        && chars.next() == Some('?')
+        && chars.next() == Some('?')
+        && matches!(chars.next(), Some('\\' | '/') | None)
+}
+
+#[cfg(windows)]
 fn classify_windows_path(text: &str) -> HostPathForm {
     if starts_with_two_separators(text) {
         return classify_windows_network(text);
+    }
+    if starts_with_windows_nt_prefix(text) {
+        return HostPathForm::Invalid;
     }
     let converted = convert_windows_drive_form(text);
     let candidate = PathBuf::from(converted);

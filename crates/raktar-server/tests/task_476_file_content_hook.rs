@@ -64,6 +64,16 @@ const WIN_SHARE_DRIVE_CASES: [&str; 3] = [
 const WIN_RELATIVE_DRIVE_CASES: [&str; 2] = [r"sub\Z:secret-742.txt", r"sub\C:secret-742.txt"];
 #[cfg(windows)]
 const WIN_R4_CONTROL_SENTINEL: &str = "raktar-742-r4-win-control-body";
+#[cfg(windows)]
+const WIN_NT_PREFIX_FILES: [&str; 3] = [
+    r"\??\UNC\server\share\secret.txt",
+    "/??/UNC/server/share/secret.txt",
+    r"\??\C:\proj\a.txt",
+];
+#[cfg(windows)]
+const WIN_NT_PREFIX_FOLDERS: [&str; 4] = [r"\proj", "proj", ".", r"C:\proj"];
+#[cfg(windows)]
+const WIN_NT_CONTROL_SENTINEL: &str = "raktar-742-nt-prefix-win-control-body";
 
 static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
 
@@ -539,6 +549,38 @@ async fn area_16_b26_b59_e6_16_a20_03_windows_drive_prefix_segments_make_zero_ca
     assert_eq!(
         control.json()["payload"]["contents"],
         WIN_R4_CONTROL_SENTINEL
+    );
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 1);
+    assert_eq!(counters.identity_calls(), 1);
+    rig.shutdown().await;
+}
+
+// Area 16, A20, B58, B59, E6 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_e6_16_a20_03_windows_nt_prefix_and_relative_folders_zero_calls() {
+    let (rig, counters, local_folder) =
+        spawn_windows_control_rig("bug-742-nt-16-a20-03", WIN_NT_CONTROL_SENTINEL).await;
+    let leaked = [
+        "secret.txt",
+        r"server\share",
+        "server/share",
+        r"\??\",
+        "/??/",
+    ];
+    for folder in WIN_NT_PREFIX_FOLDERS {
+        for file_path in WIN_NT_PREFIX_FILES {
+            let response = post_content(rig.port, SESSION_TOKEN, folder, file_path);
+            assert_refusal(&response, "path-outside-folder", &leaked);
+            assert_eq!(counters.total_calls(), 0);
+        }
+    }
+    let control = post_content(rig.port, SESSION_TOKEN, &local_folder, "control.txt");
+    assert_eq!(control.status, 200);
+    assert_eq!(
+        control.json()["payload"]["contents"],
+        WIN_NT_CONTROL_SENTINEL
     );
     assert!(counters.resolve_calls() > 0);
     assert_eq!(counters.read_calls(), 1);

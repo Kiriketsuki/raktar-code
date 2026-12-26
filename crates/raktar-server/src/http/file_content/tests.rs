@@ -117,8 +117,12 @@ fn area_16_b58_b59_e6_16_a20_03_network_path_against_local_folder_is_refused() {
         .expect_err("network home marker against local folder must fail");
     assert_eq!(home_failure.reason, FileReadReason::PathOutsideFolder);
     assert_eq!(home_failure.resolved_path, None);
+    #[cfg(windows)]
+    let local_folder = r"C:\tmp\project";
+    #[cfg(not(windows))]
+    let local_folder = "/tmp/project";
     let control =
-        plan_request_paths("/tmp/project", "control.txt", None).expect("local relative path");
+        plan_request_paths(local_folder, "control.txt", None).expect("local relative path");
     assert!(control.is_relative);
     assert_eq!(control.reply_path, "control.txt");
     assert!(!path_is_within(Path::new("/tmp/project"), Path::new("")));

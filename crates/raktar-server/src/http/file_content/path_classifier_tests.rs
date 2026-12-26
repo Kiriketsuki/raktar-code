@@ -104,6 +104,22 @@ const WINDOWS_PR_TABLE_REQUEST_CASES: [(&str, &str); 16] = [
 ];
 
 #[cfg(windows)]
+const WINDOWS_NT_PREFIX_CASES: [(&str, &str); 12] = [
+    (r"\proj", r"\??\UNC\server\share\secret.txt"),
+    ("proj", r"\??\UNC\server\share\secret.txt"),
+    (".", r"\??\UNC\server\share\secret.txt"),
+    (r"C:\proj", r"\??\UNC\server\share\secret.txt"),
+    (r"\proj", "/??/UNC/server/share/secret.txt"),
+    ("proj", "/??/UNC/server/share/secret.txt"),
+    (".", "/??/UNC/server/share/secret.txt"),
+    (r"C:\proj", "/??/UNC/server/share/secret.txt"),
+    (r"\proj", r"\??\C:\proj\a.txt"),
+    ("proj", r"\??\C:\proj\a.txt"),
+    (".", r"\??\C:\proj\a.txt"),
+    (r"C:\proj", r"\??\C:\proj\a.txt"),
+];
+
+#[cfg(windows)]
 const WINDOWS_PR_TABLE_VERBATIM_LINK_CASES: [(&str, &str); 5] = [
     (
         r"\\?\UNC\server\share\project",
@@ -329,4 +345,28 @@ fn area_16_b60_e7_16_a20_03_windows_non_canonical_verbatim_resolved_paths_fail()
         ),
         RelativeResolution::Inside
     );
+}
+
+// Area 16, A20, B58, B59, E6 (row 16-A20-03).
+#[cfg(windows)]
+#[test]
+fn area_16_b58_b59_e6_16_a20_03_windows_nt_prefix_and_relative_folders_refused() {
+    for (folder, file) in WINDOWS_NT_PREFIX_CASES {
+        assert_eq!(classify_path(file), HostPathForm::Invalid, "{file}");
+        let failure = plan_request_paths(folder, file, None)
+            .expect_err("NT prefix or non-absolute folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
+}
+
+// Area 16, A20, B59, E6 (row 16-A20-03).
+#[test]
+fn area_16_b59_e6_16_a20_03_non_absolute_folder_is_refused() {
+    for folder in [r"\proj", "proj", "."] {
+        let failure = plan_request_paths(folder, "control.txt", None)
+            .expect_err("non-absolute folder must fail");
+        assert_eq!(failure.reason, FileReadReason::PathOutsideFolder);
+        assert_eq!(failure.resolved_path, None);
+    }
 }

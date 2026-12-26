@@ -128,13 +128,16 @@ pub(super) fn plan_request_paths(
     file_path: &str,
     home_folder: Option<&Path>,
 ) -> Result<PathPlan, FileReadFailure> {
+    if !Path::new(folder_text).is_absolute() {
+        return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
+    }
     let folder_form = classify_path(folder_text);
     let folder = match &folder_form {
-        HostPathForm::Invalid => {
+        HostPathForm::Invalid | HostPathForm::Relative(_) => {
             return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder));
         }
         HostPathForm::Network { .. } => folder_form.to_path_buf(),
-        HostPathForm::LocalAbsolute(path) | HostPathForm::Relative(path) => normalize_lexical(path),
+        HostPathForm::LocalAbsolute(path) => normalize_lexical(path),
     };
     let expanded = expand_home_marker(file_path, home_folder)?;
     let request_text = if is_home_marker(file_path) {
@@ -367,7 +370,7 @@ fn plan_windows_rooted_form(
             }
             _ => return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
         },
-        _ => candidate.to_path_buf(),
+        _ => return Err(FileReadFailure::new(FileReadReason::PathOutsideFolder)),
     };
     Ok(PathPlan {
         target,

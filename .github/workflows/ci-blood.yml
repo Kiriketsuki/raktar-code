@@ -101,11 +101,13 @@ jobs:
           # The host package adds 46 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
           # The core adds 132 tests.
+          # The query package adds 77 tests.
           store_tests=58
           tool_key_tests=43
           launch_tests=44
           core_tests=132
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests))
+          query_tests=77
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests))
           run_tests() {
             local expected=$1
             shift
@@ -124,6 +126,7 @@ jobs:
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
+            run_tests "$query_tests" raktar_queries
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -280,6 +283,7 @@ jobs:
           Test-BloodPackage raktar_transport 42
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
+          Test-BloodPackage raktar_queries 77
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

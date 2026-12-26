@@ -1,0 +1,56 @@
+namespace raktar_queries
+
+priv struct LastSettings {
+    reset: bool = false,
+    server: bool = false,
+    keyboard: bool = false,
+    providers: Set<str>,
+}
+
+// Select by identity before the codec checks the current value. A superseded value can be unreadable.
+priv fn provider_identity(payload: str) -> str fails { QueryError } {
+    let data = try { std.json.Value.parse(payload)? } catch { _ => fail QueryError.Codec(.MalformedJson) }
+    let .Some(id) = data.get_view("provider_id") else { fail .Codec(.InvalidField("provider_id")) }
+    let name = id.as_str() ?? fail QueryError.Codec(.InvalidField("provider_id"))
+    raktar_messages.trim_text(name)
+}
+
+priv fn is_current(mut seen: LastSettings, row: raktar_store.Event) -> bool fails { QueryError } {
+    if !raktar_messages.is_setting_event(row.event_type) { return true }
+    if row.event_type == "settings.keyboard_bindings" || row.event_type == "settings.keyboard_reset" {
+        if seen.keyboard { return false }
+        seen.keyboard = true
+        return true
+    }
+    if seen.reset { return false }
+    match row.event_type {
+        "settings.reset" => seen.reset = true,
+        "settings.server" => {
+            if seen.server { return false }
+            seen.server = true
+        },
+        "settings.provider_config" => return seen.providers.insert(provider_identity(row.payload)?),
+        _ => (),
+    }
+    true
+}
+
+// The caller supplies the complete startup range. Only the newest value of each setting applies.
+pub fn startup_events(page: raktar_store.EventPage) -> EventBatch fails { QueryError } {
+    check_order(page)?
+    let seen = LastSettings { providers: Set.new<str>() }
+    let keep: Vec<u64> = []
+    let at = page.events.len()
+    while at > 0 {
+        at -= 1
+        if is_current(mut seen, page.events[at])? { keep.push(at) }
+    }
+    keep.reverse()
+    let batch = EventBatch { latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary }
+    for index in keep {
+        let row = page.events[index]
+        let mode: ReadMode = if raktar_messages.is_setting_event(row.event_type) { .Client } else { .Internal }
+        append_event(mut batch, row, decode_envelope(envelope_text(row)?)?, mode)?
+    }
+    move batch
+}

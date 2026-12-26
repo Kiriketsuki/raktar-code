@@ -1,0 +1,67 @@
+namespace raktar_queries
+
+priv fn indexed_item(item: raktar_messages.ActivityItemRecord) -> raktar_store.ModelChange
+    fails { raktar_messages.CodecError } {
+    let row = indexed(.ActivityItem(item.clone()), item.item_id)?
+    row.place = item.ordinal.to_i64()
+    .Upsert(move row)
+}
+
+priv fn publish_boundary(streaming: bool) -> raktar_store.Request fails { raktar_messages.CodecError } {
+    let view = blank_boundary(streaming)
+    let command = raktar_store.Command {
+        command_id: "start", target_kind: "thread", target: "t", command_name: "create", accepted_at: 1,
+    }
+    let created = raktar_store.NewEvent {
+        event_id: "created", stream: "t", event_type: "thread_created",
+        schema_version: 2, occurred_at: 1, payload: std.json.encode(view.threads[0]),
+    }
+    let changes: Vec<raktar_store.ModelChange> = [
+        .Upsert(stored(.Thread(view.threads[0].clone()), "t", 0)?),
+        .Upsert(indexed(.Run(view.runs[0].clone()), "r1")?),
+    ]
+    for item in view.items { changes.push(indexed_item(item)?) }
+    .Commit(raktar_store.Commit { command, events: [created], changes })
+}
+
+priv fn publish_answer(streaming: bool) -> raktar_store.Request fails { raktar_messages.CodecError } {
+    let item = boundary_change(streaming)
+    let command = raktar_store.Command {
+        command_id: "reply", target_kind: "thread", target: "t", command_name: "update", accepted_at: 2,
+    }
+    let updated = raktar_store.NewEvent {
+        event_id: "changed", stream: "t", event_type: "activity_item_updated",
+        schema_version: 2, occurred_at: 2, run_id: .Some("r1"), payload: std.json.encode(item),
+    }
+    .Commit(raktar_store.Commit { command, events: [updated], changes: [indexed_item(item)?] })
+}
+
+priv fn check_published_boundary(path: str, streaming: bool) needs { std.sys.Fs, std.sys.Clock }
+    fails { QueryError, raktar_messages.CodecError, raktar_store.StoreError } {
+    let state = Published { requests: [publish_boundary(streaming)?, publish_answer(streaming)?] }
+    raktar_store.open(path, 1, mut state)?
+    assert state.views.len() == 3 && state.replies.len() == 2
+    let cursor = first_boundary(state.views[1])?
+    assert state.views[1].cursor.generation + 1 == state.views[2].cursor.generation
+    let reopened = Published { requests: [] }
+    raktar_store.open(path, 2, mut reopened)?
+    assert reopened.views[0].cursor == state.views[2].cursor
+    check_boundary(state.views[2], cursor, streaming)?
+    check_boundary(reopened.views[0], cursor, streaming)?
+}
+
+test "a published blank boundary survives a later answer and a store reopen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-blank")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        check_published_boundary(dir.join("history.db")?, false)?
+    }
+}
+
+test "a published streaming boundary survives completion beside an answer and a store reopen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-growing")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        check_published_boundary(dir.join("history.db")?, true)?
+    }
+}

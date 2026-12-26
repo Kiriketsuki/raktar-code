@@ -1,0 +1,145 @@
+namespace raktar_transport
+
+pub const MAX_REPLY_BYTES: u64 = 67_108_864
+priv const NS_PER_SECOND: u64 = 1_000_000_000
+
+pub struct ClientRequest {
+    pub url: str,
+    pub method: http.Method = .Get,
+    pub headers: Vec<(str, str)> = [],
+    pub body: str = "",
+    pub timeout_ms: u64,
+    pub max_reply_bytes: u64 = MAX_REPLY_BYTES,
+}
+
+@derive(Show)
+pub enum ClientError {
+    InvalidRequest,
+    InvalidReply,
+    ReplyTooLarge,
+    Redirect(u16),
+    Timeout,
+    NoAddress,
+    Network(std.sys.IoError),
+    Tls(tls.Error),
+}
+
+priv fn network_fault(error: std.sys.IoError) -> ClientError {
+    if error.kind is .TimedOut { return .Timeout }
+    .Network(error.clone())
+}
+
+priv fn client_target(call: ClientRequest) -> (http.Url, u64)
+    needs { std.sys.Clock } fails { ClientError } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), call.timeout_ms)
+    if call.timeout_ms == 0 || deadline == std.u64.MAX { fail .Timeout }
+    if call.body.len() > MAX_REQUEST_BYTES || call.method is .Trace | .Connect { fail .InvalidRequest }
+    let .Ok(url) = try http.parse_url(call.url) else { fail .InvalidRequest }
+    (url, deadline)
+}
+
+priv fn request_head(call: ClientRequest, url: http.Url) -> str fails { ClientError } {
+    let lines = ""
+    defer std.text.zeroize(mut lines)
+    for header in call.headers {
+        let name = header.0
+        let value = header.1
+        if (try http.validate_header_name(name)).is_err() || (try http.validate_header_value(name, value)).is_err() {
+            fail .InvalidRequest
+        }
+        if name.eq_ignore_ascii_case("Connection") || name.eq_ignore_ascii_case("Upgrade") { fail .InvalidRequest }
+        lines.push(name)
+        lines.push(": ")
+        lines.push(value)
+        lines.push("\r\n")
+    }
+    http.format_request_head(call.method, url, "application/json", lines, call.body.len(), false) ?? fail .InvalidRequest
+}
+
+priv fn connect(url: http.Url, deadline: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Clock, http.HostLookup } fails { ClientError } {
+    let names = http.HostLookup.resolve(url.host) ?? fail .NoAddress
+    let last = ClientError.NoAddress
+    for i in 0..names.len() {
+        let .Ok(ip) = try std.sys.IpAddr.parse(names[i]) else { fail .NoAddress }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail .Timeout }
+        // Share one connect budget across addresses. No request bytes have left yet.
+        let ns = (deadline - now) / (names.len() - i)
+        if ns == 0 { fail .Timeout }
+        let timeout = std.os.Timespec {
+            sec: (ns / NS_PER_SECOND).to_i64(), nsec: (ns % NS_PER_SECOND).to_i64(),
+        }
+        let attempt = try std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, url.port), .Some(timeout))
+        match move attempt {
+            .Ok(fd) => return move fd,
+            .Err(error) => last = network_fault(error),
+        }
+    }
+    fail last
+}
+
+priv fn open_socket(url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { ClientError } {
+    let name = tls.ServerName.parse(url.host) ?? fail .InvalidRequest
+    let fd = connect(url, deadline)?
+    if url.scheme is .Http {
+        return try { http.Socket.from_fd(move fd)? } catch { e => fail network_fault(e) }
+    }
+    let seed = try { prepare_handshake(fd)? } catch {
+        std.os.Errno { code } => {
+            std.sys.Net.close_quiet(move fd)
+            fail .Network(std.sys.io_of(code, "TLS seed"))
+        },
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail network_fault(e)
+        },
+    }
+    defer std.crypto.Wipe.wipe_in_place(mut seed)
+    let cfg = tls.ClientConfig { server_name: name, roots, alpn: [HTTP_11] }
+    let start = tls.io.Handshake.client_manual(cfg, move fd, seed, std.sys.Clock.wall())
+    try { handshake(move start, deadline)? } catch {
+        std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
+        error => fail .Tls(error),
+    }
+}
+
+priv fn exchange(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { ClientError } {
+    let head = request_head(call, url)?
+    defer std.text.zeroize(mut head)
+    let socket = open_socket(url, move roots, deadline)?
+    // No reuse or retry. Even a TLS error must stop the read without a shutdown wait.
+    defer socket.close_before(0)
+    try {
+        socket.write_all(head, deadline)?
+        if !call.body.is_empty() { socket.write_all(call.body, deadline)? }
+    } catch {
+        std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
+        error => fail .Tls(error),
+    }
+    let cap = std.num.min(MAX_REPLY_BYTES, call.max_reply_bytes)
+    read_reply(mut socket, call.method is .Head, cap, deadline)?
+}
+
+pub fn request(call: ClientRequest) -> http.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ClientError } {
+    let (url, deadline) = client_target(call)?
+    let roots = if url.scheme is .Https {
+        try { tls.TrustStore.system()? } catch { error => fail .Tls(error) }
+    } else {
+        tls.TrustStore.new()
+    }
+    exchange(call, url, move roots, deadline)?
+}
+
+pub fn request_with_roots(call: ClientRequest, roots: tls.TrustStore) -> http.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { ClientError } {
+    let (url, deadline) = client_target(call)?
+    exchange(call, url, roots.clone(), deadline)?
+}

@@ -4,6 +4,10 @@ const CLIP: str = "Raktar café"
 const CLIP_SEED: str = "Raktar clipboard probe"
 const MOVE_PT: f32 = 12.0
 const MAX_ROUNDING: f32 = 1.0
+const RESIZE_PT: u32 = 16
+const X11_POLLS: u64 = 500
+const X11_CLICK_X: f32 = 48.0
+const X11_CLICK_Y: f32 = 72.0
 
 priv fn toggle(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model) -> bool needs {
     ui.WindowHost, std.sys.Stdio,
@@ -55,6 +59,31 @@ priv fn position(mut window: ui.Window) -> bool needs { ui.WindowHost } {
     near(mx, x + MOVE_PT) && near(my, y + MOVE_PT) && near(rx, x) && near(ry, y)
 }
 
+// XCB only reports pixel_size on headless surfaces. The X11 client checks both live sizes.
+priv fn restore_size(mut window: ui.Window, size: ui.Size) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let w = size.w.to_u32()
+    let h = size.h.to_u32()
+    let before = window.pixel_size()
+    window.set_logical_size(w + RESIZE_PT, h + RESIZE_PT)
+    if std.os.target() is .Linux {
+        if !window.set_title("Raktar UI proof - Expanded") { return false }
+        let x = (X11_CLICK_X * SUBPIXELS).to_i32()
+        let y = (X11_CLICK_Y * SUBPIXELS).to_i32()
+        if receive(window, ui.engine.EV_DOWN, x, y, X11_POLLS) is .None { return false }
+    } else {
+        let larger = window.pixel_size()
+        if before.w == 0 || before.h == 0 || larger.w <= before.w || larger.h <= before.h { return false }
+        std.sys.Stdio.eprintln("Win32 pixels ${before.w}x${before.h} to ${larger.w}x${larger.h}")
+    }
+    window.set_logical_size(w, h)
+    if std.os.target() is .Linux {
+        if !window.set_title("Raktar UI proof - Restored") { return false }
+        return receive(window, ui.engine.EV_TEXT, 0, 'z', X11_POLLS) is .Some
+    }
+    let after = window.pixel_size()
+    after.w == before.w && after.h == before.h
+}
+
 fn native(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model, sandbox: bool) -> u8 needs {
     ui.WindowHost, std.sys.Stdio,
 } {
@@ -69,13 +98,17 @@ fn native(mut window: ui.Window, mut scene: ui.Scene<Message>, mut model: Model,
     std.sys.Stdio.eprintln("Window position restore passed")
     if sandbox {
         std.sys.Stdio.eprintln("Window only. The sandbox run excludes the system clipboard")
-        return 0
+    } else {
+        if (window.clipboard_read() ?? "") != CLIP_SEED {
+            std.sys.Stdio.eprintln("The disposable clipboard does not contain the test seed")
+            return 13
+        }
+        if !copy_paste(window, mut scene, mut model) || !show_frame(mut window, mut scene, model) { return 11 }
+        std.sys.Stdio.eprintln("Host clipboard copy and paste passed")
     }
-    if (window.clipboard_read() ?? "") != CLIP_SEED {
-        std.sys.Stdio.eprintln("The disposable clipboard does not contain the test seed")
-        return 13
-    }
-    if !copy_paste(window, mut scene, mut model) || !show_frame(mut window, mut scene, model) { return 11 }
-    std.sys.Stdio.eprintln("Host clipboard copy and paste passed")
+    if !restore_size(mut window, scene.vp()) { return 14 }
+    scene.invalidate()
+    if !show_frame(mut window, mut scene, model) { return 4 }
+    std.sys.Stdio.eprintln("Window size restore and redraw passed")
     0
 }

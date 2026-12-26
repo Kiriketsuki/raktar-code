@@ -65,15 +65,17 @@ if ($LASTEXITCODE -ne 0) { throw "Native window failed" }
 if ((Get-Clipboard -Raw) -cne "Raktar café") { throw "Clipboard mismatch" }
 ```
 
-On Linux, start a private X server.
+On Linux, run the X11 driver from the repository root.
+Pass the path to the binary from the native workspace.
 
 ```sh
-unset WAYLAND_DISPLAY
-xvfb-run -a -s '-screen 0 1280x800x24' bash -euo pipefail -c '
-  printf %s "Raktar clipboard probe" | xclip -selection clipboard -in
-  ./ui-proof --native
-'
+bash blood/proofs/ui/run-x11.sh /path/to/ui-proof
 ```
+
+The driver starts a private X server and seeds the clipboard.
+It reads the selection with a second client while Blood owns it.
+It checks two window sizes and sends a click and a key through X11.
+The native proof waits for those events on Linux.
 
 ### Windows sandbox
 
@@ -96,6 +98,9 @@ CI sets `BLOOD_UI_FORCE_WARP=1` for software D3D12.
 
 The [Windows host](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/win/shell_win.c) tries DirectComposition before an HWND swap chain.
 A successful present alone does not identify the path.
+An independent local Win32 check found `WS_EX_NOREDIRECTIONBITMAP` on the visible 480 by 272 window before and after the title change.
+The host removes that style on fallback.
+CI does not inspect the style.
 DirectWrite measures the title.
 The proof checks the IME cursor call and the first UI Automation tree update.
 It does not drive a system input method or a screen reader.
@@ -111,7 +116,7 @@ sudo apt-get install --no-install-recommends \
   clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
   libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
   libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
-  xvfb xauth xclip unzip
+  xvfb xauth xclip xdotool unzip
 ```
 
 Use the workflow to verify the archive checksums before extraction.
@@ -125,7 +130,7 @@ The workflow sets `BLOOD_CC` to a Clang wrapper that passes the D-Bus include pa
 The native shell needs both Wayland and XCB headers even for an X11 run.
 The Linux job selects the Mesa lavapipe Vulkan driver through `VK_DRIVER_FILES`.
 It uses XCB under Xvfb with `WAYLAND_DISPLAY` unset.
-The runtime needs Wayland client, XCB, XCB RandR, xkbcommon, HarfBuzz, FreeType, Fontconfig, Vulkan and wgpu-native.
+The runtime needs Wayland client, XCB, XCB RandR, xkbcommon, HarfBuzz, FreeType, Fontconfig, D-Bus, Vulkan and wgpu-native.
 The workflow prints the linked libraries with `ldd`.
 
 ## What the proof checks
@@ -137,8 +142,9 @@ The workflow prints the linked libraries with `ldd`.
 | Invalid output | Tests reject transparent black, solid white and a truncated PNG. |
 | Worker | A dedicated OS thread sends a ticket through a bounded channel. The UI drains `ui.inbox` and presents the new count. |
 | Native input | The proof posts pointer, text, key and wheel events to the host. It polls them and checks focus, selection, scroll offset and theme changes. |
-| Clipboard | The host reads an external seed. The field copies selected text. The host writes Unicode text and the field pastes it. |
-| Placement | The proof saves the origin in memory, moves the standard window and verifies its return within one logical point. |
+| Clipboard | The host reads an external seed. The field copies text and pastes Unicode. Another process verifies the system clipboard on each CI host. |
+| Placement | The proof saves the origin and viewport in memory. It moves the window, restores the origin within one point, enlarges the window and restores its size. |
+| Size | Windows checks the backing pixels. XCB exposes pixel counts only for headless surfaces. The X11 driver checks live geometry with `xdotool`. |
 | Editor | Tests cover selection, cut, paste, undo and provisional composition. |
 | Desktop | Tests validate links. Linux checks for `Unsupported` on a valid link, file dialog and PNG clipboard read. |
 
@@ -149,7 +155,7 @@ The workflow prints the linked libraries with `ldd`.
   The standard window API has no custom title bar drag region or maximized state restore.
   A floating panel has different behavior.
 - Areas 09 through 12 and 16 need focus, editing, scrolling, links and files.
-  The proof injects host events. It does not simulate physical devices or prove a full multiline composer.
+  The proof injects host events and checks X11 input from another process. It does not prove physical devices or a full multiline composer.
   The [UI guide](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/README.md) lists left button input only and no horizontal scroll on Linux.
   Windows exposes file dialogs and link opening. The proof does not launch a browser or a dialog there.
 - Areas 13 and 14 need background updates.

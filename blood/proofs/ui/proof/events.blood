@@ -11,12 +11,12 @@ const CTRL: u32 = 1
 const WHEEL_STEP: i32 = -768
 
 // Consume only the event under test. A desktop can also send focus and paint events.
-priv fn receive(window: ui.Window, kind: u32, a: i32, b: i32) -> Option<ui.engine.HostEvent> needs {
+fn receive(window: ui.Window, kind: u32, a: i32, b: i32, limit: u64 = POLL_LIMIT) -> Option<ui.engine.HostEvent> needs {
     ui.WindowHost,
 } {
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(EVENT_CAP, empty)
-    for _ in 0..POLL_LIMIT {
+    for _ in 0..limit {
         let count = {
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, EVENT_CAP)
             window.poll(POLL_MS, mut into)

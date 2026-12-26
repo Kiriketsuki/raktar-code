@@ -1,0 +1,99 @@
+namespace raktar_tools
+
+test "22 B84 hide a queued message by its message id until its run leaves the queue" {
+    let data = history()
+    let queued = item(8, .Message, "on hold")
+    queued.run_id = .None
+    data.threads[1].runs[0].user_message_id = "m8"
+    data.threads[1].items.push(queued)
+    let messages = timeline(data, thread_id: "target")?
+    assert messages.get("items")?.len() == 3
+    assert messages.get("thread")?.get("items_total")?.as_u64() == .Some(5)
+    let activity = timeline(data, thread_id: "target", view_kind: .Activity, item_id: .Some("i8"))?
+    assert activity.get("items")?.len() == 0
+    let list = read_value(.Threads(ThreadQuery { retired: .Some(true) }), data)?
+    assert list.get("threads")?.at(0)?.get("items_total")?.as_u64() == .Some(5)
+    data.threads[1].runs[0].status = .Running
+    let visible = timeline(data, thread_id: "target", item_id: .Some("i8"))?
+    assert visible.get("items")?.at(0)?.get("text")?.as_str() == .Some("on hold")
+}
+
+test "22 E13 reject duplicate call targets and argument objects before dispatch" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let target = target_request("tools/call", r#""name":"show_projects","name":"show_projects""#, "show_projects")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move target))?, 400, -32020)?
+        let fields_text = r#""name":"show_projects","arguments":{},"arguments":{}"#
+        let args = target_request("tools/call", fields_text, "show_projects")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move args))?, 200, -32602)?
+        let call = call_request("show_projects", r#"{"limit":3,"limit":2}"#)
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move call))?, 200, -32602)?
+    }
+}
+
+test "22 B11 an unknown stateful notification with positional parameters has no reply body" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let start = Request { peer_is_loopback: true, headers: media(), body: START }
+        assert reply(sample(mut endpoint, mut keys, auth, move start))?.status == 200
+        let note = legacy_request(r#"{"jsonrpc":"2.0","method":"custom/event","params":[1]}"#)
+        let ack = reply(sample(mut endpoint, mut keys, auth, move note))?
+        assert ack.status == 202 && ack.body.is_empty()
+    }
+}
+
+test "22 B6 explicit invalid metadata and an extra session cannot reach a stateless call" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let start = Request { peer_is_loopback: true, headers: media(), body: START }
+        assert reply(sample(mut endpoint, mut keys, auth, move start))?.status == 200
+        let both = call_request("show_projects", "{}")
+        both.headers.push(header("Mcp-Session-Id", "opaque-id"))
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move both))?, 400, -32020)?
+        let bad_caps = META.replace("Capabilities\":{}", "Capabilities\":false")
+        let bad_info = META.replace("\"version\":\"1\"", "\"version\":1")
+        for meta in [bad_caps, bad_info] {
+            let req = stateless("tools/list", "{\"_meta\":$meta}")
+            rpc_failure(reply(sample(mut endpoint, mut keys, auth, move req))?, 400, -32602)?
+        }
+    }
+}
+
+test "22 A6 every catalog schema exposes its public field names and only its required arguments" {
+    let expected = [
+        "cursor limit", "project_id", "search", "project_id every_project retired statuses title_has cursor limit",
+        "thread_id view item_id text_from after before limit run_cap char_limit",
+        "project_id title permission_mode work_style provider model message repeat_id",
+        "thread_id text delivery repeat_id", "thread_id run_id wait_limit_ms", "thread_id reason repeat_id",
+    ]
+    let required = ["", "project_id", "", "", "thread_id", "title", "thread_id text", "thread_id", "thread_id"]
+    let tools = tool_list()?
+    for i in 0..tools.len() {
+        let schema = std.json.Value.parse(tools[i].schema.as_str())?
+        let props = schema.get("properties")?
+        let names = expected[i].split(" ")
+        assert props.len() == names.len()
+        for name in names { assert props.get_view(name) is .Some(_) }
+        let mandatory = schema.get("required")?
+        if required[i].is_empty() {
+            assert mandatory.len() == 0
+        } else {
+            assert mandatory == strings(required[i].split(" "))
+        }
+    }
+}

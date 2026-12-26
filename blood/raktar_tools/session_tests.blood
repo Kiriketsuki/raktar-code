@@ -1,0 +1,73 @@
+namespace raktar_tools
+
+test "22 A2 the oldest idle session leaves first even with active older sessions" {
+    let book = Sessions.new()
+    for i in 0..10_000 { assert book.open("s$i", "owner") }
+    let first = book.start("s0", "owner")
+    assert first is .Some(_)
+    assert book.touch("s1", "owner")
+    assert book.open("next", "owner")
+    assert book.count() == 10_000
+    assert book.touch("s0", "owner")
+    assert book.touch("s1", "owner")
+    assert !book.touch("s2", "owner")
+    assert !book.end("s0", "another")
+    assert !book.open("s0", "owner")
+}
+
+test "22 B7 a full table may overflow while every session has work" {
+    let book = Sessions.new()
+    for i in 0..10_000 {
+        assert book.open("busy$i", "owner")
+        assert book.start("busy$i", "owner") is .Some(_)
+    }
+    assert book.open("extra", "owner")
+    assert book.count() == 10_001
+    let .Some(lease) = book.start("extra", "owner") else { fail FixtureError.Shape }
+    book.finish(lease)
+    assert book.count() == 10_000
+    assert book.touch("busy0", "owner") && !book.touch("extra", "owner")
+}
+
+test "22 A1 stateful fallback notifications unknown methods and DELETE" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let start = reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: media(), body: START))?
+        assert start.status == 200 && start.header("Mcp-Session-Id") == "opaque-id"
+        assert start.header("MCP-Protocol-Version") == "2025-06-18"
+        assert start.body.contains("2025-06-18") && !start.body.contains("2025-11-25")
+        assert start.body.contains("capabilities") && start.body.contains("tools")
+        let headers = media()
+        headers.push(header("Mcp-Session-Id", "opaque-id"))
+        headers.push(header("MCP-Protocol-Version", "2025-06-18"))
+        let note = reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: headers.clone(), body: UNKNOWN_NOTICE))?
+        assert note.status == 202 && note.body.is_empty()
+        let unknown = r#"{"jsonrpc":"2.0","id":5,"method":"absent"}"#
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: headers.clone(), body: unknown))?, 200, -32601)?
+        let missing = reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, method: "DELETE"))?
+        assert missing.status == 400 && missing.body.is_empty()
+        let ended = reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, method: "DELETE", headers: headers.clone()))?
+        assert ended.status == 204 && ended.body.is_empty()
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, method: "DELETE", headers: headers))?, 404, -32600)?
+        assert keys.state(id, sample_time(30)) is .Some(.Live)
+        assert reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: media(), body: START))?.status == 200
+    }
+}
+
+test "22 E49 two history reads share a FIFO queue with cancellation" {
+    let gate = HistoryGate.new()
+    assert gate.admit(5) && gate.admit(7)
+    assert !gate.admit(6) && !gate.admit(4) && !gate.admit(3)
+    assert gate.leave(4) is .None
+    assert gate.leave(7) == .Some(6)
+    assert gate.leave(7) is .None
+    assert !gate.admit(8)
+    assert gate.leave(5) == .Some(3)
+    assert gate.leave(6) == .Some(8)
+    assert gate.leave(8) is .None && gate.leave(3) is .None
+}

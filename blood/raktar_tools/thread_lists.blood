@@ -1,0 +1,121 @@
+namespace raktar_tools
+
+pub const REPLY_BYTES: u64 = 30_000
+
+priv fn thread_status(thread: ThreadState) -> raktar_messages.ThreadStatus {
+    let .Some(run) = thread.presented() else { return .Idle }
+    match run.status {
+        .Queued => .Queued,
+        .Preparing => .Preparing,
+        .Starting => .Starting,
+        .Running => .Running,
+        .Completed => .Completed,
+        .Interrupted => .Interrupted,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+    }
+}
+
+priv fn record_fields(data: Snapshot, thread: ThreadState, total: u64) -> std.json.ObjectBuilder {
+    let row = std.json.object()
+    let record = thread.record
+    row.push("thread_id", .Str(record.thread_id.clone()))
+    row.push("project_id", .Str(record.project_id.clone()))
+    row.push("title", .Str(record.title.clone()))
+    row.push("link", .Str(thread_link(data.environment_id, record.thread_id)))
+    row.push("maker", .Str(std.Name.name(record.maker).clone()))
+    row.push("status", .Str(std.Name.name(thread_status(thread)).clone()))
+    if thread.presented() is .Some(run) {
+        row.push("newest_run", .Str(run.run_id.clone()))
+    } else {
+        row.push("newest_run", .Null)
+    }
+    row.push("provider", .Str(record.provider_id.clone()))
+    row.push("model", .Str(record.model.clone()))
+    row.push("permission_mode", .Str(std.Name.name(record.permission_mode).clone()))
+    row.push("work_style", .Str(std.Name.name(record.work_style).clone()))
+    row.push("retired", .Bool(record.retired))
+    put_time(mut row, "retired_at", record.retired_at)
+    row.push("items_total", std.json.Value.from_u64(total))
+    row.push("created_at", std.json.Value.from_i64(record.created_at))
+    row.push("updated_at", std.json.Value.from_i64(record.updated_at))
+    row
+}
+
+priv fn pending(thread: ThreadState) -> u64 {
+    if thread.requests_pending == 0 && thread.record.pending_request is .Some(_) { return 1 }
+    thread.requests_pending
+}
+
+priv fn list_entry(data: Snapshot, thread: ThreadState) -> std.json.Value {
+    let total = if thread.items.is_empty() { thread.items_total } else { visible_indices(thread).len() }
+    let row = record_fields(data, thread, total)
+    row.push("needs_answer", .Bool(pending(thread) > 0))
+    row.finish()
+}
+
+priv fn in_list(thread: ThreadState, project_id: Option<str>, query: ThreadQuery, title: str) -> bool {
+    if thread.record.deleted_at is .Some(_) { return false }
+    if project_id is .Some(id) && id != thread.record.project_id { return false }
+    if query.retired is .Some(retired) && retired != thread.record.retired { return false }
+    if !query.statuses.is_empty() && !query.statuses.contains(thread_status(thread)) { return false }
+    title.is_empty() || folded_nfc(thread.record.title).contains(title)
+}
+
+priv fn list_indices(data: Snapshot, query: ThreadQuery, project_id: Option<str>) -> Vec<u64> {
+    let title = folded_nfc(query.title_has)
+    let indices = Vec.new<u64>()
+    for i in 0..data.threads.len() {
+        if in_list(data.threads[i], project_id, query, title) { indices.push(i) }
+    }
+    indices.sort_by { a, b =>
+        let left = data.threads[a].record
+        let right = data.threads[b].record
+        if left.updated_at == right.updated_at {
+            std.text.cmp(right.thread_id, left.thread_id)
+        } else {
+            right.updated_at.cmp(left.updated_at)
+        }
+    }
+    indices
+}
+
+priv fn thread_list(
+    project_id: Option<str>, caller_id: str, move rows: Vec<std.json.Value>, end: u64, total: u64,
+) -> std.json.Value {
+    let page = std.json.object()
+    put_text(mut page, "project_id", project_id)
+    page.push("caller", .Str(caller_id.clone()))
+    page.push("threads", json_array(move rows))
+    page.push("next_cursor", next_cursor(end, total))
+    page.push("total", std.json.Value.from_u64(total))
+    page.finish()
+}
+
+priv fn list_project(data: Snapshot, sender_id: str, query: ThreadQuery) -> Option<str> fails { Failure } {
+    if query.every_project { return .None }
+    if query.project_id is .Some(id) {
+        if data.find_project(id) is .None { fail missing_project() }
+        return .Some(id.clone())
+    }
+    let .Some(sender) = data.find_thread(sender_id) else { fail missing_project() }
+    .Some(sender.record.project_id.clone())
+}
+
+priv fn show_threads(data: Snapshot, sender_id: str, query: ThreadQuery) -> std.json.Value fails { Failure } {
+    let project_id = list_project(data, sender_id, query)?
+    let indices = list_indices(data, query, project_id)
+    let rows = Vec.new<std.json.Value>()
+    let bytes: u64 = 0
+    let end = std.num.min(query.page.cursor, indices.len())
+    while end < indices.len() && rows.len() < std.num.min(MAX_PAGE, query.page.limit) {
+        let row = list_entry(data, data.threads[indices[end]])
+        let size = row.encode().len()
+        let overhead = thread_list(project_id, sender_id, [], end + 1, indices.len()).encode().len()
+        if !rows.is_empty() && overhead + bytes + rows.len() + size > REPLY_BYTES { break }
+        bytes += size
+        rows.push(move row)
+        end += 1
+    }
+    thread_list(project_id, sender_id, move rows, end, indices.len())
+}

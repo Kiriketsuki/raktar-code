@@ -1,0 +1,77 @@
+namespace raktar_tools
+
+priv fn caller() -> raktar_tool_keys.AuthenticatedCredential {
+    raktar_tool_keys.AuthenticatedCredential {
+        credential_id: "credential", thread_id: "sender", provider_id: "local", environment_id: TEST_ENV,
+    }
+}
+
+priv fn project(id: str, created: i64 = 1) -> raktar_messages.ProjectRecord {
+    raktar_messages.ProjectRecord {
+        project_id: id.clone(), title: "Project $id", workspace_root: "/work/$id", created_at: created, updated_at: created,
+    }
+}
+
+priv fn thread(id: str) -> ThreadState {
+    ThreadState { record: raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: "p", title: "Thread $id", status: .Idle, provider_id: "local",
+        model: "m", permission_mode: .AskFirst, work_style: .PlanOnly, created_at: 1, updated_at: 2,
+    } }
+}
+
+priv fn run(id: str, ordinal: u64, status: raktar_messages.RunStatus) -> raktar_messages.RunRecord {
+    raktar_messages.RunRecord {
+        thread_id: id.clone(), run_id: "$id-$ordinal", ordinal, status, provider_id: "local",
+        model: "m", requested_at: 10, user_message_id: "m$ordinal",
+    }
+}
+
+priv fn provider() -> Provider {
+    Provider {
+        provider: "local", driver: "acp", name: .Some("Local agent"),
+        models: [raktar_messages.ModelEntry { id: "m", name: "M" }],
+        modes: [.AskFirst, .AcceptEdits, .Unrestricted],
+    }
+}
+
+priv fn snapshot() -> Snapshot {
+    let sender = thread("sender")
+    sender.record.permission_mode = .AcceptEdits
+    sender.record.status = .Running
+    sender.runs.push(run("sender", 1, .Running))
+    Snapshot {
+        environment_id: TEST_ENV, projects: [project("p")], providers: [provider()],
+        threads: [sender, thread("target")],
+    }
+}
+
+priv fn begin() -> Intent {
+    .Begin(Begin { title: "Title", repeat_id: .Some("again") })
+}
+
+priv fn write_intent(delivery: raktar_messages.DeliveryChoice = .Automatic) -> Intent {
+    .Write(Write { thread_id: "target", text: "text", repeat_id: .Some("again"), delivery })
+}
+
+priv fn halt() -> Intent {
+    .Halt(Halt { thread_id: "target", reason: .Some(" stopped "), repeat_id: .Some("again") })
+}
+
+priv fn prior(tool: Tool, target: str, move outcome: PriorOutcome = .Pending) -> Prior {
+    Prior { key: RepeatKey { tool, credential_id: "credential", repeat_id: "again" }, target: target.clone(), outcome }
+}
+
+priv fn refusal(
+    intent: Intent, data: Snapshot, code: FailureCode, previous: Option<Prior> = .None,
+) -> str fails { FixtureError } {
+    let .Err(error) = try command_plan(caller(), intent, data, previous) else { fail FixtureError.Shape }
+    assert error.code == code
+    error.message
+}
+
+priv fn planned(intent: Intent, data: Snapshot, previous: Option<Prior> = .None) -> CommandIntent
+    fails { Failure, FixtureError }
+{
+    let .Execute(command) = command_plan(caller(), intent, data, previous)? else { fail FixtureError.Shape }
+    command
+}

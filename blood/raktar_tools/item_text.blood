@@ -1,0 +1,156 @@
+namespace raktar_tools
+
+priv struct ItemText {
+    text: Option<str> = .None,
+    shell_start: u64 = 0,
+    shell_end: u64 = 0,
+    output_start: Option<u64> = .None,
+}
+
+priv fn line(mut lines: Vec<str>, value: Option<str>) {
+    if value is .Some(text) && !text.is_empty() { lines.push(text.clone()) }
+}
+
+priv fn joined(lines: Vec<str>) -> Option<str> {
+    if lines.is_empty() { return .None }
+    .Some(std.text.join(lines, "\n"))
+}
+
+priv fn plan_text(body: raktar_messages.ActivityBody) -> Option<str> {
+    if body.steps.is_empty() { return body.text.clone() }
+    let lines = Vec.new<str>()
+    line(mut lines, body.text)
+    for step in body.steps { lines.push("[${std.Name.name(step.status)}] ${step.text}") }
+    joined(lines)
+}
+
+priv fn file_text(body: raktar_messages.ActivityBody) -> Option<str> {
+    let lines = Vec.new<str>()
+    let path = optional_text(body.detail, "path")
+    if path is .Some(_) { line(mut lines, path) } else { line(mut lines, body.changed_files.get_cloned(0)) }
+    let added = optional_number(body.detail, "added")
+    let removed = optional_number(body.detail, "removed")
+    if added is .Some(_) || removed is .Some(_) { lines.push("+${added ?? 0} -${removed ?? 0}") }
+    let diff = optional_text(body.detail, "diff")
+    let replacement = optional_text(body.detail, "new_text")
+    if diff is .Some(_) {
+        line(mut lines, diff)
+    } else if replacement is .Some(_) {
+        line(mut lines, replacement)
+    } else {
+        line(mut lines, body.text)
+    }
+    joined(lines)
+}
+
+priv fn command_text(body: raktar_messages.ActivityBody) -> ItemText {
+    let command = body.text.clone() ?? optional_text(body.input, "command") ?? ""
+    let output = body.output.as_str() ?? optional_text(body.output, "output") ?? ""
+    let rendered = ItemText {}
+    let text = ""
+    if !command.is_empty() {
+        text.push("$$ ")
+        rendered.shell_start = text.len()
+        text.push(command)
+        rendered.shell_end = text.len()
+    }
+    if !output.is_empty() {
+        if !text.is_empty() { text.push("\n") }
+        rendered.output_start = .Some(text.len())
+        text.push(output)
+    }
+    if !text.is_empty() { rendered.text = .Some(text) }
+    rendered
+}
+
+priv fn search_text(body: raktar_messages.ActivityBody) -> str {
+    let object = std.json.object()
+    if body.input.get_view("patterns") is .Some(patterns) {
+        object.push("patterns", patterns)
+    } else if body.input.get_view("pattern") is .Some(pattern) {
+        object.push("pattern", pattern)
+    } else if body.text is .Some(text) {
+        object.push("pattern", .Str(text.clone()))
+    }
+    if body.output.get_view("results") is .Some(results) {
+        object.push("results", results)
+    } else if !body.output.is_null() {
+        object.push("results", body.output)
+    }
+    object.finish().encode()
+}
+
+priv fn tool_text(body: raktar_messages.ActivityBody) -> str {
+    let object = std.json.object()
+    object.push("tool", .Str(body.label.clone()))
+    if !body.input.is_null() { object.push("input", body.input) }
+    if !body.output.is_null() { object.push("output", body.output) }
+    object.finish().encode()
+}
+
+priv fn item_text(item: raktar_messages.ActivityItemRecord) -> ItemText {
+    let body = item.body
+    let text: Option<str> = match item.item_type {
+        .Command => return command_text(body),
+        .Reasoning | .Message | .Error => body.text.clone(),
+        .Plan => plan_text(body),
+        .FileChange => file_text(body),
+        .Search | .WebSearch => .Some(search_text(body)),
+        .OtherToolCall => .Some(tool_text(body)),
+        .Request | .Notice => {
+            let lines = Vec.new<str>()
+            line(mut lines, body.text)
+            if item.item_type == .Request { line(mut lines, body.reason) } else { line(mut lines, body.detail.as_str()) }
+            joined(lines)
+        },
+    }
+    ItemText { text }
+}
+
+@derive(Copy)
+priv struct Slice {
+    start: u64,
+    end: u64,
+    next: u64,
+    cut: bool,
+}
+
+priv fn utf16_slice(text: str, offset: u64, limit: u64) -> Slice {
+    let at: u64 = 0
+    let units: u64 = 0
+    while at < text.len() && units < offset {
+        let ch = std.text.decode_char(text, at)
+        let width = if ch.c < 0x10000 { 1u64 } else { 2u64 }
+        if units + width > offset { break }
+        units += width
+        at += ch.len
+    }
+    let start = at
+    let base = units
+    while at < text.len() && units - base < limit {
+        let ch = std.text.decode_char(text, at)
+        units += if ch.c < 0x10000 { 1u64 } else { 2u64 }
+        at += ch.len
+    }
+    Slice { start, end: at, next: units, cut: at < text.len() }
+}
+
+priv fn text_fields(mut row: std.json.ObjectBuilder, content: ItemText, offset: u64, limit: u64) -> bool {
+    let .Some(text) = content.text else {
+        row.push("text", .Null)
+        row.push("is_cut", .Bool(false))
+        return false
+    }
+    let part = utf16_slice(text, offset, limit)
+    row.push("text", .Str(text[part.start..part.end].clone()))
+    row.push("is_cut", .Bool(part.cut))
+    if part.cut { row.push("next_text_from", std.json.Value.from_u64(part.next)) }
+    let a = std.num.max(content.shell_start, part.start)
+    let b = std.num.min(content.shell_end, part.end)
+    if a < b { row.push("shell_text", .Str(text[a..b].clone())) }
+    if content.output_start is .Some(begin) {
+        let start = std.num.max(begin, part.start)
+        if start < part.end { row.push("terminal_out", .Str(text[start..part.end].clone())) }
+    }
+    part.cut
+}

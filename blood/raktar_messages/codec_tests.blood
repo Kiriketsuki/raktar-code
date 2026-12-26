@@ -132,7 +132,11 @@ test "a_transient_permission_refusal_keeps_both_sides_of_the_limit" {
             permission_limit: .Some(.AcceptEdits), work_style_limit: .Some(.PlanOnly),
         },
     }
-    assert std.json.decode<DomainError>(std.json.encode(error))? == error
+    let text = std.json.encode(error)
+    assert std.json.decode<DomainError>(text)? == error
+    for name in ["unrestricted", "normal_work", "accept_edits", "plan_only"] {
+        assert (try std.json.decode<DomainError>(wrapped_choice(text, name))) is .Err(_)
+    }
 }
 
 test "a_stored_refusal_keeps_the_unknown_thread" {

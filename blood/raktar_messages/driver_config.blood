@@ -21,8 +21,7 @@ pub struct DriverConfig {
     pub distribution_preference: Option<str> = .None,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum DriverConfigError {
     InvalidExecutable,
     InvalidArguments,

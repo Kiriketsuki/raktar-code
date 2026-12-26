@@ -1,22 +1,19 @@
 namespace raktar_messages
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum TargetKind {
     Project,
     Thread,
     Environment,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum CommandStatus {
     Accepted,
     Rejected,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ActionStatus {
     Pending,
     Running,
@@ -47,8 +44,7 @@ pub fn ActionKind.is_process_bound(kind: ActionKind) -> bool {
     kind is .SteerTurn | .StopTurn | .AnswerRequest | .ReleaseWorker
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ThreadStatus {
     Idle,
     Queued,
@@ -61,8 +57,7 @@ pub enum ThreadStatus {
     Cancelled,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum RunStatus {
     Queued,
     Preparing,
@@ -74,8 +69,7 @@ pub enum RunStatus {
     Cancelled,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum AttemptStatus {
     Pending,
     Running,
@@ -86,23 +80,20 @@ pub enum AttemptStatus {
     Superseded,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum AttemptReason {
     Initial,
     SteerRestart,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum DeliveryChoice {
     Automatic,
     Queue,
     Steer,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum PermissionMode {
     AskFirst,
     AcceptEdits,
@@ -123,8 +114,7 @@ pub fn PermissionMode.narrower_than(mode: PermissionMode, limit: PermissionMode)
     limit.wider_than(mode)
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum WorkStyle {
     PlanOnly,
     NormalWork,
@@ -138,30 +128,27 @@ pub fn WorkStyle.narrower_than(style: WorkStyle, limit: WorkStyle) -> bool {
     limit.wider_than(style)
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum Maker {
     User,
     Agent,
     System,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum StopMaker {
     Person,
     Agent,
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, TextChoice)
 pub enum RequestKind {
     Command,
     FileChange,
     FileRead,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum RequestStatus {
     Pending,
     Resolved,
@@ -169,14 +156,13 @@ pub enum RequestStatus {
     Cancelled,
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, TextChoice)
 pub enum ApprovalDecision {
     Approve,
     Decline,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ActivityItemType {
     Message,
     Reasoning,
@@ -191,8 +177,7 @@ pub enum ActivityItemType {
     Request,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ActivityItemStatus {
     Pending,
     Running,

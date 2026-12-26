@@ -1,15 +1,13 @@
 namespace raktar_messages
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum DeliveryOutcome {
     Started,
     Queued,
     Steered,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum EmergencyOutcome {
     Released,
     Releasing,

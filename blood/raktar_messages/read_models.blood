@@ -1,7 +1,6 @@
 namespace raktar_messages
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ReadModelKind {
     Project,
     Thread,

@@ -1,13 +1,12 @@
 namespace raktar_messages
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, TextChoice)
 pub enum MessageRole {
     User,
     Assistant,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum PlanStepStatus {
     Pending,
     Running,

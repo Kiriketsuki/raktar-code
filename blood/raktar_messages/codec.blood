@@ -73,30 +73,6 @@ pub fn encode_command(command: Command) -> str fails { CodecError } {
     encode_frame(checked_command(command)?)
 }
 
-// The standard enum reader also accepts a wrapped object. A client choice must be text.
-priv fn check_choice(body: std.json.DocNode, key: str) -> () fails { CodecError } {
-    if body.get(key) is .Some(value) {
-        if !value.is_str() && !value.is_null() { fail .InvalidShape }
-    }
-}
-
-priv fn check_command_choices(body: CommandBody, doc: std.json.Doc) -> () fails { CodecError } {
-    let .Some(payload) = doc.root().get("payload") else { fail .InvalidShape }
-    let .Some(node) = payload.get("body") else { fail .InvalidShape }
-    match body {
-        .CreateThread { .. } | .ToolCreateThread { .. } => {
-            check_choice(node, "permission_mode")?
-            check_choice(node, "work_style")?
-        },
-        .SetThreadPermissionMode { .. } => check_choice(node, "permission_mode")?,
-        .SendMessage { .. } | .ToolSendMessage { .. } => check_choice(node, "delivery")?,
-        _ => (),
-    }
-}
-
 pub fn decode_command(text: str) -> Command fails { CodecError } {
-    let doc = versioned_document(text)?
-    let frame = read_json<Frame<Command>>(doc)?
-    check_command_choices(frame.payload.body, doc)?
-    checked_command(frame.payload)?
+    checked_command(decode_frame<Command>(text)?)?
 }

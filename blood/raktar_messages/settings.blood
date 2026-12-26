@@ -1,8 +1,8 @@
 namespace raktar_messages
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
+@derive(Copy, Eq, TextChoice)
 pub enum KeyboardProblemKind {
+    @std.Name(text: "unreadable-rule")
     UnreadableRule,
 }
 
@@ -19,9 +19,9 @@ pub struct KeyboardBindings {
     pub problems: Vec<KeyboardBindingProblem>,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "kebab-case")
+@derive(Copy, Eq, TextChoice)
 pub enum SettingsProblemKind {
+    @std.Name(text: "settings-file-rejected")
     SettingsFileRejected,
 }
 
@@ -51,8 +51,7 @@ pub struct ProviderConfig {
     pub variables: Vec<ProviderVariable> = [],
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum ProviderStatus {
     Ready,
     Warning,
@@ -60,8 +59,7 @@ pub enum ProviderStatus {
     Disabled,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum SignInStatus {
     Unknown,
     Unauthenticated,

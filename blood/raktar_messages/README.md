@@ -22,6 +22,9 @@ Use these functions at the storage boundary.
 They check the required `schema_version`, the shape and the fields.
 Each reader rejects a lone UTF-16 surrogate, even in an unknown field.
 Readers ignore extra fields of known values.
+Every enum without payload fields uses a JSON string, including entries in a list.
+An object such as `{"pending":{}}` cannot replace the string `"pending"`.
+Use `TextChoice` for these enums. Use `std.Name` to specify a name that differs from snake case.
 
 ## Versions
 

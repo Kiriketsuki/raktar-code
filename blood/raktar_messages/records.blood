@@ -80,8 +80,7 @@ pub struct AttemptRecord {
     pub completed_at: Option<i64> = .None,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum AnswerState {
     Live,
     Unavailable,

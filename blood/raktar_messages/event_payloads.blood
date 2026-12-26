@@ -29,8 +29,7 @@ pub struct ThreadVisit {
     pub visited_at: i64,
 }
 
-@derive(Copy, Eq, std.Json)
-@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, TextChoice)
 pub enum TurnStatus {
     Running,
     Completed,

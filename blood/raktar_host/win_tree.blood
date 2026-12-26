@@ -1,0 +1,104 @@
+namespace raktar_host
+
+priv const SNAP_PROCESSES: u32 = 2
+priv const END_AND_QUERY: u32 = 0x00101001
+priv const NO_MORE_FILES: u32 = 18
+priv const PROCESS_MISSING: u32 = 87
+
+@derive(Copy)
+priv struct Lifetime { start: u64, end: u64 }
+
+@derive(Copy)
+priv struct Descendant { pid: u32, parent: Lifetime }
+
+priv fn lifetime(handle: u64) -> Lifetime needs { Win } fails { std.sys.IoError } {
+    let start: u64 = 0
+    let end: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    if Win.times(handle, mut start, mut end, mut kernel, mut user) == 0 {
+        fail win_error("process lifetime")
+    }
+    Lifetime { start, end }
+}
+
+priv fn next_generation(parents: Map<u32, Lifetime>) -> Vec<Descendant>
+    needs { Win }
+    fails { std.sys.IoError }
+{
+    let snapshot = Win.snapshot(SNAP_PROCESSES, 0)
+    if snapshot == WIN_INVALID { fail win_error("process snapshot") }
+    defer close_handle(snapshot)?
+    let children: Vec<Descendant> = []
+    let item = ProcessEntry {}
+    let more = Win.first(snapshot, mut item)
+    while more != 0 {
+        if item.pid > 1 && item.pid != item.parent && parents.get_cloned(item.parent) is .Some(parent) {
+            children.push(Descendant { pid: item.pid, parent })
+        }
+        more = Win.next(snapshot, mut item)
+    }
+    let error = Win.last_error()
+    if error != NO_MORE_FILES { fail std.sys.win_error_to_io(error, "process snapshot") }
+    children
+}
+
+// Reused identifiers must never direct a stop at a process outside the owned tree.
+priv fn stop_descendant(child: Descendant, limit: Deadline) -> Option<Lifetime>
+    needs { Win, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let handle = Win.open(END_AND_QUERY, 0, child.pid)
+    if handle == 0 {
+        let code = Win.last_error()
+        if code == PROCESS_MISSING { return .None }
+        fail std.sys.win_error_to_io(code, "open descendant")
+    }
+    defer close_handle(handle)?
+    let start = lifetime(handle)?.start
+    if start < child.parent.start || start > child.parent.end { return .None }
+    terminate_confirmed(handle, wait_ms(limit))?
+    .Some(lifetime(handle)?)
+}
+
+priv fn wait_ms(limit: Deadline) -> u32 needs { std.sys.Clock } {
+    let left = limit.remaining_ns() / MILLISECOND_NS
+    std.num.min(left, WIN_WAIT_MS.to_u64()).to_u32()
+}
+
+// Each generation stops before the next snapshot so no stopped member can add a child.
+priv fn stop_tree(child: WinChild, limit: Deadline) needs { Win, std.sys.Clock } fails { std.sys.IoError } {
+    terminate_confirmed(child.process, wait_ms(limit))?
+    let parents: Map<u32, Lifetime> = Map.new()
+    let _ = parents.put(child.pid, lifetime(child.process)?)
+    let failure: Option<std.sys.IoError> = .None
+    while !parents.is_empty() {
+        let children = next_generation(parents)?
+        parents.clear()
+        for item in children {
+            match try stop_descendant(item, limit) {
+                .Ok(.Some(times)) => { let _ = parents.put(item.pid, times) },
+                .Ok(.None) => (),
+                .Err(error) => if failure.is_none() { failure = .Some(error.clone()) },
+            }
+        }
+    }
+    if failure is .Some(error) { fail error }
+}
+
+priv fn stop_windows(child: WinChild, limit: Deadline)
+    needs { Win, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if child.job != 0 {
+        if Win.end_job(child.job, WIN_KILLED) == 0 { fail win_error("terminate job") }
+    } else {
+        stop_tree(child, limit)?
+    }
+}
+
+priv fn dispose_windows(child: WinChild) needs { Win } fails { std.sys.IoError } {
+    defer close_handle(child.process)?
+    defer close_handle(child.job)?
+    close_parent_ends(child)?
+}

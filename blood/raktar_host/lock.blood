@@ -1,0 +1,70 @@
+namespace raktar_host
+
+priv const LOCK_NAME: str = "server.lock"
+priv const PRIVATE_FILE_MODE: u32 = 0o600
+priv const MAX_PID: u64 = 2_147_483_647
+
+pub linear struct HomeLock {
+    priv fd: std.os.Fd,
+    priv path: str,
+    priv identity: std.sys.FileId,
+}
+
+@derive(Copy, Eq)
+pub enum LockStatus { Held, Missing, Replaced }
+
+priv fn lock_status(path: str, identity: std.sys.FileId) -> LockStatus
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let stat = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        e => if e.kind is .NotFound { return .Missing } else { fail e },
+    }
+    if stat.kind is .File && stat.file_id() == .Some(identity) { .Held } else { .Replaced }
+}
+
+// Only the kernel lock grants ownership. A runtime record can outlive its writer.
+pub fn acquire_home(home: str) -> HomeLock
+    needs { std.sys.Fs }
+    fails { HostError, std.sys.IoError }
+{
+    if home.trim().len() == 0 || home.contains("\0") { fail std.sys.io(.Invalid, "state home") }
+    let path = std.path.join(home, LOCK_NAME)
+    let native = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_mode_os(native, .ReadWriteCreateNoFollow, PRIVATE_FILE_MODE)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+    } catch {
+        e => if e.kind is .WouldBlock { fail HostError.LiveOwner } else { fail e },
+    }
+    let opened = std.sys.Fs.stat_fd(fd)?
+    let .Some(identity) = opened.file_id() else { fail HostError.LockChanged }
+    if !(lock_status(path, identity)? is .Held) { fail HostError.LockChanged }
+    HomeLock { fd: move fd, path, identity }
+}
+
+pub fn HomeLock.status(lock: HomeLock) -> LockStatus needs { std.sys.Fs } fails { std.sys.IoError } {
+    lock_status(lock.path, lock.identity)?
+}
+
+pub fn HomeLock.release(move lock: HomeLock) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let HomeLock { fd, .. } = move lock
+    std.sys.Fs.close(move fd)?
+}
+
+pub fn owner_alive(pid: u64) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if pid == 0 || pid > MAX_PID { return false }
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            if code == std.os.ESRCH { return false }
+            if code == std.os.EPERM || code == std.os.EACCES { return true }
+            fail std.sys.io_of(code, "owner")
+        },
+    }
+}

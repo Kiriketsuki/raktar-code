@@ -215,18 +215,21 @@ pub fn check_step2_answer_fonts(
     }
 }
 
+#[cfg(test)]
 pub fn check_answer_bold_text(image: &RgbImage, rect: WindowRect) -> Result<(f64, f64), String> {
     let (crop, code_box) = locate_code_block(image, rect)?;
     let line1 = find_line1_words(&crop, timeline_region(&crop)?, code_box.y0)?;
     eval_bold_text(&crop, &line1)
 }
 
+#[cfg(test)]
 pub fn check_answer_italic_text(image: &RgbImage, rect: WindowRect) -> Result<(f64, f64), String> {
     let (crop, code_box) = locate_code_block(image, rect)?;
     let line1 = find_line1_words(&crop, timeline_region(&crop)?, code_box.y0)?;
     eval_italic_text(&crop, &line1)
 }
 
+#[cfg(test)]
 pub fn check_answer_monospace_code(
     image: &RgbImage,
     rect: WindowRect,

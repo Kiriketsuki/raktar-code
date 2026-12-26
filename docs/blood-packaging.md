@@ -13,7 +13,11 @@ For example, `0.2.0-rc.1` is a valid SemVer prerelease.
 Use only ASCII letters, digits and hyphens in each dot-separated prerelease identifier.
 Reject empty identifiers, leading zeros in numeric fields, build metadata and extra whitespace.
 
-While `Cargo.toml` exists, keep `[workspace.package].version` equal to `VERSION`.
+Use Python 3.11 or later for both checks.
+On Ubuntu 22.04, select that Python version before you run the Bash command.
+The checks use the standard `tomllib` parser to read `Cargo.toml` while the file exists.
+Set `workspace.package.version` to one string that matches `VERSION`.
+The parser rejects invalid TOML and duplicate keys.
 A release tag must match `v<VERSION>` exactly, including case.
 From the repository root, run the check for your platform.
 Omit the tag argument for a branch build.
@@ -29,6 +33,10 @@ bash packaging/check-assets.sh --tag v0.1.0
 Both scripts reject missing or empty assets.
 They check the desktop entry and Windows resource even after the Rust files leave the repository.
 While `crates/raktar-app/` exists, they also compare both icons and the desktop entry byte for byte.
+After that comparison, the checks read the desktop entry as UTF-8 without a byte order mark.
+Use LF line endings. The checks reject CR and NUL bytes.
+Keep the nine keys in `[Desktop Entry]` with their exact case and values.
+The checks reject duplicate keys and extra keys.
 
 | File under [`packaging/`](../packaging/) | Use |
 | --- | --- |
@@ -37,6 +45,9 @@ While `crates/raktar-app/` exists, they also compare both icons and the desktop 
 | `windows/make-icon.ps1` | Regenerate the adjacent icon on Windows with Segoe UI. |
 | `linux/raktar-code.png` | Supply the desktop icon at 256 by 256 pixels. |
 | `linux/raktar-code.desktop` | Launch `raktar` with icon and window class `raktar-code`. |
+
+To test either command on temporary copies, run `python3 packaging/test_check_assets.py bash` or `python packaging/test_check_assets.py pwsh`.
+For Windows PowerShell, replace `pwsh` with `powershell`.
 
 ## Stage 3. Build parallel candidates
 
@@ -51,7 +62,11 @@ Keep the Rust builds and their checks active.
 Generate a temporary `version.rc` from `VERSION` in the build directory.
 Use a file to keep the shell from stripping quotes around the version text.
 Use the three numeric fields and a zero build number.
+Windows stores each numeric field as an unsigned 16-bit integer.
+Keep the major, minor and patch numbers between 0 and 65535 inclusive.
 Keep the full version, including any prerelease, in `RAKTAR_VERSION_TEXT`.
+Put all preprocessor directives in the temporary file.
+The checks ignore comments and reject preprocessor directives in `raktar.rc`.
 For `0.1.0`, the file contains these lines.
 
 ```rc

@@ -2,6 +2,9 @@
 
 mod support;
 
+#[path = "timeline_history_queue_view/anchor_gap_reset.rs"]
+mod anchor_gap_reset;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -11,9 +14,11 @@ use gpui::{
     AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, point, px,
 };
+use raktar_app::local_time::PresentTime;
 use raktar_app::queue_texts;
 use raktar_app::route_view::ThreadData;
 use raktar_app::shell_runner::ShellEvent;
+use raktar_app::system_clock::AppClock;
 use raktar_app::timeline_history::{
     HistoryLoadPort, HistoryLoadRequest, HistoryPageOutcome, HistoryPhase,
 };
@@ -27,6 +32,7 @@ use support::stop::{RecordingStopCall, apply_catalog, catalog, draw_settled, foc
 const SCROLL_TO_END_ID: &str = "timeline-scroll-to-end";
 const PIXEL_TOLERANCE: f32 = 1.5;
 const REVISION_START: u64 = 2;
+const TEST_CLOCK_UNIX_SECONDS: i64 = 1_798_113_610;
 
 #[derive(Clone, Default)]
 struct RecordingHistoryPort {
@@ -91,6 +97,12 @@ impl HistoryQueueHarness {
             history,
             revision: REVISION_START,
         }
+    }
+
+    fn set_clock(&mut self, seconds: i64) {
+        self.visual.update(|_window, cx| {
+            cx.set_global(AppClock(PresentTime::from_unix_seconds(seconds)));
+        });
     }
 
     fn next_revision(&mut self) -> u64 {
@@ -684,6 +696,7 @@ fn w5f_queue_change_while_anchor_gap_still_settles_keeps_row_place(cx: &mut Test
     let items = page_items(21, 40);
     let initial = history_proj(many_queued_runs(25), items.clone(), true, Some("p1"));
     let mut h = HistoryQueueHarness::open(cx, "w5f-gap-queue", initial);
+    h.set_clock(TEST_CLOCK_UNIX_SECONDS);
 
     h.scroll_to_very_top();
     let req = h.history.last();

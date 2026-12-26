@@ -78,8 +78,8 @@ pub(crate) fn check_held_after_focus_change(
     x11.type_text(DRAFT_MESSAGE)?;
     let _ = wait_draft_text(state_home, |t| t == DRAFT_MESSAGE)?;
 
-    // From draft composer: Tab x2 reaches Mode button (Model -> Mode).
-    for _ in 0..2 {
+    // From non-empty draft composer: Tab x3 reaches Mode button (Model -> Send -> Mode).
+    for _ in 0..3 {
         x11.key("Tab")?;
         thread::sleep(Duration::from_millis(KEY_STEP_MS));
     }

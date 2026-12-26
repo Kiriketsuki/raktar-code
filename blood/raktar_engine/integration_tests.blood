@@ -1,0 +1,147 @@
+namespace raktar_engine
+
+test "workspace readiness starts a prepared first message only once and start failure removes its action" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = writer.command(project(), facts(1), mut log)?
+        let first = raktar_messages.FirstMessage { text: "Original" }
+        let _ = writer.command(thread("t", .Some(first)), facts(2), mut log)?
+        let ready = writer.observe(.WorkspaceReady("run-2"), facts(3), mut log)?
+        assert writer.observe(.WorkspaceReady("run-2"), facts(3), mut log)?.events == ready.events
+        let .Some(job) = writer.claim("t", "a", facts(4))? else { fail EngineError.InvalidRecord }
+        assert job.request is .StartTurn(start) && start.message.text == "Original"
+        let item = Observation.StartFailed("run-2", "attempt-2", "Unavailable")
+        let _ = writer.observe(item, facts(5), mut log)?
+        assert writer.state.runs[0].record.status == .Failed
+        assert writer.action(job.action_id)? is .Some(row) && row.status == "cancelled"
+        assert writer.claim("t", "b", facts(6))?.is_none()
+    }
+}
+
+test "a completed provider turn promotes the queue and a lost connection expires pending approvals" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let _ = writer.command(send("another", .Queue), facts(5), mut log)?
+        let ended = Observation.TurnEnded("run-3", turn(.Completed))
+        let _ = writer.observe(ended, facts(6), mut log)?
+        assert writer.state.runs[0].record.status == .Completed
+        let .Some(job) = writer.claim("t", "a", facts(7))? else { fail EngineError.InvalidRecord }
+        assert job.request is .StartTurn(start) && start.message.text == "Text another"
+        let next = turn(.Running)
+        next.attempt_id = "attempt-5"
+        let _ = writer.observe(.TurnStarted("run-5", next), facts(8), mut log)?
+        writer.resolve(job.action_id, "a", .Complete, 8)?
+        let .RequestRaised(_, request, body) = approval() else { fail EngineError.InvalidRequest }
+        let _ = writer.observe(.RequestRaised("run-5", request, body), facts(9), mut log)?
+        assert writer.state.pending.len() == 1
+        let _ = writer.observe(.WorkerFailed("run-5", "attempt-5"), facts(10), mut log)?
+        assert writer.state.pending.is_empty() && writer.state.runs[1].record.status == .Failed
+        assert writer.claim("t", "b", facts(11))?.is_none()
+    }
+}
+
+test "a pending question and a policy limit leave no command record or repeat reservation" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let blocked = facts(5)
+        blocked.pending_question = true
+        let steer = send("steer", .Steer)
+        let first = try writer.command(steer, blocked, mut log)
+        assert first is .Err(.Decision(d)) && !d.storable && d.error.details.reason is .PendingQuestion
+        assert writer.record(steer.command_id)?.is_none()
+        let _ = writer.command(steer, facts(6), mut log)?
+        let _ = writer.command(thread("other"), facts(7), mut log)?
+        let cmd = command("caller", .ToolSendMessage { caller: caller(), thread_id: "other", text: "Text" })
+        writer.state.threads[0].work_style = .PlanOnly
+        let denied = try writer.call("caller", cmd, facts(8), mut log)
+        assert denied is .Err(.Decision(d)) && !d.storable && d.error.details.reason is .PolicyLimitExceeded
+        assert writer.record("caller")?.is_none()
+        writer.state.threads[0].work_style = .NormalWork
+        assert !writer.call("caller", cmd, facts(9), mut log)?.repeated
+    }
+}
+
+test "a failed startup commit publishes nothing and a later open recovers every thread together" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            setup(mut writer, mut log)?
+            let _ = writer.command(thread("other"), facts(4), mut log)?
+            let send_ = command("second", .SendMessage {
+                thread_id: "other", message_id: "two", text: "Other", delivery: .Automatic,
+            })
+            let _ = writer.command(send_, facts(5), mut log)?
+        }
+        let bad = boot(dir.path(), 6)
+        bad.source_id = "second"
+        let refused = Trace {}
+        match try open(bad, mut refused) {
+            .Ok(engine) => {
+                engine.close(mut refused)?
+                fail EngineError.InvalidRecord
+            },
+            .Err(error) => assert error is .Store(.Conflict),
+        }
+        assert refused.generations.is_empty() && !refused.started
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 7), mut log)?
+        defer writer.close(mut log)?
+        assert writer.state.runs.len() == 2 && log.generations.len() == 1
+        for run in writer.state.runs { assert run.record.on_hold && run.record.status == .Queued }
+        assert writer.claim("t", "a", facts(8))?.is_none() && writer.claim("other", "b", facts(9))?.is_none()
+        for event in log.events { assert event.command_id == .Some("boot-7") }
+    }
+}
+
+test "a final activity fragment and a refused offset keep their outcomes after the item closes" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let delta = raktar_messages.ActivityText { item_id: "text", offset: 4, text: " two", complete: true }
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let item = raktar_messages.ActivityItemRecord {
+                item_id: "text", thread_id: "t", run_id: .Some("run-3"), attempt_id: .Some("attempt-3"),
+                ordinal: 1, item_type: .Command, status: .Running, updated_at: 5,
+                body: raktar_messages.ActivityBody { label: "Work", text: .Some("Part"), maker: .Agent },
+            }
+            let _ = writer.observe(.Activity(item), facts(5), mut log)?
+            let wrong = delta.clone()
+            wrong.offset = 1
+            let rejected = try writer.observe(.Append(wrong), facts(6), mut log)
+            assert rejected is .Err(.Decision(d)) && d.storable
+            assert writer.record("source-6")? is .Some(saved) && saved.status == "rejected"
+            let finished = writer.observe(.Append(delta.clone()), facts(7), mut log)?
+            assert finished.events.len() == 1 && writer.state.open_items.is_empty()
+            let again = writer.observe(.Append(delta.clone()), facts(7), mut log)?
+            assert again.repeated && again.events == finished.events
+        }
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 9), mut log)?
+        defer writer.close(mut log)?
+        assert writer.observe(.Append(delta.clone()), facts(7), mut log)?.repeated
+        assert (try writer.observe(.Append(delta), facts(6), mut log)) is .Err(.Decision(_))
+        assert log.generations.len() == 1
+    }
+}

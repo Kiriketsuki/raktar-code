@@ -1,0 +1,63 @@
+namespace raktar_engine
+
+priv fn model_change(change: raktar_messages.ReadModelChange, now: i64) -> raktar_store.ModelChange fails { EngineError } {
+    let kind = std.Name.name(change.kind())
+    match change {
+        .Delete { key, .. } => .Delete { kind, key: key.clone() },
+        .Upsert { key, thread_id, place, record } => {
+            let text = try { raktar_messages.encode_record(record)? } catch { e => fail EngineError.Codec(e) }
+            let index = place ?? 0
+            if index > std.i64.MAX.to_u64() { fail .InvalidRecord }
+            .Upsert(raktar_store.ReadModel {
+                kind, key: key.clone(), record_text: text, thread_id: thread_id.clone(),
+                place: index.to_i64(), updated_at: now,
+            })
+        },
+    }
+}
+
+priv fn prepare_batch(engine: Engine, cmd: raktar_store.Command, decision: raktar_core.DecisionOutcome)
+    -> raktar_store.Commit fails { EngineError } {
+    let batch = raktar_store.Commit { command: cmd.clone(), return_events: true }
+    if decision.reply is .Some(reply) { batch.stored_reply = .Some(std.json.encode(reply)) }
+    for event in decision.events { batch.events.push(new_event(engine.state, cmd, event, batch.events.len())?) }
+    for change in decision.changes { batch.changes.push(model_change(change, cmd.accepted_at)?) }
+    let scope: Option<str> = if cmd.command_name == RECOVERY { .None } else { .Some(cmd.target.clone()) }
+    batch.cancellations = cancellations(engine.db, decision.cancellations, scope)?
+    for action in decision.actions {
+        if action.thread_id != cmd.target || action.command_id != cmd.command_id { fail .InvalidRecord }
+        batch.actions.push(enqueue(action)?)
+    }
+    batch
+}
+
+// A successful commit has exactly one matching snapshot waiting before the store replies.
+priv fn commit(mut engine: Engine, move batch: raktar_store.Commit) -> raktar_store.Outcome fails { EngineError } {
+    let .Outcome(saved) = exchange(engine.db, .Commit(move batch))? else { fail EngineError.InvalidRecord }
+    if saved.repeated { fail .Store(.Conflict) }
+    let view_ = take_snapshot(engine.db)?
+    let previous = std.mem.replace(mut engine.current, move view_)
+    previous.release()
+    saved
+}
+
+priv fn install<O: ?Discard + Observer>(
+    mut engine: Engine, move decision: raktar_core.DecisionOutcome, move saved: raktar_store.Outcome, mut observer: O,
+) -> Outcome fails { EngineError } {
+    engine.state = decision.state
+    let change = Publication { events: saved.events }
+    publish(engine, change, mut observer)
+    if decision.dropped_bindings > 0 { observer.warning(.DroppedBindings(decision.dropped_bindings)) }
+    let events: Vec<raktar_messages.EventEnvelope> = if saved.record.target_kind == "thread" {
+        decode_events(change.events)?
+    } else { [] }
+    Outcome {
+        outcome_sequence: saved.record.outcome_sequence.to_u64(), reply: decision.reply,
+        events, cancelled_count: saved.cancelled_count,
+    }
+}
+
+priv fn link(mut batch: raktar_store.Commit, move request: raktar_store.Request, previous: Option<str> = .None)
+    fails { EngineError } {
+    try { batch.link(move request, previous)? } catch { e => fail EngineError.Store(e) }
+}

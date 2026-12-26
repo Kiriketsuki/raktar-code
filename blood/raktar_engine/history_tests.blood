@@ -1,0 +1,151 @@
+namespace raktar_engine
+
+priv struct OldSave {
+    id: str,
+    payload: str,
+    reply: Option<str> = .None,
+    projection: Option<str> = .None,
+}
+
+priv fn old_config(id: str, value: str, sensitive: bool = true) -> OldSave {
+    let variable_ = variable("KEY", value, sensitive)
+    let body = raktar_messages.ProviderConfigInput { provider_id: "local", variables: [variable_] }
+    OldSave { id: id.clone(), payload: std.json.encode(body) }
+}
+
+priv fn old_database(root: str, saves: Vec<OldSave>, reject: bool = false)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { EngineError } {
+    let db = start_database(boot(root))?
+    defer close_database(move db)?
+    let log = Trace {}
+    let _ = await_open(db, mut log)?
+    let initial = take_snapshot(db)?
+    initial.release()
+    for save in saves {
+        let command_ = raktar_store.Command {
+            command_id: save.id.clone(), command_name: "provider-config-save", accepted_at: 1,
+            target_kind: "environment", target: "home",
+        }
+        let raw = save.payload
+        let reply = save.reply.clone() ?? "{\"kind\":\"provider_config\",\"config\":$raw}"
+        let batch = raktar_store.Commit { command: command_, stored_reply: .Some(reply) }
+        batch.events.push(stored(save.id, PROVIDER_SETTING, raw))
+        if reject && save.id == saves[0].id { batch.events.push(stored("invalid", "settings.server", "bad")) }
+        batch.changes.push(.Upsert(raktar_store.ReadModel {
+            kind: "provider_config", key: "local", record_text: save.projection.clone() ?? raw.clone(), place: 0, updated_at: 1,
+        }))
+        let _ = exchange(db, .Commit(move batch))?
+        let current = take_snapshot(db)?
+        current.release()
+    }
+}
+
+test "startup moves only the last sensitive value and erases all former copies on clean close" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let saves: Vec<OldSave> = [old_config("initial", "formerly-plain", false), old_config("mid", "former-sensitive"),
+            old_config("last", "migrate-current")]
+        old_database(dir.path(), saves)?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 5), mut log)?
+            defer writer.close(mut log)?
+            assert !writer.state.rejected && writer.read_provider("local")?[0].value == "migrate-current"
+            let events = writer.events(raktar_store.EventRange {})?.events
+            assert events.len() == 3 && log.events.is_empty()
+            for event in events {
+                assert event.payload.contains("redacted") && event.payload.contains("sensitive")
+                let .Some(row) = writer.record(event.event_id)? else { fail EngineError.InvalidRecord }
+                assert row.stored_reply is .Some(reply) && reply.contains("redacted")
+            }
+        }
+        assert !holds_bytes(dir.path(), "formerly-plain")? && !holds_bytes(dir.path(), "former-sensitive")?
+        let db = std.sys.Fs.read(boot(dir.path()).path)?
+        assert std.bytes.rfind(db.view_of(), "migrate-current").is_none()
+        let key_ = raktar_values.value_key("local", "KEY")?
+        raktar_values.write_migrated_value(dir.path(), key_, "replacement")?
+        let again = Trace {}
+        let writer = open(boot(dir.path(), 6), mut again)?
+        defer writer.close(mut again)?
+        assert writer.read_provider("local")?[0].value == "replacement"
+        assert writer.record("boot-6")?.is_none() && again.warnings.is_empty()
+    }
+}
+
+test "migration preserves active value files while a different setting rejects the file" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        old_database(dir.path(), [old_config("one", "quarantined")], true)?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 5), mut log)?
+        defer writer.close(mut log)?
+        assert writer.state.rejected && (try writer.read_provider("local")) is .Err(.RejectedSettings)
+        let id = raktar_values.value_key("local", "KEY")?
+        assert raktar_values.read_value(dir.path(), id) is .Present("quarantined")
+        assert writer.current.lookup("provider_config", "local").is_none()
+        let _ = writer.command(command("clear", .ResetServerSettings), facts(6), mut log)?
+        assert raktar_values.read_value(dir.path(), id) is .Missing
+    }
+}
+
+test "unreadable history gets a single warning and keeps the current entry rejected on restart" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let bad = OldSave { id: "bad", payload: r#"{"provider_id":"local","leak":"old-value"}"#,
+            reply: .Some("old-reply") }
+        old_database(dir.path(), [bad])?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 4), mut log)?
+            defer writer.close(mut log)?
+            assert writer.state.rejected && log.warnings.len() == 2
+            assert log.warnings[0] is .UnreadableHistory && log.warnings[1] is .RejectedSettings
+        }
+        assert !holds_bytes(dir.path(), "old-value")? && !holds_bytes(dir.path(), "old-reply")?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 5), mut log)?
+        defer writer.close(mut log)?
+        assert writer.state.rejected && log.warnings.len() == 1 && log.warnings[0] is .RejectedSettings
+        assert writer.record("boot-5")?.is_none()
+    }
+}
+
+test "an old sensitive value never overrides a newer plain value" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        old_database(dir.path(), [old_config("first", "expired-sensitive"), old_config("last", "current", false)])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 4), mut log)?
+        defer writer.close(mut log)?
+        assert !writer.state.rejected && writer.read_provider("local")?.is_empty()
+        assert writer.state.configs[0].variables[0] is .Plain { value: "current", .. }
+        let history = writer.events(raktar_store.EventRange {})?.events
+        assert !history[0].payload.contains("expired-sensitive") && history[1].payload.contains("current")
+    }
+}
+
+test "migration removes a stale sensitive projection from free pages even if history is clean" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let save = old_config("plain", "current", false)
+        let text = ""
+        for _ in 0..1_024 { text.push("stale-record") }
+        save.projection = .Some(old_config("obsolete", text).payload)
+        old_database(dir.path(), [save])?
+        assert holds_bytes(dir.path(), "stale-record")?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 7), mut log)?
+            defer writer.close(mut log)?
+            let .Some(row) = writer.current.lookup("provider_config", "local") else { fail EngineError.InvalidRecord }
+            assert !row.record_text.contains("stale-record") && row.record_text.contains("current")
+            assert writer.read_provider("local")?.is_empty()
+        }
+        assert !holds_bytes(dir.path(), "stale-record")?
+    }
+}

@@ -1,0 +1,136 @@
+namespace raktar_engine
+
+priv fn use_attachment(move pending_: Attachment) -> Result<i64, EngineError> needs { raktar_values.Storage } {
+    try {
+        let log = Trace {}
+        let writer = attach(move pending_, mut log)?
+        defer writer.close(mut log)?
+        assert log.started && log.generations.len() == 1
+        let _ = writer.command(project(), facts(2), mut log)?
+        assert writer.current.lookup("project", "p").is_some() && log.events.len() == 1
+        writer.current.cursor.generation
+    }
+}
+
+priv fn run_attachment(move port: Attachment) -> std.sys.Thread<Result<i64, EngineError>>
+    needs { std.sys.Threads, raktar_values.Storage } fails { EngineError } {
+    match std.sys.Thread.spawn(move port, std.sys.Thread.Options {}, use_attachment) {
+        .Ok(thread_) => move thread_,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            arg.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+}
+
+priv fn pump(db: Database, bridge: StoreBridge) needs { std.sys.Clock } fails { EngineError } {
+    loop {
+        let request = match try bridge.poll() {
+            .Ok(.Some(value)) => value,
+            .Ok(.None) => {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            },
+            .Err(.WorkerUnavailable) => break,
+            .Err(error) => fail error,
+        }
+        let publish = request is .Commit(_)
+        let result = try exchange(db, move request)
+        if publish && result is .Ok(.Outcome(saved)) && !saved.repeated {
+            let view_ = take_snapshot(db)?
+            defer view_.release()
+            bridge.offer(view_)?
+        }
+        match move result {
+            .Ok(value) => bridge.respond(.Ok(value))?,
+            .Err(.Store(error)) => bridge.respond(.Err(error))?,
+            .Err(error) => fail error,
+        }
+    }
+}
+
+priv fn drive_attachment(db: Database, info: Ready, move bridge: StoreBridge)
+    needs { std.sys.Clock } fails { EngineError } {
+    defer bridge.release()
+    let initial = take_snapshot(db)?
+    defer initial.release()
+    bridge.offer(initial)?
+    bridge.begin(info.settings, info.recovery)?
+    pump(db, bridge)?
+}
+
+test "a bridge forwards requests through the existing store and waits for the matching snapshot" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let db = start_database(boot(dir.path()))?
+        defer close_database(move db)?
+        let log = Trace {}
+        let info = await_open(db, mut log)?
+        let config_ = boot(dir.path())
+        config_.path = ""
+        let (port, bridge) = store_channel(config_)
+        let thread_ = try { run_attachment(move port)? } catch {
+            e => {
+                bridge.release()
+                fail e
+            },
+        }
+        let result = try drive_attachment(db, info, move bridge)
+        let final = thread_.join()
+        result?
+        assert final is .Ok(1)
+        assert exchange(db, .ReadCommand("project-p"))? is .Command(.Some(_))
+    }
+}
+
+test "a closed bridge releases a waiting engine and current schemas skip optional progress reports" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let start = boot(dir.path())
+        let log = Trace {}
+        let (port, bridge) = store_channel(start)
+        assert (try bridge.poll()) is .Ok(.None)
+        bridge.release()
+        match try attach(move port, mut log) {
+            .Ok(writer) => {
+                writer.close(mut log)?
+                fail EngineError.InvalidRecord
+            },
+            .Err(problem) => assert problem is .WorkerUnavailable,
+        }
+        let initial = open(start, mut log)?
+        initial.close(mut log)?
+        let current = Trace {}
+        start.pending_only = true
+        let again = open(start, mut current)?
+        defer again.close(mut current)?
+        assert current.migrations.is_empty() && current.started
+    }
+}
+
+test "startup fails unreadable and unknown actions without blocking a later start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let bad = raktar_store.NewAction {
+            action_id: "bad", kind: "start_turn", request_body: "broken", is_repeatable: true,
+            is_start_run: true, available_at: 1,
+        }
+        let future = bad.clone()
+        future.action_id = "future"
+        future.kind = "future"
+        future.request_body = "{}"
+        seed(dir.path(), [], [bad, future])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 2), mut log)?
+        defer writer.close(mut log)?
+        for id in ["bad", "future"] {
+            assert writer.action(id)? is .Some(row) && row.status == "failed" && row.last_error.is_some()
+        }
+        assert action_error("future", "{}").is_some()
+        setup(mut writer, mut log)?
+        assert writer.claim("t", "worker", facts(3))? is .Some(job) && job.action_id == "send-one:0"
+    }
+}

@@ -1,0 +1,163 @@
+namespace raktar_engine
+
+priv const STOP_HOME: str = "RAKTAR_ENGINE_TEST_HOME"
+priv const STOP_SEED: str = "RAKTAR_ENGINE_TEST_SEED"
+priv const STOP_CODE: u8 = 53
+priv const PIECE: u64 = 16
+priv const STOP_TIMEOUT_NS: u64 = 30_000_000_000
+
+@derive(Copy, Eq)
+priv enum StopAt { Replace, Add, Remove, Partial }
+
+priv shareable service Interrupt { fn stop(); }
+
+priv layer HardExit: Interrupt needs { std.sys.Process } {
+    fn stop() { std.sys.Process.exit(STOP_CODE) }
+}
+
+priv bundle StopHost = { TestHost, std.sys.SystemProcess, std.sys.Random.Live, HardExit }
+priv bundle StopNeeds = {
+    std.sys.Env, std.sys.Clock, std.sys.Threads, std.sys.Process, std.sys.Random, raktar_values.Storage, Interrupt,
+}
+
+// Exit inside the file operation so no cleanup handler can run.
+priv layer StopWrite(partial: bool): std.sys.Fs needs { std.sys.Fs, Interrupt } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if partial {
+            std.sys.Fs.write_all(fd, bytes[0..PIECE])?
+            Interrupt.stop()
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        std.sys.Fs.rename(from, to)?
+        Interrupt.stop()
+    }
+    ..
+}
+
+priv fn sample(seed: str, phase: str) -> str {
+    std.enc.base64_str(std.crypto.sha256("$seed-$phase"), .UrlNoPad)
+}
+
+priv fn stop_before_cleanup(mut writer: Engine) needs { raktar_values.Storage, std.sys.Process }
+    fails { EngineError, raktar_values.ValueError } {
+    let prior = active_keys(writer.state)?
+    let plan = raktar_values.prepare_save(writer.root, prior, [])?
+    let empty = raktar_messages.ProviderConfigInput { provider_id: "local", variables: [] }
+    let remove = raktar_store.Command {
+        command_id: "change", command_name: "save_provider_config", target_kind: "environment",
+        target: "home", accepted_at: 3,
+    }
+    let _ = write_settings(mut writer, remove, empty, facts(3), plan.active_keys())?
+    std.sys.Process.exit(STOP_CODE)
+}
+
+priv fn stop_child(root: str, seed_: str, point: StopAt)
+    needs { StopNeeds } fails { EngineError, raktar_values.ValueError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let first = config("first", [variable("KEY", sample(seed_, "original"))])
+    let _ = writer.command(first, facts(2), mut log)?
+    if point == .Remove { return stop_before_cleanup(mut writer)? }
+    let next = sample(seed_, "replacement")
+    let entries: Vec<raktar_messages.VariableInput> = [variable("KEY", next)]
+    if point == .Add {
+        let kept = raktar_messages.VariableInput { name: "KEY", sensitive: true, redacted: true }
+        entries = [kept, variable("SECOND", next)]
+    }
+    provide { StopWrite(point == .Partial) } {
+        let _ = writer.command(config("change", entries), facts(3), mut log)?
+    }
+    fail EngineError.InvalidRecord
+}
+
+priv fn stop_process(root: str, seed_: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, selector)
+    std.sys.timeout(mut cmd, STOP_TIMEOUT_NS)
+    std.sys.in_dir(mut cmd, root)
+    let temp = std.sys.temp_dir()
+    cmd.env = .Some(["$STOP_HOME=$root", "$STOP_SEED=$seed_", "TEMP=$temp", "TMP=$temp", "TMPDIR=$temp"])
+    let result = std.sys.Process.run_status(cmd)?
+    assert result.status is .Code { code } && code == STOP_CODE
+}
+
+priv fn holds_bytes(root: str, needle: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(root)? {
+        let file = std.path.join(root, entry.name)
+        if entry.kind is .Dir {
+            if holds_bytes(file, needle)? { return true }
+        } else {
+            let data = std.sys.Fs.read(file)?
+            if std.bytes.rfind(data.view_of(), needle).is_some() { return true }
+        }
+    }
+    false
+}
+
+priv fn check_restart(root: str, seed_: str, point: StopAt)
+    needs { StopNeeds } fails { EngineError, std.sys.IoError, raktar_values.ValueError } {
+    let next = sample(seed_, "replacement")
+    let first = sample(seed_, "original")
+    let original = raktar_values.value_key("local", "KEY")?
+    if point == .Partial { assert holds_bytes(root, next[0..PIECE])? }
+    if point == .Remove { assert raktar_values.read_value(root, original) is .Present(_) }
+    if point == .Add { assert holds_bytes(root, next)? }
+    let _ = {
+        let log = Trace {}
+        let writer = open(boot(root, 4), mut log)?
+        defer writer.close(mut log)?
+        let values = writer.read_provider("local")?
+        let removed = point == .Remove
+        assert writer.record("change")?.is_some() == removed
+        let events = writer.events(raktar_store.EventRange {})?.events
+        assert events.len() == (if removed { 2 } else { 1 })
+        if removed {
+            assert values.is_empty() && raktar_values.read_value(root, original) is .Missing
+        } else {
+            assert writer.state.configs[0].variables.len() == 1
+            assert values.len() == 1 && values[0].name == "KEY"
+            let expected = if point == .Replace { next.clone() } else { first.clone() }
+            assert std.crypto.sha256(values[0].value) == std.crypto.sha256(expected)
+        }
+    }
+    if point != .Replace { assert !holds_bytes(root, next[0..PIECE])? }
+    if point == .Remove || point == .Replace { assert !holds_bytes(root, first)? }
+}
+
+priv fn stopped_save(point: StopAt)
+    needs { StopNeeds } fails { EngineError, std.sys.IoError, std.os.Errno, raktar_values.ValueError } {
+    if std.sys.Env.var(STOP_HOME) is .Some(home) {
+        let .Some(seed_) = std.sys.Env.var(STOP_SEED) else { fail EngineError.InvalidRequest }
+        return stop_child(home, seed_, point)?
+    }
+    let dir = std.test.TempDir.new()?
+    defer std.test.TempDir.close(move dir)?
+    let seed_ = std.enc.base64_str(std.sys.Random.bytes(32)?, .UrlNoPad)
+    stop_process(dir.path(), seed_)?
+    check_restart(dir.path(), seed_, point)?
+}
+
+@timeout(secs: 45)
+test "a forced stop after replacement leaves new bytes under the last committed name" {
+    provide { StopHost } { stopped_save(.Replace)? }
+}
+
+@timeout(secs: 45)
+test "a forced stop after addition leaves an orphan for startup to delete" {
+    provide { StopHost } { stopped_save(.Add)? }
+}
+
+@timeout(secs: 45)
+test "a forced stop after a removal commit leaves no value after restart" {
+    provide { StopHost } { stopped_save(.Remove)? }
+}
+
+@timeout(secs: 45)
+test "a forced stop during a write preserves the whole old value and erases the partial copy" {
+    provide { StopHost } { stopped_save(.Partial)? }
+}

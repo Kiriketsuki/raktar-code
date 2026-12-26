@@ -1,0 +1,167 @@
+namespace raktar_engine
+
+priv const MIGRATION_KIND: str = "engine_schema"
+priv const MIGRATION_KEY: str = "protected_values"
+priv const UNREADABLE_REPLY: str = r#"{"unreadable":true}"#
+
+@derive(std.Json)
+priv struct EarlierVariable {
+    name: str,
+    sensitive: bool = false,
+    redacted: bool = false,
+    @std.Json(omit_empty)
+    value: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct EarlierReply {
+    kind: str,
+    @std.Json(raw)
+    config: str,
+}
+
+priv struct EarlierConfig {
+    config: raktar_messages.ProviderConfig,
+    original: Vec<EarlierVariable> = [],
+}
+
+priv struct History {
+    names: Map<str, Set<str>> = Map.new<str, Set<str>>(),
+    unreadable: bool = false,
+    found: bool = false,
+}
+
+priv fn insert_migration(mut batch: raktar_store.Commit) {
+    batch.changes.push(.Upsert(raktar_store.ReadModel {
+        kind: MIGRATION_KIND, key: MIGRATION_KEY, place: 0, record_text: "1", updated_at: batch.command.accepted_at,
+    }))
+}
+
+priv fn already_migrated(engine: Engine) -> bool {
+    engine.current.lookup(MIGRATION_KIND, MIGRATION_KEY).is_some()
+}
+
+priv fn sanitize_variables(root: std.json.DocNode, variables: Vec<EarlierVariable>) -> Option<str> {
+    let updated = variables.clone()
+    for variable in mut updated {
+        if !variable.sensitive { continue }
+        if variable.value is .Some(value) && !value.is_empty() { variable.redacted = true }
+        variable.value = .None
+    }
+    let json = std.json.Writer.new()
+    json.begin_object()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if field.key_eq("variables") {
+            json.field("variables", updated)
+        } else {
+            let .Ok(raw) = try std.bytes.to_str(field.value.raw_bytes()) else { return .None }
+            if (try json.field_raw(field.key_str(), raw)).is_err() { return .None }
+        }
+    }
+    json.end_object()
+    .Some(json.finish())
+}
+
+priv fn earlier_config(text: str) -> Option<EarlierConfig> {
+    if (try std.json.decode<raktar_messages.ProviderConfig>(text)) is .Ok(config) {
+        return .Some(EarlierConfig { config: config.clone() })
+    }
+    let .Ok(doc) = try std.json.Doc.parse_with(text, surrogates: .Reject) else { return .None }
+    let node = doc.root().get("variables")?
+    let .Ok(original) = try std.json.decode_bytes<Vec<EarlierVariable>>(node.raw_bytes()) else { return .None }
+    let safe = sanitize_variables(doc.root(), original)?
+    let .Ok(config) = try std.json.decode<raktar_messages.ProviderConfig>(safe) else { return .None }
+    .Some(EarlierConfig { config, original })
+}
+
+priv fn migrate_current(root: str, saved: EarlierConfig, mut history: History)
+    needs { raktar_values.Storage } fails { EngineError } {
+    let id = saved.config.provider_id
+    let names = Set.new<str>()
+    for variable in saved.config.variables {
+        if variable is .Sensitive { name, .. } { let _ = names.insert(name.clone()) }
+    }
+    history.names.insert(id.clone(), names)
+    for entry in saved.original {
+        if !entry.sensitive { continue }
+        let .Some(value) = entry.value else { continue }
+        if value.is_empty() { continue }
+        let .Ok(record) = try key(id, entry.name) else { continue }
+        try { raktar_values.write_migrated_value(root, record, value)? } catch { e => fail EngineError.Values(e) }
+    }
+}
+
+priv fn cleanse(mut saved: EarlierConfig, history: History) -> bool {
+    let id = saved.config.provider_id.clone()
+    if history.names.lookup(id) is .Some(names) && scrub(mut saved.config, id, names) { return true }
+    !saved.original.is_empty()
+}
+
+priv fn unreadable_mark(text: str) -> str {
+    let .Some(id) = provider_id(text) else { return UNREADABLE_REPLY }
+    let .Ok(valid) = try raktar_messages.checked_provider_id(id) else { return UNREADABLE_REPLY }
+    std.json.encode(ProviderIdentity { provider_id: valid })
+}
+
+priv fn migrate_events(
+    root: str, mut rows: Vec<raktar_store.Event>, mut batch: raktar_store.Commit, mut history: History,
+) needs { raktar_values.Storage } fails { EngineError } {
+    let last = index_settings(rows)
+    // Walk backwards so each older plain entry sees the current sensitivity of its name.
+    let index = rows.len()
+    while index > 0 {
+        index -= 1
+        if rows[index].event_type != PROVIDER_SETTING { continue }
+        history.found = true
+        let row = rows[index]
+        let replacement: str = match earlier_config(row.payload) {
+            .Some(saved) => {
+                if current_setting(row, last) { migrate_current(root, saved, mut history)? }
+                if !cleanse(mut saved, history) { continue }
+                std.json.encode(saved.config)
+            },
+            .None => {
+                history.unreadable = true
+                unreadable_mark(row.payload)
+            },
+        }
+        link(mut batch, .RedactEvent { event_id: row.event_id.clone(), replacement: replacement.clone() })?
+        rows[index].payload = replacement
+    }
+}
+
+priv fn migrate_reply(text: str, mut history: History) -> Option<str> {
+    if (try std.json.decode<EarlierReply>(text)) is .Ok(wrapper) && wrapper.kind == "provider_config" {
+        if earlier_config(wrapper.config) is .Some(saved) {
+            let data = saved.clone()
+            if !cleanse(mut data, history) { return .None }
+            return .Some(std.json.encode(raktar_messages.CommandReply.ProviderConfig(data.config)))
+        }
+    }
+    history.unreadable = true
+    .Some(UNREADABLE_REPLY)
+}
+
+priv fn migrate_history(
+    engine: Engine, mut rows: Vec<raktar_store.Event>, mut batch: raktar_store.Commit,
+) -> bool needs { raktar_values.Storage } fails { EngineError } {
+    if already_migrated(engine) { return false }
+    let history = History {}
+    if !engine.current.records("provider_config").is_empty() {
+        history.found = true
+        batch.clean_free_pages()
+    }
+    migrate_events(engine.root, mut rows, mut batch, mut history)?
+    let .Commands(commands) = exchange(engine.db, .SettingsReplies)? else { fail EngineError.InvalidRecord }
+    for record in commands {
+        if record.command_name != "save_provider_config" && record.command_name != "provider-config-save" { continue }
+        history.found = true
+        let .Some(text) = record.stored_reply else { continue }
+        if migrate_reply(text, mut history) is .Some(replacement) {
+            link(mut batch, .RedactReply { command_id: record.command_id.clone(), replacement: replacement.clone() })?
+        }
+    }
+    if history.found { insert_migration(mut batch) }
+    history.unreadable
+}

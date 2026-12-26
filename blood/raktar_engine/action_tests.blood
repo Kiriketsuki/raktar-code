@@ -1,0 +1,86 @@
+namespace raktar_engine
+
+priv fn setup(mut writer: Engine, mut log: Trace) needs { raktar_values.Storage } fails { EngineError } {
+    let _ = writer.command(project(), facts(1), mut log)?
+    let _ = writer.command(thread(), facts(2), mut log)?
+    let _ = writer.command(send("one"), facts(3), mut log)?
+}
+
+priv fn turn(status: raktar_messages.TurnStatus) -> raktar_messages.TurnState {
+    raktar_messages.TurnState {
+        attempt_id: "attempt-3", conversation_id: "conversation", turn_id: "turn", status,
+    }
+}
+
+priv fn running(mut writer: Engine, mut log: Trace) needs { raktar_values.Storage } fails { EngineError } {
+    setup(mut writer, mut log)?
+    let .Some(job) = writer.claim("t", "worker", facts(3))? else { fail EngineError.InvalidRecord }
+    let _ = writer.observe(.TurnStarted("run-3", turn(.Running)), facts(4), mut log)?
+    writer.resolve(job.action_id, "worker", .Complete, 4)?
+}
+
+test "a waiting start takes current permissions and retains its retry past the fifth attempt" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        setup(mut writer, mut log)?
+        let mode = command("mode", .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst })
+        let _ = writer.command(mode, facts(4), mut log)?
+        let now = 5i64
+        for i in 1u64..12 {
+            let .Some(job) = writer.claim("t", "owner", facts(now))? else { fail EngineError.InvalidRecord }
+            assert job.attempt_count == i && job.request is .StartTurn(start) && start.permission_mode == .AskFirst
+            assert writer.claim("t", "other", facts(now))? is .None
+            writer.resolve(job.action_id, "owner", .Fail("Retry"), now)?
+            now += raktar_core.retry_delay_ms(i)
+            assert writer.claim("t", "other", facts(now - 1))? is .None
+        }
+        assert writer.claim("t", "owner", facts(now))?.is_some()
+    }
+}
+
+test "only the current owner can complete fail cancel or mark claimed work unreadable" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        setup(mut writer, mut log)?
+        let .Some(job) = writer.claim("t", "owner", facts(5))? else { fail EngineError.InvalidRecord }
+        let choices: Vec<Resolution> = [.Complete, .Fail("Later"), .Cancel("Stop"), .Unreadable("Unknown")]
+        for choice in choices {
+            assert (try writer.resolve(job.action_id, "other", choice, 6)) is .Err(.Store(.LostOwnership))
+        }
+        writer.resolve(job.action_id, "owner", .Complete, 7)?
+        assert (try writer.resolve(job.action_id, "owner", .Complete, 8)) is .Err(.Store(.LostOwnership))
+    }
+}
+
+test "a stop preempts a running steer and an ordinary failure stops after five tries" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let _ = writer.command(send("steer", .Steer), facts(5), mut log)?
+        let .Some(steer) = writer.claim("t", "steering", facts(5))? else { fail EngineError.InvalidRecord }
+        assert steer.request is .SteerTurn(_)
+        let _ = writer.command(command("stop", .StopThread("t")), facts(6), mut log)?
+        let now = 7i64
+        for i in 1u64..6 {
+            let .Some(job) = writer.claim("t", "stopper", facts(now))? else { fail EngineError.InvalidRecord }
+            assert job.request is .StopTurn(_) && job.attempt_count == i
+            assert (try writer.resolve(steer.action_id, "steering", .Complete, now)) is .Err(.Store(.LostOwnership))
+            writer.resolve(job.action_id, "stopper", .Fail("Failure"), now)?
+            now += raktar_core.retry_delay_ms(i)
+        }
+        assert writer.claim("t", "stopper", facts(now))?.is_none()
+        assert writer.action("stop:0")? is .Some(last) && last.status == "failed"
+    }
+}

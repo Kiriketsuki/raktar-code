@@ -1,0 +1,58 @@
+namespace raktar_engine
+
+priv fn overlapping(root: str, start_first: bool, authorized: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let caller = local(mut writer, mut log)?
+    let invitation = invite(mut writer, caller, mut log)?
+    if !authorized { caller.session_token = "wrong" }
+    let join = join_request(invitation.invitation_code)?
+    let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+    let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(caller)) }
+    let inbox = Inbox.new(2)?
+    defer inbox.release()
+    let port = inbox.sender()
+    defer port.release()
+    if start_first {
+        assert port.send(start).is_ok() && port.send(revoke).is_ok()
+    } else {
+        assert port.send(revoke).is_ok() && port.send(start).is_ok()
+    }
+    inbox.close()
+    writer.serve(mut inbox, mut log)
+    assert log.answers.len() == 2 && writer.access.proofs.len() == 1
+    assert writer.access.invitations[0].status is .Spent
+    for (ticket, answer) in log.answers {
+        if ticket == 1 && authorized { assert answer is .Err(.Access(error)) && error.contains("revoked-access") }
+        if ticket == 1 && !authorized { assert answer is .Ok(.Access(.Remote(_))) }
+        if ticket == 2 && authorized { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+        if ticket == 2 && !authorized { assert answer is .Err(.Access(_)) }
+    }
+    if authorized {
+        assert writer.access.sessions.len() == 1 && log.updates.len() == 3
+    } else {
+        assert writer.access.sessions.len() == 2 && log.updates.len() == 4
+    }
+}
+
+test "the writer orders a queued start with a concurrent revoke before it publishes either reply" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            overlapping(dir.path(), first, true)?
+        }
+    }
+}
+
+test "a caller without access cannot stop a concurrent remote start" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            overlapping(dir.path(), first, false)?
+        }
+    }
+}

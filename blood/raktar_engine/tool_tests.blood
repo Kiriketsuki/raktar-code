@@ -1,0 +1,80 @@
+namespace raktar_engine
+
+priv fn caller() -> raktar_messages.ToolCaller {
+    raktar_messages.ToolCaller { thread_id: "t", provider_id: "local", repeat_id: .Some(" once ") }
+}
+
+priv fn create_call(id: str, message: Option<str>, project_id: str = "p") -> raktar_messages.Command {
+    command(id, .ToolCreateThread {
+        caller: caller(), title: "Child", project_id: .Some(project_id.clone()), provider_id: .None,
+        model: .None, permission_mode: .None, work_style: .None, first_message: message.clone(),
+    })
+}
+
+test "a scoped create repeat can add one first message and rejects a changed project" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let first = writer.call("a", create_call("create", .None), facts(5), mut log)?
+        assert first.reply is .Some(.ToolCreateThread { thread_id: "thread-5", run_id: .None, .. })
+        let second = writer.call("a", create_call("again", .Some("Begin")), facts(6), mut log)?
+        assert second.reply is .Some(.ToolCreateThread { thread_id: "thread-5", run_id: .Some("run-6"), .. })
+        let count = log.events.len()
+        let third = writer.call("a", create_call("third", .Some("Changed")), facts(7), mut log)?
+        assert third.reply == second.reply && third.repeated && log.events.len() == count
+        let result = try writer.call("a", create_call("bad", .None, "other"), facts(8), mut log)
+        assert result is .Err(.Decision(d)) && d.error.details.reason == .RepeatConflict
+        let fresh = writer.call("b", create_call("fresh", .None), facts(9), mut log)?
+        assert !fresh.repeated && fresh.reply is .Some(.ToolCreateThread { thread_id: "thread-9", .. })
+    }
+}
+
+test "a permission refusal stores neither the id nor the repeat key and retries check current limits" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let _ = writer.command(thread("other"), facts(5), mut log)?
+        let narrow = command("limit", .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst })
+        let _ = writer.command(narrow, facts(6), mut log)?
+        let send_ = command("call", .ToolSendMessage { caller: caller(), thread_id: "other", text: "Send" })
+        let result = try writer.call("a", send_, facts(7), mut log)
+        assert result is .Err(.Decision(d)) && !d.storable && d.error.details.reason == .PermissionLimitExceeded
+        assert writer.record("call")?.is_none()
+        let match_ = command("match", .SetThreadPermissionMode { thread_id: "other", permission_mode: .AskFirst })
+        let _ = writer.command(match_, facts(8), mut log)?
+        let sent = writer.call("a", send_, facts(9), mut log)?
+        assert !sent.repeated && sent.reply is .Some(.ToolSendMessage { message_id: "message-9", .. })
+        let limit = command("wider", .SetThreadPermissionMode { thread_id: "other", permission_mode: .Unrestricted })
+        let _ = writer.command(limit, facts(10), mut log)?
+        assert (try writer.call("a", send_, facts(11), mut log)) is .Err(.Decision(d)) && !d.storable
+    }
+}
+
+test "a stored refusal at admission keeps its scope when the caller becomes active" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = writer.command(project(), facts(1), mut log)?
+        let _ = writer.command(thread(), facts(2), mut log)?
+        let before = try writer.call("cred", create_call("early", .None), facts(3), mut log)
+        assert before is .Err(.Decision(d)) && d.error.details.reason is .InactiveCaller && d.storable
+        assert writer.record("early")? is .Some(saved) && saved.status == "rejected"
+        let _ = writer.command(send("active"), facts(4), mut log)?
+        let after = try writer.call("cred", create_call("retry", .None), facts(5), mut log)
+        assert after is .Err(.Decision(d)) && d.error.details.reason is .InactiveCaller
+        assert writer.record("retry")?.is_none()
+        let fresh = writer.call("new", create_call("fresh", .None), facts(6), mut log)?
+        assert !fresh.repeated && fresh.reply is .Some(.ToolCreateThread { .. })
+    }
+}

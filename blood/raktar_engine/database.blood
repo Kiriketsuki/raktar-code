@@ -1,0 +1,129 @@
+namespace raktar_engine
+
+// The adapter keeps the only database handle on one thread, including on Windows.
+priv enum Notice {
+    Migration(raktar_store.MigrationReport),
+    Started(Ready),
+    Answer(Result<raktar_store.Reply, raktar_store.StoreError>),
+}
+
+priv linear struct Worker {
+    path: str,
+    now_ms: i64,
+    pending_only: bool,
+    inbox: std.sync.Channel<raktar_store.Request>,
+    notices: std.sync.Sink<Notice>,
+    snapshots: std.sync.Sink<raktar_store.Snapshot>,
+}
+
+priv linear struct Database {
+    port: Attachment,
+    thread: Option<std.sys.Thread<Result<(), raktar_store.StoreError>>> = .None,
+}
+
+priv fn notify(worker: Worker, move notice: Notice) {
+    if worker.notices.send(move notice).is_err() { worker.inbox.close() }
+}
+
+impl raktar_store.Session for Worker {
+    fn report(mut s: Self, step: raktar_store.MigrationReport) { notify(s, .Migration(step.clone())) }
+
+    fn action_error(_s: Self, action: raktar_store.Action) -> Option<str> {
+        if (try decode_action(action)).is_err() { return .Some(UNREADABLE_ACTION) }
+        .None
+    }
+
+    fn publish(mut s: Self, snapshot: raktar_store.Snapshot) {
+        match s.snapshots.send(snapshot.share()) {
+            .Ok(_) => (),
+            .Err(.Closed { item }) | .Err(.Full { item }) => {
+                item.release()
+                s.inbox.close()
+            },
+        }
+    }
+
+    fn ready(mut s: Self, settings: raktar_store.Settings, recovery: raktar_store.Recovery) {
+        notify(s, .Started(Ready { settings: settings.clone(), recovery }))
+    }
+
+    fn next(mut s: Self) -> Option<raktar_store.Request> {
+        match try s.inbox.recv() {
+            .Ok(request) => .Some(request),
+            .Err(_) => .None,
+        }
+    }
+
+    fn reply(mut s: Self, move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
+        notify(s, .Answer(move result))
+    }
+}
+
+priv fn release_worker(move worker: Worker) {
+    let Worker { inbox, notices, snapshots, .. } = move worker
+    notices.close()
+    notices.release()
+    snapshots.close()
+    snapshots.release()
+    inbox.close()
+    inbox.release()
+}
+
+priv fn store_loop(move worker: Worker) -> Result<(), raktar_store.StoreError> needs { std.sys.Fs, std.sys.Clock } {
+    defer release_worker(move worker)
+    let path = worker.path.clone()
+    let now = worker.now_ms
+    let pending_only = worker.pending_only
+    try raktar_store.open(path, now, mut worker, pending_only)
+}
+
+priv fn drain_views(move views: std.sync.Channel<raktar_store.Snapshot>) {
+    views.close_drain({ move item => item.release() })
+}
+
+priv fn start_database(config: Startup) -> Database
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { EngineError } {
+    let (port, bridge) = store_channel(config)
+    let StoreBridge { worker } = move bridge
+    match std.sys.Thread.spawn(move worker, std.sys.Thread.Options {}, store_loop) {
+        .Ok(thread) => Database { port, thread: .Some(move thread) },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            release_worker(move arg)
+            port.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+}
+
+priv fn close_database(move db: Database) fails { EngineError } {
+    let Database { port, thread } = move db
+    port.release()
+    if move thread is .Some(task) {
+        if task.join() is .Err(error) { fail EngineError.Store(error.clone()) }
+    }
+}
+
+priv fn await_open<O: ?Discard + Observer>(db: Database, mut observer: O) -> Ready fails { EngineError } {
+    loop {
+        let .Ok(notice) = try db.port.notices.recv() else { fail EngineError.WorkerUnavailable }
+        match move notice {
+            .Migration(step) => observer.report(Migration { step }),
+            .Started(info) => return info,
+            .Answer(_) => fail EngineError.InvalidRecord,
+        }
+    }
+}
+
+priv fn exchange(db: Database, move request: raktar_store.Request)
+    -> raktar_store.Reply fails { EngineError } {
+    if db.port.requests.send(move request).is_err() { fail .WorkerUnavailable }
+    let .Ok(.Answer(reply)) = try db.port.notices.recv() else { fail EngineError.WorkerUnavailable }
+    match move reply {
+        .Ok(value) => value,
+        .Err(error) => fail EngineError.Store(error),
+    }
+}
+
+priv fn take_snapshot(db: Database) -> raktar_store.Snapshot fails { EngineError } {
+    try { db.port.snapshots.recv()? } catch { _ => fail EngineError.WorkerUnavailable }
+}

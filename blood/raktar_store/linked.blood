@@ -1,0 +1,132 @@
+namespace raktar_store
+
+pub struct RepeatReservation {
+    pub key: RepeatKey,
+    pub target: str,
+    pub reply: str,
+}
+
+priv enum Write {
+    Redact { field: Redaction, id: str, replacement: str },
+    Remember { reservation: RepeatReservation, previous: Option<str> },
+    Spend { proof_id: str, expires_at: i64 },
+    Purge(i64),
+    CleanFreePages,
+}
+
+// Only these checked writes may join the command transaction.
+pub struct LinkedWrite {
+    priv value: Write,
+}
+
+// A replaced projection can hold the last copy of a private value on a free page.
+pub fn Commit.clean_free_pages(mut batch: Commit) {
+    batch.linked.push(LinkedWrite { value: .CleanFreePages })
+}
+
+priv fn repeat_id(key: RepeatKey) -> str fails { StoreError } {
+    if blank(key.credential_id) || blank(key.operation) { fail .InvalidRequest }
+    checked_id(key.repeat_id)?
+}
+
+pub fn Commit.link(mut batch: Commit, move request: Request, previous: Option<str> = .None) fails { StoreError } {
+    if previous.is_some() && !(request is .Remember { .. }) { fail .InvalidRequest }
+    let value: Write = match move request {
+        .RedactEvent { event_id, replacement } => {
+            if blank(event_id) { fail .InvalidRequest }
+            .Redact { field: .Payload, id: event_id, replacement }
+        },
+        .RedactReply { command_id, replacement } => .Redact { field: .Reply, id: checked_id(command_id)?, replacement },
+        .Remember { key, target, reply } => {
+            if blank(target) { fail .InvalidRequest }
+            key.repeat_id = repeat_id(key)?
+            let reservation = RepeatReservation { key, target, reply }
+            .Remember { reservation, previous: previous.clone() }
+        },
+        .SpendProof { proof_id, now_secs } => {
+            if blank(proof_id) || now_secs > std.i64.MAX - PROOF_LIFETIME_SECS { fail .InvalidRequest }
+            .Spend { proof_id, expires_at: now_secs + PROOF_LIFETIME_SECS }
+        },
+        .PurgeProofs(now) => .Purge(now),
+        _ => fail StoreError.InvalidRequest,
+    }
+    batch.linked.push(LinkedWrite { value })
+}
+
+priv const REPLACE_REPEAT: str = """
+    UPDATE tool_repeat_records SET stored_reply=?
+    WHERE credential_id=? AND operation=? AND repeat_id=? AND target=? AND stored_reply=?
+    """
+
+priv fn reserve(r: RepeatReservation, previous: Option<str>) needs { sql.Db } fails { sql.Error, Refusal } {
+    let key = r.key
+    let count = match previous {
+        .None => sql.exec(REMEMBER, [
+            sql.text(key.credential_id), sql.text(key.operation), sql.text(key.repeat_id),
+            sql.text(r.target), sql.text(r.reply),
+        ])?,
+        .Some(old) => sql.exec(REPLACE_REPEAT, [
+            sql.text(r.reply), sql.text(key.credential_id), sql.text(key.operation),
+            sql.text(key.repeat_id), sql.text(r.target), sql.text(old),
+        ])?,
+    }
+    if count != 1 { fail Refusal { reason: .Conflict } }
+}
+
+priv fn apply_linked(write: LinkedWrite) needs { sql.Db } fails { sql.Error, Refusal } {
+    match write.value {
+        .CleanFreePages => schedule_cleanup()?,
+        .Redact { field, id, replacement } => redact_in_transaction(field, id, replacement)?,
+        .Remember { reservation, previous } => reserve(reservation, previous)?,
+        .Spend { proof_id, expires_at } => {
+            if sql.exec(SPEND, [sql.text(proof_id), sql.int(expires_at)])? != 1 {
+                fail Refusal { reason: .Conflict }
+            }
+        },
+        .Purge(now) => {
+            let _ = sql.exec("DELETE FROM dpop_used_proofs WHERE expires_at<=?", [sql.int(now)])?
+        },
+    }
+}
+
+priv fn reject_once(cmd: Command, error_text: str, repeat: Option<RepeatReservation>)
+    -> Outcome needs { sql.Db } fails { StoreError } {
+    let .Some(r) = repeat else { return commit_rejection(cmd, error_text)? }
+    if blank(error_text) { fail .InvalidRequest }
+    let batch = Commit { command: cmd.clone() }
+    batch.link(.Remember { key: r.key.clone(), target: r.target.clone(), reply: r.reply.clone() })?
+    submit(batch, .Some(error_text.clone()))?
+}
+
+priv fn read_repeat(key: RepeatKey) -> Option<RepeatRecord> needs { sql.Db } fails { StoreError } {
+    let id = repeat_id(key)?
+    try {
+        sql.query_opt<RepeatRecord>(RECALL, [sql.text(key.credential_id), sql.text(key.operation), sql.text(id)])?
+    } catch { e => fail database_error(e) }
+}
+
+@derive(sql.Row)
+pub struct Proof {
+    pub proof_id: str,
+    pub used_at: i64,
+}
+
+priv fn proofs() -> Vec<Proof> needs { sql.Db } fails { StoreError } {
+    try {
+        sql.query_as<Proof>("SELECT proof_id,expires_at-? AS used_at FROM dpop_used_proofs", [
+            sql.int(PROOF_LIFETIME_SECS),
+        ])?
+    } catch { e => fail database_error(e) }
+}
+
+priv fn pending_actions(thread: Option<str>) -> Vec<Action> needs { sql.Db } fails { StoreError } {
+    let statement = "SELECT * FROM follow_up_actions WHERE status IN ('pending','running')"
+    let values: Vec<sql.Val> = []
+    if thread is .Some(id) {
+        if blank(id) { fail .InvalidRequest }
+        statement.push(" AND thread_id=?")
+        values.push(sql.text(id))
+    }
+    statement.push(" ORDER BY enqueue_seq")
+    try { sql.query_as<Action>(statement, values.view_of())? } catch { e => fail database_error(e) }
+}

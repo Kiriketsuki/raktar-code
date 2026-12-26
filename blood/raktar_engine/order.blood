@@ -1,0 +1,33 @@
+namespace raktar_engine
+
+priv fn receive(mut inbox: Inbox) -> Option<Submission> {
+    let pending_ = std.mem.replace(mut inbox.waiting, .None)
+    if pending_.is_some() { return pending_ }
+    (try inbox.requests.recv()).ok()
+}
+
+// Validate the revoke with the proposed proof already spent. A denied revoke cannot block a start.
+priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool fails { EngineError } {
+    let .Access(id, now, .Join(input, fresh, .Ordered)) = start else { return false }
+    let .Access(other, at, .RevokeOthers(caller)) = revoke else { return false }
+    if (try checked_id(other)).is_err() || id == other || engine.record(other)?.is_some() { return false }
+    let seconds = std.i64.div_floor(now, MS_PER_SECOND)
+    let grant = raktar_sessions.remote_session_start(engine.access.clone(), seconds, input, fresh.clone())
+    if grant.reply.is_err() { return false }
+    let seconds_at = std.i64.div_floor(at, MS_PER_SECOND)
+    let end = raktar_sessions.other_access_sessions_revoke(move grant.state, seconds_at, caller)
+    end.reply.is_ok()
+}
+
+priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails { EngineError } {
+    if !(first.request is .Access(_, _, .Join(_, _, .Ordered)) | .Access(_, _, .RevokeOthers(_))) { return }
+    let .Ok(next) = inbox.requests.try_recv() else { return }
+    inbox.waiting = .Some(move next)
+    let .Some(second) = inbox.waiting else { fail EngineError.InvalidRequest }
+    if concurrent_revoke(mut engine, second.request, first.request)? {
+        let before = std.mem.replace(mut first, second.clone())
+        inbox.waiting = .Some(move before)
+    } else if !concurrent_revoke(mut engine, first.request, second.request)? { return }
+    let .Access(id, at, .Join(input, fresh, _)) = first.request else { fail EngineError.InvalidRequest }
+    first.request = .Access(id.clone(), at, .Join(input.clone(), fresh.clone(), .RevokeOthers))
+}

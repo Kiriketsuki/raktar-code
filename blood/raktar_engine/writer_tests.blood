@@ -1,0 +1,131 @@
+namespace raktar_engine
+
+test "admissions with an overlapping repeat key join and a later repeat can start the first run" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let first = writer.admit("cred", create_call("one", .None), facts(5))?
+        let other = writer.admit("cred", create_call("two", .Some("Overlap")), facts(6))?
+        let winner = writer.commit_call(move first, facts(7), mut log)?
+        let before = log.generations.len()
+        let joined_ = writer.commit_call(move other, facts(8), mut log)?
+        assert joined_.repeated && joined_.reply == winner.reply && joined_.outcome_sequence == winner.outcome_sequence
+        assert log.generations.len() == before && writer.record("two")?.is_none()
+        let added = writer.call("cred", create_call("three", .Some("Later")), facts(9), mut log)?
+        assert !added.repeated && added.reply is .Some(.ToolCreateThread { run_id: .Some("run-9"), .. })
+    }
+}
+
+test "a stored caller rejection wins after repair while a call without a key always does new work" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let first = create_call("missing", .None, "other")
+        let failure = try writer.call("cred", first, facts(5), mut log)
+        assert failure is .Err(.Decision(error)) && error.storable && error.error.details.reason is .UnknownProject
+        let _ = writer.command(project("other"), facts(6), mut log)?
+        let second = create_call("again", .None, "other")
+        let repeat_ = try writer.call("cred", second, facts(7), mut log)
+        assert repeat_ is .Err(.Decision(error)) && error.error.details.reason is .UnknownProject
+        assert writer.record("again")?.is_none()
+        let sender = caller()
+        sender.repeat_id = .None
+        let body = raktar_messages.CommandBody.ToolSendMessage { caller: sender, thread_id: "t", text: "New", delivery: .Queue }
+        let a = writer.call("cred", command("a", body), facts(8), mut log)?
+        let b = writer.call("cred", command("b", body), facts(9), mut log)?
+        assert !a.repeated && !b.repeated && a.reply != b.reply
+    }
+}
+
+test "a reset checks both scopes in order before it checks settings and rechecks the session at dispatch" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = local(mut writer, mut log)?
+        let id = writer.access.sessions[0].access_session_id.clone()
+        let reset = command("reset", .ResetServerSettings)
+        writer.access.sessions[0].scopes = [.StateOperate]
+        let first = try writer.session_command(id, reset, facts(NOW_MS), mut log)
+        assert first is .Err(.Access(text)) && text.contains("settings-update")
+        writer.access.sessions[0].scopes = [.SettingsUpdate]
+        let next = try writer.session_command(id, reset, facts(NOW_MS), mut log)
+        assert next is .Err(.Access(text)) && text.contains("providers-configure")
+        assert writer.record("reset")?.is_none()
+        let _ = local(mut writer, mut log, 4)?
+        let revoked = try writer.session_command(id, project(), facts(NOW_MS), mut log)
+        assert revoked is .Err(.InactiveSession) && writer.record("project-p")?.is_none()
+    }
+}
+
+impl Responses for Trace {
+    fn respond(mut t: Self, ticket: u64, move result: Result<Response, EngineError>) {
+        t.answers.push((ticket, move result))
+    }
+}
+
+priv linear struct Client {
+    outlet: std.sync.Sink<Submission>,
+    session: str,
+    ticket: u64,
+}
+
+priv fn submit(move peer: Client) -> bool {
+    let Client { outlet, session, ticket } = move peer
+    defer outlet.release()
+    let request = Work.Command(session, project(), facts(NOW_MS))
+    outlet.send(Submission { ticket, request }).is_ok()
+}
+
+priv fn client(inbox: Inbox, id: str, ticket: u64) -> std.sys.Thread<bool>
+    needs { std.sys.Threads } fails { EngineError } {
+    let peer = Client { outlet: inbox.sender(), session: id.clone(), ticket }
+    match std.sys.Thread.spawn(move peer, std.sys.Thread.Options {}, submit) {
+        .Ok(job) => move job,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let Client { outlet, .. } = move arg
+            outlet.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+}
+
+test "two concurrent producers share one commit and each receives an answer after publication" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = local(mut writer, mut log)?
+        let id = writer.access.sessions[0].access_session_id.clone()
+        let inbox = Inbox.new(2)?
+        defer inbox.release()
+        let _ = {
+            let a = client(inbox, id, 1)?
+            let b = try client(inbox, id, 2)
+            let sent = a.join()
+            let .Ok(other) = move b else { fail EngineError.WorkerUnavailable }
+            let second = other.join()
+            assert sent && second
+        }
+        inbox.close()
+        writer.serve(mut inbox, mut log)
+        assert log.answers.len() == 2 && log.events.len() == 1
+        let (a, first) = log.answers[0]
+        let (b, second) = log.answers[1]
+        assert a != b && a + b == 3
+        assert first is .Ok(.Command(result)) && !result.repeated
+        assert second is .Ok(.Command(result)) && result.repeated
+    }
+}

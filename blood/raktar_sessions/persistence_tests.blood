@@ -1,0 +1,30 @@
+namespace raktar_sessions
+
+test "stored access keeps digests and grants across restart and omits credentials and live sockets" {
+    let joined = remote()?
+    let remote_token = joined.reply?.session_token
+    let next = invitation(move joined.state, "next", SECOND_CODE)
+    let issued = connection_pass(move next.state, NOW, desktop_call(), token_draw("pass"))
+    let pass = issued.reply?.pass
+    let connected = socket_open(move issued.state, NOW, SocketRequest { pass: pass.clone() })
+    let _ = connected.reply?
+    let text = encode_access(connected.state)
+    for raw in [CODE, SECOND_CODE, desktop_call().session_token, remote_token.clone(), pass.clone()] {
+        assert !text.contains(raw)
+    }
+    let restored = decode_access(text, NOW + 1)?
+    assert restored.revision == connected.state.revision && restored.proofs.is_empty()
+    assert restored.sessions[0].open_socket_count == 0 && restored.sessions[0].last_connected_at == .Some(NOW)
+    assert restored.invitations[0].status is .Spent && restored.invitations[1].status is .Open
+    let check = signed_request(remote_token, 1, OWN, "after-restart")?
+    let own = own_session_read(move restored, NOW + 1, check)
+    assert own.reply?.authenticated
+    assert socket_open(move own.state, NOW + 1, SocketRequest { pass }).reply.is_ok()
+    assert decode_access(text, NOW + 300)?.passes.is_empty()
+}
+
+test "an unreadable access record cannot grant a session" {
+    for damaged in ["{}", "null", "{", r#"{"version":2,"sessions":[]}"#] {
+        assert (try decode_access(damaged, NOW)).is_err()
+    }
+}

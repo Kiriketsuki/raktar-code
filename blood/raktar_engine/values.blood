@@ -1,0 +1,113 @@
+namespace raktar_engine
+
+priv fn key(provider: str, name: str) -> raktar_values.Key fails { EngineError } {
+    try { raktar_values.value_key(provider, name)? } catch { e => fail EngineError.Values(e) }
+}
+
+priv fn active_keys(state: raktar_core.CoreState) -> Vec<raktar_values.Key> fails { EngineError } {
+    let keys: Vec<raktar_values.Key> = []
+    for config in state.configs {
+        for variable in config.variables {
+            if variable is .Sensitive { name, redacted: true } { keys.push(key(config.provider_id, name)?) }
+        }
+    }
+    keys
+}
+
+priv fn warn<O: ?Discard + Observer>(warnings: Vec<raktar_values.Warning>, mut observer: O) {
+    for warning in warnings { observer.warning(.Values(warning)) }
+}
+
+priv fn sweep<O: ?Discard + Observer>(engine: Engine, mut observer: O)
+    needs { raktar_values.Storage } fails { EngineError } {
+    let keys = active_keys(engine.state)?
+    warn(raktar_values.sweep(engine.root, keys, engine.state.rejected), mut observer)
+}
+
+/// Only executable lookup and worker launch can use the returned values.
+pub fn Engine.read_provider(mut engine: Engine, provider: str) -> Vec<raktar_values.ProviderValue>
+    needs { raktar_values.Storage } fails { EngineError } {
+    if engine.state.rejected { fail .RejectedSettings }
+    let keys = active_keys(engine.state)?
+    try { raktar_values.read_provider(engine.root, provider, keys)? } catch { e => fail EngineError.Values(e) }
+}
+
+priv fn proposed(state: raktar_core.CoreState, input: raktar_messages.ProviderConfigInput)
+    -> Vec<raktar_values.Variable> fails { EngineError } {
+    let variables: Vec<raktar_values.Variable> = []
+    for config in state.configs {
+        if config.provider_id == input.provider_id { continue }
+        for entry in config.variables {
+            let value: raktar_values.Variable = match entry {
+                .Plain { name, value } => raktar_values.Variable {
+                    key: key(config.provider_id, name)?, value: value.clone(), sensitive: false, redacted: false,
+                },
+                .Sensitive { name, redacted } => raktar_values.Variable {
+                    key: key(config.provider_id, name)?, value: "", sensitive: true, redacted,
+                },
+            }
+            variables.push(value)
+        }
+    }
+    for entry in input.variables {
+        variables.push(raktar_values.Variable {
+            key: key(input.provider_id, entry.name)?, value: entry.value.clone() ?? "",
+            sensitive: entry.sensitive, redacted: entry.redacted,
+        })
+    }
+    variables
+}
+
+priv fn contains_key(keys: [raktar_values.Key], provider: str, name: str) -> bool {
+    for k in keys { if k.provider_id() == provider && k.variable_name() == name { return true } }
+    false
+}
+
+priv fn with_flags(input: raktar_messages.ProviderConfigInput, active: [raktar_values.Key])
+    -> raktar_messages.ProviderConfigInput {
+    let result = input.clone()
+    for entry in mut result.variables {
+        if !entry.sensitive { continue }
+        entry.redacted = contains_key(active, input.provider_id, entry.name)
+        entry.value = if entry.redacted { .None } else { .Some("") }
+    }
+    result
+}
+
+priv fn write_settings(
+    mut engine: Engine, cmd: raktar_store.Command, input: raktar_messages.ProviderConfigInput,
+    facts_: raktar_core.DecisionFacts, active: [raktar_values.Key],
+) -> (raktar_core.DecisionOutcome, raktar_store.Outcome) fails { EngineError } {
+    let checked = with_flags(input, active)
+    let safe = raktar_messages.Command { command_id: cmd.command_id.clone(), body: .SaveProviderConfig(checked) }
+    let decision = try { raktar_core.decide(engine.state, safe, facts_)? } catch { e => fail EngineError.Decision(e) }
+    let batch = prepare_batch(engine, cmd, decision)?
+    if !already_migrated(engine) { insert_migration(mut batch) }
+    redact_previous(engine, input, mut batch)?
+    let saved = commit(mut engine, move batch)?
+    (decision, saved)
+}
+
+priv fn save_provider<O: ?Discard + Observer>(
+    mut engine: Engine, cmd: raktar_store.Command, input: raktar_messages.ProviderConfigInput,
+    facts_: raktar_core.DecisionFacts, mut observer: O,
+) -> Outcome needs { raktar_values.Storage } fails { EngineError } {
+    let prior = active_keys(engine.state)?
+    let variables = proposed(engine.state, input)?
+    let plan = try { raktar_values.prepare_save(engine.root, prior, variables)? } catch {
+        e => fail EngineError.Values(e),
+    }
+    let result = try write_settings(mut engine, cmd, input, facts_, plan.active_keys())
+    match move result {
+        .Err(error) => {
+            try { raktar_values.rollback_save(move plan)? } catch { e => fail EngineError.Values(e) }
+            fail error
+        },
+        .Ok((decision, saved)) => {
+            let warnings = raktar_values.finish_save(move plan)
+            let answer = install(mut engine, move decision, move saved, mut observer)?
+            warn(warnings, mut observer)
+            answer
+        },
+    }
+}

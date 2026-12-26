@@ -6,10 +6,10 @@ priv const PASS_SECONDS: i64 = 300
 priv const INVITATION_SECONDS: i64 = 300
 priv const PROOF_RETENTION_SECONDS: i64 = 86_400
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum SessionStatus { Active, Replaced, Revoked, Expired }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum InvitationStatus { Open, Spent, Revoked, Expired }
 
 pub struct Session {

@@ -9,9 +9,9 @@ pub fn read_command(command_id: str) -> Option<CommandRecord> needs { sql.Db } f
     } catch { e => fail database_error(e) }
 }
 
-priv fn outcome(move record: CommandRecord, repeated: bool, cancelled_count: i64)
+priv fn outcome(move record: CommandRecord, repeated: bool, cancelled_count: i64, return_events: bool = false)
     -> Outcome needs { sql.Db } fails { sql.Error } {
-    let events: Vec<Event> = if record.status == "accepted" && record.target_kind == "thread" {
+    let events: Vec<Event> = if record.status == "accepted" && (record.target_kind == "thread" || return_events) {
         sql.query_as<Event>("SELECT * FROM events WHERE command_id=? ORDER BY seq", [sql.text(record.command_id)])?
     } else { [] }
     Outcome { record, events, cancelled_count, repeated, cursor: cursor()? }
@@ -76,8 +76,9 @@ priv fn record_once(id: str, input: Commit, rejection: Option<str>)
     if rejection.is_none() { validate_batch(input)? }
     insert_command(id, input, rejection)?
     let cancelled = if rejection.is_none() { write_changes(id, input)? } else { 0 }
+    for write in input.linked { apply_linked(write)? }
     let saved = sql.query_one<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
-    outcome(move saved, false, cancelled)?
+    outcome(move saved, false, cancelled, input.return_events)?
 }
 
 priv fn submit(input: Commit, rejection: Option<str>) -> Outcome needs { sql.Db } fails { StoreError } {

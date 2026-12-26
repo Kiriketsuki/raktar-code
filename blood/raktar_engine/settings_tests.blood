@@ -1,0 +1,157 @@
+namespace raktar_engine
+
+priv fn variable(name: str, value: str, sensitive: bool = true) -> raktar_messages.VariableInput {
+    raktar_messages.VariableInput { name: name.clone(), sensitive, value: .Some(value.clone()) }
+}
+
+priv fn config(id: str, entries: Vec<raktar_messages.VariableInput>, provider: str = "local") -> raktar_messages.Command {
+    command(id, .SaveProviderConfig(raktar_messages.ProviderConfigInput {
+        provider_id: provider.clone(), variables: entries.clone(),
+    }))
+}
+
+priv fn stored(id: str, name: str, text: str) -> raktar_store.NewEvent {
+    raktar_store.NewEvent {
+        event_id: id.clone(), stream: "home", event_type: name.clone(), payload: text.clone(),
+        schema_version: 2, occurred_at: 1,
+    }
+}
+
+priv fn seed(root: str, events: Vec<raktar_store.NewEvent>, actions: Vec<raktar_store.NewAction> = [])
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { EngineError } {
+    let db = start_database(boot(root))?
+    defer close_database(move db)?
+    let log = Trace {}
+    let _ = await_open(db, mut log)?
+    let initial = take_snapshot(db)?
+    initial.release()
+    let _ = exchange(db, .Commit(raktar_store.Commit {
+        command: raktar_store.Command {
+            command_id: "seed", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 1,
+        },
+        events: events.clone(), actions: actions.clone(),
+    }))?
+    let current = take_snapshot(db)?
+    current.release()
+}
+
+test "a failed write discards the tentative state and publishes no generation or events" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        seed(dir.path(), [stored("event:project-p:0", "settings.future", "{}")])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 2), mut log)?
+        defer writer.close(mut log)?
+        assert (try writer.command(project(), facts(3), mut log)) is .Err(.Store(.Database(_)))
+        assert writer.state.projects.is_empty() && writer.record("project-p")?.is_none()
+        assert log.generations.len() == 1 && log.events.is_empty()
+        let fresh = project()
+        fresh.command_id = "next"
+        assert writer.command(fresh, facts(4), mut log)?.outcome_sequence == 2
+    }
+}
+
+test "an unknown setting and a superseded bad value do not reject the current settings" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        seed(dir.path(), [
+            stored("a", "settings.server", "broken"),
+            stored("b", "settings.future", "unknown"),
+            stored("c", "settings.server", r#"{"display_name":"Current"}"#),
+        ])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 4), mut log)?
+        defer writer.close(mut log)?
+        assert !writer.state.rejected && writer.state.settings.display_name == "Current"
+        assert writer.events(raktar_store.EventRange {})?.events.len() == 3
+    }
+}
+
+test "a rejected file skips reads and sweeps until a reset commits and repeats never delete new files" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = raktar_values.value_key("local", "KEY")?
+        raktar_values.write_migrated_value(root, key, "before")?
+        seed(root, [
+            stored("a", "settings.server", r#"{"display_name":"Hidden"}"#),
+            stored("b", "settings.provider_config", r#"{"provider_id":"local","driver":4}"#),
+            stored("event:bad:0", "settings.future", "{}"),
+        ])?
+        let log = Trace {}
+        let reset = command("reset", .ResetServerSettings)
+        let _ = {
+            let writer = open(boot(root, 4), mut log)?
+            defer writer.close(mut log)?
+            assert writer.state.rejected && writer.state.settings.display_name.is_empty()
+            assert (try writer.read_provider("local")) is .Err(.RejectedSettings)
+            assert (try writer.command(command("bad", .ResetServerSettings), facts(5), mut log)) is .Err(.Store(.Database(_)))
+            assert writer.state.rejected && raktar_values.read_value(root, key) is .Present("before")
+            let _ = writer.command(reset, facts(6), mut log)?
+            assert !writer.state.rejected && raktar_values.read_value(root, key) is .Missing
+            let _ = writer.command(config("after", [variable("KEY", "saved")]), facts(7), mut log)?
+        }
+        let after = Trace {}
+        let next = open(boot(root, 8), mut after)?
+        defer next.close(mut after)?
+        assert !next.state.rejected && next.command(reset, facts(9), mut after)?.repeated
+        assert next.read_provider("local")?[0].value == "saved"
+    }
+}
+
+test "a sensitive save scrubs all earlier plain copies for just the same provider and name" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let old = config("plain", [variable("KEY", "old-plain", false), variable("KEEP", "kept", false)])
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let _ = writer.command(old, facts(2), mut log)?
+            let _ = writer.command(config("gap", []), facts(3), mut log)?
+            let _ = writer.command(config("new", [variable("KEY", "next-plain", false)]), facts(4), mut log)?
+            let _ = writer.command(config("other", [variable("KEY", "other-value", false)], "two"), facts(5), mut log)?
+            let saved = config("private", [variable("KEY", "current-secret")])
+            let _ = writer.command(saved, facts(6), mut log)?
+            let page = writer.events(raktar_store.EventRange {})?
+            assert page.events.len() == 5 && page.events[0].payload.contains("kept")
+            assert page.events[3].payload.contains("other-value")
+            for row in page.events {
+                let .Some(id) = row.command_id else { fail EngineError.InvalidRecord }
+                let .Some(record) = writer.record(id)? else { fail EngineError.InvalidRecord }
+                let .Some(reply) = record.stored_reply else { fail EngineError.InvalidRecord }
+                for raw in ["old-plain", "next-plain", "current-secret"] {
+                    assert !row.payload.contains(raw) && !reply.contains(raw)
+                }
+            }
+            assert writer.read_provider("local")?[0].value == "current-secret"
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 7), mut after)?
+        defer next.close(mut after)?
+        let answer = next.command(old, facts(8), mut after)?
+        assert answer.repeated && !std.json.encode(answer.reply).contains("old-plain")
+        assert next.read_provider("local")?[0].value == "current-secret"
+    }
+}
+
+test "a failed save restores earlier bytes and removes uncommitted additions" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        seed(dir.path(), [stored("event:failed:0", "settings.future", "{}")])?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = writer.command(config("old", [variable("KEY", "first")]), facts(2), mut log)?
+        let failed = config("failed", [variable("KEY", "next"), variable("NEW", "uncommitted")])
+        assert (try writer.command(failed, facts(3), mut log)) is .Err(.Store(.Database(_)))
+        assert writer.read_provider("local")?[0].value == "first"
+        assert raktar_values.read_value(dir.path(), raktar_values.value_key("local", "NEW")?) is .Missing
+        assert log.generations.len() == 2 && writer.record("failed")?.is_none()
+    }
+}

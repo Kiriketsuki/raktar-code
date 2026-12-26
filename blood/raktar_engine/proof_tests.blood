@@ -1,0 +1,108 @@
+namespace raktar_engine
+
+test "renewal leaves its proof unused on a bad credential and spends it once on success" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let caller = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let caller = joined(mut writer, manager, mut log)?
+            caller.url = RENEW_URL
+            caller.proof = .Some(renew_proof())
+            let bad = caller.clone()
+            bad.session_token = "wrong"
+            let refused = try writer.apply_access("bad", NOW_MS, .Renew(bad, .None, fresh_token(4)?), mut log)
+            assert refused is .Err(.Access(_)) && writer.access.proofs.len() == 1
+            assert log.generations.len() == 4 && writer.record("bad")?.is_none()
+            let renewed = writer.apply_access("renew", NOW_MS, .Renew(caller.clone(), .None, fresh_token(4)?), mut log)?
+            assert renewed is .Remote(_) && writer.access.tokens.len() == 3
+            caller
+        }
+        let log = Trace {}
+        let writer = open(boot(dir.path(), NOW_MS), mut log)?
+        defer writer.close(mut log)?
+        let failure = try writer.apply_access("again", NOW_MS, .Renew(caller, .None, fresh_token(7)?), mut log)
+        assert failure is .Err(.Access(error)) && error.contains("proof-replayed")
+        assert writer.access.tokens.len() == 3 && writer.access.proofs.len() == 2
+        assert log.generations.len() == 1 && log.updates.is_empty()
+    }
+}
+
+test "socket refusal spends a proof at the cap and restart preserves passes but forgets open counts" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let socket = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let caller = joined(mut writer, manager, mut log)?
+            caller.url = ISSUE_URL
+            caller.proof = .Some(issue_proof())
+            let socket = issue_pass(mut writer, caller, mut log)?
+            socket.proof = .Some(socket_proof())
+            writer.access.sessions[1].open_socket_count = 32
+            let failure = try writer.apply_access("socket", NOW_MS, .Open(socket.clone()), mut log)
+            assert failure is .Err(.Access(error)) && error.contains("too-many-sockets")
+            assert writer.access.proofs.len() == 3 && log.updates.len() == 4
+            let .Some(row) = writer.current.lookup(ACCESS_KIND, ACCESS_KEY) else { fail EngineError.InvalidRecord }
+            assert !row.record_text.contains(socket.pass) && !row.record_text.contains(caller.session_token)
+            assert !row.record_text.contains(manager.session_token) && !row.record_text.contains(join_proof())
+            socket
+        }
+        let log = Trace {}
+        let writer = open(boot(dir.path(), NOW_MS), mut log)?
+        defer writer.close(mut log)?
+        assert writer.access.sessions[1].open_socket_count == 0 && writer.access.passes.len() == 1
+        let failure = try writer.apply_access("again", NOW_MS, .Open(socket), mut log)
+        assert failure is .Err(.Access(error)) && error.contains("proof-replayed")
+        assert log.generations.len() == 1 && log.updates.is_empty()
+    }
+}
+
+test "a remote start ordered with revoke others keeps both spends and grants no session" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let first = invite(mut writer, manager, mut log)?
+        let other = invite(mut writer, manager, mut log, 6)?
+        let race = join_request(first.invitation_code, 2, .RevokeOthers)?
+        let refused = try writer.apply_access("race", NOW_MS, move race, mut log)
+        assert refused is .Err(.Access(error)) && error.contains("revoked-access")
+        assert writer.access.proofs.len() == 1 && writer.access.sessions.len() == 1
+        let revoked = writer.apply_access("others", NOW_MS, .RevokeOthers(manager), mut log)?
+        assert revoked is .End(end) && end.ended_count == 0
+        assert log.updates[3].change is .InvitationRemoved(id) && id == first.invitation_id
+        assert log.updates[4].change is .InvitationRemoved(id) && id == other.invitation_id
+    }
+}
+
+test "revocation removes a signed in peer and a code in order before the manager signs out" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let _ = joined(mut writer, manager, mut log)?
+        let invitation = invite(mut writer, manager, mut log, 6)?
+        let request = AccessRequest.RevokeInvitation(manager.clone(), invitation.invitation_id)
+        assert writer.apply_access("code", NOW_MS, move request, mut log)? is .Revoke(result) && result.revoked
+        let id = writer.access.sessions[1].access_session_id.clone()
+        let session = AccessRequest.RevokeSession(manager.clone(), id.clone())
+        assert writer.apply_access("peer", NOW_MS, move session, mut log)? is .Revoke(result) && result.revoked
+        assert (try writer.access_snapshot(id, NOW_MS)).is_err()
+        let reply = writer.apply_access("end", NOW_MS, .End(manager), mut log)?
+        assert reply is .End(ended) && ended.ended_count == 1
+        for i in 0u64..log.updates.len() { assert log.updates[i].sequence == i + 2 }
+    }
+}

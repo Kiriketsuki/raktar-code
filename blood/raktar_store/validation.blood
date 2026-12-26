@@ -64,6 +64,11 @@ priv fn validate_batch(input: Commit) fails { Refusal } {
     }
     for c in input.cancellations {
         if blank(c.action_id) || blank(c.reason) { fail invalid }
+        if c.thread_id is .Some(thread) && thread != input.command.target {
+            let found = false
+            for event in input.events { if event.stream == thread { found = true } }
+            if !found { fail invalid }
+        }
     }
 }
 

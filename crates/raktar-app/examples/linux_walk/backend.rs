@@ -18,7 +18,6 @@ use crate::backend_proc::{
 use crate::image::WindowRect;
 use crate::load_png;
 use crate::picture_checks::find_non_black_window_rect;
-use crate::x11_close::send_wm_delete_window;
 
 const POLL_MS: u64 = 200;
 const CLIP_CMD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -623,18 +622,36 @@ impl DisplayBackend {
         }
     }
 
-    /// Close a window via protocol request (WM_DELETE_WINDOW on X11) without sending Alt+F4.
+    /// Close a window via WM_DELETE_WINDOW (`wmctrl -i -c` on X11) without sending Alt+F4.
     pub fn request_close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
         match self.cfg.kind {
             BackendKind::X11 => {
-                let display = self
-                    .cfg
-                    .display
-                    .as_deref()
-                    .ok_or_else(|| "missing --display for x11".to_string())?;
-                send_wm_delete_window(display, &win.id)
+                self.run_checked_output("wmctrl", &["-i", "-c", &win.id], "wmctrl close")
             }
             BackendKind::Wayland => self.close_wayland_window(pid),
+        }
+    }
+
+    fn run_checked_output(&self, program: &str, args: &[&str], label: &str) -> Result<(), String> {
+        let out = self
+            .tool_cmd(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{label}: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err_text = String::from_utf8_lossy(&out.stderr);
+        let out_text = String::from_utf8_lossy(&out.stdout);
+        let detail = if !err_text.trim().is_empty() {
+            err_text.trim()
+        } else {
+            out_text.trim()
+        };
+        if detail.is_empty() {
+            Err(format!("{label} failed: {}", out.status))
+        } else {
+            Err(format!("{label} failed ({}): {detail}", out.status))
         }
     }
 

@@ -1,0 +1,93 @@
+namespace raktar_core
+
+test "stop_timeout_belongs_to_the_last_request_and_keeps_the_turn_open" {
+    let state = running_state()?
+    let stop = command(state, .StopThread("t"), facts(10))?
+    assert (try stop_unanswered(stop.state, "run-3", facts(10_009))) is .Err(_)
+    let notice = stop_unanswered(stop.state, "run-3", facts(10_010))?
+    assert notice.events[0] is .StopUnanswered(_)
+    assert notice.state.runs[0].unanswered && notice.state.threads[0].status == .Running
+    let again = command(notice.state, .StopThread("t"), facts(10_011))?
+    assert !again.state.runs[0].unanswered
+    assert (try stop_unanswered(again.state, "run-3", facts(10_012))) is .Err(_)
+    assert_commit(stop.state, notice, 10_010)?
+}
+
+test "cancellation_selections_never_affect_terminal_actions_or_other_threads" {
+    let sent = command(idle_state()?, send_input("one", .Automatic), facts(3))?
+    let start = sent.actions[0].clone()
+    assert cancels(.StartAttempt("attempt-3"), start)
+    assert !cancels(.StartAttempt("attempt-4"), start)
+    assert cancels(.ThreadStarts("t"), start) && !cancels(.ThreadStarts("other"), start)
+    assert !cancels(.OldProcess, start) && cancels(.OldProcess, steer_action())
+    start.status = .Succeeded
+    assert !cancels(.ThreadStarts("t"), start)
+}
+
+test "an_unresolved_workspace_or_the_wrong_kind_of_folder_fails_before_commit" {
+    let cmd = raktar_messages.CommandBody.CreateProject { project_id: "p", title: "P", workspace_root: "../work", create_folder: true }
+    let input = facts(1)
+    assert (try command(CoreState {}, cmd, input)) is .Err(_)
+    input.workspace_root = .Some("/work")
+    assert command(CoreState {}, cmd, input)?.state.projects[0].workspace_root == "/work"
+    input.workspace_error = .Some("Choose a worktree folder.")
+    assert rejection(CoreState {}, cmd, input)?.error.tag == .InvalidRequest
+}
+
+test "the_root_limit_applies_to_the_trimmed_input_before_home_expansion" {
+    let home = copies("/folder", 600)
+    let resolved = "${home}/work"
+    let input = facts(1)
+    input.workspace_root = .Some(resolved.clone())
+    let short = raktar_messages.CommandBody.CreateProject { project_id: "p", title: "P", workspace_root: "  ~/work  ", create_folder: false }
+    let result = command(CoreState {}, short, input)?
+    assert result.state.projects[0].workspace_root == resolved
+    assert_projection(CoreState {}, result, input)?
+    let long = raktar_messages.CommandBody.CreateProject { project_id: "p", title: "P", workspace_root: resolved, create_folder: false }
+    input.workspace_root = .Some("/short")
+    assert rejection(CoreState {}, long, input)?.error.details.field == .Some("workspace_root")
+}
+
+test "windows_roots_compare_drive_case_and_separators_and_refuse_wsl_shares" {
+    let cmd = raktar_messages.CommandBody.CreateProject {
+        project_id: "p", title: "P", workspace_root: r#"C:\Repo"#, create_folder: false,
+    }
+    let input = facts(1)
+    input.windows_paths = true
+    let result = command(CoreState {}, cmd, input)?
+    for path in ["c:/REPO", "C:/Repo/"] {
+        let dup = raktar_messages.CommandBody.CreateProject { project_id: "alt", title: "Alt", workspace_root: path.clone(), create_folder: false }
+        assert rejection(result.state, dup, input)?.error.tag == .Conflict
+    }
+    input.workspace_root = .Some(r#"\\wsl.localhost\Distro\home"#)
+    assert rejection(CoreState {}, cmd, input)?.error.tag == .InvalidRequest
+}
+
+test "thread_creation_enforces_the_trimmed_limits_as_one_atomic_command" {
+    let state = project_state()?
+    for title in [" ", copies("𐐀", 501)] {
+        let body = raktar_messages.CommandBody.CreateThread {
+            thread_id: .None, project_id: "p", title: title.clone(), provider_id: "local",
+            model: "plain", permission_mode: .AskFirst, work_style: .PlanOnly, first_message: .None,
+        }
+        assert rejection(state, body, facts(2))?.error.tag == .InvalidRequest
+    }
+    let title = copies("𐐀", 500)
+    let body = raktar_messages.CommandBody.CreateThread {
+        thread_id: .None, project_id: "p", title: " $title ", provider_id: "local",
+        model: copies("x", 128), permission_mode: .AskFirst, work_style: .PlanOnly, first_message: .None,
+    }
+    let result = command(state, body, facts(2))?
+    assert result.state.threads[0].thread_id == "thread-2" && result.state.threads[0].title == title
+}
+
+test "an_invalid_observation_cannot_create_an_unreadable_record" {
+    let state = running_state()?
+    let row = pending_row("unfinished", .Message, .Running)
+    assert (try record_activity(state, row, facts(5))) is .Err(_)
+    let body = raktar_messages.ActivityBody { label: "Write", detail: .Bool(false) }
+    assert (try request_raised(state, "run-3", request("q", 5), body, facts(5))) is .Err(_)
+    let ready = facts(5)
+    ready.attempt_id = "attempt-3"
+    assert (try command(state, send_input("extra", .Queue), ready)) is .Err(_)
+}

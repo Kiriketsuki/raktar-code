@@ -1,0 +1,115 @@
+namespace raktar_core
+
+priv const FIRST_ATTEMPT: u64 = 1
+priv const ITEM_STRIDE: u64 = 4_294_967_296
+priv const NOTICE_SPACE: u64 = ITEM_STRIDE / 2
+
+priv fn new_run(
+    mut out: DecisionOutcome, thread: raktar_messages.ThreadRecord, message: raktar_messages.QueuedMessage,
+    delivery: raktar_messages.DeliveryChoice, status: raktar_messages.RunStatus, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let id = supplied_id(input.run_id, "run_id")?
+    let attempt_id = supplied_id(input.attempt_id, "attempt_id")?
+    if out.state.history.contains(id) || out.state.attempt_ids.contains(attempt_id) {
+        fail missing_fact("fresh run and attempt ids")
+    }
+    for run in out.state.runs {
+        if run.record.run_id == id || run.record.current_attempt == .Some(attempt_id.clone()) {
+            fail missing_fact("fresh run and attempt ids")
+        }
+    }
+    let queued = status == .Queued
+    let run = raktar_messages.RunRecord {
+        run_id: id.clone(), thread_id: thread.thread_id.clone(), ordinal: next_ordinal(out.state, thread.thread_id)?,
+        user_message_id: message.message_id.clone(), delivery, status, current_attempt: .Some(attempt_id.clone()),
+        on_hold: queued && message.maker == .Agent && queue_held(out.state, thread.thread_id),
+        provider_id: thread.provider_id.clone(), model: thread.model.clone(), requested_at: input.now,
+        started_at: if queued { .None } else { .Some(input.now) },
+        queued_message: if queued { .Some(message.clone()) } else { .None },
+    }
+    let attempt = raktar_messages.AttemptRecord {
+        attempt_id, run_id: id, ordinal: FIRST_ATTEMPT, status: .Pending, reason: .Initial,
+        provider_conversation_id: supplied_id(input.conversation_id, "conversation_id")?,
+    }
+    if queued { emit(mut out, .MessageQueued(run.clone()), input.now)? }
+    else { emit(mut out, .RunCreated(run.clone()), input.now)? }
+    emit(mut out, .AttemptCreated(attempt.clone()), input.now)?
+    if !queued { write_message(mut out, run, attempt, message, input.now)? }
+    if thread.last_visit_at is .None {
+        let visit = raktar_messages.ThreadVisit { thread_id: thread.thread_id.clone(), visited_at: before(input.now) }
+        emit(mut out, .ThreadVisitRecorded(visit), input.now)?
+    }
+    update_status(mut out, thread.thread_id, input.now)?
+    if status == .Starting { start_action(mut out, thread, run, attempt, message, input)? }
+}
+
+priv fn start_action(
+    mut out: DecisionOutcome, thread: raktar_messages.ThreadRecord, run: raktar_messages.RunRecord,
+    attempt: raktar_messages.AttemptRecord, message: raktar_messages.QueuedMessage, input: DecisionFacts,
+) -> () fails { DecisionError } {
+    let project = project_for(out.state, thread.project_id)?
+    let .Some(provider) = provider_entry(input, thread.provider_id) else {
+        let slot = run_for(out.state, run.run_id)?
+        fail_start(mut out, slot, "The provider is missing.", input)?
+        return
+    }
+    let failure = start_problem(provider, run.model, message, input)
+    if failure is .Some(reason) {
+        let slot = run_for(out.state, run.run_id)?
+        fail_start(mut out, slot, reason, input)?
+        return
+    }
+    let start = raktar_messages.StartTurn {
+        run_id: run.run_id.clone(), attempt_id: attempt.attempt_id.clone(), reason: attempt.reason,
+        conversation_id: attempt.provider_conversation_id.clone(), message: message.clone(),
+        provider_id: run.provider_id.clone(), model: run.model.clone(),
+        permission_mode: effective_mode(provider, thread.permission_mode), work_style: thread.work_style,
+        workspace_root: project.workspace_root,
+    }
+    enqueue(mut out, thread.thread_id, .StartTurn(start), input.now)
+}
+
+priv fn start_problem(provider: ProviderFacts, model: str, message: raktar_messages.QueuedMessage, input: DecisionFacts) -> Option<str> {
+    if input.workspace_error is .Some(error) { return .Some(error.clone()) }
+    if !provider.enabled || !provider.ready { return .Some("The provider is unavailable.") }
+    if !provider.models.is_empty() && !provider.models.contains(model) && model != "default" && model != "auto" {
+        return .Some("The provider no longer offers $model. Start a thread with another choice or use a provider that offers $model.")
+    }
+    message_problem(message)
+}
+
+priv fn message_problem(message: raktar_messages.QueuedMessage) -> Option<str> {
+    if raktar_messages.utf16_length(message.text) > raktar_messages.MAX_MESSAGE_UNITS {
+        return .Some("The message exceeds the length limit.")
+    }
+    .None
+}
+
+// Each run needs room for more notices before its first message.
+priv fn next_item(slot: RunSlot) -> u64 fails { DecisionError } {
+    following_place(slot.record.ordinal, slot.last_item)?
+}
+
+priv fn following_place(ordinal: u64, last: u64) -> u64 fails { DecisionError } {
+    if ordinal >= ITEM_STRIDE { fail missing_fact("activity ordinal") }
+    let start = ITEM_STRIDE * ordinal
+    if last >= start + (ITEM_STRIDE - 1) { fail missing_fact("activity ordinal") }
+    std.num.max(last + 1, start + NOTICE_SPACE)
+}
+
+priv fn write_message(
+    mut out: DecisionOutcome, run: raktar_messages.RunRecord, attempt: raktar_messages.AttemptRecord,
+    message: raktar_messages.QueuedMessage, now: i64,
+) -> () fails { DecisionError } {
+    let body = raktar_messages.ActivityBody {
+        label: "Message", message_id: .Some(message.message_id.clone()), text: .Some(message.text.clone()),
+        role: .Some(.User), streaming: .Some(false), maker: message.maker,
+        sending_thread_id: message.sending_thread_id.clone(), created_at: .Some(message.created_at),
+    }
+    let item = raktar_messages.ActivityItemRecord {
+        item_id: "message:${message.message_id}", thread_id: run.thread_id.clone(), run_id: .Some(run.run_id.clone()),
+        attempt_id: .Some(attempt.attempt_id.clone()), ordinal: next_item(run_for(out.state, run.run_id)?)?,
+        item_type: .Message, status: .Completed, body, updated_at: now,
+    }
+    emit(mut out, .ActivityItemUpdated(item), now)?
+}

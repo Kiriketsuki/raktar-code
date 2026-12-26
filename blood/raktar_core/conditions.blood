@@ -1,0 +1,105 @@
+namespace raktar_core
+
+priv const MAX_DEPTH: u64 = 64
+priv const MAX_NEGATIONS: u64 = 64
+priv const OR_LEVEL: u64 = 1
+priv const AND_LEVEL: u64 = 2
+priv const NOT_LEVEL: u64 = 3
+priv const NAME_LEVEL: u64 = 4
+
+@derive(Copy)
+priv enum ConditionError { Unreadable }
+
+priv struct Expression {
+    text: str,
+    matches: bool,
+    level: u64,
+}
+
+priv fn tokens_of(text: str) -> Vec<str> {
+    let expanded = text.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+    let spaced = expanded.replace("(", " ( ").replace(")", " ) ")
+    let words: Vec<str> = []
+    let start: u64 = 0
+    let offset: u64 = 0
+    while offset < spaced.len() {
+        let part = std.text.decode_char(spaced, offset)
+        if std.text.is_whitespace(part.c) {
+            if start < offset { words.push(spaced[start..offset].clone()) }
+            start = offset + part.len
+        }
+        offset += part.len
+    }
+    if start < spaced.len() { words.push(spaced[start..spaced.len()].clone()) }
+    words
+}
+
+priv fn name_token(name: str) -> bool {
+    if name.is_empty() || name == "and" || name == "or" || name == "not" { return false }
+    for c in name.chars() {
+        if !std.text.is_alphanumeric(c) && c != '_' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn wrapped(part: Expression, level: u64) -> str {
+    if part.level < level { return "(${part.text})" }
+    part.text.clone()
+}
+
+priv fn atom(
+    words: Vec<str>, mut at: u64, names: Vec<str>, depth: u64,
+) -> Expression fails { ConditionError } {
+    let negations: u64 = 0
+    while at < words.len() && words[at] == "not" {
+        if negations == MAX_NEGATIONS { fail .Unreadable }
+        negations += 1
+        at += 1
+    }
+    if at >= words.len() { fail .Unreadable }
+    let word = words[at]
+    at += 1
+    let part = if word == "(" {
+        if depth == MAX_DEPTH { fail .Unreadable }
+        let inner = expression(words, mut at, names, depth + 1, OR_LEVEL)?
+        if at >= words.len() || words[at] != ")" { fail .Unreadable }
+        at += 1
+        inner
+    } else {
+        if !name_token(word) { fail .Unreadable }
+        Expression { text: word.clone(), matches: names.contains(word), level: NAME_LEVEL }
+    }
+    for _ in 0..negations {
+        let value = wrapped(part, NOT_LEVEL)
+        part = Expression { text: "!$value", matches: !part.matches, level: NOT_LEVEL }
+    }
+    part
+}
+
+priv fn expression(
+    words: Vec<str>, mut at: u64, names: Vec<str>, depth: u64, minimum: u64,
+) -> Expression fails { ConditionError } {
+    let left = atom(words, mut at, names, depth)?
+    while at < words.len() {
+        let op = words[at]
+        if op != "and" && op != "or" { break }
+        let level = if op == "and" { AND_LEVEL } else { OR_LEVEL }
+        if level < minimum { break }
+        at += 1
+        let right = expression(words, mut at, names, depth, level + 1)?
+        let text = "${wrapped(left, level)} $op ${wrapped(right, level)}"
+        let matches = if op == "and" { left.matches && right.matches } else { left.matches || right.matches }
+        left = Expression { text, matches, level }
+    }
+    left
+}
+
+priv fn condition_of(value: Option<str>, names: Vec<str>) -> Option<Expression> {
+    let .Some(text) = value else { return .Some(Expression { text: "", matches: true, level: NAME_LEVEL }) }
+    if raktar_messages.utf16_length(text) > raktar_messages.MAX_CONDITION_UNITS { return .None }
+    let words = tokens_of(text)
+    let at: u64 = 0
+    let .Ok(result) = try expression(words, mut at, names, 0, OR_LEVEL) else { return .None }
+    if at != words.len() { return .None }
+    .Some(result)
+}

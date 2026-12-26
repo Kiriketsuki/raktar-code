@@ -1,0 +1,123 @@
+namespace raktar_launch
+
+priv const LOCAL: str = r#"{"kind":"local_launch","home_path":"C:\\Home\\林","bind_host":"127.0.0.1","port":28173,"startup_secret":"fixture-secret","startup_token":"fixture-token"}"#
+priv const STOP: str = r#"{"kind":"stop_request"}"#
+
+priv fn read_local(line: str, policy: BindPolicy = .Slice1) -> LocalLaunchMessage fails { LaunchError } {
+    let .LocalLaunch(message) = decode_launch(line, policy)? else { fail LaunchError.InvalidMessage }
+    move message
+}
+
+test "a local launch gives the host one flat object without a line ending" {
+    let message = read_local(LOCAL)?
+    assert message.home_path == r"C:\Home\林"
+    assert message.bind_host == "127.0.0.1"
+    assert message.port == 28173
+    assert message.startup_secret.value == "fixture-secret"
+    assert message.startup_token.expose() == "fixture-token"
+    let line = encode_launch(.LocalLaunch(message))?
+    assert line == LOCAL
+    assert read_local(line)?.home_path == r"C:\Home\林"
+}
+
+test "a stop request differs from a closed stream and a blank line" {
+    assert encode_launch(.StopRequest)? == STOP
+    for line in [STOP, "$STOP\n", "$STOP\r\n", "  $STOP\t\n"] {
+        assert decode_launch(line)? is .StopRequest
+    }
+    assert (try decode_launch("")) is .Err(.StreamClosed)
+    for blank in ["\n", "\r\n", " ", "\t\n"] {
+        assert (try decode_launch(blank)) is .Err(.InvalidLine)
+    }
+}
+
+test "unknown fields and a late kind do not change a launch or a stop" {
+    let line = r#"{"future":[{"port":0}],"port":1,"bind_host":"Localhost","startup_token":"a","home_path":"/a","startup_secret":"b","kind":"local_launch"}"#
+    let local = read_local(line)?
+    assert local.port == 1 && local.bind_host == "127.0.0.1"
+    assert !encode_launch(.LocalLaunch(local))?.contains("future")
+    let stop = r#"{"future":true,"kind":"stop_request","port":"unused"}"#
+    assert decode_launch(stop)? is .StopRequest
+}
+
+test "escaped field names and surrogate pairs decode to the same launch" {
+    let escaped = LOCAL.replace("home_path", r"home_\u0070ath").replace("林", r"\ud801\udc37")
+    let local = read_local(escaped)?
+    assert local.home_path == r"C:\Home\𐐷"
+    let encoded = encode_launch(.LocalLaunch(local))?
+    assert read_local(encoded)?.home_path == r"C:\Home\𐐷"
+}
+
+test "the launch decoder requires every field" {
+    for field in [
+        r#""kind":"local_launch""#, r#""home_path":"C:\\Home\\林""#, r#""bind_host":"127.0.0.1""#,
+        r#""port":28173"#, r#""startup_secret":"fixture-secret""#, r#""startup_token":"fixture-token""#,
+    ] {
+        let missing = LOCAL.replace(field, r#""other":false"#)
+        assert (try decode_launch(missing)) is .Err(.InvalidMessage)
+    }
+}
+
+test "wrong launch field types are not converted to text" {
+    for bad in [
+        LOCAL.replace(r#""C:\\Home\\林""#, "true"),
+        LOCAL.replace(r#""127.0.0.1""#, "null"),
+        LOCAL.replace(r#""fixture-secret""#, "42"),
+        LOCAL.replace(r#""fixture-token""#, "{}"),
+    ] {
+        assert (try decode_launch(bad)) is .Err(.InvalidMessage)
+    }
+}
+
+test "launch ports include both endpoints and require an integer" {
+    for port in [1u64, 65_535] {
+        let local = read_local(LOCAL.replace("28173", "$port"))?
+        assert local.port == port
+        assert read_local(encode_launch(.LocalLaunch(local))?)?.port == port
+    }
+    for bad in ["-1", "1.0", "1e1", "null", "false", r#""1""#, "18446744073709551616"] {
+        assert (try decode_launch(LOCAL.replace("28173", bad))) is .Err(.InvalidMessage)
+    }
+    for port in [0u64, 65_536, std.u64.MAX] {
+        assert (try decode_launch(LOCAL.replace("28173", "$port"))) is .Err(.InvalidPort)
+        let bad = LocalLaunchMessage { port, ..read_local(LOCAL)? }
+        assert (try encode_launch(.LocalLaunch(bad))) is .Err(.InvalidPort)
+    }
+}
+
+test "empty home paths and escaped NUL fail in both directions" {
+    for path in ["", "/a\x00b"] {
+        let text = LOCAL.replace(r#""C:\\Home\\林""#, std.json.encode(path))
+        assert (try decode_launch(text)) is .Err(.InvalidHomePath)
+        let bad = LocalLaunchMessage { home_path: path.clone(), ..read_local(LOCAL)? }
+        assert (try encode_launch(.LocalLaunch(bad))) is .Err(.InvalidHomePath)
+    }
+}
+
+test "the codec requires both credentials but leaves authentication to the server" {
+    assert (try decode_launch(LOCAL.replace("fixture-secret", ""))) is .Err(.EmptySecret)
+    assert (try decode_launch(LOCAL.replace("fixture-token", ""))) is .Err(.EmptyToken)
+    let no_secret = LocalLaunchMessage { startup_secret: StartupSecret { value: "" }, ..read_local(LOCAL)? }
+    let no_token = LocalLaunchMessage { startup_token: StartupToken { value: "" }, ..read_local(LOCAL)? }
+    assert (try encode_launch(.LocalLaunch(no_secret))) is .Err(.EmptySecret)
+    assert (try encode_launch(.LocalLaunch(no_token))) is .Err(.EmptyToken)
+}
+
+test "quotes and control characters stay inside a single JSON line" {
+    let path = "/a\"b\\c\t\n\r水"
+    let local = LocalLaunchMessage { home_path: path.clone(), ..read_local(LOCAL)? }
+    let line = encode_launch(.LocalLaunch(local))?
+    assert !line.contains("\n") && !line.contains("\r")
+    assert read_local(line)?.home_path == path
+}
+
+test "a launch enforces bind policy on input and output" {
+    let remote = LOCAL.replace("127.0.0.1", "0.0.0.0")
+    assert (try decode_launch(remote)) is .Err(.InvalidBindHost)
+    let local = read_local(remote, .Slice2)?
+    assert local.bind_host == "0.0.0.0"
+    assert (try encode_launch(.LocalLaunch(local.clone()))) is .Err(.InvalidBindHost)
+    assert encode_launch(.LocalLaunch(local), .Slice2)? == remote
+    let alias = LocalLaunchMessage { bind_host: "::1", ..read_local(LOCAL)? }
+    assert encode_launch(.LocalLaunch(alias))? == LOCAL
+}

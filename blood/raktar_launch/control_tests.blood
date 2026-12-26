@@ -1,0 +1,92 @@
+namespace raktar_launch
+
+priv const START: str = r#"{"kind":"migration_start_report"}"#
+priv const STEP: str = r#"{"kind":"migration_step_report","step_number":2,"step_count":3,"is_long_step":true}"#
+priv const FINISH: str = r#"{"kind":"migration_finish_report"}"#
+priv const READY: str = r#"{"kind":"readiness_report","protocol_version":1,"state":"ready"}"#
+
+test "a new database needs only start and finish before readiness" {
+    assert encode_control(.MigrationStartReport)? == START
+    assert encode_control(.MigrationFinishReport)? == FINISH
+    assert decode_control("$START\r\n")? is .MigrationStartReport
+    assert decode_control("$FINISH\n")? is .MigrationFinishReport
+    let ready = ControlReport.ReadinessReport { protocol_version: 1, state: "ready" }
+    assert encode_control(ready)? == READY
+    assert decode_control("$READY\n")? == ready
+}
+
+test "repeat migration reports compare equal across field order and unknown fields" {
+    for line in [START, STEP, FINISH] {
+        let first = decode_control(line)?
+        let again = decode_control(line.replace("{", r#"{"future":{"reason":null},"#))?
+        assert first == again
+        assert encode_control(first)? == line
+    }
+    let late = r#"{"is_long_step":true,"step_count":3,"step_number":2,"kind":"migration_step_report"}"#
+    assert decode_control(late)? == decode_control(STEP)?
+}
+
+test "a changed step number, count or long flag changes the report" {
+    let report = decode_control(STEP)?
+    assert report == .MigrationStepReport { step_number: 2, step_count: 3, is_long_step: true }
+    assert report != decode_control(STEP.replace("2", "1"))?
+    assert report != decode_control(STEP.replace("3", "4"))?
+    assert report != decode_control(STEP.replace("true", "false"))?
+}
+
+test "one step and the last step are valid with either long flag" {
+    for count in [1u64, 17, std.u64.MAX] {
+        for long_step in [true, false] {
+            let last = ControlReport.MigrationStepReport {
+                step_number: count, step_count: count, is_long_step: long_step,
+            }
+            assert decode_control(encode_control(last)?)? == last
+        }
+    }
+}
+
+test "the step number must be positive and no greater than the count" {
+    for number in [0u64, 4, std.u64.MAX] {
+        let step = ControlReport.MigrationStepReport { step_number: number, step_count: 3, is_long_step: false }
+        assert (try encode_control(step)) is .Err(.InvalidStep)
+        assert (try decode_control(STEP.replace("2", "$number"))) is .Err(.InvalidStep)
+    }
+    assert (try decode_control(STEP.replace("3", "0"))) is .Err(.InvalidStep)
+}
+
+test "migration steps require two integers and a boolean" {
+    for bad in [
+        STEP.replace("step_number", "number"), STEP.replace("step_count", "count"),
+        STEP.replace("is_long_step", "flag"), STEP.replace("true", "1"),
+        STEP.replace("true", "null"), STEP.replace("true", r#""false""#),
+        STEP.replace("2", "-1"), STEP.replace("3", "3.0"), STEP.replace("2", "2e0"),
+        STEP.replace("2", r#""2""#), STEP.replace("3", "18446744073709551616"),
+    ] {
+        assert (try decode_control(bad)) is .Err(.InvalidMessage)
+    }
+}
+
+test "only a positive protocol version and the exact ready state can signal readiness" {
+    for version in [2u64, std.u64.MAX] {
+        let report = ControlReport.ReadinessReport { protocol_version: version, state: "ready" }
+        assert decode_control(encode_control(report)?)? == report
+    }
+    let zero = ControlReport.ReadinessReport { protocol_version: 0, state: "ready" }
+    assert (try encode_control(zero)) is .Err(.InvalidReadiness)
+    assert (try decode_control(READY.replace("1", "0"))) is .Err(.InvalidReadiness)
+    for state in ["", "Ready", "starting", "ready "] {
+        let bad = ControlReport.ReadinessReport { protocol_version: 1, state: state.clone() }
+        assert (try encode_control(bad)) is .Err(.InvalidReadiness)
+        assert (try decode_control(READY.replace("ready", state))) is .Err(.InvalidReadiness)
+    }
+}
+
+test "readiness requires a version and a string state" {
+    for bad in [
+        READY.replace("protocol_version", "version"), READY.replace("state", "status"),
+        READY.replace("1", "-1"), READY.replace("1", r#""1""#), READY.replace("1", "1.0"),
+        READY.replace("1", "1e0"), READY.replace(r#""ready""#, "true"),
+    ] {
+        assert (try decode_control(bad)) is .Err(.InvalidMessage)
+    }
+}

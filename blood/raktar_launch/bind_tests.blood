@@ -1,0 +1,47 @@
+namespace raktar_launch
+
+test "both policies preserve the entire IPv4 loopback range" {
+    for policy in [BindPolicy.Slice1, .Slice2] {
+        for host in ["127.0.0.0", "127.0.0.1", "127.98.45.12", "127.255.255.255"] {
+            assert resolve_bind_host(policy, host)? == host
+        }
+    }
+}
+
+test "localhost and IPv6 loopback bind to the IPv4 listener" {
+    for policy in [BindPolicy.Slice1, .Slice2] {
+        for host in [
+            "localhost", "LOCALHOST", "loCalHoSt", "::1", "0:0:0:0:0:0:0:1", "0:0::0001",
+            "0000:0000:0000:0000:0000:0000:0000:0001", "[::1]", "[0:0::1]",
+        ] {
+            assert resolve_bind_host(policy, host)? == "127.0.0.1"
+        }
+    }
+}
+
+test "only slice two accepts the IPv4 wildcard" {
+    assert (try resolve_bind_host(.Slice1, "0.0.0.0")) is .Err(.InvalidBindHost)
+    assert resolve_bind_host(.Slice2, "0.0.0.0")? == "0.0.0.0"
+}
+
+test "neither policy accepts another address, a name or a port" {
+    for bad in [
+        "126.255.255.255", "128.0.0.0", "192.168.1.1", "10.0.0.1", "8.8.8.8", "0.0.0.1",
+        "::", "[::]", "::2", "2001:db8::1", "::ffff:127.0.0.1", "::1%1", "localhost.",
+        "other.localhost", "home.local", "localhost:28173", "127.0.0.1:80", "[::1]:80", "::1:80",
+    ] {
+        assert (try resolve_bind_host(.Slice1, bad)) is .Err(.InvalidBindHost)
+        assert (try resolve_bind_host(.Slice2, bad)) is .Err(.InvalidBindHost)
+    }
+}
+
+test "bind hosts must be complete addresses without whitespace or extra syntax" {
+    for bad in [
+        "", " ", " localhost", "LOCALHOST\t", "127.0.0.1\n", "0.0.0.0 ", "::1 ", "127.0.0.1\x00",
+        "127", "127.1", "127.0.0.", "127.0.0.01", "127.0.0.256", "+127.0.0.1", "127.0.-1.1",
+        ":::1", "0:0:0:0:0:0:0:0:1", "0::0::1", "0:0:0:0:0:0:1", "[127.0.0.1]", "[::1", "[]",
+    ] {
+        assert (try resolve_bind_host(.Slice1, bad)) is .Err(.InvalidBindHost)
+        assert (try resolve_bind_host(.Slice2, bad)) is .Err(.InvalidBindHost)
+    }
+}

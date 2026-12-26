@@ -1,6 +1,7 @@
 //! Integration test for file preview loading and single read request count.
 //! Covers Group A gap A5 (spec 16 A3, B17) for task 477.
 
+#[allow(dead_code)]
 #[path = "support/identity_relay.rs"]
 mod identity_relay;
 mod support;
@@ -209,7 +210,9 @@ fn forward_client(c: TcpStream, mut s: TcpStream, gate: Arc<ReadGate>) -> io::Re
             }
         }
         if head.is_empty() {
-            return Ok(drop(s.shutdown(Shutdown::Both)));
+            // Peer closed cleanly before another request.
+            drop(s.shutdown(Shutdown::Both));
+            return Ok(());
         }
         if head.starts_with(FILE_READ_PREFIX) {
             gate.hit();

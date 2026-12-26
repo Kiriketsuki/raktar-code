@@ -10,7 +10,8 @@ use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
 use raktar_client::{
-    CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate, ProviderStatus,
+    CheckRequestInput, ConnectionState, CreateProjectInput, LocalAgentSettingsUpdate,
+    ProviderStatus,
 };
 use raktar_store::{EventFilter, Store};
 use serde_json::Value;
@@ -54,8 +55,12 @@ fn run_seed_commands(
     fake_agent_bin: &Path,
     project_dir: &Path,
 ) -> Result<(), String> {
-    wait_seed_event(handle, "initial catalog", |event| {
-        matches!(event, ShellEvent::Catalog { .. })
+    wait_seed_event(handle, "connected snapshot", |event| {
+        matches!(
+            event,
+            ShellEvent::Snapshot(s)
+                if s.view.state == ConnectionState::Connected && s.view.identity.is_some()
+        )
     })?;
     seed_provider(handle, fake_agent_bin)?;
     seed_project(handle, project_dir)

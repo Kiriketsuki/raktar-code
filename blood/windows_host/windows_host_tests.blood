@@ -178,17 +178,31 @@ test "leader_exit_ends_child_when_handle_closes" {
 
 @target(os: "windows")
 @timeout(secs: 60)
-test "exit_codes_map_to_code_values" {
+test "exit_codes_through_255_keep_their_value" {
     provide { std.sys.SystemProcess } {
-        let a: std.sys.Exit = exit_status("[Environment]::Exit(7)")?
-        assert a is std.sys.Exit.Code { code: 7u8 }
-        let b: std.sys.Exit = exit_status("[Environment]::Exit(255)")?
-        assert b is std.sys.Exit.Code { code: 255u8 }
-        let c: std.sys.Exit = exit_status("[Environment]::Exit(256)")?
-        assert c is std.sys.Exit.Code { code: 1u8 }
-        let d: std.sys.Exit = exit_status("[Environment]::Exit(300)")?
-        assert d is std.sys.Exit.Code { code: 44u8 }
-        let e: std.sys.Exit = exit_status("[Environment]::Exit(-1073741510)")?
-        assert e is std.sys.Exit.Signal { number: 2u8 }
+        let ordinary: std.sys.Exit = exit_status("[Environment]::Exit(7)")?
+        let maximum: std.sys.Exit = exit_status("[Environment]::Exit(255)")?
+        assert ordinary is std.sys.Exit.Code { code: 7u8 }
+        assert maximum is std.sys.Exit.Code { code: 255u8 }
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "exit_codes_above_255_keep_the_low_byte_or_one" {
+    provide { std.sys.SystemProcess } {
+        let zero_byte: std.sys.Exit = exit_status("[Environment]::Exit(256)")?
+        let nonzero_byte: std.sys.Exit = exit_status("[Environment]::Exit(300)")?
+        assert zero_byte is std.sys.Exit.Code { code: 1u8 }
+        assert nonzero_byte is std.sys.Exit.Code { code: 44u8 }
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "exit_code_ctrl_c_maps_to_signal_two" {
+    provide { std.sys.SystemProcess } {
+        let status: std.sys.Exit = exit_status("[Environment]::Exit(-1073741510)")?
+        assert status is std.sys.Exit.Signal { number: 2u8 }
     }
 }

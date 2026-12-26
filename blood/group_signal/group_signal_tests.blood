@@ -9,7 +9,7 @@ const CASE_IGNORE: str = r"( trap '' TERM; echo ready; while :; do :; done ) &"
 priv enum Way { ProcSys, Kill }
 @derive(Copy)
 priv enum GroupResult { Sent, Gone, Guard, Failed { code: i32 } }
-@target(os = "linux", os = "macos")
+@target(os: "linux", os: "macos")
 priv extern service GroupKill {
     fn send(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
 }

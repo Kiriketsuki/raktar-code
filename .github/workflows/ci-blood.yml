@@ -6,17 +6,19 @@ on:
       - main
     paths:
       - "blood/**"
+      - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   push:
     branches:
       - main
     paths:
       - "blood/**"
+      - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   workflow_dispatch:
     inputs:
       test_filter:
-        description: "Run only blood test -k with this value"
+        description: "Run only blood test -k on Linux with this value"
         required: false
         default: ""
         type: string
@@ -24,12 +26,18 @@ on:
 permissions:
   contents: read
 
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_NO_VERDICT_CACHE: "1"
+  BLOOD_JOBS: "2"
+  BLOOD_THREADS: "2"
+
 concurrency:
   group: blood-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  blood:
+  blood-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -46,16 +54,15 @@ jobs:
             echo "Blood needs Clang 16 or later" >&2
             exit 1
           fi
-      - name: Install Blood 0.0.19
+      - name: Install Blood for Linux
         run: |
           set -euo pipefail
-          version=0.0.19
-          archive=blood-$version-linux-x86_64.tar.gz
-          sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
-          base=https://github.com/anomalyco/blood/releases/download/v$version
-          install_dir="$HOME/.local/blood"
-          mkdir -p "$install_dir"
-          curl -fsSL --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+          archive=blood-$BLOOD_VERSION-linux-x86_64.tar.gz
+          sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          base=https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION
+          install_dir="$RUNNER_TEMP/blood"
+          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux"
+          curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
           echo "$sha256  $install_dir/$archive" | sha256sum -c -
           tar -xzf "$install_dir/$archive" -C "$install_dir"
           rm "$install_dir/$archive"
@@ -64,6 +71,7 @@ jobs:
             exit 1
           fi
           echo "$install_dir" >> "$GITHUB_PATH"
+          echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
       - name: Check Blood sources
@@ -75,16 +83,21 @@ jobs:
         working-directory: blood
         run: blood lint
       - name: Run Blood tests
-        if: inputs.test_filter == ''
         working-directory: blood
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Change this number when a test is added to or removed from the Blood tests.
+          # Linux runs 22 capture tests and two group signal tests.
           expected_tests=24
+          args=()
+          if [ -n "$BLOOD_TEST_FILTER" ]; then
+            expected_tests=1
+            args=(-k "$BLOOD_TEST_FILTER")
+          fi
           log="$RUNNER_TEMP/blood-test.log"
-          blood test 2>&1 | tee "$log"
-          line=$(grep -E '(^|[[:space:]])executed=[0-9]+' "$log" | tail -n 1 || true)
-          executed=$(printf '%s\n' "$line" | grep -oE 'executed=[0-9]+' | tail -n 1 | cut -d= -f2 || true)
+          blood test "${args[@]}" 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
           if [ -z "$executed" ]; then
             echo "No Blood result line with an executed count. The expected number is $expected_tests." >&2
             exit 1
@@ -140,22 +153,115 @@ jobs:
           end=$(date +%s%N)
           echo "capture_16m_ms=$(( (end - start) / 1000000 ))"
           echo "reply_bytes=$(stat -c %s "$RUNNER_TEMP/capture-16m.json")"
-      - name: Run filtered Blood tests
-        if: inputs.test_filter != ''
-        working-directory: blood
-        env:
-          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+          jq -e '.exit_code == 0 and (.stdout | length) == 16777216 and .stderr == []
+            and .stdout_overflow == false and .stderr_overflow == false' "$RUNNER_TEMP/capture-16m.json"
+
+  blood-windows:
+    if: inputs.test_filter == ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Use LF line endings for the checkout
         run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/blood-test-filtered.log"
-          blood test -k "$BLOOD_TEST_FILTER" 2>&1 | tee "$log"
-          line=$(grep -E '(^|[[:space:]])executed=[0-9]+' "$log" | tail -n 1 || true)
-          executed=$(printf '%s\n' "$line" | grep -oE 'executed=[0-9]+' | tail -n 1 | cut -d= -f2 || true)
-          if [ -z "$executed" ]; then
-            echo "No Blood result line with an executed count." >&2
-            exit 1
-          fi
-          if [ "$executed" -lt 1 ]; then
-            echo "The filtered Blood run executed $executed tests." >&2
-            exit 1
-          fi
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not disable automatic CRLF conversion' }
+          git config --global core.eol lf
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up MSVC and LLVM
+        uses: ./.github/actions/windows-build-toolchain
+        with:
+          llvm_version: "21.1.8"
+          llvm_archive: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+          llvm_sha256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+      - name: Install Blood for Windows
+        run: |
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $sha256 = '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc'
+          $base = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          $root = Join-Path $env:RUNNER_TEMP 'blood'
+          curl.exe -fsSL --retry 3 --proto '=https' "$base/$archive" -o $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Blood download failed' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) {
+            throw 'Blood archive SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          foreach ($file in 'bin\blood.exe', 'share\blood\std-store\sysroot.k2') {
+            if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
+          }
+          $db = Join-Path $env:RUNNER_TEMP 'blood-db-windows'
+          New-Item -ItemType Directory -Path $db | Out-Null
+          "BLOOD_DB=$db" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+      - name: Show the Blood version
+        run: blood --version
+      - name: Check and lint the Windows host package
+        working-directory: blood
+        run: |
+          blood check windows_host
+          if ($LASTEXITCODE -ne 0) { throw 'Windows host check failed' }
+          blood lint windows_host
+      - name: Check and lint the whole Blood workspace
+        working-directory: blood
+        run: |
+          blood check
+          if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
+          blood lint
+      - name: Run Windows host and portable capture tests
+        working-directory: blood
+        run: |
+          function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
+            blood test $Package 2>&1 | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
+            $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+            if ($summary -notmatch '\bexecuted=(\d+)\b') {
+              throw "No executed count for $Package"
+            }
+            $executed = [int]$Matches[1]
+            if ($executed -lt $ExpectedTests) {
+              throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
+            }
+          }
+          Test-BloodPackage windows_host 8
+          Test-BloodPackage capture 3
+      - name: Build capture on Windows
+        working-directory: blood
+        run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"
+      - name: Check capture on Windows
+        run: |
+          $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
+          function Test-Capture {
+            param([string]$Program, [string[]]$Arguments, [int]$TimeoutMs, [string]$Expected)
+            $request = @{
+              program = $Program
+              arguments = $Arguments
+              environment = @()
+              remove_environment = @()
+              working_folder = $env:RUNNER_TEMP
+              timeout_ms = $TimeoutMs
+              stdout_bytes = 4096
+              stderr_bytes = 4096
+              stop_on_stdout_limit = $true
+              stop_on_stderr_limit = $true
+            } | ConvertTo-Json -Compress
+            $reply = $request | & $capture
+            if ($LASTEXITCODE -ne 0) { throw "Capture failed with exit code $LASTEXITCODE" }
+            if (($reply -join "`n") -cne $Expected) { throw "Unexpected reply for $Program. Got $reply" }
+            Write-Host "ok: $Program"
+          }
+          $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+          $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+          $batch = Join-Path $env:RUNNER_TEMP 'refuse.bat'
+          Set-Content -LiteralPath $batch -Value '@exit /b 9' -Encoding ascii
+          Test-Capture $cmd @('/d','/s','/c','echo out&echo err>&2&exit 7') 5000 `
+            '{"exit_code":7,"stdout":[111,117,116,13,10],"stderr":[101,114,114,13,10],"stdout_overflow":false,"stderr_overflow":false}'
+          Test-Capture $ping @('-n','10','127.0.0.1') 400 `
+            '{"error":{"tag":"process-wait-timeout","message":"process exit timed out"}}'
+          Test-Capture $batch @() 5000 `
+            '{"error":{"tag":"batch-file-unsupported","message":"batch file is not supported. Use the underlying executable"}}'

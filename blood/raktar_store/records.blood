@@ -1,0 +1,115 @@
+namespace raktar_store
+
+pub struct Command {
+    pub command_id: str,
+    pub target_kind: str,
+    pub target: str,
+    pub command_name: str,
+    pub accepted_at: i64,
+}
+
+pub struct Commit {
+    pub command: Command,
+    pub events: Vec<NewEvent> = [],
+    pub changes: Vec<ModelChange> = [],
+    pub actions: Vec<NewAction> = [],
+    pub cancellations: Vec<Cancellation> = [],
+    pub stored_reply: Option<str> = .None,
+}
+
+@derive(sql.Row, Eq)
+pub struct CommandRecord {
+    pub command_id: str,
+    pub target_kind: str,
+    pub target: str,
+    pub command_name: str,
+    pub accepted_at: i64,
+    pub status: str,
+    pub outcome_sequence: i64,
+    pub error_text: Option<str>,
+    pub stored_reply: Option<str>,
+}
+
+pub struct Outcome {
+    pub cursor: Cursor,
+    pub record: CommandRecord,
+    pub events: Vec<Event>,
+    pub cancelled_count: i64,
+    pub repeated: bool,
+}
+
+pub struct NewEvent {
+    pub event_id: str,
+    pub stream: str,
+    pub event_type: str,
+    pub schema_version: i64,
+    pub occurred_at: i64,
+    pub run_id: Option<str> = .None,
+    pub turn_step_id: Option<str> = .None,
+    pub payload: str,
+}
+
+@derive(sql.Row, Eq)
+pub struct Event {
+    pub seq: i64,
+    pub event_id: str,
+    pub command_id: Option<str>,
+    pub stream: str,
+    pub stream_position: i64,
+    pub event_type: str,
+    pub schema_version: i64,
+    pub occurred_at: i64,
+    pub run_id: Option<str>,
+    pub turn_step_id: Option<str>,
+    pub payload: str,
+}
+
+@derive(sql.Row, Eq)
+pub struct ReadModel {
+    pub kind: str,
+    pub key: str,
+    pub record_text: str,
+    pub thread_id: Option<str> = .None,
+    pub place: i64,
+    pub updated_at: i64,
+}
+
+pub enum ModelChange {
+    Upsert(ReadModel),
+    Delete { kind: str, key: str },
+}
+
+pub struct NewAction {
+    pub action_id: str,
+    pub kind: str,
+    pub request_body: str,
+    pub available_at: i64,
+    pub is_repeatable: bool,
+    pub is_start_run: bool,
+}
+
+pub struct Cancellation {
+    pub action_id: str,
+    pub reason: str,
+}
+
+@derive(sql.Row, Eq)
+pub struct Action {
+    pub action_id: str,
+    pub command_id: str,
+    pub thread_id: str,
+    pub kind: str,
+    pub request_body: str,
+    pub status: str,
+    pub attempt_count: i64,
+    pub available_at: i64,
+    pub owner: Option<str>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub completed_at: Option<i64>,
+    pub last_error: Option<str>,
+    pub cancel_reason: Option<str>,
+    pub is_repeatable: bool,
+    pub is_start_run: bool,
+    pub enqueue_seq: i64,
+}

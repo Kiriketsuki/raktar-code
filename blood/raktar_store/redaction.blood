@@ -1,0 +1,79 @@
+namespace raktar_store
+
+@derive(Copy)
+priv enum Redaction {
+    Payload,
+    Reply,
+}
+
+priv const SETTINGS_PREFIX: str = "settings."
+
+priv fn replace_payload(id: str, replacement: str) needs { sql.Db } fails { sql.Error, Refusal } {
+    let kind = sql.scalar<str>("SELECT event_type FROM events WHERE event_id=?", [sql.text(id)])?
+    if !std.text.starts_with(kind, SETTINGS_PREFIX) || kind.len() == SETTINGS_PREFIX.len() {
+        fail Refusal { reason: .RedactionDenied }
+    }
+    let count = sql.exec("UPDATE events SET payload=? WHERE event_id=?", [sql.text(replacement), sql.text(id)])?
+    if count != 1 { fail .Transaction }
+}
+
+// The command record can use the operation name or the wire command kind.
+priv const REDACT_REPLY: str = """
+    UPDATE command_records SET stored_reply=?
+    WHERE command_id=? AND target_kind='environment' AND status='accepted' AND stored_reply IS NOT NULL
+      AND command_name IN ('server-settings-save','provider-config-save','save_server_settings','save_provider_config')
+    """
+
+priv fn replace_reply(id: str, replacement: str) needs { sql.Db } fails { sql.Error, Refusal } {
+    let count = sql.exec(REDACT_REPLY, [sql.text(replacement), sql.text(id)])?
+    if count == 1 { return }
+    let exists = sql.scalar<i64>("SELECT count(*) FROM command_records WHERE command_id=?", [sql.text(id)])?
+    if exists == 0 { fail .NotFound }
+    fail Refusal { reason: .RedactionDenied }
+}
+
+priv fn stage_redaction(field: Redaction, raw: str, replacement: str) needs { sql.Db } fails { StoreError } {
+    if blank(raw) { fail .InvalidRequest }
+    let id = if field is .Reply { checked_id(raw)? } else { raw.clone() }
+    try {
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } {
+                match field {
+                    .Payload => replace_payload(id, replacement)?,
+                    .Reply => replace_reply(id, replacement)?,
+                }
+                let _ = sql.exec("INSERT INTO redaction_cleanup(id) VALUES(1) ON CONFLICT(id) DO NOTHING", [])?
+            }
+        }?
+    } catch {
+        Refusal { reason } => fail reason,
+        e => fail database_error(e),
+    }
+}
+
+// The journal can still contain old frames after the database releases an overflow page.
+// Leave the marker until both operations succeed, so a later open can finish an interrupted cleanup.
+priv fn finish_redactions() needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    if sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 0 { return }
+    let _ = sql.exec("VACUUM", [])?
+    let checkpoint = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+    if checkpoint.busy != 0 { fail .Busy }
+    if sql.sqlite.Sqlite.pragma_i64("freelist_count")? != 0 { fail .Transaction }
+    let _ = sql.exec("DELETE FROM redaction_cleanup", [])?
+}
+
+priv fn redact_now(field: Redaction, id: str, replacement: str)
+    needs { sql.Db, sql.sqlite.Sqlite } fails { StoreError } {
+    stage_redaction(field, id, replacement)?
+    try { finish_redactions()? } catch { e => fail database_error(e) }
+}
+
+pub fn redact_event_payload(event_id: str, replacement: str)
+    needs { sql.Db, sql.sqlite.Sqlite } fails { StoreError } {
+    redact_now(.Payload, event_id, replacement)?
+}
+
+pub fn redact_command_reply(command_id: str, replacement: str)
+    needs { sql.Db, sql.sqlite.Sqlite } fails { StoreError } {
+    redact_now(.Reply, command_id, replacement)?
+}

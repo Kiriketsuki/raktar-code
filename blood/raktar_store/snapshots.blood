@@ -1,0 +1,81 @@
+namespace raktar_store
+
+priv const PAGE_ROWS: u64 = 64
+
+pub linear struct Snapshot {
+    pub cursor: Cursor,
+    priv pages: Vec<std.sync.Shared<Vec<ReadModel>>>,
+}
+
+priv struct Cold {
+    cursor: Cursor,
+    pages: Vec<Vec<ReadModel>>,
+}
+
+priv const COLD_PAGE: str = """
+    SELECT * FROM read_models WHERE kind>? OR (kind=? AND key>?)
+    ORDER BY kind,key LIMIT ?
+    """
+
+priv fn read_cold() -> Cold needs { sql.Db } fails { sql.Error } {
+    let position = cursor()?
+    let pages: Vec<Vec<ReadModel>> = []
+    let batch = sql.query_as<ReadModel>("SELECT * FROM read_models ORDER BY kind,key LIMIT ?", [
+        sql.int(PAGE_ROWS.to_i64()),
+    ])?
+    while !batch.is_empty() {
+        let count = batch.len()
+        let kind = batch[count - 1].kind.clone()
+        let key = batch[count - 1].key.clone()
+        pages.push(move batch)
+        if count < PAGE_ROWS { break }
+        batch = sql.query_as<ReadModel>(COLD_PAGE, [
+            sql.text(kind), sql.text(kind), sql.text(key), sql.int(PAGE_ROWS.to_i64()),
+        ])?
+    }
+    Cold { cursor: position, pages }
+}
+
+priv fn load_snapshot() -> Snapshot needs { sql.Db } fails { sql.Error } {
+    let cold = sql.tx { mut tx: sql.Tx =>
+        provide { sql.InTx(tx.id()) } { read_cold()? }
+    }?
+    let pages = Vec.new_linear<std.sync.Shared<Vec<ReadModel>>>()
+    for rows in move cold.pages { pages.push_linear(std.sync.Shared.new(move rows)) }
+    Snapshot { cursor: cold.cursor, pages }
+}
+
+pub fn Snapshot.share(s: Snapshot) -> Snapshot {
+    let pages = Vec.with_capacity<std.sync.Shared<Vec<ReadModel>>>(s.pages.len())
+    for i in 0..s.pages.len() { pages.push_linear(s.pages[i].share()) }
+    Snapshot { cursor: s.cursor, pages }
+}
+
+pub fn Snapshot.release(move s: Snapshot) {
+    let Snapshot { pages, .. } = move s
+    Vec.drain_with(move pages) { move page => std.sync.Shared.release(move page) }
+}
+
+pub fn Snapshot.lookup(s: Snapshot, kind: str, key: str) -> Option<ReadModel> {
+    for i in 0..s.pages.len() {
+        let found: Option<ReadModel> = s.pages[i].with { rows: Vec<ReadModel> =>
+            for row in rows {
+                if row.kind == kind && row.key == key { return .Some(row.clone()) }
+            }
+            .None
+        }
+        if found.is_some() { return move found }
+    }
+    .None
+}
+
+pub fn Snapshot.records(s: Snapshot, kind: str) -> Vec<ReadModel> {
+    let result: Vec<ReadModel> = []
+    for i in 0..s.pages.len() {
+        let found: Vec<ReadModel> = s.pages[i].with { rows: Vec<ReadModel> =>
+            [row.clone() for row in rows if row.kind == kind]
+        }
+        result.append_move(move found)
+    }
+    move result
+}

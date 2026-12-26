@@ -1,0 +1,55 @@
+namespace raktar_store
+
+priv layer DenyWrites(denied: Vec<str>, home_blocked: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if (home_blocked && how is .CreateNew) || denied.contains(path) {
+            fail std.sys.IoError { path: path.clone(), kind: .Denied }
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "write checks list the home and all blocked files without touching their contents" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("preserved.db")?
+        let files: Vec<str> = [path.clone(), "${path}-wal", "${path}-shm", "${path}-journal"]
+        for file in files { std.sys.write_text(file, "keep")? }
+        provide { DenyWrites(files, true) } {
+            let session = Observe {}
+            let .Err(.UnwritablePaths(problem)) = try open(path, 1, mut session) else {
+                assert false
+                return
+            }
+            assert session.visits == 0
+            assert problem.paths.len() == 5
+            assert problem.message.contains(dir.path())
+            for file in files { assert problem.message.contains(file) }
+            assert problem.message.contains("writable")
+            assert !problem.message.contains("remove")
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == files.len()
+        for file in files { assert std.sys.Fs.read_text(file)? == "keep" }
+    }
+}
+
+test "a blocked journal prevents database creation and leaves no probe" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("refused.db")?
+        let sidecar = "${path}-journal"
+        std.sys.write_text(sidecar, "keep")?
+        provide { DenyWrites([sidecar.clone()], false) } {
+            let session = Observe {}
+            let result = try open(path, 1, mut session)
+            assert session.visits == 0
+            assert result is .Err(.UnwritablePaths(problem)) && problem.paths == [sidecar.clone()]
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(sidecar)? == "keep"
+    }
+}

@@ -1,5 +1,38 @@
 namespace raktar_view
 
+test "bare_host_names_with_ports_are_never_file_line_targets" {
+    for address in ["host.co.uk:8443", "sub.domain.tld:443", "host.domain:3000", "example.uk:80",
+        "sub.service.example:1", "Host.Co.UK:12", "server.local:9999", "host.xn--p1ai:8080"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, true) is .None
+        assert !(classify_link(address, false) is .File(_))
+    }
+}
+
+test "international_host_prefixes_do_not_open_a_file" {
+    for address in ["host.xn--p1ai/a.rs", "HOST.XN--P1AI/file.md", "api.xn--fiqs8s/doc.md:12",
+        "xn--bcher-kva.example/file.rs", "host.co.uk/a.rs", "host.co.uk./a.rs"] {
+        assert path_reference(address, .Inline, false) is .None
+        assert path_reference(address, .Markdown, false) is .None
+        assert !(classify_link(address, true) is .File(_))
+    }
+}
+
+test "file_lines_and_explicit_paths_survive_the_host_check" {
+    assert path_reference("main.rs:12", .Inline, false) == .Some(PathReference { path: "main.rs", line: .Some(12) })
+    assert path_reference("lib.test.rs:42", .Inline, false) == .Some(PathReference {
+        path: "lib.test.rs", line: .Some(42),
+    })
+    for path in ["./host.co.uk/a.rs", "../host.xn--p1ai/a.rs", "~/host.co.uk/a.rs", "/host.co.uk/a.rs",
+        "src.v2/file.rs", "C:\\host.co.uk\\lib.rs", "src/lib.test.rs", "src/host.co.uk"] {
+        assert path_reference(path, .Inline, true) == .Some(PathReference { path: path.clone() })
+    }
+    for text in ["index.test.ts:3", "app.config.blood:19", "docs.md:4", "main.py:22",
+        "./host.co.uk:8443", "README:8", "src/data.format:12", "lib.foo:2:3", "lib.foo#L7"] {
+        assert path_reference(text, .Inline, false) is .Some(_)
+    }
+}
+
 test "an_unlisted_domain_suffix_does_not_turn_a_host_into_a_folder" {
     for text in ["example.uk/a.rs", "host.museum/dir/notes.md", "www.example.co.uk:8443"] {
         assert path_reference(text, .Inline, false) is .None

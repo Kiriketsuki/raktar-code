@@ -67,6 +67,8 @@ Thread links use `raktar://thread/<environment>/<thread>`.
 Use `thread_address` to encode each identifier as one URL segment.
 Only a web link produces an external open intent.
 Use the server platform for file paths and the client platform for keyboard bindings.
+The parser treats a bare name and number as a file line when it recognizes the file extension.
+Use an explicit path such as `./host.co.uk/a.rs` when a folder name looks like a host.
 
 Keep one `WorkPanelState` per thread.
 Route each read reply to its thread and pass the generation from `PanelRead`.
@@ -82,6 +84,11 @@ A queue removal goes to the server even in a read-only session.
 Use `Environment.can_reset_settings` to show the local reset control.
 Show `RESET_SETTINGS_WARNING` and pass the confirmation to `Environment.reset_settings`.
 The reset requires both settings and provider permissions.
+
+Use `FailureDetails.summary` in the environment row and `FailureDetails.text` in its details.
+Copy `FailureDetails.copy` to include the environment name with the details.
+Pass only public error text to `ConnectionFailure.safe_message`.
+The view omits blank facts and text that could contain a session credential.
 
 Use `safe_text` for approval details and changed file names.
 Draw escape spans with a distinct style.

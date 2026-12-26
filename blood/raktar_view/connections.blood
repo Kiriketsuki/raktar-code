@@ -5,8 +5,40 @@ pub const DISCONNECT_DELAY_MS: i64 = 20_000
 
 @derive(Copy, Eq)
 pub enum FailureReason {
-    NoAnswer, Network, TimeLimit, SocketLimit, NoCredential, Expired, Revoked,
-    Rejected, Clock, WrongEnvironment, Incompatible, MissingScope, Unknown,
+    NoAnswer, Network, TimeLimit, ConnectionBreak, ServerError, SocketLimit,
+    NoCredential, Expired, Revoked, Rejected, Clock, WrongEnvironment, Incompatible, MissingScope, Unknown,
+}
+
+@derive(Copy, Eq)
+pub enum FailureClass { Temporary, Blocking, Unknown }
+
+pub fn FailureReason.classification(reason: FailureReason) -> FailureClass {
+    match reason {
+        .Network | .TimeLimit | .ConnectionBreak | .NoAnswer | .ServerError | .SocketLimit => .Temporary,
+        .NoCredential | .Expired | .Revoked | .Rejected | .Clock |
+            .MissingScope | .WrongEnvironment | .Incompatible => .Blocking,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn FailureReason.label(reason: FailureReason) -> str {
+    match reason {
+        .Network => "Network failure",
+        .TimeLimit => "Time limit",
+        .ConnectionBreak => "Connection break",
+        .NoAnswer => "No answer",
+        .ServerError => "Server error",
+        .SocketLimit => "Connection limit",
+        .NoCredential => "No credential",
+        .Expired => "Expired session",
+        .Revoked => "Revoked session",
+        .Rejected => "Rejected credential",
+        .Clock => "Clock difference",
+        .MissingScope => "Missing scope",
+        .WrongEnvironment => "Environment mismatch",
+        .Incompatible => "Versions do not fit",
+        .Unknown => "Unknown failure",
+    }
 }
 
 pub fn failure_help(reason: FailureReason, local: bool) -> str {
@@ -15,16 +47,17 @@ pub fn failure_help(reason: FailureReason, local: bool) -> str {
             if local { return "Start the app again." }
             "Get a new invitation and connect again."
         },
-        .NoAnswer => "Check the address and network. Check that the server runs on the other machine.",
+        .ConnectionBreak => "The app will reconnect.",
+        .NoAnswer => "The app will retry. Check the address and network. Check that the server runs on the other machine.",
         .Clock => "Check the clocks on both machines. Correct the time and retry.",
-        .SocketLimit => "Close an unused connection and retry.",
+        .SocketLimit => "The app will retry. Close an unused connection to free a place.",
         .Incompatible => "Update the app and the server to compatible versions.",
         .WrongEnvironment => {
             if local { return "Another environment answers at the local address. Start the app again." }
             "This route leads to another environment. Remove the route or environment entry and add it again."
         },
         .MissingScope => "Request an invitation that grants access to read the environment.",
-        .Network | .TimeLimit => "Check the network and retry.",
+        .Network | .TimeLimit | .ServerError => "The app will retry.",
         .Unknown => "Check the connection details and retry.",
     }
 }
@@ -90,22 +123,66 @@ pub struct FailureDetails {
     pub reason: FailureReason,
     pub retry_seconds: Option<i64>,
     pub attempt: u64,
+    pub summary: str,
+    pub text: str,
     pub copy: str,
 }
 
+// A session credential encodes 32 bytes without padding.
+priv const SESSION_CREDENTIAL_LENGTH: u64 = 43
+
+priv fn failure_fact(value: str) -> Option<str> {
+    let text = raktar_messages.trim_text(value)
+    if text.is_empty() { return .None }
+    let lower = std.text.lower(value)
+    for field in ["authorization:", "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
+        if lower.contains(field) { return .None }
+    }
+    let length: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' {
+            length += 1
+            if length >= SESSION_CREDENTIAL_LENGTH { return .None }
+        } else { length = 0 }
+    }
+    .Some(text)
+}
+
+priv fn failure_metadata(failure: ConnectionFailure, mut lines: Vec<str>) -> () {
+    if failure.app_version is .Some(raw) && failure_fact(raw) is .Some(version) {
+        lines.push("App version $version")
+    }
+    if failure.server_version is .Some(raw) && failure_fact(raw) is .Some(version) {
+        lines.push("Server version $version")
+    }
+    if failure.safe_message is .Some(raw) && failure_fact(raw) is .Some(message) {
+        lines.push(message.clone())
+    }
+}
+
 pub fn failure_details(machine: Environment, failure: ConnectionFailure, now: i64) -> FailureDetails {
-    let lines: Vec<str> = [machine.display_name.clone(), failure_help(failure.reason, machine.local)]
+    let reason = failure.reason
+    let cause = reason.label()
+    let summary: Vec<str> = [cause.clone()]
+    let lines: Vec<str> = [failure_help(reason, machine.local), cause]
     let attempt = machine.failed_attempts
     let seconds: Option<i64> = .None
     if failure.http_status is .Some(status) { lines.push("HTTP $status") }
-    if attempt > 0 { lines.push("Attempt $attempt") }
-    if failure.retry_at is .Some(at) {
-        let left = std.num.max(0i64, at.saturating_sub(now))
-        seconds = .Some(left.saturating_add(SECOND_MS - 1) / SECOND_MS)
+    if attempt > 0 {
+        lines.push("Attempt $attempt")
+        summary.push("Attempt $attempt")
+    }
+    if reason.classification() is .Temporary && failure.retry_at is .Some(at) && at > now {
+        let left = at.saturating_sub(now)
+        let delay = 1 + (left - 1) / SECOND_MS
+        seconds = .Some(delay)
+        summary.push("Retry in $delay s")
         lines.push("Next attempt $at")
     }
-    if failure.app_version is .Some(version) { lines.push("App version $version") }
-    if failure.server_version is .Some(version) { lines.push("Server version $version") }
-    if failure.safe_message is .Some(message) { lines.push(message.clone()) }
-    FailureDetails { reason: failure.reason, retry_seconds: seconds, attempt, copy: std.text.join(lines, "\n") }
+    failure_metadata(failure, mut lines)
+    let text = std.text.join(lines, "\n")
+    let name = failure_fact(machine.display_name) ?? "Environment"
+    let copy = "$name\n$text"
+    FailureDetails { reason, retry_seconds: seconds, attempt, summary: std.text.join(summary, " / "), text, copy }
 }

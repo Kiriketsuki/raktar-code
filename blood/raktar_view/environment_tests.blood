@@ -1,5 +1,40 @@
 namespace raktar_view
 
+test "copied_details_omit_blank_facts_and_do_not_echo_credential_fields" {
+    let machine = test_environment("far")
+    let failure = ConnectionFailure { reason: .Rejected, app_version: .Some(" "), server_version: .Some("") }
+    for sample in ["Authorization:", "SESSION_TOKEN=", "Bearer ", std.text.repeat("-", 44)] {
+        failure.safe_message = .Some(sample.clone())
+        let details = failure_details(machine, failure, 1)
+        assert !details.copy.contains(sample) && !details.copy.contains("version")
+    }
+    failure.safe_message = .Some("Request refused")
+    assert failure_details(machine, failure, 1).copy.contains("Request refused")
+}
+
+test "a_copy_distinguishes_revocation_from_expiry_without_server_text" {
+    let machine = test_environment("far")
+    let revoked = failure_details(machine, ConnectionFailure { reason: .Revoked }, 1)
+    let expired = failure_details(machine, ConnectionFailure { reason: .Expired }, 1)
+    assert revoked.copy != expired.copy
+    assert revoked.copy.contains("Revoked session") && expired.copy.contains("Expired session")
+}
+
+test "copied_failure_facts_follow_the_environment_name_and_advice" {
+    let machine = test_environment("far")
+    machine.failed_attempts = 3
+    let failure = ConnectionFailure {
+        reason: .NoAnswer, http_status: .Some(503), retry_at: .Some(4_001),
+        app_version: .Some("1.0"), server_version: .Some("1.1"), safe_message: .Some("Unavailable"),
+    }
+    let result = failure_details(machine, failure, 3_000)
+    let expected: Vec<str> = [
+        machine.display_name.clone(), failure_help(.NoAnswer, false), "No answer", "HTTP 503",
+        "Attempt 3", "Next attempt 4001", "App version 1.0", "Server version 1.1", "Unavailable",
+    ]
+    assert result.copy == std.text.join(expected, "\n")
+}
+
 test "failure_advice_and_the_retry_control_are_independent" {
     let timing = ConnectionTiming { disconnected_at: 0, selected_at: 0, now: 0 }
     for id in ["local", "far"] {

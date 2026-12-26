@@ -64,26 +64,37 @@ priv fn version_name(value: str) -> bool {
     true
 }
 
-priv fn looks_like_host(value: str, prefix: bool) -> bool {
-    let name = std.text.lower(value)
+priv fn file_suffix(suffix: str) -> bool {
+    // A bare file with a line number can have the same form as a host with a port.
+    for known in ["blood", "rs", "go", "c", "h", "cc", "cpp", "hpp", "cs", "java", "kt", "swift", "zig",
+        "py", "pyi", "rb", "php", "lua", "sh", "ps1", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte",
+        "html", "css", "scss", "md", "mdx", "txt", "log", "sql", "json", "toml", "yaml", "yml", "xml", "ini"] {
+        if suffix == known { return true }
+    }
+    false
+}
+
+priv fn host_prefix(path: str) -> bool {
+    if drive_path(path) || relative_path(path) || path.starts_with("~/") { return false }
+    let end = for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' || b == ':' || b == '#' { break i }
+    } else { path.len() }
+    if end == 0 || end == path.len() { return false }
+    let name = std.text.lower(path[0..end])
+    if name.ends_with(".") { name = name[0..name.len() - 1].clone() }
     if name == "localhost" || name.starts_with("[") || name.starts_with("www.") || version_name(name) {
         return true
     }
-    if prefix {
-        if !name.contains(".") || !valid_host(name) { return false }
-        let labels = name.split(".")
-        if labels.len() > 2 { return true }
-        let suffix = labels[labels.len() - 1]
-        for c in suffix.chars() {
-            if !std.text.is_alphabetic(c) { return false }
-        }
-        return true
+    if !name.contains(".") || !valid_host(name) { return false }
+    let labels = name.split(".")
+    let suffix = labels[labels.len() - 1]
+    if suffix.starts_with("xn--") { return true }
+    for c in suffix.chars() {
+        if !std.text.is_alphabetic(c) { return false }
     }
-    // Without a slash, a line target can follow an ordinary file name such as main.rs.
-    for ending in [".com", ".org", ".net", ".edu", ".io", ".dev", ".local", ".test", ".invalid", ".co", ".app"] {
-        if name.ends_with(ending) { return true }
-    }
-    false
+    if path.byte(end) == '/' || path.byte(end) == '\\' { return true }
+    return path.byte(end) == ':' && decimal(path[end + 1..path.len()]) && !file_suffix(suffix)
 }
 
 priv fn known_folder(folder: str) -> bool {
@@ -129,8 +140,6 @@ priv fn allowed_path(reference: PathReference, source: ReferenceSource, windows:
     let name = parts[parts.len() - 1]
     if version_name(name) || path == "~" || path == "~/" || path == "./" || path == "../" ||
         path == "/" || (drive && path.len() == 3) { return false }
-    if parts.len() == 1 && reference.line.is_some() && looks_like_host(name, false) { return false }
-    if parts.len() > 1 && looks_like_host(parts[0], true) { return false }
     let known = path.starts_with("/") && parts.len() > 2 && known_folder(parts[1])
     if source is .Plain { return (known || drive) && (filename(name) || reference.line.is_some()) }
     if drive || path.starts_with("~/") || relative_path(path) { return true }
@@ -155,6 +164,7 @@ pub fn path_reference(value: str, source: ReferenceSource, windows: bool) -> Opt
             path = path[1..path.len()].clone()
         }
     }
+    if host_prefix(path) { return .None }
     let .Some(reference) = split_target(path) else { return .None }
     if allowed_path(reference, source, windows) { return .Some(reference) }
     if file && path.starts_with("/") && path.len() > 1 && !path.contains("?") &&

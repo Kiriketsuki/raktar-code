@@ -86,23 +86,36 @@ priv fn owns_run(runs: Vec<raktar_messages.RunRecord>, thread: str, run: str) ->
     false
 }
 
+priv fn run_index(runs: Vec<raktar_messages.RunRecord>) -> Map<str, u64> {
+    let index = Map.new<str, u64>()
+    for i in 0..runs.len() { index.insert(runs[i].run_id.clone(), i) }
+    move index
+}
+
+priv fn checked_view(move view: Projections) -> Projections fails { QueryError } {
+    let by_id = run_index(view.runs)
+    for item in view.items {
+        let .Some(id) = item.run_id else { continue }
+        let owner = by_id.lookup(id) ?? fail QueryError.InvalidRecord
+        if view.runs[owner].thread_id != item.thread_id { fail .InvalidRecord }
+    }
+    move view
+}
+
 pub fn read_snapshot(snapshot: raktar_store.Snapshot) -> Projections fails { QueryError } {
     validate_cursor(snapshot.cursor)?
     let view = Projections { cursor: snapshot.cursor }
     for kind in kinds() {
         collect_rows(mut view, kind, snapshot.records(std.Name.name(kind)))?
     }
-    move view
+    checked_view(move view)?
 }
 
 pub fn read_store<S: ?Discard + StoreReader>(mut store: S) -> Projections fails { QueryError } {
-    let view = Projections { cursor: read_position(mut store)? }
-    for kind in kinds() {
-        let reply = request(mut store, .Models(std.Name.name(kind).clone()))?
-        let .Models(rows) = move reply else { fail .UnexpectedReply }
-        collect_rows(mut view, kind, move rows)?
+    let stable = stable_rows(mut store, .None)?
+    let view = Projections { cursor: stable.cursor }
+    for group in move stable.groups {
+        collect_rows(mut view, group.kind, move group.rows)?
     }
-    // A project commit can change the generation without moving the projection position.
-    if view.cursor != read_position(mut store)? { fail .ChangedGeneration }
-    move view
+    checked_view(move view)?
 }

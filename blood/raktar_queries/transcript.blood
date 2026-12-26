@@ -112,7 +112,7 @@ pub fn show_thread(view: Projections, caller: Caller, options: Transcript) -> Co
     validate_options(options)?
     let environment = call_id(caller.environment_id)?
     let thread = active_thread(view, options.thread_id)?
-    let source = timeline(view, thread.thread_id)
+    let source = timeline(view, thread.thread_id)?
     let page = TranscriptPage {
         thread: thread_detail(view, environment, thread, source),
         runs: run_entries(source, run_cap(options, source.entries.len())),

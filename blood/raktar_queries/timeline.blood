@@ -44,15 +44,40 @@ priv fn starts_run(item: raktar_messages.ActivityItemRecord, run: raktar_message
 }
 
 priv fn visible_entry(item: raktar_messages.ActivityItemRecord, index: u64,
-    runs: Vec<raktar_messages.RunRecord>, by_id: Map<str, u64>) -> Option<Entry> {
-    if item.run_id is .Some(id) && by_id.lookup(id) is .Some(i) {
-        let run = runs[i]
-        if run.status == .Queued { return .None }
-        let start = starts_run(item, run)
-        if run.status == .Cancelled && run.started_at.is_none() && start != .None { return .None }
-        return .Some(Entry { index, run: .Some(i), start })
+    runs: Vec<raktar_messages.RunRecord>, by_id: Map<str, u64>) -> Option<Entry> fails { QueryError } {
+    let .Some(id) = item.run_id else {
+        return .Some(Entry { index, run: .None, start: .None })
     }
-    .Some(Entry { index, run: .None, start: .None })
+    let i = by_id.lookup(id) ?? fail QueryError.InvalidRecord
+    let run = runs[i]
+    if run.status == .Queued { return .None }
+    let start = starts_run(item, run)
+    if run.status == .Cancelled && run.started_at.is_none() && start != .None { return .None }
+    .Some(Entry { index, run: .Some(i), start })
+}
+
+// A reply outside the requested page can suppress a blank response in the same run.
+priv fn filter_responses(items: Vec<raktar_messages.ActivityItemRecord>, move entries: Vec<Entry>) -> Vec<Entry> {
+    let answered = Set.new<u64>()
+    let blanks = Set.new<u64>()
+    for entry in entries {
+        let .Some(run) = entry.run else { continue }
+        let item = items[entry.index]
+        if item.item_type != .Message || item.body.role != .Some(.Assistant) { continue }
+        if item.body.streaming == .Some(true) ||
+            (item.body.text is .Some(text) && !raktar_messages.trim_text(text).is_empty()) {
+            let _ = answered.insert(run)
+        } else if item.status == .Completed {
+            let _ = blanks.insert(entry.index)
+        }
+    }
+    if blanks.is_empty() || answered.is_empty() { return move entries }
+    let visible: Vec<Entry> = []
+    for entry in entries {
+        if entry.run is .Some(run) && answered.contains(run) && blanks.contains(entry.index) { continue }
+        visible.push(entry)
+    }
+    move visible
 }
 
 // A late item stays in its run. Free-standing notices retain their timeline positions.
@@ -75,17 +100,17 @@ priv fn order_entries(mut entries: Vec<Entry>, items: Vec<raktar_messages.Activi
     }
 }
 
-priv fn timeline(view: Projections, id: str) -> Timeline {
+priv fn timeline(view: Projections, id: str) -> Timeline fails { QueryError } {
     let runs = thread_runs(view, id)
-    let by_id = Map.new<str, u64>()
-    for i in 0..runs.len() { by_id.insert(runs[i].run_id.clone(), i) }
+    let by_id = run_index(runs)
     let entries: Vec<Entry> = []
     for i in 0..view.items.len() {
         if view.items[i].thread_id != id { continue }
-        if visible_entry(view.items[i], i, runs, by_id) is .Some(entry) { entries.push(entry) }
+        if visible_entry(view.items[i], i, runs, by_id)? is .Some(entry) { entries.push(entry) }
     }
-    order_entries(mut entries, view.items)
-    Timeline { runs, entries }
+    let visible = filter_responses(view.items, move entries)
+    order_entries(mut visible, view.items)
+    Timeline { runs, entries: visible }
 }
 
 pub struct ThreadSnapshot {
@@ -102,7 +127,7 @@ pub struct ThreadSnapshot {
 
 pub fn read_thread_snapshot(view: Projections, thread_id: str) -> ThreadSnapshot fails { QueryError } {
     let thread = thread_record(view, thread_id)?
-    let source = timeline(view, thread.thread_id)
+    let source = timeline(view, thread.thread_id)?
     let page = history_page(view, source.entries, source.entries.len(), FIRST_PAGE)
     let ids = Set.new<str>()
     for run in source.runs { let _ = ids.insert(run.run_id.clone()) }

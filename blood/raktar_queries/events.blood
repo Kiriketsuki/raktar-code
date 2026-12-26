@@ -106,13 +106,16 @@ priv fn check_order(page: raktar_store.EventPage) fails { QueryError } {
     }
 }
 
-priv fn decode_into(mut batch: EventBatch, row: raktar_store.Event, text: str, mode: ReadMode)
-    fails { QueryError } {
-    let event = try {
+priv fn decode_envelope(text: str) -> raktar_messages.EventEnvelope fails { QueryError } {
+    try {
         raktar_messages.decode_event(text)?
     } catch {
         cause => fail QueryError.Codec(cause),
     }
+}
+
+priv fn append_event(mut batch: EventBatch, row: raktar_store.Event, move event: raktar_messages.EventEnvelope,
+    mode: ReadMode) fails { QueryError } {
     batch.scanned_to = row.seq
     if event.payload.is_unknown() {
         if mode == .Client {
@@ -127,7 +130,7 @@ priv fn decode_into(mut batch: EventBatch, row: raktar_store.Event, text: str, m
 pub fn decode_events(page: raktar_store.EventPage, mode: ReadMode) -> EventBatch fails { QueryError } {
     check_order(page)?
     let batch = EventBatch { latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary }
-    for row in page.events { decode_into(mut batch, row, envelope_text(row)?, mode)? }
+    for row in page.events { append_event(mut batch, row, decode_envelope(envelope_text(row)?)?, mode)? }
     move batch
 }
 

@@ -22,7 +22,7 @@ impl raktar_store.Session for Published {
         assert view.cursor == held.cursor
         if view.cursor.generation > 0 {
             let scoped = try snapshot_thread(held, "t")
-            assert scoped is .Ok(one) && one.items == view.items && one.cursor == held.cursor
+            assert scoped is .Ok(one) && one.items == view.items && one.runs == view.runs && one.cursor == held.cursor
         }
         s.views.push(move view)
     }
@@ -53,8 +53,8 @@ priv fn seed_thread() -> raktar_store.Request fails { raktar_messages.CodecError
     .Commit(raktar_store.Commit {
         command, events: [created], changes: [
             .Upsert(stored(.Thread(topic("t")), "t", 0)?),
-            .Upsert(stored(.Run(run_row(1)), "r1", 1)?),
-            .Upsert(stored(.ActivityItem(message(1, 1)), "i1", 1)?),
+            .Upsert(indexed(.Run(run_row(1)), "r1")?),
+            .Upsert(indexed(.ActivityItem(message(1, 1)), "i1")?),
         ],
     })
 }
@@ -70,6 +70,27 @@ priv fn seed_project() -> raktar_store.Request fails { raktar_messages.CodecErro
     .Commit(raktar_store.Commit {
         command, events: [created], changes: [.Upsert(stored(.Project(project("p")), "p", 0)?)],
     })
+}
+
+test "the thread index yields the same run and item as a published snapshot" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-index")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let state = Published { requests: [
+            seed_thread()?,
+            .ThreadModels { kind: "run", thread: "t" },
+            .ThreadModels { kind: "activity_item", thread: "t" },
+        ] }
+        raktar_store.open(dir.join("fixture.db")?, 1, mut state)?
+        let .Models(runs) = state.replies[1] else { fail QueryError.UnexpectedReply }
+        let .Models(items) = state.replies[2] else { fail QueryError.UnexpectedReply }
+        assert runs.len() == 1 && items.len() == 1
+        let store = TestStore { rows: [
+            stored(.Thread(topic("t")), "t", 0)?, runs[0].clone(), items[0].clone(),
+        ] }
+        let view = store_thread(mut store, "t")?
+        assert view.runs == state.views[1].runs && view.items == state.views[1].items
+    }
 }
 
 test "published snapshots keep the committed positions through a project change and a reopen" {

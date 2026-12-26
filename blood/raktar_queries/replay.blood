@@ -23,6 +23,9 @@ priv fn window(target: ReplayTarget) -> Window {
 priv fn has_gap(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> bool {
     // Thread sequences can skip changes on other streams. Their own positions are consecutive.
     if target is .Catalog { return page.latest_sequence - after_seq != page.events.len().to_i64() }
+    if page.events.is_empty() { return false }
+    let first = page.events[0].stream_position
+    if first <= 0 || first - 1 > after_seq { return true }
     for i in 1..page.events.len() {
         let current = page.events[i].stream_position
         if current <= 0 || current - 1 != page.events[i - 1].stream_position { return true }
@@ -47,8 +50,16 @@ priv fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_se
         if row.payload.len() > remaining { return .FreshSnapshot }
         let text = envelope_text(row)?
         if text.len() > remaining { return .FreshSnapshot }
-        remaining -= text.len()
-        decode_into(mut batch, row, text, .Client)?
+        let event = decode_envelope(text)?
+        // An older payload can gain default fields when the codec writes it again.
+        let encoded = try {
+            raktar_messages.encode_event(event)?.len()
+        } catch {
+            cause => fail QueryError.Codec(cause),
+        }
+        if encoded > remaining { return .FreshSnapshot }
+        remaining -= std.num.max(text.len(), encoded)
+        append_event(mut batch, row, move event, .Client)?
     }
     .Updates(move batch)
 }

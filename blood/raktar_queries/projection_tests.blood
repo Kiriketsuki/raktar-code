@@ -18,7 +18,7 @@ impl StoreReader for TestStore {
             .Cursor => {
                 s.cursors += 1
                 let cursor = position()
-                if s.changed && s.cursors > 1 { cursor.generation += 1 }
+                if s.changed { cursor.generation += (s.cursors - 1).to_i64() }
                 .Cursor(cursor)
             },
             .Models(kind) => .Models([r.clone() for r in s.rows if r.kind == kind]),
@@ -102,9 +102,10 @@ test "settings keep keyboard order and expose stored problems and provider confi
     assert view.providers.len() == 1 && view.providers[0].provider_id == "local"
 }
 
-test "a changed generation invalidates the whole read even when event positions match" {
+test "continuous generation changes stop a full read even when event positions match" {
     let store = TestStore { changed: true }
     assert (try read_store(mut store)) is .Err(.ChangedGeneration)
+    assert store.cursors == 6
     store.busy = true
     assert (try read_store(mut store)) is .Err(.Store(.Busy))
 }
@@ -147,4 +148,5 @@ test "a scoped store read does not decode unrelated records and rejects a mixed 
     store.changed = true
     store.cursors = 0
     assert (try store_thread(mut store, "t")) is .Err(.ChangedGeneration)
+    assert store.cursors == 6
 }

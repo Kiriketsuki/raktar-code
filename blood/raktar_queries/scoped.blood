@@ -67,18 +67,15 @@ pub fn snapshot_thread(snapshot: raktar_store.Snapshot, thread_id: str) -> Proje
     for kind in thread_kinds() {
         thread_rows(mut view, kind, id, snapshot.records(std.Name.name(kind)))?
     }
-    move view
+    checked_view(move view)?
 }
 
 pub fn store_thread<S: ?Discard + StoreReader>(mut store: S, thread_id: str) -> Projections fails { QueryError } {
     let id = id_value(thread_id)?
-    let cursor = read_position(mut store)?
-    let view = thread_view(cursor, store_value(mut store, .Thread, id)?)?
-    for kind in thread_kinds() {
-        let reply = request(mut store, .ThreadModels { kind: std.Name.name(kind).clone(), thread: id.clone() })?
-        let .Models(rows) = move reply else { fail .UnexpectedReply }
-        thread_rows(mut view, kind, id, move rows)?
+    let stable = stable_rows(mut store, .Some(id.clone()))?
+    let view = thread_view(stable.cursor, move stable.thread)?
+    for group in move stable.groups {
+        thread_rows(mut view, group.kind, id, move group.rows)?
     }
-    if cursor != read_position(mut store)? { fail .ChangedGeneration }
-    move view
+    checked_view(move view)?
 }

@@ -121,7 +121,7 @@ pub fn show_threads(view: Projections, caller: Caller, filter: ThreadFilter) -> 
     let end = at + std.num.min(matches.len() - at, std.num.min(filter.limit, MAX_ROWS))
     while at < end {
         let t = view.threads[matches[at]]
-        page.threads.push(thread_entry(view, environment, t, timeline(view, t.thread_id)))
+        page.threads.push(thread_entry(view, environment, t, timeline(view, t.thread_id)?))
         at += 1
         page.next_cursor = if at < matches.len() { .Some(at) } else { .None }
         if page.threads.len() > 1 && std.json.encode(page).len() > REPLY_BYTES {

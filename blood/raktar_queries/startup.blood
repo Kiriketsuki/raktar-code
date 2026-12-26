@@ -50,7 +50,7 @@ pub fn startup_events(page: raktar_store.EventPage) -> EventBatch fails { QueryE
     for index in keep {
         let row = page.events[index]
         let mode: ReadMode = if raktar_messages.is_setting_event(row.event_type) { .Client } else { .Internal }
-        decode_into(mut batch, row, envelope_text(row)?, mode)?
+        append_event(mut batch, row, decode_envelope(envelope_text(row)?)?, mode)?
     }
     move batch
 }

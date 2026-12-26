@@ -8,7 +8,9 @@ Use `snapshot_thread` to read one thread and its records.
 For a queued read, implement `StoreReader.read` with the store request queue.
 Use `read_store` for a complete view or `store_thread` for one thread.
 Both calls compare the full cursor before and after the read.
-On `ChangedGeneration`, repeat the read or use a published snapshot.
+They check ownership only after both cursors match.
+If the cursor changes on all three attempts, the call returns `ChangedGeneration`.
+Use a published snapshot or repeat the read.
 
 The store dependency requires the clock, file and standard stream grants.
 The query functions use no host operations.
@@ -18,7 +20,10 @@ The query functions use no host operations.
 Use the snake case name of each record kind as the store kind.
 For example, an activity item uses `activity_item` and its item ID.
 Store the record text from `raktar_messages.encode_record`.
-Set the thread index on runs, attempts, items and requests for scoped queue reads.
+Set `ReadModel.thread_id` to the same thread ID on each run, attempt, item and request.
+For example, store run `r1` and its item `i1` with the thread index `t` on both rows.
+A scoped read selects both rows through that index.
+An item that names a missing run or a run in another thread causes `InvalidRecord`.
 Use the saved place for the order of keyboard bindings.
 
 Use `lookup_snapshot` or `lookup_store` for a single record.
@@ -39,6 +44,9 @@ It returns active projects, active threads and the newest 25 retired threads wit
 The retirement time sets the cutoff.
 The latest activity time uses user messages and run times before the thread update time.
 
+History, transcripts and visible counts exclude items from queued runs.
+A completed blank response stays visible unless another response in its run has text or still grows.
+
 Call `read_thread_snapshot` for the first page and its related records.
 Pass its `older_page_token` to `read_thread_history`.
 For each later page pass `next_cursor` until it is absent.
@@ -57,6 +65,8 @@ Use `scanned_to` to advance past skipped events.
 Internal reads reject unknown events outside settings.
 Pass the complete startup range to `startup_events` to select the last saved values.
 Use `read_replay` for a bounded resume.
+Replay counts the larger of each stored envelope and its encoded form.
+Thread replay from zero requires the first stream position to be one.
 On `FreshSnapshot`, discard the replay and read a new snapshot.
 
 ## Lists and transcripts

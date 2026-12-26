@@ -96,7 +96,7 @@ priv fn history_page(view: Projections, entries: Vec<Entry>, end: u64, bounds: B
 pub fn read_thread_history(view: Projections, thread_id: str, cursor: Option<str>) -> HistoryPage
     fails { QueryError } {
     let thread = thread_record(view, thread_id)?
-    let source = timeline(view, thread.thread_id)
+    let source = timeline(view, thread.thread_id)?
     if cursor is .Some(text) {
         let end = older_end(view, source.entries, thread.thread_id, text)?
         return history_page(view, source.entries, end, OLDER_PAGE)

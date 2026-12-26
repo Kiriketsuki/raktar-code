@@ -1,0 +1,217 @@
+namespace raktar_checks
+
+const READ_REQUEST: str = "read kind in request under ask-first"
+const LIVE_SESSION: str = "live-case"
+const MARKED_CALL_LIMIT: u64 = 4096
+
+priv struct LiveScript {
+    name: str,
+    mode: str,
+    replies: Vec<PeerObservation>,
+    steps: Vec<str> = ["begin", "request", "end"],
+    copies: u64 = 0,
+}
+
+// These observations come from the rules. Only the driver reads the outcome and card in the case file.
+priv fn live_scripts() -> Vec<LiveScript> {
+    let scripts: Vec<LiveScript> = [
+        LiveScript { name: READ_REQUEST, mode: "ask-first", replies: [.Pass] },
+        LiveScript { name: "unrestricted command", mode: "unrestricted", replies: [.Pass] },
+        LiveScript { name: "request with no session id and kind read", mode: "accept-edits", replies: [.Error] },
+        LiveScript { name: "link inside leads inside", mode: "accept-edits", replies: [.Pass] },
+        LiveScript { name: "link inside leads outside", mode: "accept-edits", replies: [.Card(.Title("Edit"))] },
+        LiveScript { name: "path through a file", mode: "accept-edits", replies: [.Card(.Title("Edit"))] },
+        LiveScript {
+            name: "execute kind in request under routine-actions", mode: "routine-actions", replies: [.Card(.Title("Tool call"))],
+        },
+        LiveScript {
+            name: "command as list of texts", mode: "ask-first", replies: [.Card(.Command("git diff --stat"))],
+        },
+        LiveScript {
+            name: "earlier request title with empty card", mode: "ask-first",
+            replies: [.Card(.Title("Run tests")), .Card(.Empty)], steps: ["begin", "request", "request", "end"],
+        },
+        LiveScript {
+            name: "request in after block", mode: "accept-edits", replies: [.Cancelled, .Pass],
+            steps: ["begin", "update", "end", "request", "begin", "request", "end"],
+        },
+        LiveScript {
+            name: "4096 marked calls then good edit", mode: "accept-edits", replies: [.Pass], copies: MARKED_CALL_LIMIT,
+            steps: ["begin", "update", "update", "request", "end"],
+        },
+        LiveScript {
+            name: "4097 marked calls then good edit", mode: "accept-edits", replies: [.Card(.Title("Edit"))],
+            copies: MARKED_CALL_LIMIT + 1, steps: ["begin", "update", "update", "request", "end"],
+        },
+    ]
+    if std.os.target() is .Windows {
+        scripts.push(LiveScript { name: "uppercase inside path on windows", mode: "accept-edits", replies: [.Pass] })
+    } else {
+        scripts.push(LiveScript { name: "absolute colon on unix", mode: "accept-edits", replies: [.Pass] })
+    }
+    scripts
+}
+
+priv fn live_case(cases: Vec<ApprovalCase>, name: str) -> ApprovalCase fails { NotFound } {
+    let .Some(item) = cases.find({ candidate => candidate.name == name }) else { fail NotFound {} }
+    item
+}
+
+priv fn check_live_project(name: str, path: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert std.sys.Fs.lstat(path)?.kind is .Dir
+    match name {
+        "link inside leads inside" => {
+            assert std.sys.Fs.lstat("$path/real")?.kind is .Dir
+            assert std.sys.Fs.lstat("$path/real/a.txt")?.kind is .File
+            assert std.sys.Fs.lstat("$path/link")?.kind is .Symlink
+            assert std.sys.Fs.resolve("$path/link/a.txt")? == std.sys.Fs.resolve("$path/real/a.txt")?
+        },
+        "link inside leads outside" => {
+            assert std.sys.Fs.lstat("$path/out")?.kind is .Symlink
+            assert std.sys.Fs.stat("$path/out/a.txt")?.kind is .File
+        },
+        "path through a file" => assert std.sys.Fs.lstat("$path/f.txt")?.kind is .File,
+        "uppercase inside path on windows" => assert std.sys.Fs.lstat("$path/a.txt")?.kind is .File,
+        _ => (),
+    }
+}
+
+priv struct LiveTrace {
+    project: str = "",
+    steps: Vec<str> = [],
+    replies: u64 = 0,
+    cards: u64 = 0,
+    copies: u64 = 0,
+}
+
+priv fn observe_send(script: LiveScript, mut trace: LiveTrace, method: str, params: str) -> PeerObservation
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
+    let input = std.json.Value.parse(params)?
+    if script.name != "request with no session id and kind read" {
+        assert input.get("sessionId")?.as_str() == .Some(LIVE_SESSION)
+    }
+    if method == UPDATE_METHOD {
+        if trace.copies < script.copies {
+            trace.copies += 1
+            let update = input.get("update")?
+            assert update.get("toolCallId")?.as_str() == .Some("${trace.copies}")
+            let location = update.get("locations")?.at(0)?.get("path")?
+            assert location.as_str() == .Some("${trace.project}/a.txt")
+        } else {
+            trace.steps.push("update")
+        }
+        return .Quiet
+    }
+    assert method == PERMISSION_METHOD
+    trace.steps.push("request")
+    assert trace.replies < script.replies.len()
+    let observed = script.replies[trace.replies].clone()
+    trace.replies += 1
+    observed
+}
+
+priv fn check_live_trace(script: LiveScript, trace: LiveTrace) needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError } {
+    assert trace.steps == script.steps
+    assert trace.copies == script.copies
+    assert trace.replies == script.replies.len()
+    let cards: u64 = 0
+    for reply in script.replies {
+        if reply is .Card(_) { cards += 1 }
+    }
+    assert trace.cards == cards
+    assert !trace.project.is_empty() && !std.sys.Fs.exists(trace.project)?
+}
+
+priv fn observe_step(script: LiveScript, mut trace: LiveTrace, step: PeerStep) -> PeerObservation
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    match step {
+        .Begin { mode, session, project, .. } => {
+            assert mode == script.mode && session == LIVE_SESSION
+            check_live_project(script.name, project)?
+            if !trace.project.is_empty() { assert project == trace.project }
+            trace.project = project.clone()
+            trace.steps.push("begin")
+        },
+        .Send { method, params } => return observe_send(script, mut trace, method, params)?,
+        .Approve => trace.cards += 1,
+        .End(_) => trace.steps.push("end"),
+    }
+    .Quiet
+}
+
+@timeout(secs: 60)
+test "approval live scripts check independent observations against staged cases on this host" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cases = load_approvals(".")?
+        let skipped: Vec<SkippedLinkCase> = []
+        for script in live_scripts() {
+            let item = live_case(cases, script.name)?
+            assert applies_to_host(item.system)
+            let trace = LiveTrace {}
+            let result = run_approval_case(item, LIVE_SESSION) { step =>
+                observe_step(script, mut trace, step)?
+            } catch {
+                ReplayError.Outcome { at, expected, actual } => {
+                    std.r#test.fail_msg("Outcome mismatch in ${at.name} at turn ${at.turn}. Expected $expected and got $actual.")
+                    return
+                },
+                ReplayError.CardText { at, .. } => {
+                    std.r#test.fail_msg("Card text mismatch in ${at.name} at turn ${at.turn}.")
+                    return
+                },
+                _ => ?,
+            }
+            match result {
+                .Ran => check_live_trace(script, trace)?,
+                .Skipped(record) => {
+                    assert item.make.any({ entry => entry.kind is .Link })
+                    assert record.name == script.name && !record.reason.trim().is_empty()
+                    skipped.push(record.clone())
+                },
+                .OtherSystem(_) => std.r#test.fail_msg("An applicable script did not run."),
+            }
+        }
+        report_link_skips(skipped)
+    }
+}
+
+test "approval live replay reports the exact position of a changed permission expectation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let item = live_case(load_approvals(".")?, READ_REQUEST)?
+        item.turns[0].messages[0].expect = .Error
+        let project = ""
+        let mismatch = try {
+            let status = run_approval_case(item, LIVE_SESSION) { step =>
+                if step is .Begin { project: path, .. } { project = path.clone() }
+                if step is .Send { .. } { PeerObservation.Pass } else { PeerObservation.Quiet }
+            }?
+            std.r#test.fail_msg("Accepted a changed outcome. ${std.text.show(status)}")
+            false
+        } catch {
+            ReplayError.Outcome { at, expected: .Error, actual: .Pass } => at.name == READ_REQUEST
+                && at.turn == 1 && at.message == 1 && at.copy == 1 && !at.after,
+            _ => ?,
+        }
+        assert mismatch
+        assert !project.is_empty() && !std.sys.Fs.exists(project)?
+    }
+}
+
+test "approval live replay rejects a command card that was altered in the case" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let item = live_case(load_approvals(".")?, "command as list of texts")?
+        item.turns[0].messages[0].card = .Some(.Command("git status"))
+        let mismatch = try {
+            let status = run_approval_case(item, LIVE_SESSION) { step =>
+                if step is .Send { .. } { PeerObservation.Card(.Command("git diff --stat")) } else { PeerObservation.Quiet }
+            }?
+            std.r#test.fail_msg("Accepted a changed command. ${std.text.show(status)}")
+            false
+        } catch {
+            ReplayError.CardText { expected: .Command("git status"), actual: .Command("git diff --stat"), .. } => true,
+            _ => ?,
+        }
+        assert mismatch
+    }
+}

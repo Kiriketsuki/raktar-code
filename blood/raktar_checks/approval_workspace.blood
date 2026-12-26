@@ -7,13 +7,23 @@ priv struct ApprovalMarks {
     windows: bool,
 }
 
-priv enum CaseStatus { Ran, Skipped { name: str, reason: str } }
+@derive(Show)
+priv struct SkippedLinkCase {
+    name: str,
+    reason: str,
+}
+
+@derive(Show)
+priv enum CaseStatus { Ran, OtherSystem(str), Skipped(SkippedLinkCase) }
 
 @derive(Show)
 priv enum StageError {
     Io(std.sys.IoError),
     UnsafePath,
-    LinkRefused(std.sys.IoError),
+    LinkIo(std.sys.IoError),
+    SystemRoot,
+    LinkTimeout,
+    LinkCommand(std.sys.Exit),
 }
 
 priv fn drive_free(path: str) -> str {
@@ -128,12 +138,7 @@ priv fn make_entry(entry: MakeEntry, marks: ApprovalMarks) needs { std.sys.Fs } 
         },
         .Link => {
             let target = fixture_target(entry.target, marks)?
-            std.sys.Fs.symlink(target, path) catch {
-                error => {
-                    if error.kind is .Denied | .Invalid | .Other { .. } { fail StageError.LinkRefused(error) }
-                    fail StageError.Io(error)
-                },
-            }
+            std.sys.Fs.symlink(target, path) catch { error => fail StageError.LinkIo(error) }
         },
     }
 }
@@ -148,6 +153,30 @@ priv fn applies_to_host(system: CaseSystem) -> bool {
 }
 
 const LINK_TIMEOUT_NS: u64 = 5_000_000_000
+const MKLINK_FAILURE: u8 = 1
+
+priv fn link_refusal(name: str, error: std.sys.IoError) -> SkippedLinkCase fails { StageError } {
+    let refused = match error.kind {
+        .Denied => true,
+        .Other { code } => code == std.os.EPERM || code == std.os.EACCES || code == std.os.ENOTSUP || code == std.os.ENOSYS,
+        _ => false,
+    }
+    if !refused { fail StageError.Io(error.clone()) }
+    SkippedLinkCase { name: name.clone(), reason: "The host refused the link. ${std.text.show(error.kind)}" }
+}
+
+// A nonzero exit alone cannot distinguish a permission refusal from a broken command.
+priv fn link_command_result(name: str, output: std.sys.Output) -> Option<SkippedLinkCase> fails { StageError } {
+    if output.timed_out { fail StageError.LinkTimeout }
+    if output.status is .Code { code: 0 } { return .None }
+    let reason = output.stderr.trim()
+    if output.status is .Code { code } && code == MKLINK_FAILURE && reason is
+        "Access is denied." | "You do not have sufficient privilege to perform this operation." |
+        "A required privilege is not held by the client." | "The request is not supported." {
+        return .Some(SkippedLinkCase { name: name.clone(), reason })
+    }
+    fail StageError.LinkCommand(output.status)
+}
 
 // The Windows command interpreter expands metacharacters even inside some quoted arguments.
 priv fn safe_link_argument(path: str) -> bool {
@@ -160,14 +189,13 @@ priv fn safe_link_argument(path: str) -> bool {
 }
 
 // The Windows filesystem service in the pin reports ENOSYS. Directory junctions need no elevation.
-priv fn junction(entry: MakeEntry, marks: ApprovalMarks) -> Option<str>
+priv fn junction(name: str, entry: MakeEntry, marks: ApprovalMarks) -> Option<SkippedLinkCase>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError } {
     let path = fixture_target(entry.path, marks)?.replace("/", "\\")
     let target = fixture_target(entry.target, marks)?.replace("/", "\\")
-    if !safe_link_argument(path) || !safe_link_argument(target) {
-        return .Some("The link path contains unsupported command characters.")
-    }
-    let .Some(system) = std.sys.Env.var("SystemRoot") else { return .Some("The link command has no system root.") }
+    if !safe_link_argument(path) || !safe_link_argument(target) { fail StageError.UnsafePath }
+    let .Some(system) = std.sys.Env.var("SystemRoot") else { fail StageError.SystemRoot }
+    if system.is_empty() { fail StageError.SystemRoot }
     let directory = try { !(std.sys.Fs.lstat(target)?.kind is .File) } catch {
         std.sys.IoError { kind: .NotFound, .. } => true,
         error => fail StageError.Io(error),
@@ -178,22 +206,18 @@ priv fn junction(entry: MakeEntry, marks: ApprovalMarks) -> Option<str>
     std.sys.arg(mut cmd, path)
     std.sys.arg(mut cmd, target)
     std.sys.timeout(mut cmd, LINK_TIMEOUT_NS)
-    let result = std.sys.Process.run_status(cmd) catch {
-        error => return .Some("The link command failed. ${std.text.show(error.kind)}"),
-    }
-    if result.timed_out { return .Some("The link command timed out.") }
-    if !(result.status is .Code { code: 0 }) { return .Some("The host refused the link command.") }
-    .None
+    let result = std.sys.Process.run_status(cmd) catch { error => fail StageError.Io(error) }
+    link_command_result(name, result)?
 }
 
-priv fn stage_entry(entry: MakeEntry, marks: ApprovalMarks) -> Option<str>
+priv fn stage_entry(name: str, entry: MakeEntry, marks: ApprovalMarks) -> Option<SkippedLinkCase>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError } {
     make_entry(entry, marks) catch {
-        StageError.LinkRefused(error) => {
+        StageError.LinkIo(error) => {
             if marks.windows && error.kind is .Other { code } && code == std.os.ENOSYS {
-                return junction(entry, marks)?
+                return junction(name, entry, marks)?
             }
-            return .Some("The host refused a link. ${std.text.show(error.kind)}")
+            return .Some(link_refusal(name, error)?)
         },
         error => fail error,
     }
@@ -216,15 +240,13 @@ priv fn workspace_marks(root: str, session: str) -> ApprovalMarks needs { std.sy
 
 priv fn with_approval_workspace(item: ApprovalCase, session: str, run: ApprovalMarks -> () fails E)
     -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { StageError, std.sys.IoError, E } {
-    if !applies_to_host(item.system) {
-        return .Skipped { name: item.name.clone(), reason: "This case needs another system." }
-    }
+    if !applies_to_host(item.system) { return .OtherSystem(item.name.clone()) }
     let status = CaseStatus.Ran
     with_scratch("approvals") { root =>
         let marks = workspace_marks(root, session)?
         for entry in item.make {
-            if stage_entry(entry, marks)? is .Some(reason) {
-                status = .Skipped { name: item.name.clone(), reason }
+            if stage_entry(item.name, entry, marks)? is .Some(record) {
+                status = .Skipped(record)
                 break
             }
         }

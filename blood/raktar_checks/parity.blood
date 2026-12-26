@@ -73,11 +73,31 @@ priv fn compare_errors(left: Vec<ObservedError>, right: Vec<ObservedError>, mut 
     if details { differences.push(.ErrorDetail) }
 }
 
+priv fn decoded_leak(node: std.json.DocNode, values: Vec<str>) -> bool {
+    if node.is_object() {
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if leaks(field.key_str(), values) || decoded_leak(field.value, values) { return true }
+        }
+    } else if node.is_array() {
+        let entries = node.elems()
+        while entries.next(node) is .Some(entry) {
+            if decoded_leak(entry, values) { return true }
+        }
+    } else if node.as_str() is .Some(value) {
+        return leaks(value, values)
+    }
+    false
+}
+
 priv fn leaks(text: str, values: Vec<str>) -> bool {
     for value in values {
         if text.contains(value) { return true }
     }
-    false
+    if values.is_empty() || !text.contains("\\") { return false }
+    // Plain log lines need only the raw scan. A JSON string may itself contain serialized JSON.
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return false }
+    decoded_leak(doc.root(), values)
 }
 
 priv fn scan_secrets(snapshot: ParitySnapshot, values: Vec<str>, mut differences: Vec<ParityMismatch>) {

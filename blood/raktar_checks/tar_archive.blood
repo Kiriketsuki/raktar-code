@@ -67,12 +67,7 @@ priv fn tar_file(
     let mode = tar_octal(header[TAR_MODE..TAR_MODE + TAR_MODE_BYTES])?
     if size > bytes.len - start { fail ArchiveError.Tar }
     check_package_file(name, size, .Some(mode))?
-    if name == DESKTOP_FILE {
-        let text = std.text.from_utf8_slice(bytes[start..start + size]) catch {
-            std.Malformed { .. } => fail ArchiveError.DesktopHeader,
-        }
-        verify_desktop(text)?
-    }
+    if name == DESKTOP_FILE { verify_desktop_bytes(bytes[start..start + size])? }
     let blocks = (size + TAR_BLOCK - 1) / TAR_BLOCK
     start + blocks * TAR_BLOCK
 }

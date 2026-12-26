@@ -4,7 +4,7 @@ const DESKTOP_SAMPLE: str = r#"[Desktop Entry]
 Type=Application
 Version=1.5
 Name=Raktar Code
-Comment=Open the coding workspace
+Comment=Native control plane for coding agents
 Exec=raktar
 Icon=raktar-code
 Terminal=false
@@ -136,11 +136,14 @@ priv fn packed_sample(names: Vec<str>) -> Vec<u8> {
     std.compress.gzip.compress(tar_sample(names, DESKTOP_SAMPLE))
 }
 
-priv fn write_test_program(path: str, executable: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let mode = if executable { TEST_EXEC } else { TEST_PLAIN }
+priv fn write_program_mode(path: str, mode: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode.to_u32())?
     defer std.sys.Fs.close(move file)?
     std.sys.Fs.write_all(file, b"program")?
+}
+
+priv fn write_test_program(path: str, executable: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_program_mode(path, if executable { TEST_EXEC } else { TEST_PLAIN })?
 }
 
 priv fn unpack_sample(root: str, names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {

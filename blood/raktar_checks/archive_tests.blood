@@ -25,6 +25,19 @@ test "archive version rejects malformed numeric fields identifiers and trailing 
     }
 }
 
+test "archive version limits all three numeric fields to the Windows resource range" {
+    let maximum = "65535.65535.65535"
+    verify_release(maximum, "v$maximum", "raktar-$maximum-windows-x64.zip", .Windows)?
+    let pre = "$maximum-rc.65536"
+    verify_release(pre, "v$pre", "raktar-$pre-linux-x64.tar.gz", .Linux)?
+    for version in ["65536.0.0", "0.65536.0", "0.0.65536", "0.0.65536-rc.1", "18446744073709551616.0.0"] {
+        let zip = "raktar-$version-windows-x64.zip"
+        let tar = "raktar-$version-linux-x64.tar.gz"
+        assert (try verify_release(version, "v$version", zip, .Windows)) is .Err(.VersionRange)
+        assert (try verify_release(version, "v$version", tar, .Linux)) is .Err(.VersionRange)
+    }
+}
+
 test "archive SHA256 sidecars bind exact bytes and file name" {
     verify_sidecar("$KNOWN_SHA  $ZIP_NAME\n", ZIP_NAME, b"abc")?
     verify_sidecar("$KNOWN_SHA  $ZIP_NAME\r\n", ZIP_NAME, b"abc")?
@@ -200,7 +213,7 @@ test "archive Linux tar gzip validates checksums bounds trailing blocks and mode
 
 test "archive desktop metadata requires the exact group and each key value" {
     verify_desktop(DESKTOP_SAMPLE)?
-    verify_desktop(DESKTOP_SAMPLE.replace("\n", "\r\n"))?
+    verify_desktop("${DESKTOP_SAMPLE}# café\n")?
     let no_group = DESKTOP_SAMPLE.replace("[Desktop Entry]", "[Info]")
     assert (try verify_desktop(no_group)) is .Err(.DesktopHeader)
     for line in DESKTOP_SAMPLE.split("\n") {
@@ -213,6 +226,72 @@ test "archive desktop metadata requires the exact group and each key value" {
         assert (try verify_desktop(wrong)) is .Err(.WrongKey(found)) && found == key
     }
     assert (try verify_desktop("${DESKTOP_SAMPLE}Exec=raktar\n")) is .Err(.DuplicateKey("Exec"))
+}
+
+test "archive desktop metadata rejects extra keys and ambiguous duplicate spellings" {
+    assert (try verify_desktop("${DESKTOP_SAMPLE}Hidden=true\n")) is .Err(.WrongKey("Hidden"))
+    for duplicate in ["Exec = raktar", " exec=other", "exec=other", "\tExEc\t=other"] {
+        assert (try verify_desktop("${DESKTOP_SAMPLE}$duplicate\n")) is .Err(.DuplicateKey("Exec"))
+        let first = DESKTOP_SAMPLE.replace("Exec=raktar", "$duplicate\nExec=raktar")
+        assert (try verify_desktop(first)) is .Err(.DuplicateKey("Exec"))
+    }
+    let padded = DESKTOP_SAMPLE.replace("Exec=raktar", "Exec =raktar")
+    assert (try verify_desktop(padded)) is .Err(.WrongKey("Exec"))
+    let comment = DESKTOP_SAMPLE.replace("Native control plane for coding agents", "Other")
+    assert (try verify_desktop(comment)) is .Err(.WrongKey("Comment"))
+}
+
+test "archive desktop metadata checks every byte before it skips comments" {
+    for bad in [
+        "${DESKTOP_SAMPLE}# hidden\0value\n", "${DESKTOP_SAMPLE}# note\r\n",
+        DESKTOP_SAMPLE.replace("\n", "\r\n"), "\u{feff}$DESKTOP_SAMPLE", "[\0D\0e\0s\0k\0t\0o\0p\0",
+    ] {
+        assert (try verify_desktop(bad)) is .Err(.DesktopHeader)
+        let bytes = std.compress.gzip.compress(tar_sample(linux_files(), bad))
+        assert (try inspect_tar_gz(bytes, .First)) is .Err(.DesktopHeader)
+    }
+}
+
+test "archive rejects UTF16 byte order marks in unpacked desktop files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("package") { dir =>
+            unpack_sample(dir, linux_files())?
+            let little: Vec<u8> = [0xff, 0xfe, '[', 0]
+            let big: Vec<u8> = [0xfe, 0xff, 0, '[']
+            for bytes in [little, big] {
+                std.sys.Fs.write("$dir/raktar-code.desktop", bytes)?
+                assert (try inspect_unpacked(dir, .Linux, .First)) is .Err(.DesktopHeader)
+            }
+        }?
+    }
+}
+
+const OTHER_EXECUTE_ONLY: u64 = 0o645
+
+test "archive tar requires owner execute even when others can execute the program" {
+    let tar = tar_sample(linux_files(), DESKTOP_SAMPLE)
+    write_octal(mut tar, TEST_MODE, TEST_MODE_DIGITS, OTHER_EXECUTE_ONLY)
+    sign_tar_header(mut tar)
+    assert (try inspect_tar_gz(std.compress.gzip.compress(tar), .First)) is .Err(.Executable("raktar"))
+    for binary in ["raktar", "raktar-server", "raktar-tool-helper"] {
+        assert (try check_package_file(binary, 1, .Some(OTHER_EXECUTE_ONLY))) is .Err(.Executable(found)) && found == binary
+        check_package_file(binary, 1, .Some(0o700))?
+    }
+}
+
+test "archive unpacked Linux programs require owner execute on Unix" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("package") { dir =>
+            unpack_sample(dir, linux_files())?
+            std.sys.Fs.remove("$dir/raktar")?
+            write_program_mode("$dir/raktar", OTHER_EXECUTE_ONLY)?
+            if std.os.target() is .Windows {
+                inspect_unpacked(dir, .Linux, .First)?
+            } else {
+                assert (try inspect_unpacked(dir, .Linux, .First)) is .Err(.Executable("raktar"))
+            }
+        }?
+    }
 }
 
 test "archive Linux tar gzip checks the packaged desktop file before extraction" {

@@ -9,6 +9,7 @@ priv enum ReleaseSlice { First, Second }
 @derive(Show)
 priv enum ArchiveError {
     Version,
+    VersionRange,
     Tag,
     ArchiveName,
     Sidecar,
@@ -35,6 +36,8 @@ priv enum ArchiveError {
 }
 
 const VERSION_FIELDS: u64 = 3
+// Both archives share the version stored in the 16-bit Windows resource fields.
+const MAX_VERSION_FIELD: u64 = 65_535
 const SHA256_DIGITS: u64 = 64
 const SUM_SEPARATOR: str = "  "
 // Bound decompression even when a corrupt entry claims a much larger size.
@@ -76,6 +79,11 @@ priv fn parse_version(text: str) -> str fails { ArchiveError } {
     if numbers.len() != VERSION_FIELDS { fail ArchiveError.Version }
     for part in numbers {
         if !valid_identifier(part, false) { fail ArchiveError.Version }
+        let field = std.num.parse_u64(part) catch {
+            std.Malformed { .. } => fail ArchiveError.Version,
+            std.Overflow { .. } => fail ArchiveError.VersionRange,
+        }
+        if field > MAX_VERSION_FIELD { fail ArchiveError.VersionRange }
     }
     if dash < version.len() {
         let prerelease = version[dash + 1..].clone()

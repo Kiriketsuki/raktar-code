@@ -111,6 +111,28 @@ test "parity checks both sides with the union of supplied secrets" {
     assert differences.contains(.Secret(.Logs))
 }
 
+test "parity detects escaped secrets in JSON keys and nested values without disclosing them" {
+    let sample = sample_parity()
+    sample.events = [r#"{"key":"\u0070rivate value"}"#]
+    sample.replies = [r#"{"array":[1,{"\u0070rivate value":false}]}"#]
+    sample.settings = r#"{"nested":{"name":"prefix private\u0020value suffix"}}"#
+    sample.preferences = r#"["\u0070\u0072ivate value"]"#
+    sample.logs = [r#"{"payload":"{\"name\":\"\\u0070rivate value\"}"}"#]
+    let differences = compare_parity(sample, sample)
+    assert differences.len() == 5
+    for channel in [SecretChannel.Events, SecretChannel.Replies, SecretChannel.Settings, SecretChannel.Preferences, SecretChannel.Logs] {
+        assert differences.contains(.Secret(channel))
+    }
+    assert !std.text.show(differences).contains(sample.secrets[0])
+}
+
+test "parity leaves unrelated JSON and ordinary logs alone" {
+    let sample = sample_parity()
+    sample.events = [r#"{"a":["\u0070ublic value",true,0,null]}"#]
+    sample.logs = [r#"plain \ text"#, r#"{"key":"public value"}"#]
+    assert compare_parity(sample, sample).is_empty()
+}
+
 test "parity reports all independent differences in one pass" {
     let changed = sample_parity()
     changed.transcript = []
@@ -183,6 +205,91 @@ test "parity refuses a second writer and refuses to stage an active source" {
                 }
                 verify_copy(home)?
             }?
+        }?
+    }
+}
+
+test "parity holds the source lease until staging and verification finish" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            with_scratch("parity-target") { base =>
+                let claim = ""
+                with_protected_home(source, DB_FILE) { home =>
+                    claim = home.claim.clone()
+                    assert std.sys.Fs.exists(claim)?
+                    assert (try prepare_copy(source, DB_FILE, base)) is .Err(.Active)
+                    assert (try with_writer(home, { => () })) is .Err(.Active)
+                    assert !std.sys.Fs.exists("$base/home")?
+                    verify_copy(home)?
+                }?
+                assert !std.sys.Fs.exists(claim)?
+                let ready = prepare_copy(source, DB_FILE, base)?
+                verify_copy(ready)?
+                assert !std.sys.Fs.exists(claim)?
+            }?
+        }?
+    }
+}
+
+test "parity detects a same length source draft change and releases the failed lease" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            let before = copy_digest(source, DB_FILE)?
+            let changed = try with_protected_home(source, DB_FILE, { home =>
+                std.sys.write_text("${home.path}/device/draft", "edited") catch { error => fail HomeError.Io(error) }
+            })
+            assert changed is .Err(.FilesChanged)
+            assert !std.sys.Fs.exists(writer_claim(source))?
+            assert copy_digest(source, DB_FILE)? == before
+            let failed = try with_protected_home(source, DB_FILE, { _ => fail HomeError.UnsafePath })
+            assert failed is .Err(.UnsafePath)
+            assert !std.sys.Fs.exists(writer_claim(source))?
+            with_state_copy(source, DB_FILE) { copy => verify_copy(copy)? }?
+        }?
+    }
+}
+
+test "parity verifies nested drafts and detects additions and removals in the copy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { source =>
+            seed_committed(source)?
+            with_state_copy(source, DB_FILE) { home =>
+                let file = "${home.path}/device/draft"
+                std.sys.write_text(file, "edited")?
+                assert (try verify_copy(home)) is .Err(.FilesChanged)
+                std.sys.Fs.remove(file)?
+                assert (try verify_copy(home)) is .Err(.FilesChanged)
+                std.sys.write_text(file, "unsent")?
+                verify_copy(home)?
+                std.sys.write_text("${home.path}/device/another", "unsent")?
+                assert (try verify_copy(home)) is .Err(.FilesChanged)
+            }?
+        }?
+    }
+}
+
+test "parity keeps sibling leases independent and removes a claim after a missing journal" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        with_scratch("parity-source") { root =>
+            let one = "$root/one"
+            let two = "$root/two"
+            std.sys.Fs.create_dir(one)?
+            std.sys.Fs.create_dir(two)?
+            seed_committed(one)?
+            seed_committed(two)?
+            with_protected_home(one, DB_FILE) { first =>
+                with_protected_home(two, DB_FILE) { second =>
+                    assert first.claim != second.claim
+                    assert std.sys.Fs.exists(first.claim)? && std.sys.Fs.exists(second.claim)?
+                }?
+                assert std.sys.Fs.exists(first.claim)? && !std.sys.Fs.exists(writer_claim(two))?
+            }?
+            std.sys.Fs.remove("$one/$DB_FILE-wal")?
+            let result = try with_protected_home(one, DB_FILE, { _ => () })
+            assert result is .Err(.MissingWal)
+            assert !std.sys.Fs.exists(writer_claim(one))?
         }?
     }
 }

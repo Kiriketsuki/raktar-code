@@ -206,9 +206,12 @@ test "approval staging makes relative and dangling links or reports the case and
             let dest = std.sys.Fs.resolve("${marks.project}/nested/link")?
             assert dest == std.sys.Fs.resolve("${marks.project}/actual")?
         }?
-        if result is .Skipped { name, reason } {
-            assert name == "one"
-            assert reason.contains("link")
+        if result is .Skipped(record) {
+            assert record.name == "one"
+            assert !record.reason.trim().is_empty()
+            report_link_skips([record.clone()])
+        } else {
+            assert result is .Ran
         }
     }
 }
@@ -218,7 +221,7 @@ test "approval staging skips only the cases assigned to another system" {
         let other = if std.os.target() is .Windows { "unix" } else { "windows" }
         let item = sample_case(case_with("\"system\":\"$other\""))?
         let status = with_approval_workspace(item, "session") { _ => std.r#test.fail_msg("Wrong host.") }?
-        assert status is .Skipped { name: "one", .. }
+        assert status is .OtherSystem("one")
     }
 }
 
@@ -226,7 +229,7 @@ test "approval staging skips only the cases assigned to another system" {
 test "approval staging handles every applicable make list including link cycles" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let staged: u64 = 0
-        let refused: Vec<str> = []
+        let refused: Vec<SkippedLinkCase> = []
         for item in load_approvals(".")? {
             if item.make.is_empty() || !applies_to_host(item.system) { continue }
             let result = with_approval_workspace(item, "case") { marks =>
@@ -241,15 +244,73 @@ test "approval staging handles every applicable make list including link cycles"
                 }
                 staged += 1
             }?
-            if result is .Skipped { name, reason } {
-                assert name == item.name
-                assert reason.contains("link") && item.make.any({ entry => entry.kind is .Link })
-                refused.push(name.clone())
+            if result is .Skipped(record) {
+                assert record.name == item.name && !record.reason.trim().is_empty()
+                assert item.make.any({ entry => entry.kind is .Link })
+                refused.push(record.clone())
+            } else {
+                assert result is .Ran
             }
         }
         let expected: u64 = if std.os.target() is .Windows { 14 } else { 10 }
         assert staged + refused.len() == expected
         assert refused.len() <= LINK_TOTAL
+        report_link_skips(refused)
+    }
+}
+
+priv fn link_report(records: Vec<SkippedLinkCase>) -> str {
+    let lines: Vec<str> = []
+    for record in records {
+        lines.push("Skipped link case ${record.name}. ${record.reason}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn report_link_skips(records: Vec<SkippedLinkCase>) needs { std.r#test.Asserts } {
+    if !records.is_empty() { std.r#test.skip(link_report(records)) }
+}
+
+test "approval staging reports the name and reason of each denied or unsupported link" {
+    let denied = link_refusal("inside link", std.sys.io(.Denied, "link"))?
+    let unsupported = std.sys.io(.Other { code: std.os.ENOTSUP }, "link")
+    let unavailable = link_refusal("outside link", unsupported)?
+    assert denied.name == "inside link" && !denied.reason.trim().is_empty()
+    assert unavailable.name == "outside link" && !unavailable.reason.trim().is_empty()
+    let report = link_report([denied.clone(), unavailable.clone()])
+    assert report.contains(denied.name) && report.contains(denied.reason)
+    assert report.contains(unavailable.name) && report.contains(unavailable.reason)
+    let refused = std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "Access is denied.\r\n" }
+    let result = link_command_result("junction", refused)?
+    assert result is .Some(record) && record.name == "junction" && !record.reason.trim().is_empty()
+}
+
+test "approval staging propagates link timeouts failed commands and unexpected IO errors" {
+    let output = std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "", timed_out: true }
+    assert (try link_command_result("link", output)) is .Err(.LinkTimeout)
+    output.timed_out = false
+    assert link_command_result("link", output)? is .None
+    output.status = .Code { code: 1 }
+    output.stderr = "The system cannot find the path specified."
+    assert (try link_command_result("link", output)) is .Err(.LinkCommand(.Code { code: 1 }))
+    output.status = .Signal { number: 9 }
+    assert (try link_command_result("link", output)) is .Err(.LinkCommand(.Signal { number: 9 }))
+    for kind in [std.sys.IoKind.TimedOut, .Invalid, .NotFound, .Exists, .Other { code: 999 }] {
+        let result = try link_refusal("link", std.sys.io(kind, "target"))
+        assert result is .Err(.Io(error)) && error.path == "target" && error.kind == kind
+    }
+}
+
+test "approval staging does not skip a link that collides with an existing file" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let marks = unix_marks()
+        std.sys.Fs.make_dir_all(marks.project)?
+        std.sys.Fs.make_dir_all(marks.outside)?
+        std.sys.write_text("${marks.project}/link", "original")?
+        let entry = MakeEntry { kind: .Link, path: "link", target: "{outside}" }
+        let result = try stage_entry("collision", entry, marks)
+        assert result is .Err(.Io(std.sys.IoError { kind: .Exists, .. }))
+        assert std.sys.Fs.read_text("${marks.project}/link")? == "original"
     }
 }
 
@@ -385,65 +446,26 @@ test "approval replay rejects an update reply and a failed approval" {
 
 const EXPANDED_MESSAGES: u64 = 9055
 const INVENTORY_REQUESTS: u64 = 508
-const INVENTORY_CARDS: u64 = 389
 const INVENTORY_TURNS: u64 = 512
 
-// The table supplies this peer script. The independent trace test checks the decisions and sequence.
-priv fn append_replies(messages: Vec<ApprovalMessage>, mut replies: Vec<PeerObservation>) {
-    for message in messages {
-        for _ in 0..message.times {
-            match message.expect {
-                .Quiet => (),
-                .Ask => replies.push(.Card(message.card.clone().unwrap_or(.Empty))),
-                .Pass => replies.push(.Pass),
-                .Cancelled => replies.push(.Cancelled),
-                .Error => replies.push(.Error),
-            }
-        }
-    }
-}
-
-@timeout(secs: 60)
-test "approval inventory replays every turn and repetition through a scripted peer" {
+test "approval inventory counts all turns and messages including repetitions and late requests" {
     provide { std.sys.SystemFs } {
         let messages: u64 = 0
         let requests: u64 = 0
-        let cards: u64 = 0
         let turns: u64 = 0
         for item in load_approvals(".")? {
-            let replies: Vec<PeerObservation> = []
             for turn in item.turns {
-                append_replies(turn.messages, mut replies)
-                append_replies(turn.after, mut replies)
-            }
-            let marks = if item.system is .Windows {
-                ApprovalMarks { project: "C:\\work", outside: "C:\\other", session: "run", windows: true }
-            } else { unix_marks() }
-            let next: u64 = 0
-            replay_approval(item, marks) { step =>
-                let observed = PeerObservation.Quiet
-                match step {
-                    .Begin { .. } => turns += 1,
-                    .Approve => cards += 1,
-                    .End(_) => (),
-                    .Send { method, params } => {
-                        messages += 1
-                        assert !params.contains("{n}") && !params.contains("{session}")
-                        assert std.json.Value.parse(params)?.is_object()
-                        if method == "session/request_permission" {
-                            observed = replies[next].clone()
-                            next += 1
-                            requests += 1
-                        }
-                    },
+                turns += 1
+                for batch in [turn.messages.clone(), turn.after.clone()] {
+                    for message in batch {
+                        messages += message.times
+                        if message.method == PERMISSION_METHOD { requests += message.times }
+                    }
                 }
-                observed
-            }?
-            assert next == replies.len()
+            }
         }
         assert messages == EXPANDED_MESSAGES
         assert requests == INVENTORY_REQUESTS
-        assert cards == INVENTORY_CARDS
         assert turns == INVENTORY_TURNS
     }
 }

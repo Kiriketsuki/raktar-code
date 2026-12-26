@@ -118,8 +118,8 @@ collect_system_info() {
 
     {
         printf '=== font requests ===\n'
-        printf 'App UI font: GPUI .SystemUIFont -> IBM Plex Sans (with GPUI fallback stack)\n'
-        printf 'App code font (theme.rs): monospace\n'
+        printf 'App UI font: chosen at start from installed families (fallback: GPUI .SystemUIFont)\n'
+        printf 'App code font: chosen at start from installed families (fallback: theme.rs monospace)\n'
         printf '=== fc-match ===\n'
         printf 'IBM Plex Sans: '
         fc-match 'IBM Plex Sans' || true

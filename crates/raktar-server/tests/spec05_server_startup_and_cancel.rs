@@ -303,9 +303,10 @@ async fn spec05_a8_e8_server_cancelled_without_stop_waits_three_seconds() {
     let _guard = FakeAgentCleanupGuard::new(&rig.home.path, vec![pid_file.clone()]);
     let pid_text = path_text(&pid_file);
     let arrived_text = path_text(&prompt_arrived);
+    // Send no partial text chunk so the 800 ms text quiet timer does not fire during the wait.
     let agent_args = args(&[
         "--turn-script",
-        "cancelled",
+        "cancelled-silent",
         "--prompt-arrived",
         &arrived_text,
         "--pid-file",

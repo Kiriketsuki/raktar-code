@@ -81,6 +81,17 @@ pub(crate) fn dispatch_turn_script(
         }
         TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
         TurnScript::TwoApprovals => handle_end_turn(responder, cx),
+        other => dispatch_extra_script(other, responder, cx, options),
+    }
+}
+
+fn dispatch_extra_script(
+    script: TurnScript,
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    match script {
         TurnScript::HoldTextWithPlanAndTool => {
             crate::stream_scripts::handle_hold_text_with_plan_and_tool(responder, cx, options)
         }
@@ -89,6 +100,9 @@ pub(crate) fn dispatch_turn_script(
         }
         TurnScript::CancelledThenExit => {
             crate::stream_scripts::handle_cancelled_then_exit(responder, cx)
+        }
+        TurnScript::CancelledSilent => {
+            responder.respond(PromptResponse::new(StopReason::Cancelled))
         }
         plan_script => dispatch_plan_script(plan_script, responder, cx, options),
     }

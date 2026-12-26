@@ -24,7 +24,7 @@ const PROMPT_METHOD: &str = "session/prompt";
 const TURN_SCRIPT_END_TURN: &str = "end-turn";
 const MODELS_ARG: &str = "model-a=Alpha,model-b=Beta";
 const TARGET_MODEL: &str = "model-b";
-const MODES_ARG: &str = "code=Code,plan=Plan";
+const MODES_ARG: &str = "code:code=Code,plan=Plan";
 const ARRIVED_FILE: &str = "arrived.marker";
 const RELEASE_FILE: &str = "release.go";
 const REQUEST_LOG_FILE: &str = "requests.log";

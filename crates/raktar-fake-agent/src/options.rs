@@ -49,6 +49,7 @@ pub enum TurnScript {
     HoldTextWithPlanAndTool,
     StreamTwoThoughtBlocks,
     CancelledThenExit,
+    CancelledSilent,
 }
 
 impl TurnScript {
@@ -83,12 +84,19 @@ impl TurnScript {
             "plan-four-then-cancelled" => Ok(Self::PlanFourThenCancelled),
             "plan-first-cancelled" => Ok(Self::PlanFirstCancelled),
             "plan-completed-then-empty" => Ok(Self::PlanCompletedThenEmpty),
+            other => Self::parse_extra(other),
+        }
+    }
+
+    fn parse_extra(value: &str) -> Result<Self, String> {
+        match value {
             "break-transport" => Ok(Self::BreakTransport),
             "overlong-line" => Ok(Self::OverlongLine),
             "two-approvals" => Ok(Self::TwoApprovals),
             "hold-text-with-plan-and-tool" => Ok(Self::HoldTextWithPlanAndTool),
             "stream-two-thought-blocks" => Ok(Self::StreamTwoThoughtBlocks),
             "cancelled-then-exit" => Ok(Self::CancelledThenExit),
+            "cancelled-silent" => Ok(Self::CancelledSilent),
             other => Err(format!("unknown turn script: {other}")),
         }
     }

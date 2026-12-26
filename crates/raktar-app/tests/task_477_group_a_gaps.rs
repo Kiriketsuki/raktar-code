@@ -326,9 +326,9 @@ impl RealA19Harness {
             }
         }
         with_main_view(&mut self.visual, self.window, |v, _, cx| {
-            events
-                .into_iter()
-                .for_each(|e| v.apply_shell_event(e, now, cx));
+            for e in events {
+                v.apply_shell_event(e, now, cx);
+            }
             v.poll_at(now, cx);
         });
         draw(&mut self.visual);

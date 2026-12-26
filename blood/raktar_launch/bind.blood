@@ -1,0 +1,25 @@
+namespace raktar_launch
+
+@derive(Copy, Eq)
+pub enum BindPolicy { Slice1, Slice2 }
+
+priv const LOOPBACK_HOST: str = "127.0.0.1"
+priv const LOOPBACK_OCTET: u8 = 127
+priv const WILDCARD_HOST: str = "0.0.0.0"
+
+pub fn resolve_bind_host(policy: BindPolicy, host: str) -> str fails { LaunchError } {
+    if std.text.eq_ignore_ascii_case(host, "localhost") { return LOOPBACK_HOST }
+    if policy == .Slice2 && host == WILDCARD_HOST { return WILDCARD_HOST }
+    if host.starts_with("[") && host.ends_with("]") {
+        let .Ok(ip) = try std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) else { fail .InvalidBindHost }
+        if ip != std.sys.Ipv6Addr.LOCALHOST { fail .InvalidBindHost }
+        return LOOPBACK_HOST
+    }
+    let .Ok(address) = try std.sys.IpAddr.parse(host) else { fail .InvalidBindHost }
+    match address {
+        .V4(ip) if ip.octets()[0] == LOOPBACK_OCTET => ip.text(),
+        // Both policies use an IPv4 listener.
+        .V6(ip) if ip == std.sys.Ipv6Addr.LOCALHOST => LOOPBACK_HOST,
+        _ => fail .InvalidBindHost,
+    }
+}

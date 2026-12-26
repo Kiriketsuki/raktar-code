@@ -234,7 +234,7 @@ fn environment_data_with_report(
             "environment_identity": "env-1",
             "display_name": "Workstation",
             "platform": {"os": "windows", "architecture": "x86_64"},
-            "server_version": "0.1.0",
+            "server_version": env!("CARGO_PKG_VERSION"),
             "protocol_version": 1
         })),
         server_settings: Arc::new(json!({"display_name": "Workstation"})),

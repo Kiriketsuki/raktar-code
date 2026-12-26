@@ -99,7 +99,7 @@ fn environment_data(chords: &[&str]) -> EnvironmentViewData {
         .map(|chord| json!({"action": "sidebar_show_hide", "chord": *chord}))
         .collect();
     let snapshot = EnvironmentSnapshot {
-        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
+        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": env!("CARGO_PKG_VERSION"), "protocol_version": 1}),
         server_settings: json!({"display_name": "Workstation"}),
         keyboard_bindings: json!({"effective": effective, "problems": []}),
         provider_records: json!([]),

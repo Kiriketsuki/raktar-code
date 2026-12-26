@@ -191,7 +191,7 @@ fn environment_with_stop_chord(chord: &str) -> EnvironmentViewData {
         other => panic!("expected subscribe, got {other:?}"),
     };
     let snapshot = EnvironmentSnapshot {
-        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1}),
+        environment_profile: json!({"environment_identity": "env-1", "display_name": "Workstation", "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": env!("CARGO_PKG_VERSION"), "protocol_version": 1}),
         server_settings: json!({"display_name": "Workstation"}),
         keyboard_bindings: json!({"effective": [{"action": STOP_WORK_ACTION, "chord": chord}], "problems": []}),
         provider_records: json!([]),

@@ -19,7 +19,7 @@ use raktar_wire::{
 use serde_json::{Value, json};
 
 fn profile(name: &str) -> Value {
-    json!({"environment_identity": "env-1", "display_name": name, "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": "0.1.0", "protocol_version": 1})
+    json!({"environment_identity": "env-1", "display_name": name, "platform": {"os": "windows", "architecture": "x86_64"}, "server_version": env!("CARGO_PKG_VERSION"), "protocol_version": 1})
 }
 
 fn settings(name: &str) -> Value {

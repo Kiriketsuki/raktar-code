@@ -546,7 +546,7 @@ fn run_acp_probe(
         "params": {
             "protocolVersion": 1,
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-            "clientInfo": { "name": "raktar-code", "version": "0.1.0" }
+            "clientInfo": { "name": "raktar-code", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     send_rpc(stdin, &init, log);

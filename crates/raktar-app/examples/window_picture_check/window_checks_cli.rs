@@ -194,7 +194,7 @@ pub fn run_saved_placement(args: &[String]) -> u8 {
         );
         return EXIT_USAGE_ERROR;
     };
-    let Ok(mode) = SavedPlacementMode::parse(mode_arg) else {
+    let Ok(mode) = parse_placement_mode(mode_arg) else {
         eprintln!("invalid placement mode: {mode_arg}");
         return EXIT_USAGE_ERROR;
     };
@@ -255,4 +255,12 @@ pub fn run_log_has_marker(args: &[String]) -> u8 {
     }
     println!("marker_found=False marker={marker}");
     EXIT_CHECK_FAILED
+}
+
+fn parse_placement_mode(text: &str) -> Result<SavedPlacementMode, String> {
+    match text {
+        "size-only" => Ok(SavedPlacementMode::SizeOnly),
+        "with-pos" => Ok(SavedPlacementMode::WithPos),
+        other => Err(format!("invalid placement mode '{other}'")),
+    }
 }

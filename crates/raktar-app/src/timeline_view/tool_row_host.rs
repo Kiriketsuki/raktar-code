@@ -16,6 +16,7 @@ use crate::tool_rows::ToolRowKind;
 #[derive(Clone, PartialEq, Eq)]
 pub enum TimelineEvent {
     OpenDiffFile(String),
+    OpenUrlFailed(String),
 }
 
 impl std::fmt::Debug for TimelineEvent {
@@ -24,6 +25,10 @@ impl std::fmt::Debug for TimelineEvent {
             Self::OpenDiffFile(path) => formatter
                 .debug_struct("OpenDiffFile")
                 .field("has_path", &!path.is_empty())
+                .finish(),
+            Self::OpenUrlFailed(reason) => formatter
+                .debug_struct("OpenUrlFailed")
+                .field("has_reason", &!reason.is_empty())
                 .finish(),
         }
     }

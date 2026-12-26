@@ -4,10 +4,10 @@ The shell writes one local launch message to the private launch stream.
 It can later send a stop request on the same stream.
 The server reports migration progress and readiness on the private control stream.
 
-Each encoder writes one UTF-8 JSON object followed by LF.
-Each decoder takes one line as bytes. It accepts LF, CRLF or a line with the terminator already removed.
-Limit the reader to `MAX_LINE_BYTES` (256 KiB) plus the terminator.
-The limit counts bytes after JSON escaping.
+Each encoder returns one UTF-8 JSON object without a line ending.
+Pass it to `Child.send_control` or `write_control` in `raktar_host`. The host appends one LF.
+Each decoder accepts the message bytes from the host or one line with LF or CRLF.
+The limit of 65,536 bytes counts JSON escapes and excludes the line ending.
 
 | Stream | `kind` | Other required fields |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ The limit counts bytes after JSON escaping.
 | Control | `readiness_report` | `protocol_version`, `state` |
 
 The decoders ignore unknown fields. An empty byte slice means `StreamClosed`.
-Keep the terminator on a blank line so the decoder can reject it as `InvalidLine`.
+The host rejects blank lines and reports a closed stream as `Frame.Closed`.
 Only `StopRequest` requests a stop. A missing or closed stream at startup selects the server defaults.
 
 Use the default `Slice1` policy for loopback only. Pass `Slice2` explicitly to allow `0.0.0.0`.
@@ -41,5 +41,5 @@ The message, credentials and errors have safe diagnostic text.
 ## Control reports
 
 Use `encode_control` and `decode_control` for reports. A step number starts at one and cannot exceed the step count.
-A new database can have start and finish reports without a step.
+For a new database, send start and finish reports without a step.
 Equal reports carry the same progress. Only a readiness report with a positive version and state `ready` signals readiness.

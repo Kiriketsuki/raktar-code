@@ -6,12 +6,12 @@ priv const FINISH: str = r#"{"kind":"migration_finish_report"}"#
 priv const READY: str = r#"{"kind":"readiness_report","protocol_version":1,"state":"ready"}"#
 
 test "a new database needs only start and finish before readiness" {
-    assert encode_control(.MigrationStartReport)? == "$START\n"
-    assert encode_control(.MigrationFinishReport)? == "$FINISH\n"
+    assert encode_control(.MigrationStartReport)? == START
+    assert encode_control(.MigrationFinishReport)? == FINISH
     assert decode_control("$START\r\n")? is .MigrationStartReport
     assert decode_control("$FINISH\n")? is .MigrationFinishReport
     let ready = ControlReport.ReadinessReport { protocol_version: 1, state: "ready" }
-    assert encode_control(ready)? == "$READY\n"
+    assert encode_control(ready)? == READY
     assert decode_control("$READY\n")? == ready
 }
 
@@ -20,7 +20,7 @@ test "repeat migration reports compare equal across field order and unknown fiel
         let first = decode_control(line)?
         let again = decode_control(line.replace("{", r#"{"future":{"reason":null},"#))?
         assert first == again
-        assert encode_control(first)? == "$line\n"
+        assert encode_control(first)? == line
     }
     let late = r#"{"is_long_step":true,"step_count":3,"step_number":2,"kind":"migration_step_report"}"#
     assert decode_control(late)? == decode_control(STEP)?

@@ -67,6 +67,7 @@ test "invalid UTF-8 cannot hide in an ignored field" {
 }
 
 test "the line limit counts encoded bytes before the optional line ending" {
+    assert MAX_LINE_BYTES == 65_536
     let padding = " ".repeat(MAX_LINE_BYTES - LOCAL.len())
     let line = "$LOCAL$padding"
     assert decode_launch("$line\r\n")? is .LocalLaunch(_)
@@ -83,7 +84,7 @@ test "the encoder counts escaping and never emits an oversized line" {
     let path = "x".repeat(MAX_LINE_BYTES - empty.len())
     let exact = LocalLaunchMessage { home_path: path.clone(), ..read_local(LOCAL)? }
     let line = encode_launch(.LocalLaunch(exact))?
-    assert line.len() == MAX_LINE_BYTES + 1
+    assert line.len() == MAX_LINE_BYTES
     assert read_local(line)?.home_path == path
     let short = path[1..]
     let quoted = LocalLaunchMessage { home_path: "$short\"", ..read_local(LOCAL)? }

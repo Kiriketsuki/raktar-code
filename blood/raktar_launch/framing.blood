@@ -1,7 +1,7 @@
 namespace raktar_launch
 
-// Leave room for a long home path after JSON escaping. The line ending does not count.
-pub const MAX_LINE_BYTES: u64 = 256 * 1024
+// Match the host limit without importing the host or its native capabilities.
+pub const MAX_LINE_BYTES: u64 = 65_536
 
 // Input and parser errors can contain credentials. Only fixed names may reach diagnostics.
 @derive(Copy, Eq, Show)
@@ -50,6 +50,6 @@ priv fn decode_line<T: std.Json>(bytes: [u8]) -> T fails { LaunchError } {
 priv fn encode_line<T: std.Json>(value: T) -> str fails { LaunchError } {
     let text = std.json.encode(value)
     if text.len() > MAX_LINE_BYTES { fail .LineTooLong }
-    text.push("\n")
+    // The host appends one LF and rejects a second line ending.
     move text
 }

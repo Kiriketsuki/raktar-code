@@ -8,7 +8,7 @@ priv fn read_local(line: str, policy: BindPolicy = .Slice1) -> LocalLaunchMessag
     move message
 }
 
-test "a local launch uses one flat object and one line feed" {
+test "a local launch gives the host one flat object without a line ending" {
     let message = read_local(LOCAL)?
     assert message.home_path == r"C:\Home\林"
     assert message.bind_host == "127.0.0.1"
@@ -16,12 +16,12 @@ test "a local launch uses one flat object and one line feed" {
     assert message.startup_secret.value == "fixture-secret"
     assert message.startup_token.expose() == "fixture-token"
     let line = encode_launch(.LocalLaunch(message))?
-    assert line == "$LOCAL\n"
+    assert line == LOCAL
     assert read_local(line)?.home_path == r"C:\Home\林"
 }
 
 test "a stop request differs from a closed stream and a blank line" {
-    assert encode_launch(.StopRequest)? == "$STOP\n"
+    assert encode_launch(.StopRequest)? == STOP
     for line in [STOP, "$STOP\n", "$STOP\r\n", "  $STOP\t\n"] {
         assert decode_launch(line)? is .StopRequest
     }
@@ -107,8 +107,7 @@ test "quotes and control characters stay inside a single JSON line" {
     let path = "/a\"b\\c\t\n\r水"
     let local = LocalLaunchMessage { home_path: path.clone(), ..read_local(LOCAL)? }
     let line = encode_launch(.LocalLaunch(local))?
-    assert line.ends_with("\n")
-    assert !line[0..line.len() - 1].contains("\n") && !line.contains("\r")
+    assert !line.contains("\n") && !line.contains("\r")
     assert read_local(line)?.home_path == path
 }
 
@@ -118,7 +117,7 @@ test "a launch enforces bind policy on input and output" {
     let local = read_local(remote, .Slice2)?
     assert local.bind_host == "0.0.0.0"
     assert (try encode_launch(.LocalLaunch(local.clone()))) is .Err(.InvalidBindHost)
-    assert encode_launch(.LocalLaunch(local), .Slice2)? == "$remote\n"
+    assert encode_launch(.LocalLaunch(local), .Slice2)? == remote
     let alias = LocalLaunchMessage { bind_host: "::1", ..read_local(LOCAL)? }
-    assert encode_launch(.LocalLaunch(alias))? == "$LOCAL\n"
+    assert encode_launch(.LocalLaunch(alias))? == LOCAL
 }

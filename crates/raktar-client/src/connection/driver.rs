@@ -148,7 +148,8 @@ impl ConnectionLoop {
         let address_generation = next_address_generation.unwrap_or(current.address_generation);
         let address_unconfirmed =
             !ready && (next_address_generation.is_some() || current.address_unconfirmed);
-        let attempt_failure = next_attempt_failure.unwrap_or(current.attempt_failure);
+        let attempt_failure =
+            next_attempt_failure.unwrap_or_else(|| current.attempt_failure.clone());
         if current.ready == ready
             && current.address_generation == address_generation
             && current.address_unconfirmed == address_unconfirmed

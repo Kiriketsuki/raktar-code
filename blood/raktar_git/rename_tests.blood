@@ -1,0 +1,99 @@
+namespace raktar_git
+
+priv fn move_from_file(root: str, old: str, target: str)
+    needs { GitHost } fails { std.sys.IoError, raktar_host.HostError }
+{
+    init_repo(root)?
+    std.sys.write_text(std.path.join(root, old), "one\ntwo\nthree\nfour\n")?
+    commit_all(root)?
+    let _ = fixture(root, ["--literal-pathspecs", "mv", "--", old.clone(), "new"])?
+    std.sys.Fs.create_dir(std.path.join(root, old))?
+    if target != "new" { let _ = fixture(root, ["--literal-pathspecs", "mv", "--", "new", target.clone()])? }
+}
+
+priv fn expect_move(root: str, target: str, rewritten: bool) needs { GitHost } fails { ReadError } {
+    let relative = DiffRequest { file_path: target.clone(), previous_path: .Some("node") }
+    let absolute = DiffRequest {
+        file_path: std.path.join(root, target), previous_path: .Some(std.path.join(root, "node")),
+    }
+    for workspace in [project(root), remote(root)] {
+        for request in [relative.clone(), absolute.clone()] {
+            let result = Git.system().file_diff(workspace, request)?
+            assert result.file_change == .Some(FileChange {
+                path: target.clone(), previous_path: .Some("node"), change_kind: .Renamed,
+                added_lines: if rewritten { 1 } else { 0 }, removed_lines: if rewritten { 3 } else { 0 },
+            })
+            assert !result.is_truncated && result.patch.split("diff --git ").len() == 2
+            assert !result.patch.contains("unrelated") && !result.patch.contains("sibling")
+            if rewritten {
+                assert result.patch.contains("--- a/node\n+++ b/$target\n")
+                assert result.patch.contains("-two\n-three\n-four\n+changed\n")
+            } else {
+                assert result.patch.contains("rename from node\nrename to $target\n")
+                assert !result.patch.contains("@@")
+            }
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "a rename keeps its committed source when an empty or populated folder takes its place" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        move_from_file(root, "node", "new")?
+        expect_move(root, "new", false)?
+        std.sys.write_text(dir.join("node/unrelated")?, "unrelated\n")?
+        let _ = fixture(root, ["add", "--", "node/unrelated"])?
+        expect_move(root, "new", false)?
+        std.sys.write_text(dir.join("new")?, "one\nchanged\n")?
+        expect_move(root, "new", true)?
+        assert_empty(Git.system().file_diff(remote(root), diff("node"))?)
+    }
+}
+
+@timeout(secs: 90)
+test "a rename below its committed source excludes other children and siblings" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        move_from_file(root, "node", "node/child")?
+        std.sys.write_text(dir.join("node/unrelated")?, "unrelated\n")?
+        std.sys.write_text(dir.join("node/child-sibling")?, "sibling child\n")?
+        std.sys.write_text(dir.join("node-sibling")?, "sibling\n")?
+        let _ = fixture(root, ["add", "--all"])?
+        let index = fixture(root, ["ls-files", "--stage"])?
+        expect_move(root, "node/child", false)?
+        let added = Git.system().file_diff(remote(root), diff("node/child"))?
+        assert added.file_change == .Some(FileChange { path: "node/child", change_kind: .Added, added_lines: 4 })
+        std.sys.write_text(dir.join("node/child")?, "one\nchanged\n")?
+        expect_move(root, "node/child", true)?
+        assert fixture(root, ["ls-files", "--stage"])? == index
+    }
+}
+
+test "a nested rename treats pathspec signs in both names as literal characters" {
+    provide { GitHost } {
+        let names: Vec<str> = ["node[1]"]
+        if !(std.os.target() is .Windows) { names.push(":node*?") }
+        for old in names {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let root = dir.path()
+            let target = "$old/child[2]"
+            move_from_file(root, old, target)?
+            std.sys.write_text(dir.join("node1")?, "other source\n")?
+            std.sys.write_text(dir.join("$old/child2")?, "other destination\n")?
+            let _ = fixture(root, ["add", "--all"])?
+            let request = DiffRequest { file_path: target.clone(), previous_path: .Some(old.clone()) }
+            let result = Git.system().file_diff(remote(root), request)?
+            assert result.file_change == .Some(FileChange {
+                path: target.clone(), previous_path: .Some(old.clone()), change_kind: .Renamed,
+            })
+            assert result.patch.contains("rename from $old\nrename to $target\n")
+            assert result.patch.split("diff --git ").len() == 2 && !result.patch.contains("other")
+        }
+    }
+}

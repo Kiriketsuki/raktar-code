@@ -102,7 +102,7 @@ jobs:
           # The transport package adds 42 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
-          git_tests=59
+          git_tests=62
           store_tests=58
           tool_key_tests=45
           launch_tests=44
@@ -296,7 +296,7 @@ jobs:
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 58
           Test-BloodPackage raktar_paths 62
-          Test-BloodPackage raktar_git 59
+          Test-BloodPackage raktar_git 62
           Test-BloodPackage raktar_transport 42
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132

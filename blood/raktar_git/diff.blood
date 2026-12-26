@@ -15,11 +15,28 @@ priv struct Comparison {
     source: Source,
 }
 
+priv fn escape_glob(path: str) -> str {
+    path.replace("\\", "\\\\").replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+}
+
 priv fn select_file(mut args: Vec<str>, path: str) {
     args.push(":(literal)$path")
     // A literal Git name also selects descendants. A trailing slash alone can hide a submodule.
-    let escaped = path.replace("\\", "\\\\").replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+    let escaped = escape_glob(path)
     args.push(":(exclude,glob)$escaped/**")
+}
+
+priv fn select_previous(mut args: Vec<str>, path: str, current: str) {
+    if path.is_empty() || path == "." { return }
+    if !current.starts_with("$path/") {
+        select_file(mut args, path)
+        return
+    }
+    // Excluding the whole subtree would hide the destination. A glob star stops at a slash.
+    // Exclude every nonempty suffix at this level to leave only the committed name.
+    let escaped = escape_glob(path)
+    args.push(":(glob)$escaped*")
+    args.push(":(exclude,glob)$escaped?*")
 }
 
 priv fn scan(git: Git, root: str, file: Name) -> Source needs { GitHost } {
@@ -71,7 +88,7 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
     } else {
         args.push(compare.base.clone())
         args.push("--")
-        if compare.previous is .Some(old) { select_file(mut args, old.path) }
+        if compare.previous is .Some(old) { select_previous(mut args, old.path, compare.current.path) }
         select_file(mut args, compare.current.path)
     }
     args
@@ -173,11 +190,10 @@ priv fn read_diff(git: Git, workspace: Workspace, request: DiffRequest) -> FileD
     let names = diff_names(workspace, root, request)?
     if folder_only(program, root, names.current)? { return FileDiff {} }
     let source = scan(program, root, names.current)
-    let previous = names.previous.clone()
-    if previous is .Some(old) && folder_only(program, root, old)? { previous = .None }
+    // The source belongs to the commit. A directory can now occupy its working tree path.
     let compare = Comparison {
-        root: root.clone(), base: comparison_base(program, root)?, current: names.current.clone(), previous,
-        ignore_white_space: request.ignore_white_space, source,
+        root: root.clone(), base: comparison_base(program, root)?, current: names.current.clone(),
+        previous: names.previous.clone(), ignore_white_space: request.ignore_white_space, source,
     }
     restore_spelling(program, mut compare)?
     recheck(workspace, root, request, names)?

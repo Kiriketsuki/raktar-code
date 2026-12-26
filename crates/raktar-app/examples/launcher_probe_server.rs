@@ -1,6 +1,6 @@
 //! Small controllable server used by the launcher integration tests.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -18,6 +18,8 @@ const NO_READINESS_MARKER: &str = "probe-no-readiness";
 const IGNORE_STOP_MARKER: &str = "probe-ignore-stop";
 const PROGRESS_MARKER: &str = "probe-progress";
 const EXIT_AFTER_READY_MARKER: &str = "probe-exit-after-ready";
+const EXIT_BEFORE_READY_PORT_MARKER: &str = "probe-exit-before-ready-port";
+const RECORDED_PORTS_FILE: &str = "probe-recorded-ports.txt";
 const WORKING_FOLDER_MARKER: &str = "probe-working-folder";
 const WORKING_FOLDER_FILE: &str = "probe-working-folder.txt";
 const IDLE_SLEEP: Duration = Duration::from_secs(1);
@@ -30,6 +32,12 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
     let home = message.home_path.to_string_lossy();
+    if home.contains(EXIT_BEFORE_READY_PORT_MARKER) {
+        if record_port(&message.home_path, message.port).is_err() {
+            return ExitCode::from(2);
+        }
+        return ExitCode::from(1);
+    }
     if home.contains(PROGRESS_MARKER) {
         if write_migration_reports().is_err() {
             return ExitCode::from(1);
@@ -72,6 +80,15 @@ fn write_migration_reports() -> Result<(), MigrationReportError> {
     write_migration_step_report(&mut output, &step)?;
     write_migration_finish_report(&mut output, &finish)?;
     Ok(())
+}
+
+fn record_port(home_path: &Path, port: u16) -> Result<(), std::io::Error> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home_path.join(RECORDED_PORTS_FILE))?;
+    writeln!(file, "{port}")?;
+    file.flush()
 }
 
 fn record_working_folder(home_path: &Path) -> Result<(), std::io::Error> {

@@ -107,6 +107,8 @@ public static class AppWindowRunNative {
     [DllImport("user32.dll")]
     public static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -153,6 +155,10 @@ public static class AppWindowRunNative {
         int normX = (int)Math.Round(((screenX - vx) * 65535.0) / Math.Max(1, vw - 1));
         int normY = (int)Math.Round(((screenY - vy) * 65535.0) / Math.Max(1, vh - 1));
         return SendMouseInput(normX, normY, MouseEventMove | MouseEventAbsolute | MouseEventVirtualDesk);
+    }
+
+    public static bool MoveMouseToScreen(int x, int y) {
+        return MoveMouseAbsolute(x, y);
     }
 
     public static bool SendMouseDrag(int startX, int startY, int endX, int endY, int steps) {

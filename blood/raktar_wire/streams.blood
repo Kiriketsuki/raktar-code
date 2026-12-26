@@ -1,0 +1,105 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum StreamName { Catalog, Thread, Environment, Access }
+
+pub fn StreamName.parse(name: str) -> StreamName fails { ErrorPayload } {
+    match name {
+        "catalog" => .Catalog
+        "thread" => .Thread
+        "environment" => .Environment
+        "access" => .Access
+        _ => fail invalid_request()
+    }
+}
+
+pub fn StreamName.supports_marker(stream: StreamName) -> bool {
+    stream is .Catalog | .Thread
+}
+
+pub fn StreamName.required_scope(stream: StreamName) -> Scope {
+    match stream {
+        .Access => .SessionsRead
+        .Catalog | .Thread | .Environment => .StateRead
+    }
+}
+
+@derive(std.Json)
+pub struct SubscribePayload {
+    pub cursor: Option<Cursor> = .None
+    pub thread_id: Option<str> = .None
+    pub stream_text: bool = false
+    pub wait_for_marker: bool = false
+}
+
+priv fn check_subscription(stream: StreamName, sub: SubscribePayload) -> Option<str> fails { ErrorPayload } {
+    if !stream.supports_marker() && (sub.wait_for_marker || sub.cursor is .Some(_)) {
+        fail invalid_request()
+    }
+    if stream is .Thread {
+        let .Some(id) = sub.thread_id else { fail invalid_request() }
+        return .Some(validate_id(id)?)
+    }
+    if sub.stream_text || sub.thread_id is .Some(_) { fail invalid_request() }
+    .None
+}
+
+priv fn check_cursor_field(root: std.json.DocNode) fails { ErrorPayload } {
+    if root.get("cursor") is .Some(node) && node.as_u64() is .None {
+        fail invalid_reason(INVALID_CURSOR)
+    }
+}
+
+pub fn SubscribePayload.decode(stream: StreamName, text: str) -> SubscribePayload fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    let root = doc.root()
+    check_cursor_field(root)?
+    if root.get("thread_id") is .Some(id) && !id.is_str() { fail invalid_request() }
+    let sub = decode_document<SubscribePayload>(doc)?
+    let thread_id = check_subscription(stream, sub)?
+    SubscribePayload { thread_id, ..sub }
+}
+
+pub fn SubscribePayload.encode(sub: SubscribePayload, stream: StreamName) -> str fails { ErrorPayload } {
+    let thread_id = check_subscription(stream, sub)?
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_opt("cursor", sub.cursor)
+    writer.field_opt("thread_id", thread_id)
+    if sub.stream_text { writer.field_bool("stream_text", true) }
+    if sub.wait_for_marker { writer.field_bool("wait_for_marker", true) }
+    writer.end_object()
+    writer.finish()
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct MarkerPayload {
+    @std.Json(omit_empty: true)
+    pub cursor: Option<Cursor> = .None
+}
+
+// Only a nonempty catalog replay has an end sequence to confirm.
+pub fn completion_marker(stream: StreamName, requested: bool, replay_end: Option<Cursor>) -> Option<MarkerPayload> {
+    if !requested || !stream.supports_marker() { return .None }
+    .Some(MarkerPayload { cursor: if stream is .Catalog { replay_end } else { .None } })
+}
+
+priv fn check_marker(stream: StreamName, marker: MarkerPayload) fails { ErrorPayload } {
+    if !stream.supports_marker() || (stream is .Thread && marker.cursor is .Some(_)) {
+        fail invalid_request()
+    }
+}
+
+pub fn MarkerPayload.encode(marker: MarkerPayload, stream: StreamName) -> str fails { ErrorPayload } {
+    check_marker(stream, marker)?
+    std.json.encode(marker)
+}
+
+pub fn MarkerPayload.decode(stream: StreamName, text: str) -> MarkerPayload fails { ErrorPayload } {
+    let doc = strict_document(text)?
+    check_cursor_field(doc.root())?
+    let marker = decode_document<MarkerPayload>(doc)?
+    check_marker(stream, marker)?
+    marker
+}

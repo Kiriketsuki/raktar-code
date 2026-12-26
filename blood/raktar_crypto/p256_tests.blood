@@ -1,0 +1,89 @@
+namespace raktar_crypto
+
+priv fn generator_jwk() -> PublicJwk {
+    PublicJwk {
+        crv: "P-256",
+        kty: "EC",
+        x: "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+        y: "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+    }
+}
+
+test "RFC 7638 thumbprint matches the P-256 generator" {
+    let jwk = generator_jwk()
+    assert jwk_thumbprint(jwk)? == "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"
+    let scalar: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut scalar)
+    scalar[31] = 1
+    assert std.json.encode(public_jwk(scalar)?) == std.json.encode(jwk)
+}
+
+test "a public JWK refuses private and unknown fields" {
+    let private_field = r#"{"kty":"EC","crv":"P-256","x":"x","y":"y","d":"x"}"#
+    let extra_field = r#"{"kty":"EC","crv":"P-256","x":"x","y":"y","extra":1}"#
+    assert (try std.json.decode<PublicJwk>(private_field)) is .Err(_)
+    assert (try std.json.decode<PublicJwk>(extra_field)) is .Err(_)
+}
+
+test "a thumbprint needs a canonical on-curve P-256 point" {
+    let key = generator_jwk()
+    for x in ["", "AQ", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "${key.x}=",
+              "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZ"] {
+        let invalid = PublicJwk { x: x.clone(), ..generator_jwk() }
+        assert (try jwk_thumbprint(invalid)) is .Err(.WrongProof)
+    }
+    let wrong_curve = PublicJwk { crv: "P-384", ..generator_jwk() }
+    let wrong_type = PublicJwk { kty: "RSA", ..generator_jwk() }
+    assert (try jwk_thumbprint(wrong_curve)) is .Err(.WrongProof)
+    assert (try jwk_thumbprint(wrong_type)) is .Err(.WrongProof)
+}
+
+test "invalid scalars fail before signing or public key extraction" {
+    let zero: [u8; 32] = [0; 32]
+    let high: [u8; 32] = [0xff; 32]
+    let target = ProofTarget { htm: "GET", htu: "https://example.test/v1/socket" }
+    assert (try public_jwk(zero)) is .Err(.WrongProof)
+    assert (try public_jwk(high)) is .Err(.WrongProof)
+    assert (try sign_proof(zero, target, "id", 0, .None)) is .Err(.WrongProof)
+    assert (try sign_proof(high, target, "id", 0, .None)) is .Err(.WrongProof)
+}
+
+test "generated scalars yield distinct public keys" {
+    provide { std.sys.Random.Live } {
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        generate_key(mut key)?
+        assert tls.p256_scalar_valid(key)
+        let first = jwk_thumbprint(public_jwk(key)?)?
+        generate_key(mut key)?
+        assert tls.p256_scalar_valid(key)
+        assert jwk_thumbprint(public_jwk(key)?)? != first
+    }
+}
+
+test "signature conversion pads DER signs and restores both JOSE widths" {
+    let expected = std.enc.hex_decode_vec("300702020080020101")?
+    let raw: [u8; 64] = [0; 64]
+    raw[31] = 0x80
+    raw[63] = 1
+    let der = jose_to_der(raw)?
+    assert ct_eq(der.view_of(), expected.view_of())
+    assert ct_eq_fixed(der_to_jose(expected.view_of())?, raw)
+    raw[0] = 0x80
+    raw[32] = 0x80
+    let wide = jose_to_der(raw)?
+    assert wide.len() == 72
+    assert ct_eq_fixed(der_to_jose(wide.view_of())?, raw)
+}
+
+test "signature conversion rejects malformed DER and the wrong JOSE width" {
+    for hex in ["", "3000", "3006020180020101", "300702020001020101",
+                "300602010102010100", "3009020101020101020101",
+                "30260221010101010101010101010101010101010101010101010101010101010101010101020101"] {
+        let bytes = std.enc.hex_decode_vec(hex)?
+        assert (try der_to_jose(bytes.view_of())) is .Err(_)
+    }
+    let wrong: [u8; 65] = [1; 65]
+    assert (try jose_to_der(wrong)) is .Err(_)
+    assert (try jose_to_der(wrong[0..63])) is .Err(_)
+}

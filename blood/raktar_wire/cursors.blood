@@ -1,0 +1,69 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(transparent: true)
+pub struct Cursor {
+    pub sequence: u64
+}
+
+pub fn Cursor.encode(cursor: Cursor) -> str {
+    std.json.encode(cursor)
+}
+
+pub fn Cursor.decode(text: str) -> Cursor fails { ErrorPayload } {
+    let cursor = try { std.json.decode<Cursor>(text)? } catch {
+        std.json.Bad { .. } => fail invalid_reason(INVALID_CURSOR)
+    }
+    if cursor.encode() != text { fail invalid_reason(INVALID_CURSOR) }
+    cursor
+}
+
+pub struct HistoryCursor {
+    pub thread_id: str
+    pub before: u64
+}
+
+@derive(std.Json)
+priv struct HistoryToken {
+    version: u64
+    thread_id: str
+    before: u64
+}
+
+priv fn cursor_thread(id: str) -> str fails { ErrorPayload } {
+    try { validate_id(id)? } catch {
+        ErrorPayload { .. } => fail invalid_reason(INVALID_CURSOR)
+    }
+}
+
+pub fn HistoryCursor.encode(cursor: HistoryCursor) -> str fails { ErrorPayload } {
+    let token = HistoryToken {
+        version: PROTOCOL_VERSION
+        thread_id: cursor_thread(cursor.thread_id)?
+        before: cursor.before
+    }
+    std.enc.base64_str(std.json.encode(token), .UrlNoPad)
+}
+
+// A JSON escape can use six bytes per UTF-16 unit. The token itself is not an ID.
+priv const MAX_ESCAPE_BYTES: u64 = 6
+priv const HISTORY_HEADER_BYTES: u64 = 64
+
+pub fn HistoryCursor.decode(text: str, thread_id: str) -> HistoryCursor fails { ErrorPayload } {
+    let max_bytes = HISTORY_HEADER_BYTES + MAX_ID_UTF16_UNITS * MAX_ESCAPE_BYTES
+    if text.len() > std.enc.base64_encoded_len(max_bytes, .UrlNoPad) {
+        fail invalid_reason(INVALID_CURSOR)
+    }
+    let bytes = try { std.enc.base64_decode_vec_with(text, .UrlNoPad, .Strict)? } catch {
+        std.Malformed { .. } => fail invalid_reason(INVALID_CURSOR)
+    }
+    let token = try { decode_record<HistoryToken>(bytes)? } catch {
+        ErrorPayload { .. } => fail invalid_reason(INVALID_CURSOR)
+    }
+    if token.version != PROTOCOL_VERSION || token.thread_id != cursor_thread(thread_id)? {
+        fail invalid_reason(INVALID_CURSOR)
+    }
+    let cursor = HistoryCursor { thread_id: token.thread_id, before: token.before }
+    if cursor.encode()? != text { fail invalid_reason(INVALID_CURSOR) }
+    cursor
+}

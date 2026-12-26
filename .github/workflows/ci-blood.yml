@@ -75,6 +75,9 @@ jobs:
           echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
+      - name: Fetch locked Blood packages
+        working-directory: blood
+        run: blood pkg fetch
       - name: Check Blood sources
         if: inputs.test_filter == ''
         working-directory: blood
@@ -89,8 +92,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests and 64 workspace guards.
-          expected_tests=88
+          # Linux runs 22 capture, two group signal, 44 address, 80 wire, 53 crypto and 64 workspace guard tests.
+          expected_tests=265
           expected_guards=64
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
@@ -218,6 +221,9 @@ jobs:
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
+      - name: Fetch locked Blood packages
+        working-directory: blood
+        run: blood pkg fetch
       - name: Check and lint the Windows host package
         working-directory: blood
         run: |
@@ -230,7 +236,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint
-      - name: Run workspace guards, Windows host tests and portable capture tests
+      - name: Run Windows package tests
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
@@ -251,6 +257,9 @@ jobs:
           Test-BloodPackage raktar_checks 64
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
+          Test-BloodPackage raktar_addresses 44
+          Test-BloodPackage raktar_wire 80
+          Test-BloodPackage raktar_crypto 53
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

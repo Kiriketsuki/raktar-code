@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::second_start_rule::ActivationToken;
 
 pub const SHOW_TOKEN_FILE: &str = "second-start.token";
+#[cfg(target_os = "linux")]
 pub const SHOW_TOKEN_TEMP_PREFIX: &str = "second-start.token.";
 
 #[cfg(target_os = "linux")]

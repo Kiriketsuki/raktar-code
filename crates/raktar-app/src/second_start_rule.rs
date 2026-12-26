@@ -12,6 +12,7 @@ pub const SECOND_START_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub const OWNED_HOME_MESSAGE: &str = "another live server owns the state home";
 pub const MIN_ACTIVATION_TOKEN_LEN: usize = 1;
 pub const MAX_ACTIVATION_TOKEN_LEN: usize = 256;
+#[cfg(target_os = "linux")]
 pub const MAX_ACTIVATION_TOKEN_READ_BYTES: usize = MAX_ACTIVATION_TOKEN_LEN + 1;
 const MIN_ACTIVATION_TOKEN_BYTE: u8 = b'!';
 const MAX_ACTIVATION_TOKEN_BYTE: u8 = b'~';

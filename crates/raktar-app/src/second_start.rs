@@ -1,7 +1,7 @@
 //! App instance lock, second-start message path and request poll of spec 08 B57, B58 and A31.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -10,8 +10,9 @@ use serde::Deserialize;
 
 use crate::main_window::{self, MainWindow};
 use crate::second_start_rule::{
-    FIRST_APP_SHOW_POLL_INTERVAL, OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT,
-    StartDecision, StartObservation, decide_start, owned_home_error_message,
+    ActivationToken, FIRST_APP_SHOW_POLL_INTERVAL, MAX_ACTIVATION_TOKEN_READ_BYTES, OwnerDetails,
+    SECOND_START_POLL_INTERVAL, SECOND_START_WAIT, StartDecision, StartObservation, decide_start,
+    owned_home_error_message,
 };
 use crate::supervision::{RefusalKind, SupervisionEffect};
 
@@ -21,8 +22,12 @@ pub const SHOW_REQUEST_FILE: &str = "second-start.request";
 pub const SHOW_ACK_FILE: &str = "second-start.ack";
 const SERVER_LOCK_FILE: &str = "state-home.lock";
 const OWNER_RECORD_FILE: &str = "owner-runtime.json";
+#[cfg(target_os = "linux")]
+const XDG_ACTIVATION_TOKEN_ENV_VAR: &str = "XDG_ACTIVATION_TOKEN";
 #[cfg(unix)]
 const UNIX_DATA_FOLDER_MODE: u32 = 0o700;
+#[cfg(unix)]
+const UNIX_HANDSHAKE_FILE_MODE: u32 = 0o600;
 const DATA_FOLDER_FAILED_MESSAGE: &str = "the app data folder could not be used";
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +56,7 @@ struct PollState {
 
 struct ShowRequestState {
     foreground_passed: bool,
+    token: Option<ActivationToken>,
     guard: Option<File>,
 }
 
@@ -129,17 +135,23 @@ pub fn fatal_effect_message(effects: &[SupervisionEffect]) -> Option<String> {
 impl StartGuard {
     /// Service one show request. True means the first app must show and activate its window.
     pub fn poll_show_request(&mut self) -> bool {
+        self.poll_show_request_with_token().is_some()
+    }
+
+    /// Service one show request and take any validated activation token from the request file.
+    pub fn poll_show_request_with_token(&mut self) -> Option<Option<ActivationToken>> {
         if self.ack_guard.is_some() {
             if !request_is_locked(&self.state_home) {
                 self.ack_guard = None;
             }
-            return false;
+            return None;
         }
         if !request_is_locked(&self.state_home) {
-            return false;
+            return None;
         }
-        self.ack_guard = lock_ack_file(&self.state_home);
-        self.ack_guard.is_some()
+        let ack = lock_ack_file(&self.state_home)?;
+        self.ack_guard = Some(ack);
+        Some(take_request_token(&self.state_home))
     }
 }
 
@@ -154,14 +166,21 @@ fn poll_second_start(cx: &mut App, state: &mut PollState, guard: &mut StartGuard
         return;
     }
     let can_show = !handles.is_empty() || (state.had_main_window && !state.opening_main_window);
-    if !can_show || !guard.poll_show_request() {
+    if !can_show {
         return;
     }
+    let Some(token) = guard.poll_show_request_with_token() else {
+        return;
+    };
+    crate::app_log_writer::log_event(
+        "second_start_show",
+        &[("token", if token.is_some() { "present" } else { "absent" })],
+    );
     if handles.is_empty() {
         main_window::open_main_window(cx);
         state.opening_main_window = true;
     } else {
-        activate_main_windows(cx, &handles);
+        activate_main_windows(cx, &handles, token);
     }
 }
 
@@ -172,11 +191,87 @@ fn main_window_handles(cx: &App) -> Vec<WindowHandle<MainWindow>> {
         .collect()
 }
 
-fn activate_main_windows(cx: &mut App, handles: &[WindowHandle<MainWindow>]) {
+fn activate_main_windows(
+    cx: &mut App,
+    handles: &[WindowHandle<MainWindow>],
+    token: Option<ActivationToken>,
+) {
+    let mut token_used = false;
     for handle in handles {
-        let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
+        let _ = handle.update(cx, |_view, window, cx| {
+            let activated = if !token_used {
+                token
+                    .as_ref()
+                    .is_some_and(|tok| try_activate_wayland_window(window, cx, tok))
+            } else {
+                false
+            };
+            if activated {
+                token_used = true;
+            } else {
+                window.activate_window();
+            }
+        });
     }
     cx.activate(true);
+}
+
+#[cfg(target_os = "linux")]
+fn try_activate_wayland_window(window: &gpui::Window, cx: &App, token: &ActivationToken) -> bool {
+    if crate::window_frame::window_system_for_app(cx)
+        != Some(crate::window_frame_rule::WindowSystem::Wayland)
+    {
+        return false;
+    }
+    let Ok(window_handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        crate::app_log_writer::log_event(
+            "second_start_wayland_activate",
+            &[("result", "no_window_handle")],
+        );
+        return false;
+    };
+    let Ok(display_handle) = raw_window_handle::HasDisplayHandle::display_handle(window) else {
+        crate::app_log_writer::log_event(
+            "second_start_wayland_activate",
+            &[("result", "no_display_handle")],
+        );
+        return false;
+    };
+    match raktar_wayland::activate_window(window_handle, display_handle, token.as_str()) {
+        Ok(()) => {
+            crate::app_log_writer::log_event("second_start_wayland_activate", &[("result", "ok")]);
+            true
+        }
+        Err(error) => {
+            crate::app_log_writer::log_event(
+                "second_start_wayland_activate",
+                &[("result", wayland_error_tag(error))],
+            );
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_error_tag(error: raktar_wayland::ActivateError) -> &'static str {
+    match error {
+        raktar_wayland::ActivateError::InvalidToken => "invalid_token",
+        raktar_wayland::ActivateError::NotWayland => "not_wayland",
+        raktar_wayland::ActivateError::InvalidSurface => "invalid_surface",
+        raktar_wayland::ActivateError::UnsupportedProtocol => "unsupported_protocol",
+        raktar_wayland::ActivateError::TimedOut => "timed_out",
+        raktar_wayland::ActivateError::ProtocolFailure => "protocol_failure",
+        raktar_wayland::ActivateError::IoFailure => "io_failure",
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_activate_wayland_window(
+    _window: &gpui::Window,
+    _cx: &App,
+    _token: &ActivationToken,
+) -> bool {
+    false
 }
 
 fn ensure_data_folder(state_home: &Path) -> io::Result<()> {
@@ -238,20 +333,45 @@ fn write_pid_file(state_home: &Path) -> io::Result<()> {
 }
 
 fn ensure_handshake_files(state_home: &Path) -> io::Result<()> {
-    ensure_file(&state_home.join(SHOW_REQUEST_FILE))?;
+    let request_path = state_home.join(SHOW_REQUEST_FILE);
+    ensure_file(&request_path)?;
+    if let Ok(mut file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&request_path)
+    {
+        let _ = clear_open_file(&mut file);
+    }
     ensure_file(&state_home.join(SHOW_ACK_FILE))
 }
 
 fn ensure_file(path: &Path) -> io::Result<()> {
-    match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(UNIX_HANDSHAKE_FILE_MODE);
+    }
+    match options.open(path) {
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            tighten_file_permissions(path);
+            Ok(())
+        }
         Err(error) => Err(error),
+    }
+}
+
+fn tighten_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(UNIX_HANDSHAKE_FILE_MODE));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 
@@ -287,6 +407,7 @@ fn wait_for_server_lock(state_home: &Path, app_lock: File, deadline: Instant) ->
 fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
     let mut show = ShowRequestState {
         foreground_passed: false,
+        token: read_env_activation_token(),
         guard: None,
     };
     loop {
@@ -294,7 +415,7 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
         let deadline_passed = Instant::now() >= deadline;
         match try_acquire_existing_app_lock(state_home) {
             Ok(Some(file)) => {
-                drop(show.guard.take());
+                release_show_guard(&mut show.guard);
                 return start_first(state_home, file, deadline);
             }
             Ok(None) => {
@@ -310,7 +431,7 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                         return StartOutcome::Second;
                     }
                     StartDecision::ShowError => {
-                        drop(show.guard.take());
+                        release_show_guard(&mut show.guard);
                         return StartOutcome::TimedOut(error_message_for_state_home(state_home));
                     }
                     StartDecision::Wait => {
@@ -321,9 +442,28 @@ fn wait_as_second(state_home: &Path, deadline: Instant) -> StartOutcome {
                 }
             }
             Err(_) => {
+                release_show_guard(&mut show.guard);
                 return StartOutcome::Failed(String::from(DATA_FOLDER_FAILED_MESSAGE));
             }
         }
+    }
+}
+
+fn release_show_guard(guard: &mut Option<File>) {
+    if let Some(mut file) = guard.take() {
+        let _ = clear_open_file(&mut file);
+    }
+}
+
+fn read_env_activation_token() -> Option<ActivationToken> {
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR).ok()?;
+        ActivationToken::parse(&raw)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 
@@ -339,11 +479,12 @@ fn try_acquire_existing_app_lock(state_home: &Path) -> io::Result<Option<File>> 
 
 /// Pass the foreground right before the request lock, and retry the pass until it works.
 fn request_show(state_home: &Path, show: &mut ShowRequestState) {
+    let token = show.token.as_ref();
     with_foreground_first(
         &mut show.foreground_passed,
         &mut show.guard,
         || pass_foreground_for_first(state_home),
-        || lock_show_request(state_home),
+        || lock_show_request_with_token(state_home, token),
     );
 }
 
@@ -378,16 +519,51 @@ fn pass_foreground_for_first(state_home: &Path) -> Result<(), String> {
     pass_foreground_right(pid)
 }
 
-fn lock_show_request(state_home: &Path) -> Option<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(state_home.join(SHOW_REQUEST_FILE))
-        .ok()?;
+fn lock_show_request_with_token(
+    state_home: &Path,
+    token: Option<&ActivationToken>,
+) -> Option<File> {
+    let path = state_home.join(SHOW_REQUEST_FILE);
+    tighten_file_permissions(&path);
+    let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+    if let Some(token) = token {
+        let _ = write_token_to_file(&mut file, token);
+    }
     match file.try_lock() {
         Ok(()) => Some(file),
         Err(_) => None,
     }
+}
+
+/// Write one validated activation token into an open request file before locking it.
+fn write_token_to_file(file: &mut File, token: &ActivationToken) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.write_all(token.as_str().as_bytes())?;
+    file.flush()
+}
+
+/// Read one bounded activation token from the request file and clear the file right away.
+fn take_request_token(state_home: &Path) -> Option<ActivationToken> {
+    let path = state_home.join(SHOW_REQUEST_FILE);
+    let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+    let mut bytes = Vec::new();
+    let read_ok = file
+        .by_ref()
+        .take(MAX_ACTIVATION_TOKEN_READ_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .is_ok();
+    let _ = clear_open_file(&mut file);
+    if !read_ok {
+        return None;
+    }
+    ActivationToken::from_bytes(&bytes)
+}
+
+fn clear_open_file(file: &mut File) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.set_len(0)?;
+    file.flush()
 }
 
 fn show_request_answered(state_home: &Path) -> bool {
@@ -463,145 +639,5 @@ fn read_owner_details(state_home: &Path) -> Option<OwnerDetails> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        FIRST_APP_SHOW_POLL_INTERVAL, SECOND_START_POLL_INTERVAL, first_app_poll_interval,
-        start_wait_poll_interval, with_foreground_first,
-    };
-    use std::cell::RefCell;
-    use std::time::Duration;
-
-    #[test]
-    fn b57_first_app_timer_uses_the_slow_value_and_start_waits_use_the_fast_value() {
-        assert_eq!(first_app_poll_interval(), FIRST_APP_SHOW_POLL_INTERVAL);
-        assert_eq!(start_wait_poll_interval(), SECOND_START_POLL_INTERVAL);
-        assert_eq!(first_app_poll_interval(), Duration::from_millis(250));
-        assert_eq!(start_wait_poll_interval(), Duration::from_millis(50));
-        assert!(first_app_poll_interval() > start_wait_poll_interval());
-    }
-
-    #[test]
-    fn b57_second_start_passes_the_foreground_right_before_the_request_lock() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(1)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
-        assert_eq!(request_guard, Some(1));
-    }
-
-    #[test]
-    fn b57_second_start_passes_the_foreground_right_one_time() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                None
-            },
-        );
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass-again");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(2)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock", "lock"]);
-        assert_eq!(request_guard, Some(2));
-    }
-
-    #[test]
-    fn b57_failed_foreground_pass_does_not_stop_the_show_request() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Err(String::from("no right"))
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(3)
-            },
-        );
-        assert!(!foreground_passed);
-        assert_eq!(request_guard, Some(3));
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass-again");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock-again");
-                Some(4)
-            },
-        );
-        assert_eq!(*calls.borrow(), vec!["pass", "lock"]);
-        assert_eq!(request_guard, Some(3));
-    }
-
-    #[test]
-    fn b57_retries_the_foreground_pass_until_it_succeeds_before_the_lock() {
-        let calls = RefCell::new(Vec::new());
-        let mut foreground_passed = false;
-        let mut request_guard: Option<u8> = None;
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Err(String::from("no pid"))
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                None
-            },
-        );
-        assert!(!foreground_passed);
-        assert_eq!(request_guard, None);
-        with_foreground_first(
-            &mut foreground_passed,
-            &mut request_guard,
-            || {
-                calls.borrow_mut().push("pass");
-                Ok(())
-            },
-            || {
-                calls.borrow_mut().push("lock");
-                Some(5)
-            },
-        );
-        assert!(foreground_passed);
-        assert_eq!(request_guard, Some(5));
-        assert_eq!(*calls.borrow(), vec!["pass", "lock", "pass", "lock"]);
-    }
-}
+#[path = "second_start_tests.rs"]
+mod tests;

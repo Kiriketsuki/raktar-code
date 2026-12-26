@@ -1,5 +1,6 @@
 //! Pure rules for a second app start of spec 08 B57, B58 and A31.
 
+use std::fmt;
 use std::time::Duration;
 
 /// Spec 08 B58: the start of the app waits at most this long for a closing or hung app.
@@ -9,6 +10,47 @@ pub const FIRST_APP_SHOW_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Spec 08 B57, B58: the interval of the short second start lock polls.
 pub const SECOND_START_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub const OWNED_HOME_MESSAGE: &str = "another live server owns the state home";
+pub const MIN_ACTIVATION_TOKEN_LEN: usize = 1;
+pub const MAX_ACTIVATION_TOKEN_LEN: usize = 256;
+pub const MAX_ACTIVATION_TOKEN_READ_BYTES: usize = MAX_ACTIVATION_TOKEN_LEN + 1;
+const MIN_ACTIVATION_TOKEN_BYTE: u8 = b'!';
+const MAX_ACTIVATION_TOKEN_BYTE: u8 = b'~';
+const REDACTED_TOKEN_DEBUG: &str = "ActivationToken([redacted])";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActivationToken(String);
+
+impl ActivationToken {
+    /// Validate and wrap one activation token of 1 to 256 printable non-space ASCII bytes.
+    pub fn parse(raw: &str) -> Option<Self> {
+        is_valid_activation_token(raw).then(|| Self(raw.to_string()))
+    }
+
+    /// Validate and wrap raw bytes read from the second-start request file.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        Self::parse(text)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ActivationToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(REDACTED_TOKEN_DEBUG)
+    }
+}
+
+/// Accept 1 to 256 printable non-space ASCII bytes only, rejecting NUL, spaces and line ends.
+pub fn is_valid_activation_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    (MIN_ACTIVATION_TOKEN_LEN..=MAX_ACTIVATION_TOKEN_LEN).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| (MIN_ACTIVATION_TOKEN_BYTE..=MAX_ACTIVATION_TOKEN_BYTE).contains(byte))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartDecision {
@@ -65,8 +107,10 @@ pub fn owned_home_error_message(owner: Option<&OwnerDetails>, server_live: bool)
 #[cfg(test)]
 mod tests {
     use super::{
-        FIRST_APP_SHOW_POLL_INTERVAL, OWNED_HOME_MESSAGE, OwnerDetails, SECOND_START_POLL_INTERVAL,
-        SECOND_START_WAIT, StartDecision, StartObservation, decide_start, owned_home_error_message,
+        ActivationToken, FIRST_APP_SHOW_POLL_INTERVAL, MAX_ACTIVATION_TOKEN_LEN,
+        OWNED_HOME_MESSAGE, OwnerDetails, SECOND_START_POLL_INTERVAL, SECOND_START_WAIT,
+        StartDecision, StartObservation, decide_start, is_valid_activation_token,
+        owned_home_error_message,
     };
     use std::time::Duration;
 
@@ -168,5 +212,34 @@ mod tests {
         assert!(!dead.contains("4321"));
         let missing = owned_home_error_message(None, true);
         assert_eq!(missing, OWNED_HOME_MESSAGE);
+    }
+
+    #[test]
+    fn b57_activation_token_rule_rejects_bad_lengths_and_bytes() {
+        assert!(!is_valid_activation_token(""));
+        assert!(is_valid_activation_token("t"));
+        let max_token = "a".repeat(MAX_ACTIVATION_TOKEN_LEN);
+        assert!(is_valid_activation_token(&max_token));
+        let too_long = "a".repeat(MAX_ACTIVATION_TOKEN_LEN + 1);
+        assert!(!is_valid_activation_token(&too_long));
+        assert!(!is_valid_activation_token("tok\0en"));
+        assert!(!is_valid_activation_token("tok en"));
+        assert!(!is_valid_activation_token("token\n"));
+        assert!(!is_valid_activation_token("token\r"));
+        assert!(!is_valid_activation_token("token\t"));
+        assert!(!is_valid_activation_token("token\x7f"));
+        assert!(!is_valid_activation_token("tokené"));
+        assert!(!is_valid_activation_token("token中"));
+        assert!(ActivationToken::from_bytes(b"valid-token_123").is_some());
+        assert!(ActivationToken::from_bytes(b"\xff\xfe").is_none());
+        assert!(ActivationToken::from_bytes(b"bad\0byte").is_none());
+    }
+
+    #[test]
+    fn b57_activation_token_debug_never_shows_the_secret_value() {
+        let secret = "wayland-token-secret-750";
+        let token = ActivationToken::parse(secret).expect("valid token");
+        let debug = format!("{token:?}");
+        assert!(!debug.contains(secret), "debug leaked token: {debug}");
     }
 }

@@ -1,0 +1,71 @@
+namespace raktar_wire
+
+test "count UTF-16 units across scalar widths" {
+    assert utf16_units("") == 0
+    assert utf16_units("ab水𐐷") == 5
+    assert utf16_units(std.text.from_scalar(0xffff)) == 1
+    assert utf16_units(std.text.from_scalar(0x10000)) == 2
+    assert utf16_units(std.text.from_scalar(0x10ffff)) == 2
+}
+
+test "trim before the ID bound" {
+    assert MAX_ID_UTF16_UNITS == 256
+    let full = "𐐷".repeat(128)
+    assert validate_id(" \t$full\n")? == full
+    assert validate_id("水".repeat(256))?.len() == 768
+    for bad in ["", " \t\n", "$full!", "X".repeat(257)] {
+        assert (try validate_id(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "trim every specified space on both ends of IDs and client text" {
+    let full = "𐐷".repeat(128)
+    for code in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680,
+                 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+                 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff] {
+        let space = std.text.from_scalar(code)
+        let padded = "$space$full$space"
+        assert validate_id(padded)? == full
+        assert validate_label_or_os(padded)? == full
+        assert (try validate_id(space)) is .Err(e) && e.tag is .InvalidRequest
+        assert (try validate_label_or_os(space)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "next line remains part of an ID and fails the client text check" {
+    let control = std.text.from_scalar(0x85)
+    let bom = std.text.from_scalar(0xfeff)
+    for text in ["$control!", "!$control", "$control!$control"] {
+        assert validate_id("$bom$text$bom")? == text
+        assert (try validate_label_or_os(text)) is .Err(e) && e.tag is .InvalidRequest
+    }
+    let full = "x".repeat(MAX_ID_UTF16_UNITS)
+    assert (try validate_id("$control$full")) is .Err(_)
+    assert (try validate_id("$full$control")) is .Err(_)
+}
+
+test "labels and operating systems use the trimmed UTF-16 length" {
+    assert MAX_TEXT_FIELD_UTF16_UNITS == 256
+    let full = "𐐷".repeat(128)
+    assert validate_label_or_os("　$full ")? == full
+    assert validate_label_or_os("\n  desktop\t")? == "desktop"
+    for bad in ["", "  \r", "　", "$full!", "水".repeat(257)] {
+        assert (try validate_label_or_os(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "reject controls and direction marks after the trim" {
+    for code in 0u32..0xa0 {
+        if code <= 0x1f || code >= 0x7f {
+            let mark = std.text.from_scalar(code)
+            assert (try validate_label_or_os("a$mark!")) is .Err(_)
+        }
+    }
+    for code in [0x061cu32, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b,
+                 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069] {
+        let mark = std.text.from_scalar(code)
+        assert (try validate_label_or_os("a$mark!")) is .Err(_)
+    }
+    let joiner = std.text.from_scalar(0x200d)
+    assert validate_label_or_os("a$joiner!")? == "a$joiner!"
+}

@@ -33,7 +33,7 @@ priv layer ProbeSeed: std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "an existing probe name never replaces a file or blocks another probe" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("state.db")?

@@ -6,21 +6,49 @@ pub struct AccessProblem {
 }
 
 priv const PROBE_NAMES: u64 = 16
+priv const PROBE_RETRY_MS: i64 = 1
+priv const PROBE_RETRY_CAP_MS: i64 = 50
 
-priv fn clear_probe(probe: str, move fd: std.os.Fd) -> bool needs { std.sys.Fs } {
-    let original = try std.sys.Fs.stat_fd(fd)
-    let closed = try std.sys.Fs.close(move fd)
-    if (try std.sys.Fs.remove(probe)).is_ok() { return closed.is_ok() }
-    // After a short lock, retry only if the name still refers to our probe.
-    let .Ok(old) = original else { return false }
-    let .Some(identity) = old.file_id() else { return false }
-    let .Ok(current) = try std.sys.Fs.stat(probe) else { return false }
-    if current.file_id() != .Some(identity) { return false }
-    let removed = try std.sys.Fs.remove(probe)
-    closed.is_ok() && removed.is_ok()
+// A transient lock can outlive the close. Each retry must still refer to the same file.
+priv fn retry_removal(probe: str, identity: std.sys.FileId) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let delay = PROBE_RETRY_MS
+    let remaining = BUSY_MS
+    while remaining > 0 {
+        let wait = std.num.min(delay, remaining)
+        std.sys.Clock.sleep(std.time.millis(wait))
+        remaining -= wait
+        delay = std.num.min(delay * 2, PROBE_RETRY_CAP_MS)
+        if std.sys.Clock.now() - start >= std.time.millis(BUSY_MS).ns.to_u64() { remaining = 0 }
+        match try std.sys.Fs.stat(probe) {
+            .Ok(info) => if info.file_id() != .Some(identity) { return false },
+            .Err(e) => {
+                if e.kind is .WouldBlock { continue }
+                return e.kind is .NotFound
+            },
+        }
+        match try std.sys.Fs.remove(probe) {
+            .Ok(_) => return true,
+            .Err(e) => if !(e.kind is .WouldBlock) { return e.kind is .NotFound },
+        }
+    }
+    false
 }
 
-priv fn probe_home(home: str) -> bool needs { std.sys.Fs } {
+priv fn clear_probe(probe: str, move fd: std.os.Fd) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let original = try std.sys.Fs.stat_fd(fd)
+    let closed = try std.sys.Fs.close(move fd)
+    match try std.sys.Fs.remove(probe) {
+        .Ok(_) => return closed.is_ok(),
+        .Err(e) => if !(e.kind is .WouldBlock) { return closed.is_ok() && e.kind is .NotFound },
+    }
+    let .Ok(old) = original else { return false }
+    let .Some(identity) = old.file_id() else { return false }
+    let removed = retry_removal(probe, identity)
+    closed.is_ok() && removed
+}
+
+priv fn probe_home(home: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let (pid, nonce) = std.sys.Fs.temp_seed(home)
     let base = ".raktar-write-$pid-$nonce"
     for i in 0..PROBE_NAMES {
@@ -43,7 +71,7 @@ priv fn writable_file(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.close(move fd)).is_ok()
 }
 
-pub fn check_write_access(path: str) needs { std.sys.Fs } fails { StoreError } {
+pub fn check_write_access(path: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let flavor = std.path.host_flavor()
     if path.is_empty() || std.text.find_byte_in(path, 0, path.len(), 0) < path.len() {
         fail .InvalidRequest

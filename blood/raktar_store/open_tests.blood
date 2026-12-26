@@ -48,11 +48,12 @@ test "open verifies settings and runs each migration once before work" {
         let path = dir.join("state.db")?
         let first = Observe {}
         open(path, 10, mut first)?
-        assert first.reports.len() == 4
+        assert first.reports.len() == 5
         assert first.reports[0] is .Started
         assert first.reports[1] is .Step(a) && a.version == 1
         assert first.reports[2] is .Step(b) && b.version == 2
-        assert first.reports[3] is .Finished
+        assert first.reports[3] is .Step(c) && c.version == 3
+        assert first.reports[4] is .Finished
         assert first.visits == 1
 
         let second = Observe {}
@@ -76,7 +77,7 @@ test "a missing or changed migration and a later schema prevent work without cha
             "UPDATE schema_migrations SET checksum='bad' WHERE version=1",
             "UPDATE schema_migrations SET name='changed' WHERE version=2",
             "DELETE FROM schema_migrations WHERE version=1",
-            "INSERT INTO schema_migrations VALUES(3,'later','other',3)",
+            "INSERT INTO schema_migrations VALUES(4,'later','other',3)",
         ]
         for i in 0..cases.len() {
             let path = dir.join("history-$i.db")?
@@ -114,8 +115,9 @@ test "an older schema keeps its stored events when the next migration runs" {
         }
         let next = Observe {}
         open(path, 2, mut next)?
-        assert next.reports.len() == 3
+        assert next.reports.len() == 4
         assert next.reports[1] is .Step(step) && step.version == 2
+        assert next.reports[2] is .Step(last) && last.version == 3
         let db = bsqlite.Database.open(path)?
         defer bsqlite.Database.close(move db)
         let rows = db.query("SELECT seq,payload FROM events")?

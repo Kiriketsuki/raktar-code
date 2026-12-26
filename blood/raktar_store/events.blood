@@ -88,13 +88,3 @@ priv fn append_event(id: str, event: NewEvent) needs { sql.Db } fails { sql.Erro
         text_param(event.run_id), text_param(event.turn_step_id), sql.text(event.payload),
     ])?
 }
-
-pub fn redact_event_payload(event_id: str, replacement: str) needs { sql.Db } fails { StoreError } {
-    if blank(event_id) { fail .InvalidRequest }
-    try {
-        let count = sql.exec("UPDATE events SET payload=? WHERE event_id=?", [
-            sql.text(replacement), sql.text(event_id),
-        ])?
-        if count != 1 { fail sql.Error.NotFound }
-    } catch { e => fail database_error(e) }
-}

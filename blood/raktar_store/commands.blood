@@ -103,13 +103,3 @@ pub fn commit_rejection(cmd: Command, error_text: str) -> Outcome needs { sql.Db
     if blank(error_text) { fail .InvalidRequest }
     submit(Commit { command: cmd.clone() }, .Some(error_text.clone()))?
 }
-
-pub fn redact_command_reply(command_id: str, replacement: str) needs { sql.Db } fails { StoreError } {
-    let id = checked_id(command_id)?
-    try {
-        let count = sql.exec("UPDATE command_records SET stored_reply=? WHERE command_id=? AND stored_reply IS NOT NULL", [
-            sql.text(replacement), sql.text(id),
-        ])?
-        if count != 1 { fail sql.Error.NotFound }
-    } catch { e => fail database_error(e) }
-}

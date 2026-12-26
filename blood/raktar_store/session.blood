@@ -56,8 +56,8 @@ priv fn dispatch(request: Request) -> Reply needs { sql.Db } fails { StoreError 
         .Commit(input) => return .Outcome(commit(input)?),
         .Reject { command, error_text } => return .Outcome(commit_rejection(command, error_text)?),
         .ReadCommand(id) => return .Command(read_command(id)?),
-        .RedactEvent { event_id, replacement } => redact_event_payload(event_id, replacement)?,
-        .RedactReply { command_id, replacement } => redact_command_reply(command_id, replacement)?,
+        .RedactEvent { event_id, replacement } => stage_redaction(.Payload, event_id, replacement)?,
+        .RedactReply { command_id, replacement } => stage_redaction(.Reply, command_id, replacement)?,
         .Events(filter) => return .Events(read_events(filter)?),
         .LatestSequence => return .Number(try { latest_sequence()? } catch { e => fail database_error(e) }),
         .LatestStreamSequence(stream) => {

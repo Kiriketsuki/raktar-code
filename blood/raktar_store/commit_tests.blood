@@ -134,7 +134,9 @@ test "environment repeats replay the redacted reply and only the requested event
         create_tables()?
         let input = Commit { command: command("setting"), stored_reply: .Some("old reply") }
         input.command.target_kind = "environment"
+        input.command.command_name = "server-settings-save"
         input.events = [event("a", "settings"), event("b", "settings")]
+        input.events[0].event_type = "settings.server"
         let saved = commit(input)?
         assert saved.record.stored_reply == .Some("old reply")
         input.stored_reply = .Some("changed")

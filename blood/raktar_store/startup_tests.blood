@@ -1,9 +1,33 @@
 namespace raktar_store
 
-priv layer FirstRemovalBlocked: std.sys.Fs needs { std.sys.Fs } {
-    let first: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+priv layer SwapProbe(other: str): std.sys.Fs needs { std.sys.Fs } {
     fn remove(path: str) fails { std.sys.IoError } {
-        if first.swap(false, .SeqCst) {
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename(other, path)?
+        fail std.sys.IoError { path: path.clone(), kind: .WouldBlock }
+    }
+    ..
+}
+
+test "a probe retry preserves a different file at the same name" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("state.db")?
+        let other = dir.join("other")?
+        std.sys.write_text(other, "preserve")?
+        provide { ProbeSeed, SwapProbe(other) } {
+            assert (try check_write_access(path)) is .Err(.UnwritablePaths(_))
+        }
+        assert std.sys.Fs.read_text(dir.join(".raktar-write-5-7")?)? == "preserve"
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+priv layer RemovalBlocked(count: u64): std.sys.Fs needs { std.sys.Fs } {
+    let attempts: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn remove(path: str) fails { std.sys.IoError } {
+        if attempts.fetch_add(1, .SeqCst) < count {
             fail std.sys.IoError { path: path.clone(), kind: .WouldBlock }
         }
         std.sys.Fs.remove(path)?
@@ -12,15 +36,33 @@ priv layer FirstRemovalBlocked: std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "a transient probe cleanup error leaves no probe on a refused start" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("blocked.db")?
         std.sys.write_text(path, "old")?
-        provide { DenyWrites([path.clone()], false), FirstRemovalBlocked } {
+        provide { DenyWrites([path.clone()], false), RemovalBlocked(1) } {
             assert (try check_write_access(path)) is .Err(.UnwritablePaths(_))
         }
         assert std.sys.Fs.list(dir.path())?.len() == 1
+        assert std.sys.Fs.read_text(path)? == "old"
+    }
+}
+
+test "consecutive removal blocks leave no probe after startup refuses the database" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("busy.db")?
+        std.sys.write_text(path, "old")?
+        provide { DenyWrites([path.clone()], false), RemovalBlocked(2) } {
+            let session = Observe {}
+            let result = try open(path, 1, mut session)
+            assert session.visits == 0
+            assert std.sys.Fs.list(dir.path())?.len() == 1
+            assert result is .Err(.UnwritablePaths(err)) && err.paths == [path.clone()]
+            assert std.sys.Clock.now() == std.time.millis(3).ns.to_u64()
+        }
         assert std.sys.Fs.read_text(path)? == "old"
     }
 }

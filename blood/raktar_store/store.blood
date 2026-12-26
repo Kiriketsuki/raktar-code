@@ -7,6 +7,7 @@ pub enum StoreError {
     UnwritablePaths(AccessProblem),
     IncompatibleSchema,
     InvalidSettings,
+    RedactionDenied,
     Conflict,
     LostOwnership,
     Busy,
@@ -52,7 +53,9 @@ pub fn open<S: ?Discard + Session>(path: str, now_ms: i64, mut session: S)
         provide { sql.sqlite.Open(path, options()) } {
             let settings = read_settings()?
             migrate(now_ms, mut session)?
+            finish_redactions()?
             serve(mut session, settings, now_ms)?
+            finish_redactions()?
         }
     } catch {
         Refusal { reason } => fail reason,

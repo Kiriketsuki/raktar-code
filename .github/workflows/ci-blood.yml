@@ -95,8 +95,9 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests, 53 crypto tests and 46 store tests.
-          store_tests=46
+          # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
+          # It also runs 53 crypto tests and 58 store tests.
+          store_tests=58
           expected_tests=$((22 + 2 + 44 + 80 + 53 + store_tests))
           run_tests() {
             local expected=$1
@@ -250,7 +251,7 @@ jobs:
           Test-BloodPackage raktar_addresses 44
           Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_crypto 53
-          Test-BloodPackage raktar_store 46
+          Test-BloodPackage raktar_store 58
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

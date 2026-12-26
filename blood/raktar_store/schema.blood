@@ -130,5 +130,18 @@ priv fn steps() -> Vec<Migration> {
                 "CREATE INDEX proof_expiry ON dpop_used_proofs(expires_at)",
             ],
         },
+        Migration {
+            version: 3,
+            name: "pending redaction cleanup",
+            objects: ["redaction_cleanup"],
+            statements: [
+                "CREATE TABLE redaction_cleanup (id INTEGER PRIMARY KEY CHECK(id=1))",
+                // A previous version may have left former values on free pages.
+                """
+                INSERT INTO redaction_cleanup SELECT 1
+                WHERE EXISTS(SELECT 1 FROM command_records) OR EXISTS(SELECT 1 FROM events)
+                """,
+            ],
+        },
     ]
 }

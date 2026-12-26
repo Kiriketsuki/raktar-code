@@ -32,3 +32,15 @@ Each generation holds its own cursor and shares unchanged pages with earlier gen
   When a stop passes a running steer, the claim cancels that steer and clears its owner in the same transaction.
 - Use seconds for proof expiry and milliseconds for action times.
   A spent proof stays in the database until a purge reaches its expiry time.
+
+## Settings redaction
+
+Use `RedactEvent` only for event types with the `settings.` prefix and a nonempty suffix.
+Use `RedactReply` only for an accepted environment command that saved server settings or a provider configuration.
+The store returns `RedactionDenied` for unrelated records and leaves them unchanged.
+
+Each replacement and its cleanup marker commit together.
+The session compacts the database and truncates the write-ahead log before a clean close.
+Standalone redaction functions do this before they return.
+If cleanup fails, the replacement stands and the store returns an error.
+The next open retries cleanup before it accepts requests.

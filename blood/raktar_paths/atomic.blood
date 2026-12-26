@@ -1,0 +1,93 @@
+namespace raktar_paths
+
+const TEMP_ATTEMPTS: u64 = 64
+const TEMP_LEAF: str = "raktar-value"
+
+priv fn remove_temp(path: str) needs { std.sys.Fs } fails { PathError } {
+    try { std.sys.Fs.remove(path)? } catch {
+        e => if !(e.kind is .NotFound) { fail PathError.CleanupFailed },
+    }
+}
+
+priv fn discard_temp(parent: std.os.DirFd, path: str) needs { std.sys.Fs, std.os.Libc } fails { PathError } {
+    if std.os.target() is .Windows { return remove_temp(path)? }
+    try { parent.unlink_at(path, 0)? } catch {
+        e => if !(os_error(e) is .Io { kind: .NotFound }) { fail PathError.CleanupFailed },
+    }
+}
+
+priv fn create_new(parent: std.os.DirFd, path: str) -> std.os.Fd
+    needs { std.sys.Fs, std.os.Libc, WindowsPaths, WindowsPrivate } fails { PathError } {
+    if std.os.target() is .Windows { return create_windows_temp(path)? }
+    try {
+        parent.open_at_bytes(path, std.sys.open_flags(.CreateNew), OWNER_FILE)?
+    } catch { e => fail os_error(e) }
+}
+
+priv fn create_temp(parent: std.os.DirFd, directory: str, destination: str) -> (str, std.os.Fd)
+    needs { std.sys.Fs, std.os.Libc, WindowsPaths, WindowsPrivate } fails { PathError } {
+    let (pid, seed) = std.sys.Fs.temp_seed(TEMP_LEAF)
+    for attempt in 0..TEMP_ATTEMPTS {
+        let id = std.u64.wrapping_add(seed, attempt)
+        let full = std.os.temp_name_in(std.path.host_flavor(), directory, TEMP_LEAF, pid, id)
+        if same_path_in(std.os.target(), full, destination) { continue }
+        let temp = if std.os.target() is .Windows { full } else { leaf_name(full)? }
+        let opened = try create_new(parent, temp)
+        match opened {
+            .Ok(fd) => return (temp, move fd),
+            .Err(error) => {
+                if error is .Io { kind: .Exists } { continue }
+                fail error
+            },
+        }
+    }
+    fail .Io { kind: .Exists }
+}
+
+priv fn fill_temp(move fd: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { PathError } {
+    defer close_file(move fd)?
+    if !(std.os.target() is .Windows) { set_mode(fd, OWNER_FILE)? }
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { e => fail io_error(e) }
+}
+
+priv fn publish(parent: std.os.DirFd, temp: str, destination: str)
+    needs { std.sys.Fs, std.os.Libc } fails { PathError } {
+    if std.os.target() is .Windows {
+        try { std.sys.Fs.rename(temp, destination)? } catch { e => fail io_error(e) }
+    } else {
+        let leaf = leaf_name(destination)?
+        try { parent.rename_at_bytes(temp, parent, leaf)? } catch { e => fail os_error(e) }
+    }
+}
+
+priv fn check_destination(parent: std.os.DirFd, path: str) needs { std.os.Libc } fails { PathError } {
+    let name = leaf_name(path)?
+    let entry = try inspect_leaf(parent, name)
+    if entry is .Err(.Io { kind: .NotFound }) { return }
+    if !(entry?.kind is .File) { fail .NotAFile }
+}
+
+/// A forced stop can leave a sibling for the value store to remove at startup.
+pub fn atomic_write_bytes(path: str, bytes: [u8])
+    needs { std.sys.Fs, std.os.Libc, WindowsPaths, WindowsPrivate } fails { PathError } {
+    let destination = local_file(path)?
+    let directory = parent_of(destination)?
+    let pins = pin_directory(directory, false)?
+    defer unpin_directory(pins)?
+    let parent = open_parent(destination)?
+    defer close_dir(move parent)?
+    check_destination(parent, destination)?
+    let (temp, fd) = create_temp(parent, directory, destination)?
+    try {
+        fill_temp(move fd, bytes)?
+        publish(parent, temp, destination)?
+    } catch {
+        error => {
+            discard_temp(parent, temp)?
+            fail error
+        },
+    }
+}

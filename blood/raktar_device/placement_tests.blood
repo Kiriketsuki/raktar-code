@@ -1,0 +1,59 @@
+namespace raktar_device
+
+priv fn bounds() -> WindowPlacement {
+    WindowPlacement { x: -1150, y: 12, width: 1100, height: 780, maximized: true }
+}
+
+test "a missing placement gives the shell its default size" {
+    provide { std.sys.MemFs } {
+        assert device().load_placement() is .Missing
+        assert DEFAULT_WINDOW_WIDTH == 1100 && DEFAULT_WINDOW_HEIGHT == 780
+        assert MIN_WINDOW_WIDTH == 400 && MIN_WINDOW_HEIGHT == 360
+        assert PLACEMENT_SAVE_DELAY_MS == 500
+    }
+}
+
+test "a maximized window keeps the normal bounds" {
+    provide { std.sys.MemFs } {
+        device().save_placement(bounds())?
+        assert device().load_placement() == .Saved(bounds())
+        let small = bounds()
+        small.width = MIN_WINDOW_WIDTH
+        small.height = MIN_WINDOW_HEIGHT
+        small.maximized = false
+        device().save_placement(small)?
+        assert device().load_placement() == .Saved(small)
+    }
+}
+
+test "invalid dimensions and extreme positions fail on read and write" {
+    provide { std.sys.MemFs } {
+        let narrow = bounds()
+        narrow.width = 399
+        let short = bounds()
+        short.height = 359
+        let huge = bounds()
+        huge.width = 2_147_483_647
+        let far = bounds()
+        far.x = -2_147_483_647
+        for invalid in [narrow, short, huge, far] {
+            device().save_placement(bounds())?
+            assert (try device().save_placement(invalid)) is .Err(.InvalidRecord)
+            assert device().load_placement() == .Saved(bounds())
+            std.sys.write_text("/state/window-placement.json", std.json.encode(invalid))?
+            assert device().load_placement() is .Invalid
+        }
+        std.sys.write_text("/state/window-placement.json", "broken")?
+        assert device().load_placement() is .Invalid
+    }
+}
+
+test "the full normal rectangle must fit one display with one pixel of tolerance" {
+    let display = WindowPlacement { x: -1149, y: 12, width: 1099, height: 779, maximized: false }
+    assert bounds().fits(display)
+    let shifted = bounds()
+    shifted.x -= 1
+    assert !shifted.fits(display)
+    shifted.x = 0
+    assert !shifted.fits(display)
+}

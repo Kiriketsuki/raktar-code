@@ -1,0 +1,24 @@
+namespace raktar_device
+
+pub enum CardDecision {
+    NewEnvironment, NewRoute, ReplaceRoute(str), LocalEnvironment, AlreadySaved, DifferentEnvironment,
+}
+
+pub fn EnvironmentStore.check_card(
+    store: EnvironmentStore, local_id: str, card_id: str, address: str, add_to: Option<str>,
+) -> CardDecision fails { DeviceError } {
+    if !valid_id(local_id) || !valid_id(card_id) || !valid_optional_id(add_to) { fail .InvalidRecord }
+    let normalized = normalize_address(address)?
+    if local_id == card_id { return .LocalEnvironment }
+    if add_to is .Some(target) && target != card_id { return .DifferentEnvironment }
+    for item in store.entries {
+        if item.environment_id != card_id { continue }
+        for route in item.routes {
+            if normalize_address(route.address)? == normalized { return .ReplaceRoute(route.route_id.clone()) }
+        }
+        if add_to.is_some() { return .NewRoute }
+        return .AlreadySaved
+    }
+    if add_to.is_some() { fail .InvalidRecord }
+    .NewEnvironment
+}

@@ -1,0 +1,147 @@
+namespace raktar_messages
+
+priv fn reject_syntax(text: str) {
+    assert (try decode_command(text)) is .Err(.MalformedJson)
+    assert (try decode_action(text)) is .Err(.MalformedJson)
+    assert (try decode_event(text)) is .Err(.MalformedJson)
+    assert (try decode_record(text)) is .Err(.MalformedJson)
+    assert (try decode_change(text)) is .Err(.MalformedJson)
+    assert (try decode_command_record(text)) is .Err(.MalformedJson)
+}
+
+test "every_reader_checks_the_entire_document_before_deserialization" {
+    reject_syntax(r#"{"schema_version":2,"unused":"\uD800"}"#)
+    reject_syntax(r#"{"schema_version":2,"unused":{"\udfff":0}}"#)
+    reject_syntax(r#"{"schema_version":2}null"#)
+    reject_syntax(r#"{"schema_version":2,"extra":[1,]}"#)
+    reject_syntax(copies("[", 129))
+}
+
+test "schema_versions_must_be_unique_unsigned_integers" {
+    for text in [
+        r#"{"schema_version":1,"schema_version":2}"#,
+        r#"{"schema_version":1,"schema_\u0076ersion":1}"#,
+        r#"{"schema_version":-1}"#,
+        r#"{"schema_version":2.5}"#,
+        r#"{"schema_version":null}"#,
+    ] {
+        assert (try decode_record(text)) is .Err(.InvalidShape)
+    }
+}
+
+priv fn nested_object(count: u64) -> str {
+    let opening = copies(r#"{"v":"#, count)
+    let closing = copies("}", count)
+    "${opening}true${closing}"
+}
+
+test "raw_payloads_leave_room_for_the_enclosing_object" {
+    let body = nested_object(std.json.MAX_DEPTH)
+    let event = envelope(.Unknown { event_type: "extension", payload: body.clone() })
+    let action = action_record(.Unknown { kind: "later", body })
+    assert (try encode_event(event)) is .Err(.MalformedJson)
+    assert (try encode_action(action)) is .Err(.MalformedJson)
+    let allowed = nested_object(std.json.MAX_DEPTH - 1)
+    let extension = envelope(.Unknown { event_type: "extension", payload: allowed.clone() })
+    assert decode_event(encode_event(extension)?)? == extension
+    check_action(.Unknown { kind: "later", body: allowed }, "later", .Unknown("later"))?
+}
+
+test "read_model_changes_reject_wrong_thread_indexes_and_invalid_nested_values" {
+    let wrong = ReadModelChange.Upsert {
+        key: "r", thread_id: .Some("other"), place: .Some(3), record: .Run(run_record()),
+    }
+    assert (try encode_change(wrong)) is .Err(.InvalidField("thread_id"))
+    let add = ReadModelChange.Upsert {
+        key: "r", thread_id: .Some("t"), place: .Some(3), record: .Run(run_record()),
+    }
+    let text = encode_change(add)?
+    let other = text.replace(r#""sending_thread_id":"caller""#, r#""sending_thread_id":null"#)
+    assert (try decode_change(other)) is .Err(.InvalidField("sending_thread_id"))
+}
+
+test "slice_one_changes_and_command_results_share_the_same_defaults" {
+    let change = r#"{"schema_version":1,"payload":{"op":"upsert","key":"t","record":{"kind":"thread","record":{"thread_id":"t","project_id":"p","title":"T","status":"idle","provider_id":"p","model":"m","permission_mode":"ask_first","work_style":"plan_only","created_at":0,"updated_at":10}}}}"#
+    let .Upsert { record, .. } = decode_change(change)? else { fail CodecError.InvalidShape }
+    let .Thread(thread) = record else { fail CodecError.InvalidShape }
+    assert thread.maker == .User
+    let reply = r#"{"schema_version":1,"payload":{"command_id":"c","target_kind":"environment","target":"e","command_name":"server-settings-save","accepted_at":0,"status":"accepted","outcome_sequence":0,"stored_reply":{"kind":"server_settings","settings":{"display_name":"Lab","extra":"ok"}}}}"#
+    let result = decode_command_record(reply)?
+    assert result.stored_reply == .Some(.ServerSettings(ServerSettings { display_name: "Lab" }))
+}
+
+test "caller_fields_and_first_messages_have_independent_validation" {
+    let input = r#"{"kind":"tool_create_thread","caller":{"thread_id":"caller","provider_id":"local","repeat_id":"id"},"title":"Title","first_message":" \t\n "}"#
+    let command = decode_command(command_text(input))?
+    let .ToolCreateThread { first_message, .. } = command.body else { fail CodecError.InvalidShape }
+    assert first_message is .None
+    let missing = input.replace(r#""repeat_id":"id""#, r#""repeat_id":" ""#)
+    assert (try decode_command(command_text(missing))) is .Err(.InvalidField("repeat_id"))
+    let bad = input.replace("local", "1")
+    assert (try decode_command(command_text(bad))) is .Err(.InvalidField("provider_id"))
+    let long = input.replace("Title", copies("𐐀", 256))
+    let accepted = decode_command(command_text(long))?
+    assert accepted.body is .ToolCreateThread { .. }
+}
+
+test "a_stored_reply_refuses_a_sensitive_value_even_in_a_readable_document" {
+    let saved = environment_command(.ProviderConfig(config_input().redacted()?))
+    let text = encode_command_record(saved)?
+    let invalid = text.replace(r#""name":"TWO2""#, r#""name":"TWO2","value":"private sample""#)
+    assert (try decode_command_record(invalid)) is .Err(.InvalidShape)
+}
+
+test "stored_replies_cover_project_thread_stop_and_caller_outcomes" {
+    let project = CommandRecord {
+        command_id: "c", target_kind: .Project, target: "p", command_name: "create_project",
+        accepted_at: 1, status: .Accepted, outcome_sequence: 1, stored_reply: .Some(.Project(project_record())),
+    }
+    check_command_record(project)?
+    let replies: Vec<CommandReply> = [
+        .Thread(thread_record()),
+        .EmergencyStop { outcome: .Releasing, shared_thread_ids: [] },
+        .ToolCreateThread { thread_id: "t", run_id: .None, status: .Idle },
+        .ToolSendMessage { message_id: "m", run_id: "r", outcome: .Steered },
+        .ToolStopThread { run_id: .Some("r"), stop_requested: true },
+        .ToolStopThread { run_id: .None, stop_requested: false },
+    ]
+    for reply in replies {
+        check_command_record(CommandRecord {
+            command_id: "c", target_kind: .Thread, target: "t", command_name: "operation",
+            accepted_at: 2, status: .Accepted, outcome_sequence: 23, stored_reply: .Some(reply.clone()),
+        })?
+    }
+}
+
+test "check_results_keep_capabilities_and_display_choices" {
+    let result = ProviderCheckResult {
+        provider_id: "local", status: .Ready, found: true, version: .Some("1"),
+        sign_in_status: .Unknown, checked_at: 2,
+        models: [ModelEntry { id: "default", name: "Default", is_default: true }],
+        permission_modes: .Some([.AskFirst, .AcceptEdits]),
+    }
+    check_command_record(environment_command(.ProviderCheck([result])))?
+}
+
+test "a_permission_refusal_keeps_both_sides_of_the_limit" {
+    let error = DomainError {
+        tag: .Conflict, message: "The target exceeds the permission limit.",
+        details: ErrorDetails {
+            reason: .PermissionLimitExceeded, thread_id: .Some("t"),
+            permission_mode: .Some(.Unrestricted), work_style: .Some(.NormalWork),
+            permission_limit: .Some(.AcceptEdits), work_style_limit: .Some(.PlanOnly),
+        },
+    }
+    check_command_record(CommandRecord {
+        command_id: "c", target_kind: .Thread, target: "t", command_name: "send_message",
+        accepted_at: 3, status: .Rejected, outcome_sequence: 2, error: .Some(error),
+    })?
+}
+
+test "a_release_of_the_worker_never_needs_a_native_handle" {
+    let input = r#"{"schema_version":2,"action_id":"a","command_id":"c","thread_id":"t","kind":"release_worker","request":{"provider_id":"local","future":true},"status":"pending","attempt_count":0,"available_at":0,"created_at":0,"updated_at":0}"#
+    let action = decode_action(input)?
+    assert action.kind() == .ReleaseWorker
+    assert action.request == .ReleaseWorker(ReleaseWorker { provider_id: "local" })
+    assert decode_action(encode_action(action)?)? == action
+}

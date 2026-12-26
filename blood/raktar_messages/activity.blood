@@ -1,0 +1,102 @@
+namespace raktar_messages
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PlanStepStatus {
+    Pending,
+    Running,
+    Completed,
+}
+
+@derive(Eq, std.Json)
+pub struct PlanStep {
+    pub text: str,
+    pub status: PlanStepStatus,
+}
+
+@derive(Eq, std.Json)
+pub struct ActivityBody {
+    pub label: str,
+    @std.Json(omit_empty)
+    pub text: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub message_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub role: Option<MessageRole> = .None,
+    pub maker: Maker = .User,
+    @std.Json(omit_empty)
+    pub sending_thread_id: Option<str> = .None,
+    pub streaming: bool = false,
+    // JSON null represents absence. An outer option would give it two representations.
+    pub input: std.json.Value = .Null,
+    pub output: std.json.Value = .Null,
+    pub detail: std.json.Value = .Null,
+    @std.Json(omit_empty)
+    pub changed_files: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub steps: Vec<PlanStep> = [],
+    @std.Json(omit_empty)
+    pub request_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub reason: Option<str> = .None,
+    pub paths_unknown: bool = false,
+    @std.Json(omit_empty)
+    pub error_code: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub created_at: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub started_at: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub completed_at: Option<i64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct ActivityItemRecord {
+    pub item_id: str,
+    pub thread_id: str,
+    pub run_id: Option<str> = .None,
+    pub attempt_id: Option<str> = .None,
+    pub ordinal: u64,
+    @std.Json(rename: "type")
+    pub item_type: ActivityItemType,
+    pub status: ActivityItemStatus,
+    pub body: ActivityBody,
+    pub updated_at: i64,
+}
+
+// Count each container above the free-form values in the three possible envelopes.
+priv const EVENT_BODY_DEPTH: u64 = 3
+priv const RECORD_BODY_DEPTH: u64 = 4
+priv const CHANGE_BODY_DEPTH: u64 = 5
+
+priv fn validate_data(value: std.json.Value, depth: u64) -> () fails { CodecError } {
+    match value {
+        .Object { keys, values } => {
+            if depth >= std.json.MAX_DEPTH { fail .MalformedJson }
+            if keys.len() != values.len() { fail .InvalidShape }
+            for i in 0..values.len() { validate_data(values.get(i), depth + 1)? }
+        },
+        .List(items) => {
+            if depth >= std.json.MAX_DEPTH { fail .MalformedJson }
+            for i in 0..items.len() { validate_data(items.get(i), depth + 1)? }
+        },
+        .Number(number) => {
+            let doc = strict_document(number.text, std.json.MAX_DEPTH)?
+            if !doc.root().is_number() || number.text != number.text.trim() { fail .InvalidShape }
+        },
+        .Null | .Bool(_) | .Str(_) => (),
+    }
+}
+
+priv fn validate_body_data(body: ActivityBody, depth: u64) -> () fails { CodecError } {
+    validate_data(body.input, depth)?
+    validate_data(body.output, depth)?
+    validate_data(body.detail, depth)?
+}

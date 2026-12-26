@@ -1,0 +1,186 @@
+namespace raktar_messages
+
+priv fn project_record() -> ProjectRecord {
+    ProjectRecord { project_id: "p", title: "Project", workspace_root: "/work", created_at: 1, updated_at: 2 }
+}
+
+priv fn thread_record() -> ThreadRecord {
+    ThreadRecord {
+        thread_id: "t", project_id: "p", title: "Topic", status: .Idle,
+        provider_id: "local", model: "default", permission_mode: .AcceptEdits, work_style: .NormalWork,
+        created_at: 1, updated_at: 2, retired: true, retired_at: .Some(2), maker: .Agent,
+        last_visit_at: .Some(1),
+    }
+}
+
+priv fn queued_message() -> QueuedMessage {
+    QueuedMessage {
+        message_id: "m", maker: .Agent, sending_thread_id: .Some("caller"), text: " hello ", created_at: 1,
+    }
+}
+
+priv fn run_record() -> RunRecord {
+    RunRecord {
+        run_id: "r", thread_id: "t", ordinal: 3, user_message_id: "m", queued_message: .Some(queued_message()),
+        status: .Queued, current_attempt: .Some("a"), provider_id: "local", model: "default",
+        requested_at: 1, on_hold: true,
+    }
+}
+
+priv fn attempt_record() -> AttemptRecord {
+    AttemptRecord {
+        attempt_id: "a", run_id: "r", ordinal: 2, status: .Running, reason: .SteerRestart,
+        provider_conversation_id: "conversation", started_at: .Some(3),
+    }
+}
+
+priv fn activity_record() -> ActivityItemRecord {
+    ActivityItemRecord {
+        item_id: "item", thread_id: "t", run_id: .Some("r"), attempt_id: .Some("a"),
+        ordinal: 2, item_type: .Message, status: .Completed,
+        body: ActivityBody {
+            label: "Message", text: .Some(" hello "), message_id: .Some("m"), role: .Some(.User),
+            maker: .Agent, sending_thread_id: .Some("caller"), created_at: .Some(1),
+        },
+        updated_at: 2,
+    }
+}
+
+priv fn request_record() -> RequestRecord {
+    RequestRecord {
+        request_id: "q", thread_id: "t", turn_step_id: "s", provider_turn_id: .Some("turn"),
+        kind: .FileChange, status: .Resolved, decision: .Some(.Approve), answer_state: .Live,
+        created_at: 2, resolved_at: .Some(3),
+    }
+}
+
+priv fn check_record(record: ReadModelRecord, kind: ReadModelKind) -> () fails { CodecError } {
+    let text = encode_record(record)?
+    let restored = decode_record(text)?
+    assert restored == record
+    assert restored.kind() == kind
+}
+
+test "durable_records_preserve_attribution_placement_and_times" {
+    check_record(.Project(project_record()), .Project)?
+    check_record(.Thread(thread_record()), .Thread)?
+    check_record(.Run(run_record()), .Run)?
+    check_record(.Attempt(attempt_record()), .Attempt)?
+    check_record(.ActivityItem(activity_record()), .ActivityItem)?
+    check_record(.Request(request_record()), .Request)?
+    let steer = RunRecord { delivery: .Steer, ..run_record() }
+    check_record(.Run(steer), .Run)?
+}
+
+test "stored_records_do_not_acquire_client_input_limits" {
+    let project = ProjectRecord { title: copies("x", 2048), ..project_record() }
+    check_record(.Project(project), .Project)?
+    let message = QueuedMessage { text: copies("x", 120_001), ..queued_message() }
+    let run = RunRecord { queued_message: .Some(message), ..run_record() }
+    check_record(.Run(run), .Run)?
+}
+
+test "a_slice_one_thread_has_a_user_maker_and_no_retirement_time" {
+    let text = r#"{"schema_version":1,"payload":{"kind":"thread","record":{"thread_id":"t","project_id":"p","title":"T","status":"idle","provider_id":"p","model":"m","permission_mode":"ask_first","work_style":"plan_only","created_at":0,"updated_at":10,"future":1}}}"#
+    let .Thread(thread) = decode_record(text)? else { fail CodecError.InvalidShape }
+    assert thread.maker == .User
+    assert !thread.retired && thread.retired_at is .None
+    assert thread.last_visit_at is .None && thread.pending_request is .None
+}
+
+test "a_slice_one_queue_has_no_sender_or_stop_fields" {
+    let text = r#"{"schema_version":1,"payload":{"kind":"run","record":{"thread_id":"t","run_id":"r","ordinal":1,"user_message_id":"m","status":"queued","provider_id":"p","model":"m","requested_at":1,"queued_message":{"message_id":"m","text":"hello","created_at":1}}}}"#
+    let .Run(run) = decode_record(text)? else { fail CodecError.InvalidShape }
+    assert run.stopped_by is .None && run.stop_reason is .None && !run.on_hold
+    assert run.delivery == .Automatic
+    let .Some(message) = run.queued_message else { fail CodecError.InvalidShape }
+    assert message.maker == .User && message.sending_thread_id is .None
+}
+
+test "interruptions_keep_the_newest_stop_maker_and_optional_reason" {
+    let stopped = RunRecord {
+        status: .Interrupted, stopped_by: .Some(.Agent), stop_reason: .Some(" done "),
+        queued_message: .None, on_hold: false, completed_at: .Some(100), ..run_record()
+    }
+    check_record(.Run(stopped.clone()), .Run)?
+    let manual = RunRecord { stopped_by: .Some(.Person), stop_reason: .None, ..stopped }
+    check_record(.Run(manual), .Run)?
+}
+
+test "records_reject_inconsistent_attribution_and_attempt_positions" {
+    let wrong = RunRecord { stopped_by: .Some(.Person), stop_reason: .Some("why"), ..run_record() }
+    assert (try encode_record(.Run(wrong))) is .Err(.InvalidField(_))
+    let bad = QueuedMessage { sending_thread_id: .None, ..queued_message() }
+    let run = RunRecord { queued_message: .Some(bad), ..run_record() }
+    assert (try encode_record(.Run(run))) is .Err(.InvalidField("sending_thread_id"))
+    let attempt = AttemptRecord { ordinal: 0, ..attempt_record() }
+    assert (try encode_record(.Attempt(attempt))) is .Err(.InvalidField("ordinal"))
+    let request = RequestRecord { resolved_at: .None, ..request_record() }
+    assert (try encode_record(.Request(request))) is .Err(.InvalidField("resolved_at"))
+    let item = ActivityItemRecord { run_id: .Some(" "), ..activity_record() }
+    assert (try encode_record(.ActivityItem(item))) is .Err(.InvalidField("run_id"))
+    let user = ThreadRecord { retired: false, ..thread_record() }
+    assert (try encode_record(.Thread(user))) is .Err(.InvalidField("retired_at"))
+}
+
+test "activity_plans_and_details_preserve_structure" {
+    let detail = std.json.decode<std.json.Value>(r#"{"path":"file","lines":[2,8]}"#)?
+    let plan = ActivityBody {
+        label: "Plan", detail,
+        steps: [PlanStep { text: "Read", status: .Completed }, PlanStep { text: "Write", status: .Running }],
+    }
+    let item = ActivityItemRecord { item_type: .Plan, body: plan, ..activity_record() }
+    check_record(.ActivityItem(item), .ActivityItem)?
+}
+
+test "activity_data_cannot_make_the_containing_record_unreadable" {
+    let detail = std.json.decode<std.json.Value>(nested_object(std.json.MAX_DEPTH - 2))?
+    let body = ActivityBody { label: "Detail", detail }
+    let item = ActivityItemRecord { body, item_type: .OtherToolCall, ..activity_record() }
+    assert (try encode_event(envelope(.ActivityItemUpdated(item.clone())))) is .Err(.MalformedJson)
+    assert (try encode_record(.ActivityItem(item.clone()))) is .Err(.MalformedJson)
+    let change = ReadModelChange.Upsert {
+        key: "item", thread_id: .Some("t"), place: .Some(2), record: .ActivityItem(item),
+    }
+    assert (try encode_change(change)) is .Err(.MalformedJson)
+}
+
+test "empty_activity_data_preserves_the_null_value" {
+    let body = ActivityBody { label: "Detail", input: .Null, output: .Bool(false) }
+    let item = ActivityItemRecord { body, item_type: .OtherToolCall, ..activity_record() }
+    check_record(.ActivityItem(item), .ActivityItem)?
+}
+
+test "a_malformed_activity_number_cannot_change_shape_on_write" {
+    let invalid = std.json.Value.Number(std.json.Number { text: "null" })
+    let body = ActivityBody { label: "Detail", output: invalid }
+    let item = ActivityItemRecord { body, item_type: .OtherToolCall, ..activity_record() }
+    assert (try encode_record(.ActivityItem(item))) is .Err(.InvalidShape)
+}
+
+test "read_model_changes_preserve_kind_key_thread_and_place" {
+    let add = ReadModelChange.Upsert {
+        key: "item", thread_id: .Some("t"), place: .Some(2), record: .ActivityItem(activity_record()),
+    }
+    let remove = ReadModelChange.Delete {
+        kind: .Thread, key: "t", thread_id: .None, place: .None,
+    }
+    assert add.kind() == .ActivityItem
+    assert remove.kind() == .Thread
+    assert decode_change(encode_change(add)?)? == add
+    assert decode_change(encode_change(remove)?)? == remove
+    let bad = ReadModelChange.Upsert {
+        key: "other", thread_id: .None, place: .None, record: .Project(project_record()),
+    }
+    assert (try encode_change(bad)) is .Err(.InvalidField("key"))
+}
+
+test "record_and_change_decoders_check_types_and_versions_before_use" {
+    let future = r#"{"schema_version":42,"payload":null}"#
+    assert (try decode_record(future)) is .Err(.UnsupportedVersion(42))
+    assert (try decode_change(future)) is .Err(.UnsupportedVersion(42))
+    let bad = r#"{"schema_version":2,"payload":{"kind":"project","record":{}}}"#
+    assert (try decode_record(bad)) is .Err(.InvalidShape)
+    let delete = r#"{"schema_version":2,"payload":{"op":"delete","kind":"run","key":" "}}"#
+    assert (try decode_change(delete)) is .Err(.InvalidField("key"))
+}

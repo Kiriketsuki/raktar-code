@@ -1,0 +1,6 @@
+Package {
+    name: "raktar_messages"
+    version: "0.2.0"
+    caps: []
+    test_caps: []
+}

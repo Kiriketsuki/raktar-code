@@ -1,0 +1,130 @@
+namespace raktar_messages
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ReadModelKind {
+    Project,
+    Thread,
+    Run,
+    Attempt,
+    ActivityItem,
+    Request,
+    ServerSettings,
+    KeyboardBinding,
+    KeyboardBindingProblem,
+    SettingsFileProblem,
+    ProviderConfig,
+}
+
+@derive(Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum ReadModelRecord {
+    Project { record: ProjectRecord },
+    Thread { record: ThreadRecord },
+    Run { record: RunRecord },
+    Attempt { record: AttemptRecord },
+    ActivityItem { record: ActivityItemRecord },
+    Request { record: RequestRecord },
+    ServerSettings { record: ServerSettings },
+    KeyboardBinding { record: KeyboardBindingRule },
+    KeyboardBindingProblem { record: KeyboardBindingProblem },
+    SettingsFileProblem { record: SettingsFileProblem },
+    ProviderConfig { record: ProviderConfig },
+}
+
+pub fn ReadModelRecord.kind(value: ReadModelRecord) -> ReadModelKind {
+    match value {
+        .Project(_) => .Project,
+        .Thread(_) => .Thread,
+        .Run(_) => .Run,
+        .Attempt(_) => .Attempt,
+        .ActivityItem(_) => .ActivityItem,
+        .Request(_) => .Request,
+        .ServerSettings(_) => .ServerSettings,
+        .KeyboardBinding(_) => .KeyboardBinding,
+        .KeyboardBindingProblem(_) => .KeyboardBindingProblem,
+        .SettingsFileProblem(_) => .SettingsFileProblem,
+        .ProviderConfig(_) => .ProviderConfig,
+    }
+}
+
+@derive(Eq, std.Json)
+@std.Json(tag: "op", rename_all: "snake_case")
+pub enum ReadModelChange {
+    Upsert { key: str, thread_id: Option<str>, place: Option<u64>, record: ReadModelRecord },
+    Delete { kind: ReadModelKind, key: str, thread_id: Option<str>, place: Option<u64> },
+}
+
+pub fn ReadModelChange.kind(change: ReadModelChange) -> ReadModelKind {
+    match change {
+        .Upsert { record, .. } => record.kind(),
+        .Delete { kind, .. } => kind,
+    }
+}
+
+priv fn matches_key(value: ReadModelRecord, key: str) -> bool {
+    match value {
+        .Project(project) => project.project_id == key,
+        .Thread(thread) => thread.thread_id == key,
+        .Run(run) => run.run_id == key,
+        .Attempt(attempt) => attempt.attempt_id == key,
+        .ActivityItem(item) => item.item_id == key,
+        .Request(request) => request.request_id == key,
+        .ProviderConfig(config) => config.provider_id == key,
+        _ => true,
+    }
+}
+
+priv fn matches_thread(value: ReadModelRecord, thread_id: str) -> bool {
+    match value {
+        .Thread(thread) => thread.thread_id == thread_id,
+        .Run(run) => run.thread_id == thread_id,
+        .ActivityItem(item) => item.thread_id == thread_id,
+        .Request(request) => request.thread_id == thread_id,
+        _ => true,
+    }
+}
+
+priv fn validate_change(change: ReadModelChange) -> () fails { CodecError } {
+    match change {
+        .Upsert { key, thread_id, record, .. } => {
+            require_text(key, "key")?
+            if !matches_key(record, key) { fail .InvalidField("key") }
+            if thread_id is .Some(id) {
+                require_text(id, "thread_id")?
+                if !matches_thread(record, id) { fail .InvalidField("thread_id") }
+            }
+            validate_record(record)?
+        },
+        .Delete { key, thread_id, .. } => {
+            require_text(key, "key")?
+            if thread_id is .Some(id) { require_text(id, "thread_id")? }
+        },
+    }
+}
+
+pub fn encode_record(record: ReadModelRecord) -> str fails { CodecError } {
+    validate_record(record)?
+    if record is .ActivityItem(item) { validate_body_data(item.body, RECORD_BODY_DEPTH)? }
+    encode_frame(record.clone())
+}
+
+pub fn decode_record(text: str) -> ReadModelRecord fails { CodecError } {
+    let record = decode_frame<ReadModelRecord>(text)?
+    validate_record(record)?
+    record
+}
+
+pub fn encode_change(change: ReadModelChange) -> str fails { CodecError } {
+    validate_change(change)?
+    if change is .Upsert { record: .ActivityItem(item), .. } {
+        validate_body_data(item.body, CHANGE_BODY_DEPTH)?
+    }
+    encode_frame(change.clone())
+}
+
+pub fn decode_change(text: str) -> ReadModelChange fails { CodecError } {
+    let change = decode_frame<ReadModelChange>(text)?
+    validate_change(change)?
+    change
+}

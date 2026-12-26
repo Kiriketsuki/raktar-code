@@ -1,0 +1,69 @@
+namespace raktar_messages
+
+@derive(Eq, Show)
+pub enum CodecError {
+    MalformedJson,
+    UnsupportedVersion(u64),
+    InvalidShape,
+    InvalidField(str),
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ErrorTag {
+    InvalidRequest,
+    Conflict,
+    NotFound,
+    ScopeDenied,
+    InternalError,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ErrorReason {
+    InvalidField,
+    UnknownProject,
+    UnknownThread,
+    UnknownProvider,
+    UnknownModel,
+    UnknownRun,
+    UnknownRequest,
+    RetireBlocked,
+    BindingListFull,
+    SettingsFileRejected,
+    SettingsFileNotRejected,
+    PermissionLimitExceeded,
+    PolicyLimitExceeded,
+    InactiveCaller,
+    RepeatConflict,
+    CommandConflict,
+    MessageIdInUse,
+    RequestNotPending,
+    AnswerUnavailable,
+    PendingQuestion,
+    SteerUnavailable,
+    StopRequested,
+    NotQueued,
+    Superseded,
+    MissingScope,
+    InternalError,
+}
+
+@derive(Eq, std.Json)
+pub struct ErrorDetails {
+    pub reason: ErrorReason,
+    pub field: Option<str> = .None,
+    pub required_scope: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+    pub permission_mode: Option<PermissionMode> = .None,
+    pub work_style: Option<WorkStyle> = .None,
+    pub permission_limit: Option<PermissionMode> = .None,
+    pub work_style_limit: Option<WorkStyle> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct DomainError {
+    pub tag: ErrorTag,
+    pub message: str,
+    pub details: ErrorDetails,
+}

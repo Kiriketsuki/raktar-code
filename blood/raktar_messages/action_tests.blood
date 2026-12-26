@@ -1,0 +1,80 @@
+namespace raktar_messages
+
+priv fn start_request() -> StartTurn {
+    StartTurn {
+        run_id: "r", attempt_id: "a", conversation_id: "conversation", message: queued_message(),
+        provider_id: "local", model: "default", permission_mode: .RoutineActions,
+        work_style: .PlanOnly, workspace_root: "/work", reason: .SteerRestart,
+    }
+}
+
+priv fn action_record(request: ActionRequest) -> FollowUpAction {
+    FollowUpAction {
+        action_id: "action", command_id: "c", thread_id: "t", request: request.clone(),
+        status: .Running, attempt_count: 3, available_at: 100, owner: .Some("worker"),
+        created_at: 1, updated_at: 101, last_error: .Some("Retry later."),
+    }
+}
+
+priv fn check_action(request: ActionRequest, name: str, kind: ActionKind) -> () fails { CodecError } {
+    let action = action_record(request)
+    let text = encode_action(action)?
+    let restored = decode_action(text)?
+    assert restored == action
+    assert restored.kind() == kind
+    assert kind.name() == name && ActionKind.from_name(name) == kind
+    assert text.contains(r#""request":{"#)
+}
+
+test "all_five_actions_round_trip_with_typed_requests" {
+    check_action(.StartTurn(start_request()), "start_turn", .StartTurn)?
+    let steer = SteerTurn { run_id: "r", attempt_id: "a", turn_id: "turn", message: queued_message() }
+    check_action(.SteerTurn(steer), "steer_turn", .SteerTurn)?
+    let stop = StopTurn { run_id: "r", conversation_id: "conversation", turn_id: "turn" }
+    check_action(.StopTurn(stop), "stop_turn", .StopTurn)?
+    let answer = AnswerRequest { request_id: "q", decision: .Approve }
+    check_action(.AnswerRequest(answer), "answer_request", .AnswerRequest)?
+    let release = ReleaseWorker { provider_id: "local", worker_id: .Some("worker") }
+    check_action(.ReleaseWorker(release), "release_worker", .ReleaseWorker)?
+}
+
+test "an_unknown_action_preserves_the_name_and_original_request" {
+    let body = r#"{"foo": [1.20, true], "more":{"n":1e5}}"#
+    let request = ActionRequest.Unknown { kind: "new_action", body: body.clone() }
+    check_action(request, "new_action", .Unknown("new_action"))?
+    let text = encode_action(action_record(request))?
+    assert text.contains(body)
+}
+
+test "an_older_start_request_gets_the_user_attribution" {
+    let text = r#"{"schema_version":1,"action_id":"a","command_id":"c","thread_id":"t","kind":"start_turn","request":{"run_id":"r","attempt_id":"a","conversation_id":"v","message":{"message_id":"m","text":"Hi","created_at":1},"provider_id":"p","model":"m","permission_mode":"ask_first","work_style":"normal_work","workspace_root":"/w","future":true},"status":"pending","attempt_count":0,"available_at":100,"created_at":100,"updated_at":100}"#
+    let action = decode_action(text)?
+    let .StartTurn(start) = action.request else { fail CodecError.InvalidShape }
+    assert start.message.maker == .User && start.message.sending_thread_id is .None
+    assert start.reason == .Initial
+    assert action.status == .Pending && action.owner is .None
+}
+
+test "unreadable_known_actions_never_become_unknown" {
+    let text = encode_action(action_record(.Unknown { kind: "other", body: "{}" }))?
+    assert (try decode_action(text.replace("other", "answer_request"))) is .Err(.InvalidShape)
+    assert (try decode_action(text.replace("other", "stop_turn"))) is .Err(.InvalidShape)
+    let spoof = action_record(.Unknown { kind: "start_turn", body: "{}" })
+    assert (try encode_action(spoof)) is .Err(.InvalidField("kind"))
+    let array = action_record(.Unknown { kind: "other", body: "[]" })
+    assert (try encode_action(array)) is .Err(.InvalidShape)
+    let bad = action_record(.Unknown { kind: "other", body: r#"{"s":"\ud800"}"# })
+    assert (try encode_action(bad)) is .Err(.MalformedJson)
+    let future = r#"{"schema_version":123}"#
+    assert (try decode_action(future)) is .Err(.UnsupportedVersion(123))
+}
+
+test "action_owner_is_present_only_during_a_claim" {
+    let start = action_record(.StartTurn(start_request()))
+    let missing = FollowUpAction { owner: .None, ..start.clone() }
+    assert (try encode_action(missing)) is .Err(.InvalidField("owner"))
+    let wrong = FollowUpAction { status: .Pending, ..start.clone() }
+    assert (try encode_action(wrong)) is .Err(.InvalidField("owner"))
+    let done = FollowUpAction { status: .Cancelled, owner: .None, completed_at: .Some(110), ..start }
+    assert decode_action(encode_action(done)?)? == done
+}

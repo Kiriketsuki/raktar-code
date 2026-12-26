@@ -1,0 +1,54 @@
+namespace raktar_messages
+
+priv fn environment_command(reply: CommandReply) -> CommandRecord {
+    CommandRecord {
+        command_id: "c", target_kind: .Environment, target: "env", command_name: "server-settings-save",
+        accepted_at: 0, status: .Accepted, outcome_sequence: 0, stored_reply: .Some(reply.clone()),
+    }
+}
+
+priv fn check_command_record(record: CommandRecord) -> () fails { CodecError } {
+    let text = encode_command_record(record)?
+    assert decode_command_record(text)? == record
+}
+
+test "a_rejection_preserves_the_text_and_structured_reason" {
+    let error = DomainError {
+        tag: .Conflict, message: "A run still waits.",
+        details: ErrorDetails { reason: .RetireBlocked, thread_id: .Some("t") },
+    }
+    let refusal = CommandRecord {
+        command_id: "c", target_kind: .Thread, target: "t", command_name: "retire_thread",
+        accepted_at: 3, status: .Rejected, outcome_sequence: 42, error: .Some(error),
+    }
+    check_command_record(refusal)?
+    let text = encode_command_record(refusal)?
+    assert text.contains(r#""reason":"retire-blocked""#)
+    assert text.contains(r#""tag":"conflict""#)
+}
+
+test "accepted_commands_keep_their_reply_or_outcome_sequence" {
+    let project = CommandRecord {
+        command_id: "c", target_kind: .Project, target: "p", command_name: "create_project",
+        accepted_at: 3, status: .Accepted, outcome_sequence: 1,
+    }
+    check_command_record(project)?
+    check_command_record(environment_command(.ServerSettings(settings())))?
+    check_command_record(environment_command(.KeyboardBindings(bindings())))?
+    check_command_record(environment_command(.ProviderCheck([])))?
+    let saved = environment_command(.ProviderConfig(config_input().redacted()?))
+    check_command_record(saved)?
+    let text = encode_command_record(saved)?
+    assert !text.contains("private sample")
+    assert text.contains(r#"{"name":"TWO2","sensitive":true,"redacted":true}"#)
+}
+
+test "command_records_enforce_a_reply_for_environment_and_an_error_for_rejection" {
+    let accepted = environment_command(.ServerSettings(settings()))
+    let empty = CommandRecord { stored_reply: .None, ..accepted }
+    assert (try encode_command_record(empty)) is .Err(.InvalidField("stored_reply"))
+    let missing = CommandRecord { status: .Rejected, ..empty }
+    assert (try encode_command_record(missing)) is .Err(.InvalidField("error"))
+    let future = r#"{"schema_version":3,"payload":{}}"#
+    assert (try decode_command_record(future)) is .Err(.UnsupportedVersion(3))
+}

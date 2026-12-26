@@ -1,0 +1,86 @@
+namespace raktar_messages
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum KeyboardProblemKind {
+    UnreadableRule,
+}
+
+@derive(Eq, std.Json)
+pub struct KeyboardBindingProblem {
+    pub kind: KeyboardProblemKind = .UnreadableRule,
+    pub place: u64,
+    pub message: str,
+}
+
+@derive(Eq, std.Json)
+pub struct KeyboardBindings {
+    pub rules: Vec<KeyboardBindingRule>,
+    pub problems: Vec<KeyboardBindingProblem>,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum SettingsProblemKind {
+    SettingsFileRejected,
+}
+
+@derive(Eq, std.Json)
+pub struct SettingsFileProblem {
+    pub kind: SettingsProblemKind = .SettingsFileRejected,
+    pub message: str,
+}
+
+@derive(Eq, std.Json)
+pub struct ServerSettings {
+    pub display_name: str = "",
+    pub problem: Option<SettingsFileProblem> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct ProviderConfig {
+    pub provider_id: str,
+    pub driver: str,
+    pub enabled: bool = true,
+    pub display_name: Option<str> = .None,
+    pub executable: str = "",
+    pub arguments: Vec<str> = [],
+    pub variables: Vec<ProviderVariable> = [],
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ProviderStatus {
+    Ready,
+    Warning,
+    Error,
+    Disabled,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SignInStatus {
+    Unknown,
+    Unauthenticated,
+    Authenticated,
+}
+
+@derive(Eq, std.Json)
+pub struct ModelEntry {
+    pub id: str,
+    pub name: str,
+    pub is_default: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub struct ProviderCheckResult {
+    pub provider_id: str,
+    pub status: ProviderStatus,
+    pub found: bool,
+    pub version: Option<str> = .None,
+    pub sign_in_status: SignInStatus,
+    pub message: Option<str> = .None,
+    pub checked_at: i64,
+    pub models: Vec<ModelEntry>,
+    pub permission_modes: Option<Vec<PermissionMode>> = .None,
+}

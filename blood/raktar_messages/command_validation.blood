@@ -1,0 +1,145 @@
+namespace raktar_messages
+
+priv fn optional_text(value: Option<str>, check: str -> str fails E) -> Option<str> fails E {
+    match value {
+        .Some(text) => .Some(check(text)?),
+        .None => .None,
+    }
+}
+
+priv fn checked_first(first: Option<FirstMessage>) -> Option<FirstMessage> fails { CodecError } {
+    let .Some(message) = first else { return .None }
+    .Some(FirstMessage {
+        message_id: optional_text(message.message_id, checked_id)?,
+        text: checked_message(message.text)?,
+    })
+}
+
+priv fn checked_caller(caller: ToolCaller) -> ToolCaller fails { CodecError } {
+    ToolCaller {
+        thread_id: checked_id(caller.thread_id)?,
+        provider_id: checked_provider_id(caller.provider_id)?,
+        repeat_id: optional_text(caller.repeat_id, checked_repeat_id)?,
+    }
+}
+
+priv fn caller_title(title: str) -> str fails { CodecError } {
+    let text = bounded(title, MAX_CALLER_TITLE_UNITS, "title")?
+    for line in text.lines() {
+        let trimmed = trim_text(line)
+        if !trimmed.is_empty() { return trimmed }
+    }
+    fail .InvalidField("title")
+}
+
+priv fn caller_first(input: Option<str>) -> Option<str> fails { CodecError } {
+    let .Some(text) = input else { return .None }
+    let message = checked_message(text)?
+    if trim_text(message).is_empty() { return .None }
+    .Some(message)
+}
+
+priv fn checked_creation(body: CommandBody) -> CommandBody fails { CodecError } {
+    match body {
+        .CreateProject { project_id, title, workspace_root, create_folder } => .CreateProject {
+            project_id: checked_id(project_id)?, title: checked_title(title)?,
+            workspace_root: bounded(workspace_root, MAX_WORKSPACE_ROOT_UNITS, "workspace_root")?,
+            create_folder,
+        },
+        .CreateThread {
+            thread_id, project_id, title, provider_id, model, permission_mode, work_style, first_message,
+        } => .CreateThread {
+            thread_id: optional_text(thread_id, checked_id)?, project_id: checked_id(project_id)?,
+            title: checked_title(title)?, provider_id: checked_provider_id(provider_id)?,
+            model: checked_model(model)?, permission_mode, work_style,
+            first_message: checked_first(first_message)?,
+        },
+        .ToolCreateThread {
+            caller, project_id, title, provider_id, model, permission_mode, work_style, first_message,
+        } => {
+            if (provider_id is .None) != (model is .None) { fail .InvalidField("provider_model") }
+            .ToolCreateThread {
+                caller: checked_caller(caller)?, project_id: optional_text(project_id, checked_id)?,
+                title: caller_title(title)?, provider_id: optional_text(provider_id, checked_provider_id)?,
+                model: optional_text(model, checked_model)?, permission_mode, work_style,
+                first_message: caller_first(first_message)?,
+            }
+        },
+        _ => fail CodecError.InvalidShape,
+    }
+}
+
+priv fn checked_edit(thread_id: str, run_id: str, text: str) -> CommandBody fails { CodecError } {
+    // An edit checks only for blank text. The start of the run checks the send limit.
+    if trim_text(text).is_empty() { fail .InvalidField("text") }
+    .EditQueuedMessage { thread_id: checked_id(thread_id)?, run_id: checked_id(run_id)?, text: text.clone() }
+}
+
+priv fn checked_body(body: CommandBody) -> CommandBody fails { CodecError } {
+    match body {
+        .CreateProject { .. } | .CreateThread { .. } | .ToolCreateThread { .. } => checked_creation(body)?,
+        .SendMessage { thread_id, message_id, text, delivery } => .SendMessage {
+            thread_id: checked_id(thread_id)?, message_id: checked_id(message_id)?,
+            text: checked_message(text)?, delivery,
+        },
+        .StopThread { thread_id } => .StopThread { thread_id: checked_id(thread_id)? },
+        .EmergencyStop { thread_id, run_id } => .EmergencyStop {
+            thread_id: checked_id(thread_id)?, run_id: optional_text(run_id, checked_id)?,
+        },
+        .RetireThread { thread_id } => .RetireThread { thread_id: checked_id(thread_id)? },
+        .RenameThread { thread_id, title } => .RenameThread {
+            thread_id: checked_id(thread_id)?, title: checked_title(title)?,
+        },
+        .DeleteThread { thread_id } => .DeleteThread { thread_id: checked_id(thread_id)? },
+        .SetThreadPermissionMode { thread_id, permission_mode } => .SetThreadPermissionMode {
+            thread_id: checked_id(thread_id)?, permission_mode,
+        },
+        .EditQueuedMessage { thread_id, run_id, text } => checked_edit(thread_id, run_id, text)?,
+        .RemoveQueuedMessage { thread_id, run_id } => .RemoveQueuedMessage {
+            thread_id: checked_id(thread_id)?, run_id: checked_id(run_id)?,
+        },
+        .RecordThreadVisit { thread_id, visited_at } => .RecordThreadVisit {
+            thread_id: checked_id(thread_id)?, visited_at,
+        },
+        .MarkThreadUnread { thread_id } => .MarkThreadUnread { thread_id: checked_id(thread_id)? },
+        .AnswerRequest { thread_id, request_id, decision } => .AnswerRequest {
+            thread_id: checked_id(thread_id)?, request_id: checked_id(request_id)?, decision,
+        },
+        .ToolSendMessage { caller, thread_id, text, delivery } => .ToolSendMessage {
+            caller: checked_caller(caller)?, thread_id: checked_id(thread_id)?,
+            text: checked_caller_text(text)?, delivery,
+        },
+        .ToolStopThread { caller, thread_id, reason } => .ToolStopThread {
+            caller: checked_caller(caller)?, thread_id: checked_id(thread_id)?,
+            reason: optional_text(reason, checked_stop_reason)?,
+        },
+        .SaveServerSettings { .. } | .ResetServerSettings | .SaveKeyboardBinding { .. } |
+        .ResetKeyboardBinding { .. } | .SaveProviderConfig { .. } | .RequestProviderCheck { .. } => {
+            checked_settings_command(body)?
+        },
+    }
+}
+
+priv fn checked_settings_command(body: CommandBody) -> CommandBody fails { CodecError } {
+    match body {
+        .SaveServerSettings { display_name } => .SaveServerSettings {
+            display_name: optional_text(display_name, checked_display_name)?,
+        },
+        .ResetServerSettings => .ResetServerSettings,
+        .SaveKeyboardBinding { rule, replaces } => .SaveKeyboardBinding {
+            rule: checked_binding(rule)?, replaces: checked_replacement(replaces)?,
+        },
+        .ResetKeyboardBinding { rule, replaces } => .ResetKeyboardBinding {
+            rule: checked_binding(rule)?, replaces: checked_binding(replaces)?,
+        },
+        .SaveProviderConfig { config } => .SaveProviderConfig { config: checked_config(config)? },
+        .RequestProviderCheck { provider_id } => .RequestProviderCheck {
+            provider_id: optional_text(provider_id, checked_provider_id)?,
+        },
+        _ => fail CodecError.InvalidShape,
+    }
+}
+
+pub fn checked_command(command: Command) -> Command fails { CodecError } {
+    Command { command_id: checked_id(command.command_id)?, body: checked_body(command.body)? }
+}

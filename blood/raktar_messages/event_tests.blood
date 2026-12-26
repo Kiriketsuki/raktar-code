@@ -1,0 +1,133 @@
+namespace raktar_messages
+
+priv fn envelope(payload: DomainEvent) -> EventEnvelope {
+    EventEnvelope {
+        event_sequence: 901, event_id: "e", command_id: .Some("c"),
+        stream: "thread:t", stream_position: 45, occurred_at: -1,
+        run_id: .Some("r"), turn_step_id: .Some("s"), payload: payload.clone(),
+    }
+}
+
+priv fn check_event(payload: DomainEvent, name: str) -> () fails { CodecError } {
+    let event = envelope(payload)
+    assert event.event_type() == name
+    let text = encode_event(event)?
+    let restored = decode_event(text)?
+    assert restored == event
+    assert restored.event_type() == name
+    assert restored.is_setting() == name.starts_with("settings.")
+    assert !restored.payload.is_unknown()
+}
+
+test "event_envelopes_keep_sequence_stream_command_and_turn_fields" {
+    let event = envelope(.ThreadRetired(ThreadRef { thread_id: "t" }))
+    let exact = r#"{"event_sequence":901,"event_id":"e","command_id":"c","stream":"thread:t","stream_position":45,"event_type":"thread_retired","schema_version":2,"occurred_at":-1,"run_id":"r","turn_step_id":"s","payload":{"thread_id":"t"}}"#
+    assert encode_event(event)? == exact
+    assert decode_event(exact)? == event
+}
+
+test "project_and_thread_events_round_trip" {
+    check_event(.ProjectCreated(project_record()), "project_created")?
+    check_event(.ThreadCreated(thread_record()), "thread_created")?
+    check_event(.ThreadRenamed(TitleChange { thread_id: "t", title: "T" }), "thread_renamed")?
+    let mode = PermissionChange { thread_id: "t", permission_mode: .AcceptEdits }
+    check_event(.ThreadPermissionModeSet(mode), "thread_permission_mode_set")?
+    check_event(.ThreadStatusChanged(ThreadState { thread_id: "t", status: .Queued }), "thread_status_changed")?
+    check_event(.ThreadVisitRecorded(ThreadVisit { thread_id: "t", visited_at: 4 }), "thread_visit_recorded")?
+    check_event(.ThreadRetired(ThreadRef { thread_id: "t" }), "thread_retired")?
+    check_event(.ThreadReactivated(ThreadRef { thread_id: "t" }), "thread_reactivated")?
+    check_event(.ThreadDeleted(ThreadRef { thread_id: "t" }), "thread_deleted")?
+}
+
+test "run_attempt_turn_and_queue_events_round_trip" {
+    check_event(.RunCreated(run_record()), "run_created")?
+    check_event(.RunStatusChanged(run_record()), "run_status_changed")?
+    check_event(.AttemptCreated(attempt_record()), "attempt_created")?
+    check_event(.AttemptStatusChanged(attempt_record()), "attempt_status_changed")?
+    let turn = TurnState { attempt_id: "a", conversation_id: "v", turn_id: "turn", status: .Running }
+    check_event(.TurnChanged(turn), "turn_changed")?
+    check_event(.MessageQueued(run_record()), "message_queued")?
+    let edit = QueueEdit { run_id: "r", message_id: "m", text: " next " }
+    check_event(.QueuedMessageEdited(edit), "queued_message_edited")?
+    let removed = QueueRemoval { run_id: "r", message_id: "m" }
+    check_event(.QueuedMessageRemoved(removed), "queued_message_removed")?
+    check_event(.QueueHoldChanged(QueueHold { run_id: "r", on_hold: false }), "queue_hold_changed")?
+    check_event(.MessageSteered(queued_message()), "message_steered")?
+    check_event(.RunRecovered(run_record()), "run_recovered")?
+}
+
+test "activity_request_and_stop_events_round_trip" {
+    check_event(.ActivityItemUpdated(activity_record()), "activity_item_updated")?
+    let delta = ActivityText { item_id: "item", offset: 10, text: "text", complete: false }
+    check_event(.ActivityTextAppended(delta), "activity_text_appended")?
+    let opened = RequestRecord { status: .Pending, decision: .None, resolved_at: .None, ..request_record() }
+    check_event(.RequestOpened(opened), "request_opened")?
+    check_event(.RequestResolved(request_record()), "request_resolved")?
+    let expired = RequestRecord { status: .Expired, decision: .None, ..request_record() }
+    check_event(.RequestExpired(expired), "request_expired")?
+    let cancelled = RequestRecord { status: .Cancelled, decision: .None, ..request_record() }
+    check_event(.RequestCancelled(cancelled), "request_cancelled")?
+    let stop = StopNotice { thread_id: "t", run_id: .Some("r"), stopped_by: .Agent, stop_reason: .Some(" why ") }
+    check_event(.StopRequested(stop.clone()), "stop_requested")?
+    check_event(.StopUnanswered(stop), "stop_unanswered")?
+    let emergency = StopNotice { thread_id: "t", run_id: .Some("r"), stopped_by: .Person }
+    check_event(.EmergencyStopped(emergency), "emergency_stopped")?
+}
+
+test "the_settings_namespace_includes_the_reset_and_excludes_checks" {
+    check_event(.ServerSettingsSaved(settings()), "settings.server")?
+    check_event(.ServerSettingsReset, "settings.reset")?
+    let saved = SavedBindings { rules: [rule()] }
+    check_event(.KeyboardBindingsSaved(saved.clone()), "settings.keyboard_bindings")?
+    check_event(.KeyboardBindingReset(saved), "settings.keyboard_reset")?
+    let config = DomainEvent.ProviderConfigSaved(config_input().redacted()?)
+    check_event(config, "settings.provider_config")?
+    let encoded = encode_event(envelope(config))?
+    assert !encoded.contains("private sample")
+    assert encoded.contains(r#"{"name":"TWO2","sensitive":true,"redacted":true}"#)
+    assert !is_setting_event("settings_check")
+    assert !is_setting_event("n.settings.reset")
+}
+
+test "unknown_events_keep_their_type_payload_and_setting_marker" {
+    let body = r#"{"x":[-0.01e2, true], "future":{"field":"text"}}"#
+    for name in ["settings.future", "future", "settings_other", "other.settings.future"] {
+        let unknown = DomainEvent.Unknown { event_type: name.clone(), payload: body.clone() }
+        let event = envelope(unknown)
+        let text = encode_event(event)?
+        assert text.contains(body)
+        let decoded = decode_event(text)?
+        assert decoded == event
+        assert decoded.payload.is_unknown()
+        assert decoded.is_setting() == (name == "settings.future")
+    }
+}
+
+test "older_event_payloads_default_the_maker_and_unknown_fields_are_ignored" {
+    let old = r#"{"event_sequence":1,"event_id":"e","stream":"thread:t","stream_position":1,"event_type":"message_steered","schema_version":1,"occurred_at":1,"payload":{"message_id":"m","text":"msg","created_at":0,"extra":0},"new":true}"#
+    let event = decode_event(old)?
+    assert event.schema_version == 1
+    assert event.command_id is .None && event.run_id is .None && event.turn_step_id is .None
+    let .MessageSteered(message) = event.payload else { fail CodecError.InvalidShape }
+    assert message.maker == .User && message.sending_thread_id is .None
+    assert decode_event(encode_event(event)?)? == event
+}
+
+test "a_bad_known_event_is_never_reclassified_as_an_extension" {
+    let text = r#"{"event_sequence":1,"event_id":"e","stream":"thread:t","stream_position":1,"event_type":"thread_created","schema_version":2,"occurred_at":1,"payload":{}}"#
+    assert (try decode_event(text)) is .Err(.InvalidShape)
+    let wrong = text.replace("thread_created", "future").replace("{}", "42")
+    assert (try decode_event(wrong)) is .Err(.InvalidShape)
+    let unsupported = text.replace(r#""schema_version":2"#, r#""schema_version":9"#)
+    assert (try decode_event(unsupported)) is .Err(.UnsupportedVersion(9))
+    let spoof = envelope(.Unknown { event_type: "settings.reset", payload: "{}" })
+    assert (try encode_event(spoof)) is .Err(.InvalidField("event_type"))
+    let bad = envelope(.Unknown { event_type: "future", payload: "false" })
+    assert (try encode_event(bad)) is .Err(.InvalidShape)
+}
+
+test "a_settings_event_cannot_carry_a_sensitive_value" {
+    let text = encode_event(envelope(.ProviderConfigSaved(config_input().redacted()?)))?
+    let invalid = text.replace(r#""name":"TWO2""#, r#""name":"TWO2","value":"private sample""#)
+    assert (try decode_event(invalid)) is .Err(.InvalidShape)
+}

@@ -1,0 +1,206 @@
+namespace raktar_messages
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum TargetKind {
+    Project,
+    Thread,
+    Environment,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CommandStatus {
+    Accepted,
+    Rejected,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ActionStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+@derive(Eq)
+pub enum ActionKind {
+    StartTurn,
+    SteerTurn,
+    StopTurn,
+    AnswerRequest,
+    ReleaseWorker,
+    Unknown(str),
+}
+
+pub fn ActionKind.is_start_run(kind: ActionKind) -> bool {
+    kind is .StartTurn
+}
+
+pub fn ActionKind.is_repeatable(kind: ActionKind) -> bool {
+    kind.is_start_run()
+}
+
+pub fn ActionKind.is_process_bound(kind: ActionKind) -> bool {
+    kind is .SteerTurn | .StopTurn | .AnswerRequest | .ReleaseWorker
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ThreadStatus {
+    Idle,
+    Queued,
+    Preparing,
+    Starting,
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum RunStatus {
+    Queued,
+    Preparing,
+    Starting,
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum AttemptStatus {
+    Pending,
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+    Superseded,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum AttemptReason {
+    Initial,
+    SteerRestart,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DeliveryChoice {
+    Automatic,
+    Queue,
+    Steer,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PermissionMode {
+    AskFirst,
+    AcceptEdits,
+    RoutineActions,
+    Unrestricted,
+}
+
+pub fn PermissionMode.wider_than(mode: PermissionMode, limit: PermissionMode) -> bool {
+    match mode {
+        .AskFirst => false,
+        .AcceptEdits => limit is .AskFirst,
+        .RoutineActions => limit is .AskFirst | .AcceptEdits,
+        .Unrestricted => limit != .Unrestricted,
+    }
+}
+
+pub fn PermissionMode.narrower_than(mode: PermissionMode, limit: PermissionMode) -> bool {
+    limit.wider_than(mode)
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum WorkStyle {
+    PlanOnly,
+    NormalWork,
+}
+
+pub fn WorkStyle.wider_than(style: WorkStyle, limit: WorkStyle) -> bool {
+    style is .NormalWork && limit is .PlanOnly
+}
+
+pub fn WorkStyle.narrower_than(style: WorkStyle, limit: WorkStyle) -> bool {
+    limit.wider_than(style)
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Maker {
+    User,
+    Agent,
+    System,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum StopMaker {
+    Person,
+    Agent,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum RequestKind {
+    Command,
+    FileChange,
+    FileRead,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum RequestStatus {
+    Pending,
+    Resolved,
+    Expired,
+    Cancelled,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ApprovalDecision {
+    Approve,
+    Decline,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ActivityItemType {
+    Message,
+    Reasoning,
+    FileChange,
+    Command,
+    Search,
+    WebSearch,
+    OtherToolCall,
+    Plan,
+    Notice,
+    Error,
+    Request,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ActivityItemStatus {
+    Pending,
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+}

@@ -1,0 +1,113 @@
+namespace raktar_messages
+
+pub const MAX_ID_UNITS: u64 = 256
+pub const MAX_TITLE_UNITS: u64 = 1_000
+pub const MAX_CALLER_TITLE_UNITS: u64 = 512
+pub const MAX_PROVIDER_ID_UNITS: u64 = 64
+pub const MAX_MODEL_UNITS: u64 = 128
+pub const MAX_MESSAGE_UNITS: u64 = 120_000
+pub const MAX_DISPLAY_NAME_UNITS: u64 = 64
+pub const MAX_STOP_REASON_UNITS: u64 = 2_000
+pub const MAX_REPEAT_ID_UNITS: u64 = 256
+pub const MAX_CHORD_UNITS: u64 = 64
+pub const MAX_CONDITION_UNITS: u64 = 256
+pub const MAX_WORKSPACE_ROOT_UNITS: u64 = 4_096
+pub const MAX_VARIABLE_NAME_UNITS: u64 = 128
+pub const MAX_BINDINGS: u64 = 256
+
+const NEXT_LINE: u32 = 0x0085
+const BYTE_ORDER_MARK: u32 = 0xfeff
+const FIRST_SUPPLEMENTARY: u32 = 0x10000
+
+pub fn utf16_length(text: str) -> u64 {
+    let units: u64 = 0
+    for c in text.chars() {
+        units += if c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+    }
+    units
+}
+
+// The settings rules add the byte order mark and exclude next line.
+priv fn is_trim_space(c: std.text.Char) -> bool {
+    c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+}
+
+pub fn trim_text(text: str) -> str {
+    let start: u64 = text.len()
+    let end: u64 = 0
+    let offset: u64 = 0
+    while offset < text.len() {
+        let part = std.text.decode_char(text, offset)
+        if !is_trim_space(part.c) {
+            if start == text.len() { start = offset }
+            end = offset + part.len
+        }
+        offset += part.len
+    }
+    if start >= end { return "" }
+    text[start..end].clone()
+}
+
+priv fn bounded(text: str, max_units: u64, field: str) -> str fails { CodecError } {
+    let value = trim_text(text)
+    if value.is_empty() || utf16_length(value) > max_units {
+        fail CodecError.InvalidField(field.clone())
+    }
+    value
+}
+
+pub fn checked_id(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_ID_UNITS, "id")?
+}
+
+pub fn checked_repeat_id(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_REPEAT_ID_UNITS, "repeat_id")?
+}
+
+pub fn checked_title(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_TITLE_UNITS, "title")?
+}
+
+pub fn checked_model(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_MODEL_UNITS, "model")?
+}
+
+pub fn checked_provider_id(text: str) -> str fails { CodecError } {
+    let id = bounded(text, MAX_PROVIDER_ID_UNITS, "provider_id")?
+    if !std.text.is_ascii_alpha(id.byte(0)) { fail .InvalidField("provider_id") }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' {
+            fail .InvalidField("provider_id")
+        }
+    }
+    id
+}
+
+pub fn checked_message(text: str) -> str fails { CodecError } {
+    if utf16_length(text) > MAX_MESSAGE_UNITS { fail .InvalidField("text") }
+    text.clone()
+}
+
+pub fn checked_caller_text(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_MESSAGE_UNITS, "text")?
+}
+
+pub fn checked_display_name(text: str) -> str fails { CodecError } {
+    let name = trim_text(text)
+    if utf16_length(name) > MAX_DISPLAY_NAME_UNITS { fail .InvalidField("display_name") }
+    name
+}
+
+pub fn checked_stop_reason(text: str) -> str fails { CodecError } {
+    if utf16_length(text) > MAX_STOP_REASON_UNITS { fail .InvalidField("reason") }
+    text.clone()
+}
+
+pub fn checked_chord(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_CHORD_UNITS, "chord")?
+}
+
+pub fn checked_condition(text: str) -> str fails { CodecError } {
+    bounded(text, MAX_CONDITION_UNITS, "condition")?
+}

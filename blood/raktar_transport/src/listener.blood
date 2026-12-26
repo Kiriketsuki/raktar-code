@@ -71,11 +71,13 @@ pub struct Admission {
 }
 
 priv fn admit(move fd: std.os.Fd, remote: Result<std.sys.SocketAddr, std.os.Errno>,
-    bound: Result<std.sys.SocketAddr, std.os.Errno>, now_seconds: u64,
-    state: raktar_addresses.WarningState) -> Admission needs { std.sys.Net } fails { std.os.Errno } {
+    bound: Result<std.sys.SocketAddr, std.os.Errno>, state: raktar_addresses.WarningState)
+    -> Admission needs { std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     errdefer std.sys.Net.close_quiet(move fd)
     let peer = match remote { .Ok(addr) => addr, .Err(error) => fail error }
     let local = match bound { .Ok(addr) => addr, .Err(error) => fail error }
+    // A blocking accept can outlast the warning interval.
+    let now_seconds = std.sys.Clock.now() / NS_PER_SECOND
     let decision = raktar_addresses.check_connection(peer.ip().text(), local.ip().text(), now_seconds, state)
     let connection: Option<Accepted> = if decision.allowed {
         .Some(Accepted { fd, peer, local })
@@ -86,10 +88,10 @@ priv fn admit(move fd: std.os.Fd, remote: Result<std.sys.SocketAddr, std.os.Errn
     Admission { connection, state: decision.state, warning: decision.warning }
 }
 
-pub fn accept(listener: Listener, now_seconds: u64, state: raktar_addresses.WarningState)
-    -> Admission needs { std.sys.Net, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
+pub fn accept(listener: Listener, state: raktar_addresses.WarningState) -> Admission
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
     let fd = std.sys.Net.accept(listener.fd)?
     let peer = try endpoint(fd, .Peer)
     let local = try endpoint(fd, .Local)
-    admit(move fd, peer, local, now_seconds, state)?
+    admit(move fd, peer, local, state)?
 }

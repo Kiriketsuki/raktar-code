@@ -3,18 +3,28 @@ namespace raktar_transport
 priv const MAX_INTERIM: u64 = 8
 priv const SWITCH_PROTOCOLS: u16 = 101
 
-priv fn read_bytes(mut socket: http.Socket, mut bytes: std.bytes.Bytes, room: u64, deadline: u64) -> u64
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
-    if std.sys.Clock.now() >= deadline { fail .Timeout }
-    let size = std.num.min(READ_BYTES, room)
-    try { socket.read(mut bytes, size, deadline)? } catch {
+// Charge bytes once, before the parser discards any headers or chunk framing.
+@derive(Copy)
+priv struct ReplyBudget {
+    priv remaining: u64,
+    priv deadline: u64,
+}
+
+priv fn ReplyBudget.read(mut budget: ReplyBudget, mut socket: http.Socket, mut bytes: std.bytes.Bytes,
+    room: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+    if budget.remaining == 0 { fail .ReplyTooLarge }
+    if std.sys.Clock.now() >= budget.deadline { fail .Timeout }
+    let size = std.num.min(budget.remaining, std.num.min(READ_BYTES, room))
+    let count = try { socket.read(mut bytes, size, budget.deadline)? } catch {
         std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
         error => fail .Tls(error),
     }
+    budget.remaining -= count
+    count
 }
 
-priv fn reply_head(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head_only: bool, cap: u64,
-    deadline: u64) -> http.ReplyHead needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+priv fn reply_head(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head_only: bool,
+    mut budget: ReplyBudget) -> http.ReplyHead needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
     let scan = 0u64
     let interim = 0u64
     loop {
@@ -30,64 +40,62 @@ priv fn reply_head(mut socket: http.Socket, mut bytes: std.bytes.Bytes, head_onl
             continue
         }
         if bytes.len() >= http.MAX_REPLY_HEAD { fail .InvalidReply }
-        let room = std.num.min(http.MAX_REPLY_HEAD - bytes.len(), std.num.max(1u64, cap))
-        if read_bytes(mut socket, mut bytes, room, deadline)? == 0 { fail .InvalidReply }
+        let room = http.MAX_REPLY_HEAD - bytes.len()
+        if budget.read(mut socket, mut bytes, room)? == 0 { fail .InvalidReply }
     }
 }
 
-priv fn read_sized(mut socket: http.Socket, move body: std.bytes.Bytes, len: u64, cap: u64,
-    deadline: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+priv fn read_sized(mut socket: http.Socket, move body: std.bytes.Bytes, len: u64,
+    mut budget: ReplyBudget) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
     errdefer body.zeroize()
-    if len > cap { fail .ReplyTooLarge }
+    // The head read can also include body bytes that count toward this length.
+    if len > body.len() + budget.remaining { fail .ReplyTooLarge }
     if body.len() > len { fail .InvalidReply }
     while body.len() < len {
-        if read_bytes(mut socket, mut body, len - body.len(), deadline)? == 0 { fail .InvalidReply }
+        if budget.read(mut socket, mut body, len - body.len())? == 0 { fail .InvalidReply }
     }
     body.into_vec()
 }
 
-priv fn read_until_close(mut socket: http.Socket, move body: std.bytes.Bytes, cap: u64,
-    deadline: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+priv fn read_until_close(mut socket: http.Socket, move body: std.bytes.Bytes, mut budget: ReplyBudget)
+    -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
     errdefer body.zeroize()
-    if body.len() > cap { fail .ReplyTooLarge }
-    while body.len() < cap {
-        if read_bytes(mut socket, mut body, cap - body.len(), deadline)? == 0 { return body.into_vec() }
+    // Socket has no non-consuming EOF query. Refuse an ambiguous end without a probe.
+    while budget.remaining > 0 {
+        if budget.read(mut socket, mut body, READ_BYTES)? == 0 { return body.into_vec() }
     }
-    // An unframed body needs one byte of lookahead to distinguish exact EOF from overflow.
-    let probe = std.bytes.Bytes.new()
-    defer probe.zeroize()
-    if read_bytes(mut socket, mut probe, 1, deadline)? != 0 { fail .ReplyTooLarge }
-    body.into_vec()
+    fail .ReplyTooLarge
 }
 
-priv fn read_chunks(mut socket: http.Socket, move bytes: std.bytes.Bytes, cap: u64,
-    deadline: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+priv fn read_chunks(mut socket: http.Socket, move bytes: std.bytes.Bytes, mut budget: ReplyBudget)
+    -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
     let decoder = http.ChunkedDecoder.new()
     let body = std.bytes.Bytes.new()
     errdefer body.zeroize()
     defer bytes.zeroize()
     loop {
-        let used = try { decoder.feed_bounded(bytes.view_of(), mut body, cap)? } catch {
+        let available = body.len() + bytes.len() + budget.remaining
+        let used = try { decoder.feed_bounded(bytes.view_of(), mut body, available)? } catch {
             http.BodyTooLarge { .. } => fail .ReplyTooLarge,
             http.BadReply { .. } => fail .InvalidReply,
         }
         if used != bytes.len() { fail .InvalidReply }
         if decoder.is_done() { return body.into_vec() }
         bytes.clear()
-        let room = std.num.max(1u64, cap - body.len())
-        if read_bytes(mut socket, mut bytes, room, deadline)? == 0 { fail .InvalidReply }
+        if budget.read(mut socket, mut bytes, READ_BYTES)? == 0 { fail .InvalidReply }
     }
 }
 
 priv fn read_reply(mut socket: http.Socket, head_only: bool, cap: u64, deadline: u64) -> http.Reply
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+    let budget = ReplyBudget { remaining: cap, deadline }
     let bytes = std.bytes.Bytes.new()
-    let head = reply_head(mut socket, mut bytes, head_only, cap, deadline)?
+    let head = reply_head(mut socket, mut bytes, head_only, mut budget)?
     let body: Vec<u8> = match head.framing {
         .Empty => [],
-        .Sized { len } => read_sized(mut socket, move bytes, len, cap, deadline)?,
-        .UntilClose => read_until_close(mut socket, move bytes, cap, deadline)?,
-        .Chunked => read_chunks(mut socket, move bytes, cap, deadline)?,
+        .Sized { len } => read_sized(mut socket, move bytes, len, mut budget)?,
+        .UntilClose => read_until_close(mut socket, move bytes, mut budget)?,
+        .Chunked => read_chunks(mut socket, move bytes, mut budget)?,
     }
     http.Reply { status: head.status, headers: head.headers, body }
 }

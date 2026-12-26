@@ -16,6 +16,35 @@ test "01 B18 B35 to B38 bind only the resolved IPv4 address" {
     }
 }
 
+test "01 B52 A33 count two public arrivals after an idle accept in the same minute" {
+    provide { std.sys.Net.Live, std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        let listener = listen(.One, "localhost", 0)?
+        defer listener.close()
+        let remote = address("198.51.100.20")?
+        let state = raktar_addresses.WarningState {}
+        let warnings = 0u64
+        for wait in [61i64, 0] {
+            let client = std.sys.Net.connect(listener.local, .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let fd = std.sys.Net.accept(listener.fd)?
+            // Model the time spent in accept before the endpoint checks run.
+            std.sys.Clock.Test.advance(std.time.seconds(wait))
+            let result = admit(move fd, .Ok(remote), .Ok(listener.local), state)?
+            if move result.connection is .Some(conn) {
+                conn.close()
+                assert false
+            }
+            check_silent_close(client)?
+            if result.warning.is_some() { warnings += 1 }
+            state = result.state
+        }
+        assert warnings == 1
+        assert state.last_seconds == .Some(61)
+        assert state.suppressed == 1
+    }
+}
+
 test "01 E15 E16 refuse a network bind outside the selected slice" {
     provide { std.sys.Net.Live } {
         for slice in [raktar_addresses.Slice.One, .Two] {
@@ -57,12 +86,12 @@ test "01 B16 B17 E9 scan upward and hold the first free loopback port" {
 }
 
 test "01 B52 accepts a silent client and reports both socket addresses" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
         let client = std.sys.Net.connect(listener.local, .None)?
         defer std.sys.Net.close_quiet(move client)
-        let result = accept(listener, 0, raktar_addresses.WarningState {})?
+        let result = accept(listener, raktar_addresses.WarningState {})?
         let .Some(connection) = move result.connection else { fail std.sys.io(.Denied, "accept") }
         defer connection.close()
         assert result.warning.is_none()
@@ -99,7 +128,7 @@ priv fn check_silent_close(client: std.os.Fd) needs { std.sys.Net } fails { std.
 }
 
 test "01 B52 close before any request when either endpoint lookup fails" {
-    provide { std.sys.Net.Live } {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
         let missing: Result<std.sys.SocketAddr, std.os.Errno> = .Err(std.os.Errno { code: std.os.EBADF })
@@ -110,7 +139,7 @@ test "01 B52 close before any request when either endpoint lookup fails" {
             let fd = std.sys.Net.accept(listener.fd)?
             let peer = if side == .Peer { missing } else { good }
             let local = if side == .Local { missing } else { good }
-            let candidate = try admit(move fd, peer, local, 0, raktar_addresses.WarningState {})
+            let candidate = try admit(move fd, peer, local, raktar_addresses.WarningState {})
             match move candidate {
                 .Ok(result) => {
                     let Admission { connection, .. } = move result
@@ -125,7 +154,8 @@ test "01 B52 close before any request when either endpoint lookup fails" {
 }
 
 test "01 A33 E20 close a public peer or local address with zero reply bytes" {
-    provide { std.sys.Net.Live } {
+    provide { std.sys.Net.Live, std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
         let state = raktar_addresses.WarningState {}
@@ -135,8 +165,10 @@ test "01 A33 E20 close a public peer or local address with zero reply bytes" {
             let fd = std.sys.Net.accept(listener.fd)?
             let peer = if i == 50 { "192.168.7.4" } else { "198.51.100.20" }
             let local = if i == 50 { "198.51.100.21" } else { "10.0.0.1" }
-            let at = if i == 50 { 60 } else { i / 5 }
-            let result = admit(move fd, .Ok(address(peer)?), .Ok(address(local)?), at, state)?
+            let arrival = if i == 50 { 60 } else { i / 5 }
+            let elapsed = std.sys.Clock.Test.reading() / NS_PER_SECOND
+            std.sys.Clock.Test.advance(std.time.seconds((arrival - elapsed).to_i64()))
+            let result = admit(move fd, .Ok(address(peer)?), .Ok(address(local)?), state)?
             if move result.connection is .Some(conn) {
                 conn.close()
                 assert false

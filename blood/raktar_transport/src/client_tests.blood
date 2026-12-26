@@ -14,7 +14,7 @@ priv fn fixture(scenario: Scenario) -> str {
         .Exact => "HTTP/1.1 100 Continue\r\n\r\n${REPLY_PREFIX}Content-Length: 4\r\n\r\nfour",
         .DeclaredOver => "${REPLY_PREFIX}Content-Length: 5\r\n\r\n",
         .Chunked => "${REPLY_PREFIX}Transfer-Encoding: chunked\r\n\r\n2\r\nfo\r\n2\r\nur\r\n0\r\n\r\n",
-        .ChunkOver => "${REPLY_PREFIX}Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n",
+        .ChunkOver => "${REPLY_PREFIX}Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
         .UntilClose => "${REPLY_PREFIX}Connection: close\r\n\r\nfour",
         .UntilOver => "${REPLY_PREFIX}Connection: close\r\n\r\nfives",
         .Redirect => "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/other\r\nContent-Length: 0\r\n\r\n",
@@ -26,6 +26,8 @@ priv fn fixture(scenario: Scenario) -> str {
     }
 }
 
+priv const EXACT_HEAD: str = "HTTP/1.1 200 OK\r\nContent-Length: 67108819\r\n\r\n"
+priv const CLOSE_HEAD: str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
 priv const BLOCK_SIZE: u64 = 65_536
 priv const OVERSIZE_REPLY: u64 = 68_157_440
 
@@ -33,14 +35,18 @@ priv fn stream_page(mut server: ServerConnection, deadline: u64, bytes: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
     let body = std.bytes.Bytes.new()
     body.resize(BLOCK_SIZE, 'x')
-    server.socket.write_all("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", deadline)?
-    for i in 0..(bytes / BLOCK_SIZE) {
-        try { server.socket.write_all(body.view_of(), deadline)? } catch {
+    let head = if bytes == MAX_REPLY_BYTES { EXACT_HEAD } else { CLOSE_HEAD }
+    server.socket.write_all(head, deadline)?
+    let sent = head.len()
+    while sent < bytes {
+        let end = std.num.min(sent + BLOCK_SIZE, bytes)
+        try { server.socket.write_all(body.view_range(0, end - sent), deadline)? } catch {
             std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNRESET
-                && i * BLOCK_SIZE >= MAX_REPLY_BYTES => return,
-            std.sys.IoError { kind: .BrokenPipe, .. } if i * BLOCK_SIZE >= MAX_REPLY_BYTES => return,
+                && end >= MAX_REPLY_BYTES && bytes == OVERSIZE_REPLY => return,
+            std.sys.IoError { kind: .BrokenPipe, .. } if end >= MAX_REPLY_BYTES && bytes == OVERSIZE_REPLY => return,
             _ => ?,
         }
+        sent = end
     }
     if bytes == OVERSIZE_REPLY {
         let rx = std.bytes.Bytes.new()
@@ -79,9 +85,9 @@ priv fn serve_fixture(move server: ServerConnection, example: Scenario)
         // Keep the reply open. Only a client that stops reading can finish this exchange.
         let data = std.bytes.Bytes.new()
         let count = try { server.socket.read(mut data, 1, deadline)? } catch {
-            // A reset is valid when the client closes with unread chunk data.
+            // A reset is valid when the client closes with unread data.
             std.sys.IoError { kind: .Other { code }, .. }
-                if example == .ChunkOver && code == std.os.ECONNRESET => 0u64,
+                if (example is .ChunkOver | .UntilOver) && code == std.os.ECONNRESET => 0u64,
             _ => ?,
         }
         assert count == 0
@@ -102,7 +108,7 @@ priv fn check_result(result: Result<http.Reply, ClientError>, example: Scenario)
         .Redirect => result is .Err(.Redirect(307)),
         .Partial | .BadFraming => result is .Err(.InvalidReply),
         .Slow => result is .Err(.Timeout),
-        .StreamExact => result is .Ok(reply) && reply.body.len() == MAX_REPLY_BYTES,
+        .StreamExact => result is .Ok(reply) && reply.body.len() + EXACT_HEAD.len() == MAX_REPLY_BYTES,
         .History => {
             if result is .Ok(reply) {
                 reply.body.len() == HISTORY_BYTES && (try http.reply_header(reply, "X-Page")) is .Ok("1")
@@ -122,7 +128,13 @@ priv fn check_result(result: Result<http.Reply, ClientError>, example: Scenario)
 priv fn run_call(port: u16, example: Scenario) -> str
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let call = test_call("http://127.0.0.1:$port/v1/commands")
-    if !(example is .Huge | .History | .StreamExact | .StreamOver) { call.max_reply_bytes = 4 }
+    call.max_reply_bytes = match example {
+        .Exact | .Chunked => fixture(example).len(),
+        .DeclaredOver => fixture(example).len() + 4,
+        .UntilClose => fixture(example).len() + 1,
+        .ChunkOver | .UntilOver => fixture(example).len() - 1,
+        _ => MAX_REPLY_BYTES,
+    }
     if example == .Slow { call.timeout_ms = 250 }
     let result = try request(call)
     check_result(result, example)
@@ -172,7 +184,7 @@ test "02 A60 close a declared 65 MiB reply at once and accept the next 3 MiB pag
     }
 }
 
-test "02 A60 accept 64 MiB and abort a 65 MiB stream without a declared size" {
+test "02 A60 accept 64 MiB with headers and stop a 65 MiB stream without a length" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
         std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,

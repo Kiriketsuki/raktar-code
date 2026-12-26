@@ -8,7 +8,8 @@ Its only workspace dependency is `raktar_addresses`.
 1. Bind with `listen(slice, host, port)`. Port zero lets the system choose a free port.
    Read the address and port from `listener.local`.
    For a desktop launch, `scan_loopback_port()` holds the first free port from 28173 through 65535.
-2. Call `accept(listener, now_seconds, state)` with the current time in seconds and the previous warning state.
+2. Call `accept(listener, state)` with the previous warning state.
+   The listener reads the monotonic clock after the system accepts the connection.
    Save the returned state after each call.
    Log each returned warning with both addresses and the count of suppressed warnings.
 3. If the connection is absent, accept the next client.
@@ -41,17 +42,22 @@ The host resolver must respect the time budget for a synchronous lookup.
 | --- | --- |
 | HTTP request body | 1 MiB |
 | WebSocket text frame | 8 MiB |
-| HTTP reply body | 64 MiB |
+| Whole HTTP reply | 64 MiB |
 
 A caller can lower each limit.
 The HTTP client never follows a redirect or retries a request.
-It closes the socket on a reply above the limit.
-A reply without a length or chunk framing requires one byte of lookahead to distinguish overflow from the exact limit.
+The reply limit counts every HTTP byte, including interim responses, status lines, headers, chunk framing and trailers.
+The client charges each byte once, even when one read contains both headers and body bytes.
+If the declared length cannot fit, the client closes the connection immediately.
+It accepts a complete fixed-length or chunked reply at the exact limit.
+For a reply without length or chunk framing, the socket can confirm the end only with another read.
+Such a reply must end below the limit.
+If the budget runs out first, the client returns `ReplyTooLarge` and closes the connection without another read.
 
 ## Native socket checks
 
 Set `allow_ffi: true` on each dependency that leads to this package.
-At the server root, provide `std.sys.Net.Live`, `std.os.Libc` and `raktar_transport.SocketNames`.
+At the server root, provide `std.sys.Net.Live`, `std.sys.Clock.Live`, `std.os.Libc` and `raktar_transport.SocketNames`.
 A root that provides `std.os.Libc` can use `ffi: Ffi { symbols: [] }` if it declares no native symbols.
 
 Only the callback of `std.os.with_win32_socket` uses the native Windows socket.

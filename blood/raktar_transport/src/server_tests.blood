@@ -9,8 +9,8 @@ priv fn test_deadline() -> u64 needs { std.sys.Clock } {
 }
 
 priv fn accepted_client(listener: Listener) -> Accepted
-    needs { std.sys.Net, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
-    let result = accept(listener, 0, raktar_addresses.WarningState {})?
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, SocketNames } fails { std.sys.IoError, std.os.Errno } {
+    let result = accept(listener, raktar_addresses.WarningState {})?
     let .Some(client) = move result.connection else { fail std.sys.io(.Denied, "loopback") }
     move client
 }
@@ -81,7 +81,7 @@ test "01 A33 admit a private network, a VPN and a link local peer for the card" 
             defer std.sys.Net.close_quiet(move client)
             std.sys.Net.send(client, CARD)?
             let fd = std.sys.Net.accept(listener.fd)?
-            let gate = admit(move fd, .Ok(peer), .Ok(local), 0, raktar_addresses.WarningState {})?
+            let gate = admit(move fd, .Ok(peer), .Ok(local), raktar_addresses.WarningState {})?
             let .Some(conn) = move gate.connection else { fail std.sys.io(.Denied, "card") }
             check_card(move conn)?
             let bytes = std.bytes.Bytes.new()

@@ -22,17 +22,17 @@ use std::{
     time::Duration,
 };
 
-use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, px, size};
 use identity_relay::{
     PROJECT_ID, RealServer, SwitchRelay, THREAD_ID, WAIT_LIMIT, create_switch_launcher,
     distinct_port, free_port, lock_tests, make_draft, run_future, spawn_shell_from_launcher,
     start_raw_client, wait_client_identity,
 };
 use iso_servers::{
-    DRAFT_TEXT_A, IsoServers, LEAK_MSG_TEXT, LEAK_TITLE, MSG_ID_A, ROW_TEXT_A, TITLE_A,
-    assert_server_b_untouched, expect_mismatch, message_texts, open_live_window_on_a,
-    open_route_with_ready_agent, open_thread_a_live, poll_until, read_server_state, seed_pair,
-    send_all_five_for_identity, wait_shell_connected, wait_shell_event, wait_thread_phase,
+    DRAFT_TEXT_A, IsoServers, LEAK_MSG_TEXT, LEAK_TITLE, MSG_ID_A, ROW_TEXT_A, TITLE_A, WIN_H,
+    WIN_W, assert_server_b_untouched, expect_mismatch, message_texts, open_live_window_on_a,
+    open_thread_a_live, poll_until, read_server_state, seed_pair, send_all_five_for_identity,
+    wait_shell_connected, wait_shell_event, wait_thread_phase,
 };
 use raktar_app::{
     composer_host::CreateThreadCall,
@@ -171,7 +171,7 @@ fn open_case1_draft_window(
             .save_drafts(&drafts)
             .expect("save draft");
     });
-    support::activate(&mut visual);
+    visual.simulate_resize(size(px(WIN_W as f32), px(WIN_H as f32)));
     let env = env_a.to_string();
     composer::with_main_view(&mut visual, window, |v, _, cx| {
         v.apply_shell_event(support::connected_snapshot(&env), Duration::ZERO, cx);
@@ -185,13 +185,22 @@ fn open_case1_draft_window(
         );
         v.set_create_thread_call(Arc::new(call));
     });
-    open_route_with_ready_agent(
+    support::agent::apply_environment(
         &mut visual,
         window,
-        Route::Draft {
-            draft_id: DRAFT_ID_A.into(),
-        },
+        support::agent::agent_environment("ready", 2),
     );
+    composer::with_main_view(&mut visual, window, |v, win, cx| {
+        v.open_route(
+            Route::Draft {
+                draft_id: DRAFT_ID_A.into(),
+            },
+            win,
+            cx,
+        );
+    });
+    support::activate(&mut visual);
+    support::draw(&mut visual);
     assert_eq!(
         composer::composer_text(&mut visual, window).as_deref(),
         Some(DRAFT_TEXT_A)

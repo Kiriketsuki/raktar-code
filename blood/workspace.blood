@@ -6,7 +6,7 @@ Workspace {
         "raktar_host", "raktar_paths", "raktar_transport", "raktar_launch", "raktar_queries", "raktar_tools",
         "raktar_runtime",
         "raktar_files", "raktar_device", "raktar_view",
-        "raktar_streams",
+        "raktar_streams", "raktar_values",
     ]
     toolchain: "0.0.23"
     grants: [

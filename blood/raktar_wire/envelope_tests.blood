@@ -81,7 +81,7 @@ test "unsupported integer versions name the supported version" {
         let text = COMMAND.replace("\"version\":1", "\"version\":$version")
         assert (try decode_envelope(text, .HttpRequest)) is .Err(e) &&
             e.tag is .VersionUnsupported && e.tag.http_status() == 426 &&
-            e.details.supported_version == .Some(1)
+            e.details.supported_version == .Some(1) && e.message == "This endpoint supports protocol version 1."
     }
     let frame = Envelope { version: 2, kind: .Command, id: .None, name: "a", payload: "{}" }
     assert (try encode_envelope(frame, .HttpRequest)) is .Err(e) && e.tag is .VersionUnsupported
@@ -130,6 +130,44 @@ test "wrong socket direction returns a correlated error and keeps the socket ope
         let frame = Envelope { kind, id: .Some("s"), name: "catalog", payload: "{}" }
         let wire = encode_envelope(frame, .SocketFrame)?
         assert (try decode_client_frame(wire)) is .Ok(accepted) && accepted.kind == kind
+    }
+}
+
+test "a full size client frame cannot make the socket error exceed eight MiB" {
+    let head = r#"{"version":1,"kind":"command","id":"c","name":""#
+    let tail = r#"","payload":{}}"#
+    let name = "x".repeat(MAX_SOCKET_FRAME_BYTES - head.len() - tail.len())
+    let input = "$head$name$tail"
+    assert input.len() == MAX_SOCKET_FRAME_BYTES
+    let .Err(rejected) = try decode_client_frame(input) else {
+        assert false
+        return
+    }
+    assert !rejected.close && rejected.frame.kind is .Error
+    assert rejected.frame.id == .Some("c") && rejected.frame.name == "socket"
+    let wire = encode_envelope(rejected.frame, .SocketFrame)?
+    assert wire.len() <= MAX_SOCKET_FRAME_BYTES
+    assert ErrorPayload.decode(rejected.frame.payload)?.tag is .InvalidRequest
+}
+
+test "correlate the last fitting socket error byte even with an escaped ID" {
+    let id = Option.Some("a\"b")
+    let error = Envelope { kind: .Error, id: id.clone(), name: "x", payload: invalid_request().encode() }
+    let room = MAX_SOCKET_FRAME_BYTES - encode_envelope(error, .SocketFrame)?.len() + 1
+    for size in [room, room + 1] {
+        let frame = Envelope { kind: .Command, id: id.clone(), name: "x".repeat(size), payload: "{}" }
+        let input = encode_envelope(frame, .SocketFrame)?
+        let .Err(rejected) = try decode_client_frame(input) else {
+            assert false
+            return
+        }
+        assert !rejected.close && rejected.frame.id == id
+        let wire = encode_envelope(rejected.frame, .SocketFrame)?
+        if size == room {
+            assert rejected.frame.name == frame.name && wire.len() == MAX_SOCKET_FRAME_BYTES
+        } else {
+            assert rejected.frame.name == "socket" && wire.len() < MAX_SOCKET_FRAME_BYTES
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 namespace raktar_wire
 
 priv const LAST_BMP_SCALAR: u32 = 0xffff
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+priv const NEXT_LINE: u32 = 0x0085
 
 pub fn utf16_units(text: str) -> u64 {
     let units = 0u64
@@ -10,12 +12,16 @@ pub fn utf16_units(text: str) -> u64 {
     units
 }
 
-// The standard trim routine only removes ASCII space characters.
+// The protocol adds the byte order mark to Unicode white space and excludes next line.
+priv fn wire_whitespace(c: std.text.Char) -> bool {
+    c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+}
+
 priv fn trim_whitespace(text: str) -> view str {
     let first = 0u64
     let end = 0u64
     for (at, scalar) in text.char_indices() {
-        if !std.text.is_whitespace(scalar) {
+        if !wire_whitespace(scalar) {
             if end == 0 { first = at }
             end = at + std.text.scalar_len(text.byte(at))
         }

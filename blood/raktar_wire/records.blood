@@ -65,19 +65,36 @@ pub struct TextUpdate {
     pub text_chunk: TextChunk
 }
 
+// JSON null cannot stand for an absent typed field.
+priv fn check_chunk_fields(chunk: std.json.DocNode) fails { ErrorPayload } {
+    if chunk.get("final") is .Some(flag) && !flag.is_bool() { fail invalid_request() }
+    for key in ["target_kind", "updated_at", "pair_updated_at"] {
+        if chunk.get(key) is .Some(value) && !value.is_str() { fail invalid_request() }
+    }
+}
+
+priv fn check_chunk_times(chunk: TextChunk) fails { ErrorPayload } {
+    if trim_whitespace(chunk.recorded_at).is_empty() { fail invalid_request() }
+    if chunk.updated_at is .Some(time) && trim_whitespace(time).is_empty() { fail invalid_request() }
+    if chunk.pair_updated_at is .Some(time) && trim_whitespace(time).is_empty() { fail invalid_request() }
+}
+
 pub fn TextUpdate.decode(text: str) -> TextUpdate fails { ErrorPayload } {
     let doc = strict_document(text)?
     let root = doc.root()
     check_cursor_field(root)?
+    if root.get("event") is .Some(_) { fail invalid_request() }
     let .Some(chunk) = root.get("text_chunk") else { fail invalid_request() }
-    if chunk.get("target_kind") is .Some(kind) && !kind.is_str() { fail invalid_request() }
+    check_chunk_fields(chunk)?
     let update = decode_document<TextUpdate>(doc)?
+    check_chunk_times(update.text_chunk)?
     let id = validate_id(update.text_chunk.target_id)?
     update.text_chunk.target_id = id
     update
 }
 
 pub fn TextUpdate.encode(update: TextUpdate) -> str fails { ErrorPayload } {
+    check_chunk_times(update.text_chunk)?
     let id = validate_id(update.text_chunk.target_id)?
     if id == update.text_chunk.target_id { return std.json.encode(update) }
     let chunk = TextChunk { target_id: id, ..update.text_chunk.clone() }

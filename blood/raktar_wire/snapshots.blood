@@ -9,6 +9,7 @@ priv struct SnapshotPart {
     version: u64
     kind: str
     id: str
+    snapshot_id: str
     index: u64
     count: u64
     data: str
@@ -17,6 +18,7 @@ priv struct SnapshotPart {
 pub struct SnapshotFrames {
     priv encoded: str
     priv id: str
+    priv snapshot_id: str
     priv part_bytes: u64
     priv parts: u64
 }
@@ -25,45 +27,48 @@ priv fn check_frame_limit(limit: u64) fails { ErrorPayload } {
     if limit == 0 || limit > MAX_SOCKET_FRAME_BYTES { fail invalid_request() }
 }
 
-priv fn snapshot_id(frame: Envelope) -> str fails { ErrorPayload } {
+priv fn snapshot_subscription(frame: Envelope) -> str fails { ErrorPayload } {
     if !(frame.kind is .Snapshot) { fail invalid_request() }
     let _ = StreamName.parse(frame.name)?
     let .Some(id) = frame.id else { fail invalid_request() }
     validate_id(id)?
 }
 
-priv fn snapshot_part(id: str, index: u64, count: u64, bytes: [u8]) -> str {
+priv fn snapshot_part(id: str, snapshot_id: str, index: u64, count: u64, bytes: [u8]) -> str {
     std.json.encode(SnapshotPart {
         version: PROTOCOL_VERSION
         kind: PART_KIND
         id: id.clone()
+        snapshot_id: snapshot_id.clone()
         index
         count
         data: std.enc.base64_str(bytes, .UrlNoPad)
     })
 }
 
-pub fn SnapshotFrames.new(frame: Envelope) -> SnapshotFrames fails { ErrorPayload } {
-    SnapshotFrames.with_limit(frame, MAX_SOCKET_FRAME_BYTES)?
+// One subscription can receive several snapshots. The sender supplies a fresh ID for each one.
+pub fn SnapshotFrames.new(frame: Envelope, snapshot_id: str) -> SnapshotFrames fails { ErrorPayload } {
+    SnapshotFrames.with_limit(frame, snapshot_id, MAX_SOCKET_FRAME_BYTES)?
 }
 
-pub fn SnapshotFrames.with_limit(frame: Envelope, limit: u64) -> SnapshotFrames fails { ErrorPayload } {
+pub fn SnapshotFrames.with_limit(frame: Envelope, transfer_id: str, limit: u64) -> SnapshotFrames fails { ErrorPayload } {
     check_frame_limit(limit)?
-    let id = snapshot_id(frame)?
+    let id = snapshot_subscription(frame)?
+    let snapshot_id = validate_id(transfer_id)?
     let encoded = write_envelope(frame)?
     let size = encoded.len()
     if size <= limit {
-        return SnapshotFrames { encoded, id, part_bytes: size, parts: 1 }
+        return SnapshotFrames { encoded, id, snapshot_id, part_bytes: size, parts: 1 }
     }
 
     // Even one byte per part cannot need a wider count or index than the byte length.
-    let header = snapshot_part(id, size, size, "").len()
+    let header = snapshot_part(id, snapshot_id, size, size, "").len()
     if limit < header + BASE64_BLOCK_BYTES {
         fail ErrorPayload { tag: .PayloadTooLarge, message: "The part header exceeds the frame limit." }
     }
     let part_bytes = ((limit - header) / BASE64_BLOCK_BYTES) * RAW_BLOCK_BYTES
     let parts = 1 + (size - 1) / part_bytes
-    SnapshotFrames { encoded, id, part_bytes, parts }
+    SnapshotFrames { encoded, id, snapshot_id, part_bytes, parts }
 }
 
 pub fn SnapshotFrames.count(frames: SnapshotFrames) -> u64 { frames.parts }
@@ -75,11 +80,12 @@ pub fn SnapshotFrames.frame(frames: SnapshotFrames, index: u64) -> str fails { E
     let bytes: [u8] = frames.encoded
     let start = index * frames.part_bytes
     let end = if index + 1 == frames.parts { bytes.len() } else { start + frames.part_bytes }
-    snapshot_part(frames.id, index, frames.parts, bytes[start..end])
+    snapshot_part(frames.id, frames.snapshot_id, index, frames.parts, bytes[start..end])
 }
 
 pub struct SnapshotAssembler {
     priv id: str
+    priv snapshot_id: Option<str> = .None
     priv limit: u64
     priv count: u64 = 0
     priv next: u64 = 0
@@ -110,6 +116,13 @@ priv fn append_part(mut assembly: SnapshotAssembler, part: SnapshotPart) fails {
     if part.id != assembly.id || part.index != assembly.next || part.count < 2 ||
         part.index >= part.count || (assembly.next != 0 && part.count != assembly.count) {
         fail invalid_request()
+    }
+    if assembly.snapshot_id is .Some(active) {
+        if part.snapshot_id != active { fail invalid_request() }
+    } else {
+        let snapshot_id = validate_id(part.snapshot_id)?
+        if snapshot_id != part.snapshot_id { fail invalid_request() }
+        assembly.snapshot_id = .Some(snapshot_id)
     }
     // Never reserve memory from a sender's count.
     let data = decode_part(part.data)?
@@ -146,7 +159,7 @@ pub fn SnapshotAssembler.accept(mut assembly: SnapshotAssembler, bytes: [u8]) ->
         if assembly.next != 0 { fail invalid_request() }
         read_envelope(bytes)?
     }
-    if snapshot_id(frame)? != assembly.id { fail invalid_request() }
+    if snapshot_subscription(frame)? != assembly.id { fail invalid_request() }
     assembly.bytes = std.bytes.Bytes.new()
     assembly.complete = true
     .Some(frame)

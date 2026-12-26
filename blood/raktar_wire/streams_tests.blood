@@ -123,6 +123,59 @@ test "text updates trim target IDs before encoding" {
     assert TextUpdate.decode(wire)?.text_chunk.pair_updated_at == .Some("2026-01-01T00:01:00Z")
 }
 
+priv const CHUNK_START: str = r#"{"cursor":8,"text_chunk":{"target_kind":"message","target_id":"t","offset":0,"chunk":"a""#
+priv const RECORD_TIME: str = "2026-01-01T00:00:00Z"
+
+test "text updates exclude events but allow extensions" {
+    let wire = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\",\"future\":true},\"extra\":{}}"
+    assert TextUpdate.decode(wire)?.text_chunk.chunk == "a"
+    for event in ["{}", "null", r#"{"type":"change"}"#] {
+        let mixed = wire.replace("\"extra\":{}", "\"event\":$event")
+        assert (try TextUpdate.decode(mixed)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "present text chunk extras require their declared types" {
+    let start = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\""
+    for field in ["final", "updated_at", "pair_updated_at"] {
+        for value in ["null", "0", "[]", "{}"] {
+            let wire = "$start,\"$field\":$value}}"
+            assert (try TextUpdate.decode(wire)) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+    assert (try TextUpdate.decode("$start,\"final\":\"false\"}}")) is .Err(_)
+    assert (try TextUpdate.decode("$start,\"updated_at\":false}}")) is .Err(_)
+    assert (try TextUpdate.decode("$start,\"pair_updated_at\":true}}")) is .Err(_)
+    assert TextUpdate.decode("$start,\"final\":true}}")?.text_chunk.is_final == .Some(true)
+}
+
+test "text update decoding rejects blank timestamps" {
+    for blank in [r#""""#, r#""   ""#, r#""\t\n\uFEFF""#] {
+        let empty_time = "$CHUNK_START,\"recorded_at\":$blank}}"
+        assert (try TextUpdate.decode(empty_time)) is .Err(e) && e.tag is .InvalidRequest
+        for field in ["updated_at", "pair_updated_at"] {
+            let wire = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\",\"$field\":$blank}}"
+            assert (try TextUpdate.decode(wire)) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+}
+
+test "text update encoding rejects blank timestamps" {
+    let valid = TextChunk {
+        target_kind: .Plan, target_id: "t", offset: 0, chunk: "a", recorded_at: RECORD_TIME
+    }
+    for blank in ["", " \t", std.text.from_scalar(0xfeff)] {
+        for chunk in [
+            TextChunk { recorded_at: blank.clone(), ..valid.clone() },
+            TextChunk { updated_at: .Some(blank.clone()), ..valid.clone() },
+            TextChunk { pair_updated_at: .Some(blank.clone()), ..valid.clone() }
+        ] {
+            let update = TextUpdate { cursor: Cursor { sequence: 8 }, text_chunk: chunk.clone() }
+            assert (try update.encode()) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+}
+
 test "catalog access and environment values have stable names" {
     assert std.json.encode(CatalogLocation.Active) == r#""active""#
     assert std.json.encode(CatalogLocation.Retired) == r#""retired""#

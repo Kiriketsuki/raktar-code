@@ -66,6 +66,17 @@ test "history extracts one decoded and trimmed thread ID" {
     }
 }
 
+test "history paths trim a byte order mark but keep next line on either end" {
+    let bom = "%EF%BB%BF"
+    let control = std.text.from_scalar(0x85)
+    let full = "x".repeat(MAX_ID_UTF16_UNITS)
+    let path = "/v1/threads/$bom$full$bom/history"
+    assert match_route("GET", path)?.thread_id == .Some(full)
+    assert (try match_route("GET", "/v1/threads/$bom/history")) is .Err(e) && e.tag is .InvalidRequest
+    let both = match_route("GET", "/v1/threads/%C2%85t%C2%85/history")?
+    assert both.thread_id == .Some("${control}t$control")
+}
+
 test "query parser splits before it decodes UTF-8 octets" {
     let found = match_route("GET", "/v1/socket?other=a&pa%73s=a+b%26%3D%25&cursor=x=y")?
     assert found.query.pass == .Some("a+b&=%")

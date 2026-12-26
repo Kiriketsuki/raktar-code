@@ -31,7 +31,7 @@ priv struct InputEnvelope {
 priv fn unsupported_version() -> ErrorPayload {
     ErrorPayload {
         tag: .VersionUnsupported
-        message: "The protocol version is unsupported."
+        message: "This endpoint supports protocol version $PROTOCOL_VERSION."
         details: ErrorDetails { supported_version: .Some(PROTOCOL_VERSION) }
     }
 }
@@ -132,18 +132,33 @@ pub struct SocketError {
     pub close: bool
 }
 
+priv const SOCKET_NAME: str = "socket"
+
+priv fn fatal_socket_error(error: ErrorPayload) -> SocketError {
+    SocketError {
+        frame: Envelope { kind: .Error, id: .None, name: SOCKET_NAME, payload: error.encode() }
+        close: true
+    }
+}
+
+priv fn rejected_socket_frame(move request: Envelope) -> SocketError {
+    let reply = Envelope { kind: .Error, id: request.id, name: SOCKET_NAME, payload: invalid_request().encode() }
+    let size = try { encode_envelope(reply, .SocketFrame)?.len() } catch {
+        error => return fatal_socket_error(error)
+    }
+    // Names need no JSON escaping after check_name. Only echo a name that fits with the encoded ID.
+    if request.name.len() <= MAX_SOCKET_FRAME_BYTES - size + SOCKET_NAME.len() {
+        reply.name = request.name
+    }
+    SocketError { frame: reply, close: false }
+}
+
 pub fn decode_client_frame(bytes: [u8]) -> Envelope fails { SocketError } {
     let frame = try { decode_envelope(bytes, .SocketFrame)? } catch {
-        error => fail SocketError {
-            frame: Envelope { kind: .Error, id: .None, name: "socket", payload: error.encode() }
-            close: true
-        }
+        error => fail fatal_socket_error(error)
     }
     if !frame.kind.is_client_socket_kind() || frame.id is .None {
-        fail SocketError {
-            frame: Envelope { kind: .Error, id: frame.id, name: frame.name, payload: invalid_request().encode() }
-            close: false
-        }
+        fail rejected_socket_frame(move frame)
     }
     frame
 }

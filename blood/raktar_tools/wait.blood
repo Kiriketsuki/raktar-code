@@ -42,7 +42,7 @@ priv fn missing_run() -> Failure {
 
 pub fn wait_for(request: Wait, data: Snapshot) -> Plan fails { Failure } {
     let thread = live_thread(data, request.thread_id)?
-    if !(request.wait_limit_ms >= 1.0 && request.wait_limit_ms <= MAX_WAIT_MS.to_f64()) {
+    if request.invalid_limit || !(request.wait_limit_ms >= 1.0 && request.wait_limit_ms <= MAX_WAIT_MS.to_f64()) {
         fail failure(.InvalidCall, "wait_limit_ms must be between 1 and $MAX_WAIT_MS.")
     }
     if request.run_id is .Some(id) {

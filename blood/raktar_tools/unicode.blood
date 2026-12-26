@@ -2,7 +2,7 @@ namespace raktar_tools
 
 priv const RECORDS_PER_ROW: u64 = 6
 priv const HEX_WIDTH: u64 = 5
-priv const FOLD_FIELDS: u64 = 5
+priv const MAPPING_FIELDS: u64 = 5
 priv const HANGUL_BASE: u32 = 0xac00
 priv const LEADING_BASE: u32 = 0x1100
 priv const VOWEL_BASE: u32 = 0x1161
@@ -63,28 +63,45 @@ priv fn ordered(mut output: Vec<Scalar>, c: u32) {
     output[i] = Scalar { code: c, order }
 }
 
-priv fn decompose(mut output: Vec<Scalar>, c: u32) {
-    if c < 128 {
-        ordered(mut output, std.text.fold_char(std.text.Char(c)))
+priv fn mapped(mut output: Vec<Scalar>, c: u32, table: [str], count: u64) {
+    let i = lower_bound(table, count, MAPPING_FIELDS, c)
+    if i == count || entry(table, i, MAPPING_FIELDS, 0) != c {
+        ordered(mut output, c)
         return
     }
-    if c >= HANGUL_BASE && c < HANGUL_BASE + SYLLABLE_COUNT {
+    for column in 1..MAPPING_FIELDS {
+        let code = entry(table, i, MAPPING_FIELDS, column)
+        if code == 0 { break }
+        ordered(mut output, code)
+    }
+}
+
+priv fn decompose(mut output: Vec<Scalar>, c: u32) {
+    if c < 128 {
+        ordered(mut output, c)
+    } else if c >= HANGUL_BASE && c < HANGUL_BASE + SYLLABLE_COUNT {
         let s = c - HANGUL_BASE
         ordered(mut output, LEADING_BASE + s / BLOCK_SIZE)
         ordered(mut output, VOWEL_BASE + (s % BLOCK_SIZE) / TRAILING_COUNT)
         if s % TRAILING_COUNT != 0 { ordered(mut output, TRAILING_BASE + s % TRAILING_COUNT) }
-        return
+    } else {
+        mapped(mut output, c, DECOMPOSITIONS, DECOMPOSITIONS_COUNT)
     }
-    let i = lower_bound(FOLDS, FOLDS_COUNT, FOLD_FIELDS, c)
-    if i == FOLDS_COUNT || entry(FOLDS, i, FOLD_FIELDS, 0) != c {
-        ordered(mut output, c)
-        return
+}
+
+priv fn folded_scalars(value: str) -> Vec<Scalar> {
+    // U+0345 folds to a starter. Reorder adjacent marks before the fold changes their classes.
+    let decomposed = Vec.new<Scalar>()
+    for c in value.chars() { decompose(mut decomposed, c) }
+    let folded = Vec.new<Scalar>()
+    for scalar in decomposed {
+        if scalar.code < 128 {
+            ordered(mut folded, std.text.fold_char(std.text.Char(scalar.code)))
+        } else {
+            mapped(mut folded, scalar.code, FOLDS, FOLDS_COUNT)
+        }
     }
-    for column in 1..FOLD_FIELDS {
-        let code = entry(FOLDS, i, FOLD_FIELDS, column)
-        if code == 0 { break }
-        ordered(mut output, code)
-    }
+    folded
 }
 
 priv fn compose_pair(a: u32, b: u32) -> Option<u32> {
@@ -125,14 +142,11 @@ priv fn composed(values: Vec<Scalar>) -> str {
 }
 
 priv fn folded_nfc(value: str) -> str {
-    let values = Vec.new<Scalar>()
-    for c in value.chars() { decompose(mut values, c) }
-    composed(values)
+    composed(folded_scalars(value))
 }
 
 priv fn folded_nfd(value: str) -> str {
-    let values = Vec.new<Scalar>()
-    for c in value.chars() { decompose(mut values, c) }
+    let values = folded_scalars(value)
     let text = ""
     for scalar in values { text.push_char(std.text.Char(scalar.code)) }
     text

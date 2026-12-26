@@ -81,15 +81,22 @@ pub fn Endpoint.abandon(mut endpoint: Endpoint, move call: Call) -> Option<Call>
     endpoint.queued.remove(ticket)
 }
 
+priv fn sensitive(call: Call, current: Option<raktar_tool_keys.CredentialFilter>, text: str) -> bool {
+    if call.guard.detects(text) { return true }
+    current is .Some(filter) && filter.detects(text)
+}
+
 pub fn Endpoint.complete(
     mut endpoint: Endpoint, move call: Call, outcome: Result<std.json.Value, Failure>,
+    current: Option<raktar_tool_keys.CredentialFilter> = .None,
 ) -> Completion {
     let result = call_result(outcome, call.session is .None)
     let response = encoded(200, jsonrpc.Response.ok(call.id.clone(), result))
-    if echoes_secret(call.guard, response.body) {
+    if sensitive(call, current, response.body) {
         std.text.zeroize(mut response.body)
         let safe = call_result(.Err(endpoint_fault()), call.session is .None)
-        response = encoded(200, jsonrpc.Response.ok(call.id.clone(), safe))
+        let id = if call.id is .Str(value) && sensitive(call, current, value) { jsonrpc.Id.Null } else { call.id.clone() }
+        response = encoded(200, jsonrpc.Response.ok(id, safe))
     }
     Completion { response, wake: endpoint.abandon(move call) }
 }
@@ -99,7 +106,10 @@ pub struct StopWarning {
     cause: raktar_messages.ErrorReason,
 }
 
-pub fn Call.stop_warning(call: Call, cause: raktar_messages.ErrorReason) -> Option<StopWarning> {
+pub fn Call.stop_warning(
+    call: Call, cause: raktar_messages.ErrorReason, current: Option<raktar_tool_keys.CredentialFilter> = .None,
+) -> Option<StopWarning> {
     let .Halt(stop) = call.intent else { return .None }
+    if sensitive(call, current, stop.thread_id) { return .None }
     .Some(StopWarning { thread_id: stop.thread_id.clone(), cause })
 }

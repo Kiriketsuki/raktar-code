@@ -55,16 +55,7 @@ priv fn normalized(field: Field, value: std.json.Value) -> std.json.Value fails 
         },
         .Flag => if !value.is_bool() { fail invalid(field.key, "must be a boolean.") },
         .Statuses => check_statuses(value)?,
-        .Integer { minimum, cap } => {
-            if value.as_u64() is .Some(n) {
-                if minimum > 0 && n < minimum.to_u64() { fail invalid(field.key, "must be at least $minimum.") }
-                if cap > 0 && n > cap { return std.json.Value.from_u64(cap) }
-                if field.key == "after" && n > std.i64.MAX.to_u64() { return std.json.Value.from_i64(std.i64.MAX) }
-            } else {
-                let .Some(n) = value.as_i64() else { fail invalid(field.key, "must be an integer.") }
-                if n < minimum { fail invalid(field.key, "must be at least $minimum.") }
-            }
-        },
+        .Integer { minimum, cap } => return integer_value(field.key, value, minimum, cap)?,
         .WaitNumber => if !value.is_number() { fail invalid(field.key, "must be a number.") },
     }
     value.clone()
@@ -140,7 +131,9 @@ priv fn begin_input(input: std.json.Value) -> Begin fails { InvalidParams } {
     let title = optional_text(input, "title") ?? ""
     let message = optional_text(input, "message")
     if message is .Some(value) && raktar_messages.trim_text(value).is_empty() { message = .None }
-    for line in title.lines() {
+    let lines = title.replace("\r", "\n").replace(std.text.from_scalar(0x2028), "\n")
+    lines = lines.replace(std.text.from_scalar(0x2029), "\n")
+    for line in lines.lines() {
         let first = raktar_messages.trim_text(line)
         if !first.is_empty() {
             return Begin {
@@ -170,20 +163,23 @@ priv fn intent_for(tool: Tool, value: std.json.Value) -> Intent fails { InvalidP
             delivery: optional_choice<raktar_messages.DeliveryChoice>(input, "delivery") ?? .Automatic,
             repeat_id: optional_text(input, "repeat_id"),
         }),
-        .WaitOnThread => {
-            let .Some(duration) = input.get_view("wait_limit_ms") else { fail invalid("wait_limit_ms", "is missing.") }
-            let .Some(ms) = duration.as_f64() else { fail invalid("wait_limit_ms", "must be a number.") }
-            .Wait(Wait { thread_id: id, run_id: optional_text(input, "run_id"), wait_limit_ms: ms })
-        },
+        .WaitOnThread => .Wait(wait_input(input, move id)?),
         .HaltThread => .Halt(Halt {
             thread_id: id, reason: optional_text(input, "reason"), repeat_id: optional_text(input, "repeat_id"),
         }),
     }
 }
 
-pub fn arguments(tool: Tool, raw: str) -> Intent fails { InvalidParams } {
-    let .Ok(doc) = try std.json.Doc.parse_with(raw, surrogates: .Reject) else {
-        fail invalid("arguments", "must be valid JSON with complete UTF-16 pairs.")
+// Doc.to_value rounds some decimals. Decode the original number text instead.
+priv fn strict_value(key: str, raw: str) -> std.json.Value fails { InvalidParams } {
+    let input = std.json.Pull.with_surrogates(raw, .Reject)
+    let .Ok(value) = try input.decode<std.json.Value>() else {
+        fail invalid(key, "must be valid JSON with complete UTF-16 pairs.")
     }
-    intent_for(tool, doc.to_value())?
+    if !input.at_end() { fail invalid(key, "must contain a single JSON value.") }
+    value
+}
+
+pub fn arguments(tool: Tool, raw: str) -> Intent fails { InvalidParams } {
+    intent_for(tool, strict_value("arguments", raw)?)?
 }

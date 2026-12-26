@@ -60,10 +60,13 @@ pub struct Write {
     repeat_id: Option<str> = .None,
 }
 
+priv fn default_wait_ms() -> f64 { DEFAULT_WAIT_MS.to_f64() }
+
 pub struct Wait {
     thread_id: str,
     run_id: Option<str> = .None,
-    wait_limit_ms: f64 = 30_000.0,
+    wait_limit_ms: f64 = default_wait_ms(),
+    priv invalid_limit: bool = false,
 }
 
 pub struct Halt {

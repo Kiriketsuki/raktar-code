@@ -58,15 +58,39 @@ priv fn required_meta(id: jsonrpc.Id) -> Response {
     protocol_error(400, id, INVALID_PARAMS, "Supply protocolVersion, clientCapabilities and clientInfo in params._meta.")
 }
 
-priv fn matches_target(headers: Vec<Header>, method: str, params: std.json.Value) -> bool {
-    let count = field_count(headers, "Mcp-Name")
-    let key = match method {
-        "tools/call" | "prompts/get" => "name",
-        "resources/read" => "uri",
-        _ => return count == 0,
+priv fn repeated_field(object: std.json.Value, name: str) -> bool {
+    let .Object { keys, .. } = object else { return false }
+    let seen = false
+    for i in 0..keys.len() {
+        if keys.get(i) != name { continue }
+        if seen { return true }
+        seen = true
     }
-    let .Some(.Str(target)) = params.get_view(key) else { return count == 0 }
-    count == 1 && field_value(headers, "Mcp-Name") == target
+    false
+}
+
+priv fn target_header(headers: Vec<Header>, object: std.json.Value) -> bool {
+    if repeated_field(object, "name") || repeated_field(object, "uri") { return false }
+    let name = object.get_view("name")
+    let uri = object.get_view("uri")
+    if name is .Some(_) && uri is .Some(_) { return false }
+    let count = field_count(headers, "Mcp-Name")
+    let target = if name is .Some(_) { name } else { uri }
+    let .Some(.Str(value)) = target else { return count == 0 }
+    count == 1 && field_value(headers, "Mcp-Name") == value
+}
+
+priv fn matches_target(headers: Vec<Header>, method: str, params: std.json.Value) -> bool {
+    if method != "completion/complete" { return target_header(headers, params) }
+    if repeated_field(params, "ref") { return false }
+    let .Some(reference) = params.get_view("ref") else { return target_header(headers, params) }
+    if params.get_view("name") is .Some(_) || params.get_view("uri") is .Some(_) { return false }
+    if repeated_field(reference, "type") { return false }
+    if reference.get_view("type") is .Some(.Str(kind)) {
+        if kind == "ref/prompt" && reference.get_view("uri") is .Some(_) { return false }
+        if kind == "ref/resource" && reference.get_view("name") is .Some(_) { return false }
+    }
+    target_header(headers, reference)
 }
 
 priv fn modern_check(headers: Vec<Header>, method: str, id: jsonrpc.Id, params: std.json.Value) -> Option<Response> {
@@ -75,12 +99,16 @@ priv fn modern_check(headers: Vec<Header>, method: str, id: jsonrpc.Id, params: 
         return .Some(mismatch(id))
     }
     if !modern_method(method) { return .Some(protocol_error(404, id, UNKNOWN_METHOD, "Method not found.")) }
+    if repeated_field(params, "_meta") { return .Some(required_meta(id)) }
     let .Some(meta) = params.get_view("_meta") else { return .Some(required_meta(id)) }
+    if repeated_field(meta, VERSION_KEY) { return .Some(mismatch(id)) }
+    if repeated_field(meta, CAPABILITIES_KEY) || repeated_field(meta, INFO_KEY) { return .Some(required_meta(id)) }
     let .Some(.Str(version)) = meta.get_view(VERSION_KEY) else { return .Some(required_meta(id)) }
     if version != STATELESS { return .Some(mismatch(id)) }
     let .Some(caps) = meta.get_view(CAPABILITIES_KEY) else { return .Some(required_meta(id)) }
     let .Some(info) = meta.get_view(INFO_KEY) else { return .Some(required_meta(id)) }
-    if !caps.is_object() || !(info.get_view("name") is .Some(.Str(_))) || !(info.get_view("version") is .Some(.Str(_))) {
+    if !unique_parameters(caps) || !unique_parameters(info) { return .Some(required_meta(id)) }
+    if !(info.get_view("name") is .Some(.Str(_))) || !(info.get_view("version") is .Some(.Str(_))) {
         return .Some(required_meta(id))
     }
     .None
@@ -104,17 +132,14 @@ priv fn session_check(headers: Vec<Header>, method: str, id: jsonrpc.Id, params:
     .None
 }
 
-priv fn params_value(raw: Option<str>, positional: bool = false) -> std.json.Value fails { InvalidParams } {
+priv fn params_value(raw: Option<str>) -> std.json.Value fails { InvalidParams } {
     let .Some(text) = raw else { return std.json.object().finish() }
-    let .Ok(doc) = try std.json.Doc.parse_with(text, surrogates: .Reject) else {
-        fail invalid("params", "must contain complete UTF-16 pairs.")
-    }
-    let value = doc.to_value()
-    if !value.is_object() && !(positional && value.is_array()) { fail invalid("params", "must be an object.") }
+    let value = strict_value("params", text)?
+    if !value.is_object() && !value.is_array() { fail invalid("params", "must be an object or an array.") }
     value
 }
 
-priv fn malformed_body(request: Request, secret: str) -> Response {
+priv fn malformed_body(request: Request, guard: raktar_tool_keys.CredentialFilter) -> Response {
     // The RPC decoder rejects lone surrogates at parse time. Recover only the
     // envelope to report an argument error. Never execute the repaired input.
     let malformed = protocol_error(200, .Null, PARSE_ERROR, "Malformed JSON.")
@@ -122,7 +147,7 @@ priv fn malformed_body(request: Request, secret: str) -> Response {
     if (try std.json.Doc.parse_with(request.body, surrogates: .Reject)) is .Ok(_) { return malformed }
     let .Ok(.Single(.Request(rpc))) = try jsonrpc.parse_incoming(doc.to_value().encode()) else { return malformed }
     if rpc.method != METHOD_CALL { return malformed }
-    if rpc.id is .Str(id) && id.contains(secret) { return invalid_request(200, "Invalid request id.") }
+    if rpc.id is .Str(id) && guard.detects(id) { return invalid_request(200, "Invalid request id.") }
     let .Ok(params) = try params_value(rpc.params) else { return malformed }
     if session_check(request.headers, rpc.method, rpc.id, params) is .Some(error) { return error }
     protocol_error(200, rpc.id, INVALID_PARAMS, "Supply complete UTF-16 pairs in arguments.")
@@ -130,29 +155,29 @@ priv fn malformed_body(request: Request, secret: str) -> Response {
 
 priv fn dispatch_post(
     mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
-    fresh_id: str, secret: str,
+    fresh_id: str, move guard: raktar_tool_keys.CredentialFilter,
 ) -> Action {
     let .Ok(incoming) = try jsonrpc.parse_incoming(request.body) else {
-        return .Reply(malformed_body(request, secret))
+        return .Reply(malformed_body(request, guard))
     }
     let .Single(item) = move incoming else { return .Reply(invalid_request(200, "Send one request.")) }
     match move item {
         .Invalid { .. } => .Reply(invalid_request(200, "Invalid JSON-RPC request.")),
         .Notification(note) => {
-            let .Ok(params) = try params_value(note.params, true) else { return .Reply(required_meta(.Null)) }
+            let .Ok(params) = try params_value(note.params) else { return .Reply(required_meta(.Null)) }
             if session_check(request.headers, note.method, .Null, params) is .Some(error) { return .Reply(error) }
             .Reply(Response { status: 202 })
         },
         .Request(rpc) => {
-            if rpc.id is .Str(id) && id.contains(secret) { return .Reply(invalid_request(200, "Invalid request id.")) }
+            if rpc.id is .Str(id) && guard.detects(id) { return .Reply(invalid_request(200, "Invalid request id.")) }
             let .Ok(params) = try params_value(rpc.params) else {
-                return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Supply an object with complete UTF-16 pairs."))
+                return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Supply parameters with complete UTF-16 pairs."))
             }
             if session_check(request.headers, rpc.method, rpc.id, params) is .Some(error) { return .Reply(error) }
-            if params.encode().contains(secret) || fresh_id.contains(secret) {
+            if guard.detects(params.encode()) || guard.detects(fresh_id) {
                 return .Reply(protocol_error(200, rpc.id, INVALID_PARAMS, "Do not include credentials in parameters."))
             }
-            route_method(mut endpoint, request, move caller, rpc, params, fresh_id, secret)
+            route_method(mut endpoint, request, move caller, rpc, params, fresh_id, move guard)
         },
     }
 }

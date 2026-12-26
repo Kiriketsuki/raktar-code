@@ -27,7 +27,11 @@ Deleting a protocol session leaves its credential live.
 
 Use `call.trace()` for the method and tool name. Never log headers, arguments, results or credentials.
 Use `call.stop_warning` for the thread ID and cause of a failed stop.
-Wipe the authorization value after admission. The call keeps a digest to block a credential in the final reply.
+Wipe the authorization value after admission.
+The endpoint checks IDs and arguments against the digests of all credentials in the store.
+Each call keeps that snapshot until it ends. The check still covers credentials revoked during the call.
+For a delayed reply, pass `.Some(keys.credential_filter())` as the last argument of `complete` and `stop_warning`.
+This also covers credentials issued since admission. Omit this argument only if the store did not change.
 
 ## Supply the snapshot
 
@@ -62,6 +66,7 @@ Supply a matching `Prior` when one exists. A repeat key combines the credential 
 
 The command fixes inherited choices at admission. `choices` identifies the values that the caller supplied.
 For a repeated creation, `append_to` identifies the thread that takes the first message.
+At commit, compare that thread with the current caller limit. The original creation choices no longer apply.
 Use automatic delivery there. Keep the same repeat key. Never create another thread for that key.
 Store committed results with the resolved target. A creation targets a project. A send or stop targets a thread.
 Leave mode refusals out of the repeat store so a later call checks the modes again.
@@ -78,5 +83,25 @@ The endpoint admits two history reads at a time across all sessions.
 
 Thread links use `raktar://thread/<environment>/<thread>` with each part encoded separately.
 History budgets count the UTF-8 bytes of the reply object. Text offsets and limits count UTF-16 code units.
-Search uses Unicode 15.1.0 tables for case folding, decomposition, composition and word boundaries.
-Model search uses NFD. Thread title search uses NFC.
+The endpoint keeps item IDs intact. If a minimum row cannot fit, the call returns `endpoint-fault`.
+
+## Search tables
+
+Search starts with canonical decomposition and mark ordering over the whole string.
+It applies full case folding, then normalizes again. Model search uses NFD. Thread title search uses NFC.
+
+The tables use Unicode 15.1.0 from the Python standard library.
+Check `unicodedata.unidata_version` before generating them. Visit each scalar in ascending order.
+
+1. For `DECOMPOSITIONS`, record each scalar that changes under `unicodedata.normalize("NFD", scalar)` and its result.
+   Omit Hangul syllables. The code handles them directly.
+2. For each scalar unchanged by NFD, normalize `scalar.casefold()` to NFD. Record changed results in `FOLDS`.
+3. For `CLASSES`, record the nonzero results of `unicodedata.combining`.
+4. For `PAIRS`, take the two-scalar canonical mappings from `unicodedata.decomposition`.
+   Keep a pair only if NFC maps it back to the original scalar. Sort by the pair.
+5. For `WORDS`, combine consecutive letters, marks and decimal digits into inclusive ranges.
+   Use the categories `L*`, `M*` and `Nd` from `unicodedata.category`.
+
+Write the first two tables in `fold_data.blood`. Write the others in `canonical_data.blood`.
+Encode each number with five lowercase hexadecimal digits. Pad each decomposition and fold to four output scalars with zeros.
+Use a space between records and six records per row. Set each count to the number of records.

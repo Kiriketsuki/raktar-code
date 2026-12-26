@@ -76,10 +76,24 @@ priv struct PageItems {
     bytes: u64 = 2,
 }
 
+priv fn bounded_identity(value: Option<str>) -> bool {
+    if value is .Some(id) { return id.len() <= REPLY_BYTES }
+    true
+}
+
+priv fn bounded_ids(item: raktar_messages.ActivityItemRecord) -> bool {
+    item.item_id.len() <= REPLY_BYTES && bounded_identity(item.run_id)
+        && bounded_identity(item.body.message_id) && bounded_identity(item.body.sending_thread_id)
+}
+
 priv fn add_item(
     mut page: PageItems, item: raktar_messages.ActivityItemRecord, pos: u64,
     query: TimelineQuery, range: Window, fixed: u64,
-) -> bool {
+) -> bool fails { Failure } {
+    if !bounded_ids(item) {
+        if page.rows.is_empty() { fail endpoint_fault() }
+        return false
+    }
     let offset = if query.item_id is .Some(_) { query.text_from } else { 0u64 }
     let content = item_text(item)
     let limit = std.num.min(query.char_limit, MAX_TEXT)
@@ -95,6 +109,9 @@ priv fn add_item(
         let budget = item_budget(query, range, cut, fixed) - page.bytes
         let shorter = shrink_item(item, pos, content, offset, limit, budget)
         page.bounds = include(page.bounds, pos, shorter.cut)
+        // Escaped identifiers and other fixed fields can exceed the budget even with no title.
+        let final_bytes = page.bytes + shorter.value.encode().len()
+        if final_bytes > item_budget(query, range, page.bounds, fixed) { fail endpoint_fault() }
         page.rows.push(move shorter.value)
         return false
     }
@@ -115,7 +132,7 @@ priv fn show_thread(data: Snapshot, query: TimelineQuery) -> std.json.Value fail
     let page = PageItems {}
     for pos in range.positions {
         if page.rows.len() >= std.num.min(query.limit, MAX_PAGE) { break }
-        if !add_item(mut page, thread.items[indices[pos]], pos, query, range, fixed) { break }
+        if !add_item(mut page, thread.items[indices[pos]], pos, query, range, fixed)? { break }
     }
     if !range.forward { page.rows.reverse() }
     let result = metadata(query, range, page.bounds)

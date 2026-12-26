@@ -26,12 +26,11 @@ test "22 E13 reject duplicate call targets and argument objects before dispatch"
         let auth = bearer(mut keys, id)?
         defer std.text.zeroize(mut auth)
         let endpoint = Endpoint.new()?
-        for fields_text in [r#""name":"show_projects","name":"show_projects""#,
-                            r#""name":"show_projects","arguments":{},"arguments":{}"#] {
-            let request = stateless("tools/call", "{\"_meta\":$META,$fields_text}")
-            request.headers.push(header("Mcp-Name", "show_projects"))
-            rpc_failure(reply(sample(mut endpoint, mut keys, auth, move request))?, 200, -32602)?
-        }
+        let target = target_request("tools/call", r#""name":"show_projects","name":"show_projects""#, "show_projects")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move target))?, 400, -32020)?
+        let fields_text = r#""name":"show_projects","arguments":{},"arguments":{}"#
+        let args = target_request("tools/call", fields_text, "show_projects")
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move args))?, 200, -32602)?
         let call = call_request("show_projects", r#"{"limit":3,"limit":2}"#)
         rpc_failure(reply(sample(mut endpoint, mut keys, auth, move call))?, 200, -32602)?
     }

@@ -68,7 +68,9 @@ priv fn constraints(provider: Provider) -> std.json.Value {
 priv fn model_row(model: raktar_messages.ModelEntry) -> std.json.Value {
     let object = std.json.object()
     object.push("id", .Str(model.id.clone()))
-    if !std.text.eq_fold(model.id, model.name) { object.push("label", .Str(model.name.clone())) }
+    if model.id != model.name && folded_nfd(model.id) != folded_nfd(model.name) {
+        object.push("label", .Str(model.name.clone()))
+    }
     object.finish()
 }
 

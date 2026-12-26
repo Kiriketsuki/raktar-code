@@ -155,7 +155,7 @@ priv fn append_message(
         permission_mode: .Some(record.permission_mode), work_style: .Some(record.work_style),
         first_message: first_message.clone(),
     }
-    CommandIntent { append_to: .Some(thread_id.clone()), body, ..command.clone() }
+    CommandIntent { append_to: .Some(thread_id.clone()), proposed: .None, choices: .None, body, ..command.clone() }
 }
 
 priv fn replay(
@@ -180,6 +180,19 @@ priv fn replay(
     }
 }
 
+priv fn recheck_creation(
+    command: CommandIntent, data: Snapshot, previous: Option<Prior>, limit: Modes,
+) -> Plan fails { Failure } {
+    // Another writer may already have created the thread. Only a fresh creation uses the proposed modes.
+    if replay(command, data, previous, limit)? is .Some(plan) { return plan }
+    if command.append_to is .Some(id) {
+        return .Execute(append_message(command, data, id, limit)?)
+    }
+    let .Some(modes) = command.proposed else { fail endpoint_fault() }
+    check_limit("The new thread", modes, limit)?
+    .Execute(command.clone())
+}
+
 // The writer calls this under its lock with the current repeat record and modes.
 // Caller life and credential validity were settled at admission.
 pub fn recheck(command: CommandIntent, data: Snapshot, previous: Option<Prior> = .None) -> Plan fails { Failure } {
@@ -189,19 +202,17 @@ pub fn recheck(command: CommandIntent, data: Snapshot, previous: Option<Prior> =
     } else {
         command.limit
     }
-    if command.proposed is .Some(modes) {
-        check_limit("The new thread", modes, limit)?
-        if command.append_to is .Some(id) { check_target(live_thread(data, id)?, command.sender_id, limit)? }
-    } else {
-        let .Ok(target) = try live_thread(data, command.target) else {
-            if command.body is .ToolStopThread { .. } { return .Answer(stop_reply(command.target, .None)) }
-            fail absent_thread()
-        }
-        check_target(target, command.sender_id, limit)?
+    if command.body is .ToolCreateThread { .. } {
+        return recheck_creation(command, data, previous, limit)?
     }
+    let .Ok(target) = try live_thread(data, command.target) else {
+        if command.body is .ToolStopThread { .. } { return .Answer(stop_reply(command.target, .None)) }
+        fail absent_thread()
+    }
+    check_target(target, command.sender_id, limit)?
     if replay(command, data, previous, limit)? is .Some(plan) { return plan }
     if command.body is .ToolSendMessage { delivery: .Steer, .. } {
-        check_steer(live_thread(data, command.target)?)?
+        check_steer(target)?
     }
     .Execute(command.clone())
 }

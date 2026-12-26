@@ -1,0 +1,105 @@
+namespace raktar_view
+
+pub const MANAGE_WARNING: str = "This client can create or revoke access for other devices."
+pub const OPERATE_WARNING: str = "This client can set each thread to Unrestricted. An agent can then run commands without asking."
+pub const CODE_UNAVAILABLE: str = "Create a new invitation to share a code from this device."
+
+@derive(Copy, Eq)
+pub enum InvitationPreset { ReadOnly, Standard }
+
+pub fn preset_scopes(preset: InvitationPreset, machine: Environment) -> Vec<str> {
+    let scopes: Vec<str> = []
+    for scope in [STATE_READ, STATE_OPERATE, SETTINGS_UPDATE, PROVIDERS_CONFIGURE,
+        FILES_READ, SESSIONS_READ, SESSIONS_MANAGE] {
+        if preset is .ReadOnly && scope != STATE_READ && scope != FILES_READ { continue }
+        if machine.has_scope(scope) { scopes.push(scope.clone()) }
+    }
+    scopes
+}
+
+pub fn scope_help(scope: str) -> str {
+    if scope == STATE_READ {
+        return "Read projects, threads, status and settings. See the Git branch and changed file names, including names outside the project folder."
+    }
+    if scope == STATE_OPERATE {
+        return "Start, message and stop an agent. Answer approval requests. Change and delete threads. Add a project with another folder. An agent can read all files the server account can read, even outside project folders."
+    }
+    if scope == SETTINGS_UPDATE { return "Change the environment name and keyboard bindings." }
+    if scope == PROVIDERS_CONFIGURE {
+        return "Change local agent settings. Run a program of your choice under the server account."
+    }
+    if scope == FILES_READ { return "Read files inside project folders only." }
+    if scope == SESSIONS_READ { return "View open invitations and access sessions." }
+    if scope == SESSIONS_MANAGE { return "Create and revoke invitations. End other access sessions." }
+    ""
+}
+
+pub fn preset_help(preset: InvitationPreset, machine: Environment) -> str {
+    let scopes = preset_scopes(preset, machine)
+    let lines: Vec<str> = []
+    if preset is .ReadOnly {
+        if scopes.contains(STATE_READ) {
+            lines.push("Read threads and see changed file names in the Git repository, including names outside the project folder.")
+        }
+        if scopes.contains(FILES_READ) { lines.push(scope_help(FILES_READ)) }
+        lines.push("This client cannot start an agent.")
+    } else {
+        if scopes.contains(STATE_OPERATE) {
+            lines.push("Start an agent. It can read all files the server account can read, even outside project folders.")
+        }
+        if scopes.contains(PROVIDERS_CONFIGURE) { lines.push(scope_help(PROVIDERS_CONFIGURE)) }
+    }
+    std.text.join(lines, " ")
+}
+
+@derive(Eq)
+pub struct InvitationDialog {
+    pub label: str = "",
+    pub selected: Vec<str> = [],
+    pub busy: bool = false,
+}
+
+pub fn InvitationDialog.new(machine: Environment) -> InvitationDialog {
+    InvitationDialog { selected: preset_scopes(.Standard, machine) }
+}
+
+pub fn InvitationDialog.preset(dialog: InvitationDialog, choice: InvitationPreset,
+    machine: Environment) -> InvitationDialog {
+    if dialog.busy { return dialog.clone() }
+    InvitationDialog { label: dialog.label.clone(), selected: preset_scopes(choice, machine) }
+}
+
+pub fn InvitationDialog.toggle(dialog: InvitationDialog, scope: str, machine: Environment) -> InvitationDialog {
+    let available = preset_scopes(.Standard, machine)
+    if dialog.busy || !available.contains(scope) { return dialog.clone() }
+    let next = InvitationDialog { label: dialog.label.clone() }
+    for key in available {
+        if dialog.selected.contains(key) != (scope == key) { next.selected.push(key.clone()) }
+    }
+    next
+}
+
+@derive(Copy, Eq)
+pub struct InvitationControls {
+    pub create: bool,
+    pub empty: bool,
+    pub manage_warning: bool,
+    pub operate_warning: bool,
+    pub plain_warning: bool,
+}
+
+pub fn InvitationDialog.controls(dialog: InvitationDialog, machine: Environment,
+    address: Option<ReachableAddress>) -> InvitationControls {
+    let empty = dialog.selected.is_empty()
+    let allowed = preset_scopes(.Standard, machine)
+    let create = !dialog.busy && !empty && machine.connection == .Connected && machine.has_scope(SESSIONS_MANAGE)
+    for key in dialog.selected {
+        if !allowed.contains(key) { create = false }
+    }
+    let plain = match address { .Some(target) => machine.local && target.plain_warning(), .None => false }
+    InvitationControls {
+        create, empty, plain_warning: plain,
+        manage_warning: dialog.selected.contains(SESSIONS_MANAGE),
+        operate_warning: dialog.selected.contains(STATE_OPERATE),
+    }
+}

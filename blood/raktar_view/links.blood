@@ -1,0 +1,61 @@
+namespace raktar_view
+
+pub const THREAD_ADDRESS_PREFIX: str = "raktar://thread/"
+
+@derive(Eq)
+pub enum Link {
+    Web(str),
+    Inert,
+    Thread(ThreadKey),
+    File(PathReference),
+    Text,
+}
+
+pub fn thread_address(key: ThreadKey) -> str {
+    let environment = encode_segment(key.environment_id)
+    let id = encode_segment(key.thread_id)
+    "$THREAD_ADDRESS_PREFIX$environment/$id"
+}
+
+priv fn parse_thread_link(value: str) -> Link {
+    let parts = value[THREAD_ADDRESS_PREFIX.len()..value.len()].clone().split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() ||
+        value.contains("?") || value.contains("#") { return .Text }
+    let .Some(environment_id) = decode_segment(parts[0]) else { return .Text }
+    let .Some(thread_id) = decode_segment(parts[1]) else { return .Text }
+    .Thread(ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
+}
+
+pub fn classify_link(address: str, windows: bool) -> Link {
+    for c in address.chars() {
+        if c < 32 || c == 127 { return .Text }
+    }
+    if address.starts_with(THREAD_ADDRESS_PREFIX) { return parse_thread_link(address) }
+    let lower = std.text.lower(address)
+    if lower.starts_with("https:") || lower.starts_with("http:") { return .Web(address.clone()) }
+    for prefix in ["mailto:", "irc:", "ircs:", "xmpp:"] {
+        if lower.starts_with(prefix) { return .Inert }
+    }
+    if path_reference(address, .Markdown, windows) is .Some(path) { return .File(path.clone()) }
+    if address.contains(":") { return .Text }
+    .Inert
+}
+
+@derive(Copy, Eq)
+pub enum ThreadLinkHint { Missing, OtherMachine }
+
+@derive(Eq)
+pub struct ThreadLink {
+    pub title: str,
+    pub hint: Option<ThreadLinkHint> = .None,
+    pub open: Option<ThreadKey> = .None,
+}
+
+pub fn thread_link(key: ThreadKey, source_environment: str, words: str, catalogs: Vec<Catalog>) -> ThreadLink {
+    if thread_title(key, catalogs) is .Some(name) {
+        let title = if name.is_empty() { words.clone() } else { name.clone() }
+        return ThreadLink { title, open: .Some(key.clone()) }
+    }
+    let hint: ThreadLinkHint = if source_environment == key.environment_id { .Missing } else { .OtherMachine }
+    ThreadLink { title: words.clone(), hint: .Some(hint) }
+}

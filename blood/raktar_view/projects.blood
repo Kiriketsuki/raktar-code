@@ -1,0 +1,119 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct ProjectFolder {
+    pub environment_id: str,
+    pub root: str,
+}
+
+pub fn project_title(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    let name = ""
+    for part in parts {
+        if !part.is_empty() { name = part.clone() }
+    }
+    if name.is_empty() || (name.len() == 2 && name.ends_with(":")) { return path.clone() }
+    name
+}
+
+priv fn drive_path(path: str) -> bool {
+    path.len() >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':'
+}
+
+priv fn unc_path(path: str) -> bool {
+    if !path.starts_with("\\\\") && !path.starts_with("//") { return false }
+    let parts = path.replace("\\", "/").split("/")
+    parts.len() >= 4 && !parts[2].is_empty() && !parts[3].is_empty()
+}
+
+priv fn relative_path(path: str) -> bool {
+    path.starts_with("./") || path.starts_with("../") ||
+        path.starts_with(".\\") || path.starts_with("..\\")
+}
+
+pub fn is_project_path(input: str, windows: bool) -> bool {
+    let path = raktar_messages.trim_text(input)
+    if drive_path(path) || unc_path(path) { return windows }
+    path.starts_with("~") || path.starts_with("/") || relative_path(path)
+}
+
+priv fn open_root(machine: Environment, open: Option<ProjectFolder>) -> Option<str> {
+    if open is .Some(project) && project.environment_id == machine.environment_id &&
+        !project.root.is_empty() { return .Some(project.root.clone()) }
+    .None
+}
+
+@derive(Copy, Eq)
+pub struct ProjectField {
+    pub show: bool,
+    pub enabled: bool,
+    pub needs_project: bool,
+    pub scope_denied: bool,
+    pub folder_dialog: bool,
+    pub create_note: bool,
+}
+
+pub fn add_project_field(machine: Environment, input: str, open: Option<ProjectFolder>,
+    missing: bool) -> ProjectField {
+    let path = raktar_messages.trim_text(input)
+    let show = is_project_path(path, machine.windows)
+    let relative = relative_path(path) || path == ".." || path == "."
+    let needs_project = relative && open_root(machine, open) is .None
+    let enabled = show && machine.can_operate() && !needs_project
+    ProjectField {
+        show, enabled, needs_project, scope_denied: !machine.has_scope(STATE_OPERATE),
+        folder_dialog: machine.local, create_note: enabled && machine.local && missing,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ProjectRefusal { InvalidPath, WrongPlatform, TrailingSpace, NoProject, Offline, NoScope }
+
+@derive(Eq)
+pub enum ProjectAction {
+    Refused(ProjectRefusal),
+    OpenThread(ThreadKey),
+    OpenDraft(ProjectKey),
+    Create { environment_id: str, path: str, title: str, create_folder: bool },
+}
+
+priv fn platform_path(windows: bool) -> std.path.PathFlavor {
+    if windows { .Windows } else { .Posix }
+}
+
+priv fn resolve_folder(machine: Environment, path: str, open: Option<ProjectFolder>) -> Option<str> {
+    let flavor = platform_path(machine.windows)
+    if !relative_path(path) { return .Some(std.path.normalize_in(flavor, path)) }
+    let .Some(root) = open_root(machine, open) else { return .None }
+    let joined = std.path.join_in(flavor, root, path.replace("\\", "/"))
+    .Some(std.path.normalize_in(flavor, joined))
+}
+
+priv fn existing_project(catalog: Catalog, id: str) -> ProjectAction {
+    let environment_id = catalog.environment.environment_id.clone()
+    if catalog.newest_thread(id) is .Some(row) && row.active() {
+        return .OpenThread(ThreadKey { environment_id, thread_id: row.record.thread_id.clone() })
+    }
+    .OpenDraft(ProjectKey { environment_id, project_id: id.clone() })
+}
+
+pub fn add_project(catalog: Catalog, input: str, open: Option<ProjectFolder>, dialog: bool) -> ProjectAction {
+    let machine = catalog.environment
+    let trimmed = raktar_messages.trim_text(input)
+    if trimmed.is_empty() || input.contains(std.text.from_scalar(0)) { return .Refused(.InvalidPath) }
+    if !machine.windows && (drive_path(trimmed) || unc_path(trimmed)) { return .Refused(.WrongPlatform) }
+    if dialog && !machine.windows && !input.ends_with(trimmed) { return .Refused(.TrailingSpace) }
+    if !is_project_path(trimmed, machine.windows) { return .Refused(.InvalidPath) }
+    if machine.connection != .Connected { return .Refused(.Offline) }
+    let .Some(path) = resolve_folder(machine, trimmed, open) else { return .Refused(.NoProject) }
+    for project in catalog.projects {
+        if project.deleted_at is .Some(_) { continue }
+        let root = std.path.normalize_in(platform_path(machine.windows), project.workspace_root)
+        if path == root || (machine.windows && std.text.eq_fold(path, root)) {
+            return existing_project(catalog, project.project_id)
+        }
+    }
+    if !machine.has_scope(STATE_OPERATE) { return .Refused(.NoScope) }
+    let title = project_title(path)
+    .Create { environment_id: machine.environment_id.clone(), path, title, create_folder: !dialog }
+}

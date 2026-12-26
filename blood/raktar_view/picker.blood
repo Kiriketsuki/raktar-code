@@ -1,0 +1,109 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum HighlightMove { Up, Down }
+
+@derive(Eq)
+pub struct ProjectPicker {
+    pub current: ProjectKey,
+    pub entries: Vec<ProjectEntry>,
+    pub matches: Vec<u64> = [],
+    pub highlighted: u64 = 0,
+    pub query: str = "",
+    pub open: bool = true,
+}
+
+@derive(Eq)
+pub enum PickerSelection { None, Current, Project(ProjectKey), AddProject }
+
+pub fn ProjectPicker.new(catalogs: Vec<Catalog>, current: ProjectKey) -> ProjectPicker {
+    let entries = project_entries(catalogs)
+    entries.sort_by { a, b =>
+        if a.key == current && b.key != current { .Less }
+        else if b.key == current && a.key != current { .Greater }
+        else { project_order(a, b, false) }
+    }
+    let matches: Vec<u64> = []
+    for i in 0..entries.len() { matches.push(i) }
+    ProjectPicker { current: current.clone(), entries, matches }
+}
+
+pub fn ProjectPicker.show_machine(picker: ProjectPicker, entry: ProjectEntry) -> bool {
+    if entry.local { return false }
+    for other in picker.entries {
+        if other.key.environment_id != entry.key.environment_id { return true }
+    }
+    false
+}
+
+pub fn ProjectPicker.search(picker: ProjectPicker, query: str) -> ProjectPicker {
+    let next = picker.clone()
+    next.query = raktar_messages.trim_text(query)
+    next.matches = []
+    next.highlighted = 0
+    for i in 0..picker.entries.len() {
+        if matches_text(picker.entries[i].title, next.query) { next.matches.push(i) }
+    }
+    next
+}
+
+pub fn ProjectPicker.show_add(picker: ProjectPicker) -> bool {
+    picker.query.is_empty()
+}
+
+pub fn ProjectPicker.empty(picker: ProjectPicker) -> bool {
+    picker.matches.is_empty()
+}
+
+pub fn ProjectPicker.move_highlight(picker: ProjectPicker, direction: HighlightMove) -> ProjectPicker {
+    let next = picker.clone()
+    let count = picker.matches.len() + if picker.show_add() { 1u64 } else { 0u64 }
+    if count == 0 { return next }
+    let step = if direction is .Up { count - 1 } else { 1u64 }
+    next.highlighted = (picker.highlighted % count + step) % count
+    next
+}
+
+pub fn ProjectPicker.selection(picker: ProjectPicker) -> PickerSelection {
+    if !picker.open { return .None }
+    if picker.highlighted == picker.matches.len() && picker.show_add() { return .AddProject }
+    let .Some(i) = picker.matches.get_cloned(picker.highlighted) else { return .None }
+    let .Some(entry) = picker.entries.get_view(i) else { return .None }
+    if entry.key == picker.current { return .Current }
+    .Project(entry.key.clone())
+}
+
+pub fn ProjectPicker.close(picker: ProjectPicker) -> ProjectPicker {
+    let next = picker.search("")
+    next.open = false
+    next
+}
+
+@derive(Eq)
+pub enum ProjectSelection {
+    Unchanged,
+    Move { draft: Draft, remove_empty: Option<str> },
+    OpenOther { project: ProjectKey, reuse_id: Option<str> },
+}
+
+pub fn select_project(draft: Draft, target: ProjectKey, drafts: Vec<Draft>,
+    inherited: Option<ModelChoice>, providers: Vec<ProviderOption>) -> ProjectSelection {
+    if draft.project == target { return .Unchanged }
+    let empty: Option<str> = match empty_draft(drafts, target) {
+        .Some(other) => .Some(other.draft_id.clone()),
+        .None => .None,
+    }
+    if draft.phase != .Saved || raktar_messages.trim_text(draft.text).is_empty() {
+        return .OpenOther { project: target.clone(), reuse_id: empty }
+    }
+    let next = draft.clone()
+    next.project = target.clone()
+    let saved = if draft.chosen_by_person { draft.choice.clone() } else { inherited.clone() }
+    let source: ChoiceSource = if draft.chosen_by_person { .Chosen } else { .Draft }
+    let selected = choose_model(.Some(providers.clone()), saved, source)
+    next.choice = match selected {
+        .Active(chooser) => .Some(chooser.choice.clone()),
+        _ => saved,
+    }
+    .Move { draft: next, remove_empty: empty }
+}

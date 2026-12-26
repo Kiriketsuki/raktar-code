@@ -94,6 +94,14 @@ impl DisplayBackend {
         self.cfg.kind
     }
 
+    pub fn wayland_display(&self) -> Option<&str> {
+        self.cfg.wayland_display.as_deref()
+    }
+
+    pub fn runtime_dir(&self) -> Option<&Path> {
+        self.cfg.runtime_dir.as_deref()
+    }
+
     /// True when find_window returns physical screenshot coordinates (X11 or labwc grim scan).
     pub fn uses_physical_rect(&self) -> bool {
         self.cfg.kind == BackendKind::X11 || self.cfg.sway_sock.is_none()
@@ -117,6 +125,7 @@ impl DisplayBackend {
         let mut cmd = Command::new(setsid_bin);
         cmd.arg(app_bin)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("XDG_ACTIVATION_TOKEN")
             .env("XDG_DATA_HOME", data_home)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
@@ -462,6 +471,16 @@ impl DisplayBackend {
             BackendKind::X11 => self.send_x11_key(key),
             BackendKind::Wayland => self.send_wayland_key(key),
         }
+    }
+
+    /// Send a Wayland key sequence via wtype without calling compositor focus first.
+    pub fn send_wayland_key_raw(&self, args: &[&str]) -> Result<(), String> {
+        self.run_status("wtype", args, "wtype raw")
+    }
+
+    /// Run a command through swaymsg exec so sway attaches a real activation token.
+    pub fn run_swaymsg_exec(&self, command: &str) -> Result<(), String> {
+        self.run_status("swaymsg", &["--", "exec", command], "swaymsg exec")
     }
 
     fn send_x11_key(&self, key: Key) -> Result<(), String> {

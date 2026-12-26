@@ -19,7 +19,7 @@ const REPARSE_LIMIT: u64 = 16384
 const GET_REPARSE_POINT: u32 = 0x000900a8
 
 @target(os: "windows")
-priv extern service WindowsKernel {
+priv shareable extern service WindowsKernel {
     fn open(@ptr path: [u16], access: u32, share: u32, mut security: WinSecurity,
         disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
     fn close(handle: u64) -> i32 = "CloseHandle";

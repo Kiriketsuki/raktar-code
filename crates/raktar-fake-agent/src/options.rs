@@ -46,6 +46,10 @@ pub enum TurnScript {
     BreakTransport,
     OverlongLine,
     TwoApprovals,
+    HoldTextWithPlanAndTool,
+    StreamTwoThoughtBlocks,
+    CancelledThenExit,
+    CancelledSilent,
 }
 
 impl TurnScript {
@@ -80,9 +84,19 @@ impl TurnScript {
             "plan-four-then-cancelled" => Ok(Self::PlanFourThenCancelled),
             "plan-first-cancelled" => Ok(Self::PlanFirstCancelled),
             "plan-completed-then-empty" => Ok(Self::PlanCompletedThenEmpty),
+            other => Self::parse_extra(other),
+        }
+    }
+
+    fn parse_extra(value: &str) -> Result<Self, String> {
+        match value {
             "break-transport" => Ok(Self::BreakTransport),
             "overlong-line" => Ok(Self::OverlongLine),
             "two-approvals" => Ok(Self::TwoApprovals),
+            "hold-text-with-plan-and-tool" => Ok(Self::HoldTextWithPlanAndTool),
+            "stream-two-thought-blocks" => Ok(Self::StreamTwoThoughtBlocks),
+            "cancelled-then-exit" => Ok(Self::CancelledThenExit),
+            "cancelled-silent" => Ok(Self::CancelledSilent),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -194,6 +208,16 @@ pub struct ScriptOptions {
     pub(crate) stderr_flood_bytes: Option<usize>,
     pub(crate) stderr_on_prompt_file: Option<String>,
     pub(crate) stderr_on_load_file: Option<String>,
+    pub(crate) initialize_version_2: bool,
+    pub(crate) fork_session: bool,
+    pub(crate) new_session_pid_log: Option<String>,
+    pub(crate) disconnect_marker: Option<String>,
+    pub(crate) handshake_arrived: Option<String>,
+    pub(crate) session_call_arrived: Option<String>,
+    pub(crate) session_call_wait_for: Option<String>,
+    pub(crate) set_mode_arrived: Option<String>,
+    pub(crate) prompt_arrived: Option<String>,
+    pub(crate) raw_permission_tool_call_file: Option<String>,
 }
 
 impl ScriptOptions {
@@ -451,5 +475,48 @@ mod tests {
         assert!(parse(&["--token", "val"]).is_ok());
         assert!(parse(&["--password=val"]).is_ok());
         assert!(parse(&["--password", "val"]).is_ok());
+    }
+
+    #[test]
+    fn parses_extra_open_step_flags() {
+        let options = parse(&[
+            "--initialize-version-2",
+            "--fork-session",
+            "--new-session-pid-log",
+            "new-pids.log",
+            "--disconnect-marker",
+            "eof.flag",
+            "--handshake-arrived",
+            "hs.arr",
+            "--session-call-arrived",
+            "sc.arr",
+            "--session-call-wait-for",
+            "sc.go",
+            "--set-mode-arrived",
+            "mode.arr",
+            "--prompt-arrived",
+            "prompt.arr",
+            "--raw-permission-tool-call-file",
+            "perm.json",
+            "--turn-script",
+            "cancelled-then-exit",
+        ])
+        .unwrap();
+        assert!(options.initialize_version_2);
+        assert!(options.fork_session);
+        assert_eq!(options.new_session_pid_log.as_deref(), Some("new-pids.log"));
+        assert_eq!(options.disconnect_marker.as_deref(), Some("eof.flag"));
+        assert_eq!(options.handshake_arrived.as_deref(), Some("hs.arr"));
+        assert_eq!(options.session_call_arrived.as_deref(), Some("sc.arr"));
+        assert_eq!(options.session_call_wait_for.as_deref(), Some("sc.go"));
+        assert_eq!(options.set_mode_arrived.as_deref(), Some("mode.arr"));
+        assert_eq!(options.prompt_arrived.as_deref(), Some("prompt.arr"));
+        assert_eq!(
+            options.raw_permission_tool_call_file.as_deref(),
+            Some("perm.json")
+        );
+        assert_eq!(options.turn_script, TurnScript::CancelledThenExit);
+        let thought = parse(&["--turn-script", "stream-two-thought-blocks"]).unwrap();
+        assert_eq!(thought.turn_script, TurnScript::StreamTwoThoughtBlocks);
     }
 }

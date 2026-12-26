@@ -1,6 +1,7 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_extra;
 mod options_parse_stderr;
 mod options_parse_values;
 mod permissions;
@@ -9,6 +10,7 @@ mod prompt_error;
 mod real_shape;
 mod session_calls;
 mod stderr_script;
+mod stream_scripts;
 mod transport_faults;
 mod turn_scripts;
 mod two_approvals;
@@ -23,8 +25,8 @@ use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, DeleteSessionRequest, Implementation, InitializeRequest,
     InitializeResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest,
     PromptResponse, ResumeSessionRequest, SessionCapabilities, SessionCloseCapabilities,
-    SessionDeleteCapabilities, SessionNotification, SessionResumeCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest,
+    SessionDeleteCapabilities, SessionForkCapabilities, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, Error, ErrorCode, Result, Stdio};
@@ -33,7 +35,7 @@ use options::{ScriptOptions, TurnScript};
 use session_calls::{
     append_line, handle_close_session, handle_delete_session, handle_load_session,
     handle_resume_session, handle_set_config, handle_set_mode, record_prompt_markers,
-    wait_for_handshake, wait_for_prompt,
+    wait_for_handshake, wait_for_prompt, wait_for_session_call,
 };
 use turn_scripts::{dispatch_turn_script, handle_exit_permission_prompt, handle_exit_prompt};
 pub(crate) use updates::{log_request, message_chunk, send_updates};
@@ -86,11 +88,17 @@ fn run_agent(options: ScriptOptions) -> Result<()> {
                 .map_err(|_| Error::invalid_params().data("runtime start failed"))?;
             runtime.block_on(async move {
                 let ignore_stop = options.ignore_stop;
+                let disconnect_marker = options.disconnect_marker.clone();
                 #[cfg(unix)]
                 let _terminate = options
                     .install_ignore_stop_handler()
                     .map_err(|_| Error::invalid_params().data("signal handler failed"))?;
                 let result = build_agent(options).connect_to(Stdio::new()).await;
+                if let Some(path) = disconnect_marker.as_deref()
+                    && std::fs::write(path, b"disconnected").is_err()
+                {
+                    return Err(Error::invalid_params().data("disconnect marker failed"));
+                }
                 if ignore_stop || transport_faults::should_hold_after_disconnect() {
                     child_proc::hold_ignoring_stop().await;
                 }
@@ -138,7 +146,15 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
         .name("raktar-fake-agent")
         .on_receive_dispatch(
             async move |dispatch, cx| {
-                real_shape::handle_dispatch(dispatch, cx, &dispatch_options).await
+                let handled =
+                    stream_scripts::maybe_handle_version_2_initialize(dispatch, &dispatch_options)
+                        .await?;
+                match handled {
+                    agent_client_protocol::Handled::Yes => Ok(agent_client_protocol::Handled::Yes),
+                    agent_client_protocol::Handled::No { message, .. } => {
+                        real_shape::handle_dispatch(message, cx, &dispatch_options).await
+                    }
+                }
             },
             agent_client_protocol::on_receive_dispatch!(),
         )
@@ -213,6 +229,9 @@ fn agent_capabilities(options: &ScriptOptions) -> AgentCapabilities {
     if options.close_session {
         session = session.close(SessionCloseCapabilities::new());
     }
+    if options.fork_session {
+        session = session.fork(SessionForkCapabilities::new());
+    }
     AgentCapabilities::new()
         .load_session(options.load_session || options.by_hand.is_some())
         .session_capabilities(session)
@@ -225,26 +244,15 @@ async fn handle_new_session(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/new");
-    if options.sign_in_method.is_some() {
-        let result = responder.respond_with_error(Error::auth_required());
-        if let Some(code) = options.exit_on_sign_in {
-            cx.spawn(async move {
-                tokio::time::sleep(SIGN_IN_EXIT_DELAY).await;
-                std::process::exit(code);
-            })?;
-        }
-        return result;
+    if let Some(path) = &options.new_session_pid_log {
+        append_line(path, &format!("{}\n", std::process::id()))
+            .map_err(|_| Error::invalid_params().data("new session pid log failed"))?;
     }
-    if options.fail_session {
-        return responder.respond_with_error(Error::new(
-            ErrorCode::INTERNAL_ERROR,
-            "scripted session failure",
-        ));
-    }
-    if options.strict_ready_check && !request.mcp_servers.is_empty() {
-        return responder
-            .respond_with_error(Error::invalid_params().data("ready check passed a tool server"));
-    }
+    wait_for_session_call(options).await?;
+    let Some(responder) = reject_new_session_if_configured(&request, responder, &cx, options)?
+    else {
+        return Ok(());
+    };
     if let Some(folder) = &options.by_hand {
         return by_hand::handle_new_session(&request, responder, folder);
     }
@@ -260,6 +268,37 @@ async fn handle_new_session(
         return Ok(());
     }
     schedule_model_update(cx, options)
+}
+
+fn reject_new_session_if_configured(
+    request: &NewSessionRequest,
+    responder: Responder<NewSessionResponse>,
+    cx: &ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<Option<Responder<NewSessionResponse>>> {
+    if options.sign_in_method.is_some() {
+        responder.respond_with_error(Error::auth_required())?;
+        if let Some(code) = options.exit_on_sign_in {
+            cx.spawn(async move {
+                tokio::time::sleep(SIGN_IN_EXIT_DELAY).await;
+                std::process::exit(code);
+            })?;
+        }
+        return Ok(None);
+    }
+    if options.fail_session {
+        responder.respond_with_error(Error::new(
+            ErrorCode::INTERNAL_ERROR,
+            "scripted session failure",
+        ))?;
+        return Ok(None);
+    }
+    if options.strict_ready_check && !request.mcp_servers.is_empty() {
+        responder
+            .respond_with_error(Error::invalid_params().data("ready check passed a tool server"))?;
+        return Ok(None);
+    }
+    Ok(Some(responder))
 }
 
 fn ready_check_capabilities_ok(initialize: &InitializeRequest) -> bool {

@@ -81,6 +81,29 @@ pub(crate) fn dispatch_turn_script(
         }
         TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
         TurnScript::TwoApprovals => handle_end_turn(responder, cx),
+        other => dispatch_extra_script(other, responder, cx, options),
+    }
+}
+
+fn dispatch_extra_script(
+    script: TurnScript,
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+    options: &ScriptOptions,
+) -> Result<()> {
+    match script {
+        TurnScript::HoldTextWithPlanAndTool => {
+            crate::stream_scripts::handle_hold_text_with_plan_and_tool(responder, cx, options)
+        }
+        TurnScript::StreamTwoThoughtBlocks => {
+            crate::stream_scripts::handle_stream_two_thought_blocks(responder, cx, options)
+        }
+        TurnScript::CancelledThenExit => {
+            crate::stream_scripts::handle_cancelled_then_exit(responder, cx)
+        }
+        TurnScript::CancelledSilent => {
+            responder.respond(PromptResponse::new(StopReason::Cancelled))
+        }
         plan_script => dispatch_plan_script(plan_script, responder, cx, options),
     }
 }
@@ -208,8 +231,8 @@ fn handle_full_prompt(
     let updates = build_full_early_updates(options);
     send_updates(&cx, &updates)?;
     send_raw_early_updates(&cx, options)?;
-    if let Some(raw) = &options.raw_permission_tool_call {
-        let tool_call = from_str::<Value>(raw)
+    if let Some(raw) = raw_permission_text(options)? {
+        let tool_call = from_str::<Value>(&raw)
             .map_err(|_| Error::invalid_params().data("bad raw permission json"))?;
         request_raw_permission_after(cx, tool_call, responder, options, finish_full_prompt)
     } else {
@@ -221,6 +244,18 @@ fn handle_full_prompt(
             finish_full_prompt,
         )
     }
+}
+
+fn raw_permission_text(options: &ScriptOptions) -> Result<Option<String>> {
+    if let Some(raw) = &options.raw_permission_tool_call {
+        return Ok(Some(raw.clone()));
+    }
+    let Some(path) = &options.raw_permission_tool_call_file else {
+        return Ok(None);
+    };
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|_| Error::invalid_params().data("raw permission file read failed"))
 }
 
 fn build_full_tool_call(options: &ScriptOptions) -> ToolCall {

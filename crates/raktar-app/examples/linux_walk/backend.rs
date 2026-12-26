@@ -1,9 +1,9 @@
 //! X11 (openbox) and Wayland (labwc/sway) display backend commands for linux_walk.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,13 +11,15 @@ use raktar_app::texts::{APP_DISPLAY_NAME, APP_ID};
 use serde_json::Value;
 
 use crate::backend_proc::{
-    find_sway_node, parse_x11_pid, parse_xwininfo, process_alive, x11_active_window_matches,
+    find_sway_node, kill_and_reap_bounded, parse_x11_pid, parse_xwininfo, process_alive,
+    wait_child_bounded, x11_active_window_matches, x11_title_matches,
 };
 use crate::image::WindowRect;
 use crate::load_png;
 use crate::picture_checks::find_non_black_window_rect;
 
 const POLL_MS: u64 = 200;
+const CLIP_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const WTYPE_SETTLE_MS: &str = "180";
 const WTYPE_POST_MS: &str = "80";
 const WLRCTL_RESET_DELTA: &str = "-5000";
@@ -256,9 +258,8 @@ impl DisplayBackend {
         let class_prop = self.x11_prop(wid, "WM_CLASS");
         let class_ok = class_prop.contains(&format!("\"{APP_ID}\""));
         let name_prop = self.x11_prop(wid, "_NET_WM_NAME");
-        let title_ok = name_prop.contains(APP_DISPLAY_NAME)
-            || self.x11_prop(wid, "WM_NAME").contains(APP_DISPLAY_NAME)
-            || !name_prop.is_empty();
+        let wm_name_prop = self.x11_prop(wid, "WM_NAME");
+        let title_ok = x11_title_matches(&name_prop, &wm_name_prop, APP_DISPLAY_NAME);
         pid_ok && class_ok && title_ok
     }
 
@@ -514,16 +515,15 @@ impl DisplayBackend {
 
     pub fn read_clipboard(&self) -> Result<String, String> {
         let out = match self.cfg.kind {
-            BackendKind::X11 => self
-                .tool_cmd("xclip")
-                .args(["-selection", "clipboard", "-out"])
-                .output()
-                .map_err(|e| format!("xclip out: {e}"))?,
-            BackendKind::Wayland => self
-                .tool_cmd("wl-paste")
-                .arg("-n")
-                .output()
-                .map_err(|e| format!("wl-paste: {e}"))?,
+            BackendKind::X11 => self.run_output_bounded(
+                "xclip",
+                &["-selection", "clipboard", "-out"],
+                "xclip out",
+                CLIP_CMD_TIMEOUT,
+            )?,
+            BackendKind::Wayland => {
+                self.run_output_bounded("wl-paste", &["-n"], "wl-paste", CLIP_CMD_TIMEOUT)?
+            }
         };
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -536,10 +536,39 @@ impl DisplayBackend {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn run_output_bounded(
+        &self,
+        program: &str,
+        args: &[&str],
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Output, String> {
+        let mut child = self
+            .tool_cmd(program)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{label}: {e}"))?;
+        let out_handle = spawn_pipe_reader(child.stdout.take());
+        let err_handle = spawn_pipe_reader(child.stderr.take());
+        let Some(status) = wait_child_bounded(&mut child, timeout) else {
+            kill_and_reap_bounded(&mut child);
+            return Err(format!("{label} timed out after {timeout:?}"));
+        };
+        let stdout = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        let stderr = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
     pub fn write_clipboard(&self, text: &str) -> Result<(), String> {
         match self.cfg.kind {
             BackendKind::X11 => self.write_x11_clipboard(text),
-            BackendKind::Wayland => self.run_status("wl-copy", &["--", text], "wl-copy"),
+            BackendKind::Wayland => self.write_wayland_clipboard(text),
         }
     }
 
@@ -557,9 +586,30 @@ impl DisplayBackend {
                 .write_all(text.as_bytes())
                 .map_err(|e| format!("xclip stdin: {e}"))?;
         }
-        let status = child.wait().map_err(|e| format!("xclip wait: {e}"))?;
+        let Some(status) = wait_child_bounded(&mut child, CLIP_CMD_TIMEOUT) else {
+            kill_and_reap_bounded(&mut child);
+            return Err(format!("xclip in timed out after {CLIP_CMD_TIMEOUT:?}"));
+        };
         if !status.success() {
             return Err(format!("xclip in exited with {status}"));
+        }
+        Ok(())
+    }
+
+    fn write_wayland_clipboard(&self, text: &str) -> Result<(), String> {
+        let mut child = self
+            .tool_cmd("wl-copy")
+            .args(["--", text])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("wl-copy: {e}"))?;
+        let Some(status) = wait_child_bounded(&mut child, CLIP_CMD_TIMEOUT) else {
+            kill_and_reap_bounded(&mut child);
+            return Err(format!("wl-copy timed out after {CLIP_CMD_TIMEOUT:?}"));
+        };
+        if !status.success() {
+            return Err(format!("wl-copy exited with {status}"));
         }
         Ok(())
     }
@@ -578,4 +628,16 @@ impl DisplayBackend {
             }
         }
     }
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    stream: Option<R>,
+) -> Option<thread::JoinHandle<Vec<u8>>> {
+    let mut reader = stream?;
+    Some(thread::spawn(move || {
+        let mut buf = Vec::new();
+        // Pipe close or timeout kills the child; return whatever bytes were read.
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    }))
 }

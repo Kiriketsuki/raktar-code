@@ -221,16 +221,20 @@ fn wait_scaled_welcome(
     let deadline = Instant::now() + VIEW_TIMEOUT;
     let mut last_err = "no screenshot".to_string();
     while Instant::now() < deadline {
-        if cfg.backend.screenshot(welcome_png).is_ok()
-            && let Ok(img) = load_png(welcome_png)
-        {
-            match find_welcome_button_scaled(&img, pic_rect, cfg.scale_percent, 1) {
-                Ok(pt) => {
-                    record_welcome_sharpness(cfg, &img, pic_rect, out);
-                    return Some(pt);
-                }
-                Err(e) => last_err = e,
+        let attempt = cfg
+            .backend
+            .screenshot(welcome_png)
+            .and_then(|()| load_png(welcome_png))
+            .and_then(|img| {
+                let pt = find_welcome_button_scaled(&img, pic_rect, cfg.scale_percent, 1)?;
+                Ok((img, pt))
+            });
+        match attempt {
+            Ok((img, pt)) => {
+                record_welcome_sharpness(cfg, &img, pic_rect, out);
+                return Some(pt);
             }
+            Err(e) => last_err = e,
         }
         thread::sleep(POLL_STEP);
     }
@@ -276,13 +280,14 @@ fn wait_scaled_home(
     let deadline = Instant::now() + VIEW_TIMEOUT;
     let mut last_err = "no screenshot".to_string();
     while Instant::now() < deadline {
-        if cfg.backend.screenshot(home_png).is_ok()
-            && let Ok(after) = load_png(home_png)
-        {
-            match check_home_scaled(&before, &after, pic_rect, cfg.scale_percent) {
-                Ok(_) => return Ok(()),
-                Err(e) => last_err = e,
-            }
+        let attempt = cfg
+            .backend
+            .screenshot(home_png)
+            .and_then(|()| load_png(home_png))
+            .and_then(|after| check_home_scaled(&before, &after, pic_rect, cfg.scale_percent));
+        match attempt {
+            Ok(_) => return Ok(()),
+            Err(e) => last_err = e,
         }
         thread::sleep(POLL_STEP);
     }
@@ -429,9 +434,13 @@ fn wait_scaled_restart_painted(
 fn check_and_copy_scale_logs(state_home: &Path, log_dir: &Path, tag: &str, out: &mut ScaleOutcome) {
     let logs_dir = state_home.join("logs");
     let prefix = format!("{tag}-");
-    let extra = collect_app_stdio_logs(log_dir, &prefix);
-    if let Err(err) = check_logs_clean_in(&logs_dir, &extra) {
-        out.failures.push(format!("{tag}: {err}"));
+    match collect_app_stdio_logs(log_dir, &prefix) {
+        Ok(extra) => {
+            if let Err(err) = check_logs_clean_in(&logs_dir, &extra) {
+                out.failures.push(format!("{tag}: {err}"));
+            }
+        }
+        Err(err) => out.failures.push(format!("{tag}: {err}")),
     }
     let dest = log_dir.join(format!("{tag}-server"));
     if let Err(err) = copy_server_logs_to(state_home, &dest) {

@@ -11,14 +11,15 @@ use crate::picture_checks::{
 };
 use crate::store_probe::{check_clipboard_contains, check_url_opener_capture, read_text_file};
 use crate::walk_lifecycle::{
-    click_hovered_control, launch_and_wait, server_logs_have_marker, step5_close_and_verify,
-    wait_until, wait_workspace_diff,
+    capture_log_baseline, click_hovered_control, launch_and_wait, server_logs_have_new_marker,
+    step5_close_and_verify, wait_until, wait_workspace_diff,
 };
 use crate::walk_steps::{MIN_DIFF_PCT, WalkConfig, WalkEnv, WalkReport};
 use crate::window_checks::check_notice_present;
 
 const CLIP_WAIT: Duration = Duration::from_secs(10);
 const LINK_WAIT: Duration = Duration::from_secs(10);
+const PASTE_MIN_DIFF_PCT: f64 = 0.02;
 const EXTERNAL_PASTE_TEXT: &str = "external-clipboard-check-704";
 const ANSWER_COPY_SNIPPET: &str = "This answer shows **bold**";
 const EXPECTED_WEB_LINK: &str = "https://example.com";
@@ -109,27 +110,25 @@ fn run_point8b_timeline_paste(
     pid: u32,
     report: &mut WalkReport,
 ) {
-    let paste_keys = cfg
-        .backend
-        .send_key(win, pid, Key::Tab)
-        .and_then(|()| cfg.backend.send_key(win, pid, Key::CtrlV));
-    if let Err(e) = paste_keys {
-        report.fail(format!("{} point 8b paste keys failed: {e}", env.tag));
-        return;
-    }
-    let texts_path = env.state_home.join("thread-texts.json");
-    let pasted = wait_until(
-        "timeline paste saved in thread-texts.json",
-        CLIP_WAIT,
-        || {
-            let raw = read_text_file(&texts_path)?;
-            check_clipboard_contains(&raw, ANSWER_COPY_SNIPPET)
-        },
-    );
-    let png = cfg
+    let before_png = cfg.out_dir.join(format!("{}-point8b-before.png", env.tag));
+    let after_png = cfg
         .out_dir
         .join(format!("{}-point8-pasted-timeline.png", env.tag));
-    match pasted.and_then(|()| cfg.backend.screenshot(&png)) {
+    let texts_path = env.state_home.join("thread-texts.json");
+    let pasted = cfg
+        .backend
+        .screenshot(&before_png)
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::Tab))
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::CtrlV))
+        .and_then(|()| {
+            wait_until(
+                "timeline paste saved in thread-texts.json",
+                CLIP_WAIT,
+                || check_clipboard_contains(&read_text_file(&texts_path)?, ANSWER_COPY_SNIPPET),
+            )
+        })
+        .and_then(|()| wait_workspace_diff(cfg, win, &before_png, &after_png, PASTE_MIN_DIFF_PCT));
+    match pasted {
         Ok(()) => report.note(format!(
             "- {} point 8b passed: pasted timeline text into composer (picture + thread-texts.json).",
             env.tag
@@ -148,14 +147,19 @@ fn run_point8c_external_paste(
     pid: u32,
     report: &mut WalkReport,
 ) {
-    let texts_path = env.state_home.join("thread-texts.json");
-    let png = cfg
+    let prev_png = cfg
+        .out_dir
+        .join(format!("{}-point8-pasted-timeline.png", env.tag));
+    let before_png = cfg.out_dir.join(format!("{}-point8c-before.png", env.tag));
+    let after_png = cfg
         .out_dir
         .join(format!("{}-point8-pasted-external.png", env.tag));
+    let texts_path = env.state_home.join("thread-texts.json");
     let res = cfg
         .backend
         .send_key(win, pid, Key::CtrlA)
         .and_then(|()| cfg.backend.send_key(win, pid, Key::BackSpace))
+        .and_then(|()| wait_workspace_diff(cfg, win, &prev_png, &before_png, PASTE_MIN_DIFF_PCT))
         .and_then(|()| cfg.backend.write_clipboard(EXTERNAL_PASTE_TEXT))
         .and_then(|()| cfg.backend.send_key(win, pid, Key::CtrlV))
         .and_then(|()| {
@@ -165,7 +169,7 @@ fn run_point8c_external_paste(
                 || check_clipboard_contains(&read_text_file(&texts_path)?, EXTERNAL_PASTE_TEXT),
             )
         })
-        .and_then(|()| cfg.backend.screenshot(&png));
+        .and_then(|()| wait_workspace_diff(cfg, win, &before_png, &after_png, PASTE_MIN_DIFF_PCT));
     match res {
         Ok(()) => report.note(format!(
             "- {} point 8c passed: pasted text from external tool into composer (picture + thread-texts.json).",
@@ -308,6 +312,7 @@ fn verify_missing_opener_notice(
     link_pt: (u32, u32),
     report: &mut WalkReport,
 ) {
+    let log_baseline = capture_log_baseline(&env.state_home);
     let hover_png = cfg
         .out_dir
         .join(format!("{}-point7b-link-hover.png", env.tag));
@@ -330,7 +335,7 @@ fn verify_missing_opener_notice(
         }
     });
     let log_ok = wait_until("url_open_failed log event", LINK_WAIT, || {
-        server_logs_have_marker(&env.state_home, URL_OPEN_FAILED_MARKER)
+        server_logs_have_new_marker(&env.state_home, &log_baseline, URL_OPEN_FAILED_MARKER)
     });
     match (notice_ok, log_ok) {
         (Ok(n), Ok(l)) => report.note(format!(

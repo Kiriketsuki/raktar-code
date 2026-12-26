@@ -274,6 +274,7 @@ fn scaled_welcome_home_and_sharpness_checks() {
 
     let mut home = blank;
     paint_rect(&mut home, 0, 54, 384, 1116, LIGHT_SIDEBAR);
+    paint_rect(&mut home, 500, 300, 160, 24, DARK_INK);
     assert!(check_home_scaled(&welcome, &welcome, rect_150, 150).is_err());
     assert!(check_home_scaled(&welcome, &home, rect_150, 150).is_ok());
 }

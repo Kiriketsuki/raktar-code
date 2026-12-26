@@ -72,6 +72,10 @@ pub struct StoreSnapshot {
     pub provider_records: Vec<ProviderRecordFact>,
 }
 
+pub fn parse_rkm_row(kind: &str, key: &str, record_text: &str) -> Result<Value, String> {
+    parse_rkm_record(record_text).map_err(|err| format!("broken rkm1 row {kind}/{key}: {err}"))
+}
+
 /// Read the current read-model snapshot from state.db inside state_home.
 pub fn read_store_snapshot(state_home: &Path) -> Result<StoreSnapshot, String> {
     let db_path = state_home.join(STATE_DB_FILE);
@@ -84,17 +88,15 @@ pub fn read_store_snapshot(state_home: &Path) -> Result<StoreSnapshot, String> {
         .read_model_rows(KIND_PROJECT)
         .map_err(|err| format!("read projects: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.projects.push(parse_project(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.projects.push(parse_project(&val));
     }
     for row in store
         .read_model_rows(KIND_THREAD)
         .map_err(|err| format!("read threads: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.threads.push(parse_thread(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.threads.push(parse_thread(&val));
     }
     load_runs_and_items(&store, &mut snap)?;
     load_provider_state(&store, &mut snap)?;
@@ -106,25 +108,22 @@ fn load_runs_and_items(store: &Store, snap: &mut StoreSnapshot) -> Result<(), St
         .read_model_rows(KIND_RUN)
         .map_err(|err| format!("read runs: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.runs.push(parse_run(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.runs.push(parse_run(&val));
     }
     for row in store
         .read_model_rows(KIND_APPROVAL)
         .map_err(|err| format!("read approvals: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.approvals.push(parse_approval(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.approvals.push(parse_approval(&val));
     }
     for row in store
         .read_model_rows(KIND_ACTIVITY)
         .map_err(|err| format!("read activity items: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text)
-            && let Some(msg) = parse_message(&val)
-        {
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        if let Some(msg) = parse_message(&val) {
             snap.messages.push(msg);
         }
     }
@@ -136,17 +135,15 @@ fn load_provider_state(store: &Store, snap: &mut StoreSnapshot) -> Result<(), St
         .read_model_rows(KIND_AGENT_SETTINGS)
         .map_err(|err| format!("read agent settings: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.agent_settings.push(parse_agent_settings(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.agent_settings.push(parse_agent_settings(&val));
     }
     for row in store
         .read_model_rows(KIND_PROVIDER_RECORD)
         .map_err(|err| format!("read provider records: {err}"))?
     {
-        if let Ok(val) = parse_rkm_record(&row.record_text) {
-            snap.provider_records.push(parse_provider_record(&val));
-        }
+        let val = parse_rkm_row(&row.kind, &row.key, &row.record_text)?;
+        snap.provider_records.push(parse_provider_record(&val));
     }
     Ok(())
 }

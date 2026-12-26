@@ -13,6 +13,7 @@ use crate::image::WindowRect;
 
 const TERM_WAIT: Duration = Duration::from_secs(3);
 const KILL_WAIT: Duration = Duration::from_secs(2);
+const CLEANUP_CHILD_WAIT: Duration = Duration::from_secs(5);
 const PROC_POLL: Duration = Duration::from_millis(100);
 
 pub fn parse_xwininfo(text: &str) -> Result<WindowRect, String> {
@@ -58,6 +59,26 @@ pub fn parse_x11_window_id(text: &str) -> Option<u64> {
     } else {
         token.parse::<u64>().ok()
     }
+}
+
+pub fn parse_x11_name_prop(prop_text: &str) -> Option<String> {
+    let (_, rhs) = prop_text.split_once('=')?;
+    let trimmed = rhs.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim();
+    if unquoted.is_empty() {
+        None
+    } else {
+        Some(unquoted.to_string())
+    }
+}
+
+pub fn x11_title_matches(net_wm_name: &str, wm_name: &str, expected: &str) -> bool {
+    parse_x11_name_prop(net_wm_name).is_some_and(|v| v.contains(expected))
+        || parse_x11_name_prop(wm_name).is_some_and(|v| v.contains(expected))
 }
 
 pub fn x11_active_window_matches(prop_text: &str, wid: &str) -> bool {
@@ -211,12 +232,43 @@ pub fn terminate_pid(pid: u32) {
     let _ = wait_pid_dead(pid, KILL_WAIT);
 }
 
+pub fn wait_child_bounded(
+    child: &mut Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        thread::sleep(PROC_POLL);
+    }
+    child.try_wait().ok().flatten()
+}
+
+pub fn kill_and_reap_bounded(child: &mut Child) {
+    // Cleanup runs only after a primary failure is already recorded.
+    let _ = child.kill();
+    let _ = wait_child_bounded(child, CLEANUP_CHILD_WAIT);
+}
+
 pub fn cleanup_failed_start(child: &mut Child, targets: &[PathBuf]) {
     let pid = child.id();
-    // Cleanup runs only after the primary start failure is already recorded.
-    let _ = child.kill();
-    let _ = child.wait();
+    kill_and_reap_bounded(child);
     for (left_pid, _) in find_leftover_pids(pid, targets) {
+        terminate_pid(left_pid);
+    }
+}
+
+/// End a second-start process and only its own session children, never the first app session.
+pub fn cleanup_session_only(child: &mut Child) {
+    let pid = child.id();
+    kill_and_reap_bounded(child);
+    terminate_session_children(pid);
+}
+
+pub fn terminate_session_children(app_sid: u32) {
+    for (left_pid, _) in find_leftover_pids(app_sid, &[]) {
         terminate_pid(left_pid);
     }
 }

@@ -9,20 +9,25 @@ use serde_json::json;
 
 use crate::backend_proc::{
     find_sway_node, parse_proc_sid, parse_proc_state_alive, parse_x11_pid, parse_xwininfo,
-    x11_active_window_matches,
+    x11_active_window_matches, x11_title_matches,
 };
-use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER};
+use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::emit_lines;
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::picture_checks::{
     LIGHT_ACCENT, LIGHT_DANGER, LIGHT_FOCUS_MARK, LIGHT_HOVER_BACKGROUND, check_control_hovered,
-    check_no_copy_error_banner, check_no_welcome_gate, check_picture_changed,
-    check_restarted_thread_visible, check_settings_closed_to_welcome_or_workspace,
-    check_settings_closed_to_workspace, check_workspace_changed, check_workspace_painted,
+    check_home_scaled, check_no_copy_error_banner, check_no_welcome_gate, check_picture_changed,
+    check_restarted_thread_visible, check_scaled_sharpness,
+    check_settings_closed_to_welcome_or_workspace, check_settings_closed_to_workspace,
+    check_timeline_changed, check_workspace_changed, check_workspace_painted,
     find_timeline_link_point, theme_control_points,
 };
+use crate::store_probe::parse_rkm_row;
 use crate::tests::{DARK_INK, RECT_1X, paint_rect, painted_workspace_image, solid_image};
-use crate::walk_lifecycle::{capture_log_baseline, check_logs_clean_in, has_new_server_ready};
+use crate::walk_lifecycle::{
+    capture_log_baseline, check_logs_clean_in, collect_app_stdio_logs, has_new_server_ready,
+    server_logs_have_new_marker,
+};
 use crate::window_checks::LIGHT_PANEL;
 
 static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -261,4 +266,121 @@ fn emit_lines_fails_when_target_path_is_a_directory() {
     let res = emit_lines(&["failure line".to_string()], Some(&dir));
     assert!(res.is_err());
     fs::remove_dir_all(&dir).expect("remove temp dir");
+}
+
+#[test]
+fn scaled_sharpness_rejects_black_with_one_light_pixel_and_white_with_dark_border() {
+    let rect_150 = WindowRect {
+        x: 0,
+        y: 0,
+        width: 1650,
+        height: 1170,
+    };
+    let mut black_one_light = solid_image(1650, 1170, Rgb { r: 0, g: 0, b: 0 });
+    paint_rect(&mut black_one_light, 200, 200, 2, 2, LIGHT_BACKGROUND);
+    assert!(
+        !check_scaled_sharpness(&black_one_light, rect_150, 150)
+            .expect("black check")
+            .ok
+    );
+
+    let mut white_dark_border = solid_image(1650, 1170, LIGHT_BACKGROUND);
+    paint_rect(&mut white_dark_border, 0, 0, 1650, 4, DARK_INK);
+    paint_rect(&mut white_dark_border, 0, 1166, 1650, 4, DARK_INK);
+    paint_rect(&mut white_dark_border, 0, 0, 4, 1170, DARK_INK);
+    paint_rect(&mut white_dark_border, 1646, 0, 4, 1170, DARK_INK);
+    assert!(
+        !check_scaled_sharpness(&white_dark_border, rect_150, 150)
+            .expect("border check")
+            .ok
+    );
+}
+
+#[test]
+fn home_scaled_rejects_sidebar_only_and_black_main_area() {
+    let rect_150 = WindowRect {
+        x: 0,
+        y: 0,
+        width: 1650,
+        height: 1170,
+    };
+    let welcome = solid_image(1650, 1170, LIGHT_BACKGROUND);
+    let only_sidebar = solid_image(1650, 1170, LIGHT_SIDEBAR);
+    assert!(check_home_scaled(&welcome, &only_sidebar, rect_150, 150).is_err());
+
+    let mut black_main = solid_image(1650, 1170, Rgb { r: 0, g: 0, b: 0 });
+    paint_rect(&mut black_main, 0, 54, 384, 1116, LIGHT_SIDEBAR);
+    paint_rect(&mut black_main, 40, 100, 120, 24, DARK_INK);
+    assert!(check_home_scaled(&welcome, &black_main, rect_150, 150).is_err());
+}
+
+#[test]
+fn copy_error_banner_catches_danger_pixels_right_below_top_bar() {
+    let mut img = painted_workspace_image();
+    let y = TOP_BAR_HEIGHT as u32 + 4;
+    paint_rect(&mut img, SIDEBAR_WIDTH as u32 + 40, y, 80, 4, LIGHT_DANGER);
+    assert!(check_no_copy_error_banner(&img, RECT_1X).is_err());
+}
+
+#[test]
+fn timeline_changed_ignores_composer_focus_ring_and_detects_timeline_change() {
+    let before = painted_workspace_image();
+    let mut focus_only = before.clone();
+    paint_rect(&mut focus_only, 300, 720, 600, 40, LIGHT_FOCUS_MARK);
+    assert!(check_timeline_changed(&before, &focus_only, RECT_1X, 0.05).is_err());
+
+    let mut timeline_edit = before.clone();
+    paint_rect(&mut timeline_edit, 320, 200, 300, 40, DARK_INK);
+    assert!(check_timeline_changed(&before, &timeline_edit, RECT_1X, 0.05).is_ok());
+}
+
+#[test]
+fn rkm_row_error_names_row_and_collect_logs_errors_on_missing_dir() {
+    let err = parse_rkm_row("thread", "t-9", "not-rkm1").expect_err("broken rkm1");
+    assert!(err.contains("thread/t-9"), "missing row name in: {err}");
+
+    let missing = fresh_temp_dir("missing-logs").join("does-not-exist");
+    assert!(collect_app_stdio_logs(&missing, "x11-").is_err());
+    fs::remove_dir_all(missing.parent().expect("parent")).expect("clean");
+}
+
+#[test]
+fn new_marker_and_exact_walk_log_scan_ignore_old_or_unrelated_logs() {
+    let root = fresh_temp_dir("marker-and-exact");
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).expect("mkdir logs");
+    let srv = logs.join("server-log-1.log");
+    fs::write(&srv, "event=url_open_failed\n").expect("old marker");
+    let base = capture_log_baseline(&root);
+    assert!(server_logs_have_new_marker(&root, &base, "event=url_open_failed").is_err());
+
+    fs::write(&srv, "event=url_open_failed\nevent=url_open_failed\n").expect("new marker");
+    assert!(server_logs_have_new_marker(&root, &base, "event=url_open_failed").is_ok());
+
+    let walk_out = root.join("x11-walk1-stdout.log");
+    let unrelated = root.join("x11-scale-125-stderr.log");
+    fs::write(&walk_out, "ok\n").expect("walk out");
+    fs::write(&unrelated, "panicked at other\n").expect("unrelated");
+    assert!(check_logs_clean_in(&logs, std::slice::from_ref(&walk_out)).is_ok());
+    assert!(check_logs_clean_in(&logs, &[root.join("missing.log")]).is_err());
+    fs::remove_dir_all(&root).expect("clean");
+}
+
+#[test]
+fn x11_title_matches_requires_real_property_value() {
+    assert!(!x11_title_matches(
+        "_NET_WM_NAME:  not found.\n",
+        "WM_NAME:  not found.\n",
+        "Raktar Code"
+    ));
+    assert!(!x11_title_matches(
+        "_NET_WM_NAME(UTF8_STRING) = \"\"\n",
+        "WM_NAME(STRING) = \"\"\n",
+        "Raktar Code"
+    ));
+    assert!(x11_title_matches(
+        "_NET_WM_NAME(UTF8_STRING) = \"Raktar Code\"\n",
+        "",
+        "Raktar Code"
+    ));
 }

@@ -25,10 +25,13 @@ const MIN_PAINTED_LIGHT_RATIO: f64 = 0.05;
 const MIN_WORKSPACE_SIDEBAR_FILL: f64 = 0.50;
 const MIN_WORKSPACE_SIDEBAR_BORDER: f64 = 0.50;
 const MIN_WORKSPACE_INK_PIXELS: usize = 40;
+const OUTER_BORDER_SKIP_PX: u32 = 4;
+const TIMELINE_BOTTOM_RESERVE: u32 = COMPOSER_ROW_HEIGHT as u32 + 80;
 const HOVER_BOX_HALF_W: u32 = 24;
 const HOVER_BOX_HALF_H: u32 = 10;
 const MIN_HOVER_PIXELS: usize = 40;
 const MAX_ALLOWED_DANGER_PIXELS: usize = 20;
+const COPY_BANNER_SCAN_HEIGHT: u32 = 132;
 const DIM_MAX_CHANNEL: u8 = 180;
 const DARK_INK_MAX_CHANNEL: u8 = 120;
 const BUTTON_MIN_HEIGHT_1X: u32 = 22;
@@ -43,6 +46,7 @@ const MIN_LINK_CLUSTER_PIXELS: usize = 10;
 const SETTINGS_DIM_MIN_RATIO: f64 = 0.60;
 const SETTINGS_PANEL_MIN_RATIO: f64 = 0.40;
 const SCALED_HOME_SIDEBAR_MIN: f64 = 0.65;
+const SCALED_HOME_MAIN_LIGHT_MIN: f64 = 0.50;
 const SCALED_HOME_DIFF_MIN: f64 = 1.0;
 
 pub const LIGHT_ACCENT: Rgb = Rgb::from_hex(LIGHT_PALETTE.accent);
@@ -109,6 +113,43 @@ pub fn check_workspace_changed(
 ) -> Result<f64, String> {
     check_workspace_painted(after, rect)?;
     check_picture_changed(before, after, rect, min_percent)
+}
+
+/// Check that the timeline area above the composer changed on a painted workspace.
+pub fn check_timeline_changed(
+    before: &RgbImage,
+    after: &RgbImage,
+    rect: WindowRect,
+    min_percent: f64,
+) -> Result<f64, String> {
+    check_workspace_painted(after, rect)?;
+    let (crop_before, _, _) = before.crop_window(rect).map_err(|e| e.to_string())?;
+    let (crop_after, _, _) = after.crop_window(rect).map_err(|e| e.to_string())?;
+    let (x0, y0, w, h) = timeline_subrect(crop_after.width(), crop_after.height())?;
+    let tl_before = crop_before
+        .crop_region(x0, y0, w, h)
+        .map_err(|e| e.to_string())?;
+    let tl_after = crop_after
+        .crop_region(x0, y0, w, h)
+        .map_err(|e| e.to_string())?;
+    let (percent, _) = measure_window_diff(&tl_before, &tl_after);
+    if percent < min_percent {
+        return Err(format!(
+            "timeline area changed by {percent:.2}%, below required {min_percent:.2}%"
+        ));
+    }
+    Ok(percent)
+}
+
+fn timeline_subrect(width: u32, height: u32) -> Result<(u32, u32, u32, u32), String> {
+    let x0 = (SIDEBAR_WIDTH as u32 + 8).min(width.saturating_sub(1));
+    let x1 = width.saturating_sub(8);
+    let y0 = (TOP_BAR_HEIGHT as u32 + 8).min(height.saturating_sub(1));
+    let y1 = height.saturating_sub(TIMELINE_BOTTOM_RESERVE);
+    if x1 <= x0 || y1 <= y0 {
+        return Err(format!("timeline subrect empty for {width}x{height}"));
+    }
+    Ok((x0, y0, x1 - x0, y1 - y0))
 }
 
 pub fn check_no_welcome_gate(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
@@ -241,14 +282,14 @@ pub fn check_control_hovered(
     Ok(())
 }
 
-/// Check that no red danger error banner appeared in the top timeline band on a painted workspace.
+/// Check that no red danger error banner appeared below the top bar on a painted workspace.
 pub fn check_no_copy_error_banner(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
     check_workspace_painted(image, rect)?;
     let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
     let x0 = (SIDEBAR_WIDTH as u32 + 12).min(crop.width());
     let x1 = crop.width().saturating_sub(12);
-    let y0 = (TOP_BAR_HEIGHT as u32 + 36).min(crop.height());
-    let y1 = (y0 + 96).min(crop.height());
+    let y0 = (TOP_BAR_HEIGHT as u32).min(crop.height());
+    let y1 = (y0 + COPY_BANNER_SCAN_HEIGHT).min(crop.height());
     let mut danger_pixels = 0usize;
     for y in y0..y1 {
         for x in x0..x1 {
@@ -487,19 +528,42 @@ pub fn check_home_scaled(
 ) -> Result<f64, String> {
     let (crop_before, _, _) = before.crop_window(rect).map_err(|e| e.to_string())?;
     let (crop_after, _, _) = after.crop_window(rect).map_err(|e| e.to_string())?;
+    if !count_colors(&crop_after).has_multiple() {
+        return Err(format!(
+            "scaled home check failed at {scale_percent}%: single-color image"
+        ));
+    }
     let scale = f64::from(scale_percent) / 100.0;
-    let sidebar_w = scaled_u32(SIDEBAR_WIDTH as u32, scale).min(crop_after.width());
-    let top_h = scaled_u32(TOP_BAR_HEIGHT as u32 + 60, scale).min(crop_after.height());
-    let bot_h = crop_after.height().saturating_sub(40).max(top_h + 1);
+    let sidebar_ratio = measure_scaled_sidebar(&crop_after, scale);
+    let main_light = measure_scaled_main_light(&crop_after, scale);
+    let (_, ink_pixels) = sample_light_and_interior_ink(&crop_after);
+    let (diff_pct, _) = measure_window_diff(&crop_before, &crop_after);
+    if sidebar_ratio < SCALED_HOME_SIDEBAR_MIN
+        || main_light < SCALED_HOME_MAIN_LIGHT_MIN
+        || ink_pixels < MIN_WORKSPACE_INK_PIXELS
+        || diff_pct < SCALED_HOME_DIFF_MIN
+    {
+        return Err(format!(
+            "scaled home check failed at {scale_percent}%: sidebar={sidebar_ratio:.2} main_light={main_light:.2} ink={ink_pixels} diff={diff_pct:.2}%"
+        ));
+    }
+    Ok(diff_pct)
+}
+
+fn measure_scaled_sidebar(crop: &RgbImage, scale: f64) -> f64 {
+    let sidebar_w = scaled_u32(SIDEBAR_WIDTH as u32, scale).min(crop.width());
+    let top_h = scaled_u32(TOP_BAR_HEIGHT as u32 + 60, scale).min(crop.height());
+    let bot_h = crop.height().saturating_sub(40).max(top_h + 1);
+    let inset = scaled_u32(16, scale);
+    let x_limit = sidebar_w.saturating_sub(inset);
     let mut hits = 0usize;
     let mut total = 0usize;
     let mut y = top_h;
     while y < bot_h {
-        let mut x = scaled_u32(16, scale);
-        let x_limit = sidebar_w.saturating_sub(scaled_u32(16, scale));
+        let mut x = inset;
         while x < x_limit {
             total += 1;
-            if crop_after
+            if crop
                 .pixel(x, y)
                 .is_some_and(|p| p.is_close(LIGHT_SIDEBAR, COLOR_TOLERANCE))
             {
@@ -509,14 +573,33 @@ pub fn check_home_scaled(
         }
         y += 10;
     }
-    let sidebar_ratio = ratio(hits, total);
-    let (diff_pct, _) = measure_window_diff(&crop_before, &crop_after);
-    if sidebar_ratio < SCALED_HOME_SIDEBAR_MIN || diff_pct < SCALED_HOME_DIFF_MIN {
-        return Err(format!(
-            "scaled home check failed at {scale_percent}%: sidebar={sidebar_ratio:.2} diff={diff_pct:.2}%"
-        ));
+    ratio(hits, total)
+}
+
+fn measure_scaled_main_light(crop: &RgbImage, scale: f64) -> f64 {
+    let inset = scaled_u32(16, scale);
+    let x0 = (scaled_u32(SIDEBAR_WIDTH as u32, scale) + inset).min(crop.width());
+    let x1 = crop.width().saturating_sub(inset);
+    let y0 = scaled_u32(TOP_BAR_HEIGHT as u32 + 16, scale).min(crop.height());
+    let y1 = crop.height().saturating_sub(inset);
+    let mut hits = 0usize;
+    let mut total = 0usize;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            total += 1;
+            if crop.pixel(x, y).is_some_and(|p| {
+                p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
+                    || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
+            }) {
+                hits += 1;
+            }
+            x += 10;
+        }
+        y += 10;
     }
-    Ok(diff_pct)
+    ratio(hits, total)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -527,7 +610,7 @@ pub struct SharpnessReport {
     pub height: u32,
 }
 
-/// Check that a scaled capture is multi-colored, sharp and properly sized.
+/// Check that a scaled capture is multi-colored, light-surfaced, sharp inside the border and properly sized.
 pub fn check_scaled_sharpness(
     image: &RgbImage,
     rect: WindowRect,
@@ -535,33 +618,48 @@ pub fn check_scaled_sharpness(
 ) -> Result<SharpnessReport, String> {
     let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
     let colors = count_colors(&crop);
-    let mut ink_pixels = 0usize;
-    let mut bg_pixels = 0usize;
-    for y in (0..crop.height()).step_by(2) {
-        for x in (0..crop.width()).step_by(2) {
-            if let Some(p) = crop.pixel(x, y) {
-                if is_dark_ink(p) {
-                    ink_pixels += 1;
-                } else if p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
-                    || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
-                {
-                    bg_pixels += 1;
-                }
-            }
-        }
-    }
+    let (light_ratio, ink_pixels) = sample_light_and_interior_ink(&crop);
     let scale = f64::from(scale_percent) / 100.0;
     let min_expected_w = scaled_u32((WINDOW_DEFAULT_WIDTH as u32) / 2, scale);
     let min_expected_h = scaled_u32((WINDOW_DEFAULT_HEIGHT as u32) / 2, scale);
     let size_ok = crop.width() >= min_expected_w && crop.height() >= min_expected_h;
-    let ok =
-        colors.has_multiple() && ink_pixels >= MIN_SCALE_INK_PIXELS && bg_pixels > 0 && size_ok;
+    let ok = colors.has_multiple()
+        && ink_pixels >= MIN_SCALE_INK_PIXELS
+        && light_ratio >= MIN_WORKSPACE_LIGHT_RATIO
+        && size_ok;
     Ok(SharpnessReport {
         ok,
         ink_pixels,
         width: crop.width(),
         height: crop.height(),
     })
+}
+
+fn sample_light_and_interior_ink(crop: &RgbImage) -> (f64, usize) {
+    let mut light_hits = 0usize;
+    let mut total = 0usize;
+    let mut ink_pixels = 0usize;
+    let w = crop.width();
+    let h = crop.height();
+    for y in (0..h).step_by(2) {
+        let inside_y = y >= OUTER_BORDER_SKIP_PX && y + OUTER_BORDER_SKIP_PX < h;
+        for x in (0..w).step_by(2) {
+            total += 1;
+            let Some(p) = crop.pixel(x, y) else {
+                continue;
+            };
+            if is_light_surface(p) {
+                light_hits += 1;
+            } else if inside_y
+                && x >= OUTER_BORDER_SKIP_PX
+                && x + OUTER_BORDER_SKIP_PX < w
+                && is_dark_ink(p)
+            {
+                ink_pixels += 1;
+            }
+        }
+    }
+    (ratio(light_hits, total), ink_pixels)
 }
 
 /// Find the center of the first contiguous accent link cluster on the bottom-most link row.

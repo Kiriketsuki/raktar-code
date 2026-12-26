@@ -22,7 +22,7 @@ use crate::store_probe::{
 use crate::walk_lifecycle::{
     check_logs_clean, click_hovered_control, copy_server_logs, launch_and_wait,
     step5_close_and_verify, step6_restart_and_second_start, wait_picture_diff, wait_settings_modal,
-    wait_store, wait_until, wait_workspace_diff,
+    wait_store, wait_timeline_diff, wait_until, wait_workspace_diff,
 };
 use crate::walk_open_points::{
     create_fake_xdg_open, run_clipboard_checks, run_link_opener_check, run_missing_opener_check,
@@ -51,6 +51,7 @@ pub struct WalkConfig {
 pub struct WalkReport {
     pub summary: Vec<String>,
     pub failures: Vec<String>,
+    pub stdio_logs: Vec<PathBuf>,
 }
 
 impl WalkReport {
@@ -58,7 +59,13 @@ impl WalkReport {
         Self {
             summary: Vec::new(),
             failures: Vec::new(),
+            stdio_logs: Vec::new(),
         }
+    }
+
+    pub fn record_stdio_logs(&mut self, stdout: PathBuf, stderr: PathBuf) {
+        self.stdio_logs.push(stdout);
+        self.stdio_logs.push(stderr);
     }
 
     pub fn note(&mut self, line: impl Into<String>) {
@@ -523,7 +530,7 @@ fn step3_resolve_approval(
         }
         check_approval_resolved(snap, case.decision, case.reply_text, case.min_runs)
     })
-    .and_then(|()| wait_workspace_diff(cfg, win, &card_png, &done_png, STEP3_MIN_DIFF_PCT));
+    .and_then(|()| wait_timeline_diff(cfg, win, &card_png, &done_png, STEP3_MIN_DIFF_PCT));
     match verified {
         Ok(()) => {
             report.note(format!(
@@ -608,7 +615,7 @@ fn send_and_wait_approval(
     let verified = wait_store(&env.state_home, "pending approval", STATE_TIMEOUT, |snap| {
         check_pending_approval(snap, case.min_count)
     })
-    .and_then(|()| wait_workspace_diff(cfg, win, before_png, &card_png, STEP3_MIN_DIFF_PCT));
+    .and_then(|()| wait_timeline_diff(cfg, win, before_png, &card_png, STEP3_MIN_DIFF_PCT));
     if let Err(e) = verified {
         report.fail(format!(
             "{} {} did not appear: {e}",
@@ -639,7 +646,7 @@ fn step3c_stop_run(
                 check_run_waiting(snap, 4)
             })
         })
-        .and_then(|()| wait_workspace_diff(cfg, win, before_png, &waiting_png, STEP3_MIN_DIFF_PCT));
+        .and_then(|()| wait_timeline_diff(cfg, win, before_png, &waiting_png, STEP3_MIN_DIFF_PCT));
     if let Err(e) = started {
         report.fail(format!("{} step 3c wait run did not start: {e}", env.tag));
         return;
@@ -654,7 +661,7 @@ fn step3c_stop_run(
             })
         })
         .and_then(|()| {
-            wait_workspace_diff(cfg, win, &waiting_png, &stopped_png, STEP3_MIN_DIFF_PCT)
+            wait_timeline_diff(cfg, win, &waiting_png, &stopped_png, STEP3_MIN_DIFF_PCT)
         });
     match stopped {
         Ok(()) => report.note(format!(

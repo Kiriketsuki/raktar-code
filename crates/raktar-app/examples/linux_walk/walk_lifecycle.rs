@@ -10,12 +10,16 @@ use std::time::{Duration, Instant};
 use raktar_app::preferences::ClockFormat;
 
 use crate::backend::{BackendKind, Key, WindowInfo};
-use crate::backend_proc::{cleanup_failed_start, find_leftover_pids, process_alive};
+use crate::backend_proc::{
+    cleanup_failed_start, cleanup_session_only, find_leftover_pids, process_alive,
+    terminate_session_children, wait_child_bounded,
+};
 use crate::checks::find_bad_log_line;
 use crate::load_png;
 use crate::picture_checks::{
     check_control_hovered, check_picture_changed, check_restarted_thread_visible,
-    check_settings_open, check_workspace_changed, check_workspace_painted, theme_control_points,
+    check_settings_open, check_timeline_changed, check_workspace_changed, check_workspace_painted,
+    theme_control_points,
 };
 use crate::store_probe::{
     StoreSnapshot, check_answer_completed, check_approval_resolved, check_device_preferences_json,
@@ -162,6 +166,7 @@ pub fn launch_and_wait(
             report.fail(format!("{} {run_tag}: spawn failed: {e}", env.tag));
             e
         })?;
+    report.record_stdio_logs(stdout, stderr);
     let pid = child.id();
     let win = match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
         Ok(win) => win,
@@ -195,7 +200,7 @@ pub fn step5_close_and_verify(
     if let Err(err) = cfg.backend.close_window(win, pid) {
         report.fail(format!("{} {label} close signal failed: {err}", env.tag));
     }
-    match wait_child_exit(child, CLOSE_TIMEOUT) {
+    match wait_child_bounded(child, CLOSE_TIMEOUT) {
         Some(status) if status.success() => {
             report.note(format!(
                 "- {} {label} closed with exit code 0 (08-A6-01).",
@@ -220,17 +225,6 @@ pub fn step5_close_and_verify(
             env.tag
         ));
     }
-}
-
-fn wait_child_exit(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
-        }
-        thread::sleep(POLL_STEP);
-    }
-    None
 }
 
 fn wait_no_leftovers(app_sid: u32, targets: &[PathBuf]) -> Result<(), String> {
@@ -377,20 +371,21 @@ fn spawn_and_wait_second_start(
             return None;
         }
     };
+    report.record_stdio_logs(out2, err2);
     Some(finish_second_start_child(&mut child2, env, report))
 }
 
 fn finish_second_start_child(child2: &mut Child, env: &WalkEnv, report: &mut WalkReport) -> bool {
-    let Some(status) = wait_child_exit(child2, SECOND_START_TIMEOUT) else {
+    let pid2 = child2.id();
+    let Some(status) = wait_child_bounded(child2, SECOND_START_TIMEOUT) else {
         report.fail(format!(
             "{} step 6b: second app did not exit in time",
             env.tag
         ));
-        // Cleanup runs after the second-start timeout failure is already reported.
-        let _ = child2.kill();
-        let _ = child2.wait();
+        cleanup_session_only(child2);
         return false;
     };
+    terminate_session_children(pid2);
     if status.success() {
         report.note(format!(
             "- {} step 6b: second start process exited with code 0.",
@@ -577,6 +572,22 @@ pub fn wait_workspace_diff(
     })
 }
 
+pub fn wait_timeline_diff(
+    cfg: &WalkConfig,
+    win: &WindowInfo,
+    before_png: &Path,
+    after_png: &Path,
+    min_pct: f64,
+) -> Result<(), String> {
+    let before = load_png(before_png)?;
+    wait_until("timeline picture changed", STATE_TIMEOUT, || {
+        cfg.backend.screenshot(after_png)?;
+        let after = load_png(after_png)?;
+        check_timeline_changed(&before, &after, win.rect, min_pct)?;
+        Ok(())
+    })
+}
+
 pub fn wait_store<F>(
     state_home: &Path,
     label: &str,
@@ -637,9 +648,6 @@ pub fn check_logs_clean_in(logs_dir: &Path, extra_logs: &[PathBuf]) -> Result<()
         return Err(format!("logs folder is empty: {}", logs_dir.display()));
     }
     for path in server_files.iter().chain(extra_logs.iter()) {
-        if !path.is_file() {
-            continue;
-        }
         let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         if let Some(hit) = find_bad_log_line(&text) {
@@ -654,12 +662,12 @@ pub fn check_logs_clean_in(logs_dir: &Path, extra_logs: &[PathBuf]) -> Result<()
     Ok(())
 }
 
-pub fn collect_app_stdio_logs(log_dir: &Path, prefix: &str) -> Vec<PathBuf> {
+pub fn collect_app_stdio_logs(log_dir: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
+    let entries =
+        fs::read_dir(log_dir).map_err(|e| format!("read log dir {}: {e}", log_dir.display()))?;
     let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(log_dir) else {
-        return files;
-    };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read log dir entry: {e}"))?;
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -670,13 +678,12 @@ pub fn collect_app_stdio_logs(log_dir: &Path, prefix: &str) -> Vec<PathBuf> {
             files.push(path);
         }
     }
-    files
+    Ok(files)
 }
 
 pub fn check_logs_clean(env: &WalkEnv, report: &mut WalkReport) {
     let logs_dir = env.state_home.join("logs");
-    let prefix = format!("{}-", env.tag);
-    let extra = collect_app_stdio_logs(&env.log_dir, &prefix);
+    let extra = report.stdio_logs.clone();
     if let Err(err) = check_logs_clean_in(&logs_dir, &extra) {
         report.fail(format!("{} {err}", env.tag));
     }
@@ -705,17 +712,28 @@ pub fn copy_server_logs(env: &WalkEnv, report: &mut WalkReport) {
     }
 }
 
-pub fn server_logs_have_marker(state_home: &Path, marker: &str) -> Result<String, String> {
+pub fn server_logs_have_new_marker(
+    state_home: &Path,
+    baseline: &LogBaseline,
+    marker: &str,
+) -> Result<String, String> {
     let logs_dir = state_home.join("logs");
     let entries = fs::read_dir(&logs_dir).map_err(|e| format!("read logs dir: {e}"))?;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read logs dir entry: {e}"))?;
         let path = entry.path();
-        if path.is_file()
-            && let Ok(text) = fs::read_to_string(&path)
-            && let Some(line) = text_has_marker(&text, marker)
-        {
+        if !path.is_file() {
+            continue;
+        }
+        let start = baseline.files.get(&path).copied().unwrap_or(0) as usize;
+        let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if bytes.len() <= start {
+            continue;
+        }
+        let added = String::from_utf8_lossy(&bytes[start..]);
+        if let Some(line) = text_has_marker(&added, marker) {
             return Ok(format!("{}:{line}", path.display()));
         }
     }
-    Err(format!("marker '{marker}' not found in logs"))
+    Err(format!("new marker '{marker}' not found in logs"))
 }

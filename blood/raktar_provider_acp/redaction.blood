@@ -2,8 +2,8 @@ namespace raktar_provider_acp
 
 priv const REDACTED: str = "[redacted]"
 priv const MESSAGE_UNITS: u64 = 4_096
-// A field can occur inside a JSON string that contains another JSON object.
-priv const KEY_ESCAPE_LAYERS: u64 = 2
+// A field name can itself be escaped before the surrounding JSON is quoted.
+priv const KEY_ESCAPE_LAYERS: u64 = 4
 // Two backslashes and a Unicode escape are the longest encoded space.
 priv const MAX_SPACE_ESCAPE: u64 = 7
 
@@ -104,6 +104,10 @@ priv fn field_name(text: str, end: u64) -> view str from { text } {
             let before = text.rskip_bytes(prev) { ch => ch == '\\' }
             if boundary_quote(prev - before, opening) { break }
         }
+        if !quoted && b == '\\' && escaped_space_end(text, prev) > prev {
+            start = text.rskip_bytes(prev) { ch => ch == '\\' }
+            continue
+        }
         if !quoted && !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
         start = prev
     }
@@ -112,11 +116,11 @@ priv fn field_name(text: str, end: u64) -> view str from { text } {
 
 priv fn secret_field(text: str, end: u64) -> bool {
     let key: view str = field_name(text, end)
-    if !key.contains("\\u") { return sensitive_name(key) }
+    if !key.contains("\\") { return sensitive_name(key) }
     let name = key.to_owned()
     for _ in 0..KEY_ESCAPE_LAYERS {
         let .Ok(decoded) = try std.json.decode<str>("\"$name\"") else { return true }
-        if !decoded.contains("\\u") { return sensitive_name(decoded) }
+        if !decoded.contains("\\") { return sensitive_name(decoded) }
         name = move decoded
     }
     true
@@ -229,10 +233,10 @@ priv fn literal_end(text: str, start: u64) -> u64 {
     let at = start
     while at < text.len() {
         let scalar = text.decode_char(at)
-        if protocol_space(scalar.c) || scalar.c == ',' || scalar.c == '}' || scalar.c == '"' { break }
+        if protocol_space(scalar.c) || scalar.c == ',' || scalar.c == '"' { break }
         at += scalar.len
     }
-    at
+    outer_marks(text, start, at, true)
 }
 
 // A field can contain a scheme followed by literal or escaped whitespace.

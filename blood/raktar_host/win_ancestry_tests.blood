@@ -1,0 +1,53 @@
+namespace raktar_host
+
+priv fn finish_middle() -> str needs { ProcessHost, std.sys.Env, std.sys.Clock } fails { HostError, std.sys.IoError } {
+    let spec = peer_spec("middle")?
+    spec.own_group = false
+    let middle = spawn(spec)?
+    defer middle.dispose()?
+    let leaf = descendant_pid(mut middle)?
+    let pid = middle.pid()
+    assert middle.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+    "$pid\n$leaf\n"
+}
+
+priv fn stop_orphan()
+    needs { ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { HostError, std.sys.IoError, std.os.Errno }
+{
+    let child = spawn_refused(peer_spec("root")?)?
+    defer child.dispose()?
+    // The intermediate process can exit before the caller polls the tree.
+    sleep_ns(SHORT_STOP_NS)
+    let middle = descendant_pid(mut child)?
+    let leaf = descendant_pid(mut child)?
+    defer clean_writer(leaf)?
+    assert !owner_alive(middle)?
+    assert owner_alive(child.pid())? && owner_alive(leaf)?
+    let shutdown = Shutdown.start()
+    child.stop_until(shutdown.force)?
+    assert wait_gone(child.pid())? && wait_gone(leaf)?
+    assert !shutdown.end.is_expired()
+}
+
+@target(os: "windows")
+@timeout(secs: 45)
+test "a refused job still owns a leaf after its immediate parent exits" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let role = std.sys.Env.var(PEER_MODE)
+        assert role is .None | .Some("root") | .Some("middle") | .Some("late-writer")
+        match role {
+            .Some("root") => {
+                std.sys.Stdio.write_out(finish_middle()?)?
+                sleep_ns(TEST_WAIT_NS)
+            },
+            .Some("middle") => {
+                let leaf = leave_writer()?
+                std.sys.Stdio.write_out("$leaf\n")?
+                std.sys.Process.exit(0)
+            },
+            .Some("late-writer") => sleep_ns(TEST_WAIT_NS),
+            _ => stop_orphan()?,
+        }
+    }
+}

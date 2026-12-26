@@ -1,0 +1,79 @@
+namespace raktar_host
+
+pub struct Variable {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct SpawnSpec {
+    pub program: str,
+    pub arguments: Vec<str> = [],
+    pub working_folder: str,
+    pub environment: Vec<Variable> = [],
+    pub remove_environment: Vec<str> = [],
+    pub timeout_ns: Option<u64> = .None,
+    pub own_group: bool = true,
+}
+
+priv fn valid_path(path: str) -> bool {
+    if path.trim().len() == 0 || path.contains("\0") { return false }
+    if std.os.target() is .Windows {
+        std.path.is_fully_qualified_win(path)
+    } else {
+        std.path.is_abs_in(.Posix, path)
+    }
+}
+
+priv fn valid_name(name: str) -> bool {
+    name.len() > 0 && !name.contains("=") && !name.contains("\0")
+}
+
+pub fn validate(spec: SpawnSpec) fails { HostError } {
+    if !valid_path(spec.program) { fail HostError.InvalidProgram }
+    if std.os.target() is .Windows && std.sys.win_is_batch_extension(spec.program) {
+        fail HostError.BatchFileUnsupported
+    }
+    if !valid_path(spec.working_folder) { fail HostError.InvalidWorkingFolder }
+    for arg in spec.arguments {
+        if arg.contains("\0") { fail HostError.InvalidArgument }
+    }
+    for entry in spec.environment {
+        if !valid_name(entry.name) || entry.value.contains("\0") {
+            fail HostError.InvalidEnvironment
+        }
+    }
+    for name in spec.remove_environment {
+        if !valid_name(name) { fail HostError.InvalidEnvironment }
+    }
+}
+
+priv fn environment_lines(spec: SpawnSpec) -> Vec<str>
+    needs { std.sys.Env }
+    fails { std.Malformed }
+{
+    let env = std.sys.Env.snapshot()
+    for entry in spec.environment { env = env.set(entry.name, entry.value)? }
+    for name in spec.remove_environment { env = env.unset(name) }
+    let lines: Vec<str> = Vec.with_capacity(env.len())
+    for entry in env.entries_bytes() {
+        let key = entry.key.to_str()?
+        let value = entry.value.to_str()?
+        lines.push("$key=$value")
+    }
+    lines
+}
+
+priv fn command_for(spec: SpawnSpec) -> std.sys.Command needs { std.sys.Env } fails { HostError } {
+    validate(spec)?
+    let command = std.sys.command(spec.program)
+    for arg in spec.arguments { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, spec.working_folder)
+    if !spec.environment.is_empty() || !spec.remove_environment.is_empty() {
+        command.env = try {
+            .Some(environment_lines(spec)?)
+        } catch {
+            std.Malformed { .. } => fail HostError.InvalidEnvironment,
+        }
+    }
+    command
+}

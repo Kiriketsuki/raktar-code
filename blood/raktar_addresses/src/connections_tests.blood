@@ -1,0 +1,63 @@
+namespace raktar_addresses
+
+test "01 B52 to B54 check both addresses before any request" {
+    let lan = "192.168.7.4"
+    for address in ["127.0.0.1", "10.1.2.3", "100.64.0.9", "169.254.3.3", "::1",
+                    "[::ffff:100.64.0.9]", "fd7a:115c:a1e0::2"] {
+        assert connection_allowed(address, lan)
+        assert connection_allowed(lan, address)
+    }
+    for address in ["198.51.100.20", "2001:db8::2", "::ffff:198.51.100.21", "", "invalid", "localhost"] {
+        assert !connection_allowed(address, lan)
+        assert !connection_allowed(lan, address)
+    }
+}
+
+test "01 A33 reports both ends and counts 49 suppressed warnings" {
+    let local = "10.1.2.3"
+    let peer = "198.51.100.20"
+    let first = check_connection(peer, local, 0, WarningState {})
+    assert !first.allowed
+    let expected = Option.Some(PublicWarning { peer: peer.clone(), local: local.clone(), suppressed: 0 })
+    assert first.warning == expected
+    let burst = check_connection(peer, local, 60, first.state)
+    assert burst.warning == expected
+    let state = burst.state
+    for i in 1..50 {
+        let refused = check_connection(peer, local, 60 + i / 5, state)
+        assert !refused.allowed
+        assert refused.warning.is_none()
+        state = refused.state
+    }
+    let next = check_connection(local, peer, 120, state)
+    assert next.warning == .Some(PublicWarning { peer: local, local: peer, suppressed: 49 })
+    assert next.state.suppressed == 0
+}
+
+test "01 B52 counts only public refusals and uses the last warning time" {
+    let local = "192.168.7.4"
+    let peer = "198.51.100.20"
+    let first = check_connection(peer, local, 100, WarningState {})
+    let allowed = check_connection("169.254.3.3", local, 115, first.state)
+    assert allowed.allowed
+    assert allowed.warning.is_none()
+    assert allowed.state == first.state
+    let missing = check_connection("", local, 120, allowed.state)
+    assert !missing.allowed
+    assert missing.warning.is_none()
+    assert missing.state == first.state
+    let early = check_connection(local, peer, 159, missing.state)
+    assert early.warning.is_none()
+    let rollback = check_connection(local, peer, 99, early.state)
+    assert rollback.warning.is_none()
+    let due = check_connection(peer, local, 160, rollback.state)
+    assert due.warning == .Some(PublicWarning { peer, local, suppressed: 2 })
+}
+
+test "01 B52 handles the last timestamp and a full warning counter" {
+    let state = WarningState { last_seconds: .Some(std.u64.MAX - 1), suppressed: std.u64.MAX }
+    let decision = check_connection("198.51.100.21", "192.168.1.1", std.u64.MAX, state)
+    assert !decision.allowed
+    assert decision.warning.is_none()
+    assert decision.state == state
+}

@@ -1,0 +1,181 @@
+namespace raktar_addresses
+
+priv fn adapter(name: str, addresses: [str]) -> Interface {
+    Interface { name: name.clone(), ipv4: [Ipv4 { address: host.clone() } for host in addresses] }
+}
+
+priv fn reports(name: str, os: Os) -> bool {
+    let interfaces = [adapter(name, ["10.0.0.1"])]
+    let rows = reported_addresses(.Network, 28173, os, interfaces)
+    !rows.is_empty()
+}
+
+test "18 B14 and B46 show no addresses in Loopback mode" {
+    let interfaces = [adapter("eth0", ["10.0.0.1"]), adapter("tailscale0", ["100.64.0.1"])]
+    assert reported_addresses(.Loopback, 28173, .Linux, interfaces).is_empty()
+    assert reachable_addresses(.Loopback, 28173, interfaces).is_empty()
+}
+
+test "18 B15 and B42 require a nonzero server port" {
+    assert Port.check(0).is_none()
+    assert Port.check(1).is_some()
+    assert Port.check(65535).is_some()
+}
+
+test "18 B15 to B17 report private IPv4 with a trailing slash" {
+    let ips = ["0.2.3.4", "10.0.0.1", "172.31.0.1", "192.168.7.4", "100.64.0.9", "198.18.0.1", "198.19.9.9"]
+    let excluded = adapter("eth0", ["127.0.0.1", "169.254.3.3", "198.51.100.20", "10.1.2.300", "::ffff:a00:1"])
+    let v6 = Interface { name: "ts", ipv6: ["fd7a:115c:a1e0::1", "fc00::2"] }
+    let rows = reported_addresses(.Network, 65535, .Other, [excluded, v6, adapter("eth1", ips)])
+    assert rows.len() == ips.len()
+    for i in 0..ips.len() {
+        assert rows[i].address == "http://${ips[i]}:65535/"
+        assert rows[i].class == .LocalNetwork
+        assert rows[i].class.label() == "local network"
+    }
+}
+
+test "18 B18 matches literal prefixes with the right case on each system" {
+    for name in ["docker0", "veth0", "virbr0", "vmnetA", "vboxnet", "vEthernet (Default)", "podman2",
+                 "cni0", "flannel.1", "cali0", "tunl1", "kube-ipvs0", "lxcbr0", "lxdbr0"] {
+        assert !reports(name, .Other)
+    }
+    for name in ["Docker0", "Veth0", "VETHERNET", "mydocker", "br0", "tun0"] {
+        assert reports(name, .Other)
+    }
+    for name in ["ve-one", "vb-x", "vz-port"] {
+        assert !reports(name, .Linux)
+        assert reports(name, .Windows)
+        assert reports(name, .Other)
+    }
+}
+
+test "18 B18 recognizes only the specified bridge forms" {
+    for name in ["br-0123456789ab", "br-abcdef123456", "bridge100", "bridge999x", "bridge1234"] {
+        assert !reports(name, .Other)
+    }
+    for name in ["br-0123456789Ab", "br-0123456789a", "br-0123456789abc", "br-0123456789ag",
+                 "bridge099", "bridge9", "bridge12a", "Bridge123", "VE-tap"] {
+        assert reports(name, .Linux)
+    }
+}
+
+test "18 B19 uses hardware port evidence only on Linux" {
+    let isolated = Interface { bridge_has_hardware_port: .Some(false), ..adapter("br0", ["10.0.0.1"]) }
+    let hardware = Interface { bridge_has_hardware_port: .Some(true), ..adapter("br1", ["10.0.0.2"]) }
+    let unknown = adapter("br2", ["10.0.0.3"])
+    let interfaces = [isolated, hardware, unknown]
+    let linux = reported_addresses(.Network, 81, .Linux, interfaces)
+    assert linux.len() == 2
+    assert linux[0].address == "http://10.0.0.2:81/"
+    assert linux[1].address == "http://10.0.0.3:81/"
+    assert reported_addresses(.Network, 81, .Other, interfaces).len() == 3
+}
+
+test "18 B20 omits Windows host-only MAC prefixes only on Windows" {
+    for mac in ["0a:00:27:11:22:33", "0A:00:27:11:22:33", "00:50:56:c0:00:ff", "00-50-56-C0-00-12"] {
+        let interfaces = [Interface { mac: .Some(mac.clone()), ..adapter("eth", ["10.0.0.1"]) }]
+        assert reported_addresses(.Network, 81, .Windows, interfaces).is_empty()
+        assert reported_addresses(.Network, 81, .Linux, interfaces).len() == 1
+    }
+    let similar = Interface { mac: .Some("00:50:56:c0:01:23"), ..adapter("eth", ["10.0.0.1"]) }
+    assert reported_addresses(.Network, 81, .Windows, [similar]).len() == 1
+}
+
+test "18 B21 to B23 keep the first address class and preserve OS order" {
+    let lan = adapter("eth1", ["192.168.0.8", "10.0.1.1", "10.0.1.1"])
+    let named = adapter("TAiLscAle Tunnel", ["10.0.1.1", "100.64.0.1"])
+    let v6 = Interface { ipv6: ["fe80::1", "FD7A:115C:A1E0::1"], ..adapter("utun", ["100.65.0.1"]) }
+    let other = Interface { ipv6: ["fd7a:115c:a1e1::1"], ..adapter("eth2", ["100.66.0.1", "100.65.0.1"]) }
+    let rows = reported_addresses(.Network, 80, .Other, [lan, named, v6, other])
+    assert rows.len() == 5
+    assert rows[0].address == "http://192.168.0.8:80/"
+    assert rows[1].address == "http://10.0.1.1:80/"
+    assert rows[1].class == .LocalNetwork
+    assert rows[2].address == "http://100.64.0.1:80/"
+    assert rows[2].class.label() == "tailnet"
+    assert rows[3].address == "http://100.65.0.1:80/"
+    assert rows[3].class == .Tailnet
+    assert rows[4].address == "http://100.66.0.1:80/"
+    assert rows[4].class == .LocalNetwork
+}
+
+test "18 B42 and B43 order loopback then one LAN then all tailnet addresses" {
+    let named = adapter("Tailscale", ["100.64.0.9", "100.64.0.2"])
+    let v6 = Interface { ipv6: ["fd7a:115c:a1e0::a"], ..adapter("eth0", ["100.70.0.9"]) }
+    let vpn = adapter("eth1", ["100.100.0.1", "169.254.3.3", "198.18.1.1"])
+    let lan = adapter("eth2", ["192.168.7.4", "10.0.0.7"])
+    let rows = reachable_addresses(.Network, 28173, [named, vpn, lan, v6])
+    assert rows.len() == 5
+    assert rows[0].address == "http://127.0.0.1:28173"
+    assert rows[0].class.label() == "loopback"
+    assert rows[1].address == "http://192.168.7.4:28173"
+    assert rows[1].class.label() == "local network"
+    assert rows[2].address == "http://100.64.0.9:28173"
+    assert rows[3].address == "http://100.64.0.2:28173"
+    assert rows[4].address == "http://100.70.0.9:28173"
+    for i in 2..rows.len() {
+        assert rows[i].class.label() == "tailnet"
+    }
+}
+
+test "18 B43 selects 0.1.2.3 alone and before another usable address" {
+    let alone = reachable_addresses(.Network, 28173, [adapter("eth0", ["0.1.2.3"])])
+    assert alone.len() == 2
+    assert alone[1].class == .LocalNetwork
+    assert alone[1].address == "http://0.1.2.3:28173"
+    let ordered = reachable_addresses(.Network, 28173, [adapter("eth0", ["0.1.2.3", "10.0.0.8"])])
+    assert ordered.len() == 2
+    assert ordered[1].address == alone[1].address
+}
+
+test "18 B43 never offers a public or internal address" {
+    let public_only = adapter("eth", ["198.51.100.20", "127.0.0.1"])
+    let internal = Ipv4 { address: "10.0.0.1", internal: true }
+    let interfaces = [public_only, Interface { name: "eth1", ipv4: [internal] }]
+    assert reachable_addresses(.Network, 80, interfaces).len() == 1
+    let tail = adapter("tailscale0", ["100.64.0.1"])
+    let rows = reachable_addresses(.Network, 80, [tail])
+    assert rows.len() == 2
+    assert rows[1].class == .Tailnet
+}
+
+test "18 B42 and B43 keep a tailnet address out of the local slot" {
+    let lan = adapter("eth", ["10.0.0.1", "10.0.0.2"])
+    let tail = adapter("tailscale", ["10.0.0.1", "100.64.0.9", "10.0.0.1"])
+    let rows = reachable_addresses(.Network, 28173, [lan, tail])
+    assert rows.len() == 4
+    assert rows[1].address == "http://10.0.0.2:28173"
+    assert rows[2].address == "http://10.0.0.1:28173"
+    assert rows[3].address == "http://100.64.0.9:28173"
+    assert !needs_plain_connection_warning(rows[0].route())
+    assert needs_plain_connection_warning(rows[1].route())
+    assert !needs_plain_connection_warning(rows[2].route())
+    assert !needs_plain_connection_warning(rows[3].route())
+}
+
+test "18 B44 prefers a physical adapter then a custom bridge then a virtual adapter" {
+    let virtual = adapter("docker0", ["10.1.0.1"])
+    let bridge = adapter("br-home", ["10.2.0.1"])
+    let physical = adapter("en0", ["10.3.0.1", "10.3.0.2"])
+    let interfaces: Vec<Interface> = [virtual, bridge, physical]
+    let first = reachable_addresses(.Network, 1, interfaces)
+    assert first[1].address == "http://10.3.0.1:1"
+    let second = reachable_addresses(.Network, 1, interfaces.view_of()[0..2])
+    assert second[1].address == "http://10.2.0.1:1"
+    let third = reachable_addresses(.Network, 1, interfaces.view_of()[0..1])
+    assert third[1].address == "http://10.1.0.1:1"
+}
+
+test "18 B45 uses virtual prefixes separate from the reporting filter" {
+    let bridge = adapter("br-office", ["10.2.0.1"])
+    for name in ["bridge0", "bridge12", "utun0", "ipsec1", "ppp0", "tun1", "tap2", "wg0", "docker",
+                 "veth", "virbr0", "vmnet0", "vboxnet0", "VirtualBox2", "VMware3", "br-0123456789ab"] {
+        let rows = reachable_addresses(.Network, 80, [adapter(name, ["10.1.0.1"]), bridge.clone()])
+        assert rows[1].address == "http://10.2.0.1:80"
+    }
+    for name in ["bridge", "bridgeX", "cni0", "vEthernet", "podman0", "VMWare"] {
+        let rows = reachable_addresses(.Network, 80, [bridge.clone(), adapter(name, ["10.1.0.1"])])
+        assert rows[1].address == "http://10.1.0.1:80"
+    }
+}

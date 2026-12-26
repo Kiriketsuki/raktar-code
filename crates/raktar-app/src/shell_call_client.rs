@@ -239,16 +239,25 @@ pub(crate) fn fail_pending_file_diff_reads(
     }
 }
 
+pub(crate) struct HistoryReadRequest {
+    pub(crate) request_id: u64,
+    pub(crate) thread_id: String,
+    pub(crate) token: String,
+}
+
 pub(crate) fn start_history_page_call(
     shell: &LocalConnectionShell,
     expected_identity: Option<String>,
-    request_id: u64,
-    thread_id: String,
-    token: String,
+    request: HistoryReadRequest,
     history_calls: &mut HistoryCalls,
     pending_history_reads: &mut PendingHistoryReads,
     events: &Sender<ShellEvent>,
 ) {
+    let HistoryReadRequest {
+        request_id,
+        thread_id,
+        token,
+    } = request;
     let environment_id = shell.view().identity.clone();
     let Some(client) = shell.call_client(expected_identity) else {
         emit(

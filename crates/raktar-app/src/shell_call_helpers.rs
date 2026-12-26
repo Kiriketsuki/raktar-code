@@ -18,7 +18,7 @@ use crate::add_step_model::ProjectCreateOutcome;
 use crate::binding_shell_calls::{BindingResetCalls, BindingSaveCalls, poll_binding_calls};
 use crate::command_runner::CommandRunner;
 pub(crate) use crate::shell_call_client::{
-    FileReadRequest, fail_pending_file_diff_reads, fail_pending_file_reads,
+    FileReadRequest, HistoryReadRequest, fail_pending_file_diff_reads, fail_pending_file_reads,
     fail_pending_history_reads, start_file_call, start_file_diff_call, start_history_page_call,
 };
 use crate::shell_connection::LocalConnectionShell;

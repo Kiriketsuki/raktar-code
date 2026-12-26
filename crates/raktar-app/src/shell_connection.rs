@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use raktar_client::{
     CatalogStreamEvent, ClientError, ConnectionClient, ConnectionConfig, ConnectionState,
-    ConnectionUpdate, KeepAliveTiming, ProfileStamp, SnapshotStamp, Subscription,
-    ThreadStreamEvent,
+    ConnectionUpdate, KeepAliveTiming, SnapshotStamp, Subscription, ThreadStreamEvent,
 };
 
 use crate::environment_data::EnvironmentViewData;

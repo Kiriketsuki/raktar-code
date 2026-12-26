@@ -12,11 +12,11 @@ use raktar_client::{
 use crate::binding_shell_calls::{BindingShellCommand, run_binding_shell_command};
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::shell_call_helpers::{
-    FileDiffReadRequest, FileReadRequest, ShellCalls, start_answer_call, start_check_request,
-    start_create_thread_call, start_delete_call, start_edit_queued_message_call,
-    start_emergency_call, start_file_call, start_file_diff_call, start_history_page_call,
-    start_local_agent_settings_update, start_mode_call, start_project_call,
-    start_remove_queued_message_call, start_rename_call, start_send_call,
+    FileDiffReadRequest, FileReadRequest, HistoryReadRequest, ShellCalls, start_answer_call,
+    start_check_request, start_create_thread_call, start_delete_call,
+    start_edit_queued_message_call, start_emergency_call, start_file_call, start_file_diff_call,
+    start_history_page_call, start_local_agent_settings_update, start_mode_call,
+    start_project_call, start_remove_queued_message_call, start_rename_call, start_send_call,
     start_server_settings_reset_call, start_stop_call, start_visit_call,
 };
 use crate::shell_connection::LocalConnectionShell;
@@ -363,9 +363,11 @@ fn dispatch_file_or_binding(
         } => start_history_page_call(
             shell,
             expected_identity,
-            request_id,
-            thread_id,
-            token,
+            HistoryReadRequest {
+                request_id,
+                thread_id,
+                token,
+            },
             &mut calls.history,
             &mut calls.pending_history_reads,
             events,

@@ -1,0 +1,43 @@
+namespace raktar_queries
+
+priv const READ_ATTEMPTS: u64 = 3
+
+priv struct RowGroup {
+    kind: raktar_messages.ReadModelKind,
+    rows: Vec<raktar_store.ReadModel>,
+}
+
+priv struct Generation {
+    cursor: raktar_store.Cursor,
+    thread: Option<raktar_messages.ReadModelRecord> = .None,
+    groups: Vec<RowGroup> = [],
+}
+
+priv fn read_group<S: ?Discard + StoreReader>(mut store: S, kind: raktar_messages.ReadModelKind,
+    thread: Option<str>) -> RowGroup fails { QueryError } {
+    let name = std.Name.name(kind).clone()
+    let query: raktar_store.Request = match thread {
+        .Some(id) => .ThreadModels { kind: name, thread: id.clone() },
+        .None => .Models(name),
+    }
+    let reply = request(mut store, move query)?
+    let .Models(rows) = move reply else { fail .UnexpectedReply }
+    RowGroup { kind, rows }
+}
+
+priv fn stable_rows<S: ?Discard + StoreReader>(mut store: S, thread: Option<str>)
+    -> Generation fails { QueryError } {
+    let selected = if thread.is_some() { thread_kinds() } else { kinds() }
+    for _ in 0..READ_ATTEMPTS {
+        let result = Generation { cursor: read_position(mut store)? }
+        if thread is .Some(id) { result.thread = store_value(mut store, .Thread, id)? }
+        if thread.is_none() || result.thread.is_some() {
+            for kind in selected {
+                result.groups.push(read_group(mut store, kind, thread)?)
+            }
+        }
+        // A commit between reads can put a new attempt beside an older set of runs.
+        if result.cursor == read_position(mut store)? { return move result }
+    }
+    fail .ChangedGeneration
+}

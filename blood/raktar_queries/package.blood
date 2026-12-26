@@ -1,0 +1,10 @@
+Package {
+    name: "raktar_queries"
+    version: "0.2.0"
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "raktar_messages", caps: [] }
+        Dep { name: "raktar_store", caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

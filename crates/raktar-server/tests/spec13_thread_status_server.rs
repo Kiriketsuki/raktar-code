@@ -16,10 +16,11 @@ use provider_worker_support::{
     WorkerRig, agent_settings, fake_agent_path, fast_config, save_agent,
 };
 use raktar_core::{
-    DeliveryChoice, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_INTERRUPTED,
-    THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, presented_run,
+    DeliveryChoice, THREAD_CATALOG_RECORD_KIND, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_INTERRUPTED, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, presented_run,
+    read_thread_catalog_summary,
 };
-use raktar_messages::RunRecord;
+use raktar_messages::{RunRecord, ThreadCatalogSummary};
 use raktar_server::command_task::{CommandHandle, CommandSystem, RunCommandOutcome};
 use raktar_server::follow_up_task::FollowUpConfig;
 use raktar_server::identity::load_or_create_environment_identity;
@@ -226,10 +227,30 @@ fn find_run<'a>(projection: &'a ThreadProjection, run_id: &str) -> &'a RunRecord
         .expect("run present in projection")
 }
 
-fn assert_presented(projection: &ThreadProjection, expected_run_id: &str, expected_status: &str) {
+fn read_catalog_summary(home: &TempHome) -> ThreadCatalogSummary {
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    let text = store
+        .read_model_row(THREAD_CATALOG_RECORD_KIND, THREAD_ID)
+        .expect("read catalog summary")
+        .expect("catalog summary row exists");
+    read_thread_catalog_summary(&text).expect("decode catalog summary")
+}
+
+fn assert_presented(
+    home: &TempHome,
+    projection: &ThreadProjection,
+    expected_run_id: &str,
+    expected_status: &str,
+) {
     let shown = presented_run(&projection.runs).expect("presented run");
     assert_eq!(shown.run_id, expected_run_id);
     assert_eq!(projection.thread.status, expected_status);
+    let summary = read_catalog_summary(home);
+    let catalog_run = summary
+        .presented_run
+        .expect("catalog summary presented_run");
+    assert_eq!(catalog_run.run_id, expected_run_id);
+    assert_eq!(catalog_run.status, expected_status);
 }
 
 async fn wait_started_running(rig: &WorkerRig, run_id: &str) -> ThreadProjection {
@@ -357,7 +378,7 @@ async fn verify_recovered_status(home: &TempHome, clock: Arc<dyn Clock>, run1: &
     assert_eq!(first.status, THREAD_STATUS_COMPLETED);
     assert!(second.started_at.is_some());
     assert_eq!(second.status, THREAD_STATUS_CANCELLED);
-    assert_presented(&projection, run2, THREAD_STATUS_CANCELLED);
+    assert_presented(home, &projection, run2, THREAD_STATUS_CANCELLED);
     system.shutdown().await;
 }
 
@@ -416,7 +437,7 @@ async fn spec13_a3_b2_b3_e4_server_removed_queued_run_kept_behind_running_and_la
     let removed = find_run(&after_remove, &run2);
     assert!(removed.started_at.is_none());
     assert_eq!(removed.completed_at.as_deref(), Some(T2_TIME));
-    assert_presented(&after_remove, &run1, THREAD_STATUS_RUNNING);
+    assert_presented(&rig.home, &after_remove, &run1, THREAD_STATUS_RUNNING);
     clock.set(T3_SECONDS);
     std::fs::write(&gate_file, GATE_MARKER_BYTES).expect("release gate");
     let after_end =
@@ -425,7 +446,7 @@ async fn spec13_a3_b2_b3_e4_server_removed_queued_run_kept_behind_running_and_la
         find_run(&after_end, &run1).completed_at.as_deref(),
         Some(T3_TIME)
     );
-    assert_presented(&after_end, &run1, THREAD_STATUS_COMPLETED);
+    assert_presented(&rig.home, &after_end, &run1, THREAD_STATUS_COMPLETED);
     rig.system.shutdown().await;
 }
 
@@ -456,7 +477,7 @@ async fn spec13_a3_b2_b3_b14_b15_server_removed_queued_after_end_cancels_then_ne
     let removed = find_run(&after_remove, &run2);
     assert!(removed.started_at.is_none());
     assert_eq!(removed.completed_at.as_deref(), Some(T2_TIME));
-    assert_presented(&after_remove, &run2, THREAD_STATUS_CANCELLED);
+    assert_presented(&rig.home, &after_remove, &run2, THREAD_STATUS_CANCELLED);
     clock.set(T3_SECONDS);
     save_agent_args(
         &rig,
@@ -475,6 +496,6 @@ async fn spec13_a3_b2_b3_b14_b15_server_removed_queued_after_end_cancels_then_ne
     let after_third =
         turn_support::wait_run_status(&rig, THREAD_ID, &run3, THREAD_STATUS_COMPLETED).await;
     assert!(find_run(&after_third, &run3).ordinal > find_run(&after_third, &run2).ordinal);
-    assert_presented(&after_third, &run3, THREAD_STATUS_COMPLETED);
+    assert_presented(&rig.home, &after_third, &run3, THREAD_STATUS_COMPLETED);
     rig.system.shutdown().await;
 }

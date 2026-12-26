@@ -14,8 +14,9 @@ use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus, Provider
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::task::JoinHandle;
 
+const SAFE_STARTUP_TIMEOUT: Duration = Duration::from_millis(2_000);
 const SHORT_LIMIT: Duration = Duration::from_millis(250);
-const HOLD_PAST_LIMIT: Duration = Duration::from_millis(600);
+const HOLD_PAST_LIMIT: Duration = Duration::from_millis(2_300);
 const FILE_POLL: Duration = Duration::from_millis(5);
 const WAIT: Duration = provider_worker_support::WAIT;
 const SET_CONFIG_METHOD: &str = "session/set_config_option";
@@ -52,7 +53,7 @@ impl GatePaths {
 
 fn short_wait_config() -> ProviderWorkerConfig {
     let mut config = fast_config();
-    config.startup_timeout = SHORT_LIMIT;
+    config.startup_timeout = SAFE_STARTUP_TIMEOUT;
     config.stop_confirmation_timeout = SHORT_LIMIT;
     config.close_session_timeout = SHORT_LIMIT;
     config

@@ -54,7 +54,7 @@ const ROUND_ONE_PID_COUNT: usize = 2;
 const ROUND_TWO_PID_COUNT: usize = 3;
 const ROUND_TWO_LOAD_COUNT: usize = 2;
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
-const PIPE_EOF_SETTLE_DELAY: Duration = Duration::from_millis(100);
+const PIPE_EOF_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
 fn home_file(home: &TempHome, name: &str) -> String {
     home.path.join(name).to_string_lossy().into_owned()
@@ -205,7 +205,7 @@ async fn kill_logged_pids_and_wait(guard: &AgentPidGuard, pid_log: &Path, expect
         let pid = line.parse::<u32>().expect("parse agent pid");
         guard.kill_and_wait(pid);
     }
-    // Wait briefly so reader tasks observe EOF before the next turn starts.
+    // Idle workers expose no event or status change on agent EOF; wait for the driver pipe read.
     tokio::time::sleep(PIPE_EOF_SETTLE_DELAY).await;
 }
 

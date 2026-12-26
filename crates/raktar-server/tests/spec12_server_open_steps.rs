@@ -32,8 +32,9 @@ use turn_support::{
 };
 
 const LINE_WRAPPER_HEADROOM_BYTES: usize = 1024;
+const SAFE_STARTUP_TIMEOUT: Duration = Duration::from_millis(2_000);
 const SHORT_LIMIT: Duration = Duration::from_millis(250);
-const HOLD_PAST_LIMIT: Duration = Duration::from_millis(600);
+const HOLD_PAST_LIMIT: Duration = Duration::from_millis(2_300);
 const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FILE_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -89,7 +90,7 @@ impl Drop for FakeAgentCleanupGuard {
 
 fn short_wait_config() -> ProviderWorkerConfig {
     let mut config = fast_config();
-    config.startup_timeout = SHORT_LIMIT;
+    config.startup_timeout = SAFE_STARTUP_TIMEOUT;
     config.stop_confirmation_timeout = SHORT_LIMIT;
     config.close_session_timeout = SHORT_LIMIT;
     config

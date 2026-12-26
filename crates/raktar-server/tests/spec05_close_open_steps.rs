@@ -43,6 +43,7 @@ const FILE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FILE_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+const PIPE_EOF_SETTLE_DELAY: Duration = Duration::from_millis(200);
 const WORKING_CHUNK: &str = "Working.";
 const RELEASE_BYTES: &[u8] = b"go";
 
@@ -106,21 +107,32 @@ fn single_worker_id(rig: &WorkerRig) -> String {
     workers[0].id.clone()
 }
 
-fn assert_no_close_session_failed(worker_id: &str) {
-    let unexpected: Vec<String> = logs_mut()
+fn close_session_failed_events(worker_id: &str) -> Vec<String> {
+    logs_mut()
         .lines()
+        .filter(|line| !line.trim().is_empty())
         .filter(|line| {
-            serde_json::from_str::<Value>(line)
-                .ok()
-                .is_some_and(|entry| {
-                    entry["event"] == CLOSE_SESSION_FAILED_EVENT && entry["worker_id"] == worker_id
-                })
+            let entry: Value =
+                serde_json::from_str(line).expect("captured log line must be valid json");
+            entry["event"] == CLOSE_SESSION_FAILED_EVENT && entry["worker_id"] == worker_id
         })
         .map(str::to_owned)
-        .collect();
+        .collect()
+}
+
+fn assert_no_close_session_failed(worker_id: &str) {
+    let unexpected = close_session_failed_events(worker_id);
     assert!(
         unexpected.is_empty(),
         "unexpected {CLOSE_SESSION_FAILED_EVENT} events: {unexpected:?}"
+    );
+}
+
+fn assert_has_close_session_failed(worker_id: &str) {
+    let matched = close_session_failed_events(worker_id);
+    assert!(
+        !matched.is_empty(),
+        "expected {CLOSE_SESSION_FAILED_EVENT} event for worker {worker_id}"
     );
 }
 
@@ -400,6 +412,7 @@ async fn spec05_a27_b101_unconfirmed_stop_keeps_agent_and_child_alive() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 A28 and B105: close timeout defaults are 10s and a short timeout sends close promptly.
 async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
+    let _log_guard = lock_log_capture().await;
     assert_eq!(ORDERLY_CLOSE_TIMEOUT, EXPECTED_ORDERLY_CLOSE_TIMEOUT);
     assert_eq!(SESSION_CLOSE_TIMEOUT, EXPECTED_ORDERLY_CLOSE_TIMEOUT);
     assert_eq!(
@@ -418,6 +431,8 @@ async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
     save_b105_agent(&rig, &agent_pid_file, &arrived, &never_created).await;
     run_completed_turn(&rig, "thread-b105-open").await;
     let agent_pid = wait_pid_file(&agent_pid_file, FILE_WAIT_TIMEOUT).await;
+    let worker_id = single_worker_id(&rig);
+    logs_mut().clear();
     let WorkerRig {
         home, mut system, ..
     } = rig;
@@ -426,6 +441,7 @@ async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
     system.shutdown().await;
     let elapsed = close_started.elapsed();
     assert!(arrived.is_file(), "session/close was not sent");
+    assert_has_close_session_failed(&worker_id);
     assert!(
         elapsed >= SHORT_CLOSE_LOWER_BOUND,
         "shutdown returned before the short close timeout: {elapsed:?}"
@@ -446,20 +462,24 @@ async fn spec05_a28_b106_orderly_close_skips_session_close_after_agent_exit() {
     let agent_pid_file = rig.home.path.join(AGENT_PID_FILE);
     let request_log = rig.home.path.join(REQUEST_LOG_FILE);
     let pairs = [
-        ("--turn-script", "answer-then-exit".to_string()),
+        ("--turn-script", "end-turn".to_string()),
         ("--request-log", path_text(&request_log)),
         ("--pid-file", path_text(&agent_pid_file)),
     ];
     save_fake_agent(&rig, "cmd-b106", &["--close-session"], &pairs).await;
     run_completed_turn(&rig, "thread-b106-open").await;
     let agent_pid = wait_pid_file(&agent_pid_file, FILE_WAIT_TIMEOUT).await;
+    let guard = FakeAgentCleanupGuard::new(&rig.home.path, vec![agent_pid_file]);
+    kill_matching_process(agent_pid, &guard.program_name, &guard.home_marker);
     assert_process_gone(agent_pid, "b106-agent-before-close");
+    // Idle workers expose no event or status change on agent EOF; wait for the driver pipe read.
+    tokio::time::sleep(PIPE_EOF_SETTLE_DELAY).await;
     let worker_id = single_worker_id(&rig);
     logs_mut().clear();
     let WorkerRig {
         home, mut system, ..
     } = rig;
-    let _guard = FakeAgentCleanupGuard::new(&home.path, vec![agent_pid_file]);
+    let _keep_home = home;
     system.shutdown().await;
     assert_no_close_session_failed(&worker_id);
     assert!(

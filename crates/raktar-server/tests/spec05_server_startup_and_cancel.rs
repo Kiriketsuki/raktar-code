@@ -4,13 +4,19 @@ mod provider_worker_support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::process::{kill_matching_process, wait_process_gone};
+use common::TempHome;
+use common::process::kill_matching_process;
 use provider_worker_support::{
     WorkerRig, agent_settings, args, fake_agent_path, fast_config, log_lines, save_agent,
     start_accepted, start_rig, stop_rig, turn_request, wait_turn_end,
 };
 use raktar_messages::{FailureItem, PermissionMode, TurnStartReply, TurnStartRequest, WorkStyle};
+use raktar_server::command_task::CommandSystem;
+use raktar_server::follow_up_task::FollowUpConfig;
+use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus, ProviderWorkerConfig};
+use raktar_server::state_home;
+use raktar_store::Store;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -23,16 +29,18 @@ const SESSION_ARRIVED_FILE: &str = "session.arrived";
 const SESSION_WAIT_FILE: &str = "session.go";
 const RELEASE_BYTES: &[u8] = b"go";
 const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
+const TAG_STARTUP_TIMEOUT: &str = "startup-timeout";
 const SESSION_LOAD_METHOD: &str = "session/load";
 const SESSION_RESUME_METHOD: &str = "session/resume";
+const LOAD_TIMEOUT_TEXT: &str = "session load";
+const RESUME_TIMEOUT_TEXT: &str = "session resume";
 const EXPECTED_STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
-const STARTUP_LIMIT: Duration = Duration::from_millis(900);
-const STARTUP_STEP_DELAY: Duration = Duration::from_millis(550);
+const STARTUP_LIMIT: Duration = Duration::from_millis(3_000);
+const STARTUP_STEP_DELAY: Duration = Duration::from_millis(1_600);
+const STARTUP_TIMEOUT_MIN: Duration = Duration::from_millis(2_500);
 const CANCELLED_WAIT_MIN: Duration = Duration::from_millis(2_500);
 const FILE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FILE_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
-const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
-const POST_KILL_SETTLE: Duration = Duration::from_millis(100);
 
 struct FakeAgentCleanupGuard {
     program_name: String,
@@ -162,18 +170,18 @@ async fn wait_file_exists(path: &Path, limit: Duration) {
     }
 }
 
-async fn wait_pid_file(path: &Path, limit: Duration) -> u32 {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(pid) = read_pid(path) {
-            return pid;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
-        );
-        tokio::time::sleep(FILE_POLL_INTERVAL).await;
+fn restart_rig(home: TempHome, workspace: PathBuf, config: ProviderWorkerConfig) -> WorkerRig {
+    let identity = load_or_create_environment_identity(&home.path).expect("identity");
+    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
+    let mut system =
+        CommandSystem::start_with_follow_up(store, identity, FollowUpConfig::default())
+            .expect("restart command system");
+    let workers = system.start_provider_workers(config);
+    WorkerRig {
+        home,
+        system,
+        workers,
+        workspace,
     }
 }
 
@@ -233,31 +241,13 @@ async fn run_gated_turn(
     (status, error)
 }
 
-async fn kill_and_wait_agent(home_path: &Path, pid_file: &Path) {
-    let pid = wait_pid_file(pid_file, FILE_WAIT_TIMEOUT).await;
-    let program_name = fake_agent_path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_string();
-    let home_marker = path_text(home_path);
-    kill_matching_process(pid, &program_name, &home_marker);
-    assert!(
-        wait_process_gone(pid, PROCESS_EXIT_TIMEOUT),
-        "agent process {pid} stayed alive"
-    );
-    remove_file(pid_file);
-    tokio::time::sleep(POST_KILL_SETTLE).await;
-}
-
-async fn run_reactivation_startup_case(
+async fn run_first_turn_and_close(
     name: &str,
     command_id: &str,
     thread_id: &str,
     mode_flag: &str,
-    expected_method: &str,
-) {
-    let rig = start_rig(name, startup_config()).await;
+) -> (TempHome, PathBuf, StartupMarkers) {
+    let rig = start_rig(name, fast_config()).await;
     let markers = StartupMarkers::in_home(&rig.home.path);
     let _guard = FakeAgentCleanupGuard::new(&rig.home.path, vec![markers.pid_file.clone()]);
     let agent_args = markers.agent_args(Some(mode_flag));
@@ -279,13 +269,77 @@ async fn run_reactivation_startup_case(
     let (first_status, first_error, _) = wait_turn_end(&mut events, &first_turn_id).await;
     assert_eq!(first_status, ProviderTurnStatus::Completed);
     assert!(first_error.is_none());
-    kill_and_wait_agent(&rig.home.path, &markers.pid_file).await;
+    let WorkerRig {
+        home,
+        mut system,
+        workspace,
+        ..
+    } = rig;
+    system.shutdown().await;
     markers.clear_gates();
+    (home, workspace, markers)
+}
+
+async fn run_reactivation_startup_case(
+    name: &str,
+    command_id: &str,
+    thread_id: &str,
+    mode_flag: &str,
+    expected_method: &str,
+) {
+    let (home, workspace, markers) =
+        run_first_turn_and_close(name, command_id, thread_id, mode_flag).await;
+    let rig = restart_rig(home, workspace, startup_config());
+    let _guard = FakeAgentCleanupGuard::new(&rig.home.path, vec![markers.pid_file.clone()]);
+    let mut events = rig.workers.subscribe();
     let second_request = second_turn_request(thread_id, &rig.workspace);
     let (second_status, second_error) =
         run_gated_turn(&rig, &mut events, &markers, second_request).await;
     assert_eq!(second_status, ProviderTurnStatus::Completed);
     assert!(second_error.is_none());
+    let lines = log_lines(&markers.request_log);
+    assert!(
+        lines.iter().any(|line| line == expected_method),
+        "expected {expected_method} in request log: {lines:?}"
+    );
+    stop_rig(rig).await;
+}
+
+async fn run_reactivation_timeout_case(
+    name: &str,
+    command_id: &str,
+    thread_id: &str,
+    mode_flag: &str,
+    expected_method: &str,
+    expected_text: &str,
+) {
+    let (home, workspace, markers) =
+        run_first_turn_and_close(name, command_id, thread_id, mode_flag).await;
+    write_marker(&markers.handshake_wait_for);
+    let rig = restart_rig(home, workspace, startup_config());
+    let _guard = FakeAgentCleanupGuard::new(&rig.home.path, vec![markers.pid_file.clone()]);
+    let second_request = second_turn_request(thread_id, &rig.workspace);
+    let start_task = spawn_turn_start(&rig, second_request).await;
+    wait_file_exists(&markers.session_arrived, FILE_WAIT_TIMEOUT).await;
+    let started_at = Instant::now();
+    let reply = start_task.await.expect("start turn task");
+    let elapsed = started_at.elapsed();
+    let error = match reply {
+        TurnStartReply::Failed { error } => error,
+        TurnStartReply::Accepted { turn_id, .. } => {
+            panic!("{expected_method} must fail on timeout, accepted {turn_id}")
+        }
+    };
+    assert_eq!(error.tag, TAG_STARTUP_TIMEOUT);
+    assert!(
+        error.message.contains(expected_text),
+        "unexpected timeout message: {}",
+        error.message
+    );
+    assert!(
+        elapsed >= STARTUP_TIMEOUT_MIN,
+        "{expected_method} timed out early after {elapsed:?}"
+    );
     let lines = log_lines(&markers.request_log);
     assert!(
         lines.iter().any(|line| line == expected_method),
@@ -425,6 +479,29 @@ async fn spec05_a22_b81_server_startup_no_shared_limit_on_resume() {
         "thread-a22-b81-resume",
         "--resume-session",
         SESSION_RESUME_METHOD,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Spec 05 A22 and B81. Session load and session resume each fail on their own limit.
+async fn spec05_a22_b81_server_load_and_resume_each_fail_on_own_timeout() {
+    run_reactivation_timeout_case(
+        "spec05-a22-b81-load-timeout",
+        "cmd-a22-b81-load-timeout",
+        "thread-a22-b81-load-timeout",
+        "--load-session",
+        SESSION_LOAD_METHOD,
+        LOAD_TIMEOUT_TEXT,
+    )
+    .await;
+    run_reactivation_timeout_case(
+        "spec05-a22-b81-resume-timeout",
+        "cmd-a22-b81-resume-timeout",
+        "thread-a22-b81-resume-timeout",
+        "--resume-session",
+        SESSION_RESUME_METHOD,
+        RESUME_TIMEOUT_TEXT,
     )
     .await;
 }

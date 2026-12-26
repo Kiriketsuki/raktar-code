@@ -1,0 +1,155 @@
+namespace raktar_git
+
+priv fn Workspace.permits(workspace: Workspace, path: str, resolved: bool) -> bool
+    needs { std.sys.Fs, raktar_paths.NativePaths }
+{
+    let host = std.os.target()
+    for root in workspace.roots {
+        if !raktar_paths.allowed_workspace_root_in(host, root) { continue }
+        if root_contains(root, path, resolved, false) { return true }
+    }
+    if workspace.session is .Local && workspace.start_folder is .Some(start) {
+        return root_contains(start, path, resolved, true)
+    }
+    false
+}
+
+priv fn root_contains(root: str, path: str, resolved: bool, start: bool) -> bool
+    needs { std.sys.Fs, raktar_paths.NativePaths }
+{
+    let host = std.os.target()
+    let inside = raktar_paths.contains_path_in(host, root, path)
+    if !resolved { return inside }
+    if raktar_paths.is_network_path(root) && !inside { return false }
+    let .Ok(real) = try raktar_paths.resolve_path(root, root) else { return false }
+    if !(real.entry is .Some(st) && st.kind is .Dir) { return false }
+    if !start && !raktar_paths.allowed_workspace_root_in(host, real.path) { return false }
+    raktar_paths.contains_path_in(host, real.path, path)
+}
+
+// Check access before exposing any distinction between missing folders and nonrepositories.
+priv fn directory(workspace: Workspace, for_diff: bool) -> Option<str>
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
+{
+    let restricted = for_diff || workspace.session is .Remote
+    let folder = workspace.folder
+    if restricted {
+        let local_start = workspace.session is .Local && workspace.start_folder.is_some()
+        if workspace.roots.is_empty() && !local_start { fail .FolderNotAllowed }
+        if raktar_paths.is_network_path(folder) && !workspace.permits(folder, false) { fail .FolderNotAllowed }
+    }
+    let .Ok(real) = try raktar_paths.resolve_path(folder, folder) else {
+        if restricted { fail .FolderNotAllowed }
+        fail .GitError
+    }
+    if restricted && !workspace.permits(real.path, true) { fail .FolderNotAllowed }
+    if real.entry is .Some(st) && st.kind is .Dir { .Some(real.path.clone()) } else { .None }
+}
+
+priv struct Name {
+    path: str,
+    resolved: str,
+    entry: Option<std.sys.Stat>,
+    match_case: bool,
+}
+
+priv fn absolute(path: str) -> bool {
+    if std.os.target() is .Windows {
+        return std.path.is_fully_qualified_win(path) || path.starts_with("\\") || path.starts_with("/")
+    }
+    path.starts_with("/")
+}
+
+priv fn full_name(root: str, name: str) -> str fails { ReadError } {
+    let flavor = std.path.host_flavor()
+    if name.is_empty() || name.contains("\0") { fail .PathOutsideRepository }
+    if absolute(name) {
+        if std.os.target() is .Windows && !std.path.is_fully_qualified_win(name) {
+            let prefix = std.path.parse_win_prefix(root)
+            let drive = root[0..prefix.prefix_end].clone()
+            drive.push(name)
+            return std.path.normalize_in(flavor, drive)
+        }
+        return std.path.normalize_in(flavor, name)
+    }
+    let full = std.path.normalize_in(flavor, std.path.join_in(flavor, root, name))
+    if !raktar_paths.contains_path_in(std.os.target(), root, full) { fail .PathOutsideRepository }
+    full
+}
+
+priv fn resolve_name(workspace: Workspace, root: str, name: str) -> raktar_paths.ResolvedPath
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
+{
+    if workspace.session is .Remote {
+        return try {
+            raktar_paths.resolve_confined(workspace.folder, root, name, workspace.roots)?
+        } catch {
+            raktar_paths.PathError.FolderNotAllowed => fail ReadError.FolderNotAllowed,
+            raktar_paths.PathError.PathOutsideRepository => fail ReadError.PathOutsideRepository,
+            _ => fail ReadError.PathOutsideFolder,
+        }
+    }
+    let full = full_name(root, name)?
+    let .Ok(real) = try raktar_paths.resolve_path(workspace.folder, full) else { fail .PathOutsideRepository }
+    if absolute(name) && !raktar_paths.contains_path_in(std.os.target(), root, real.path) {
+        fail .PathOutsideRepository
+    }
+    real
+}
+
+priv fn git_name(workspace: Workspace, root: str, input: str) -> Name
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
+{
+    let real = resolve_name(workspace, root, input)?
+    // Git compares a relative symlink itself. An absolute name identifies its resolved target.
+    let full = if absolute(input) { real.path.clone() } else { full_name(root, input)? }
+    let relative = std.path.relative_in(std.path.host_flavor(), root, full)
+    let path = if std.os.target() is .Windows { relative.replace("\\", "/") } else { relative }
+    let entry = if absolute(input) { real.entry } else { literal_entry(full)? }
+    let missing_absolute = std.os.target() is .Windows && absolute(input) && entry.is_none()
+    Name { path, resolved: real.path, entry, match_case: !missing_absolute }
+}
+
+priv fn literal_entry(full: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { ReadError } {
+    match try std.sys.Fs.lstat(full) {
+        .Ok(st) => .Some(st),
+        .Err(error) => if error.kind is .NotFound { .None } else { fail .GitError },
+    }
+}
+
+priv struct Names {
+    current: Name,
+    previous: Option<Name> = .None,
+}
+
+priv fn diff_names(workspace: Workspace, root: str, request: DiffRequest) -> Names
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
+{
+    let current = try git_name(workspace, root, request.file_path)
+    let .Some(old) = request.previous_path else { return Names { current: current? } }
+    if current is .Err(.PathOutsideFolder) { fail .PathOutsideFolder }
+    let previous = git_name(workspace, root, old)?
+    let file = current?
+    if previous.path == file.path { return Names { current: file } }
+    Names { current: file, previous: .Some(previous) }
+}
+
+priv fn same_entry(first: Name, next: Name) -> bool {
+    if first.path != next.path || first.resolved != next.resolved { return false }
+    let .Some(a) = first.entry else { return next.entry.is_none() }
+    let .Some(b) = next.entry else { return false }
+    a.kind == b.kind && a.dev == b.dev && a.inode == b.inode && a.inode_hi == b.inode_hi
+        && a.len == b.len && a.modified.ns == b.modified.ns
+}
+
+priv fn recheck(workspace: Workspace, root: str, request: DiffRequest, original: Names)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
+{
+    if workspace.session is .Local { return }
+    let now = diff_names(workspace, root, request)?
+    if !same_entry(original.current, now.current) { fail .GitError }
+    if original.previous is .Some(old) {
+        let .Some(previous) = now.previous else { fail .GitError }
+        if !same_entry(old, previous) { fail .GitError }
+    }
+}

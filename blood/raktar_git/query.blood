@@ -1,0 +1,166 @@
+namespace raktar_git
+
+priv const TIMEOUT_NS: u64 = 30_000_000_000
+priv const IDLE_NS: u64 = 1_000_000
+priv const SHORT_BYTES: u64 = 1_000_000
+priv const LIST_BYTES: u64 = 16_777_216
+priv const PATCH_BYTES: u64 = 1_048_576
+
+pub struct Git {
+    priv executable: str,
+    priv timeout_ns: u64 = TIMEOUT_NS,
+}
+
+pub fn Git.system() -> Git { Git { executable: "git" } }
+
+/// Supply a trusted executable at the host boundary.
+pub fn Git.at(executable: str) -> Git { Git { executable: executable.clone() } }
+
+@derive(Copy, Eq)
+priv enum Query { Short, Status, StateCounts, DiffCounts, Untracked, Patch }
+
+priv fn Query.limit(kind: Query) -> u64 {
+    match kind {
+        .Short => SHORT_BYTES,
+        .Patch => PATCH_BYTES,
+        .Status | .StateCounts | .DiffCounts | .Untracked => LIST_BYTES,
+    }
+}
+
+priv struct Reply {
+    code: u32,
+    output: str,
+    error: str,
+    truncated: bool,
+}
+
+priv fn locate(git: Git) -> Option<Git> needs { std.sys.Fs, std.sys.Env } fails { ReadError } {
+    if git.executable.contains("\0") || git.executable.trim().is_empty() { fail .GitError }
+    let .Some(program) = std.sys.which(git.executable, .BinaryOnly) else { return .None }
+    .Some(Git { executable: program, timeout_ns: git.timeout_ns })
+}
+
+priv fn Git.command(git: Git, folder: str, args: [str]) -> raktar_host.SpawnSpec {
+    let spec = raktar_host.SpawnSpec {
+        program: git.executable.clone(),
+        working_folder: folder.clone(),
+        timeout_ns: .Some(git.timeout_ns),
+        environment: [
+            raktar_host.Variable { name: "GIT_OPTIONAL_LOCKS", value: "0" },
+            raktar_host.Variable { name: "LC_ALL", value: "C" },
+        ],
+        remove_environment: [
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_PREFIX",
+            "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_EXTERNAL_DIFF",
+            "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ],
+    }
+    // Tracked diffs carry an explicit literal pathspec for each name.
+    if args.is_empty() || args[0] != "diff" { spec.arguments.push("--literal-pathspecs") }
+    for arg in ["--no-pager", "-c", "core.fsmonitor=false",
+        "-c", "safe.bareRepository=explicit", "-c", "diff.autoRefreshIndex=false",
+        "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+        "-c", "diff.suppressBlankEmpty=false", "-c", "diff.submodule=short", "-c", "diff.renames=true"] {
+        spec.arguments.push(arg.clone())
+    }
+    for arg in args { spec.arguments.push(arg.clone()) }
+    spec
+}
+
+priv struct Pipe {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    closed: bool = false,
+    truncated: bool = false,
+}
+
+priv fn Pipe.poll(mut pipe: Pipe, mut child: raktar_host.Child, stream: raktar_host.PipeStream, kind: Query) -> bool
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, ReadError }
+{
+    if pipe.closed { return false }
+    let .Some(n) = child.read_chunk_within(stream, mut pipe.bytes, 0)? else { return false }
+    if n == 0 { pipe.closed = true }
+    if pipe.bytes.len() > kind.limit() {
+        if !(kind is .Patch) { fail ReadError.GitError }
+        pipe.bytes.truncate(PATCH_BYTES)
+        pipe.truncated = true
+    }
+    true
+}
+
+priv fn Pipe.text(mut pipe: Pipe, kind: Query) -> str {
+    let bytes = pipe.bytes.view_of()
+    let end = bytes.len
+    if pipe.truncated {
+        // Only remove an incomplete final UTF-8 scalar. Keep a complete scalar at the limit.
+        let start = end - 1
+        while start > 0 && (bytes[start] & 0xc0) == 0x80 { start -= 1 }
+        let lead = bytes[start]
+        let width = if lead >= 0xf0 { 4u64 } else if lead >= 0xe0 { 3u64 } else if lead >= 0xc0 { 2u64 } else { 1u64 }
+        if end - start < width { end = start }
+    }
+    let text = std.text.from_utf8_lossy(bytes[0..end])
+    // A replacement character for an invalid byte can increase the encoded length.
+    if kind is .Patch && text.len > PATCH_BYTES {
+        let cut = PATCH_BYTES
+        while !std.text.is_char_boundary(text, cut) { cut -= 1 }
+        pipe.truncated = true
+        return text[0..cut].clone()
+    }
+    text
+}
+
+priv fn capture(mut child: raktar_host.Child, kind: Query, end: raktar_host.Deadline) -> Reply
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, ReadError }
+{
+    child.close_stdin()?
+    let output = Pipe {}
+    let error = Pipe {}
+    loop {
+        if end.is_expired() { fail ReadError.GitError }
+        let stdout = output.poll(mut child, .Stdout, kind)?
+        let stderr = error.poll(mut child, .Stderr, kind)?
+        if output.closed && error.closed && child.try_wait()? is .Some(status) {
+            let .Code(code) = status else { fail ReadError.GitError }
+            let text = output.text(kind)
+            return Reply { code, output: text, error: error.text(kind), truncated: output.truncated }
+        }
+        if !stdout && !stderr { raktar_host.sleep_ns(std.num.min(IDLE_NS, end.remaining_ns())) }
+    }
+}
+
+priv service GitProcess {
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child from {}
+        fails { raktar_host.HostError, std.sys.IoError };
+}
+
+priv layer SystemGit: GitProcess needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        raktar_host.spawn(spec)?
+    }
+}
+
+priv fn run(move spec: raktar_host.SpawnSpec, kind: Query) -> Reply
+    needs { GitHost }
+    fails { raktar_host.HostError, std.sys.IoError, ReadError }
+{
+    let end = raktar_host.Deadline.after(spec.timeout_ns ?? TIMEOUT_NS)
+    let child = GitProcess.launch(move spec)?
+    defer child.dispose()?
+    try { capture(mut child, kind, end)? } catch {
+        e => {
+            child.stop_until(raktar_host.Deadline.after(0))?
+            fail e
+        },
+    }
+}
+
+priv fn query(git: Git, folder: str, args: [str], kind: Query) -> Reply
+    needs { GitHost } fails { ReadError }
+{
+    try { run(git.command(folder, args), kind)? } catch { _ => fail ReadError.GitError }
+}

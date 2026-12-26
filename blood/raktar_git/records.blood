@@ -1,0 +1,83 @@
+namespace raktar_git
+
+priv struct StatRecord {
+    file: ChangedFile,
+    previous: Option<str> = .None,
+}
+
+// A Git name may contain tabs, quotes and newlines. Only NUL terminates the name.
+priv fn field(text: str, mut at: u64, delimiter: u8) -> str fails { ReadError } {
+    let end = std.text.find_byte_in(text, at, text.len, delimiter)
+    if end == text.len || end == at { fail .GitError }
+    let part = text[at..end].clone()
+    at = end + 1
+    part
+}
+
+priv fn next_stat(text: str, mut at: u64) -> StatRecord fails { ReadError } {
+    let plus = field(text, mut at, '\t')?
+    let minus = field(text, mut at, '\t')?
+    let binary = plus == "-" && minus == "-"
+    let added = if binary { 0u64 } else { std.num.parse_u64(plus) ?? { fail ReadError.GitError } }
+    let removed = if binary { 0u64 } else { std.num.parse_u64(minus) ?? { fail ReadError.GitError } }
+    let previous: Option<str> = .None
+    if at < text.len && text.byte(at) == 0 {
+        at += 1
+        previous = .Some(field(text, mut at, 0)?)
+    }
+    let path = field(text, mut at, 0)?
+    StatRecord { file: ChangedFile { path, added_lines: added, removed_lines: removed }, previous }
+}
+
+priv fn status_byte(code: u8) -> bool {
+    match code {
+        ' ' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' => true,
+        _ => false,
+    }
+}
+
+priv fn status_files(text: str) -> Vec<ChangedFile> fails { ReadError } {
+    let at = 0u64
+    let files: Vec<ChangedFile> = []
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    while at < text.len {
+        if text.len - at < 4 || text.byte(at + 2) != ' ' { fail .GitError }
+        let index = text.byte(at)
+        let work = text.byte(at + 1)
+        if index == ' ' && work == ' ' { fail .GitError }
+        if !(index == '?' && work == '?') && (!status_byte(index) || !status_byte(work)) { fail .GitError }
+        at += 3
+        let path = field(text, mut at, 0)?
+        if index == 'R' || index == 'C' || work == 'R' || work == 'C' {
+            let _ = field(text, mut at, 0)?
+        }
+        if seen.lookup_str(path).is_some() { continue }
+        seen.insert(path.clone(), true)
+        files.push(ChangedFile { path })
+    }
+    files
+}
+
+priv fn total(current: u64, count: u64) -> u64 fails { ReadError } {
+    let next = current.saturating_add(count)
+    if next - current != count { fail .GitError }
+    next
+}
+
+priv fn apply_counts(mut state: RepositoryState, text: str) fails { ReadError } {
+    let positions: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..state.changed_files.len() { positions.insert(state.changed_files[i].path.clone(), i) }
+    let at = 0u64
+    while at < text.len {
+        let stat = next_stat(text, mut at)?
+        let .Some(i) = positions.lookup_str(stat.file.path) else { continue }
+        state.changed_files[i].added_lines = stat.file.added_lines
+        state.changed_files[i].removed_lines = stat.file.removed_lines
+    }
+    for file in state.changed_files {
+        state.added_lines = total(state.added_lines, file.added_lines)?
+        state.removed_lines = total(state.removed_lines, file.removed_lines)?
+    }
+    state.changed_files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    state.has_working_tree_changes = !state.changed_files.is_empty()
+}

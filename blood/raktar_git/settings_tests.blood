@@ -1,0 +1,133 @@
+namespace raktar_git
+
+priv fn setting(folder: str, key: str, value: str)
+    needs { GitHost } fails { std.sys.IoError, raktar_host.HostError }
+{
+    let _ = fixture(folder, ["config", key.clone(), value.clone()])?
+}
+
+test "reads disable external helpers but still use clean filters" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join(".gitattributes")?, "doc diff=marked filter=marked\n")?
+        std.sys.write_text(dir.join("doc")?, "original\n")?
+        commit_all(root)?
+        setting(root, "diff.external", "echo external > .git/external")?
+        setting(root, "diff.marked.command", "echo command > .git/command")?
+        setting(root, "diff.marked.textconv", "echo textconv > .git/textconv")?
+        setting(root, "core.fsmonitor", "echo monitor > .git/monitor")?
+        setting(root, "filter.marked.clean", "echo ran > .git/filter && cat")?
+        std.sys.write_text(dir.join("doc")?, "new text\n")?
+        let workspace = project(root)
+        let state = Git.system().repository_state(workspace)?
+        assert state.added_lines == 1 && state.removed_lines == 1
+        assert std.sys.Fs.exists(dir.join(".git/filter")?)?
+        std.sys.Fs.remove(dir.join(".git/filter")?)?
+        let result = Git.system().file_diff(workspace, diff("doc"))?
+        assert result.patch.contains("+new text\n")
+        assert std.sys.Fs.exists(dir.join(".git/filter")?)?
+        for name in ["external", "command", "textconv", "monitor"] {
+            assert !std.sys.Fs.exists(dir.join(".git/$name")?)?
+        }
+    }
+}
+
+test "patch formatting overrides repository settings and keeps blank context" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        std.sys.write_text(dir.join("doc")?, "top\n\nbefore\n")?
+        commit_all(root)?
+        setting(root, "color.ui", "always")?
+        setting(root, "diff.noprefix", "true")?
+        setting(root, "diff.mnemonicPrefix", "true")?
+        setting(root, "diff.suppressBlankEmpty", "true")?
+        setting(root, "diff.submodule", "log")?
+        std.sys.write_text(dir.join("doc")?, "top\n\nafter\n")?
+        let result = Git.system().file_diff(project(root), diff("doc"))?
+        assert result.patch.starts_with("diff --git a/doc b/doc\n")
+        assert result.patch.contains("--- a/doc\n+++ b/doc\n@@ ")
+        assert result.patch.contains(" top\n \n-before\n+after\n")
+        assert !result.patch.contains("\x1b")
+    }
+}
+
+test "the short submodule patch overrides log display" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        let sub = dir.join("module")?
+        std.sys.Fs.create_dir(sub)?
+        init_repo(root)?
+        init_repo(sub)?
+        std.sys.write_text(dir.join("module/file")?, "first\n")?
+        commit_all(sub)?
+        std.sys.write_text(dir.join(".gitmodules")?, "[submodule \"module\"]\n\tpath = module\n\turl = ../module\n")?
+        commit_all(root)?
+        setting(root, "diff.submodule", "log")?
+        std.sys.write_text(dir.join("module/file")?, "second\n")?
+        commit_all(sub)?
+        let result = Git.system().file_diff(project(root), diff("module"))?
+        assert result.patch.contains("-Subproject commit ") && result.patch.contains("+Subproject commit ")
+        assert result.file_change == .Some(FileChange { path: "module", change_kind: .Changed, added_lines: 1, removed_lines: 1 })
+    }
+}
+
+test "a nested bare repository cannot supply the work tree" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let folder = dir.join("nested")?
+        let _ = fixture(dir.path(), ["init", "--bare", "-q", "nested"])?
+        let workspace = project(folder)
+        assert_outside(Git.system().repository_state(workspace)?)
+        assert_empty(Git.system().file_diff(workspace, diff("config"))?)
+    }
+}
+
+test "a staged mode change is visible without any changed lines" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        setting(dir.path(), "core.filemode", "false")?
+        std.sys.write_text(dir.join("mode")?, "same\n")?
+        commit_all(dir.path())?
+        let _ = fixture(dir.path(), ["update-index", "--chmod=+x", "mode"])?
+        let workspace = project(dir.path())
+        let state = Git.system().repository_state(workspace)?
+        assert state.changed_files.len() == 1 && state.changed_files[0] == ChangedFile { path: "mode" }
+        assert state.has_working_tree_changes && state.added_lines == 0 && state.removed_lines == 0
+        let result = Git.system().file_diff(workspace, diff("mode"))?
+        assert result.file_change == .Some(FileChange { path: "mode", change_kind: .Changed })
+        assert result.patch.contains("new mode 100755") && !result.patch.contains("@@")
+    }
+}
+
+test "inherited repository selection cannot redirect either read" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let first = dir.join("first")?
+        let second = dir.join("second")?
+        std.sys.Fs.create_dir(first)?
+        std.sys.Fs.create_dir(second)?
+        init_repo(first)?
+        init_repo(second)?
+        std.sys.write_text(dir.join("first/doc")?, "first only\n")?
+        std.sys.write_text(dir.join("second/other")?, "second only\n")?
+        let vars = std.sys.EnvPatch.new().set("GIT_DIR", dir.join("second/.git")?)?.set("GIT_WORK_TREE", second)?
+        provide { std.sys.Env.Overlay(move vars) } {
+            let state = Git.system().repository_state(project(first))?
+            assert state.changed_files.len() == 1 && state.changed_files[0].path == "doc"
+            assert Git.system().file_diff(project(first), diff("doc"))?.patch.contains("+first only")
+        }
+    }
+}

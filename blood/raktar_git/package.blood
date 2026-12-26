@@ -1,0 +1,11 @@
+Package {
+    name: "raktar_git"
+    version: "0.1.0"
+    caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler]
+    test_caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "raktar_paths", caps: [.Fs], allow_ffi: true }
+        Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

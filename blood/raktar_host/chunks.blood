@@ -1,0 +1,63 @@
+namespace raktar_host
+
+@derive(Copy, Eq)
+pub enum PipeStream { Stdout, Stderr }
+
+priv fn chunk_once(mut child: Child, stream: PipeStream, mut out: std.bytes.Bytes, ns: u64) -> u64
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if std.os.target() is .Windows {
+        let pipe = if stream is .Stdout { child.win.output } else { child.win.error }
+        return read_windows_pipe(pipe, mut out, ns)?
+    }
+    if stream is .Stdout {
+        std.sys.IoChild.read_stdout_within(mut child.unix[0], mut out, ns)?
+    } else {
+        std.sys.IoChild.read_stderr_within(mut child.unix[0], mut out, ns)?
+    }
+}
+
+// A previous wait or line read can leave unconsumed bytes in the frame buffer.
+priv fn take_pending(mut lines: Lines, mut out: std.bytes.Bytes) -> u64 {
+    let size = lines.bytes.len()
+    let count = size - lines.first
+    if count > 0 {
+        out.push_bytes(lines.bytes.view_range(lines.first, size))
+        lines.bytes.clear()
+        lines.first = 0
+        lines.scanned = 0
+        lines.tail = 0
+    }
+    count
+}
+
+/// Append raw bytes from one pipe. None means idle and Some(0) means EOF.
+/// Poll both streams with zero wait to keep the other pipe from blocking the child.
+pub fn Child.read_chunk_within(mut child: Child, stream: PipeStream, mut out: std.bytes.Bytes, timeout_ns: u64)
+    -> Option<u64> needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError }
+{
+    let request = Deadline.after(timeout_ns)
+    loop {
+        let _ = child.try_wait()?
+        if stream is .Stdout {
+            let pending = take_pending(mut child.lines, mut out)
+            if pending > 0 { return .Some(pending) }
+            if child.stdout_closed { return .Some(0) }
+        } else if child.stderr_closed {
+            return .Some(0)
+        }
+        if child.drain is .Some(end) && end.is_expired() { break }
+        let budget = read_budget(child, request)
+        match try chunk_once(mut child, stream, mut out, budget) {
+            .Ok(0) => break,
+            .Ok(n) => return .Some(n),
+            .Err(error) => {
+                if !(error.kind is .TimedOut) { fail error.clone() }
+                if request.is_expired() { return .None }
+            },
+        }
+    }
+    if stream is .Stdout { child.stdout_closed = true } else { child.stderr_closed = true }
+    .Some(0)
+}

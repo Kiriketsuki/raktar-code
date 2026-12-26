@@ -1,0 +1,27 @@
+namespace raktar_git
+
+/// The server checks state-read before it requests repository metadata.
+pub fn Git.repository_state(git: Git, workspace: Workspace) -> RepositoryState
+    needs { GitHost } fails { ReadError }
+{
+    let .Some(folder) = directory(workspace, false)? else { return RepositoryState {} }
+    let .Some(program) = locate(git)? else { fail .GitError }
+    let .Some(root) = repository_root(program, folder)? else { return RepositoryState {} }
+    check_index(program, root)?
+    let branch = current_branch(program, root)?
+    let base = comparison_base(program, root)?
+    let mode = untracked_mode(program, root)?
+    let list = query(program, root, ["status", "--porcelain=v1", "-z", "--renames", mode], .Status)?
+    require_success(list)?
+    let state = RepositoryState {
+        is_repository: true,
+        repository_root: .Some(root.clone()),
+        branch_name: branch,
+        changed_files: status_files(list.output)?,
+    }
+    let args = ["diff-index", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", base, "--"]
+    let counts = query(program, root, args, .StateCounts)?
+    require_success(counts)?
+    apply_counts(mut state, counts.output)?
+    state
+}

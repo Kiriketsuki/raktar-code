@@ -2,6 +2,12 @@ namespace raktar_tool_keys
 
 pub enum Holder { Unclaimed, Worker(str), Claim(str) }
 
+@derive(Copy)
+pub struct WorkerStart {
+    claim_id: view str,
+    worker_id: view str,
+}
+
 priv struct Holders {
     workers: Set<str>,
     claims: Set<str>,
@@ -24,44 +30,76 @@ priv fn track(mut holders: Holders, holder: Holder) {
     }
 }
 
-priv fn attach(mut store: CredentialStore, thread_id: str, holder: Holder) -> bool {
-    if !valid_holder(holder) { return false }
-    let .Some(index) = store.threads.index_of_str_opt(thread_id) else { return false }
+@derive(Copy, Eq, Show)
+pub enum LeaseError { StaleCredential, ExpiredCredential, InvalidHolder, MissingClaim, WorkerInUse }
+
+priv fn bound_session(store: CredentialStore, thread_id: str, credential_id: str) -> Option<u64> {
+    let index = store.threads.index_of_str_opt(thread_id)?
+    if store.threads.values_view()[index].record.credential_id != credential_id { return .None }
+    .Some(index)
+}
+
+priv fn live_session(
+    mut store: CredentialStore, thread_id: str, credential_id: str, now: ClockReading,
+) -> u64 fails { LeaseError } {
+    // A delayed start must not apply its clock reading to a replacement credential.
+    let .Some(index) = bound_session(store, thread_id, credential_id) else { fail .StaleCredential }
+    if !check_live(mut store, index, now) { fail .ExpiredCredential }
+    index
+}
+
+pub fn CredentialStore.promote_claim_to_worker(
+    mut store: CredentialStore, thread_id: str, credential_id: str, now: ClockReading, start: WorkerStart,
+) fails { LeaseError } {
+    if blank(start.claim_id) || blank(start.worker_id) { fail .InvalidHolder }
+    let index = live_session(mut store, thread_id, credential_id, now)?
     let sessions = store.threads.values_view_mut()
-    let record = store.records.values_view()[sessions[index].record_index]
-    if record.state != .Live { return false }
-    track(mut sessions[index].holders, holder)
+    if !sessions[index].holders.claims.contains(start.claim_id) { fail .MissingClaim }
+    // Insert before removing the claim so a worker ID conflict leaves the claim intact.
+    if !sessions[index].holders.workers.insert(start.worker_id.to_owned()) { fail .WorkerInUse }
+    let _ = sessions[index].holders.claims.remove(start.claim_id)
+}
+
+pub fn CredentialStore.claim_for_start(
+    mut store: CredentialStore, thread_id: str, credential_id: str, claim_id: str, now: ClockReading,
+) -> bool {
+    if blank(claim_id) { return false }
+    let .Ok(index) = try live_session(mut store, thread_id, credential_id, now) else { return false }
+    let sessions = store.threads.values_view_mut()
+    let _ = sessions[index].holders.claims.insert(claim_id.clone())
     true
 }
 
-priv fn release(mut store: CredentialStore, thread_id: str, holder: Holder) -> bool {
-    let .Some(index) = store.threads.index_of_str_opt(thread_id) else { return false }
+pub fn CredentialStore.attach_worker(
+    mut store: CredentialStore, thread_id: str, credential_id: str, worker_id: str, now: ClockReading,
+) -> bool {
+    if blank(worker_id) { return false }
+    let .Ok(index) = try live_session(mut store, thread_id, credential_id, now) else { return false }
     let sessions = store.threads.values_view_mut()
-    let removed = match holder {
-        .Worker(id) => sessions[index].holders.workers.remove(id),
-        .Claim(id) => sessions[index].holders.claims.remove(id),
-        .Unclaimed => false,
-    }
-    if !removed { return false }
-    let empty = sessions[index].holders.workers.is_empty() && sessions[index].holders.claims.is_empty()
-    if empty {
-        return store.revoke_thread(thread_id)
-    }
+    let _ = sessions[index].holders.workers.insert(worker_id.clone())
     true
 }
 
-pub fn CredentialStore.claim_for_start(mut store: CredentialStore, thread_id: str, claim_id: str) -> bool {
-    attach(mut store, thread_id, .Claim(claim_id.clone()))
+priv fn release_if_last(mut store: CredentialStore, thread_id: str, index: u64) -> bool {
+    let holders = store.threads.values_view()[index].holders
+    if !holders.workers.is_empty() || !holders.claims.is_empty() { return true }
+    store.revoke_thread(thread_id) is .Some(_)
 }
 
-pub fn CredentialStore.release_claim(mut store: CredentialStore, thread_id: str, claim_id: str) -> bool {
-    release(mut store, thread_id, .Claim(claim_id.clone()))
+pub fn CredentialStore.release_claim(
+    mut store: CredentialStore, thread_id: str, credential_id: str, claim_id: str,
+) -> bool {
+    let .Some(index) = bound_session(store, thread_id, credential_id) else { return false }
+    let sessions = store.threads.values_view_mut()
+    if !sessions[index].holders.claims.remove(claim_id) { return false }
+    release_if_last(mut store, thread_id, index)
 }
 
-pub fn CredentialStore.attach_worker(mut store: CredentialStore, thread_id: str, worker_id: str) -> bool {
-    attach(mut store, thread_id, .Worker(worker_id.clone()))
-}
-
-pub fn CredentialStore.release_worker(mut store: CredentialStore, thread_id: str, worker_id: str) -> bool {
-    release(mut store, thread_id, .Worker(worker_id.clone()))
+pub fn CredentialStore.release_worker(
+    mut store: CredentialStore, thread_id: str, credential_id: str, worker_id: str,
+) -> bool {
+    let .Some(index) = bound_session(store, thread_id, credential_id) else { return false }
+    let sessions = store.threads.values_view_mut()
+    if !sessions[index].holders.workers.remove(worker_id) { return false }
+    release_if_last(mut store, thread_id, index)
 }

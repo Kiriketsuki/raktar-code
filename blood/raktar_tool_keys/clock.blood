@@ -18,11 +18,9 @@ priv fn idle(last: ClockReading, now: ClockReading) -> bool {
 
 priv fn check_live(mut store: CredentialStore, index: u64, now: ClockReading) -> bool {
     let sessions = store.threads.values_view_mut()
-    let records = store.records.values_view_mut()
-    let key = sessions[index].record_index
-    if records[key].state != .Live { return false }
-    if !idle(records[key].last_live, now) { return true }
-    records[key].state = .Expired
+    if sessions[index].record.state != .Live { return false }
+    if !idle(sessions[index].record.last_live, now) { return true }
+    sessions[index].record.state = .Expired
     std.text.zeroize(mut sessions[index].secret)
     false
 }
@@ -30,8 +28,7 @@ priv fn check_live(mut store: CredentialStore, index: u64, now: ClockReading) ->
 pub fn CredentialStore.expire_idle(mut store: CredentialStore, now: ClockReading) -> u64 {
     let expired: u64 = 0
     for index in 0..store.threads.len() {
-        let key = store.threads.values_view()[index].record_index
-        let live = store.records.values_view()[key].state == .Live
+        let live = store.threads.values_view()[index].record.state == .Live
         if live && !check_live(mut store, index, now) { expired += 1 }
     }
     expired
@@ -39,9 +36,8 @@ pub fn CredentialStore.expire_idle(mut store: CredentialStore, now: ClockReading
 
 priv fn refresh(mut store: CredentialStore, index: u64, now: ClockReading) -> bool {
     if !check_live(mut store, index, now) { return false }
-    let key = store.threads.values_view()[index].record_index
-    let records = store.records.values_view_mut()
-    records[key].last_live = now
+    let sessions = store.threads.values_view_mut()
+    sessions[index].record.last_live = now
     true
 }
 

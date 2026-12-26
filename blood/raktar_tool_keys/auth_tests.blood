@@ -11,7 +11,8 @@ test "Bearer matches an ASCII scheme without changing the presented text" {
 }
 
 test "missing empty and malformed headers have no presented value" {
-    for header in ["", " ", "Basic x", "Bear x", "Bearer", "Bearer ", "Bearer  x", " Bearer x",
+    for header in ["", " ", "Basic x", "Bear x", "Bearer", "Bearer ", "Bearer    ", " Bearer x",
+                   "Bearer  \tx", "Bearer   x ", "Bearer  x y", "Bearer  =", "Bearer   =x",
                    "Bearer x ", "Bearer x y", "Bearer\tx", "Bearer x\t", "Bearer \rx", "Bearer x\ny",
                    "Bearer x\r\n", "Bearer x,y", "Bearer =x", "Bearer x=x", "Bearer xé",
                    "Bearér x", "BearerX x", "Bearer x\tBearer y"] {
@@ -19,6 +20,35 @@ test "missing empty and malformed headers have no presented value" {
     }
     let space = std.text.from_scalar(0xa0)
     assert parse_bearer_header("Bearer x${space}y") is .MissingOrMalformed
+    assert parse_bearer_header("Bearer  ${space}x") is .MissingOrMalformed
+}
+
+test "multiple ASCII spaces after the scheme preserve a valid credential" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let id = issue(mut store)?
+        let secret = request_secret(mut store, id, at(0))?
+        defer std.text.zeroize(mut secret)
+        let header = "bEaReR  ${secret}"
+        defer std.text.zeroize(mut header)
+        let .Presented(value) = parse_bearer_header(header) else { fail FixtureError.NoSecret }
+        assert raktar_crypto.ct_eq_fixed(value, secret)
+        assert store.authenticate(ENV, value, at(HOUR))?.credential_id == id
+        assert snapshot(mut store, id, at(HOUR))?.last_live == at(HOUR)
+    }
+}
+
+test "multiple ASCII spaces before a wrong token still present it for authentication" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let id = issue(mut store)?
+        let .Presented(value) = parse_bearer_header("Bearer     wrong") else { fail FixtureError.NoSecret }
+        assert raktar_crypto.ct_eq_fixed(value, "wrong")
+        assert (try store.authenticate(ENV, value, at(HOUR))) is .Err(.InvalidCredential)
+        assert snapshot(mut store, id, at(HOUR))?.last_live == at(0)
+    }
 }
 
 test "a successful request renews only its own record before the tool runs" {
@@ -98,9 +128,9 @@ test "expired and revoked requests stay invalid even after a clock rollback" {
         assert (try store.authenticate(ENV, secret, at(DAY))) is .Err(.InvalidCredential)
         assert (try store.authenticate(ENV, secret, at(1))) is .Err(.InvalidCredential)
         assert store.state(id, at(1)) is .Some(.Expired)
-        assert store.revoke_credential(id)
+        assert store.revoke_credential(id) is .Some(ended) && ended.state == .Revoked
         assert (try store.authenticate(ENV, secret, at(1))) is .Err(.InvalidCredential)
-        assert store.state(id, at(1)) is .Some(.Revoked)
+        assert store.state(id, at(1)) is .None
     }
 }
 

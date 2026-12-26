@@ -1,5 +1,61 @@
 namespace raktar_tool_keys
 
+test "a late start cannot keep a replacement alive after a provider change" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("first"))?
+        let next = store.issue_or_reuse(ENV, THREAD, "other", at(1), .Worker("real"))?
+        assert old.credential_id != next.credential_id
+        let stale = try store.promote_claim_to_worker(THREAD, old.credential_id, at(1), claim_id: "first", worker_id: "late")
+        assert stale is .Err(.StaleCredential)
+        assert !store.attach_worker(THREAD, old.credential_id, "late", at(1))
+        assert !store.claim_for_start(THREAD, old.credential_id, "delayed", at(1))
+        assert !store.release_claim(THREAD, old.credential_id, "first")
+        assert !store.release_worker(THREAD, old.credential_id, "real")
+        assert store.injection_secret(next.credential_id, at(1)) is .Some(_)
+        assert store.release_worker(THREAD, next.credential_id, "real")
+        assert store.injection_secret(next.credential_id, at(2)) is .None
+    }
+}
+
+test "a late start cannot keep a replacement alive after same provider idle expiry" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("first"))?
+        let next = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(DAY), .Claim("real"))?
+        assert old.credential_id != next.credential_id
+        let stale = try store.promote_claim_to_worker(THREAD, old.credential_id, at(DAY), claim_id: "first", worker_id: "late")
+        assert stale is .Err(.StaleCredential)
+        assert !store.attach_worker(THREAD, old.credential_id, "late", at(DAY))
+        assert !store.release_claim(THREAD, old.credential_id, "first")
+        assert !store.release_claim(THREAD, old.credential_id, "real")
+        assert store.injection_secret(next.credential_id, at(DAY)) is .Some(_)
+        assert store.release_claim(THREAD, next.credential_id, "real")
+        assert store.injection_secret(next.credential_id, at(DAY)) is .None
+    }
+}
+
+test "repeated issue and release cycles retain no records or valid secrets" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        for i in 0..512 {
+            let now = at(i.to_i64())
+            let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, now, .Worker("worker"))?
+            let secret = request_secret(mut store, key.credential_id, now)?
+            defer std.text.zeroize(mut secret)
+            assert store.release_worker(THREAD, key.credential_id, "worker")
+            assert store.record(key.credential_id, now) is .None
+            assert store.injection_secret(key.credential_id, now) is .None
+            assert (try store.authenticate(ENV, secret, now)) is .Err(.InvalidCredential)
+        }
+        assert store.threads.len() == 0
+        assert store.thread_by_id.len() == 0
+    }
+}
+
 test "a second live worker protects the credential until both workers release it" {
     provide { std.sys.Random.Live } {
         let store = CredentialStore.new()
@@ -7,12 +63,12 @@ test "a second live worker protects the credential until both workers release it
         let a = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Worker("one"))?
         let b = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(1), .Worker("two"))?
         assert b.reused && a.credential_id == b.credential_id
-        assert store.release_worker(THREAD, "one")
-        assert !store.release_worker(THREAD, "one")
+        assert store.release_worker(THREAD, a.credential_id, "one")
+        assert !store.release_worker(THREAD, a.credential_id, "one")
         assert store.injection_secret(a.credential_id, at(2)) is .Some(_)
-        assert store.release_worker(THREAD, "two")
+        assert store.release_worker(THREAD, a.credential_id, "two")
         assert store.injection_secret(a.credential_id, at(3)) is .None
-        assert store.state(a.credential_id, at(3)) is .Some(.Revoked)
+        assert store.state(a.credential_id, at(3)) is .None
     }
 }
 
@@ -21,18 +77,18 @@ test "claims protect a credential through handoff to a new worker" {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
-        assert store.attach_worker(THREAD, "one")
-        assert store.claim_for_start(THREAD, "pending")
+        assert store.attach_worker(THREAD, id, "one", at(0))
+        assert store.claim_for_start(THREAD, id, "pending", at(0))
         let reused = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(1), .Claim("other"))?
         assert reused.reused && reused.credential_id == id
-        assert store.release_worker(THREAD, "one")
-        assert store.release_claim(THREAD, "pending")
+        assert store.release_worker(THREAD, id, "one")
+        assert store.release_claim(THREAD, id, "pending")
         assert store.state(id, at(2)) is .Some(.Live)
-        assert store.attach_worker(THREAD, "two")
-        assert store.release_claim(THREAD, "other")
+        store.promote_claim_to_worker(THREAD, id, at(2), claim_id: "other", worker_id: "two")?
+        assert !store.release_claim(THREAD, id, "other")
         assert store.injection_secret(id, at(3)) is .Some(_)
-        assert store.release_worker(THREAD, "two")
-        assert store.state(id, at(4)) is .Some(.Revoked)
+        assert store.release_worker(THREAD, id, "two")
+        assert store.state(id, at(4)) is .None
     }
 }
 
@@ -41,12 +97,83 @@ test "a cancelled start drops the last claim even when its name matches a worker
         let store = CredentialStore.new()
         defer store.close()
         let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("same"))?
-        assert store.attach_worker(THREAD, "same")
-        assert store.release_worker(THREAD, "same")
+        assert store.attach_worker(THREAD, key.credential_id, "same", at(0))
+        assert store.release_worker(THREAD, key.credential_id, "same")
         assert store.state(key.credential_id, at(1)) is .Some(.Live)
-        assert store.release_claim(THREAD, "same")
-        assert !store.release_claim(THREAD, "same")
-        assert store.state(key.credential_id, at(2)) is .Some(.Revoked)
+        assert store.release_claim(THREAD, key.credential_id, "same")
+        assert !store.release_claim(THREAD, key.credential_id, "same")
+        assert store.state(key.credential_id, at(2)) is .None
+    }
+}
+
+test "only one worker can take a start claim and promotion does not renew idle time" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("start"))?
+        let id = key.credential_id
+        assert (try store.promote_claim_to_worker(THREAD, id, at(1), claim_id: "other", worker_id: "one")) is .Err(.MissingClaim)
+        assert (try store.promote_claim_to_worker(THREAD, id, at(1), claim_id: "start", worker_id: " ")) is .Err(.InvalidHolder)
+        assert (try store.promote_claim_to_worker("wrong", id, at(DAY), claim_id: "start", worker_id: "one")) is .Err(.StaleCredential)
+        store.promote_claim_to_worker(THREAD, id, at(HOUR), claim_id: "start", worker_id: "one")?
+        assert (try store.promote_claim_to_worker(THREAD, id, at(HOUR), claim_id: "start", worker_id: "two")) is .Err(.MissingClaim)
+        assert !store.release_claim(THREAD, id, "start")
+        assert !store.release_worker(THREAD, id, "two")
+        assert snapshot(mut store, id, at(HOUR))?.last_live == at(0)
+        assert store.release_worker(THREAD, id, "one")
+        assert store.injection_secret(id, at(HOUR)) is .None
+    }
+}
+
+test "a worker ID conflict leaves the claim available for another worker" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let id = issue(mut store)?
+        assert store.attach_worker(THREAD, id, "one", at(0))
+        assert store.claim_for_start(THREAD, id, "start", at(0))
+        assert (try store.promote_claim_to_worker(THREAD, id, at(1), claim_id: "start", worker_id: "one")) is .Err(.WorkerInUse)
+        assert store.release_worker(THREAD, id, "one")
+        store.promote_claim_to_worker(THREAD, id, at(2), claim_id: "start", worker_id: "two")?
+        assert store.release_worker(THREAD, id, "two")
+        assert store.state(id, at(2)) is .None
+    }
+}
+
+test "a start that reaches the idle deadline cannot promote its claim" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let issued = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("start"))?
+        let id = issued.credential_id
+        let late = try store.promote_claim_to_worker(THREAD, id, at(DAY), claim_id: "start", worker_id: "worker")
+        assert late is .Err(.ExpiredCredential)
+        assert store.state(id, at(0)) is .Some(.Expired)
+        assert store.injection_secret(id, at(0)) is .None
+        assert !store.release_worker(THREAD, id, "worker")
+        assert store.release_claim(THREAD, id, "start")
+        assert store.record(id, at(DAY)) is .None
+    }
+}
+
+test "late callbacks cannot alter a new credential with the same holder names" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("shared"))?
+        assert store.attach_worker(THREAD, old.credential_id, "worker", at(0))
+        let fresh = store.issue_or_reuse(ENV, THREAD, "next", at(1), .Claim("shared"))?
+        let expired_time = at(DAY + 1)
+        let late = try store.promote_claim_to_worker(THREAD, old.credential_id, expired_time, claim_id: "shared", worker_id: "worker")
+        assert late is .Err(.StaleCredential)
+        assert !store.attach_worker(THREAD, old.credential_id, "worker", expired_time)
+        assert !store.claim_for_start(THREAD, old.credential_id, "late", expired_time)
+        assert !store.release_claim(THREAD, old.credential_id, "shared")
+        store.promote_claim_to_worker(THREAD, fresh.credential_id, at(2), claim_id: "shared", worker_id: "worker")?
+        assert !store.release_worker(THREAD, old.credential_id, "worker")
+        assert store.injection_secret(fresh.credential_id, at(2)) is .Some(_)
+        assert store.release_worker(THREAD, fresh.credential_id, "worker")
+        assert store.record(fresh.credential_id, at(2)) is .None
     }
 }
 
@@ -54,19 +181,19 @@ test "unknown and blank lease IDs cannot change the credential" {
     provide { std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
-        assert !store.attach_worker(THREAD, "one")
-        assert !store.claim_for_start(THREAD, "pending")
+        assert !store.attach_worker(THREAD, "unknown", "one", at(0))
+        assert !store.claim_for_start(THREAD, "unknown", "pending", at(0))
         let id = issue(mut store)?
-        assert !store.attach_worker(THREAD, "\t")
-        assert !store.claim_for_start(THREAD, " ")
-        assert !store.release_claim(THREAD, "missing")
-        assert !store.release_worker("elsewhere", "one")
-        assert !store.release_worker(THREAD, "missing")
+        assert !store.attach_worker(THREAD, id, "\t", at(0))
+        assert !store.claim_for_start(THREAD, id, " ", at(0))
+        assert !store.release_claim(THREAD, id, "missing")
+        assert !store.release_worker("elsewhere", id, "one")
+        assert !store.release_worker(THREAD, id, "missing")
         assert store.state(id, at(1)) is .Some(.Live)
-        assert store.attach_worker(THREAD, "one")
-        assert store.release_worker(THREAD, "one")
-        assert store.state(id, at(1)) is .Some(.Revoked)
-        assert !store.attach_worker(THREAD, "late")
+        assert store.attach_worker(THREAD, id, "one", at(0))
+        assert store.release_worker(THREAD, id, "one")
+        assert store.state(id, at(1)) is .None
+        assert !store.attach_worker(THREAD, id, "late", at(0))
     }
 }
 
@@ -75,12 +202,12 @@ test "a worker can release an expired credential but nobody can claim it" {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
-        assert store.attach_worker(THREAD, "one")
+        assert store.attach_worker(THREAD, id, "one", at(0))
         assert store.state(id, at(DAY)) is .Some(.Expired)
-        assert !store.attach_worker(THREAD, "late")
-        assert !store.claim_for_start(THREAD, "pending")
-        assert store.release_worker(THREAD, "one")
-        assert store.state(id, at(DAY)) is .Some(.Revoked)
+        assert !store.attach_worker(THREAD, id, "late", at(DAY))
+        assert !store.claim_for_start(THREAD, id, "pending", at(DAY))
+        assert store.release_worker(THREAD, id, "one")
+        assert store.state(id, at(DAY)) is .None
     }
 }
 
@@ -91,25 +218,25 @@ test "revocation by ID or thread isolates workers on other threads" {
         let one = issue(mut store)?
         let two = store.issue_or_reuse(ENV, "other", PROVIDER, at(0), .Worker("same"))?
         assert one != two.credential_id
-        assert store.attach_worker(THREAD, "same")
-        assert store.revoke_credential(one)
-        assert !store.revoke_credential(one) && !store.revoke_thread(THREAD)
-        assert !store.release_worker(THREAD, "same")
-        assert store.state(one, at(0)) is .Some(.Revoked)
+        assert store.attach_worker(THREAD, one, "same", at(0))
+        assert store.revoke_credential(one) is .Some(ended) && ended.state == .Revoked
+        assert store.revoke_credential(one) is .None && store.revoke_thread(THREAD) is .None
+        assert !store.release_worker(THREAD, one, "same")
+        assert store.state(one, at(0)) is .None
         assert store.state(two.credential_id, at(0)) is .Some(.Live)
-        assert store.revoke_thread("other")
-        assert store.state(two.credential_id, at(0)) is .Some(.Revoked)
-        assert !store.release_worker("other", "same")
+        assert store.revoke_thread("other") is .Some(ended) && ended.state == .Revoked
+        assert store.state(two.credential_id, at(0)) is .None
+        assert !store.release_worker("other", two.credential_id, "same")
     }
 }
 
-test "restart discards live expired and revoked records and every lease" {
+test "restart discards all remaining records and leases" {
     provide { std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let expired = issue(mut store)?
         let revoked = store.issue_or_reuse(ENV, "gone", PROVIDER, at(0))?
-        assert store.revoke_thread("gone")
+        assert store.revoke_thread("gone") is .Some(ended) && ended.state == .Revoked
         let live = store.issue_or_reuse(ENV, "other", PROVIDER, at(DAY), .Claim("pending"))?
         let secret = request_secret(mut store, live.credential_id, at(DAY))?
         defer std.text.zeroize(mut secret)
@@ -120,7 +247,7 @@ test "restart discards live expired and revoked records and every lease" {
             assert store.state(id, at(DAY)) is .None
             assert store.injection_secret(id, at(DAY)) is .None
         }
-        assert !store.release_claim("other", "pending")
+        assert !store.release_claim("other", live.credential_id, "pending")
         let fresh = store.issue_or_reuse(ENV, "other", PROVIDER, at(DAY))?
         assert !fresh.reused && fresh.credential_id != live.credential_id
         assert (try store.authenticate(ENV, secret, at(DAY))) is .Err(.InvalidCredential)
@@ -137,11 +264,11 @@ test "map growth and worker releases preserve each remaining thread binding" {
             ids.push(move key.credential_id)
         }
         for i in 0..ids.len() {
-            if i % 2 == 0 { assert store.release_worker("thread-$i", "worker") }
+            if i % 2 == 0 { assert store.release_worker("thread-$i", ids[i], "worker") }
         }
         for i in 0..ids.len() {
             if i % 2 == 0 {
-                assert store.state(ids[i], at(1)) is .Some(.Revoked)
+                assert store.state(ids[i], at(1)) is .None
                 assert store.injection_secret(ids[i], at(1)) is .None
             } else {
                 let secret = request_secret(mut store, ids[i], at(1))?

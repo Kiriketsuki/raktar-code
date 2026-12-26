@@ -11,21 +11,28 @@ priv fn blank(text: str) -> bool {
     true
 }
 
+priv fn duplicate_secret(store: CredentialStore, digest: [u8; 32], previous: Option<view CredentialRecord>) -> bool {
+    // Check the credential that this call just retired without keeping a history of old secrets.
+    if previous is .Some(old) && raktar_crypto.ct_eq_fixed(old.digest, digest) { return true }
+    for session in store.threads.values_view() {
+        if raktar_crypto.ct_eq_fixed(session.record.digest, digest) { return true }
+    }
+    false
+}
+
 priv fn fresh(
     mut store: CredentialStore, environment_id: str, thread_id: str, provider_id: str,
-    now: ClockReading, move holders: Holders,
+    now: ClockReading, move holders: Holders, previous: Option<view CredentialRecord>,
 ) -> IssuedCredential needs { std.sys.Random } fails { IssueError } {
     let .Ok(uuid) = try raktar_crypto.uuid_v4() else { fail .EntropyUnavailable }
     let id = uuid.text()
-    if store.records.contains(id) { fail .DuplicateCredential }
+    if store.thread_by_id.contains(id) { fail .DuplicateCredential }
+    if previous is .Some(old) && old.credential_id == id { fail .DuplicateCredential }
     let .Ok(secret) = try raktar_crypto.random_token() else { fail .EntropyUnavailable }
     let digest = raktar_crypto.sha256(secret)
-    // A repeated draw must never give a previous caller access to a different thread.
-    for record in store.records.values_view() {
-        if raktar_crypto.ct_eq_fixed(record.digest, digest) {
-            std.text.zeroize(mut secret)
-            fail .DuplicateCredential
-        }
+    if duplicate_secret(store, digest, previous) {
+        std.text.zeroize(mut secret)
+        fail .DuplicateCredential
     }
     let record = CredentialRecord {
         credential_id: id.clone(),
@@ -36,8 +43,8 @@ priv fn fresh(
         state: .Live,
         last_live: now,
     }
-    let index = store.records.put(id.clone(), move record)
-    store.threads.insert(thread_id.clone(), Session { record_index: index, secret, holders })
+    store.thread_by_id.insert(id.clone(), thread_id.clone())
+    store.threads.insert(thread_id.clone(), Session { record, secret, holders })
     IssuedCredential { credential_id: id, reused: false }
 }
 
@@ -50,17 +57,18 @@ pub fn CredentialStore.issue_or_reuse(
     if store.threads.index_of_str_opt(thread_id) is .Some(index) {
         if check_live(mut store, index, now) {
             let sessions = store.threads.values_view_mut()
-            let record = store.records.values_view()[sessions[index].record_index]
+            let record = sessions[index].record
             if record.environment_id == environment_id && record.provider_id == provider_id {
                 track(mut sessions[index].holders, holder)
                 return IssuedCredential { credential_id: record.credential_id.clone(), reused: true }
             }
         }
-        let _ = retire(mut store, thread_id)
     }
+    let retired = store.revoke_thread(thread_id)
+    let previous: Option<view CredentialRecord> = if retired is .Some(old) { .Some(old) } else { .None }
     let holders = Holders { workers: Set.new<str>(), claims: Set.new<str>() }
     track(mut holders, holder)
-    fresh(mut store, environment_id, thread_id, provider_id, now, move holders)?
+    fresh(mut store, environment_id, thread_id, provider_id, now, move holders, previous)?
 }
 
 pub fn CredentialStore.start_turn(
@@ -69,9 +77,12 @@ pub fn CredentialStore.start_turn(
     let .Some(index) = session_index(store, id) else { fail .Unavailable }
     if refresh(mut store, index, now) { return .KeepLive }
     if !can_reactivate { return .KeepExpired }
-    // The same worker keeps the conversation when only the agent process changes.
-    let .Some(old) = store.records.get_cloned_str(id) else { fail .Unavailable }
-    let .Some(holders) = retire(mut store, old.thread_id) else { fail .Unavailable }
-    let next = fresh(mut store, old.environment_id, old.thread_id, old.provider_id, now, move holders)?
+    // Running workers keep the conversation. Pending starts still hold the old secret.
+    let thread_id = store.threads.values_view()[index].record.thread_id.clone()
+    let .Some(old) = retire(mut store, thread_id) else { fail .Unavailable }
+    let holders = Holders { workers: move old.holders.workers, claims: Set.new<str>() }
+    let next = fresh(
+        mut store, old.record.environment_id, thread_id, old.record.provider_id, now, move holders, .Some(old.record),
+    )?
     .Replaced(move next.credential_id)
 }

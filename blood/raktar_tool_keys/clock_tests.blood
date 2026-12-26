@@ -71,11 +71,11 @@ test "neither refresh method can revive an expired credential after a clock roll
         assert !store.refresh_live(id, at(1))
         assert store.injection_secret(id, at(1)) is .None
         assert store.state(id, at(1)) is .Some(.Expired)
-        assert store.revoke_credential(id)
+        assert store.revoke_credential(id) is .Some(ended) && ended.state == .Revoked
         assert !store.refresh_live(id, at(1))
         assert !store.refresh_thread_live(THREAD, at(1))
         assert !store.refresh_live("unknown", at(1))
-        assert store.state(id, at(1)) is .Some(.Revoked)
+        assert store.state(id, at(1)) is .None
     }
 }
 
@@ -111,7 +111,7 @@ test "an agent without reactivation keeps the credential expired until a new wor
         assert store.injection_secret(id, at(DAY)) is .None
         assert (try store.authenticate(ENV, secret, at(1))) is .Err(.InvalidCredential)
         let next = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(DAY + 1))?
-        assert !next.reused && store.state(id, at(DAY + 1)) is .Some(.Revoked)
+        assert !next.reused && store.state(id, at(DAY + 1)) is .None
     }
 }
 
@@ -120,22 +120,24 @@ test "a turn with reactivation replaces an expired credential under the same wor
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
-        assert store.attach_worker(THREAD, "one")
-        assert store.claim_for_start(THREAD, "pending")
+        assert store.attach_worker(THREAD, id, "one", at(0))
+        assert store.claim_for_start(THREAD, id, "pending", at(0))
         let first = request_secret(mut store, id, at(0))?
         defer std.text.zeroize(mut first)
         let .Replaced(next) = store.start_turn(id, true, at(DAY))? else { fail FixtureError.NoReplacement }
-        assert next != id && store.state(id, at(DAY)) is .Some(.Revoked)
+        assert next != id && store.state(id, at(DAY)) is .None
         assert store.injection_secret(id, at(DAY)) is .None
         assert (try store.authenticate(ENV, first, at(DAY))) is .Err(.InvalidCredential)
         let secret = request_secret(mut store, next, at(DAY))?
         defer std.text.zeroize(mut secret)
         let caller = store.authenticate(ENV, secret, at(DAY))?
         assert caller.credential_id == next && caller.thread_id == THREAD && caller.provider_id == PROVIDER
-        assert store.release_worker(THREAD, "one")
-        assert store.state(next, at(DAY)) is .Some(.Live)
-        assert store.release_claim(THREAD, "pending")
-        assert store.state(next, at(DAY)) is .Some(.Revoked)
+        let late = try store.promote_claim_to_worker(THREAD, id, at(DAY), claim_id: "pending", worker_id: "late")
+        assert late is .Err(.StaleCredential)
+        assert !store.release_claim(THREAD, next, "pending")
+        assert !store.release_worker(THREAD, id, "one")
+        assert store.release_worker(THREAD, next, "one")
+        assert store.state(next, at(DAY)) is .None
     }
 }
 

@@ -24,6 +24,9 @@ pub fn parse_bearer_header(header: str) -> BearerHeader {
     let start = BEARER_PREFIX.len()
     if header.len() <= start { return .MissingOrMalformed }
     if !std.bytes.eq_ignore_ascii_case(header, 0, start, BEARER_PREFIX) { return .MissingOrMalformed }
+    // RFC 6750 permits extra ASCII spaces only between the scheme and the value.
+    while start < header.len() && header.byte(start) == ' ' { start += 1 }
+    if start == header.len() { return .MissingOrMalformed }
     // Other credential types can have padding. They still count as a presented value.
     let padding = false
     for i in start..header.len() {

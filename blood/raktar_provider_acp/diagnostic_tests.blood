@@ -152,3 +152,177 @@ test "an explicit endpoint constraint or field rejection blocks a new session" {
         assert error.kind is .InjectionRefused
     }
 }
+
+priv fn expect_message(input: str, expected: str) fails { ProtocolError } {
+    assert clean_message(input, "") == expected
+    let error = wire_diagnostic(input)?
+    assert error.message == expected
+}
+
+test "a nested URL belongs to the private query or fragment of the outer URL" {
+    let base = "https://example.org/out"
+    for tail in [
+        "?next=https://example.net/private",
+        "#https://example.net/private",
+        "?a=http://a.invalid/demo&b=https://user:pass@example.net/hidden",
+        "#data=(https://example.net/hidden)",
+    ] {
+        expect_message("$base$tail", base)?
+        expect_message("Read ($base$tail) now", "Read ($base) now")?
+    }
+    expect_message("($base?next=](https://example.net/private)) next", "($base) next")?
+    expect_message("<$base?next=](https://example.net/private)> next", "<$base> next")?
+    expect_message("\"$base?q=<https://example.net/private>\" next", "\"$base\" next")?
+}
+
+test "a bare URL keeps punctuation in its credentials until the address ends" {
+    let input = "https://u:a)(demo)@example.net/p?q=private#hidden"
+    let error = wire_diagnostic(input)?
+    assert error.message == clean_message(input, "")
+    assert error.message == "[redacted]" || error.message == "https://example.net/p"
+    let broken = "https://u:a)(demo)@example.net:bad/p?q=private#hidden"
+    expect_message("bad $broken next", "bad [redacted] next")?
+}
+
+test "an enclosing delimiter ends a URL without taking text after the close" {
+    let label = "[https://example.org/path](https://O'Brien:demo@example.net/p?q=private#hidden)"
+    expect_message(label, "[https://example.org/path](https://example.net/p)")?
+    expect_message("(https://user:pass@example.net/p?q=secret)", "(https://example.net/p)")?
+    expect_message("(https://a:b@example.net/p(x)?v=(demo))next", "(https://example.net/p(x))next")?
+    expect_message("[https://a:b@[::1]/p?q=hidden]next", "[https://[::1]/p]next")?
+    expect_message("<https://a:b@example.net/p?x=one>next", "<https://example.net/p>next")?
+}
+
+test "quoted addresses stop at the matching unescaped quote" {
+    let base = "https://example.net/p"
+    expect_message("'$base?q=private' next", "'$base' next")?
+    expect_message("'$base?q=one\\'private#hidden' next", "'$base' next")?
+    expect_message("\"$base?q=one\\\"private#hidden\" next", "\"$base\" next")?
+    expect_message(r#"\"https://a:b@example.net/p?x=one\""#, r#"\"https://example.net/p\""#)?
+}
+
+test "an escaped quote inside a URL cannot expose a password as a path" {
+    for input in [
+        r#"'https://O\'Brien:demo@example.net/p?q=private' next"#,
+        r#""https://a\"b:demo@example.net/p?q=private" next"#,
+        r#"\"https://a\\\"b:demo@example.net/p?q=private\" next"#,
+    ] {
+        let error = wire_diagnostic(input)?
+        assert error.message == clean_message(input, "")
+        assert !error.message.contains("demo") && !error.message.contains("private")
+        assert error.message.ends_with(" next")
+    }
+}
+
+test "a closing bracket after a bare address remains outside its query" {
+    expect_message("[read https://example.net/p?q=private] next", "[read https://example.net/p] next")?
+    expect_message("[read https://[::1]/p#hidden]", "[read https://[::1]/p]")?
+}
+
+test "escaped spaces between a key and a colon do not expose the value" {
+    for input in [
+        r#"{\"credentials\"\n : \"demo\"}"#,
+        r#"{\"credentials\"\\n : \"demo\"}"#,
+        r#"{\"tokens\"\\t: [\"secret1\",\"secret2\"]}"#,
+        r#"{\"api_key\" :\\n \"secret\"}"#,
+    ] {
+        let error = wire_diagnostic(input)?
+        assert error.message == clean_message(input, "")
+        assert error.message.contains("[redacted]")
+        assert !error.message.contains("demo") && !error.message.contains("secret")
+    }
+}
+
+test "literal and escaped JSON spaces work on both sides of field separators" {
+    for gap in [
+        " \n\t", r#"\r"#, r#"\n"#, r#"\t"#, r#"\\r"#, r#"\\n"#, r#"\\t"#,
+        r#"\u0020"#, r#"\u0009"#, r#"\u000a"#, r#"\u000d"#, r#"\\u0020"#,
+        r#"\\u0009"#, r#"\\u000a"#, r#"\\u000d"#, r#"\r\n \\t\u000A"#,
+    ] {
+        for sep in [":", "="] {
+            let key = "\"client secret key\"$gap$sep$gap"
+            expect_message("$key\"first second\", next", "$key[redacted], next")?
+            expect_message("$key[\"first\",\"second\"], next", "$key[redacted], next")?
+        }
+    }
+}
+
+test "escaped formatting inside a secret container keeps the next public field" {
+    let key = r#"\"credentials\"\\r\\n : \t"#
+    let hidden = r#"{\n \"nested\": [\\t \"demo\", \"other\"]\n}"#
+    let tail = r#", \"public\":\"keep\"}"#
+    expect_message("{$key$hidden$tail", "{$key[redacted]$tail")?
+    expect_message("{$key[\\n \"demo\", \"other\"", "{$key[redacted]")?
+}
+
+priv fn expect_kind(input: str, expected: ErrorKind) fails { ProtocolError } {
+    assert classify_error(-32602, input) == expected
+    let error = wire_diagnostic(input)?
+    assert error.kind == expected
+}
+
+test "a supported endpoint remains available when the load operation fails" {
+    for input in [
+        "session/load is not supported but mcpServers are supported.",
+        "session/load is not supported. mcpServers are supported.",
+        "session/load is not supported, mcpServers are supported.",
+        "Unknown sessionId before mcpServers setup",
+        "mcp servers are supported, session/resume is disabled",
+        "session/load rejected, mcpServers is supported",
+        "Unsupported session/load, params.mcpServers accepted",
+        "mcp_servers supported, invalid session",
+    ] {
+        expect_kind(input, .Other)?
+    }
+}
+
+test "a contrast separates the failed operation from the endpoint" {
+    for word in ["but", "however", "although", "though", "while", "whereas", "yet"] {
+        expect_kind("session/load is disabled $word mcpServers exist", .Other)?
+        expect_kind("MCP servers exist $word session/resume was rejected", .Other)?
+        expect_kind("session/load works $word mcpServers must be omitted", .InjectionRefused)?
+    }
+    expect_kind("session/load is disabled, however, mcpServers exist", .Other)?
+    expect_kind("session/load is disabled BUT mcpServers exist", .Other)?
+}
+
+test "a parenthetical qualifier keeps the subject of an endpoint constraint" {
+    for input in [
+        "mcpServers, if supplied, must be empty",
+        "mcpServers must be omitted",
+        "mcpServers must be empty",
+        "Unexpected field mcpServers",
+        "params.mcpServers is not supported",
+        "MCP servers, even local ones, are not accepted",
+        "Unknown property mcp_servers",
+        "mcpServers are supported but raktar-code is forbidden",
+    ] {
+        expect_kind(input, .InjectionRefused)?
+    }
+}
+
+test "explicit constraints on an endpoint require a refusal" {
+    for constraint in [
+        "must not be present", "not accepted", "cannot be set", "cannot be supplied",
+        "cannot be provided", "not permitted", "not allowed", "disallowed", "refused",
+        "rejected", "invalid", "unsupported", "disabled", "denied", "forbidden",
+    ] {
+        expect_kind("params.mcpServers $constraint", .InjectionRefused)?
+    }
+    expect_kind("This agent does not support mcpServers", .InjectionRefused)?
+    expect_kind("Unrecognized field mcpServers", .InjectionRefused)?
+}
+
+test "a support statement belongs to the endpoint that it names" {
+    for name in ["mcpServers", "MCP servers", "mcp_servers", "raktar-code", "tool endpoint"] {
+        expect_kind("cannot resume, $name is supported", .Other)?
+        expect_kind("$name supported, unknown field mode", .Other)?
+        expect_kind("session/load is supported, $name is not accepted", .InjectionRefused)?
+        expect_kind("$name rejected, session/resume is supported", .InjectionRefused)?
+    }
+    expect_kind("mcpServers are supported, raktar-code is forbidden", .InjectionRefused)?
+    expect_kind("Unknown property params.while.mcpServers", .InjectionRefused)?
+    expect_kind("Unknown field mcpServers, supported fields include cwd", .InjectionRefused)?
+    expect_kind("session/load is disabled, the client supports mcpServers", .Other)?
+    expect_kind("This client does not support mcpServers, session/load is supported", .InjectionRefused)?
+}

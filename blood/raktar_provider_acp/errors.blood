@@ -40,47 +40,90 @@ priv fn classify_message(message: str) -> ErrorKind {
     .Other
 }
 
-priv fn clause_end(message: str, start: u64) -> u64 {
-    let at = start
-    while at < message.len() {
-        let b = message.byte(at)
-        if b == '\u{003b}' || b == '\n' || b == '\r' || b == '!' || b == '?' || b == ',' { break }
-        if b == '.' {
-            // A dot in a field path is part of the same clause.
-            if at == start || at + 1 == message.len() { break }
-            let prev = message.byte(at - 1)
-            if prev != ']' && !std.text.is_ascii_alnum(prev) { break }
-            if !std.text.is_ascii_alnum(message.byte(at + 1)) { break }
-        }
-        at += 1
-    }
-    at
+priv fn sentence_break(message: str, at: u64) -> bool {
+    let b = message.byte(at)
+    if b != '.' { return b == '\u{003b}' || b == '\n' || b == '\r' || b == '!' || b == '?' }
+    // A dot in a field path is part of the same clause.
+    if at == 0 || at + 1 == message.len() { return true }
+    let prev = message.byte(at - 1)
+    (prev != ']' && !std.text.is_ascii_alnum(prev)) || !std.text.is_ascii_alnum(message.byte(at + 1))
+}
+
+priv fn contrast(message: str, at: u64, end: u64) -> bool {
+    if at > 0 && message.byte(at - 1) == '.' { return false }
+    if end < message.len() && message.byte(end) == '.' { return false }
+    let word: view str = message[at..end]
+    word == "but" || word == "however" || word == "although" || word == "though" ||
+        word == "while" || word == "whereas" || word == "yet"
 }
 
 priv fn rejects_entry(message: str) -> bool {
-    // A refusal of session load in a different clause still permits a new session.
+    // A comma can set off a qualifier between an endpoint and its constraint.
     let start: u64 = 0
-    while start < message.len() {
-        let end = clause_end(message, start)
-        if end > start && refusal_clause(message[start..end]) { return true }
-        start = end + 1
+    let at: u64 = 0
+    while at < message.len() {
+        let b = message.byte(at)
+        let next = at + std.text.scalar_len(b)
+        let boundary = sentence_break(message, at)
+        if word_byte(b) {
+            next = message.skip_bytes(at) { ch => word_byte(ch) }
+            boundary = contrast(message, at, next)
+        }
+        if boundary {
+            if refusal_clause(message[start..at]) { return true }
+            start = next
+        }
+        at = next
+    }
+    refusal_clause(message[start..])
+}
+
+priv fn support_gap(b: u8) -> bool {
+    std.text.is_ascii_space(b) || b == '"' || b == '\'' || b == '\u{0060}' || b == ':'
+}
+
+priv fn supported_entry(message: str, start: u64, end: u64) -> bool {
+    let before = message.rskip_bytes(start) { b => support_gap(b) }
+    let begin = message.rskip_bytes(before) { b => std.text.is_ascii_alnum(b) }
+    let active: view str = message[begin..before]
+    if active == "supports" || active == "accepts" || active == "allows" || active == "permits" { return true }
+    let at = message.skip_bytes(end) { b => support_gap(b) }
+    let stop = message.skip_bytes(at) { b => std.text.is_ascii_alnum(b) }
+    let verb: view str = message[at..stop]
+    if verb == "is" || verb == "are" || verb == "was" || verb == "were" {
+        at = message.skip_bytes(stop) { b => support_gap(b) }
+        stop = message.skip_bytes(at) { b => std.text.is_ascii_alnum(b) }
+    }
+    let result: view str = message[at..stop]
+    result == "supported" || result == "accepted" || result == "allowed" ||
+        result == "enabled" || result == "available" || result == "permitted" || result == "works"
+}
+
+priv fn has_entry_subject(message: str) -> bool {
+    for name in ["mcpservers", "mcp server", "mcp servers", "mcp injection", "mcp transport", "tool endpoint"] {
+        let cursor: u64 = 0
+        while message.find_sub_in(cursor, message.len(), name) is .Some(start) {
+            cursor = start + name.len()
+            if start > 0 && std.text.is_ascii_alnum(message.byte(start - 1)) { continue }
+            if cursor < message.len() && std.text.is_ascii_alnum(message.byte(cursor)) { continue }
+            // An explicit statement of support leaves the failure with the other subject.
+            if !supported_entry(message, start, cursor) { return true }
+        }
     }
     false
 }
 
 priv fn refusal_clause(clause: str) -> bool {
     if !clause.contains("mcp") && !clause.contains("tool") && !clause.contains("raktar-code") { return false }
-    let message = clause.replace("-", " ")
-    let entry = message.contains("mcpservers") || message.contains("mcp server") ||
-        message.contains("mcp injection") || message.contains("mcp transport") ||
-        clause.contains("raktar-code") || message.contains("tool endpoint")
-    if !entry { return false }
+    let message = clause.replace("raktar-code", "mcpservers").replace("-", " ")
+    if !has_entry_subject(message) { return false }
     // A bad session id permits a new session even when the message also names the endpoint.
     let reason = message.replace("invalid sessionid", "sessionid").replace("invalid session id", "session id")
     for word in [
         "refus", "reject", "invalid", "unsupported", "not supported", "disabled", "denied",
         "not allowed", "disallowed", "forbidden", "not permitted", "cannot", "does not support",
-        "must be empty", "unexpected field", "unknown field", "unknown property", "unrecognized field",
+        "must be empty", "must be omitted", "must not be", "not accepted",
+        "unexpected field", "unknown field", "unknown property", "unrecognized field",
     ] {
         if reason.contains(word) { return true }
     }

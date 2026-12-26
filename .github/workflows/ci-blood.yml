@@ -98,7 +98,7 @@ jobs:
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and the store and ACP tests.
           store_tests=58
-          acp_tests=96
+          acp_tests=110
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + acp_tests))
           run_tests() {
             local expected=$1
@@ -265,7 +265,7 @@ jobs:
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 58
-          Test-BloodPackage raktar_provider_acp 96
+          Test-BloodPackage raktar_provider_acp 110
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

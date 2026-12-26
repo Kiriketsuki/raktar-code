@@ -1,0 +1,108 @@
+namespace raktar_messages
+
+@derive(std.Json)
+priv struct ActionText {
+    schema_version: u64,
+    action_id: str,
+    command_id: str,
+    thread_id: str,
+    kind: str,
+    @std.Json(raw)
+    request: str,
+    status: ActionStatus,
+    attempt_count: u64,
+    available_at: i64,
+    owner: Option<str>,
+    created_at: i64,
+    updated_at: i64,
+    completed_at: Option<i64>,
+    last_error: Option<str>,
+}
+
+priv fn validate_action(action: FollowUpAction) -> () fails { CodecError } {
+    require_text(action.action_id, "action_id")?
+    require_text(action.command_id, "command_id")?
+    require_text(action.thread_id, "thread_id")?
+    if (action.status == .Running) != (action.owner is .Some(_)) { fail .InvalidField("owner") }
+    if action.owner is .Some(owner) { require_text(owner, "owner")? }
+    match action.request {
+        .StartTurn(start) => {
+            require_text(start.run_id, "run_id")?
+            require_text(start.attempt_id, "attempt_id")?
+            require_text(start.conversation_id, "conversation_id")?
+            require_text(start.provider_id, "provider_id")?
+            require_text(start.model, "model")?
+            require_text(start.workspace_root, "workspace_root")?
+            validate_message(start.message)?
+        },
+        .SteerTurn(steer) => {
+            require_text(steer.run_id, "run_id")?
+            require_text(steer.attempt_id, "attempt_id")?
+            require_text(steer.turn_id, "turn_id")?
+            validate_message(steer.message)?
+        },
+        .StopTurn(stop) => {
+            require_text(stop.run_id, "run_id")?
+            require_text(stop.conversation_id, "conversation_id")?
+            require_text(stop.turn_id, "turn_id")?
+        },
+        .AnswerRequest(answer) => require_text(answer.request_id, "request_id")?,
+        .ReleaseWorker(release) => {
+            require_text(release.provider_id, "provider_id")?
+            if release.worker_id is .Some(id) { require_text(id, "worker_id")? }
+        },
+        .Unknown { kind, body } => {
+            require_text(kind, "kind")?
+            if !(ActionKind.from_name(kind) is .Unknown(_)) { fail .InvalidField("kind") }
+            validate_object(body)?
+        },
+    }
+}
+
+priv fn request_text(request: ActionRequest) -> str {
+    match request {
+        .StartTurn(start) => std.json.encode(start),
+        .SteerTurn(steer) => std.json.encode(steer),
+        .StopTurn(stop) => std.json.encode(stop),
+        .AnswerRequest(answer) => std.json.encode(answer),
+        .ReleaseWorker(release) => std.json.encode(release),
+        .Unknown { body, .. } => body.clone(),
+    }
+}
+
+priv fn decode_request(kind: ActionKind, body: str) -> ActionRequest fails { CodecError } {
+    match kind {
+        .StartTurn => .StartTurn(read_payload<StartTurn>(body)?),
+        .SteerTurn => .SteerTurn(read_payload<SteerTurn>(body)?),
+        .StopTurn => .StopTurn(read_payload<StopTurn>(body)?),
+        .AnswerRequest => .AnswerRequest(read_payload<AnswerRequest>(body)?),
+        .ReleaseWorker => .ReleaseWorker(read_payload<ReleaseWorker>(body)?),
+        .Unknown(name) => .Unknown { kind: name.clone(), body: body.clone() },
+    }
+}
+
+pub fn encode_action(action: FollowUpAction) -> str fails { CodecError } {
+    validate_action(action)?
+    std.json.encode(ActionText {
+        schema_version: CURRENT_SCHEMA,
+        action_id: action.action_id.clone(), command_id: action.command_id.clone(),
+        thread_id: action.thread_id.clone(), kind: action.kind().name(), request: request_text(action.request),
+        status: action.status, attempt_count: action.attempt_count,
+        available_at: action.available_at, owner: action.owner.clone(),
+        created_at: action.created_at, updated_at: action.updated_at,
+        completed_at: action.completed_at, last_error: action.last_error.clone(),
+    })
+}
+
+pub fn decode_action(text: str) -> FollowUpAction fails { CodecError } {
+    let data = read_json<ActionText>(versioned_document(text)?)?
+    let request = decode_request(ActionKind.from_name(data.kind), data.request)?
+    let action = FollowUpAction {
+        action_id: data.action_id, command_id: data.command_id, thread_id: data.thread_id, request,
+        status: data.status, attempt_count: data.attempt_count, available_at: data.available_at,
+        owner: data.owner, created_at: data.created_at, updated_at: data.updated_at,
+        completed_at: data.completed_at, last_error: data.last_error,
+    }
+    validate_action(action)?
+    action
+}

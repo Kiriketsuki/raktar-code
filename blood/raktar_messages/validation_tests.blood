@@ -1,0 +1,87 @@
+namespace raktar_messages
+
+priv fn copies(text: str, count: u64) -> str {
+    let out: str = ""
+    for _ in 0..count { out.push(text) }
+    out
+}
+
+test "text_length_counts_utf16_units_without_normalization" {
+    assert utf16_length("") == 0
+    assert utf16_length("Aé文") == 3
+    assert utf16_length("é𝄞") == 4
+    assert utf16_length("𐐀a𐐀") == 5
+}
+
+test "trim_matches_the_settings_whitespace_set" {
+    let space: str = std.json.decode<str>(r#""\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff""#)?
+    let kept: str = std.json.decode<str>(r#""\u0085\u200b \u0085""#)?
+    assert trim_text(space) == ""
+    assert trim_text("${space}${kept}${space}") == kept
+    assert trim_text("  中  𝄞 ") == "中  𝄞"
+}
+
+test "ids_and_repeat_ids_reject_empty_or_overlong_values_after_trim" {
+    let limit = copies("𐐀", 128)
+    assert checked_id(" ${limit}\n")? == limit
+    assert checked_repeat_id(" r ")? == "r"
+    assert checked_repeat_id(limit)? == limit
+    assert (try checked_id(" \t")) is .Err(.InvalidField("id"))
+    assert (try checked_id("${limit}x")) is .Err(.InvalidField("id"))
+    assert (try checked_repeat_id(" ")) is .Err(.InvalidField("repeat_id"))
+    assert (try checked_repeat_id("${limit}x")) is .Err(.InvalidField("repeat_id"))
+}
+
+test "titles_and_models_use_their_own_limits_after_trim" {
+    let title = copies("文", 1000)
+    let model = copies("𝄞", 64)
+    assert checked_title(" ${title} ")? == title
+    assert checked_model(" ${model} ")? == model
+    assert (try checked_title("${title}x")) is .Err(.InvalidField("title"))
+    assert (try checked_title("\n ")) is .Err(.InvalidField("title"))
+    assert (try checked_model("${model}x")) is .Err(.InvalidField("model"))
+    assert (try checked_model(" ")) is .Err(.InvalidField("model"))
+}
+
+test "configured_provider_names_have_an_ascii_letter_first" {
+    let rest = copies("-", 63)
+    assert checked_provider_id(" Z_09- ")? == "Z_09-"
+    assert checked_provider_id("a${rest}")? == "a${rest}"
+    for name in ["", "_a", "0a", "a.b", "a b", "a/b", "é", "ax${rest}"] {
+        assert (try checked_provider_id(name)) is .Err(.InvalidField("provider_id"))
+    }
+}
+
+test "a_person_can_send_blank_text_and_only_a_caller_send_trims" {
+    let text = copies("𐐀", 60_000)
+    assert checked_message(" \n")? == " \n"
+    assert checked_message("")? == ""
+    assert checked_message(text)? == text
+    assert checked_caller_text(" ${text}\t")? == text
+    assert (try checked_message("${text} ")) is .Err(.InvalidField("text"))
+    assert (try checked_caller_text("  \n")) is .Err(.InvalidField("text"))
+    assert (try checked_caller_text("${text}x")) is .Err(.InvalidField("text"))
+}
+
+test "stop_reasons_preserve_spaces_and_display_names_trim" {
+    let reason = copies("𝄞", 1000)
+    let name = copies("𝄞", 32)
+    assert checked_stop_reason("")? == ""
+    assert checked_stop_reason(" why ")? == " why "
+    assert checked_stop_reason(reason)? == reason
+    assert (try checked_stop_reason("${reason} ")) is .Err(.InvalidField("reason"))
+    assert checked_display_name("\t")? == ""
+    assert checked_display_name(" ${name} ")? == name
+    assert (try checked_display_name("${name}x")) is .Err(.InvalidField("display_name"))
+}
+
+test "binding_checks_allow_unreadable_syntax_within_the_limits" {
+    let chord = copies("x", 64)
+    let condition = copies("(", 256)
+    assert checked_chord("${chord} ")? == chord
+    assert checked_condition(" ${condition}")? == condition
+    assert (try checked_chord("")) is .Err(.InvalidField("chord"))
+    assert (try checked_chord("${chord}x")) is .Err(.InvalidField("chord"))
+    assert (try checked_condition(" ")) is .Err(.InvalidField("condition"))
+    assert (try checked_condition("${condition}x")) is .Err(.InvalidField("condition"))
+}

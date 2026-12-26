@@ -1,0 +1,58 @@
+namespace raktar_messages
+
+test "permission_and_work_style_limits_are_strict" {
+    let modes: Vec<PermissionMode> = [.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted]
+    for index in 0..modes.len() {
+        for limit in 0..modes.len() {
+            assert modes[index].wider_than(modes[limit]) == (index > limit)
+            assert modes[index].narrower_than(modes[limit]) == (index < limit)
+        }
+    }
+    assert WorkStyle.NormalWork.wider_than(.PlanOnly)
+    assert WorkStyle.PlanOnly.narrower_than(.NormalWork)
+    assert !WorkStyle.NormalWork.narrower_than(.NormalWork)
+    assert !WorkStyle.PlanOnly.wider_than(.PlanOnly)
+}
+
+test "unknown_actions_are_neither_repeatable_nor_process_bound" {
+    let start = ActionKind.StartTurn
+    assert start.is_repeatable() && start.is_start_run() && !start.is_process_bound()
+    let live: Vec<ActionKind> = [.SteerTurn, .StopTurn, .AnswerRequest, .ReleaseWorker]
+    for action in live {
+        assert action.is_process_bound() && !action.is_repeatable() && !action.is_start_run()
+    }
+    let other = ActionKind.Unknown("future")
+    assert !other.is_repeatable() && !other.is_process_bound() && !other.is_start_run()
+}
+
+test "domain_names_are_stable_across_hosts" {
+    assert std.json.encode(TargetKind.Environment) == r#""environment""#
+    assert std.json.encode(CommandStatus.Accepted) == r#""accepted""#
+    assert std.json.encode(ThreadStatus.Idle) == r#""idle""#
+    assert std.json.encode(RunStatus.Interrupted) == r#""interrupted""#
+    assert std.json.encode(AttemptStatus.Superseded) == r#""superseded""#
+    assert std.json.encode(AttemptReason.SteerRestart) == r#""steer_restart""#
+    assert std.json.encode(PermissionMode.AskFirst) == r#""ask_first""#
+    assert std.json.encode(WorkStyle.NormalWork) == r#""normal_work""#
+    assert std.json.encode(Maker.Agent) == r#""agent""#
+    assert std.json.encode(StopMaker.Person) == r#""person""#
+    assert std.json.encode(DeliveryChoice.Automatic) == r#""automatic""#
+    assert std.json.encode(RequestKind.FileRead) == r#""file_read""#
+    assert std.json.encode(RequestStatus.Expired) == r#""expired""#
+    assert std.json.encode(ActivityItemType.WebSearch) == r#""web_search""#
+    assert std.json.encode(ActivityItemStatus.Waiting) == r#""waiting""#
+    assert std.json.encode(ActionStatus.Succeeded) == r#""succeeded""#
+}
+
+test "rejection_tags_and_reasons_keep_their_kebab_case" {
+    assert std.json.encode(ErrorTag.InvalidRequest) == r#""invalid-request""#
+    assert std.json.encode(ErrorTag.ScopeDenied) == r#""scope-denied""#
+    assert std.json.encode(ErrorTag.NotFound) == r#""not-found""#
+    assert std.json.encode(ErrorTag.InternalError) == r#""internal-error""#
+    assert std.json.encode(ErrorReason.PermissionLimitExceeded) == r#""permission-limit-exceeded""#
+    assert std.json.encode(ErrorReason.RetireBlocked) == r#""retire-blocked""#
+    assert std.json.encode(ErrorReason.UnknownThread) == r#""unknown-thread""#
+    assert std.json.encode(ErrorReason.BindingListFull) == r#""binding-list-full""#
+    assert std.json.encode(ErrorReason.SettingsFileRejected) == r#""settings-file-rejected""#
+    assert std.json.encode(ErrorReason.SettingsFileNotRejected) == r#""settings-file-not-rejected""#
+}

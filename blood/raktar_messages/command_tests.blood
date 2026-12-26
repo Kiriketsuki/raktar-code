@@ -1,0 +1,163 @@
+namespace raktar_messages
+
+priv fn command_text(body: str) -> str {
+    r#"{"schema_version":2,"payload":{"command_id":"c","body":BODY}}"#.replace("BODY", body)
+}
+
+priv fn check_command(body: CommandBody) -> () fails { CodecError } {
+    let command = Command { command_id: "c", body: body.clone() }
+    let text = encode_command(command)?
+    assert decode_command(text)? == command
+}
+
+test "command_text_uses_a_stable_version_and_escapes_text" {
+    let body = CommandBody.SendMessage {
+        thread_id: "t", message_id: "m", text: "Hello \"世\"\n", delivery: .Automatic,
+    }
+    let command = Command { command_id: "c", body }
+    let text = command_text(r#"{"kind":"send_message","thread_id":"t","message_id":"m","text":"Hello \"世\"\n","delivery":"automatic"}"#)
+    assert encode_command(command)? == text
+    assert decode_command(text)? == command
+}
+
+test "known_fields_ignore_extensions_at_each_level" {
+    let text = r#"{"schema_version":1,"future":1,"payload":{"new":null,"command_id":" c ","body":{"thread_id":" t ","extra":[0,{}],"decision":{},"kind":"stop_thread"}}}"#
+    let command = decode_command(text)?
+    assert command.command_id == "c"
+    assert command.body == .StopThread { thread_id: "t" }
+}
+
+test "syntax_surrogates_and_versions_have_typed_errors" {
+    assert (try decode_command("{")) is .Err(.MalformedJson)
+    assert (try decode_command("{} {}")) is .Err(.MalformedJson)
+    let lone = command_text(r#"{"kind":"stop_thread","thread_id":"t","future":"\ud800"}"#)
+    assert (try decode_command(lone)) is .Err(.MalformedJson)
+    let low = command_text(r#"{"kind":"stop_thread","thread_id":"\udc00"}"#)
+    assert (try decode_command(low)) is .Err(.MalformedJson)
+    let pair = command_text(r#"{"kind":"stop_thread","thread_id":"\ud801\udc00"}"#)
+    assert decode_command(pair)?.body == .StopThread { thread_id: "𐐀" }
+    assert (try decode_command(r#"{"schema_version":3}"#)) is .Err(.UnsupportedVersion(3))
+    assert (try decode_command(r#"{"schema_version":0}"#)) is .Err(.UnsupportedVersion(0))
+    assert (try decode_command(r#"{"schema_version":"2"}"#)) is .Err(.InvalidShape)
+    assert (try decode_command("{}")) is .Err(.InvalidShape)
+}
+
+test "typed_commands_reject_missing_duplicate_and_wrong_fields" {
+    let invalid = [
+        r#"{"kind":"future"}"#,
+        r#"{"kind":"stop_thread"}"#,
+        r#"{"kind":"stop_thread","thread_id":2}"#,
+        r#"{"kind":"stop_thread","thread_id":"a","thread_id":"b"}"#,
+        r#"{"kind":"stop_thread","thread_id":"a","kind":"stop_thread"}"#,
+        r#"{"kind":"set_thread_permission_mode","thread_id":"a","permission_mode":"root"}"#,
+        r#"{"kind":"set_thread_permission_mode","thread_id":"a","permission_mode":{"ask_first":{}}}"#,
+        r#"{"kind":"tool_create_thread","caller":{"thread_id":"t","provider_id":"p"},"title":"T","work_style":{"normal_work":{}}}"#,
+        r#"{"kind":"send_message","thread_id":"t","message_id":"m","text":"Hi","delivery":{"steer":{}}}"#,
+        r#"{"kind":"answer_request","thread_id":"t","request_id":"q","decision":{"approve":{}}}"#,
+        r#"{"kind":"send_message","thread_id":"t","message_id":"m","text":"Hi","delivery":5}"#,
+        r#"{"kind":"answer_request","thread_id":"t","request_id":"q","decision":"Approve"}"#,
+        r#"{"kind":"record_thread_visit","thread_id":"t","visited_at":"bad"}"#,
+    ]
+    for body in invalid {
+        assert (try decode_command(command_text(body))) is .Err(.InvalidShape)
+    }
+    let blank = Command { command_id: " ", body: .StopThread { thread_id: "t" } }
+    assert (try encode_command(blank)) is .Err(.InvalidField("id"))
+    let bad = command_text(r#"{"kind":"stop_thread","thread_id":" "}"#)
+    assert (try decode_command(bad)) is .Err(.InvalidField("id"))
+}
+
+test "create_project_and_thread_keep_optional_fields" {
+    check_command(.CreateProject {
+        project_id: "p", title: "P", workspace_root: "/home/work", create_folder: true,
+    })?
+    let text = command_text(r#"{"kind":"create_project","project_id":" p ","title":" P ","workspace_root":" /work "}"#)
+    assert decode_command(text)?.body == .CreateProject {
+        project_id: "p", title: "P", workspace_root: "/work", create_folder: false,
+    }
+    check_command(.CreateThread {
+        thread_id: .Some("t"), project_id: "p", title: "T", provider_id: "local", model: "default",
+        permission_mode: .AskFirst, work_style: .PlanOnly,
+        first_message: .Some(FirstMessage { message_id: .Some("m"), text: " \n" }),
+    })?
+    let thread = command_text(r#"{"kind":"create_thread","project_id":"p","title":" T ","provider_id":" local ","model":" default ","permission_mode":"ask_first","work_style":"normal_work"}"#)
+    assert decode_command(thread)?.body == .CreateThread {
+        thread_id: .None, project_id: "p", title: "T", provider_id: "local", model: "default",
+        permission_mode: .AskFirst, work_style: .NormalWork, first_message: .None,
+    }
+}
+
+test "creation_validates_the_root_and_each_first_message" {
+    let project = CommandBody.CreateProject {
+        project_id: "p", title: "P", workspace_root: copies("a", 4097), create_folder: false,
+    }
+    assert (try check_command(project)) is .Err(.InvalidField("workspace_root"))
+    let create = CommandBody.CreateThread {
+        thread_id: .None, project_id: "p", title: "T", provider_id: "local", model: "default",
+        permission_mode: .AcceptEdits, work_style: .NormalWork,
+        first_message: .Some(FirstMessage { message_id: .None, text: copies("a", 120_001) }),
+    }
+    assert (try check_command(create)) is .Err(.InvalidField("text"))
+}
+
+test "thread_operations_round_trip_without_a_clock" {
+    check_command(.SendMessage { thread_id: "t", message_id: "m", text: "  ", delivery: .Queue })?
+    check_command(.StopThread { thread_id: "t" })?
+    check_command(.EmergencyStop { thread_id: "t", run_id: .Some("r") })?
+    check_command(.RetireThread { thread_id: "t" })?
+    check_command(.RenameThread { thread_id: "t", title: "T" })?
+    check_command(.DeleteThread { thread_id: "t" })?
+    check_command(.SetThreadPermissionMode { thread_id: "t", permission_mode: .RoutineActions })?
+    check_command(.EditQueuedMessage { thread_id: "t", run_id: "r", text: " keep " })?
+    check_command(.RemoveQueuedMessage { thread_id: "t", run_id: "r" })?
+    check_command(.RecordThreadVisit { thread_id: "t", visited_at: -2 })?
+    check_command(.MarkThreadUnread { thread_id: "t" })?
+    check_command(.AnswerRequest { thread_id: "t", request_id: "q", decision: .Decline })?
+}
+
+test "queue_edits_check_for_blank_text_and_defer_the_send_limit" {
+    let blank = CommandBody.EditQueuedMessage { thread_id: "t", run_id: "r", text: " \n " }
+    assert (try check_command(blank)) is .Err(.InvalidField("text"))
+    check_command(.EditQueuedMessage { thread_id: "t", run_id: "r", text: copies("a", 120_001) })?
+}
+
+priv fn caller() -> ToolCaller {
+    ToolCaller { thread_id: "a", provider_id: "local", repeat_id: .Some("key") }
+}
+
+test "caller_creation_preserves_nonblank_first_text_and_selects_the_first_title_line" {
+    let text = command_text(r#"{"kind":"tool_create_thread","caller":{"thread_id":" a ","provider_id":" local ","repeat_id":" key "},"title":" \n T  \nsecond","first_message":"  hello \t"}"#)
+    assert decode_command(text)?.body == .ToolCreateThread {
+        caller: caller(), project_id: .None, title: "T", provider_id: .None, model: .None,
+        permission_mode: .None, work_style: .None, first_message: .Some("  hello \t"),
+    }
+    check_command(.ToolCreateThread {
+        caller: caller(), project_id: .Some("p"), title: "T", provider_id: .Some("chosen"),
+        model: .Some("default"), permission_mode: .Some(.AskFirst), work_style: .Some(.PlanOnly),
+        first_message: .None,
+    })?
+}
+
+test "caller_creation_rejects_partial_choices_and_long_titles" {
+    let create = r#"{"kind":"tool_create_thread","caller":{"thread_id":"a","provider_id":"p"},"title":"Title","provider_id":"p"}"#
+    assert (try decode_command(command_text(create))) is .Err(.InvalidField("provider_model"))
+    let title = copies("x", 513)
+    let long = CommandBody.ToolCreateThread {
+        caller: caller(), project_id: .None, title, provider_id: .None, model: .None,
+        permission_mode: .None, work_style: .None, first_message: .None,
+    }
+    assert (try check_command(long)) is .Err(.InvalidField("title"))
+}
+
+test "caller_send_defaults_to_automatic_and_stop_keeps_the_reason" {
+    let text = command_text(r#"{"kind":"tool_send_message","caller":{"thread_id":"a","provider_id":"local","repeat_id":"key"},"thread_id":" t ","text":" hello "}"#)
+    assert decode_command(text)?.body == .ToolSendMessage {
+        caller: caller(), thread_id: "t", text: "hello", delivery: .Automatic,
+    }
+    check_command(.ToolSendMessage { caller: caller(), thread_id: "t", text: "hi", delivery: .Steer })?
+    check_command(.ToolStopThread { caller: caller(), thread_id: "t", reason: .Some(" why ") })?
+    let bad = CommandBody.ToolStopThread {
+        caller: caller(), thread_id: "t", reason: .Some(copies("x", 2001)),
+    }
+    assert (try check_command(bad)) is .Err(.InvalidField("reason"))
+}

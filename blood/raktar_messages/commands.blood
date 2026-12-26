@@ -1,0 +1,76 @@
+namespace raktar_messages
+
+@derive(Eq, std.Json)
+pub struct FirstMessage {
+    pub message_id: Option<str> = .None,
+    pub text: str,
+}
+
+@derive(Eq, std.Json)
+pub struct ToolCaller {
+    pub thread_id: str,
+    pub provider_id: str,
+    pub repeat_id: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Command {
+    pub command_id: str,
+    pub body: CommandBody,
+}
+
+@derive(Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum CommandBody {
+    CreateProject {
+        project_id: str,
+        title: str,
+        workspace_root: str,
+        create_folder: bool = false,
+    },
+    CreateThread {
+        thread_id: Option<str>,
+        project_id: str,
+        title: str,
+        provider_id: str,
+        model: str,
+        permission_mode: PermissionMode,
+        work_style: WorkStyle,
+        first_message: Option<FirstMessage>,
+    },
+    SendMessage { thread_id: str, message_id: str, text: str, delivery: DeliveryChoice },
+    StopThread { thread_id: str },
+    EmergencyStop { thread_id: str, run_id: Option<str> },
+    RetireThread { thread_id: str },
+    RenameThread { thread_id: str, title: str },
+    DeleteThread { thread_id: str },
+    SetThreadPermissionMode { thread_id: str, permission_mode: PermissionMode },
+    EditQueuedMessage { thread_id: str, run_id: str, text: str },
+    RemoveQueuedMessage { thread_id: str, run_id: str },
+    RecordThreadVisit { thread_id: str, visited_at: i64 },
+    MarkThreadUnread { thread_id: str },
+    AnswerRequest { thread_id: str, request_id: str, decision: ApprovalDecision },
+    ToolCreateThread {
+        caller: ToolCaller,
+        project_id: Option<str>,
+        title: str,
+        provider_id: Option<str>,
+        model: Option<str>,
+        permission_mode: Option<PermissionMode>,
+        work_style: Option<WorkStyle>,
+        first_message: Option<str>,
+    },
+    ToolSendMessage {
+        caller: ToolCaller,
+        thread_id: str,
+        text: str,
+        delivery: DeliveryChoice = .Automatic,
+    },
+    ToolStopThread { caller: ToolCaller, thread_id: str, reason: Option<str> },
+    SaveServerSettings { display_name: Option<str> },
+    ResetServerSettings,
+    SaveKeyboardBinding { rule: KeyboardBindingRule, replaces: Option<KeyboardBindingRule> },
+    ResetKeyboardBinding { rule: KeyboardBindingRule, replaces: KeyboardBindingRule },
+    SaveProviderConfig { config: ProviderConfigInput },
+    RequestProviderCheck { provider_id: Option<str> },
+}

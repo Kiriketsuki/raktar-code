@@ -1,0 +1,95 @@
+namespace raktar_messages
+
+priv fn stored_item(item: str) -> str {
+    r#"{"schema_version":2,"payload":{"kind":"activity_item","record":ITEM}}"#.replace("ITEM", item)
+}
+
+priv fn request_item_text() -> str {
+    r#"{"item_id":"i","thread_id":"t","run_id":"r","ordinal":1,"type":"request","status":"waiting","body":{"label":"Prompt","request_id":"q","request_kind":"file_read"},"updated_at":1}"#
+}
+
+priv fn reject_item(item: str) {
+    assert (try decode_record(stored_item(item))) is .Err(_)
+    assert (try decode_event(event_text("activity_item_updated", item))) is .Err(_)
+}
+
+test "message_rows_require_more_than_a_label" {
+    let body = ActivityBody { label: "Message" }
+    let item = ActivityItemRecord { body, ..activity_record() }
+    assert (try encode_record(.ActivityItem(item.clone()))) is .Err(.InvalidField("message_id"))
+    assert (try encode_event(envelope(.ActivityItemUpdated(item)))) is .Err(.InvalidField("message_id"))
+    let input = r#"{"item_id":"i","thread_id":"t","ordinal":1,"type":"message","status":"completed","body":{"label":"Message"},"updated_at":1}"#
+    reject_item(input)
+}
+
+test "message_rows_require_each_field_and_can_omit_the_run" {
+    let input = r#"{"item_id":"i","thread_id":"t","ordinal":1,"type":"message","status":"completed","body":{"message_id":"m","role":"assistant","text":"","streaming":false,"created_at":0,"label":"Reply"},"updated_at":1}"#
+    let record = decode_record(stored_item(input))?
+    assert decode_record(encode_record(record)?)? == record
+    for field in [
+        r#""message_id":"m","#, r#""role":"assistant","#, r#""text":"","#,
+        r#""streaming":false,"#, r#""created_at":0,"#, r#","updated_at":1"#,
+    ] {
+        reject_item(input.replace(field, ""))
+    }
+    reject_item(input.replace(r#""assistant""#, r#"{"assistant":{}}"#))
+    reject_item(input.replace(r#""assistant""#, r#""operator""#))
+    reject_item(input.replace(r#""m""#, r#""  ""#))
+}
+
+test "request_rows_require_the_run_and_request_ids_and_a_text_kind" {
+    let input = request_item_text()
+    for field in [r#""run_id":"r","#, r#""request_id":"q","#, r#","request_kind":"file_read""#] {
+        reject_item(input.replace(field, ""))
+    }
+    for value in [r#""  ""#, "null", "false", r#""later""#, r#"{"file_read":{}}"#] {
+        reject_item(input.replace(r#""file_read""#, value))
+    }
+    reject_item(input.replace(r#""r""#, r#"" ""#))
+    reject_item(input.replace(r#""q""#, r#""""#))
+    reject_item(input.replace("waiting", "pending"))
+    reject_item(input.replace("waiting", "running"))
+    reject_item(input.replace(r#""label":"Prompt""#, r#""label":"Prompt","detail":{}"#))
+}
+
+test "request_rows_keep_the_kind_in_events_records_and_changes" {
+    let kinds = ["command", "file_change", "file_read"]
+    let expected: Vec<RequestKind> = [.Command, .FileChange, .FileRead]
+    for index in 0..kinds.len() {
+        let kind = kinds[index]
+        let input = request_item_text().replace("file_read", kind)
+        let record = decode_record(stored_item(input))?
+        let text = encode_record(record)?
+        assert text.contains(r#""request_kind":"KIND""#.replace("KIND", kind))
+        let .ActivityItem(item) = record else { fail CodecError.InvalidShape }
+        assert item.body.request_kind == .Some(expected[index])
+        let event = decode_event(event_text("activity_item_updated", input))?
+        assert event.payload == .ActivityItemUpdated(item.clone())
+        assert decode_event(encode_event(event)?)? == event
+        let change = ReadModelChange.Upsert {
+            key: "i", thread_id: .Some("t"), place: .Some(1), record: .ActivityItem(item),
+        }
+        assert decode_change(encode_change(change)?)? == change
+    }
+}
+
+test "a_request_row_requires_its_references_when_written" {
+    let prompt = ActivityBody {
+        label: "Prompt", request_id: .Some("q"), request_kind: .Some(.Command), detail: .Str("Read"),
+    }
+    let row = ActivityItemRecord { item_type: .Request, body: prompt.clone(), ..activity_record() }
+    for status in [
+        ActivityItemStatus.Waiting, .Completed, .Failed, .Interrupted, .Cancelled,
+    ] {
+        let item = ActivityItemRecord { status, ..row.clone() }
+        check_record(.ActivityItem(item), .ActivityItem)?
+    }
+    let missing_run = ActivityItemRecord { run_id: .None, ..row.clone() }
+    assert (try encode_record(.ActivityItem(missing_run))) is .Err(.InvalidField("run_id"))
+    let no_id = ActivityBody { request_id: .None, ..prompt.clone() }
+    let missing_id = ActivityItemRecord { body: no_id, ..row.clone() }
+    assert (try encode_record(.ActivityItem(missing_id))) is .Err(.InvalidField("request_id"))
+    let no_kind = ActivityBody { request_kind: .None, ..prompt }
+    let missing_kind = ActivityItemRecord { body: no_kind, ..row }
+    assert (try encode_record(.ActivityItem(missing_kind))) is .Err(.InvalidField("request_kind"))
+}

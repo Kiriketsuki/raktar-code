@@ -1,0 +1,61 @@
+namespace raktar_fake_agent
+
+const MCP_STEPS: str = """
+    {"update":{
+      "sessionUpdate":"tool_call","toolCallId":"mcp","kind":"other","status":"in_progress",
+      "name":"raktar-code.show_thread","title":"Show thread","rawInput":{"thread_id":"sample"},
+      "_meta":{"serverName":"raktar-code","toolName":"show_thread"}
+    }},
+    {"update":{
+      "sessionUpdate":"tool_call_update","toolCallId":"mcp","status":"completed",
+      "rawOutput":{"content":[{"type":"text","text":"Ready"}],"structuredContent":{"status":"ready"}},
+      "content":[{"type":"content","content":{"type":"text","text":"Ready"}}]
+    }}
+    """
+
+priv fn tool_input(kind: str) -> str {
+    match kind {
+        "execute" => r#"{"command":"test"}"#,
+        "search" => r#"{"query":"needle"}"#,
+        "fetch" => r#"{"url":"https://example.test/"}"#,
+        "move" => r#"{"path":"a.txt","newPath":"b.txt"}"#,
+        "other" => r#"{"key":"sample"}"#,
+        _ => r#"{"path":"a.txt"}"#,
+    }
+}
+
+priv fn tool_pair(kind: str) -> str {
+    let input = tool_input(kind)
+    let locations = match kind {
+        "edit" | "delete" | "read" => r#"[{"path":"a.txt"}]"#,
+        "move" => r#"[{"path":"a.txt"},{"path":"b.txt"}]"#,
+        _ => "[]",
+    }
+    let content = if kind == "edit" {
+        r#"[{"type":"diff","path":"a.txt","oldText":"old","newText":"new"}]"#
+    } else {
+        r#"[{"type":"content","content":{"type":"text","text":"done"}}]"#
+    }
+    """
+    {"update":{
+      "sessionUpdate":"tool_call","toolCallId":"$kind","title":"$kind","kind":"$kind",
+      "status":"in_progress","rawInput":$input,"locations":$locations
+    }},
+    {"update":{
+      "sessionUpdate":"tool_call_update","toolCallId":"$kind","status":"completed",
+      "rawOutput":{"stdout":"done"},"content":$content
+    }},
+    """
+}
+
+priv fn tool_steps(name: str) -> str {
+    let steps = std.text.Builder.from_str("[")
+    if name == "tools" {
+        for kind in ["execute", "edit", "delete", "move", "read", "search", "fetch", "other"] {
+            steps.push_str(tool_pair(kind))
+        }
+    }
+    steps.push_str(MCP_STEPS)
+    steps.push_byte(']')
+    std.text.Builder.finish(move steps)
+}

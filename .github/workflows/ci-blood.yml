@@ -92,8 +92,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests and 53 crypto tests.
-          expected_tests=201
+          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests, 53 crypto tests and 52 fake agent tests.
+          expected_tests=253
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -110,6 +110,15 @@ jobs:
             echo "Blood executed $executed tests. The expected number is $expected_tests." >&2
             exit 1
           fi
+      - name: Build and check the fake ACP agent on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -242,6 +251,14 @@ jobs:
           Test-BloodPackage raktar_addresses 44
           Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_crypto 53
+          Test-BloodPackage raktar_fake_agent 52
+      - name: Build and check the fake ACP agent on Windows
+        working-directory: blood
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

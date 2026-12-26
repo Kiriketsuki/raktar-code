@@ -96,10 +96,12 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and the store and ACP tests.
+          # It also runs 53 crypto tests, 52 fake agent tests and 114 message tests.
+          # Check the store, tool keys and ACP packages separately and in the workspace.
           store_tests=58
+          tool_key_tests=43
           acp_tests=110
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + acp_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + acp_tests))
           run_tests() {
             local expected=$1
             shift
@@ -115,6 +117,7 @@ jobs:
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
             run_tests "$store_tests" raktar_store
+            run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$acp_tests" raktar_provider_acp
             run_tests "$expected_tests"
           fi
@@ -265,6 +268,7 @@ jobs:
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 58
+          Test-BloodPackage raktar_tool_keys 43
           Test-BloodPackage raktar_provider_acp 110
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood

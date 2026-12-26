@@ -230,7 +230,8 @@ impl TimelineView {
             platform: event.keystroke.modifiers.platform,
             function: event.keystroke.modifiers.function,
         };
-        if self.scroll_by_key(event.keystroke.key.as_str(), modifiers, event.is_held, cx) {
+        let is_held = crate::x11_held_key::is_key_held(event, cx);
+        if self.scroll_by_key(event.keystroke.key.as_str(), modifiers, is_held, cx) {
             cx.stop_propagation();
         }
     }

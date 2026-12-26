@@ -425,9 +425,16 @@ fn verify_first_window_front(
         && !info.minimized
     {
         let painted = wait_until("restored window painted", Duration::from_secs(5), || {
+            let current = cfg
+                .backend
+                .find_window(pid1)?
+                .ok_or_else(|| "restored window missing".to_string())?;
+            if !current.focused || current.minimized {
+                return Err(format!("restored window state changed: {current:?}"));
+            }
             cfg.backend.screenshot(&png)?;
             let img = load_png(&png)?;
-            check_workspace_painted(&img, info.rect)
+            check_workspace_painted(&img, current.rect)
         });
         if let Err(err) = painted
             && cfg.backend.kind() == BackendKind::X11

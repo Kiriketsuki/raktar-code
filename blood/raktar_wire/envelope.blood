@@ -1,0 +1,164 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum EnvelopeKind { Command, Reply, Error, Subscribe, Unsubscribe, Snapshot, Update, Marker }
+
+pub fn EnvelopeKind.is_client_socket_kind(kind: EnvelopeKind) -> bool {
+    kind is .Subscribe | .Unsubscribe
+}
+
+pub struct Envelope {
+    pub version: u64 = PROTOCOL_VERSION
+    pub kind: EnvelopeKind
+    pub id: Option<str>
+    pub name: str
+    pub payload: str
+}
+
+// Raw fields distinguish an explicit null ID from a missing ID and preserve domain JSON.
+@derive(std.Json)
+priv struct InputEnvelope {
+    version: std.json.Number
+    kind: str
+    @std.Json(raw: true)
+    id: str
+    name: str
+    @std.Json(raw: true)
+    payload: str
+}
+
+priv fn unsupported_version() -> ErrorPayload {
+    ErrorPayload {
+        tag: .VersionUnsupported
+        message: "This endpoint supports protocol version $PROTOCOL_VERSION."
+        details: ErrorDetails { supported_version: .Some(PROTOCOL_VERSION) }
+    }
+}
+
+priv fn check_version(value: str) fails { ErrorPayload } {
+    if value.contains(".") || value.contains("e") || value.contains("E") {
+        fail invalid_request()
+    }
+    if value != "$PROTOCOL_VERSION" { fail unsupported_version() }
+}
+
+priv fn parse_kind(name: str) -> EnvelopeKind fails { ErrorPayload } {
+    match name {
+        "command" => .Command
+        "reply" => .Reply
+        "error" => .Error
+        "subscribe" => .Subscribe
+        "unsubscribe" => .Unsubscribe
+        "snapshot" => .Snapshot
+        "update" => .Update
+        "marker" => .Marker
+        _ => fail invalid_request()
+    }
+}
+
+priv fn checked_id(id: Option<str>) -> Option<str> fails { ErrorPayload } {
+    match id {
+        .None => .None
+        .Some(text) => .Some(validate_id(text)?)
+    }
+}
+
+priv fn check_name(name: str) fails { ErrorPayload } {
+    let bytes: [u8] = name
+    let in_word = false
+    for byte in bytes {
+        if std.text.is_ascii_lower(byte) || std.text.is_ascii_digit(byte) {
+            in_word = true
+        } else if byte == '-' && in_word {
+            in_word = false
+        } else {
+            fail invalid_request()
+        }
+    }
+    if !in_word { fail invalid_request() }
+}
+
+priv fn read_envelope(bytes: [u8]) -> Envelope fails { ErrorPayload } {
+    let raw = decode_record<InputEnvelope>(bytes)?
+    check_version(raw.version.text)?
+    check_name(raw.name)?
+    if !raw.payload.starts_with("{") { fail invalid_request() }
+    let id = try { std.json.decode<Option<str>>(raw.id)? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+    Envelope {
+        kind: parse_kind(raw.kind)?
+        id: checked_id(id)?
+        name: raw.name
+        payload: raw.payload
+    }
+}
+
+pub fn decode_envelope(bytes: [u8], medium: Medium) -> Envelope fails { ErrorPayload } {
+    medium.check_size(bytes.len())?
+    read_envelope(bytes)?
+}
+
+priv fn write_envelope(frame: Envelope) -> str fails { ErrorPayload } {
+    if frame.version != PROTOCOL_VERSION { fail unsupported_version() }
+    check_name(frame.name)?
+    if !frame.payload.trim_start_view().starts_with("{") { fail invalid_request() }
+    let id = checked_id(frame.id)?
+    let writer = std.json.Writer.with_capacity(frame.payload.len())
+    writer.begin_object()
+    writer.field_u64("version", frame.version)
+    writer.field("kind", frame.kind)
+    writer.field("id", id)
+    writer.field_str("name", frame.name)
+    try { writer.field_raw("payload", frame.payload)? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+    writer.end_object()
+    // The envelope adds one level to the depth of the raw payload.
+    check_encoded_json(writer.view_of())?
+    writer.finish()
+}
+
+pub fn encode_envelope(frame: Envelope, medium: Medium) -> str fails { ErrorPayload } {
+    medium.check_size(frame.payload.len())?
+    let text = write_envelope(frame)?
+    medium.check_size(text.len())?
+    text
+}
+
+pub struct SocketError {
+    pub frame: Envelope
+    pub close: bool
+}
+
+priv const SOCKET_NAME: str = "socket"
+
+priv fn fatal_socket_error(error: ErrorPayload) -> SocketError {
+    SocketError {
+        frame: Envelope { kind: .Error, id: .None, name: SOCKET_NAME, payload: error.encode() }
+        close: true
+    }
+}
+
+priv fn rejected_socket_frame(move request: Envelope) -> SocketError {
+    let reply = Envelope { kind: .Error, id: request.id, name: SOCKET_NAME, payload: invalid_request().encode() }
+    let size = try { encode_envelope(reply, .SocketFrame)?.len() } catch {
+        error => return fatal_socket_error(error)
+    }
+    // Names need no JSON escaping after check_name. Only echo a name that fits with the encoded ID.
+    if request.name.len() <= MAX_SOCKET_FRAME_BYTES - size + SOCKET_NAME.len() {
+        reply.name = request.name
+    }
+    SocketError { frame: reply, close: false }
+}
+
+pub fn decode_client_frame(bytes: [u8]) -> Envelope fails { SocketError } {
+    let frame = try { decode_envelope(bytes, .SocketFrame)? } catch {
+        error => fail fatal_socket_error(error)
+    }
+    if !frame.kind.is_client_socket_kind() || frame.id is .None {
+        fail rejected_socket_frame(move frame)
+    }
+    frame
+}

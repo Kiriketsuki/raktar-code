@@ -92,8 +92,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests and 80 ACP tests.
-          expected_tests=104
+          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests and 80 ACP tests.
+          expected_tests=228
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -222,7 +222,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint
-      - name: Run Windows host, capture and ACP tests
+      - name: Run Windows package tests
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
@@ -239,6 +239,8 @@ jobs:
           }
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
+          Test-BloodPackage raktar_addresses 44
+          Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_provider_acp 80
       - name: Build capture on Windows
         working-directory: blood

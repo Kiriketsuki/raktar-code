@@ -1,0 +1,157 @@
+namespace raktar_wire
+
+@derive(Copy, Eq)
+pub enum Route {
+    EnvironmentCard
+    SessionStart
+    ConnectionPass
+    Socket
+    Commands
+    HistoryPage
+    RemoteSessionStart
+    SessionRenewal
+    OwnSessionRead
+    OwnSessionEnd
+    AccessInvitationCreate
+    AccessInvitationRevoke
+    AccessSessionRevoke
+    OtherAccessSessionsRevoke
+    ProviderRecordRead
+    RepositoryStateRead
+    FileDiffRead
+    FileContentRead
+    Unknown
+}
+
+pub struct Query {
+    pub pass: Option<str> = .None
+    pub cursor: Option<str> = .None
+}
+
+pub struct RouteMatch {
+    pub route: Route
+    pub operation: str
+    pub requires_session: bool = true
+    pub required_scope: Option<Scope> = .None
+    pub thread_id: Option<str> = .None
+    pub query: Query = Query {}
+}
+
+priv fn decode_component(raw: str) -> str fails { ErrorPayload } {
+    let text = ""
+    try { std.enc.push_percent_decode(mut text, raw)? } catch {
+        std.Malformed { .. } => fail invalid_request()
+    }
+    text
+}
+
+// Split before decoding so escaped separators remain part of the value.
+pub fn parse_query(raw: str) -> Query fails { ErrorPayload } {
+    let query = Query {}
+    let start = 0u64
+    while start < raw.len() {
+        let end = raw.find_byte_in(start, raw.len(), '&')
+        let split = raw.find_byte_in(start, end, '=')
+        let key = decode_component(raw[start..split])?
+        let value = if split < end { decode_component(raw[split + 1..end])? } else { "" }
+        if key == "pass" {
+            if query.pass is .Some(_) { fail invalid_request() }
+            query.pass = .Some(value)
+        } else if key == "cursor" {
+            if query.cursor is .Some(_) { fail invalid_request() }
+            query.cursor = .Some(value)
+        }
+        start = end + 1
+    }
+    query
+}
+
+priv fn unknown_route() -> RouteMatch {
+    RouteMatch { route: .Unknown, operation: "unknown" }
+}
+
+priv const THREAD_PREFIX: str = "/v1/threads/"
+priv const HISTORY_SUFFIX: str = "/history"
+
+priv fn history_route(path: str) -> RouteMatch fails { ErrorPayload } {
+    if path.len() < THREAD_PREFIX.len() + HISTORY_SUFFIX.len() ||
+        !path.starts_with(THREAD_PREFIX) || !path.ends_with(HISTORY_SUFFIX) {
+        return unknown_route()
+    }
+    let segment: view str = path[THREAD_PREFIX.len()..path.len() - HISTORY_SUFFIX.len()]
+    if segment.contains("/") { return unknown_route() }
+    let id = validate_id(decode_component(segment)?)?
+    RouteMatch {
+        route: .HistoryPage
+        operation: "history-page"
+        required_scope: .Some(.StateRead)
+        thread_id: .Some(id)
+    }
+}
+
+priv fn get_route(path: str) -> RouteMatch fails { ErrorPayload } {
+    match path {
+        "/v1/environment/card" => RouteMatch {
+            route: .EnvironmentCard, operation: "environment-card-request", requires_session: false
+        }
+        "/v1/socket" => RouteMatch { route: .Socket, operation: "socket" }
+        "/v1/session/own" => RouteMatch {
+            route: .OwnSessionRead, operation: "own-session-read", requires_session: false
+        }
+        "/v1/providers/records" => RouteMatch {
+            route: .ProviderRecordRead, operation: "provider-record-read", required_scope: .Some(.StateRead)
+        }
+        _ => history_route(path)?
+    }
+}
+
+priv fn access_route(route: Route, move operation: str) -> RouteMatch {
+    RouteMatch { route, operation, required_scope: .Some(.SessionsManage) }
+}
+
+priv fn post_route(path: str) -> RouteMatch {
+    match path {
+        "/v1/commands" => RouteMatch { route: .Commands, operation: "commands" }
+        "/v1/session/start" => RouteMatch {
+            route: .SessionStart, operation: "session-start", requires_session: false
+        }
+        "/v1/session/pass" => RouteMatch { route: .ConnectionPass, operation: "connection-pass" }
+        "/v1/session/remote-start" => RouteMatch {
+            route: .RemoteSessionStart, operation: "remote-session-start", requires_session: false
+        }
+        "/v1/session/renew" => RouteMatch {
+            route: .SessionRenewal, operation: "session-renewal", requires_session: false
+        }
+        "/v1/session/end" => RouteMatch { route: .OwnSessionEnd, operation: "own-session-end" }
+        "/v1/access/invitations" => access_route(.AccessInvitationCreate, "access-invitation-create")
+        "/v1/access/invitations/revoke" => access_route(.AccessInvitationRevoke, "access-invitation-revoke")
+        "/v1/access/sessions/revoke" => access_route(.AccessSessionRevoke, "access-session-revoke")
+        "/v1/access/sessions/revoke-others" => access_route(.OtherAccessSessionsRevoke, "other-access-sessions-revoke")
+        // Keep file and folder names out of request addresses.
+        "/v1/repository/state" => RouteMatch {
+            route: .RepositoryStateRead, operation: "repository-state-read", required_scope: .Some(.StateRead)
+        }
+        "/v1/files/diff" => RouteMatch {
+            route: .FileDiffRead, operation: "file-diff-read", required_scope: .Some(.FilesRead)
+        }
+        "/v1/files/content" => RouteMatch {
+            route: .FileContentRead, operation: "file-content-read", required_scope: .Some(.FilesRead)
+        }
+        _ => unknown_route()
+    }
+}
+
+pub fn match_route(method: str, target: str) -> RouteMatch fails { ErrorPayload } {
+    if target.contains("#") { fail invalid_request() }
+    let split = target.find("?") ?? target.len()
+    let path: view str = target[..split]
+    let found = match method {
+        "GET" => get_route(path)?
+        "POST" => post_route(path)
+        _ => unknown_route()
+    }
+    if split < target.len() {
+        found.query = parse_query(target[split + 1..])?
+    }
+    found
+}

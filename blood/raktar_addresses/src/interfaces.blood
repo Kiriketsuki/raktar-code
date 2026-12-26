@@ -1,0 +1,86 @@
+namespace raktar_addresses
+
+@derive(Copy, Eq, Show)
+pub enum Os { Linux, Windows, Other }
+
+pub struct Ipv4 {
+    pub address: str,
+    pub internal: bool = false,
+}
+
+pub struct Interface {
+    pub name: str,
+    pub ipv4: Vec<Ipv4> = [],
+    pub ipv6: Vec<str> = [],
+    pub mac: Option<str> = .None,
+    pub bridge_has_hardware_port: Option<bool> = .None,
+}
+
+priv fn is_tailnet(item: Interface) -> bool {
+    if std.text.ascii_lower_str(item.name).starts_with("tailscale") { return true }
+    for host in item.ipv6 {
+        if parse_ip(host) is .Some(.V6(ip)) {
+            if classify_v6(ip) == .Tailnet { return true }
+        }
+    }
+    false
+}
+
+priv fn starts_with_any(name: str, prefixes: [str]) -> bool {
+    for prefix in prefixes {
+        if name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv const BRIDGE_PREFIX: str = "br-"
+priv const BRIDGE_HEX_LEN: u64 = 12
+priv const BRIDGE_NAME: str = "bridge"
+
+priv fn generated_bridge(name: str) -> bool {
+    if !name.starts_with(BRIDGE_PREFIX) || name.len() != BRIDGE_PREFIX.len() + BRIDGE_HEX_LEN {
+        return false
+    }
+    for i in BRIDGE_PREFIX.len()..name.len() {
+        let digit = name.byte(i)
+        if !std.text.is_ascii_hexdigit(digit) || std.text.is_ascii_upper(digit) { return false }
+    }
+    true
+}
+
+priv fn numbered_bridge(name: str) -> bool {
+    let first = BRIDGE_NAME.len()
+    if !name.starts_with(BRIDGE_NAME) || name.len() < first + 3 { return false }
+    name.byte(first) != '0' && std.text.is_ascii_digit(name.byte(first))
+        && std.text.is_ascii_digit(name.byte(first + 1)) && std.text.is_ascii_digit(name.byte(first + 2))
+}
+
+priv fn windows_host_only(mac: str) -> bool {
+    let lower = std.text.ascii_lower_str(mac).replace("-", ":")
+    lower.starts_with("0a:00:27") || lower.starts_with("00:50:56:c0:00")
+}
+
+priv fn exclude_report(item: Interface, os: Os) -> bool {
+    let name = item.name
+    if starts_with_any(name, ["docker", "veth", "virbr", "vmnet", "vboxnet", "vEthernet", "podman",
+                              "cni", "flannel", "cali", "tunl", "kube-ipvs", "lxcbr", "lxdbr"]) {
+        return true
+    }
+    if generated_bridge(name) || numbered_bridge(name) { return true }
+    if os == .Linux {
+        return starts_with_any(name, ["ve-", "vb-", "vz-"]) || item.bridge_has_hardware_port == .Some(false)
+    }
+    if os == .Windows {
+        if item.mac is .Some(mac) { return windows_host_only(mac) }
+    }
+    false
+}
+
+priv fn is_virtual(name: str) -> bool {
+    if name.starts_with(BRIDGE_NAME) && name.len() > BRIDGE_NAME.len()
+        && std.text.is_ascii_digit(name.byte(BRIDGE_NAME.len())) {
+        return true
+    }
+    generated_bridge(name) || starts_with_any(name, ["utun", "ipsec", "ppp", "tun", "tap", "wg", "docker",
+                                                    "veth", "virbr", "vmnet", "vboxnet", "VirtualBox", "VMware"])
+}

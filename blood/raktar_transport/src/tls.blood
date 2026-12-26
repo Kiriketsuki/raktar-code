@@ -1,0 +1,42 @@
+namespace raktar_transport
+
+priv const HTTP_11: str = "http/1.1"
+priv const SEED_BYTES: u64 = 32
+
+priv fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(SEED_BYTES)?
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..SEED_BYTES { seed[i] = bytes[i] }
+    seed
+}
+
+priv fn prepare_handshake(fd: std.os.Fd) -> [u8; 32]
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    random_seed()?
+}
+
+priv fn handshake(move start: tls.io.Handshake, deadline: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+    let socket = http.Socket.handshake(move start, deadline)?
+    if socket.alpn() is .Some(protocol) && protocol != HTTP_11 {
+        socket.close_before(0)
+        fail tls.Error.Protocol { rule: .NoApplicationProtocol, at: .Connected }
+    }
+    move socket
+}
+
+pub fn Accepted.secure(move connection: Accepted, identity: tls.TlsServer, deadline: u64) -> ServerConnection
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, tls.Error } {
+    let seed = try { prepare_handshake(connection.fd)? } catch {
+        e => {
+            connection.close()
+            fail e
+        },
+    }
+    defer std.crypto.Wipe.wipe_in_place(mut seed)
+    let start = tls.io.Handshake.server_manual(identity, move connection.fd, seed)
+    ServerConnection { socket: handshake(move start, deadline)? }
+}

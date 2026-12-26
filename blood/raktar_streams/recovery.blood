@@ -1,0 +1,57 @@
+namespace raktar_streams
+
+priv fn lost_range(mut socket: SocketStreams, i: u64) fails { raktar_wire.ErrorPayload } {
+    terminate(mut socket, i, overflow(raktar_wire.WINDOW_FULL))?
+}
+
+priv fn recover_catalog(mut socket: SocketStreams, i: u64, cut: Cut, batch: raktar_queries.EventBatch)
+    fails { raktar_wire.ErrorPayload } {
+    let id = socket.streams[i].id.clone()
+    let cursor = socket.streams[i].cursor
+    if !catalog_range(batch, cursor, cut.head) {
+        lost_range(mut socket, i)?
+        return
+    }
+    if cursor == cut.head { return }
+    let index = catalog_index(cut.view)
+    let next = 0u64
+    while cursor < cut.head && socket.active(id) {
+        cursor += 1
+        let change = catalog_step(cut.view, mut index, batch, mut next, cursor)
+        socket.catalog_update(id, cursor, change)?
+    }
+}
+
+priv fn recover_thread(mut socket: SocketStreams, i: u64, cut: Cut, batch: raktar_queries.EventBatch)
+    fails { raktar_wire.ErrorPayload } {
+    if !batch.skipped.is_empty() || (socket.streams[i].position.is_none() && !batch.events.is_empty()) {
+        lost_range(mut socket, i)?
+        return
+    }
+    let id = socket.streams[i].id.clone()
+    for event in batch.events {
+        socket.thread_update(id, event)?
+        if !socket.active(id) { return }
+    }
+    if socket.streams[i].cursor != cut.head { lost_range(mut socket, i)? }
+}
+
+pub fn SocketStreams.recover<S: ?Discard + StateSource>(mut socket: SocketStreams, id: str, mut source: S)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if !socket.streams[i].stream.supports_marker() { fail invalid() }
+    let cut = try { committed(mut source, socket.streams[i], true)? } catch {
+        _ => {
+            lost_range(mut socket, i)?
+            return
+        },
+    }
+    let .Some(batch) = cut.batch else { fail internal() }
+    if socket.streams[i].cursor < batch.replay_boundary.to_u64() {
+        lost_range(mut socket, i)?
+        return
+    }
+    if socket.streams[i].stream == .Catalog {
+        recover_catalog(mut socket, i, cut, batch)?
+    } else { recover_thread(mut socket, i, cut, batch)? }
+}

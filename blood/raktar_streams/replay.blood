@@ -1,0 +1,110 @@
+namespace raktar_streams
+
+priv fn replay_limit(stream: raktar_wire.StreamName) -> u64 {
+    if stream == .Thread { raktar_wire.THREAD_REPLAY_MAX_BYTES } else { raktar_wire.CATALOG_REPLAY_MAX_BYTES }
+}
+
+priv fn append_first(mut sub: Subscription, move payload: str) -> bool fails { raktar_wire.ErrorPayload } {
+    let frame = outbound(sub, .Update, move payload)
+    let text = try { raktar_wire.encode_envelope(frame, .SocketFrame)? } catch {
+        error => {
+            if error.tag == .PayloadTooLarge { return false }
+            fail error
+        },
+    }
+    if text.len() > replay_limit(sub.stream) - sub.first.bytes { return false }
+    sub.first.bytes += text.len()
+    sub.first.frames.push(move text)
+    true
+}
+
+priv fn catalog_range(batch: raktar_queries.EventBatch, after: u64, head: u64) -> bool {
+    if head < after || head - after != batch.events.len() + batch.skipped.len() { return false }
+    let cursor = after
+    let next = 0u64
+    let skipped = 0u64
+    while cursor < head {
+        cursor += 1
+        if next < batch.events.len() && batch.events[next].event_sequence == cursor { next += 1 }
+        else if skipped < batch.skipped.len() && batch.skipped[skipped].seq.to_u64() == cursor { skipped += 1 }
+        else { return false }
+    }
+    true
+}
+
+priv fn replay_catalog(mut sub: Subscription, cut: Cut, batch: raktar_queries.EventBatch, after: u64)
+    -> bool fails { raktar_wire.ErrorPayload } {
+    if batch.events.len() + batch.skipped.len() > raktar_wire.CATALOG_REPLAY_MAX_EVENTS ||
+        !catalog_range(batch, after, cut.head) { return false }
+    if after == cut.head { return true }
+    let index = catalog_index(cut.view)
+    let next = 0u64
+    let cursor = after
+    while cursor < cut.head {
+        cursor += 1
+        let change = catalog_step(cut.view, mut index, batch, mut next, cursor)
+        if !append_first(mut sub, catalog_update_payload(cursor, change))? { return false }
+    }
+    true
+}
+
+priv fn replay_thread(mut sub: Subscription, cut: Cut, batch: raktar_queries.EventBatch, after: u64)
+    -> bool fails { raktar_wire.ErrorPayload } {
+    if batch.events.len() > raktar_wire.THREAD_REPLAY_MAX_EVENTS || !batch.skipped.is_empty() { return false }
+    if batch.events.is_empty() { return after == cut.head }
+    if cut.prior_position.is_none() { return false }
+    let .Some(id) = sub.input.thread_id else { fail invalid() }
+    let last = after
+    let position = cut.prior_position
+    for event in batch.events {
+        if event.stream != id || event.event_sequence <= last || !follows(position, event.stream_position) {
+            return false
+        }
+        let payload = thread_update_payload(mut sub, event)?
+        if !append_first(mut sub, move payload)? { return false }
+        last = event.event_sequence
+        position = .Some(event.stream_position)
+    }
+    last == cut.head && position == cut.position
+}
+
+priv fn first_frames(mut sub: Subscription, cut: Cut, snapshot_id: str) fails { raktar_wire.ErrorPayload } {
+    sub.cursor = cut.head
+    sub.position = cut.position
+    if cut.batch is .Some(batch) && sub.input.cursor is .Some(cursor) {
+        let complete = if sub.stream == .Catalog {
+            replay_catalog(mut sub, cut, batch, cursor.sequence)?
+        } else {
+            replay_thread(mut sub, cut, batch, cursor.sequence)?
+        }
+        if complete {
+            let end: Option<raktar_wire.Cursor> = if sub.first.frames.is_empty() { .None }
+                else { .Some(.{ sequence: cut.head }) }
+            sub.first.frames.reverse()
+            marker(mut sub, end)?
+            return
+        }
+        // No partial replay or text base may survive a snapshot fallback.
+        sub.first = First {}
+        sub.texts.clear()
+    }
+    let payload = if sub.stream == .Catalog { catalog_payload(cut.view) } else { thread_payload(mut sub, cut.view)? }
+    snapshot(mut sub, move payload, snapshot_id)?
+    marker(mut sub, .None)?
+}
+
+priv fn open_state<S: ?Discard + StateSource>(socket: SocketStreams, frame: raktar_wire.Envelope,
+    scopes: [raktar_wire.Scope], snapshot_id: str, mut source: S) -> Subscription fails { raktar_wire.ErrorPayload } {
+    let sub = begin(socket, frame, scopes)?
+    if !sub.stream.supports_marker() { fail invalid() }
+    let cut = try { committed(mut source, sub, false)? } catch { error => fail query_error(error) }
+    first_frames(mut sub, cut, snapshot_id)?
+    move sub
+}
+
+pub fn SocketStreams.subscribe_state<S: ?Discard + StateSource>(mut socket: SocketStreams,
+    frame: raktar_wire.Envelope, scopes: [raktar_wire.Scope], snapshot_id: str, mut source: S)
+    fails { raktar_wire.ErrorPayload } {
+    let result = try open_state(socket, frame, scopes, snapshot_id, mut source)
+    install(mut socket, frame, move result)?
+}

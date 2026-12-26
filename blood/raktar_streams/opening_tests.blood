@@ -1,0 +1,142 @@
+namespace raktar_streams
+
+test "state scope precedes every lookup and a refusal does not reserve the id" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    for frame in [
+        subscribe("same", "catalog", "{}"), subscribe("same", "thread", THREAD),
+        subscribe("same", "thread", r#"{"thread_id":"missing"}"#),
+    ] {
+        socket.subscribe_state(frame, [.FilesRead], "one", mut source)?
+        let details = expect_error(mut socket, "same", frame.name, .ScopeDenied)?
+        assert details.required_scope == .Some(.StateRead)
+        assert socket.take()? is .None && !socket.active("same")
+    }
+    assert source.reads == 0
+    socket.subscribe_state(subscribe("same", "catalog", "{}"), READ, "two", mut source)?
+    assert next_frame(mut socket)?.kind == .Snapshot && socket.active("same")
+}
+
+test "an empty catalog sends empty lists and a bare marker before live changes" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    source.rows.threads.clear()
+    source.rows.projects.clear()
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    socket.catalog_update("a", 1, .Position)?
+    let snapshot = next_frame(mut socket)?
+    assert snapshot.kind == .Snapshot && snapshot.name == "catalog"
+    assert snapshot.payload == r#"{"cursor":0,"projects":[],"threads":[],"retired_threads":[]}"#
+    expect_marker(mut socket, "a", .None)?
+    assert expect_update(mut socket, "a", 1)? == r#"{"cursor":1}"#
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "subscription ids are unique across streams and a duplicate leaves the first stream intact" {
+    let socket = SocketStreams.new()
+    let source = feed(1)
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    let pending = socket.waiting_bytes()
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "two", mut source)?
+    let _ = expect_error(mut socket, "a", "thread", .InvalidRequest)?
+    assert socket.waiting_bytes() == pending && source.reads == 1
+    assert next_frame(mut socket)?.name == "catalog"
+    expect_marker(mut socket, "a", .None)?
+    assert socket.take()? is .None && socket.active("a")
+}
+
+test "invalid cursors and long thread ids fail before a query" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    for cursor in ["-1", "null", "true", r#""3""#] {
+        let sub = subscribe("a", "catalog", "{\"cursor\":$cursor}")
+        socket.subscribe_state(sub, READ, "one", mut source)?
+        assert expect_error(mut socket, "a", "catalog", .InvalidRequest)?.reason == .Some("invalid-cursor")
+    }
+    let id = "x".repeat(raktar_wire.MAX_ID_UTF16_UNITS + 1)
+    socket.subscribe_state(subscribe("b", "thread", "{\"thread_id\":\"$id\"}"), READ, "two", mut source)?
+    let _ = expect_error(mut socket, "b", "thread", .InvalidRequest)?
+    assert source.reads == 0 && socket.waiting_bytes() == 0
+}
+
+test "a missing or deleted thread fails even for a cursor with no replay" {
+    let socket = SocketStreams.new()
+    let source = feed(1)
+    source.rows.threads[0].deleted_at = .Some(5)
+    for id in ["missing", "t"] {
+        let sub = subscribe("a", "thread", "{\"thread_id\":\"$id\",\"cursor\":1}")
+        socket.subscribe_state(sub, READ, "one", mut source)?
+        assert expect_error(mut socket, "a", "thread", .NotFound)?.reason == .Some("unknown-thread")
+    }
+    assert !socket.active("a") && socket.take()? is .None
+}
+
+test "an unstable read fails the subscription with a safe retryable error" {
+    let socket = SocketStreams.new()
+    let source = feed(1)
+    source.busy = true
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    let _ = expect_error(mut socket, "a", "catalog", .Unavailable)?
+    assert !socket.active("a") && socket.take()? is .None
+}
+
+test "unsubscribe discards snapshot replay marker and live bytes without a reply" {
+    let socket = SocketStreams.new()
+    let source = feed(3)
+    for payload in [WATCH, RESUME] {
+        socket.subscribe_state(subscribe("a", "catalog", payload), READ, "one", mut source)?
+        socket.catalog_update("a", 4, .Project(project("p")))?
+        assert socket.waiting_bytes() > 0
+        socket.unsubscribe("a")
+        socket.unsubscribe("a")
+        socket.catalog_update("a", 5, .Position)?
+        assert !socket.active("a") && socket.waiting_bytes() == 0 && socket.take()? is .None
+    }
+}
+
+test "a catalog replay from a changed generation never mixes rows with the old cursor" {
+    let source = feed(1)
+    source.changed = true
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    let frame = next_frame(mut socket)?
+    assert source.reads > 1 && frame.payload.contains("After commit")
+    assert frame.kind == .Snapshot || frame.kind == .Update
+    assert frame.payload.contains("\"cursor\":1")
+}
+
+test "a resume at the head has a bare marker and no first frame bytes" {
+    let source = feed(2)
+    let socket = SocketStreams.new()
+    let sub = subscribe("a", "catalog", r#"{"cursor":2,"wait_for_marker":true}"#)
+    socket.subscribe_state(sub, READ, "one", mut source)?
+    assert socket.waiting_bytes() == 0
+    expect_marker(mut socket, "a", .None)?
+    assert socket.take()? is .None
+}
+
+test "a cursor before the boundary or ahead of the head gets a fresh snapshot" {
+    let source = feed(4)
+    source.rows.cursor.replay_boundary = 2
+    let socket = SocketStreams.new()
+    for cursor in ["1", "5", "18446744073709551615"] {
+        let sub = subscribe("a", "catalog", "{\"cursor\":$cursor,\"wait_for_marker\":true}")
+        socket.subscribe_state(sub, READ, "one", mut source)?
+        let frame = next_frame(mut socket)?
+        assert frame.kind == .Snapshot && frame.payload.contains("\"cursor\":4")
+        expect_marker(mut socket, "a", .None)?
+        socket.unsubscribe("a")
+    }
+}
+
+test "query fallback and an absent cursor both select only the snapshot" {
+    let source = feed(3)
+    source.force_snapshot = true
+    let socket = SocketStreams.new()
+    for payload in ["{}", r#"{"cursor":1}"#] {
+        socket.subscribe_state(subscribe("a", "catalog", payload), READ, "one", mut source)?
+        assert next_frame(mut socket)?.kind == .Snapshot && socket.take()? is .None
+        socket.unsubscribe("a")
+    }
+    assert source.replay_reads == 1
+}

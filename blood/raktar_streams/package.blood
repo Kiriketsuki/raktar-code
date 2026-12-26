@@ -1,0 +1,11 @@
+Package {
+    name: "raktar_streams"
+    version: "0.2.0"
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "raktar_messages", caps: [] }
+        Dep { name: "raktar_queries", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "raktar_wire", caps: [] }
+    ]
+}

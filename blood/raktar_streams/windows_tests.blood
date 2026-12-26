@@ -1,0 +1,152 @@
+namespace raktar_streams
+
+test "a thousand separate live rows fit with a snapshot and a replacement frees both byte counts" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    for seq in 1..=raktar_wire.MAX_SUB_QUEUE_ITEMS {
+        socket.catalog_update("a", seq, .Thread(row("t$seq")))?
+    }
+    let initial = socket.window("a") ?? fail std.NotFound {}
+    assert initial.live_items == 1000 && initial.first_items == 1
+    socket.catalog_update("a", 1001, .RemoveThread { id: "t1", retired: false })?
+    let current = socket.window("a") ?? fail std.NotFound {}
+    assert current.live_items == 1000 && current.live_bytes < initial.live_bytes
+    assert socket.waiting_bytes() == initial.first_bytes + current.live_bytes
+    socket.catalog_update("a", 1002, .Thread(row("extra")))?
+    assert !socket.active("a") && socket.waiting_bytes() == 0
+    assert expect_error(mut socket, "a", "catalog", .InternalError)?.reason == .Some("window-full")
+    assert socket.take()? is .None
+}
+
+test "access and environment updates use the same item limit and errors cost no bytes" {
+    let socket = SocketStreams.new()
+    socket.subscribe_access(subscribe("s", "access", "{}"), MANAGE, "one", access())?
+    socket.subscribe_environment(subscribe("e", "environment", "{}"), READ, "two", environment())?
+    for _ in 0..raktar_wire.MAX_SUB_QUEUE_ITEMS {
+        socket.update_access("s", .ChangeSession(session()))?
+        socket.update_environment("e", .Profile(profile("Home")))?
+    }
+    assert socket.active("s") && socket.active("e") && socket.waiting_bytes() > 0
+    socket.update_access("s", .RemoveSession("desktop"))?
+    socket.update_environment("e", .Profile(profile("Desk")))?
+    assert socket.waiting_bytes() == 0
+    assert expect_error(mut socket, "s", "access", .InternalError)?.reason == .Some("window-full")
+    assert expect_error(mut socket, "e", "environment", .InternalError)?.reason == .Some("window-full")
+    assert socket.take()? is .None
+}
+
+priv fn sized_update(id: str, bytes: u64) -> raktar_messages.EventEnvelope
+    fails { raktar_wire.ErrorPayload, raktar_messages.CodecError } {
+    let entry = rename(1)
+    let body = raktar_messages.encode_event(entry)?
+    let frame = raktar_wire.Envelope {
+        id: .Some(id.clone()), name: "thread", kind: .Update, payload: "{\"cursor\":1,\"event\":$body}",
+    }
+    let base = raktar_wire.encode_envelope(frame, .SocketFrame)?.len() - "Name 1".len()
+    event(1, .ThreadRenamed(.{ thread_id: "t", title: "x".repeat(bytes - base) }))
+}
+
+test "eight full windows fit a socket and its next live or first frame fails only its own stream" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    for i in 1..=9 {
+        socket.subscribe_state(subscribe("s$i", "thread", CHUNKS), READ, "snap$i", mut source)?
+        assert next_frame(mut socket)?.kind == .Snapshot
+    }
+    let entry = sized_update("s1", raktar_wire.MAX_SUB_QUEUE_BYTES)?
+    for i in 1..=8 {
+        socket.thread_update("s$i", entry)?
+        assert socket.waiting_bytes() == i * raktar_wire.MAX_SUB_QUEUE_BYTES
+    }
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES
+    socket.thread_update("s9", rename(1))?
+    assert !socket.active("s9")
+    assert expect_error(mut socket, "s9", "thread", .InternalError)?.reason == .Some("socket-window-full")
+    socket.subscribe_access(subscribe("s10", "access", "{}"), MANAGE, "ten", access())?
+    assert expect_error(mut socket, "s10", "access", .InternalError)?.reason == .Some("socket-window-full")
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES
+    socket.thread_update("s1", rename(2))?
+    assert expect_error(mut socket, "s1", "thread", .InternalError)?.reason == .Some("window-full")
+    assert socket.waiting_bytes() == 7 * raktar_wire.MAX_SUB_QUEUE_BYTES
+    for _ in 1..=7 { assert next_text(mut socket)?.len() == raktar_wire.MAX_SUB_QUEUE_BYTES }
+    assert socket.take()? is .None && socket.waiting_bytes() == 0 && socket.active("s8")
+    let latest = feed(1)
+    socket.subscribe_state(subscribe("s9", "thread", THREAD_RESUME), READ, "retry", mut latest)?
+    assert expect_update(mut socket, "s9", 1)?.contains("Name 1")
+    expect_marker(mut socket, "s9", .None)?
+}
+
+test "one live item a byte larger than its window gets a resumable error" {
+    let source = feed(0)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "thread", THREAD), READ, "one", mut source)?
+    socket.thread_update("s", sized_update("s", raktar_wire.MAX_SUB_QUEUE_BYTES + 1)?)?
+    assert !socket.active("s") && socket.waiting_bytes() == 0
+    assert expect_error(mut socket, "s", "thread", .InternalError)?.reason == .Some("window-full")
+    assert socket.take()? is .None
+}
+
+test "taking one item releases its exact size and lets the next item fit" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("s", "thread", THREAD), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    expect_marker(mut socket, "s", .None)?
+    for seq in 1..=1000 { socket.thread_update("s", rename(seq))? }
+    let before = socket.waiting_bytes()
+    let first = next_text(mut socket)?
+    assert socket.waiting_bytes() == before - first.len()
+    socket.thread_update("s", rename(1001))?
+    assert socket.active("s")
+    socket.thread_update("s", rename(1002))?
+    assert expect_error(mut socket, "s", "thread", .InternalError)?.reason == .Some("window-full")
+    assert !socket.active("s") && socket.waiting_bytes() == 0
+}
+
+test "first frames and live data share exactly 64 mebibytes while a new replay cannot fit" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("s1", "thread", THREAD), READ, "base", mut source)?
+    let fixed = socket.waiting_bytes() - source.rows.threads[0].title.len()
+    socket.unsubscribe("s1")
+    source.rows.threads[0].title = "x".repeat(raktar_wire.MAX_SOCKET_FRAME_BYTES - fixed)
+    let entry = sized_update("s1", raktar_wire.MAX_SUB_QUEUE_BYTES)?
+    for n in 1..=4 {
+        socket.subscribe_state(subscribe("s$n", "thread", THREAD), READ, "transfer$n", mut source)?
+        socket.thread_update("s$n", entry)?
+        let window = socket.window("s$n") ?? fail std.NotFound {}
+        assert window.first_bytes == raktar_wire.MAX_SOCKET_FRAME_BYTES && window.first_items == 1
+        assert window.live_bytes == raktar_wire.MAX_SUB_QUEUE_BYTES && window.live_items == 1
+    }
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES
+    let later = feed(2)
+    let sub = subscribe("other", "catalog", RESUME)
+    socket.subscribe_state(sub, READ, "five", mut later)?
+    assert expect_error(mut socket, "other", "catalog", .InternalError)?.reason == .Some("socket-window-full")
+    assert socket.waiting_bytes() == raktar_wire.MAX_SOCKET_QUEUE_BYTES && !socket.active("other")
+    for n in 1..=4 { socket.unsubscribe("s$n") }
+    socket.subscribe_state(sub, READ, "six", mut later)?
+    for n in 1..=2 { let _ = expect_update(mut socket, "other", n)? }
+    expect_marker(mut socket, "other", .Some(2))?
+    assert socket.waiting_bytes() == 0
+}
+
+test "a catalog replacement frees a full live byte window before the next limit check" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    let old = row("t")
+    socket.catalog_update("a", 1, .Thread(old.clone()))?
+    let fixed = next_text(mut socket)?.len() - old.thread.title.len()
+    old.thread.title = "y".repeat(raktar_wire.MAX_SUB_QUEUE_BYTES - fixed)
+    socket.catalog_update("a", 2, .Thread(old.clone()))?
+    assert socket.waiting_bytes() == raktar_wire.MAX_SUB_QUEUE_BYTES
+    socket.catalog_update("a", 3, .Thread(row("t")))?
+    let pending = socket.window("a") ?? fail std.NotFound {}
+    assert pending.live_items == 1 && pending.live_bytes == fixed + "Topic t".len()
+    assert socket.waiting_bytes() == pending.live_bytes
+    assert expect_update(mut socket, "a", 3)?.contains("Topic t")
+    assert socket.waiting_bytes() == 0 && socket.take()? is .None
+}

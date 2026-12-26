@@ -38,7 +38,6 @@ use raktar_app::{
     composer_host::CreateThreadCall,
     main_window::shell_live_connection,
     route_view::Route,
-    send_machine::{SendRequest, SendState},
     shell_runner::{ShellEvent, ShellHandle},
     storage::{FileStateStore, LocalStateStore},
     thread_rename_model::RenameTarget,
@@ -52,6 +51,7 @@ use support::composer;
 use ws_spy::WsSpy;
 
 const SETTLE_AFTER_COMMANDS: Duration = Duration::from_millis(250);
+const WAIT_HOLD_CHECK: Duration = Duration::from_millis(150);
 const DRAFT_ID_A: &str = "draft-case-1";
 const DUP_MSG_TEXT: &str = "Delivered once at new address";
 const SAME_DRAFT_TEXT: &str = "Draft delivered once at new address";
@@ -201,6 +201,18 @@ fn recv_create_result(rx: &Receiver<CreateResult>, label: &str) -> CreateResult 
     rx.recv_timeout(WAIT_LIMIT).expect(label)
 }
 
+fn wait_client_disconnected(updates: &Receiver<raktar_client::ConnectionUpdate>) {
+    let deadline = std::time::Instant::now() + WAIT_LIMIT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for disconnect");
+        let update = updates.recv_timeout(left).expect("disconnect update");
+        if update.state != ConnectionState::Connected {
+            return;
+        }
+    }
+}
+
 #[gpui::test]
 fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestAppContext) {
     let _guard = lock_tests();
@@ -216,29 +228,22 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     };
     let (app_dir, window, mut visual) = open_case1_draft_window(cx, &servers.env_a, call);
     servers.server_a = None;
+    wait_client_disconnected(&updates);
     support::press(&mut visual, "enter");
-    let (cmd1, res1) = recv_create_result(&rx, "first create_thread break");
-    assert!(res1.is_err(), "first try must fail on connection break");
-    client.set_server_not_ready().expect("mark not ready");
-    composer::with_main_view(&mut visual, window, |v, _, cx| {
-        v.apply_create_thread_result(&cmd1, res1, cx);
-        assert!(matches!(
-            v.draft_send_state(DRAFT_ID_A),
-            SendState::Sent(SendRequest::Draft(ref req)) if req.retries_left == 1
-        ));
-    });
+    assert!(rx.recv_timeout(WAIT_HOLD_CHECK).is_err());
     client
         .set_server_ready_at(&servers.server_b.base_url())
         .expect("switch to B");
     assert_eq!(wait_client_identity(&updates), servers.env_b);
-    let (cmd2, res2) = recv_create_result(&rx, "retry create_thread mismatch");
+    let (cmd_id, res) = recv_create_result(&rx, "waiting create_thread mismatch");
     assert_eq!(
-        res2.as_ref().err().and_then(ClientError::reason),
+        res.as_ref().err().and_then(ClientError::reason),
         Some(FailureReason::EnvironmentMismatch)
     );
     composer::with_main_view(&mut visual, window, |v, _, cx| {
-        v.apply_create_thread_result(&cmd2, res2, cx);
+        v.apply_create_thread_result(&cmd_id, res, cx);
     });
+    assert!(rx.recv_timeout(WAIT_HOLD_CHECK).is_err());
     assert_eq!(
         composer::composer_text(&mut visual, window).as_deref(),
         Some(DRAFT_TEXT_A)

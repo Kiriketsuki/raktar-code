@@ -1,0 +1,192 @@
+namespace raktar_paths
+
+pub struct ResolvedPath {
+    pub path: str,
+    pub entry: Option<std.sys.Stat>,
+}
+
+priv fn io_error(error: std.sys.IoError) -> PathError {
+    PathError.Io { kind: error.kind }
+}
+
+priv fn entry_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { PathError } {
+    try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        e => if e.kind is .NotFound { .None } else { fail io_error(e) },
+    }
+}
+
+priv fn link_at(path: str) -> str needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    if std.os.target() is .Windows { return windows_link_target(path)? }
+    try { std.sys.Fs.read_link(path)? } catch { e => fail io_error(e) }
+}
+
+priv fn network_escape(target: str) -> PathError {
+    PathError.PathResolvesOutsideFolder { target: target.clone() }
+}
+
+priv fn guard_target(folder: str, link: str, raw: str) -> str needs { WindowsPaths } fails { PathError } {
+    let host = std.os.target()
+    let target = try { link_target_in(host, raw)? } catch {
+        e => if is_network_path(raw) { fail network_escape(raw) } else { fail e },
+    }
+    if is_network_path(target) && !contains_path_in(host, folder, target) { fail network_escape(target) }
+    let parent = std.path.parent_in(std.path.host_flavor(), link) ?? { fail PathError.InvalidPath }
+    let full = std.path.join_in(std.path.host_flavor(), parent, target)
+    if is_network_path(full) && !contains_path_in(host, folder, full) { fail network_escape(full) }
+    if std.os.target() is .Windows {
+        if has_drive(full) { check_link_drive(folder, full)? }
+    }
+    target
+}
+
+// The walk keeps unvisited components in reverse order, including parts of earlier links.
+priv fn pending_target(host: std.os.Os, target: str, queue: [str]) -> str {
+    let name = target.clone()
+    let sep = if host is .Windows { "\\" } else { "/" }
+    let index = queue.len
+    while index > 0 {
+        index -= 1
+        if !name.ends_with(sep) { name.push(sep) }
+        name.push(queue[index])
+    }
+    name
+}
+
+priv fn follow_link(mut walk: std.path.ResolveWalk, folder: str, link: str)
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let raw = link_at(link)?
+    let target = try { guard_target(folder, link, raw)? } catch {
+        e => {
+            if e is .PathResolvesOutsideFolder { target } {
+                fail network_escape(pending_target(std.os.target(), target, walk.queue))
+            }
+            fail e
+        },
+    }
+    try {
+        std.path.resolve_link(mut walk, target, link)?
+    } catch {
+        e => if e.kind is .Other { code } && code == std.os.ELOOP { fail PathError.LinkLoop } else { fail io_error(e) },
+    }
+}
+
+priv fn finish_walk(walk: std.path.ResolveWalk, missing: u64) -> ResolvedPath
+    needs { std.sys.Fs } fails { PathError } {
+    let path = std.path.resolve_finish(walk)
+    if missing > 0 && walk.resolved.len() >= missing { return ResolvedPath { path, entry: .None } }
+    let entry = entry_at(path)?
+    if entry is .Some(st) && st.kind is .Symlink { fail .FileChanged }
+    ResolvedPath { path, entry }
+}
+
+priv fn walk_path(folder: str, mut walk: std.path.ResolveWalk, mut pins: Vec<u64>) -> ResolvedPath
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let missing: u64 = 0
+    loop {
+        let .Some(next) = std.path.resolve_next(mut walk) else { return finish_walk(walk, missing)? }
+        let depth = walk.resolved.len()
+        if missing > 0 && depth > missing { continue }
+        missing = 0
+        let .Some(st) = entry_at(next)? else {
+            missing = depth
+            continue
+        }
+        if st.kind is .Symlink {
+            follow_link(mut walk, folder, next)?
+            continue
+        }
+        if !(st.kind is .Dir) && !walk.queue.is_empty() { fail .Io { kind: .NotDir } }
+        if std.os.target() is .Windows {
+            let name = pin_windows_name(next, st.kind, mut pins)?
+            walk.resolved[depth - 1] = name
+        }
+        if walk.queue.is_empty() {
+            return ResolvedPath { path: std.path.resolve_finish(walk), entry: .Some(st) }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Lookup { Entry, Repository }
+
+/// The caller supplies absolute names. Missing descendants keep their spelling.
+pub fn resolve_path(folder: str, path: str) -> ResolvedPath needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    resolve_checked(folder, path, [], .Entry)?
+}
+
+priv fn resolve_checked(folder: str, path: str, allowed: [str], lookup: Lookup) -> ResolvedPath
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let host = std.os.target()
+    check_absolute(host, folder)?
+    if is_network_path(path) && !contains_path_in(host, folder, path) {
+        // Only the repository lookup can inspect an ancestor. Links stay scoped to the folder.
+        if !(lookup is .Repository) || !contains_path_in(host, path, folder) { fail .PathOutsideFolder }
+    }
+    check_absolute(host, path)?
+    let pins: Vec<u64> = []
+    let walk = std.path.resolve_start_in(std.path.host_flavor(), "", normalized(host, path))
+    let result = try walk_path(folder, mut walk, mut pins)
+    unpin_directory(pins)?
+    if result.is_err() && !allowed.is_empty() && walk.hops > 0 {
+        if !under_any(std.path.resolve_finish(walk), allowed) { fail network_escape("") }
+    }
+    result?
+}
+
+priv fn is_directory(result: ResolvedPath) -> bool {
+    result.entry is .Some(st) && st.kind is .Dir
+}
+
+priv fn under_any(path: str, roots: [str]) -> bool {
+    for root in roots {
+        if allowed_workspace_root_in(std.os.target(), root) && contains_path_in(std.os.target(), root, path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn workspace_roots(folder: str, roots: [str]) -> Vec<str> needs { std.sys.Fs, WindowsPaths } {
+    let allowed: Vec<str> = []
+    for root in roots {
+        if !allowed_workspace_root_in(std.os.target(), root) { continue }
+        if is_network_path(root) && !contains_path_in(std.os.target(), root, folder) { continue }
+        // A missing or inaccessible root grants no access.
+        let .Ok(result) = try resolve_path(root, root) else { continue }
+        if is_directory(result) && allowed_workspace_root_in(std.os.target(), result.path) {
+            allowed.push(result.path.clone())
+        }
+    }
+    allowed
+}
+
+priv fn checked_folder(folder: str, roots: [str], allowed: [str]) -> str
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    if is_network_path(folder) && !under_any(folder, roots) { fail .FolderNotAllowed }
+    let .Ok(result) = try resolve_path(folder, folder) else { fail .FolderNotAllowed }
+    if !is_directory(result) || !under_any(result.path, allowed) { fail .FolderNotAllowed }
+    result.path
+}
+
+priv fn confined_preview(folder: str, home: str, path: str, roots: [str]) -> ResolvedPath
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let allowed = workspace_roots(folder, roots)
+    let resolved_folder = checked_folder(folder, roots, allowed)?
+    let full = file_path_in(std.os.target(), folder, home, path)?
+    let written_inside = under_any(full, roots) || under_any(full, allowed)
+        || contains_path_in(std.os.target(), folder, full)
+    let check = try resolve_checked(resolved_folder, full, allowed, .Entry)
+    match check {
+        .Ok(result) => {
+            let file = result.entry is .Some(st) && st.kind is .File
+            if under_any(result.path, allowed) && (written_inside || file) { return result }
+        },
+        .Err(e) => {
+            if written_inside && !(e is .PathResolvesOutsideFolder { .. }) { fail e }
+        },
+    }
+    if !written_inside { fail .PathOutsideFolder }
+    fail network_escape("")
+}

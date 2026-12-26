@@ -1,0 +1,188 @@
+namespace raktar_paths
+
+priv fn make_junctions(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(r"C:\Windows\System32\cmd.exe")
+    for arg in ["/d", "/c", "mklink", "/J", "alias", "real"] { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, root)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+@target(os: "windows")
+test "resolve_windows_junction_before_missing_leaf_and_root_check" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let real = dir.join("real")?
+        std.sys.Fs.create_dir(real)?
+        make_junctions(root)?
+        let alias = dir.join("alias")?
+        let resolved = resolve_path(root, std.path.join(alias, "new"))?
+        let base = resolve_path(root, root)?.path
+        assert same_path_in(.Windows, resolved.path, std.path.join_in(.Windows, base, "real/new"))
+        assert resolved.entry.is_none()
+        let by_alias = resolve_confined(alias, root, "alias/new", [real.clone()])?
+        let by_name = resolve_confined(real, root, "real/new", [alias.clone()])?
+        let linked_repo = resolve_confined(real, alias, "new", [real.clone()])?
+        assert by_alias.path == resolved.path && by_name.path == resolved.path
+        assert linked_repo.path == resolved.path
+        assert (try windows_link_target(real)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "use_the_substitute_name_even_when_the_junction_displays_a_local_path" {
+    let target = std.utf16.utf8_to_utf16(r"\??\UNC\remote.invalid\share\dir")
+    let display = std.utf16.utf8_to_utf16(r"C:\local")
+    let size = (target.len() * 2).to_u16()
+    let shown = (display.len() * 2).to_u16()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(std.sys.WIN_REPARSE_TAG_MOUNT_POINT)
+    bytes.push_u16_le(8 + size + shown)
+    bytes.push_u16_le(0)
+    bytes.push_u16_le(0)
+    bytes.push_u16_le(size)
+    bytes.push_u16_le(size)
+    bytes.push_u16_le(shown)
+    for u in target { bytes.push_u16_le(u) }
+    for u in display { bytes.push_u16_le(u) }
+    assert substitute_name(bytes.view_of())? == r"\??\UNC\remote.invalid\share\dir"
+    assert (try substitute_name(bytes.view_of()[0..15])).is_err()
+    assert (try substitute_name(bytes.view_of()[0..20])).is_err()
+}
+
+@target(os: "windows")
+test "reject_remote_drive_mappings_before_following_a_link" {
+    assert local_volume(r"\Device\HarddiskVolume3")
+    assert !local_volume(r"\Device\Mup\host\share")
+    assert !local_volume(r"\Device\LanmanRedirector\;Z:000000\host\share")
+    assert !local_volume(r"\Device\WebDavRedirector\host\share")
+    assert !local_volume(r"\??\UNC\host\share")
+    assert !local_volume(r"\Device\UnknownRedirector")
+    provide { NativePaths } {
+        assert (try drive_device("?:")).is_err()
+        assert local_volume(drive_device("C:")?)
+    }
+}
+
+@target(os: "windows")
+test "inspect_on_disk_case_and_missing_windows_paths" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("Long File Name.txt")?
+        assert (try windows_link_target(path)).is_err()
+        std.sys.write_text(path, "a")?
+        let resolved = resolve_path(dir.path(), dir.join("LONG FILE NAME.TXT")?)?
+        assert resolved.path.ends_with("Long File Name.txt")
+        assert (try final_name(std.os.WIN_INVALID_HANDLE)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "resolve_short_names_before_protecting_the_database" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let path = dir.join("LongDatabaseName.sqlite")?
+        std.sys.write_text(path, "private")?
+        let cmd = std.sys.Command.win_shell(r"C:\Windows\System32\cmd.exe",
+            "for %A in (LongDatabaseName.sqlite) do @echo %~sA")
+        std.sys.in_dir(mut cmd, root)
+        let short = std.sys.Process.run(cmd)?.stdout.trim()
+        let full = std.path.join_in(.Windows, root, short)
+        assert resolve_path(root, full)?.path.ends_with("LongDatabaseName.sqlite")
+        let result = try inspect_file(root, root, short, .Local, server_files(root))
+        assert result is .Err(.PathOutsideFolder)
+    }
+}
+
+@target(os: "windows")
+test "refuse_a_junction_swap_even_when_the_file_did_not_change" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let alias = dir.join("alias")?
+        std.sys.Fs.create_dir(alias)?
+        std.sys.write_text(dir.join("alias/doc")?, "text")?
+        let file = inspect_file(root, root, "alias/doc", .Local, server_files(root))?
+        std.sys.Fs.rename(alias, dir.join("real")?)?
+        make_junctions(root)?
+        assert (try read_verified(file, 8)).is_err()
+        assert (try set_windows_owner(alias, .None)) is .Err(.FileChanged)
+        let pins: Vec<u64> = []
+        let check = try pin_windows_name(alias, .Dir, mut pins)
+        release_pins(pins)?
+        assert check is .Err(.FileChanged)
+        assert (try check_handle_kind(std.os.WIN_INVALID_HANDLE, false)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "reject_network_substitute_names_before_following_the_link" {
+    provide { NativePaths } {
+        let link = r"C:\work\link"
+        for name in [r"\??\UNC\remote.invalid\share", r"\\?\UNC\remote.invalid\share",
+            r"\\remote.invalid\share\a", r"\??\GLOBALROOT\Device\Mup\host\share"] {
+            assert (try guard_target(r"C:\work", link, name)) is .Err(.PathResolvesOutsideFolder { .. })
+        }
+        assert guard_target(r"C:\work", link, r"\??\C:\notes")? == r"C:\notes"
+        assert guard_target(r"C:\work", link, r"\\?\C:\notes")? == r"C:\notes"
+    }
+}
+
+@target(os: "windows")
+test "failed_private_creation_and_reopen_release_native_resources" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let private = dir.join("private")?
+        create_private_windows_dir(private)?
+        assert (try create_private_windows_dir(private)) is .Err(.Io { kind: .Exists })
+        assert (try set_windows_owner(dir.join("missing")?, .None)) is .Err(.Io { kind: .NotFound })
+        let file = dir.join("private/value")?
+        provide { DenyReopen } {
+            assert (try atomic_write_bytes(file, "x")) is .Err(.Io { kind: .Denied })
+        }
+        assert std.sys.Fs.list(private)?.is_empty()
+    }
+}
+
+priv layer DenyReopen: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .WriteOnlyNoFollow { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+@target(os: "windows")
+test "refuse_missing_account_data_and_short_sid_buffers" {
+    provide { NativePaths } {
+        assert (try user_sid(0, SID_TEXT_BYTES)).is_err()
+        assert (try user_sid(CURRENT_PROCESS_TOKEN, 1)).is_err()
+        assert user_sid(CURRENT_PROCESS_TOKEN, SID_TEXT_BYTES)?.starts_with("S-1-")
+    }
+}
+
+@target(os: "windows")
+test "refuse_a_missing_access_list_or_a_handle_without_permission" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("value")?
+        std.sys.write_text(path, "keep")?
+        let handle = windows_open(path, READ_ATTRIBUTES, SHARE_READ)?
+        defer close_handle(handle)?
+        assert (try parse_descriptor("invalid")).is_err()
+        let missing = parse_descriptor("O:SY")?
+        defer free_local(missing)?
+        assert (try apply_descriptor(handle, missing)) is .Err(.Io { kind: .Denied })
+        let owner = owner_descriptor(false)?
+        defer free_local(owner)?
+        assert (try apply_descriptor(handle, owner)) is .Err(.Io { kind: .Denied })
+        assert std.sys.Fs.read_text(path)? == "keep"
+    }
+}

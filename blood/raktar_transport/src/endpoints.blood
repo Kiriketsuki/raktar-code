@@ -1,0 +1,52 @@
+namespace raktar_transport
+
+priv const ADDRESS_BYTES: u32 = 128
+
+@derive(Copy, Eq)
+priv enum Side { Peer, Local }
+
+// Blood uses a descriptor table on Windows. Only the callback owns a native SOCKET.
+pub shareable extern service SocketNames {
+    fn peer(socket: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getpeername"
+    fn local(socket: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getsockname"
+    fn last_error() -> i32 = "WSAGetLastError"
+}
+
+priv fn windows_endpoint(socket: u64, side: Side) -> std.sys.SocketAddr
+    needs { SocketNames } fails { std.os.Errno } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: ADDRESS_BYTES }
+    let result = match side {
+        .Peer => SocketNames.peer(socket, mut addr, mut len),
+        .Local => SocketNames.local(socket, mut addr, mut len),
+    }
+    if result != 0 { fail std.os.Errno { code: SocketNames.last_error() } }
+    std.os.sockaddr_decode(addr, len.len)?
+}
+
+priv fn unix_endpoint(raw: i32, side: Side) -> std.sys.SocketAddr
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: ADDRESS_BYTES }
+    let _ = match side {
+        .Peer => std.os.Libc.getpeername(raw, mut addr, mut len)?,
+        .Local => std.os.Libc.getsockname(raw, mut addr, mut len)?,
+    }
+    std.os.sockaddr_decode(addr, len.len)?
+}
+
+priv fn endpoint(fd: std.os.Fd, side: Side) -> std.sys.SocketAddr
+    needs { std.os.Libc, SocketNames } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let result = std.os.with_win32_socket<Result<std.sys.SocketAddr, std.os.Errno>>(fd.borrow()) { socket =>
+            try windows_endpoint(socket, side)
+        }
+        match result {
+            .Some(.Ok(addr)) => addr,
+            .Some(.Err(err)) => fail err,
+            .None => fail std.os.Errno { code: std.os.EBADF },
+        }
+    } else {
+        unix_endpoint(fd.borrow().raw_fd(), side)?
+    }
+}

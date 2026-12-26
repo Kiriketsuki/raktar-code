@@ -1,0 +1,30 @@
+namespace raktar_paths
+
+// Git receives one literal name. Only file previews expand a home marker.
+priv fn diff_name(folder: str, repository: str, path: str) -> str fails { PathError } {
+    let host = std.os.target()
+    if path.is_empty() || std.text.find_byte_in(path, 0, path.len, 0) != path.len { fail .InvalidPath }
+    check_absolute(host, repository)?
+    if is_network_path(path) && !contains_path_in(host, folder, path) { fail .PathOutsideFolder }
+    let full = anchor_name(host, repository, path)?
+    if !host_absolute(host, path) && !contains_path_in(host, repository, full) { fail .PathOutsideFolder }
+    if is_network_path(full) && !contains_path_in(host, folder, full) { fail .PathOutsideFolder }
+    full
+}
+
+/// Resolve a current or previous Git path after authorizing the request folder.
+pub fn resolve_confined(folder: str, repository: str, path: str, roots: [str]) -> ResolvedPath
+    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let host = std.os.target()
+    let allowed = workspace_roots(folder, roots)
+    let base = checked_folder(folder, roots, allowed)?
+    let full = diff_name(folder, repository, path)?
+    let .Ok(result) = try resolve_checked(base, full, allowed, .Entry) else { fail .PathOutsideFolder }
+    if !under_any(result.path, allowed) { fail .PathOutsideFolder }
+    let .Ok(repo) = try resolve_checked(base, repository, [], .Repository) else { fail .PathOutsideFolder }
+    if !is_directory(repo) || !contains_path_in(host, repo.path, base) { fail .PathOutsideRepository }
+    if host_absolute(host, path) && !contains_path_in(host, repo.path, result.path) {
+        fail .PathOutsideRepository
+    }
+    result
+}

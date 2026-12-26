@@ -1,0 +1,75 @@
+namespace raktar_streams
+
+priv struct CatalogIndex {
+    projects: Map<str, u64>,
+    threads: Map<str, u64>,
+    activity: Map<str, i64>,
+}
+
+priv fn catalog_index(view: raktar_queries.Projections) -> CatalogIndex {
+    let index = CatalogIndex {
+        projects: Map.new<str, u64>(), threads: Map.new<str, u64>(), activity: Map.new<str, i64>(),
+    }
+    for i in 0..view.projects.len() { index.projects.insert(view.projects[i].project_id.clone(), i) }
+    for i in 0..view.threads.len() { index.threads.insert(view.threads[i].thread_id.clone(), i) }
+    let catalog = raktar_queries.read_catalog(view)
+    for row in catalog.threads { index.activity.insert(row.thread.thread_id.clone(), row.latest_activity_at) }
+    for row in catalog.retired_threads { index.activity.insert(row.thread.thread_id.clone(), row.latest_activity_at) }
+    move index
+}
+
+priv fn changed_thread(event: raktar_messages.EventEnvelope) -> view str {
+    match event.payload {
+        .ThreadCreated(t) => t.thread_id,
+        .ThreadRenamed(t) => t.thread_id,
+        .ThreadPermissionModeSet(t) => t.thread_id,
+        .ThreadStatusChanged(t) => t.thread_id,
+        .ThreadVisitRecorded(t) => t.thread_id,
+        .ThreadRetired(t) | .ThreadReactivated(t) | .ThreadDeleted(t) => t.thread_id,
+        _ => event.stream,
+    }
+}
+
+// The retirement cutoff applies only to the snapshot. A scoped query keeps the same activity rule.
+priv fn older_activity(view: raktar_queries.Projections, thread: raktar_messages.ThreadRecord) -> i64 {
+    let id = thread.thread_id
+    let scoped = raktar_queries.Projections {
+        cursor: view.cursor, threads: [thread.clone()],
+        runs: [r.clone() for r in view.runs if r.thread_id == id],
+        items: [item.clone() for item in view.items if item.thread_id == id && item.body.role == .Some(.User)],
+    }
+    let rows = raktar_queries.read_catalog(scoped)
+    rows.retired_threads[0].latest_activity_at
+}
+
+// A replay may use the current row, including changes to a retired row outside the first page.
+priv fn current_change(view: raktar_queries.Projections, mut index: CatalogIndex,
+    event: raktar_messages.EventEnvelope) -> CatalogChange {
+    if event.is_setting() || event.payload.is_unknown() { return .Position }
+    if event.payload is .ProjectCreated(p) {
+        if index.projects.lookup(p.project_id) is .Some(i) && view.projects[i].deleted_at.is_none() {
+            return .Project(view.projects[i].clone())
+        }
+        return .RemoveProject(p.project_id.clone())
+    }
+    let id = changed_thread(event)
+    if index.threads.lookup(id) is .Some(i) {
+        let t = view.threads[i]
+        if t.deleted_at.is_some() { return .RemoveThread { id: t.thread_id.clone(), retired: t.retired } }
+        if t.retired && !index.activity.contains(id) {
+            index.activity.insert(t.thread_id.clone(), older_activity(view, t))
+        }
+        let latest_activity_at = index.activity.lookup(id) ?? t.updated_at
+        return .Thread(.{ thread: t.clone(), latest_activity_at })
+    }
+    if event.payload is .ThreadDeleted(_) { return .RemoveThread { id: id.to_owned(), retired: false } }
+    .Position
+}
+
+priv fn catalog_step(view: raktar_queries.Projections, mut index: CatalogIndex, batch: raktar_queries.EventBatch,
+    mut next: u64, cursor: u64) -> CatalogChange {
+    if next >= batch.events.len() || batch.events[next].event_sequence != cursor { return .Position }
+    let change = current_change(view, mut index, batch.events[next])
+    next += 1
+    move change
+}

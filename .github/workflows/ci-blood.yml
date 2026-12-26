@@ -106,6 +106,7 @@ jobs:
           # The query package adds 77 tests.
           # The device package adds 132 tests.
           # The view package adds 238 tests.
+          # The stream package adds 65 tests.
           store_tests=58
           tool_key_tests=45
           launch_tests=44
@@ -115,7 +116,8 @@ jobs:
           file_tests=61
           device_tests=132
           view_tests=238
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests))
+          stream_tests=65
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests))
           run_tests() {
             local expected=$1
             shift
@@ -147,6 +149,7 @@ jobs:
             run_tests "$file_tests" raktar_files
             run_tests "$device_tests" raktar_device
             run_tests "$view_tests" raktar_view
+            run_tests "$stream_tests" raktar_streams
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -312,6 +315,7 @@ jobs:
           Test-BloodPackage raktar_files 59
           Test-BloodPackage raktar_device 132
           Test-BloodPackage raktar_view 238
+          Test-BloodPackage raktar_streams 65
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

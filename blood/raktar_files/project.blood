@@ -1,6 +1,9 @@
 namespace raktar_files
 
 pub const MAX_TITLE_CHARS: u64 = 1000
+priv const LAST_BMP_SCALAR: u32 = 0xffff
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+priv const NEXT_LINE: u32 = 0x0085
 
 @derive(Copy, Eq, Show)
 pub enum InputSource { Typed, Dialog }
@@ -57,11 +60,24 @@ pub fn ProjectError.message(error: ProjectError) -> str {
     }
 }
 
+priv fn exceeds_limit(text: str, limit: u64) -> bool {
+    let units = 0u64
+    for c in text.chars() {
+        units += if c > LAST_BMP_SCALAR { 2 } else { 1 }
+        if units > limit { return true }
+    }
+    false
+}
+
+priv fn input_space(c: std.text.Char) -> bool {
+    c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+}
+
 priv fn trimmed(input: str) -> view str {
     let first = 0u64
     let end = 0u64
     for (at, c) in input.char_indices() {
-        if std.text.is_whitespace(c) { continue }
+        if input_space(c) { continue }
         if end == 0 { first = at }
         end = at + std.text.scalar_len(input.byte(at))
     }
@@ -87,7 +103,7 @@ priv fn explicit_relative(path: str) -> bool {
 
 priv fn bounded_input(input: str, limit: u64) -> str fails { ProjectError } {
     let value = trimmed(input)
-    if value.is_empty() || std.text.char_count(value) > limit { fail .InvalidRequest }
+    if value.is_empty() || exceeds_limit(value, limit) { fail .InvalidRequest }
     value.to_owned()
 }
 
@@ -104,7 +120,7 @@ priv fn project_path(host: std.os.Os, base: str, home: str, path: str) -> str fa
 priv fn check_last_name(input: str) fails { ProjectError } {
     let .Some(last) = std.path.file_name_view_in(.Posix, input) else { return }
     let trailing = false
-    for c in last.chars() { trailing = std.text.is_whitespace(c) }
+    for c in last.chars() { trailing = input_space(c) }
     if trailing { fail .TrailingWhitespace }
 }
 

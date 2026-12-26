@@ -115,10 +115,11 @@ priv fn result_name(path: str) -> str {
     if std.os.target() is .Windows { clean.replace("\\", "/") } else { clean }
 }
 
-priv fn preview_text(bytes: std.bytes.Bytes, truncated: bool) -> str fails { PreviewReason } {
+priv fn preview_text(bytes: std.bytes.Bytes, size: u64) -> str fails { PreviewReason } {
     let data = bytes.view_of()
     if std.bytes.find_byte_opt(data, 0).is_some() { fail .UnreadableAsText }
-    let end = if truncated { std.bytes.utf8_safe_prefix_len(data, data.len) } else { data.len }
+    let end = if size > data.len { std.bytes.utf8_safe_prefix_len(data, data.len) } else { data.len }
+    if end < data.len && std.text.scalar_len(data[end]) > size - end { fail .UnreadableAsText }
     let start: u64 = if std.bytes.starts_with(data, UTF8_BOM) { UTF8_BOM.len } else { 0 }
     try { bytes.to_str_range(start, end)? } catch { _ => fail PreviewReason.UnreadableAsText }
 }
@@ -133,7 +134,7 @@ priv fn read_inspected(request: PreviewRequest, file: raktar_paths.InspectedFile
         fail read_error(request, .FileAccessFailed, .Some(file.path()))
     }
     let truncated = size > PREVIEW_LIMIT
-    let contents = try { preview_text(bytes, truncated)? } catch {
+    let contents = try { preview_text(bytes, size)? } catch {
         e => fail read_error(request, e, .Some(file.path())),
     }
     let read_only = relative_request(request.file_path) && file.is_read_only()

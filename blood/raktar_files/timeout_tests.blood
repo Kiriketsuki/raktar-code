@@ -1,5 +1,52 @@
 namespace raktar_files
 
+priv fn finish_test_calls(move workers: std.sync.Channel<std.sys.Thread<()>>) {
+    workers.close_drain({ move worker => worker.join() })
+}
+
+priv layer TestSupervisor: PreviewSupervisor {
+    let workers: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
+    defer finish_test_calls(move workers)
+    fn retain(move worker: std.sys.Thread<()>) {
+        match workers.send(move worker) {
+            .Ok(_) => {},
+            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                item.join()
+                assert false
+            },
+        }
+    }
+}
+
+priv layer SlowInspection: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("delayed") { std.sys.Clock.sleep(std.time.millis(1200)) }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+@timeout(secs: 8)
+test "a_slow_directory_lookup_cannot_return_a_late_file_type_error" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.Fs.create_dir(dir.join("delayed")?)?
+        let request = request_for(dir.path(), "delayed", .Remote)
+        request.timeout_ms = .Some(100)
+        let reader = PreviewReader.new()
+        defer reader.close()
+        provide { SlowInspection } {
+            let start = std.sys.Clock.now()
+            let result = try reader.read(request)
+            let elapsed = std.sys.Clock.now().saturating_sub(start) / NS_PER_MS
+            assert result is .Err(e) && e == PreviewError { reason: .FileAccessFailed }
+            assert elapsed < 850
+            assert reader.pending.len() == 1
+        }
+    }
+}
+
 priv layer SlowRead: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
         std.sys.Clock.sleep(std.time.millis(1200))
@@ -28,6 +75,24 @@ test "a_timed_out_read_never_blocks_the_reply_or_a_later_request" {
     }
 }
 
+@timeout(secs: 8)
+test "close_returns_before_a_late_read_finishes" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("slow")?, "late")?
+        let reader = PreviewReader.new()
+        let request = request_for(dir.path(), "slow", .Remote)
+        request.timeout_ms = .Some(100)
+        let result = provide { SlowRead } { try reader.read(request) }
+        let start = std.sys.Clock.now()
+        reader.close()
+        let elapsed = std.sys.Clock.now().saturating_sub(start) / NS_PER_MS
+        assert result is .Err(e) && e.reason is .FileAccessFailed
+        assert elapsed < 800
+    }
+}
+
 priv fn stalled(move gate: std.sync.Shared<std.sync.Latch>) {
     defer gate.release()
     gate.with({ latch => latch.wait() })
@@ -35,6 +100,57 @@ priv fn stalled(move gate: std.sync.Shared<std.sync.Latch>) {
 
 priv fn resume(gate: std.sync.Shared<std.sync.Latch>) {
     gate.with({ latch => latch.count_down() })
+}
+
+priv fn join_workers(move workers: Vec<std.sys.Thread<()>>) {
+    workers.drain_with({ move worker => worker.join() })
+}
+
+test "shutdown_joins_workers_that_finish_within_the_budget" {
+    provide { FileTestHost } {
+        let gate = std.sync.Shared.new(std.sync.Latch.new(1))
+        defer gate.release()
+        let reader = PreviewReader.new()
+        match std.sys.Thread.spawn(gate.share(), std.sys.Thread.Options {}, stalled) {
+            .Ok(thread) => reader.pending.push(move thread),
+            .Err(std.sys.Thread.SpawnError { arg, error }) => {
+                arg.release()
+                reader.close()
+                fail error
+            },
+        }
+        resume(gate)
+        let late = reader.close_within(1000)
+        defer join_workers(move late)
+        assert late.is_empty()
+    }
+}
+
+@timeout(secs: 6)
+test "one_shutdown_budget_covers_all_workers_and_returns_every_live_handle" {
+    provide { FileTestHost } {
+        let gate = std.sync.Shared.new(std.sync.Latch.new(1))
+        defer gate.release()
+        let reader = PreviewReader.new()
+        for _ in 0..MAX_PENDING {
+            match std.sys.Thread.spawn(gate.share(), std.sys.Thread.Options {}, stalled) {
+                .Ok(thread) => reader.pending.push(move thread),
+                .Err(std.sys.Thread.SpawnError { arg, error }) => {
+                    arg.release()
+                    resume(gate)
+                    reader.close()
+                    fail error
+                },
+            }
+        }
+        let start = std.sys.Clock.now()
+        let late = reader.close_within(50)
+        defer join_workers(move late)
+        defer resume(gate)
+        let elapsed = std.sys.Clock.now().saturating_sub(start) / NS_PER_MS
+        assert late.len() == MAX_PENDING && elapsed < 500
+        for worker in late { assert !worker.is_finished() }
+    }
 }
 
 test "a_reader_limits_the_number_of_stalled_workers" {

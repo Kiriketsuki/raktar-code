@@ -1,0 +1,97 @@
+namespace raktar_files
+
+priv const MAX_MARKER_BYTES: u64 = 16_384
+priv const SHORT_OBJECT_ID: u64 = 40
+priv const LONG_OBJECT_ID: u64 = 64
+
+priv fn metadata_entry(root: str, name: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs } fails { ProjectError } {
+    try {
+        .Some(std.sys.Fs.lstat(std.path.join(root, name))?)
+    } catch {
+        e => if e.kind is .NotFound { .None } else { fail ProjectError.FolderAccessFailed },
+    }
+}
+
+priv fn marker_line(bytes: std.bytes.Bytes) -> Option<str> {
+    let .Ok(text) = try bytes.to_str() else { return .None }
+    let end = text.len
+    if text.ends_with("\n") { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '\r' { end -= 1 }
+    let line = text[0..end].clone()
+    if line.is_empty() || line.contains("\n") || line.contains("\r") || line.contains("\0") { return .None }
+    .Some(line)
+}
+
+priv fn read_marker(path: str, entry: std.sys.Stat) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(id) = entry.file_id() else { return .None }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let actual = std.sys.Fs.stat_fd(fd)?
+    if !(actual.kind is .File) || actual.file_id() != .Some(id) || actual.len != entry.len { return .None }
+    let bytes = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, 0, entry.len, mut bytes)? != entry.len { return .None }
+    marker_line(bytes)
+}
+
+priv fn marker(root: str, name: str) -> Option<str> needs { std.sys.Fs } fails { ProjectError } {
+    let .Some(entry) = metadata_entry(root, name)? else { return .None }
+    if !(entry.kind is .File) || entry.len == 0 || entry.len > MAX_MARKER_BYTES { return .None }
+    try { read_marker(std.path.join(root, name), entry)? } catch { _ => fail ProjectError.FolderAccessFailed }
+}
+
+priv fn valid_head(head: str) -> bool {
+    let prefix = "ref: refs/"
+    if head.starts_with(prefix) {
+        let name = head[prefix.len..head.len].clone()
+        if name.is_empty() || name.ends_with(".") || name.contains("..") || name.contains("@{") { return false }
+        for part in name.split("/") {
+            if part.is_empty() || part.starts_with(".") || part.ends_with(".lock") { return false }
+        }
+        for c in name.chars() {
+            if c <= 0x20 || c == 0x7f || "~^:?*[\\".contains(std.text.from_scalar(c)) { return false }
+        }
+        return true
+    }
+    if head.len != SHORT_OBJECT_ID && head.len != LONG_OBJECT_ID { return false }
+    for at in 0..head.len {
+        if !std.text.is_ascii_hexdigit(head.byte(at)) { return false }
+    }
+    true
+}
+
+priv fn worktree_entry(name: str) -> bool {
+    match name {
+        "HEAD" | "gitdir" | "commondir" | "index" | "logs" | "refs" | "info" | "config.worktree"
+        | "locked" | "ORIG_HEAD" | "FETCH_HEAD" | "MERGE_HEAD" | "MERGE_MSG" | "MERGE_MODE" | "AUTO_MERGE"
+        | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD" | "COMMIT_EDITMSG" | "SQUASH_MSG" | "BISECT_LOG"
+        | "rebase-apply" | "rebase-merge" | "sequencer" | "rr-cache" | "MERGE_RR" => true,
+        _ => name.starts_with("sharedindex.") || name.starts_with("BISECT_") || name == "index.lock",
+    }
+}
+
+// A marker can name another host. Compare its text and inspect only the known common directory.
+priv fn check_worktree(root: str) needs { std.sys.Fs } fails { ProjectError } {
+    let flavor = std.path.host_flavor()
+    let store = std.path.parent_in(flavor, root) ?? { return }
+    let parent = std.path.file_name_in(flavor, store) ?? { return }
+    if parent != "worktrees" { return }
+    let common = std.path.parent_in(flavor, store) ?? { return }
+    if metadata_entry(root, ".git")?.is_some() { return }
+    let .Some(shared) = marker(root, "commondir")? else { return }
+    if !raktar_paths.same_path_in(std.os.target(), std.path.join(root, shared), common) { return }
+    let .Some(objects) = metadata_entry(common, "objects")? else { return }
+    if !(objects.kind is .Dir) { return }
+    let .Some(main_head) = marker(common, "HEAD")? else { return }
+    let .Some(head) = marker(root, "HEAD")? else { return }
+    if !valid_head(main_head) || !valid_head(head) { return }
+    let .Some(checkout) = marker(root, "gitdir")? else { return }
+    let leaf = std.path.file_name_in(flavor, checkout) ?? { return }
+    if leaf != ".git" || (try std.path.parent_in(flavor, checkout)).is_err() { return }
+    let entries = try { std.sys.Fs.list(root)? } catch { _ => fail ProjectError.FolderAccessFailed }
+    for entry in entries {
+        if !worktree_entry(entry.name) { return }
+    }
+    fail .WorktreeRequired
+}

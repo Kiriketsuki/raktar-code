@@ -11,9 +11,11 @@ Only tests need the environment and process services for temporary folders, junc
    A typed explicit relative path needs an open project.
    A folder dialog preserves the final name for the white space check.
 2. Use `default_title_in` for the proposed title.
-   Use `active_project_in` to find the index of a matching active root before you send a command.
+   Call `plan_project_in` with the server working folder and home folder to expand paths such as `~/notes`.
+   Pass the resulting `workspace_root` to `active_project_in` before you send a command.
+   Open the matching project if the function returns its index.
 3. On the server, call `prepare_project` with the working folder, home folder, request and active project roots.
-   It checks the bounds before home expansion or disk access.
+   It counts UTF-16 units after trimming and before home expansion or disk access.
    It checks both the normalized name and the resolved folder for duplicates.
    It creates missing parents only when the request asks for them.
 4. Use the returned title and workspace root for the project record.
@@ -34,17 +36,25 @@ Call `reader.read(request)` with an absolute folder, the session kind, its allow
 The working folder grants no access by itself.
 A drive-less Windows path uses the drive of the request folder.
 
-The server checks the remote folder before it inspects the file.
+The worker checks the remote folder before it validates the file name.
 The path service checks links and protected files.
-A worker opens the inspected file again, verifies its identity and reads at most 1 MiB.
+The worker opens the inspected file again, verifies its identity and reads at most 1 MiB.
 The result reports the full byte size.
 A relative link to a file outside the folder gets a read-only marker when access succeeds.
 
-The default deadline is ten seconds.
+One ten-second deadline covers folder checks, path inspection and the verified read.
 Use `timeout_ms` for a shorter deadline.
-The path service runs on the caller thread and its time counts against the deadline.
-A blocked host lookup can delay the initial inspection.
-A timed out worker keeps its own reply channel and cannot send data to the next request.
+Each worker has a separate reply channel, so a late response cannot reach the next request.
 Each reader retains at most four unfinished workers.
 It collects finished workers on the next read.
-Call `reader.close()` at shutdown to join any remaining workers.
+
+## Stop a reader
+
+Pass the remaining server shutdown budget in milliseconds to `reader.close_within`.
+It joins finished workers and returns the handles of workers still in a host call.
+The host supervisor owns those handles and enforces the server deadline.
+Join a returned worker only after `is_finished()` succeeds.
+The host must stop the server at its deadline if a call still blocks.
+
+For immediate handoff, provide `PreviewSupervisor` and call `reader.close()`.
+Implement `retain` to queue each unfinished handle without waiting for the worker.

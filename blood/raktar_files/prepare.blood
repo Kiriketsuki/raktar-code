@@ -1,22 +1,5 @@
 namespace raktar_files
 
-priv fn metadata_entry(root: str, name: str) -> Option<std.sys.Stat>
-    needs { std.sys.Fs } fails { ProjectError } {
-    try {
-        .Some(std.sys.Fs.lstat(std.path.join(root, name))?)
-    } catch {
-        e => if e.kind is .NotFound { .None } else { fail ProjectError.FolderAccessFailed },
-    }
-}
-
-priv fn check_worktree(root: str) needs { std.sys.Fs } fails { ProjectError } {
-    for name in ["gitdir", "commondir", "HEAD"] {
-        let .Some(entry) = metadata_entry(root, name)? else { return }
-        if !(entry.kind is .File) { return }
-    }
-    if metadata_entry(root, ".git")?.is_none() { fail .WorktreeRequired }
-}
-
 priv fn project_target(path: str, create: bool) -> raktar_paths.ResolvedPath
     needs { raktar_paths.NativePaths, std.sys.Fs } fails { ProjectError } {
     try { raktar_paths.resolve_path(path, path)? } catch {

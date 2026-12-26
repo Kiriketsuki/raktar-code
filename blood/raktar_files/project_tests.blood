@@ -64,6 +64,46 @@ test "check_title_and_root_character_limits_before_expanding_home" {
     }
 }
 
+test "count_utf16_units_before_creating_a_project_folder" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let title = "𐍈".repeat(500)
+        let path = "~/".concat("./".repeat(2046)).concat("𐍈")
+        let plan = plan_project_in(.Linux, "/work", "/home", project(" $title ", " $path "))?
+        assert plan.title == title && plan.workspace_root == "/home/𐍈"
+        for invalid in [project("$title!", "new", true), project("ok", "$path!", true)] {
+            assert (try prepare_project(root, root, invalid, [])) is .Err(.InvalidRequest)
+        }
+        assert !std.sys.Fs.exists(dir.join("new")?)?
+        assert !std.sys.Fs.exists(dir.join("𐍈!")?)?
+        assert (try project_input_in(.Linux, "$path!", .Typed, .None)) is .Err(.InvalidRequest)
+    }
+}
+
+test "project_padding_includes_the_byte_order_mark_and_preserves_next_line" {
+    let mark = std.text.from_scalar(0xfeff)
+    let next = std.text.from_scalar(0x85)
+    let title = next.concat("Notes").concat(next)
+    let folder = mark.concat("~/notes").concat(mark)
+    let request = project(mark.concat(title).concat(mark), folder)
+    let planned = plan_project_in(.Linux, "/work", "/home", request)?
+    assert planned.title == title && planned.workspace_root == "/home/notes"
+    assert (try plan_project_in(.Linux, "/work", "/home", project(mark, "notes"))) is .Err(.InvalidRequest)
+    assert (try project_input_in(.Linux, mark, .Typed, .None)) is .Err(.InvalidRequest)
+    assert (try project_input_in(.Linux, "/work/notes$mark", .Dialog, .None)) is .Err(.TrailingWhitespace)
+    assert project_input_in(.Linux, "/work/notes$next", .Dialog, .None)? == "/work/notes$next"
+    assert plan_project_in(.Linux, "/w", "/h", project("ok", "a$next"))?.workspace_root == "/w/a$next"
+}
+
+test "expand_the_home_marker_before_matching_an_active_root" {
+    let input = project_input_in(.Windows, "~/notes", .Typed, .None)?
+    let request = project(default_title_in(.Windows, input), input)
+    let plan = plan_project_in(.Windows, "D:/work", "C:/Home", request)?
+    assert active_project_in(.Windows, plan.workspace_root, ["c:/home/NOTES"]) is .Some(0)
+}
+
 test "server_anchors_plain_and_dot_paths_to_the_working_folder" {
     let request = project(" Paper ", " notes/../paper// ")
     let planned = plan_project_in(.Linux, "/work", "/home", request)?
@@ -168,12 +208,70 @@ test "reject_worktree_metadata_but_accept_a_checkout" {
         defer std.test.TempDir.close(move dir)?
         let path = dir.join(".git/worktrees/paper")?
         std.sys.Fs.make_dir_all(path)?
-        for name in ["gitdir", "commondir", "HEAD"] {
-            std.sys.write_text(std.path.join(path, name), "ref")?
-        }
+        std.sys.Fs.make_dir_all(dir.join(".git/objects")?)?
+        std.sys.write_text(dir.join(".git/HEAD")?, "ref: refs/heads/main\n")?
+        std.sys.Fs.create_dir(dir.join("paper")?)?
+        let checkout = dir.join("paper/.git")?
+        std.sys.write_text(checkout, "gitdir: $path\n")?
+        std.sys.write_text(std.path.join(path, "gitdir"), "$checkout\n")?
+        std.sys.write_text(std.path.join(path, "commondir"), "../..\n")?
         let request = project("Paper", path)
-        assert (try prepare_project(dir.path(), dir.path(), request, [])) is .Err(.WorktreeRequired)
+        for head in ["ref: refs/heads/paper\n", "a".repeat(40), "F".repeat(64)] {
+            std.sys.write_text(std.path.join(path, "HEAD"), head)?
+            assert (try prepare_project(dir.path(), dir.path(), request, [])) is .Err(.WorktreeRequired)
+        }
+        assert (try prepare_project(dir.path(), dir.path(), project("Paper", "paper"), [])).is_ok()
         std.sys.write_text(std.path.join(path, ".git"), "gitdir: ../store")?
         assert (try prepare_project(dir.path(), dir.path(), request, [])).is_ok()
+    }
+}
+
+test "a_project_with_files_named_like_worktree_markers_is_ordinary" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let request = project("Docs", root)
+        for name in ["HEAD", "gitdir", "commondir"] {
+            std.sys.write_text(dir.join(name)?, "ordinary text")?
+        }
+        assert (try prepare_project(root, root, request, [])).is_ok()
+        std.sys.write_text(dir.join("notes.md")?, "Keep these notes.")?
+        std.sys.write_text(dir.join("HEAD")?, "ref: refs/heads/main")?
+        std.sys.write_text(dir.join("gitdir")?, "../docs/.git")?
+        std.sys.write_text(dir.join("commondir")?, "../..")?
+        assert (try prepare_project(root, root, request, [])).is_ok()
+    }
+}
+
+test "only_consistent_metadata_with_no_project_files_identifies_a_worktree_store" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let path = dir.join("repo.git/worktrees/branch")?
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.make_dir_all(dir.join("repo.git/objects")?)?
+        std.sys.write_text(dir.join("repo.git/HEAD")?, "ref: refs/heads/main\n")?
+        let request = project("Branch", path)
+        let head = std.path.join(path, "HEAD")
+        let gitdir = std.path.join(path, "gitdir")
+        let common = std.path.join(path, "commondir")
+        std.sys.write_text(head, "z".repeat(40))?
+        std.sys.write_text(gitdir, "../../../branch/.git\n")?
+        std.sys.write_text(common, "../..\n")?
+        assert (try prepare_project(root, root, request, [])).is_ok()
+        std.sys.write_text(head, "ref: refs/heads/branch\r\n")?
+        std.sys.write_text(gitdir, "ordinary.txt\n")?
+        assert (try prepare_project(root, root, request, [])).is_ok()
+        std.sys.write_text(gitdir, "../../../branch/.git\n")?
+        std.sys.write_text(common, "somewhere-else\n")?
+        assert (try prepare_project(root, root, request, [])).is_ok()
+        std.sys.write_text(common, "../..\n")?
+        std.sys.write_text(std.path.join(path, "index"), "data")?
+        std.sys.Fs.create_dir(std.path.join(path, "logs"))?
+        assert (try prepare_project(root, root, request, [])) is .Err(.WorktreeRequired)
+        std.sys.write_text(std.path.join(path, "notes.md"), "project notes")?
+        assert (try prepare_project(root, root, request, [])).is_ok()
     }
 }

@@ -1,7 +1,7 @@
 namespace raktar_files
 
 priv bundle FileTestHost = {
-    raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live,
+    raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live, TestSupervisor,
 }
 
 priv fn request_for(root: str, name: str, session: SessionKind = .LocalDesktop) -> PreviewRequest {
@@ -18,9 +18,11 @@ priv fn request_for(root: str, name: str, session: SessionKind = .LocalDesktop) 
 
 priv fn preview(request: PreviewRequest) -> FilePreview
     needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { PreviewError } {
-    let reader = PreviewReader.new()
-    defer reader.close()
-    reader.read(request)?
+    provide { TestSupervisor } {
+        let reader = PreviewReader.new()
+        defer reader.close()
+        reader.read(request)?
+    }
 }
 
 test "preview_reasons_use_the_wire_spelling" {
@@ -36,7 +38,7 @@ test "preview_reasons_use_the_wire_spelling" {
 test "validate_the_preview_character_limit_before_any_file_lookup" {
     provide { raktar_paths.NativePaths, std.sys.Fs.Empty, std.sys.Clock.Live, std.sys.Threads.Live } {
         let root = if std.os.target() is .Windows { "C:/work" } else { "/work" }
-        let request = request_for(root, "草".repeat(4097), .Remote)
+        let request = request_for(root, "草".repeat(4097))
         let result = try preview(request)
         assert result is .Err(e) && e.reason is .InvalidRequest && e.attempted_path.is_none()
         assert DEFAULT_TIMEOUT_MS == 10_000
@@ -53,7 +55,7 @@ test "a_missing_file_at_the_limit_passes_request_validation" {
     }
 }
 
-test "a_preview_accepts_4096_scalars_even_when_the_path_uses_more_bytes" {
+test "a_preview_accepts_4096_utf16_units_even_when_the_path_uses_more_bytes" {
     provide { FileTestHost } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
@@ -61,6 +63,41 @@ test "a_preview_accepts_4096_scalars_even_when_the_path_uses_more_bytes" {
         let name = "./".repeat(2047).concat("草文")
         let read = preview(request_for(dir.path(), name, .Remote))?
         assert read.contents == "ok" && read.file_path == "草文"
+    }
+}
+
+priv layer RefuseOversizeLookup: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        assert !path.ends_with("𐍈a")
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "count_supplementary_characters_twice_before_the_target_lookup" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        std.sys.write_text(dir.join("𐍈")?, "yes")?
+        std.sys.write_text(dir.join("𐍈a")?, "no")?
+        let valid = "./".repeat(2047).concat("𐍈")
+        for session in [SessionKind.LocalDesktop, SessionKind.Remote] {
+            assert preview(request_for(dir.path(), valid, session))?.contents == "yes"
+            provide { RefuseOversizeLookup } {
+                refused(request_for(dir.path(), valid.concat("a"), session), .InvalidRequest)
+            }
+        }
+    }
+}
+
+test "a_remote_folder_denial_precedes_the_file_name_limit" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let request = request_for(dir.path(), "a".repeat(4097), .Remote)
+        refused(request, .InvalidRequest)
+        request.allowed_roots = []
+        refused(request, .FolderNotAllowed)
     }
 }
 
@@ -130,12 +167,30 @@ test "reject_invalid_prefixes_at_the_cut_and_incomplete_utf8_at_eof" {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str("ok")
         bytes.push_bytes(suffix)
-        assert (try preview_text(bytes, true)) is .Err(.UnreadableAsText)
+        assert (try preview_text(bytes, bytes.len() + 4)) is .Err(.UnreadableAsText)
     }
     let incomplete = std.bytes.Bytes.new()
     incomplete.push_bytes([0xf0, 0x90])
-    assert (try preview_text(incomplete, false)) is .Err(.UnreadableAsText)
-    assert preview_text(incomplete, true)? == ""
+    assert (try preview_text(incomplete, 2)) is .Err(.UnreadableAsText)
+    assert (try preview_text(incomplete, 3)) is .Err(.UnreadableAsText)
+    assert preview_text(incomplete, 4)? == ""
+}
+
+test "a_cut_scalar_must_fit_in_the_reported_file_size" {
+    provide { FileTestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let request = request_for(dir.path(), "cut", .Remote)
+        let path = dir.join("cut")?
+        for keep in 1u64..=2 {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str("a".repeat(PREVIEW_LIMIT - keep))
+            bytes.push_bytes([0xf0, 0x90])
+            if keep == 2 { bytes.push_bytes([0x80]) }
+            std.sys.Fs.write(path, bytes.into_vec())?
+            refused(request, .UnreadableAsText)
+        }
+    }
 }
 
 test "read_only_the_first_mebibyte_and_report_the_full_length" {

@@ -24,7 +24,7 @@ priv struct WinSecurity {
 }
 
 @target(os: "windows")
-priv extern service WindowsPrivate {
+priv shareable extern service WindowsPrivate {
     fn user(token: i64, kind: u32, @ptr mut data: [u64], length: u32, mut used: u32) -> i32 = "GetTokenInformation";
     fn sid_text(sid: u64, mut pointer: u64) -> i32 = "ConvertSidToStringSidW";
     fn encode(page: u32, flags: u32, source: u64, count: i32, @ptr mut text: [u8], size: i32,

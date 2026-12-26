@@ -1,0 +1,68 @@
+namespace raktar_crypto
+
+test "each byte selects a symbol from the invitation alphabet without bias" {
+    let alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    for i in 0..256 {
+        assert invitation_symbol(i.to_u8()) == alphabet.byte(i % 32)
+    }
+}
+
+test "generated invitation codes have twelve allowed symbols" {
+    provide { std.sys.Random.Live } {
+        let code = invitation_code()?
+        assert code.len() == 12
+        assert ct_eq(normalize_invitation(code)?, code)
+        assert verify_invitation(code, invitation_digest(code)?)
+    }
+}
+
+test "invitation input accepts lower case and ignores all ASCII spaces and dashes" {
+    let mixed = " \t-aB-cd\n2-34\r5-wXyZ "
+    assert normalize_invitation(mixed)? == "ABCD2345WXYZ"
+    let spaced: [u8; 14] = ['a', 'b', 11, 'c', 'd', '2', '3', 12, '4', '5', 'w', 'x', 'y', 'z']
+    assert normalize_invitation(std.bytes.to_str(spaced)?)? == "ABCD2345WXYZ"
+}
+
+test "each shared white space character can surround and split an invitation" {
+    let spaces: [u32; 25] = [
+        0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680,
+        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+        0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+    ]
+    let stored = invitation_digest("ABCD2345WXYZ")?
+    for scalar in spaces {
+        let space = std.text.from_scalar(scalar)
+        let typed = "${space}abcd-23${space}45-wxyz${space}"
+        assert normalize_invitation(typed)? == "ABCD2345WXYZ"
+        assert verify_invitation(typed, stored)
+    }
+}
+
+test "next line and other excluded Unicode characters stay invalid" {
+    let stored = invitation_digest("ABCD2345WXYZ")?
+    for scalar in [0x0085u32, 0x180e, 0x200b, 0x2060, 0x2010, 0x012d] {
+        let typed = "ABCD${std.text.from_scalar(scalar)}2345WXYZ"
+        assert (try normalize_invitation(typed)) is .Err(.InvalidCode)
+        assert !verify_invitation(typed, stored)
+    }
+    let non_ascii = "${std.text.from_scalar(0x0141)}BCD2345WXYZ"
+    assert !verify_invitation(non_ascii, stored)
+}
+
+test "invitation input rejects a wrong length or an excluded symbol" {
+    for invalid in ["", "------------", "23456789ABC", "23456789ABCDE", "23456789ABCI",
+                    "23456789ABCo", "23456789ABC0", "23456789ABC1", "23456789ABC_",
+                    "23456789ABC!", "23456789ABCé", "23456789ABＣD"] {
+        assert (try normalize_invitation(invalid)) is .Err(_)
+        assert (try invitation_digest(invalid)) is .Err(_)
+    }
+}
+
+test "invitation verification hashes normalized text before comparison" {
+    let stored = invitation_digest("ABCD2345WXYZ")?
+    assert std.enc.hex_32(stored) == "d3a20505b2def3d7a2ae3c7a6f1f9699c8f8f9a676a6b0180d448c2e171a13c6"
+    assert verify_invitation(" abcd-2345-wxyz ", stored)
+    assert !verify_invitation("abCd-2345-wxy2", stored)
+    assert !verify_invitation("abCd-2345-wxyI", stored)
+    assert !verify_invitation("abCd-2345-wxyz", stored[0..31])
+}

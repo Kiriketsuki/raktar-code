@@ -75,6 +75,9 @@ jobs:
           echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
+      - name: Fetch locked Blood packages
+        working-directory: blood
+        run: blood pkg fetch
       - name: Check Blood sources
         if: inputs.test_filter == ''
         working-directory: blood
@@ -89,8 +92,9 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, 2 group signal tests, 44 address tests, 80 wire tests and 50 path tests.
-          expected_tests=198
+          # Linux runs 22 capture tests, 2 group signal tests, 44 address tests and 80 wire tests.
+          # It also runs 53 crypto tests, 52 fake agent tests and 50 path tests.
+          expected_tests=303
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -107,6 +111,15 @@ jobs:
             echo "Blood executed $executed tests. The expected number is $expected_tests." >&2
             exit 1
           fi
+      - name: Build and check the fake ACP agent on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -204,6 +217,9 @@ jobs:
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
+      - name: Fetch locked Blood packages
+        working-directory: blood
+        run: blood pkg fetch
       - name: Check and lint the Windows host package
         working-directory: blood
         run: |
@@ -235,7 +251,16 @@ jobs:
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44
           Test-BloodPackage raktar_wire 80
+          Test-BloodPackage raktar_crypto 53
+          Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_paths 48
+      - name: Build and check the fake ACP agent on Windows
+        working-directory: blood
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

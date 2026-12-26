@@ -11,12 +11,14 @@ use raktar_app::texts::APP_ID;
 use serde_json::Value;
 
 use crate::backend_proc::{
-    find_sway_node, kill_and_reap_bounded, parse_x11_pid, parse_xwininfo, process_alive,
-    wait_child_bounded, x11_active_window_matches, x11_has_real_name,
+    find_sway_node, kill_and_reap_bounded, parse_x11_active_window_id, parse_x11_pid,
+    parse_xwininfo, process_alive, wait_child_bounded, x11_active_window_matches,
+    x11_has_real_name,
 };
 use crate::image::WindowRect;
 use crate::load_png;
 use crate::picture_checks::find_non_black_window_rect;
+use crate::x11_close::send_wm_delete_window;
 
 const POLL_MS: u64 = 200;
 const CLIP_CMD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -617,13 +619,52 @@ impl DisplayBackend {
     pub fn close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
         match self.cfg.kind {
             BackendKind::X11 => self.send_key(win, pid, Key::AltF4),
+            BackendKind::Wayland => self.close_wayland_window(pid),
+        }
+    }
+
+    /// Close a window via protocol request (WM_DELETE_WINDOW on X11) without sending Alt+F4.
+    pub fn request_close_window(&self, win: &WindowInfo, pid: u32) -> Result<(), String> {
+        match self.cfg.kind {
+            BackendKind::X11 => {
+                let display = self
+                    .cfg
+                    .display
+                    .as_deref()
+                    .ok_or_else(|| "missing --display for x11".to_string())?;
+                send_wm_delete_window(display, &win.id)
+            }
+            BackendKind::Wayland => self.close_wayland_window(pid),
+        }
+    }
+
+    fn close_wayland_window(&self, pid: u32) -> Result<(), String> {
+        if self.cfg.sway_sock.is_some() {
+            let rule = format!("[pid={pid}] kill");
+            self.run_status("swaymsg", &[&rule], "swaymsg kill")
+        } else {
+            let filter = format!("app_id:{APP_ID}");
+            self.run_status("wlrctl", &["toplevel", "close", &filter], "wlrctl close")
+        }
+    }
+
+    pub fn active_window_id(&self) -> String {
+        match self.cfg.kind {
+            BackendKind::X11 => {
+                let root_active = self
+                    .tool_cmd("xprop")
+                    .args(["-root", "_NET_ACTIVE_WINDOW"])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default();
+                parse_x11_active_window_id(&root_active)
+            }
             BackendKind::Wayland => {
-                if self.cfg.sway_sock.is_some() {
-                    let rule = format!("[pid={pid}] kill");
-                    self.run_status("swaymsg", &[&rule], "swaymsg kill")
+                let filter = format!("app_id:{APP_ID}");
+                if self.wlrctl_find(&[&filter, "state:focused"]) {
+                    format!("{APP_ID}(focused)")
                 } else {
-                    let filter = format!("app_id:{APP_ID}");
-                    self.run_status("wlrctl", &["toplevel", "close", &filter], "wlrctl close")
+                    "unfocused".to_string()
                 }
             }
         }

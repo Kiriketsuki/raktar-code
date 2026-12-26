@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use raktar_app::theme::{WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH};
 
 use crate::backend::{BackendKind, DisplayBackend, WindowInfo};
-use crate::backend_proc::{cleanup_failed_start, find_leftover_pids};
+use crate::backend_proc::{cleanup_failed_start, find_leftover_pids, read_proc_close_diagnostics};
 use crate::image::WindowRect;
 use crate::load_png;
 use crate::picture_checks::{
@@ -104,15 +104,7 @@ fn run_initial_scale_launch(cfg: &ScaleConfig, paths: &ScalePaths, out: &mut Sca
         pic_rect.height
     ));
     exercise_scaled_welcome(cfg, &win, pid, pic_rect, &paths.tag, out);
-    close_and_verify_scale_exit(
-        cfg,
-        &win,
-        &mut child,
-        pid,
-        &paths.real_server,
-        &paths.tag,
-        out,
-    );
+    close_and_verify_scale_exit(cfg, &win, &mut child, paths, "initial", out);
 }
 
 fn spawn_scale_app(
@@ -298,34 +290,60 @@ fn close_and_verify_scale_exit(
     cfg: &ScaleConfig,
     win: &WindowInfo,
     child: &mut Child,
-    pid: u32,
-    real_server: &Path,
-    tag: &str,
+    paths: &ScalePaths,
+    phase: &str,
     out: &mut ScaleOutcome,
 ) {
-    if let Err(err) = cfg.backend.close_window(win, pid) {
+    let pid = child.id();
+    let tag = paths.tag.as_str();
+    // Scale checks test scaling, not the WM key binding, so send a direct close request.
+    if let Err(err) = cfg.backend.request_close_window(win, pid) {
         out.failures
-            .push(format!("{tag}: close signal failed: {err}"));
+            .push(format!("{tag} {phase}: close request failed: {err}"));
     }
-    let targets = [real_server.to_path_buf()];
+    let targets = [paths.real_server.clone()];
     let deadline = Instant::now() + CLOSE_TIMEOUT;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             if !status.success() {
                 out.failures
-                    .push(format!("{tag}: app exited with {status} on close"));
+                    .push(format!("{tag} {phase}: app exited with {status} on close"));
             }
             if let Err(left) = wait_no_leftovers(pid, &targets) {
-                out.failures
-                    .push(format!("{tag}: leftover server after close: {left}"));
+                out.failures.push(format!(
+                    "{tag} {phase}: leftover server after close: {left}"
+                ));
             }
             return;
         }
         thread::sleep(POLL_STEP);
     }
-    out.failures
-        .push(format!("{tag}: app did not exit within {CLOSE_TIMEOUT:?}"));
+    let detail = collect_scale_close_timeout_info(cfg, win, pid, tag, phase);
+    out.failures.push(format!(
+        "{tag} {phase}: app did not exit within {CLOSE_TIMEOUT:?} ({detail})"
+    ));
     cleanup_failed_start(child, &targets);
+}
+
+fn collect_scale_close_timeout_info(
+    cfg: &ScaleConfig,
+    win: &WindowInfo,
+    pid: u32,
+    tag: &str,
+    phase: &str,
+) -> String {
+    let pic_name = format!("{tag}-{phase}-close-timeout.png");
+    let pic_path = cfg.out_dir.join(&pic_name);
+    let pic_info = match cfg.backend.screenshot(&pic_path) {
+        Ok(()) => pic_name,
+        Err(err) => format!("screenshot_err={err}"),
+    };
+    let active_win = cfg.backend.active_window_id();
+    let proc_info = read_proc_close_diagnostics(pid);
+    format!(
+        "picture={pic_info}, win={}, active_win={active_win}, {proc_info}",
+        win.id
+    )
 }
 
 fn verify_scaled_placement(data_home: &Path, kind: BackendKind, tag: &str, out: &mut ScaleOutcome) {
@@ -390,15 +408,7 @@ fn verify_scaled_restart(cfg: &ScaleConfig, paths: &ScalePaths, out: &mut ScaleO
                 .push(format!("{}: restart focus click failed: {err}", paths.tag));
         }
     }
-    close_and_verify_scale_exit(
-        cfg,
-        &win,
-        &mut child,
-        pid,
-        &paths.real_server,
-        &paths.tag,
-        out,
-    );
+    close_and_verify_scale_exit(cfg, &win, &mut child, paths, "restart", out);
 }
 
 fn wait_scaled_restart_painted(

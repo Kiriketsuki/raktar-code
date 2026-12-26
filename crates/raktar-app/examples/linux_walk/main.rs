@@ -21,6 +21,7 @@ mod walk_lifecycle;
 mod walk_open_points;
 mod walk_scale;
 mod walk_steps;
+mod x11_close;
 
 use std::fs::{self, File};
 use std::io::BufReader;

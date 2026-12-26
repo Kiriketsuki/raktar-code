@@ -644,18 +644,18 @@ mod tests {
 
     fn build_scene(bold_word: bool, italic_word: bool, monospace_code: bool) -> RgbImage {
         let mut img = painted_workspace_image();
-        let line_y = TOP_BAR_HEIGHT as u32 + 60;
+        let line_y = TOP_BAR_HEIGHT as u32 + 100;
         let mut cursor_x = SIDEBAR_WIDTH as u32 + 40;
         for idx in 0..11usize {
             let width = if idx == BOLD_WORD_INDEX && bold_word {
                 draw_bold_word(&mut img, cursor_x, line_y);
-                14
+                11
             } else if idx == ITALIC_WORD_INDEX && italic_word {
                 draw_slanted_word(&mut img, cursor_x, line_y);
-                13
+                12
             } else {
                 draw_normal_word(&mut img, cursor_x, line_y);
-                13
+                10
             };
             cursor_x += width + WORD_SPACING;
         }
@@ -664,24 +664,24 @@ mod tests {
     }
 
     fn draw_normal_word(img: &mut RgbImage, x0: u32, y0: u32) {
-        for stem_dx in [0u32, 4, 8, 12] {
+        for stem_dx in [0u32, 3, 6, 9] {
             paint_rect(img, x0 + stem_dx, y0, 1, GLYPH_HEIGHT, DARK_INK);
         }
         // Symmetric serifs keep slant correlation nonzero and centered at zero.
-        for serif_dx in [3u32, 5] {
+        for serif_dx in [2u32, 4] {
             paint_rect(img, x0 + serif_dx, y0, 1, 1, DARK_INK);
             paint_rect(img, x0 + serif_dx, y0 + GLYPH_HEIGHT - 1, 1, 1, DARK_INK);
         }
     }
 
     fn draw_bold_word(img: &mut RgbImage, x0: u32, y0: u32) {
-        for stem_dx in [0u32, 4, 8, 12] {
+        for stem_dx in [0u32, 3, 6, 9] {
             paint_rect(img, x0 + stem_dx, y0, 2, GLYPH_HEIGHT, DARK_INK);
         }
     }
 
     fn draw_slanted_word(img: &mut RgbImage, x0: u32, y0: u32) {
-        for stem_dx in [0u32, 5, 10] {
+        for stem_dx in [0u32, 3, 6, 9] {
             for dy in 0..GLYPH_HEIGHT {
                 let lean = (GLYPH_HEIGHT - 1 - dy) / 5;
                 paint_rect(img, x0 + stem_dx + lean, y0 + dy, 1, 1, DARK_INK);

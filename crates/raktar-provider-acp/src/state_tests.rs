@@ -200,3 +200,25 @@ fn b193_call_data_ends_with_the_turn() {
     assert_eq!(request.tool_kind, ApprovalToolKind::Other);
     assert_eq!(request.changed_paths, ChangedPaths::Unknown);
 }
+
+#[test]
+fn pending_cancel_waiter_wakes_on_response_and_skips_when_already_answered() {
+    let state = SharedState::new();
+    let (tx, _rx) = mpsc::unbounded();
+    state.start_turn(tx).expect("start turn");
+    {
+        let mut inner = state.lock();
+        inner.cancel_delivery = CancelDelivery::Pending;
+    }
+    let mut waiter = state
+        .take_pending_cancel_waiter()
+        .expect("pending cancel waiter");
+    assert!(state.take_pending_cancel_waiter().is_none());
+    state.note_response_received();
+    assert!(matches!(waiter.try_recv(), Ok(Some(()))));
+    let (tx, _rx) = mpsc::unbounded();
+    state.end_turn();
+    state.start_turn(tx).expect("start second turn");
+    state.note_response_received();
+    assert!(state.take_pending_cancel_waiter().is_none());
+}

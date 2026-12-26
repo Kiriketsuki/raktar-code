@@ -15,6 +15,8 @@ pub const STOP_GRACE_MS: u64 = 5_000;
 pub const EXECUTABLE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Owner note of PR 237: limit of a blocking connection close.
 pub const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Spec 05 A10 and B197: bound for delivering a cancelled approval before stopping the agent.
+pub const PENDING_CANCEL_DELIVERY_TIMEOUT: Duration = Duration::from_millis(500);
 /// Spec 05 B132: limit of the error message of a prompt error.
 pub const PROMPT_ERROR_MESSAGE_MAX_CHARS: usize = 4_096;
 /// Spec 13 B45: limit of the wait for the provider worker on an emergency stop.

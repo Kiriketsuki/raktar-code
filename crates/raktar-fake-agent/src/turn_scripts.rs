@@ -81,6 +81,12 @@ pub(crate) fn dispatch_turn_script(
         }
         TurnScript::OverlongLine => crate::transport_faults::handle_overlong_line(responder, cx),
         TurnScript::TwoApprovals => handle_end_turn(responder, cx),
+        TurnScript::HoldTextWithPlanAndTool => {
+            crate::stream_scripts::handle_hold_text_with_plan_and_tool(responder, cx, options)
+        }
+        TurnScript::StreamTwoThoughtBlocks => {
+            crate::stream_scripts::handle_stream_two_thought_blocks(responder, cx, options)
+        }
         plan_script => dispatch_plan_script(plan_script, responder, cx, options),
     }
 }

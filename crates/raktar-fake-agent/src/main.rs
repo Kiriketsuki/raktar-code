@@ -1,6 +1,7 @@
 mod by_hand;
 mod child_proc;
 mod options;
+mod options_parse_extra;
 mod options_parse_stderr;
 mod options_parse_values;
 mod permissions;
@@ -9,6 +10,7 @@ mod prompt_error;
 mod real_shape;
 mod session_calls;
 mod stderr_script;
+mod stream_scripts;
 mod transport_faults;
 mod turn_scripts;
 mod two_approvals;
@@ -86,11 +88,17 @@ fn run_agent(options: ScriptOptions) -> Result<()> {
                 .map_err(|_| Error::invalid_params().data("runtime start failed"))?;
             runtime.block_on(async move {
                 let ignore_stop = options.ignore_stop;
+                let disconnect_marker = options.disconnect_marker.clone();
                 #[cfg(unix)]
                 let _terminate = options
                     .install_ignore_stop_handler()
                     .map_err(|_| Error::invalid_params().data("signal handler failed"))?;
                 let result = build_agent(options).connect_to(Stdio::new()).await;
+                if let Some(path) = disconnect_marker.as_deref()
+                    && std::fs::write(path, b"disconnected").is_err()
+                {
+                    return Err(Error::invalid_params().data("disconnect marker failed"));
+                }
                 if ignore_stop || transport_faults::should_hold_after_disconnect() {
                     child_proc::hold_ignoring_stop().await;
                 }
@@ -138,7 +146,15 @@ fn build_agent(options: ScriptOptions) -> impl ConnectTo<Client> {
         .name("raktar-fake-agent")
         .on_receive_dispatch(
             async move |dispatch, cx| {
-                real_shape::handle_dispatch(dispatch, cx, &dispatch_options).await
+                let handled =
+                    stream_scripts::maybe_handle_version_2_initialize(dispatch, &dispatch_options)
+                        .await?;
+                match handled {
+                    agent_client_protocol::Handled::Yes => Ok(agent_client_protocol::Handled::Yes),
+                    agent_client_protocol::Handled::No { message, .. } => {
+                        real_shape::handle_dispatch(message, cx, &dispatch_options).await
+                    }
+                }
             },
             agent_client_protocol::on_receive_dispatch!(),
         )
@@ -225,6 +241,13 @@ async fn handle_new_session(
     options: &ScriptOptions,
 ) -> Result<()> {
     log_request(options, "session/new");
+    if let Some(path) = &options.new_session_pid_log {
+        append_line(path, &format!("{}\n", std::process::id()))
+            .map_err(|_| Error::invalid_params().data("new session pid log failed"))?;
+    }
+    if let Some(delay) = options.new_session_delay {
+        tokio::time::sleep(delay).await;
+    }
     if options.sign_in_method.is_some() {
         let result = responder.respond_with_error(Error::auth_required());
         if let Some(code) = options.exit_on_sign_in {

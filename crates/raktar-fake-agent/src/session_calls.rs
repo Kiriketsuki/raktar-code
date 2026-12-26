@@ -418,7 +418,7 @@ pub(crate) async fn wait_for_prompt(options: &ScriptOptions) -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_path(path: &str) -> Result<()> {
+pub(crate) async fn wait_for_path(path: &str) -> Result<()> {
     while !Path::new(path).is_file() {
         tokio::time::sleep(CLOSE_MARKER_POLL).await;
     }

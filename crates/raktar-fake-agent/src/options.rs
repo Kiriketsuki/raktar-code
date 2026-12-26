@@ -46,6 +46,8 @@ pub enum TurnScript {
     BreakTransport,
     OverlongLine,
     TwoApprovals,
+    HoldTextWithPlanAndTool,
+    StreamTwoThoughtBlocks,
 }
 
 impl TurnScript {
@@ -83,6 +85,8 @@ impl TurnScript {
             "break-transport" => Ok(Self::BreakTransport),
             "overlong-line" => Ok(Self::OverlongLine),
             "two-approvals" => Ok(Self::TwoApprovals),
+            "hold-text-with-plan-and-tool" => Ok(Self::HoldTextWithPlanAndTool),
+            "stream-two-thought-blocks" => Ok(Self::StreamTwoThoughtBlocks),
             other => Err(format!("unknown turn script: {other}")),
         }
     }
@@ -194,6 +198,10 @@ pub struct ScriptOptions {
     pub(crate) stderr_flood_bytes: Option<usize>,
     pub(crate) stderr_on_prompt_file: Option<String>,
     pub(crate) stderr_on_load_file: Option<String>,
+    pub(crate) initialize_version_2: bool,
+    pub(crate) new_session_pid_log: Option<String>,
+    pub(crate) disconnect_marker: Option<String>,
+    pub(crate) new_session_delay: Option<Duration>,
 }
 
 impl ScriptOptions {
@@ -451,5 +459,31 @@ mod tests {
         assert!(parse(&["--token", "val"]).is_ok());
         assert!(parse(&["--password=val"]).is_ok());
         assert!(parse(&["--password", "val"]).is_ok());
+    }
+
+    #[test]
+    fn parses_extra_open_step_flags() {
+        let options = parse(&[
+            "--initialize-version-2",
+            "--new-session-pid-log",
+            "new-pids.log",
+            "--disconnect-marker",
+            "eof.flag",
+            "--new-session-delay-ms",
+            "80",
+            "--turn-script",
+            "hold-text-with-plan-and-tool",
+        ])
+        .unwrap();
+        assert!(options.initialize_version_2);
+        assert_eq!(options.new_session_pid_log.as_deref(), Some("new-pids.log"));
+        assert_eq!(options.disconnect_marker.as_deref(), Some("eof.flag"));
+        assert_eq!(
+            options.new_session_delay,
+            Some(std::time::Duration::from_millis(80))
+        );
+        assert_eq!(options.turn_script, TurnScript::HoldTextWithPlanAndTool);
+        let thought = parse(&["--turn-script", "stream-two-thought-blocks"]).unwrap();
+        assert_eq!(thought.turn_script, TurnScript::StreamTwoThoughtBlocks);
     }
 }

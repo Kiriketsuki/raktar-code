@@ -107,7 +107,7 @@ fn case2_window_still_showing_a_cannot_mutate_server_b(cx: &mut TestAppContext) 
     servers.switch_to_b();
     let env_b = servers.env_b.clone();
     poll_until("shell connected to B", || {
-        let live = cx.update(shell_live_connection);
+        let live = cx.update(|app| shell_live_connection(app));
         (live == Some((ConnectionState::Connected, Some(env_b.clone())))).then_some(())
     });
 
@@ -245,7 +245,7 @@ fn case1_draft_first_send_disconnect_then_switch_never_sends_to_b(cx: &mut TestA
     );
     assert_server_b_untouched(&servers.server_b.base_url(), servers.secret.clone());
     cx.update(|app| app.shutdown());
-    let saved = FileStateStore::new(app_dir.path()).load_drafts();
+    let saved = FileStateStore::new(app_dir.path()).load_state().drafts;
     let draft = saved.get(DRAFT_ID_A).expect("draft kept");
     assert!(draft.promotion_target.is_none());
     assert!(!draft.promotion_started_this_run);

@@ -10,8 +10,8 @@ use crate::image::{
 };
 
 const COLOR_TOLERANCE: u8 = 3;
-const ERROR_DIALOG_WIDTH_MARGIN: u32 = 40;
-const ERROR_DIALOG_HEIGHT_MARGIN: u32 = 60;
+pub(crate) const ERROR_DIALOG_WIDTH_MARGIN: u32 = 40;
+pub(crate) const ERROR_DIALOG_HEIGHT_MARGIN: u32 = 60;
 const BUTTON_MIN_HEIGHT: u32 = 24;
 const BUTTON_MAX_HEIGHT: u32 = 50;
 const BUTTON_SCAN_TOP_OFFSET: u32 = 114;

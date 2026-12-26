@@ -12,6 +12,8 @@ source "$SCRIPT_DIR/run_x11_csd.sh"
 source "$SCRIPT_DIR/run_wayland.sh"
 # shellcheck source=run_wayland_max.sh
 source "$SCRIPT_DIR/run_wayland_max.sh"
+# shellcheck source=run_fatal_startup.sh
+source "$SCRIPT_DIR/run_fatal_startup.sh"
 # shellcheck source=run_x11_held_key.sh
 source "$SCRIPT_DIR/run_x11_held_key.sh"
 
@@ -77,6 +79,12 @@ if ! run_wayland_session "$APP_BIN"; then
 fi
 summary_add ''
 
+fatal_rc=0
+if ! run_fatal_startup_session "$APP_BIN"; then
+    fatal_rc=1
+fi
+summary_add ''
+
 x11_held_key_rc=0
 if ! run_x11_held_key_proof "$APP_BIN"; then
     x11_held_key_rc=1
@@ -104,6 +112,6 @@ fi
 
 cat "$SUMMARY_PATH"
 
-if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$x11_held_key_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
+if [ "$x11_rc" -ne 0 ] || [ "$x11_csd_rc" -ne 0 ] || [ "$wayland_rc" -ne 0 ] || [ "$fatal_rc" -ne 0 ] || [ "$x11_held_key_rc" -ne 0 ] || [ "$secret_rc" -ne 0 ] || [ -s "$FAILURES_PATH" ]; then
     exit 1
 fi

@@ -218,7 +218,7 @@ impl KeyboardBindingsPage {
                 platform: modifiers.platform,
                 function: modifiers.function,
             },
-            is_held: crate::x11_held_key::is_key_held(event, window, cx),
+            is_held: crate::x11_held_key::is_key_held(event, cx),
             is_dead_key,
             composition_open,
         };

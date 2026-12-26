@@ -659,7 +659,7 @@ impl TextFieldView {
         let key_modifiers = super::composer::composer_modifiers(modifiers);
         let platform = crate::shortcuts::Platform::current();
         let primary = crate::composer_model::primary_down(key_modifiers, platform);
-        let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+        let is_held = crate::x11_held_key::is_key_held(event, cx);
         if self.props.composer_mode && self.composer_scroll_key(key, modifiers, is_held, cx) {
             cx.stop_propagation();
             return;
@@ -698,7 +698,6 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
-            window,
             cx,
         )));
         if composition_open {
@@ -734,7 +733,6 @@ impl TextFieldView {
             event,
             primary,
             composition_open,
-            window,
             cx,
         )));
         cx.stop_propagation();
@@ -761,7 +759,6 @@ impl TextFieldView {
             event,
             primary,
             false,
-            window,
             cx,
         )));
         if !self.props.composer_mode {

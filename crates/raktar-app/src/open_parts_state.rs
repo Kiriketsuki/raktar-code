@@ -117,7 +117,7 @@ pub(crate) fn handle_escape_key(
     if event.keystroke.key.as_str() != "escape" || event.keystroke.modifiers.modified() {
         return false;
     }
-    let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+    let is_held = crate::x11_held_key::is_key_held(event, cx);
     parts.update(cx, |state, cx| state.handle_escape(is_held, window, cx))
 }
 

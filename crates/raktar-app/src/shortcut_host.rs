@@ -30,7 +30,7 @@ impl MainWindow {
         else {
             return false;
         };
-        let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+        let is_held = crate::x11_held_key::is_key_held(event, cx);
         let allowed = self.shortcut_action_allowed(action, is_held, cx);
         let gate = ShortcutGateInput {
             key: &event.keystroke.key,

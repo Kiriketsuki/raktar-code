@@ -1,38 +1,32 @@
 //! Pure X11 held-key detection rule (no GPUI types, injectable clock).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Max ms between KeyUp and next KeyDown of one key on X11 that still counts
 /// as a split-poll auto-repeat (matches the 20 ms GPUI X11 repeat filter).
 pub const SPLIT_REPEAT_MAX_MS: u64 = 20;
 
-const SHIFTED_SYMBOL_PAIRS: &str = "!1@2#3$4%5^6&7*8(9)0_-+={[}]|\\:;\"'<,>.?/~`";
+/// Max ms since the last KeyDown of one key before the entry counts as stale.
+/// X11 initial repeat delay is 500 to 660 ms and users can set it higher.
+/// An older entry heals a lost KeyUp or mismatched key name on release.
+pub const REPEAT_MAX_GAP_MS: u64 = 1500;
 
-/// Map a key name to one stable identity across Shift changes (`a`/`A`, `1`/`!`).
+/// Map a key name to one stable identity for lowercase and space aliases.
 pub fn canonical_key(raw: &str) -> String {
     if raw == " " {
         return "space".to_string();
     }
-    if let [b] = raw.as_bytes() {
-        for &[shifted, base] in SHIFTED_SYMBOL_PAIRS.as_bytes().as_chunks::<2>().0 {
-            if shifted == *b {
-                return char::from(base).to_string();
-            }
-        }
-    }
     raw.to_lowercase()
 }
 
-fn within_split_window(now_ms: u64, up_ms: u64) -> bool {
-    now_ms
-        .checked_sub(up_ms)
-        .is_some_and(|gap| gap <= SPLIT_REPEAT_MAX_MS)
+fn within_window(now_ms: u64, then_ms: u64, max_ms: u64) -> bool {
+    now_ms.checked_sub(then_ms).is_some_and(|gap| gap <= max_ms)
 }
 
-/// Per-window key state for X11 auto-repeat detection.
+/// App-wide key state for X11 auto-repeat detection.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct X11HeldKeyRule {
-    down_keys: BTreeSet<String>,
+    down_keys: BTreeMap<String, u64>,
     recent_ups: BTreeMap<String, u64>,
 }
 
@@ -43,14 +37,16 @@ impl X11HeldKeyRule {
 
     pub fn on_key_down(&mut self, key: &str, platform_is_held: bool, now_ms: u64) -> bool {
         let id = canonical_key(key);
-        self.recent_ups
-            .retain(|_, up| within_split_window(now_ms, *up));
-        let already_down = self.down_keys.contains(&id);
+        self.prune(now_ms);
+        let already_down = self
+            .down_keys
+            .get(&id)
+            .is_some_and(|&prev| within_window(now_ms, prev, REPEAT_MAX_GAP_MS));
         let split_repeat = self
             .recent_ups
             .remove(&id)
-            .is_some_and(|up| within_split_window(now_ms, up));
-        self.down_keys.insert(id);
+            .is_some_and(|up| within_window(now_ms, up, SPLIT_REPEAT_MAX_MS));
+        self.down_keys.insert(id, now_ms);
         platform_is_held || already_down || split_repeat
     }
 
@@ -58,12 +54,13 @@ impl X11HeldKeyRule {
         let id = canonical_key(key);
         self.down_keys.remove(&id);
         self.recent_ups.insert(id, now_ms);
-        self.recent_ups
-            .retain(|_, up| within_split_window(now_ms, *up));
+        self.prune(now_ms);
     }
 
-    pub fn on_window_blur(&mut self) {
-        self.down_keys.clear();
-        self.recent_ups.clear();
+    fn prune(&mut self, now_ms: u64) {
+        self.down_keys
+            .retain(|_, down| within_window(now_ms, *down, REPEAT_MAX_GAP_MS));
+        self.recent_ups
+            .retain(|_, up| within_window(now_ms, *up, SPLIT_REPEAT_MAX_MS));
     }
 }

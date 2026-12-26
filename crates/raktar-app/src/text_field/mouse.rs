@@ -159,7 +159,6 @@ pub(super) fn key_event(
     event: &KeyDownEvent,
     primary: bool,
     composition_open: bool,
-    window: &Window,
     cx: &App,
 ) -> TextKeyEvent {
     let modifiers = event.keystroke.modifiers;
@@ -168,7 +167,7 @@ pub(super) fn key_event(
         shift: modifiers.shift,
         alt: modifiers.alt,
         primary,
-        repeat: crate::x11_held_key::is_key_held(event, window, cx),
+        repeat: crate::x11_held_key::is_key_held(event, cx),
         composition_open,
     }
 }

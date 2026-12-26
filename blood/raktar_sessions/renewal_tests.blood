@@ -1,0 +1,111 @@
+namespace raktar_sessions
+
+test "renewal rejects scopes before the token and a missing proof before renewal" {
+    let started = remote()?
+    let request = credentials(started.reply?.session_token)
+    let empty = session_renewal(started.state.clone(), NOW, Credentials {}, .Some([]), token_draw("new"))
+    assert denied(empty, .InvalidRequest, raktar_wire.BAD_SCOPE)
+    let scopes: Vec<str> = ["files-read"]
+    let named = session_renewal(started.state.clone(), NOW, request, .Some(scopes), token_draw("new"))
+    assert denied(named, .InvalidRequest, raktar_wire.BAD_SCOPE)
+    let missing = session_renewal(move started.state, NOW, request, .None, token_draw("new"))
+    assert denied(missing, .Unauthenticated, raktar_wire.INVALID_SESSION)
+    assert missing.state.proofs.len() == 1 && missing.state.tokens.len() == 2 && missing.updates.is_empty()
+}
+
+test "renewal rejects an invalid token key proof and time without consuming the proof id" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let unknown = signed_request("bad", 1, RENEW, "renew")?
+    let other = signed_request(token, 2, RENEW, "renew")?
+    for request in [unknown, other] {
+        let result = session_renewal(started.state.clone(), NOW, request, .None, token_draw("new"))
+        assert denied(result, .Unauthenticated, raktar_wire.INVALID_SESSION)
+        assert result.state.proofs.len() == 1 && result.updates.is_empty()
+    }
+    let valid = signed_request(token, 1, RENEW, "renew")?
+    for proof in ["malformed", sign(1, "POST", RENEW, "renew", NOW, .Some(token.clone()))?] {
+        let request = Credentials { proof: .Some(proof.clone()), ..valid.clone() }
+        let result = session_renewal(started.state.clone(), NOW, request, .None, token_draw("new"))
+        assert denied(result, .Unauthenticated, raktar_wire.WRONG_PROOF) && result.state.proofs.len() == 1
+    }
+    let stale = signed_request(token, 1, RENEW, "renew", NOW - 301)?
+    let result = session_renewal(move started.state, NOW, stale, .None, token_draw("new"))
+    assert denied(result, .Unauthenticated, raktar_wire.PROOF_TIME_WINDOW)
+    let accepted = session_renewal(move result.state, NOW, valid, .None, token_draw("new"))
+    assert accepted.reply is .Ok(_) && accepted.state.proofs.len() == 2
+}
+
+test "renewal checks revocation and the session end before proof use" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let end = NOW + 2_592_000
+    let valid = signed_request(token, 1, RENEW, "renew", end)?
+    let expired = session_renewal(started.state.clone(), end, valid, .None, token_draw("new"))
+    assert denied(expired, .Unauthenticated, raktar_wire.EXPIRED_SESSION)
+    assert expired.state.sessions[1].expires_at == end && expired.state.proofs.len() == 1
+    let revoked = access_session_revoke(move started.state, NOW, desktop_call(), "remote")
+    let call = signed_request(token, 1, RENEW, "renew")?
+    let result = session_renewal(move revoked.state, NOW, call, .None, token_draw("new"))
+    assert denied(result, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+    assert result.state.proofs.len() == 1 && result.state.sessions[1].expires_at == end
+}
+
+test "renewal extends the same session without shortening the old token or changing its sockets" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    started.state.sessions[1].open_socket_count = 1
+    started.state.sessions[1].scopes = [.StateRead]
+    let request = signed_request(token, 1, RENEW, "renew", NOW + 60)?
+    let result = session_renewal(move started.state, NOW + 60, request, .None, token_draw("new"))
+    let reply = result.reply?
+    assert reply.session_token != token && reply.token_expires_at == NOW + 3_660
+    assert reply.scopes.len() == 1 && reply.scopes[0] is .StateRead
+    assert result.state.sessions.len() == 2 && result.state.tokens.len() == 3
+    assert result.state.sessions[1].expires_at == NOW + 2_592_060
+    assert result.state.sessions[1].open_socket_count == 1 && result.close_sessions.is_empty()
+    assert result.updates.len() == 1 && result.updates[0].change is .SessionChanged(_)
+    let old = signed_request(token, 1, OWN, "old", NOW + 3_599)?
+    let read = own_session_read(move result.state, NOW + 3_599, old)
+    assert read.reply?.token_expires_at == .Some(NOW + 3_600)
+    let expired = authenticate(move read.state, NOW + 3_600, old, "GET", .None)
+    assert denied(expired, .Unauthenticated, raktar_wire.EXPIRED_SESSION)
+    let renewed = signed_request(reply.session_token, 1, OWN, "new", NOW + 3_600)?
+    let fresh = own_session_read(move expired.state, NOW + 3_600, renewed)
+    assert fresh.reply?.authenticated && fresh.state.sessions[1].open_socket_count == 1
+}
+
+test "an expired token can renew until the session ends and replay cannot extend it" {
+    let started = remote()?
+    let token = started.reply?.session_token
+    let later = NOW + 90_000
+    let request = signed_request(token, 1, RENEW, "renew", later)?
+    let expired = prune(move started.state, later)
+    let result = session_renewal(move expired, later, request, .None, token_draw("new"))
+    assert result.reply is .Ok(reply) && reply.token_expires_at == later + 3_600
+    let replay = session_renewal(move result.state, later + 1, request, .None, token_draw("newer"))
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.sessions[1].expires_at == later + 2_592_000
+    assert replay.state.tokens.len() == 3 && replay.updates.is_empty()
+}
+
+test "an expired desktop token still names a session that cannot renew" {
+    let local = desktop()?
+    let token = local.reply?.session_token
+    let later = NOW + 2_592_000
+    let request = signed_request(token, 1, RENEW, "local", later)?
+    let refused = session_renewal(move local.state, later, request, .None, token_draw("new"))
+    assert denied(refused, .Unauthenticated, raktar_wire.INVALID_SESSION)
+    assert refused.state.proofs.is_empty() && refused.state.tokens.len() == 1
+}
+
+test "a failed token issue after proof use leaves both expiries unchanged" {
+    let start = remote()?
+    let request = signed_request(start.reply?.session_token, 1, RENEW, "renew")?
+    let failed = session_renewal(move start.state, NOW + 5, request, .None, token_draw("remote"))
+    assert failed.reply is .Err(e) && e.tag is .InternalError
+    assert failed.state.sessions[1].expires_at == NOW + 2_592_000 && failed.updates.is_empty()
+    assert failed.state.tokens.len() == 2 && failed.state.tokens[1].expires_at == NOW + 3_600
+    let retry = session_renewal(move failed.state, NOW + 6, request, .None, token_draw("new"))
+    assert denied(retry, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+}

@@ -1,0 +1,105 @@
+namespace raktar_sessions
+
+priv const NOW: i64 = 1_750_000_000
+priv const SECRET: str = "fixture startup secret"
+
+priv fn token_draw(seed: str) -> FreshToken {
+    FreshToken { value: raktar_crypto.sha256_base64url(seed) }
+}
+
+priv fn session_draw(id: str) -> FreshSession {
+    FreshSession { id: id.clone(), token: token_draw(id) }
+}
+
+priv fn desktop() -> Decision<LocalReply> fails { raktar_crypto.StartupError } {
+    let token = raktar_crypto.startup_token(SECRET, NOW)?
+    session_start(AccessState {}, NOW, SECRET, token, session_draw("desktop"))
+}
+
+priv fn credentials(token: str) -> Credentials {
+    Credentials { session_token: token.clone() }
+}
+
+priv const CODE: str = "ABCD2345EFGH"
+priv const SECOND_CODE: str = "KLMN6789PQRS"
+priv const THIRD_CODE: str = "WXYZ9876UVTS"
+priv const START: str = "https://example.test/v1/session/remote-start"
+priv const RENEW: str = "https://example.test/v1/session/renew"
+priv const PASS: str = "https://example.test/v1/session/pass"
+priv const SOCKET: str = "wss://example.test/v1/socket"
+priv const OWN: str = "https://example.test/v1/session/own"
+priv const END: str = "https://example.test/v1/session/end"
+priv const COMMANDS: str = "https://example.test/v1/commands"
+priv const INVITE: str = "https://example.test/v1/access/invitations"
+priv const REVOKE: str = "https://example.test/v1/access/sessions/revoke"
+priv const OTHERS: str = "https://example.test/v1/access/sessions/revoke-others"
+
+priv fn invitation_draw(id: str, code: str) -> FreshInvitation {
+    FreshInvitation { id: id.clone(), code: code.clone() }
+}
+
+priv fn desktop_call() -> Credentials {
+    credentials(token_draw("desktop").value)
+}
+
+priv fn sign(
+    key: u8, method: str, url: str, jti: str, now: i64, bound: Option<str> = .None,
+) -> str fails { raktar_crypto.ProofError } {
+    let scalar: [u8; 32] = [0; 32]
+    scalar[31] = key
+    let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: url.clone() }
+    raktar_crypto.sign_proof(scalar, target, jti, now, bound)?
+}
+
+priv fn signed_request(
+    token: str, key: u8, url: str, jti: str, now: i64 = NOW,
+) -> Credentials fails { raktar_crypto.ProofError } {
+    let method = if url == OWN { "GET" } else { "POST" }
+    let bound: Option<str> = if url == RENEW { .None } else { .Some(token.clone()) }
+    let proof = sign(key, method, url, jti, now, bound)?
+    Credentials { session_token: token.clone(), url: url.clone(), proof: .Some(proof) }
+}
+
+priv fn invitation(move state: AccessState, id: str, code: str) -> Decision<InvitationReply> {
+    let request = InvitationInput {}
+    access_invitation_create(move state, NOW, desktop_call(), request, invitation_draw(id, code))
+}
+
+priv fn invited() -> AccessState fails { raktar_crypto.StartupError, raktar_wire.ErrorPayload } {
+    let local = desktop()?
+    let _ = local.reply?
+    let offer = invitation(move local.state, "offer", CODE)
+    let _ = offer.reply?
+    offer.state
+}
+
+priv fn start_request(code: str, key: u8, jti: str) -> RemoteStart fails { raktar_crypto.ProofError } {
+    let proof = sign(key, "POST", START, jti, NOW)?
+    RemoteStart { invitation_code: code.clone(), url: START, proof: .Some(proof) }
+}
+
+priv fn join_session(
+    move state: AccessState, id: str, code: str, key: u8,
+) -> Decision<RemoteReply> fails { raktar_wire.ErrorPayload, raktar_crypto.ProofError } {
+    let offer = invitation(move state, "offer-$id", code)
+    let _ = offer.reply?
+    let request = start_request(code, key, "start-$id")?
+    remote_session_start(move offer.state, NOW, request, session_draw(id))
+}
+
+priv fn remote() -> Decision<RemoteReply> fails {
+    raktar_crypto.StartupError, raktar_wire.ErrorPayload, raktar_crypto.ProofError,
+} {
+    let local = desktop()?
+    let _ = local.reply?
+    join_session(move local.state, "remote", CODE, 1)?
+}
+
+priv fn denied<T>(decision: Decision<T>, tag: raktar_wire.ErrorTag, reason: str) -> bool {
+    decision.reply is .Err(e) && e.tag == tag && e.details.reason == .Some(reason.clone())
+}
+
+priv fn no_spend(result: Decision<RemoteReply>) -> bool {
+    result.state.sessions.len() == 1 && result.state.invitations[0].status is .Open &&
+        result.state.proofs.is_empty() && result.updates.is_empty()
+}

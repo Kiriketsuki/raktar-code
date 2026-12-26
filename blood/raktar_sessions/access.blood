@@ -1,0 +1,173 @@
+namespace raktar_sessions
+
+priv const LOCAL_KIND: str = "local desktop session"
+priv const REMOTE_KIND: str = "remote session"
+priv const SNAPSHOT_REVISION: u64 = 1
+
+@derive(std.Json)
+pub struct InvitationRecord {
+    pub invitation_id: str
+    @std.Json(omit_empty: true)
+    pub label: Option<str>
+    pub scopes: Vec<raktar_wire.Scope>
+    pub created_at: i64
+    pub expires_at: i64
+}
+
+@derive(std.Json)
+pub struct SessionRecord {
+    pub access_session_id: str
+    pub kind: str
+    @std.Json(omit_empty: true)
+    pub label: Option<str>
+    pub device_kind: raktar_wire.DeviceKind
+    @std.Json(omit_empty: true)
+    pub operating_system: Option<str>
+    @std.Json(omit_empty: true)
+    pub ip_address: Option<str>
+    pub scopes: Vec<raktar_wire.Scope>
+    pub connected: bool
+    @std.Json(omit_empty: true)
+    pub last_connected_at: Option<i64>
+    pub current: bool
+    pub issued_at: i64
+    pub expires_at: i64
+}
+
+@derive(std.Json)
+pub struct AccessSnapshot {
+    pub revision: u64
+    pub invitations: Vec<InvitationRecord>
+    pub sessions: Vec<SessionRecord>
+}
+
+pub enum AccessChange {
+    InvitationAdded(InvitationRecord)
+    InvitationRemoved(str)
+    SessionAdded(SessionRecord)
+    SessionChanged(SessionRecord)
+    SessionRemoved(str)
+}
+
+pub struct AccessUpdate {
+    pub sequence: u64
+    pub change: AccessChange
+}
+
+pub struct AccessSubscription {
+    priv caller_id: str
+    priv last_sequence: u64
+    priv revision: u64
+}
+
+pub fn AccessUpdate.kind(update: AccessUpdate) -> raktar_wire.AccessUpdateKind {
+    match update.change {
+        .InvitationAdded(_) | .InvitationRemoved(_) => .Invitation
+        .SessionAdded(_) | .SessionChanged(_) | .SessionRemoved(_) => .Session
+    }
+}
+
+pub fn AccessUpdate.update_type(update: AccessUpdate) -> raktar_wire.AccessUpdateType {
+    match update.change {
+        .InvitationAdded(_) | .SessionAdded(_) => .Added
+        .SessionChanged(_) => .Changed
+        .InvitationRemoved(_) | .SessionRemoved(_) => .Removed
+    }
+}
+
+// The writer orders changes globally. Each subscriber numbers only the changes after its snapshot.
+pub fn AccessSubscription.encode(
+    mut stream: AccessSubscription, update: AccessUpdate,
+) -> str fails { raktar_wire.ErrorPayload } {
+    let .Ok(next) = try std.u64.checked_add(stream.last_sequence, 1) else { fail internal_error() }
+    if update.sequence != next {
+        fail raktar_wire.ErrorPayload { tag: .InternalError, message: "Access changes arrived out of order." }
+    }
+    let .Ok(revision) = try std.u64.checked_add(stream.revision, 1) else { fail internal_error() }
+    let frame = encode_update(update, stream.caller_id, revision)
+    stream.last_sequence = next
+    stream.revision = revision
+    frame
+}
+
+priv fn encode_update(update: AccessUpdate, caller_id: str, revision: u64) -> str {
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_u64("revision", revision)
+    json.field("kind", update.kind())
+    json.field("type", update.update_type())
+    match update.change {
+        .InvitationRemoved(id) | .SessionRemoved(id) => json.field_str("id", id)
+        .InvitationAdded(record) => json.field("record", record)
+        .SessionAdded(record) | .SessionChanged(record) => {
+            let current = record.access_session_id == caller_id
+            json.field("record", SessionRecord { current, ..record.clone() })
+        }
+    }
+    json.end_object()
+    json.finish()
+}
+
+priv fn session_record(session: Session, caller_id: str) -> SessionRecord {
+    SessionRecord {
+        access_session_id: session.access_session_id.clone()
+        kind: if session.jkt is .None { LOCAL_KIND } else { REMOTE_KIND }
+        label: session.label.clone()
+        device_kind: session.device_kind
+        operating_system: session.operating_system.clone()
+        ip_address: session.ip_address.clone()
+        scopes: session.scopes.clone()
+        connected: session.open_socket_count > 0
+        last_connected_at: session.last_connected_at
+        current: session.access_session_id == caller_id
+        issued_at: session.issued_at
+        expires_at: session.expires_at
+    }
+}
+
+priv fn visible(session: Session, now_seconds: i64) -> bool {
+    match session.status_at(now_seconds) {
+        .Active => true
+        .Expired => session.open_socket_count > 0
+        .Replaced | .Revoked => false
+    }
+}
+
+// The writer takes the caller ID from the admitted socket.
+pub fn access_snapshot(
+    state: AccessState, now_seconds: i64, caller_id: str,
+) -> AccessSnapshot fails { raktar_wire.ErrorPayload } {
+    let index = active_index(state, now_seconds, caller_id)?
+    check_scope(state.sessions[index].scopes, .SessionsRead)?
+    let invitations: Vec<InvitationRecord> = []
+    for item in state.invitations {
+        if item.status_at(now_seconds) is .Open { invitations.push(item.record.clone()) }
+    }
+    let sessions: Vec<SessionRecord> = []
+    for session in state.sessions {
+        if visible(session, now_seconds) { sessions.push(session_record(session, caller_id)) }
+    }
+    AccessSnapshot { revision: SNAPSHOT_REVISION, invitations, sessions }
+}
+
+pub fn subscribe_access(
+    state: AccessState, now_seconds: i64, caller_id: str,
+) -> (AccessSnapshot, AccessSubscription) fails { raktar_wire.ErrorPayload } {
+    let snapshot = access_snapshot(state, now_seconds, caller_id)?
+    let stream = AccessSubscription {
+        caller_id: caller_id.clone()
+        last_sequence: state.revision
+        revision: snapshot.revision
+    }
+    (snapshot, stream)
+}
+
+// Reserve the full batch before changing a row so a revision overflow cannot split a revoke.
+priv fn reserve_updates(state: AccessState, count: u64) fails { raktar_wire.ErrorPayload } {
+    if state.revision == 0 || count > std.u64.MAX - state.revision { fail internal_error() }
+}
+
+priv fn emit(mut changes: Changes, move change: AccessChange) {
+    changes.state.revision += 1
+    changes.updates.push(AccessUpdate { sequence: changes.state.revision, change })
+}

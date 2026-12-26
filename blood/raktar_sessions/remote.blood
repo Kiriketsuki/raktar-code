@@ -1,0 +1,96 @@
+namespace raktar_sessions
+
+pub struct RemoteStart {
+    pub invitation_code: str
+    pub url: str
+    pub proof: Option<str> = .None
+    pub scopes: Option<Vec<str>> = .None
+    pub label: Option<str> = .None
+    pub operating_system: Option<str> = .None
+    pub device_kind: Option<str> = .None
+    pub ip_address: Option<str> = .None
+}
+
+// Only the writer can observe a concurrent revoke. This value is separate from the client payload.
+@derive(Copy, Eq)
+pub enum StartOrder { Ordered, RevokeOthers }
+
+@derive(std.Json)
+pub struct RemoteReply {
+    pub session_token: str
+    pub scopes: Vec<raktar_wire.Scope>
+    pub token_expires_at: i64
+}
+
+priv fn optional_text(value: Option<str>) -> Option<str> fails { raktar_wire.ErrorPayload } {
+    match value {
+        .Some(text) => .Some(raktar_wire.validate_label_or_os(text)?)
+        .None => .None
+    }
+}
+
+priv fn requested_scopes(names: Option<Vec<str>>) -> Option<Vec<raktar_wire.Scope>> fails { raktar_wire.ErrorPayload } {
+    match names {
+        .Some(values) => .Some(raktar_wire.parse_requested_scopes(values)?)
+        .None => .None
+    }
+}
+
+priv fn open_invitation(state: AccessState, now_seconds: i64, code: str) -> u64 fails { raktar_wire.ErrorPayload } {
+    let .Ok(digest) = try raktar_crypto.invitation_digest(code) else {
+        fail unauthenticated(raktar_wire.INVALID_INVITATION)
+    }
+    for i in 0u64..state.invitations.len() {
+        let item = state.invitations[i]
+        if item.status_at(now_seconds) is .Open && raktar_crypto.ct_eq_fixed(digest, item.digest) { return i }
+    }
+    fail unauthenticated(raktar_wire.INVALID_INVITATION)
+}
+
+priv fn start_remote(
+    mut changes: Changes, now_seconds: i64, request: RemoteStart, move fresh: FreshSession, order: StartOrder,
+) -> RemoteReply fails { raktar_wire.ErrorPayload } {
+    let requested = requested_scopes(request.scopes)?
+    let .Some(compact) = request.proof else { fail unauthenticated(raktar_wire.PROOF_REQUIRED) }
+    let proof = verify(compact, "POST", request.url, .Some(.RemoteSessionStart), now_seconds, .Start)?
+    let index = open_invitation(changes.state, now_seconds, request.invitation_code)?
+    let granted = changes.state.invitations[index].record.scopes
+    let scopes = match requested {
+        .Some(valid) => raktar_wire.intersect_scopes(valid, granted)?
+        .None => granted.clone()
+    }
+    let label = optional_text(request.label)?
+    let operating_system = optional_text(request.operating_system)?
+    let device_kind = raktar_wire.DeviceKind.parse(request.device_kind)?
+    let end = deadline(now_seconds, SESSION_SECONDS)?
+    let token_end = deadline(now_seconds, REMOTE_TOKEN_SECONDS)?
+    if session_index(changes.state, fresh.id) is .Some(_) { fail internal_error() }
+    let token = new_token(changes.state, fresh.id, fresh.token, token_end)?
+    reserve_updates(changes.state, 2)?
+    // A replay consumes even a fresh code. Neither refusal below rolls the removal back.
+    remove_invitation(mut changes, index, .Spent)
+    spend_proof(mut changes.state, proof.jti, now_seconds)?
+    if order is .RevokeOthers { fail unauthenticated(raktar_wire.REVOKED_ACCESS) }
+    let session = Session {
+        access_session_id: fresh.id
+        jkt: .Some(proof.jkt)
+        scopes: scopes.clone()
+        issued_at: now_seconds
+        expires_at: end
+        label
+        operating_system
+        device_kind
+        ip_address: request.ip_address.clone()
+    }
+    add_session(mut changes, move session, move token)
+    RemoteReply { session_token: fresh.token.value, scopes, token_expires_at: token_end }
+}
+
+pub fn remote_session_start(
+    move state: AccessState, now_seconds: i64, request: RemoteStart,
+    move fresh: FreshSession, order: StartOrder = .Ordered,
+) -> Decision<RemoteReply> {
+    let changes = Changes { state }
+    let reply = try start_remote(mut changes, now_seconds, request, move fresh, order)
+    finish(move changes, move reply)
+}

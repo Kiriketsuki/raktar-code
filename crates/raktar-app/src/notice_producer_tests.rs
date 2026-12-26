@@ -25,6 +25,7 @@ use crate::stop_host::{stop_failure_notice, stop_notice_to_notice};
 use crate::stop_model::StopNotice;
 use crate::thread_delete_host::delete_error_notice;
 use crate::thread_rename_host::rename_error_notice;
+use crate::url_opener::url_open_failed_notice;
 use raktar_wire::{ErrorPayload, ErrorTag};
 
 fn assert_reason_table(cases: &[(&str, Notice, Option<&str>)]) {
@@ -312,6 +313,11 @@ fn b72_rename_and_delete_error_producers_attach_reason() {
                 "permission denied".to_string(),
             ),
             Some("permission denied"),
+        ),
+        (
+            "url_opener::url_open_failed_notice",
+            url_open_failed_notice("could not start the system browser: NotFound"),
+            Some("could not start the system browser: NotFound"),
         ),
     ]);
 }

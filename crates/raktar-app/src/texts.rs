@@ -69,6 +69,10 @@ pub fn timeline_copy_error(reason: &str) -> String {
     format!("Could not copy the message: {reason}")
 }
 
+pub fn timeline_url_open_error(reason: &str) -> String {
+    format!("Could not open the link: {reason}")
+}
+
 pub fn timeline_time_hint(day: &str, clock: &str) -> String {
     format!("{day} at {clock}")
 }

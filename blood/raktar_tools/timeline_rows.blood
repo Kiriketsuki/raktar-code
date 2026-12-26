@@ -1,0 +1,143 @@
+namespace raktar_tools
+
+pub const MIN_ITEM_BYTES: u64 = 15_000
+priv const CONTINUE_NOTE: str = "To read the rest, pass item_id and use next_text_from as text_from. Set char_limit for the next slice."
+
+priv fn visible_indices(thread: ThreadState) -> Vec<u64> {
+    let queued_runs = Set.new<str>()
+    let queued_messages = Set.new<str>()
+    for run in thread.runs {
+        if run.thread_id != thread.record.thread_id || run.status != .Queued { continue }
+        let _ = queued_runs.insert(run.run_id.clone())
+        let _ = queued_messages.insert(run.user_message_id.clone())
+    }
+    let positions = Vec.new<u64>()
+    for i in 0..thread.items.len() {
+        let item = thread.items[i]
+        if item.thread_id != thread.record.thread_id { continue }
+        if item.run_id is .Some(id) {
+            if queued_runs.contains(id) { continue }
+        } else if item.item_type == .Message && item.body.message_id is .Some(message) && queued_messages.contains(message) {
+            continue
+        }
+        positions.push(i)
+    }
+    positions.sort_by { a, b => thread.items[a].ordinal.cmp(thread.items[b].ordinal) }
+    positions
+}
+
+priv fn run_row(run: raktar_messages.RunRecord) -> std.json.Value {
+    let row = std.json.object()
+    row.push("run_id", .Str(run.run_id.clone()))
+    row.push("ordinal", std.json.Value.from_u64(run.ordinal))
+    row.push("status", .Str(std.Name.name(run.status).clone()))
+    row.push("provider", .Str(run.provider_id.clone()))
+    row.push("model", .Str(run.model.clone()))
+    row.push("requested_at", std.json.Value.from_i64(run.requested_at))
+    put_time(mut row, "started_at", run.started_at)
+    put_time(mut row, "completed_at", run.completed_at)
+    if run.stopped_by is .Some(maker) { row.push("stopped_by", .Str(std.Name.name(maker).clone())) }
+    if run.stop_reason is .Some(reason) { row.push("stop_reason", .Str(reason.clone())) }
+    row.finish()
+}
+
+priv fn run_limit(query: TimelineQuery, count: u64) -> u64 {
+    if query.run_cap is .Some(cap) { return std.num.min(cap, MAX_RUNS) }
+    if query.item_id is .Some(_) || query.after is .Some(_) { return 0 }
+    if query.before is .Some(before) && before < count { return 0 }
+    1
+}
+
+priv struct Head {
+    detail: std.json.Value,
+    runs: std.json.Value,
+}
+
+priv fn page_head(data: Snapshot, thread: ThreadState, total: u64, cap: u64) -> Head {
+    let indices = Vec.new<u64>()
+    for i in 0..thread.runs.len() {
+        if thread.runs[i].thread_id == thread.record.thread_id { indices.push(i) }
+    }
+    let detail = record_fields(data, thread, total)
+    if thread.in_flight() is .Some(run) {
+        detail.push("in_flight_run", .Str(run.run_id.clone()))
+    } else {
+        detail.push("in_flight_run", .Null)
+    }
+    detail.push("requests_pending", std.json.Value.from_u64(pending(thread)))
+    detail.push("run_total", std.json.Value.from_u64(indices.len()))
+    let runs = Vec.new<std.json.Value>()
+    if cap > 0 {
+        indices.sort_by { a, b => thread.runs[b].ordinal.cmp(thread.runs[a].ordinal) }
+        for i in 0..std.num.min(indices.len(), cap) { runs.push(run_row(thread.runs[indices[i]])) }
+    }
+    Head { detail: detail.finish(), runs: json_array(move runs) }
+}
+
+priv struct Rendered {
+    value: std.json.Value,
+    cut: bool,
+}
+
+priv fn title_of(item: raktar_messages.ActivityItemRecord) -> Option<str> {
+    if item.item_type is .Message | .Reasoning || item.body.label.is_empty() { return .None }
+    .Some(item.body.label.clone())
+}
+
+priv fn item_row(
+    item: raktar_messages.ActivityItemRecord, pos: u64, content: ItemText, title: Option<str>, offset: u64, limit: u64,
+) -> Rendered {
+    let row = std.json.object()
+    row.push("position", std.json.Value.from_u64(pos))
+    row.push("item_id", .Str(item.item_id.clone()))
+    row.push("type", .Str(std.Name.name(item.item_type).clone()))
+    row.push("status", .Str(std.Name.name(item.status).clone()))
+    put_text(mut row, "run_id", item.run_id)
+    put_text(mut row, "message_id", item.body.message_id)
+    put_text(mut row, "title", title)
+    if item.item_type == .Message {
+        row.push("maker", .Str(std.Name.name(item.body.maker).clone()))
+        if item.body.sending_thread_id is .Some(sender) { row.push("sending_thread_id", .Str(sender.clone())) }
+    } else {
+        row.push("maker", .Null)
+    }
+    if item.item_type == .FileChange && item.body.detail.get_view("change_kind") is .Some(.Str(kind)) {
+        row.push("change_kind", .Str(kind.clone()))
+    }
+    let cut = text_fields(mut row, content, offset, limit)
+    row.push("updated_at", std.json.Value.from_i64(item.updated_at))
+    Rendered { value: row.finish(), cut }
+}
+
+priv fn shorter_title(
+    item: raktar_messages.ActivityItemRecord, pos: u64, content: ItemText, offset: u64, budget: u64,
+) -> Option<str> {
+    let .Some(title) = title_of(item) else { return .None }
+    let lo: u64 = 0
+    let hi = raktar_messages.utf16_length(title)
+    while lo < hi {
+        let n = (lo + hi + 1) / 2
+        let end = utf16_slice(title, 0, n).end
+        let row = item_row(item, pos, content, .Some(title[0..end].clone()), offset, 1)
+        if row.value.encode().len() <= budget / 2 { lo = n } else { hi = n - 1 }
+    }
+    let end = utf16_slice(title, 0, lo).end
+    .Some(title[0..end].clone())
+}
+
+priv fn shrink_item(
+    item: raktar_messages.ActivityItemRecord, pos: u64, content: ItemText, offset: u64, limit: u64, budget: u64,
+) -> Rendered {
+    let title = title_of(item)
+    if item_row(item, pos, content, title, offset, 1).value.encode().len() > budget {
+        title = shorter_title(item, pos, content, offset, budget)
+    }
+    let lo: u64 = 1
+    let hi = limit
+    while lo < hi {
+        let n = (lo + hi + 1) / 2
+        let row = item_row(item, pos, content, title, offset, n)
+        if row.value.encode().len() <= budget { lo = n } else { hi = n - 1 }
+    }
+    item_row(item, pos, content, title, offset, lo)
+}

@@ -1,0 +1,79 @@
+namespace raktar_git
+
+priv const GITLINK_MODE: str = "160000"
+priv const MODE_WIDTH: u64 = 6
+priv const MAX_SIMILARITY: u64 = 100
+
+priv struct RawEntry {
+    path: str,
+    previous: Option<str> = .None,
+    kind: ChangeKind,
+    old_mode: str,
+}
+
+priv fn raw_kind(status: str) -> ChangeKind fails { ReadError } {
+    match status {
+        "A" => .Added,
+        "D" => .Deleted,
+        "M" | "T" | "U" => .Changed,
+        _ => {
+            if !status.starts_with("R") { fail .GitError }
+            let score = std.num.parse_u64(status[1..status.len]) ?? { fail ReadError.GitError }
+            if score > MAX_SIMILARITY { fail .GitError }
+            .Renamed
+        },
+    }
+}
+
+// A type change has two patch headers. Its single raw record carries the actual status.
+priv fn next_raw(text: str, mut at: u64) -> RawEntry fails { ReadError } {
+    let header = field(text, mut at, 0)?.split(" ")
+    if header.len() != 5 || header[0].len != MODE_WIDTH + 1 || !header[0].starts_with(":") { fail .GitError }
+    if header[1].len != MODE_WIDTH || header[2].is_empty() || header[3].is_empty() { fail .GitError }
+    let old_mode = header[0][1..header[0].len].clone()
+    let kind = raw_kind(header[4])?
+    let first = field(text, mut at, 0)?
+    if kind is .Renamed {
+        return RawEntry { path: field(text, mut at, 0)?, previous: .Some(first), kind, old_mode }
+    }
+    RawEntry { path: first, kind, old_mode }
+}
+
+priv fn folder_only(git: Git, root: str, file: Name) -> bool needs { GitHost } fails { ReadError } {
+    if file.path == "." || file.path.is_empty() { return true }
+    if !(file.entry is .Some(st) && st.kind is .Dir) { return false }
+    // An empty submodule can lack a checkout. An ordinary folder can contain its own repository.
+    let args: Vec<str> = ["ls-files", "--stage", "-z", "--"]
+    select_file(mut args, file.path)
+    let result = query(git, root, args, .DiffCounts)?
+    require_success(result)?
+    let at = 0u64
+    while at < result.output.len {
+        let header = field(result.output, mut at, '\t')?.split(" ")
+        if header.len() != 3 || header[0].len != MODE_WIDTH { fail .GitError }
+        let path = field(result.output, mut at, 0)?
+        if path == file.path && header[0] == GITLINK_MODE && header[2] == "0" { return false }
+    }
+    true
+}
+
+// A name restriction would hide the destination of a rename that reused the requested source.
+priv fn has_staged_origin(git: Git, compare: Comparison) -> bool needs { GitHost } fails { ReadError } {
+    let removal = compare.source is .Untracked
+    let filter = if removal { "--diff-filter=D" } else { "--diff-filter=R" }
+    let args = [
+        "diff-index", "--cached", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv",
+        filter, compare.base.clone(), "--",
+    ]
+    let result = query(git, compare.root, args, .DiffCounts)?
+    require_success(result)?
+    let at = 0u64
+    while at < result.output.len {
+        let row = next_raw(result.output, mut at)?
+        if row.path != compare.current.path || row.old_mode == GITLINK_MODE { continue }
+        if removal { return row.kind is .Deleted }
+        let .Some(old) = compare.previous else { return false }
+        return row.kind is .Renamed && row.previous == .Some(old.path.clone())
+    }
+    false
+}

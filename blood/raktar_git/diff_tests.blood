@@ -229,3 +229,23 @@ test "white space mode ignores inserted and removed blank lines in counts and pa
         assert mixed.patch.contains("+extra\n") && !mixed.patch.contains("+ \t\n")
     }
 }
+
+test "a nearby blank line stays in the Git hunk for a content edit" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "start\nmid\nend\n")?
+        commit_all(root)?
+        std.sys.write_text(file, "start\nmid\n \nend\nextra\n")?
+        let request = DiffRequest { file_path: "doc", ignore_white_space: true }
+        let mixed = Git.system().file_diff(remote(root), request)?
+        let counts = fixture(root, ["diff", "-w", "--ignore-blank-lines", "--numstat", "HEAD", "--", "doc"])?
+        assert mixed.patch.contains("+extra\n")
+        let added = if mixed.patch.contains("+ \n") { 2u64 } else { 1u64 }
+        assert counts == "$added\t0\tdoc"
+        assert mixed.file_change == .Some(FileChange { path: "doc", change_kind: .Changed, added_lines: added })
+    }
+}

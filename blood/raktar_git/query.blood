@@ -40,7 +40,9 @@ priv fn locate(git: Git) -> Option<Git> needs { std.sys.Fs, std.sys.Env } fails 
     .Some(Git { executable: program, timeout_ns: git.timeout_ns })
 }
 
-priv fn Git.command(git: Git, folder: str, args: [str]) -> raktar_host.SpawnSpec {
+priv fn Git.command(git: Git, folder: str, args: [str]) -> raktar_host.SpawnSpec
+    needs { std.sys.Env } fails { ReadError }
+{
     let spec = raktar_host.SpawnSpec {
         program: git.executable.clone(),
         working_folder: folder.clone(),
@@ -55,11 +57,20 @@ priv fn Git.command(git: Git, folder: str, args: [str]) -> raktar_host.SpawnSpec
             "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_PREFIX",
             "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_EXTERNAL_DIFF",
             "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-            "GIT_ICASE_PATHSPECS",
+            "GIT_ICASE_PATHSPECS", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
         ],
     }
-    // Tracked diffs carry an explicit literal pathspec for each name.
-    if args.is_empty() || args[0] != "diff" { spec.arguments.push("--literal-pathspecs") }
+    // A parent Git process can pass command settings through numbered environment entries.
+    for entry in std.sys.Env.snapshot().entries_bytes() {
+        let .Ok(name) = try entry.key.to_str() else { fail .GitError }
+        let key = std.text.ascii_upper_str(name)
+        if key.starts_with("GIT_CONFIG_KEY_") || key.starts_with("GIT_CONFIG_VALUE_") {
+            spec.remove_environment.push(name.clone())
+        }
+    }
+    // The stage and diff queries use literal pathspecs with a separate exclusion for descendants.
+    let stage = args.len > 1 && args[0] == "ls-files" && args[1] == "--stage"
+    if !stage && (args.is_empty() || args[0] != "diff") { spec.arguments.push("--literal-pathspecs") }
     for arg in ["--no-pager", "-c", "core.fsmonitor=false",
         "-c", "safe.bareRepository=explicit", "-c", "diff.autoRefreshIndex=false",
         "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
@@ -162,5 +173,5 @@ priv fn run(move spec: raktar_host.SpawnSpec, kind: Query) -> Reply
 priv fn query(git: Git, folder: str, args: [str], kind: Query) -> Reply
     needs { GitHost } fails { ReadError }
 {
-    try { run(git.command(folder, args), kind)? } catch { _ => fail ReadError.GitError }
+    try { run(git.command(folder, args)?, kind)? } catch { _ => fail ReadError.GitError }
 }

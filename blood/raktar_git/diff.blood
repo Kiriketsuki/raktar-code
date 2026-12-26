@@ -4,7 +4,7 @@ priv const MAX_UNTRACKED_BYTES: u64 = 268_435_456
 priv const DIFFERENT_FILES: u32 = 1
 
 @derive(Copy, Eq)
-priv enum Source { Tracked, Untracked, Partial }
+priv enum Source { Tracked, Untracked, Partial, Blob }
 
 priv struct Comparison {
     root: str,
@@ -50,6 +50,7 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
     if kind is .Patch {
         args.push("--patch")
     } else {
+        args.push("--raw")
         args.push("--numstat")
         args.push("-z")
     }
@@ -59,6 +60,14 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
         args.push("/dev/null")
         // With no index a single hyphen denotes stdin even after the option separator.
         args.push(if compare.current.path == "-" { "./-" } else { compare.current.path.clone() })
+    } else if compare.source is .Blob {
+        // Git accepts a committed blob and one literal working file without consulting a staged copy.
+        let base = compare.base
+        let path = if compare.previous is .Some(old) { old.path.clone() } else { compare.current.path.clone() }
+        args.push("$base:$path")
+        args.push("--")
+        let current = compare.current.path
+        args.push(":(literal)$current")
     } else {
         args.push(compare.base.clone())
         args.push("--")
@@ -77,9 +86,22 @@ priv fn compare_file(git: Git, compare: Comparison, kind: Query) -> Reply
     fail .GitError
 }
 
-priv fn selected_stat(compare: Comparison, text: str) -> Option<StatRecord> fails { ReadError } {
+priv fn selected_kind(compare: Comparison, text: str, mut at: u64) -> Option<ChangeKind> fails { ReadError } {
+    let kind: Option<ChangeKind> = .None
+    while at < text.len && text.byte(at) == ':' {
+        let row = next_raw(text, mut at)?
+        // A blob comparison reports the blob name in the raw record and both names in numstat.
+        let blob = compare.source is .Blob && compare.previous is .Some(old) && row.path == old.path
+        let hyphen = compare.source is .Untracked && compare.current.path == "-" && row.path == "./-"
+        if row.path == compare.current.path || blob || hyphen { kind = .Some(row.kind) }
+    }
+    kind
+}
+
+priv fn selected_stat(compare: Comparison, text: str) -> Option<FileChange> fails { ReadError } {
     let at = 0u64
-    let selected: Option<StatRecord> = .None
+    let status = selected_kind(compare, text, mut at)?
+    let selected: Option<FileChange> = .None
     while at < text.len {
         let record = next_stat(text, mut at)?
         if compare.source is .Untracked && compare.current.path == "-" && record.file.path == "./-" {
@@ -93,20 +115,31 @@ priv fn selected_stat(compare: Comparison, text: str) -> Option<StatRecord> fail
             if old.path != previous { fail .GitError }
         }
         if selected.is_some() { fail .GitError }
-        selected = .Some(move record)
+        let .Some(kind) = status else { fail .GitError }
+        selected = .Some(FileChange {
+            path: record.file.path.clone(), previous_path: record.previous.clone(),
+            change_kind: if record.previous.is_some() { .Renamed } else { kind },
+            added_lines: record.file.added_lines, removed_lines: record.file.removed_lines,
+        })
     }
     selected
 }
 
-priv fn change_kind(record: StatRecord, patch: str) -> ChangeKind {
-    if record.previous.is_some() { return .Renamed }
-    let end = std.text.find_byte_in(patch, 0, patch.len, '\n')
-    if end < patch.len {
-        let header = patch[end + 1..patch.len]
-        if header.starts_with("new file mode ") { return .Added }
-        if header.starts_with("deleted file mode ") { return .Deleted }
+priv fn file_counts(git: Git, mut compare: Comparison) -> Option<FileChange> needs { GitHost } fails { ReadError } {
+    if compare.source is .Untracked {
+        compare.previous = .None
+        if has_staged_origin(git, compare)? { compare.source = .Blob }
     }
-    .Changed
+    let counts = compare_file(git, compare, .DiffCounts)?
+    let .Some(change) = selected_stat(compare, counts.output)? else { return .None }
+    // A large rewrite can break rename detection between the commit and the working tree.
+    if compare.source is .Tracked && change.change_kind is .Added && compare.previous.is_some()
+        && has_staged_origin(git, compare)? {
+        compare.source = .Blob
+        let edits = compare_file(git, compare, .DiffCounts)?
+        return selected_stat(compare, edits.output)?
+    }
+    .Some(change)
 }
 
 priv fn patch_text(compare: Comparison, move text: str) -> str {
@@ -117,36 +150,18 @@ priv fn patch_text(compare: Comparison, move text: str) -> str {
     header
 }
 
-priv fn one_diff(git: Git, move compare: Comparison, counts: Reply) -> FileDiff needs { GitHost } fails { ReadError } {
+priv fn one_diff(git: Git, move compare: Comparison, change: Option<FileChange>) -> FileDiff
+    needs { GitHost } fails { ReadError }
+{
     let partial = compare.source is .Partial
-    let .Some(stat) = selected_stat(compare, counts.output)? else {
-        return FileDiff { is_truncated: partial }
-    }
+    let .Some(stat) = change else { return FileDiff { is_truncated: partial } }
     // A previous name may select a second, unrelated change. Keep it only for a proven rename.
-    if stat.previous.is_none() { compare.previous = .None }
+    if stat.previous_path.is_none() { compare.previous = .None }
     let patch = compare_file(git, compare, .Patch)?
     let text = patch_text(compare, move patch.output)
     if partial { return FileDiff { patch: text, is_truncated: true } }
     if text.is_empty() { return FileDiff {} }
-    let change = FileChange {
-        path: stat.file.path.clone(),
-        previous_path: stat.previous.clone(),
-        change_kind: change_kind(stat, text),
-        added_lines: stat.file.added_lines,
-        removed_lines: stat.file.removed_lines,
-    }
-    FileDiff { file_change: .Some(change), patch: text, is_truncated: patch.truncated }
-}
-
-priv fn folder_only(root: str, file: Name) -> bool needs { std.sys.Fs } fails { ReadError } {
-    if file.path == "." || file.path.is_empty() { return true }
-    if !(file.entry is .Some(st) && st.kind is .Dir) { return false }
-    // A checked out submodule is a single Git entry despite its directory on disk.
-    let path = std.path.join(root, file.path)
-    match try std.sys.Fs.lstat(std.path.join(path, ".git")) {
-        .Ok(marker) => !(marker.kind is .Dir | .File),
-        .Err(error) => if error.kind is .NotFound { true } else { fail .GitError },
-    }
+    FileDiff { file_change: .Some(stat.clone()), patch: text, is_truncated: patch.truncated }
 }
 
 priv fn read_diff(git: Git, workspace: Workspace, request: DiffRequest) -> FileDiff
@@ -156,17 +171,17 @@ priv fn read_diff(git: Git, workspace: Workspace, request: DiffRequest) -> FileD
     let .Some(program) = locate(git)? else { return FileDiff {} }
     let .Some(root) = repository_root(program, folder)? else { return FileDiff {} }
     let names = diff_names(workspace, root, request)?
-    if folder_only(root, names.current)? { return FileDiff {} }
+    if folder_only(program, root, names.current)? { return FileDiff {} }
     let source = scan(program, root, names.current)
     let previous = names.previous.clone()
-    if previous is .Some(old) && old.entry is .Some(st) && st.kind is .Dir { previous = .None }
+    if previous is .Some(old) && folder_only(program, root, old)? { previous = .None }
     let compare = Comparison {
         root: root.clone(), base: comparison_base(program, root)?, current: names.current.clone(), previous,
         ignore_white_space: request.ignore_white_space, source,
     }
     restore_spelling(program, mut compare)?
     recheck(workspace, root, request, names)?
-    let counts = try compare_file(program, compare, .DiffCounts)
+    let counts = try file_counts(program, mut compare)
     recheck(workspace, root, request, names)?
     let lines = counts?
     let result = try one_diff(program, move compare, lines)

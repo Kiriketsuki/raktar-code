@@ -124,10 +124,34 @@ test "inherited repository selection cannot redirect either read" {
         std.sys.write_text(dir.join("first/doc")?, "first only\n")?
         std.sys.write_text(dir.join("second/other")?, "second only\n")?
         let vars = std.sys.EnvPatch.new().set("GIT_DIR", dir.join("second/.git")?)?.set("GIT_WORK_TREE", second)?
-        provide { std.sys.Env.Overlay(move vars) } {
+        provide { std.sys.Env.Overlay(move vars), SystemGit } {
             let state = Git.system().repository_state(project(first))?
             assert state.changed_files.len() == 1 && state.changed_files[0].path == "doc"
             assert Git.system().file_diff(project(first), diff("doc"))?.patch.contains("+first only")
+        }
+    }
+}
+
+test "inherited command configuration cannot hide a repository setting for untracked folders" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        setting(root, "status.showUntrackedFiles", "all")?
+        std.sys.Fs.create_dir(dir.join("nested")?)?
+        std.sys.write_text(dir.join("nested/doc")?, "visible\n")?
+        let alternate = dir.join(".git/other-config")?
+        std.sys.write_text(alternate, "[status]\n\tshowUntrackedFiles = no\n")?
+        let file = std.sys.EnvPatch.new().set("GIT_CONFIG", alternate)?
+        let pair = std.sys.EnvPatch.new().set("GIT_CONFIG_COUNT", "1")?
+            .set("GIT_CONFIG_KEY_0", "status.showUntrackedFiles")?.set("GIT_CONFIG_VALUE_0", "no")?
+        let parameters = std.sys.EnvPatch.new().set("GIT_CONFIG_PARAMETERS", "'status.showUntrackedFiles=no'")?
+        for patch in [file, pair, parameters] {
+            provide { std.sys.Env.Overlay(patch.clone()), SystemGit } {
+                let state = Git.system().repository_state(remote(root))?
+                assert state.changed_files.len() == 1 && state.changed_files[0].path == "nested/doc"
+            }
         }
     }
 }

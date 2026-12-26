@@ -223,3 +223,66 @@ test "an absolute path through a repository alias must start in the granted proj
         assert git.file_diff(workspace, diff(physical.path))? == real
     }
 }
+
+test "only a granted external link can name a project below the repository root" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("repo")?
+        let sub = dir.join("repo/project")?
+        let link = dir.join("external")?
+        std.sys.Fs.create_dir(root)?
+        init_repo(root)?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(dir.join("repo/project/doc")?, "before\n")?
+        commit_all(root)?
+        std.sys.write_text(dir.join("repo/project/doc")?, "after\n")?
+        std.test.make_dir_link(link, sub)?
+        std.test.make_dir_link(dir.join("checkout")?, root)?
+        let git = Git.system()
+        let workspace = remote(sub)
+        for path in [dir.join("external/doc")?, dir.join("external/missing")?] {
+            assert (try git.file_diff(workspace, diff(path))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "project/doc", previous_path: .Some(path.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+        }
+        let real = git.file_diff(workspace, diff("project/doc"))?
+        assert real.patch.contains("+after\n")
+        assert git.file_diff(remote(link), diff(dir.join("external/doc")?))? == real
+        assert git.file_diff(workspace, diff(dir.join("checkout/project/doc")?))? == real
+    }
+}
+
+@target(os: "windows")
+test "Windows short project names preserve the grant and short junction names cannot bypass it" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.join("Repository Folder")?
+        std.sys.Fs.create_dir(root)?
+        init_repo(root)?
+        let sub = dir.join("Repository Folder/Project Folder")?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(std.path.join(sub, "doc"), "before\n")?
+        std.sys.write_text(std.path.join(sub, "gone"), "removed\n")?
+        commit_all(root)?
+        std.sys.write_text(std.path.join(sub, "doc"), "after\n")?
+        std.sys.Fs.remove(std.path.join(sub, "gone"))?
+        std.test.make_dir_link(std.path.join(root, "Sibling Folder"), sub)?
+        let git = Git.system()
+        let workspace = remote(sub)
+        let expected = git.file_diff(workspace, diff("Project Folder/doc"))?
+        assert expected.patch.contains("+after\n")
+        // A volume can disable short name creation.
+        for prefix in [root.clone(), dir.join("REPOSI~1")?] {
+            let short = std.path.join(prefix, "PROJEC~1")
+            if !std.sys.Fs.exists(short)? { continue }
+            assert git.file_diff(workspace, diff(std.path.join(short, "doc")))? == expected
+            assert git.file_diff(workspace, diff(std.path.join(short, "gone")))?.patch.contains("-removed\n")
+            let outside = std.path.join(prefix, "SIBLIN~1/doc")
+            assert (try git.file_diff(workspace, diff(outside))) is .Err(.PathOutsideFolder)
+            let from = DiffRequest { file_path: "Project Folder/doc", previous_path: .Some(outside.clone()) }
+            assert (try git.file_diff(workspace, from)) is .Err(.PathOutsideFolder)
+        }
+    }
+}

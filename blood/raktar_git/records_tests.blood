@@ -32,3 +32,17 @@ test "read errors carry only their public reason" {
     assert ReadError.PathOutsideFolder.reason() == "path-outside-folder"
     assert ReadError.PathOutsideRepository.reason() == "path-outside-repository"
 }
+
+test "raw status keeps the exact type and both literal names before line counts" {
+    let text = ":100644 120000 abcd 0000 T\0a\nb\0:100644 100644 abc abc R100\0from\there\0to\0"
+    let at = 0u64
+    let changed = next_raw(text, mut at)?
+    assert changed.kind is .Changed && changed.path == "a\nb" && changed.previous.is_none()
+    let renamed = next_raw(text, mut at)?
+    assert renamed.kind is .Renamed && renamed.path == "to" && renamed.previous == .Some("from\there")
+    assert at == text.len
+    for bad in [":100644\0file\0", ":100644 100644 a b X\0file\0", ":100644 100644 a b R100\0old\0"] {
+        let offset = 0u64
+        assert (try next_raw(bad, mut offset)) is .Err(.GitError)
+    }
+}

@@ -77,8 +77,29 @@ priv fn full_name(root: str, name: str) -> str fails { ReadError } {
     full
 }
 
-// A short Windows name or a link above the checkout can hide the repository prefix.
-// Stop at the first entry into the repository so a link below it cannot hide a committed name.
+// Expand ordinary short names up to the grant. Never follow a junction to gain that grant.
+priv fn absolute_history_allowed(workspace: Workspace, root: str, full: str) -> bool
+    needs { std.sys.Fs, raktar_paths.NativePaths }
+{
+    if workspace.permits(full, true) { return true }
+    if !(std.os.target() is .Windows) { return false }
+    let tail = std.path.relative_in(.Windows, root, full)
+    let prefix = root.clone()
+    for name in tail.split("\\") {
+        prefix = std.path.join(prefix, name)
+        let .Ok(st) = try std.sys.Fs.lstat(prefix) else { return false }
+        if !(st.kind is .Dir) { return false }
+        let .Ok(real) = try raktar_paths.resolve_path(workspace.folder, prefix) else { return false }
+        let .Some(entry) = real.entry else { return false }
+        if st.dev != entry.dev || st.inode != entry.inode || st.inode_hi != entry.inode_hi { return false }
+        if !raktar_paths.contains_path_in(.Windows, root, real.path) { return false }
+        if workspace.permits(real.path, true) { return true }
+        prefix = real.path.clone()
+    }
+    false
+}
+
+// A repository alias preserves its relative names. A direct link into a project does not.
 priv fn alias_history_allowed(workspace: Workspace, root: str, full: str) -> bool
     needs { std.sys.Fs, raktar_paths.NativePaths }
 {
@@ -87,8 +108,9 @@ priv fn alias_history_allowed(workspace: Workspace, root: str, full: str) -> boo
     while std.path.resolve_next(mut walk) is .Some(prefix) {
         let .Ok(part) = try raktar_paths.resolve_path(workspace.folder, prefix) else { return false }
         if !raktar_paths.contains_path_in(std.os.target(), root, part.path) { continue }
+        if !raktar_paths.same_path_in(std.os.target(), root, part.path) { return false }
         let tail = std.path.relative_in(flavor, prefix, full)
-        return workspace.permits(std.path.join_in(flavor, part.path, tail), true)
+        return absolute_history_allowed(workspace, root, std.path.join_in(flavor, root, tail))
     }
     false
 }
@@ -99,7 +121,14 @@ priv fn resolve_name(workspace: Workspace, root: str, name: str, full: str) -> r
     if workspace.session is .Remote {
         // The committed name can have history outside the project even when a link now points inside.
         let direct = raktar_paths.contains_path_in(std.os.target(), root, full)
-        if direct && !workspace.permits(full, true) { fail .PathOutsideFolder }
+        if direct {
+            let permitted = if absolute(name) {
+                absolute_history_allowed(workspace, root, full)
+            } else {
+                workspace.permits(full, true)
+            }
+            if !permitted { fail .PathOutsideFolder }
+        }
         let resolved = try {
             raktar_paths.resolve_confined(workspace.folder, root, name, workspace.roots)?
         } catch {

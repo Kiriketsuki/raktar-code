@@ -1,0 +1,134 @@
+namespace raktar_runtime
+
+priv const EXAMPLE_TIME: i64 = 172_800
+priv const TOKEN_WINDOW: i64 = 43_200
+
+priv fn options_for(home: str) -> Options {
+    Options { default_home: home.clone(), server_version: "0.2.0", protocol_version: 1 }
+}
+
+priv fn local_frame(home: str, bind: str, port: u64) -> raktar_host.Frame
+    needs { std.sys.Random } fails { raktar_launch.LaunchError } {
+    let secret = raktar_launch.new_startup_secret()?
+    let local = raktar_launch.signed_launch(secret, home, bind, port, EXAMPLE_TIME, .Slice2)?
+    .Message(raktar_launch.encode_launch(.LocalLaunch(local), .Slice2)?)
+}
+
+test "missing and initially closed streams select manual loopback defaults" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let options = options_for(dir.path())
+        let sources: Vec<Option<raktar_host.Frame>> = [.None, .Some(.Closed)]
+        for source in sources {
+            let launch = decode_start(options, source)?
+            assert !launch.shell() && launch.port == 28173 && launch.bind_host == "127.0.0.1"
+            assert launch.files.home == dir.path()
+            assert !launch.accepts_token("any", EXAMPLE_TIME)
+        }
+    }
+}
+
+test "a private launch resolves loopback and preserves both credentials only in memory" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let options = options_for(dir.join("manual")?)
+        let secret = raktar_launch.new_startup_secret()?
+        let local = raktar_launch.signed_launch(secret, dir.path(), "localhost", 31000, EXAMPLE_TIME)?
+        let line = raktar_launch.encode_launch(.LocalLaunch(local.clone()))?
+        let launch = decode_start(options, .Some(.Message(line)))?
+        assert launch.shell() && launch.port == 31000 && launch.bind_host == "127.0.0.1"
+        assert launch.files.home == dir.path()
+        let token = local.startup_token.expose()
+        assert launch.accepts_token(token, EXAMPLE_TIME - TOKEN_WINDOW)
+        assert launch.accepts_token(token, EXAMPLE_TIME + TOKEN_WINDOW)
+        assert !launch.accepts_token(token, EXAMPLE_TIME + 2 * TOKEN_WINDOW)
+        assert !launch.accepts_token("wrong", EXAMPLE_TIME)
+        assert launch.supplied_token_valid(EXAMPLE_TIME)
+        let text = std.text.show(launch)
+        assert !text.contains(token) && !text.contains(secret.expose()) && !text.contains(dir.path())
+    }
+}
+
+test "only Slice 2 permits a wildcard and both policies reject other network binds" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let options = options_for(dir.path())
+        let wildcard = local_frame(dir.path(), "0.0.0.0", 10000)?
+        assert (try decode_start(options, .Some(wildcard.clone()))) is .Err(.Launch)
+        options.policy = .Slice2
+        assert decode_start(options, .Some(wildcard.clone()))?.bind_host == "0.0.0.0"
+        let line = if wildcard is .Message(text) { text.clone() } else { "" }
+        let network = line.replace("0.0.0.0", "192.168.1.80")
+        for policy in [raktar_launch.BindPolicy.Slice1, .Slice2] {
+            options.policy = policy
+            let bad = try decode_start(options, .Some(.Message(network.clone())))
+            assert bad is .Err(error) && error.exit_code() == 1
+            for host in ["::1", "[::1]", "localhost", "127.0.0.5"] {
+                let frame = line.replace("0.0.0.0", host)
+                let launch = decode_start(options, .Some(.Message(frame)))?
+                assert launch.bind_host == (if host == "127.0.0.5" { host.clone() } else { "127.0.0.1" })
+            }
+        }
+    }
+}
+
+test "malformed frames and stop before launch fail without including input in errors" {
+    let options = options_for("unused")
+    for line in ["", "bad", "{}", r#"{"startup_secret":"private","startup_token":"credential"}"#,
+        r#"{"kind":"stop_request"}"#, "{}\n{}"] {
+        let failure = try decode_start(options, .Some(.Message(line.clone())))
+        assert failure is .Err(.Launch)
+    }
+    let error = std.text.show(Failure.Launch)
+    assert !error.contains("private") && !error.contains("credential")
+    assert (try decode_start(options, .Some(.Timeout))) is .Err(.Launch)
+}
+
+test "parent death is distinct from stop and a manual server ignores the stream" {
+    let stop = raktar_host.Frame.Message(raktar_launch.encode_launch(.StopRequest)?)
+    assert stream_stop(true, stop)? == .Some(.StopRequest)
+    assert stream_stop(true, .Closed)? == .Some(.ParentGone)
+    assert stream_stop(true, .Timeout)?.is_none()
+    assert stream_stop(false, .Closed)?.is_none()
+    assert stream_stop(false, stop)?.is_none()
+    assert (try stream_stop(true, .Message("{}"))) is .Err(.Control)
+}
+
+test "only readiness opens the gate and early requests receive the retry header" {
+    assert gate(.Stopped) is .Closed && gate(.Stopping) is .Closed && gate(.Failed(1)) is .Closed
+    assert gate(.Starting) is .Unavailable(early) && early.status == 503 && early.code == "unavailable"
+        && early.header == "Retry-After" && early.value == "1"
+    assert gate(.Ready) is .Accept
+}
+
+test "a new store suppresses migration steps and upgrades count pending steps only" {
+    let fresh = Progress { fresh: true }
+    assert translate(mut fresh, .Started)? == .Some(.MigrationStartReport)
+    for version in 1i64..=3i64 {
+        assert translate(mut fresh, .Step(raktar_store.MigrationStep { version, name: "new" }))?.is_none()
+    }
+    assert translate(mut fresh, .Finished)? == .Some(.MigrationFinishReport)
+    let upgrade = Progress { fresh: false }
+    assert translate(mut upgrade, .Started)? == .Some(.MigrationStartReport)
+    assert translate(mut upgrade, .Step(raktar_store.MigrationStep { version: 2, name: "keys" }))?
+        == .Some(.MigrationStepReport { step_number: 1, step_count: 2, is_long_step: false })
+    assert translate(mut upgrade, .Step(raktar_store.MigrationStep { version: 3, name: "cleanup" }))?
+        == .Some(.MigrationStepReport { step_number: 2, step_count: 2, is_long_step: true })
+    assert translate(mut upgrade, .Finished)? == .Some(.MigrationFinishReport)
+}
+
+test "an unknown or skipped migration cannot lead to a ready report" {
+    let future = Progress { fresh: false }
+    let _ = translate(mut future, .Started)?
+    let result = try translate(mut future, .Step(raktar_store.MigrationStep { version: 4, name: "future" }))
+    assert result is .Err(.IncompatibleDatabase)
+    assert Failure.IncompatibleDatabase.exit_code() == 11
+    let missing = Progress { fresh: false }
+    let _ = translate(mut missing, .Started)?
+    let _ = translate(mut missing, .Step(raktar_store.MigrationStep { version: 1, name: "one" }))?
+    assert (try translate(mut missing, .Step(raktar_store.MigrationStep { version: 3, name: "three" })))
+        is .Err(.IncompatibleDatabase)
+}

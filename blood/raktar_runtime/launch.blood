@@ -1,0 +1,69 @@
+namespace raktar_runtime
+
+pub const DEFAULT_PORT: u64 = 28_173
+priv const LOOPBACK: str = "127.0.0.1"
+
+pub struct Options {
+    pub default_home: str,
+    pub policy: raktar_launch.BindPolicy = .Slice1,
+    pub server_version: str,
+    pub protocol_version: u64 = 1,
+    pub service_manager: Option<bool> = .None,
+}
+
+pub struct Launch {
+    pub files: StateHome,
+    pub bind_host: str,
+    pub port: u64,
+    priv local: Option<raktar_launch.LocalLaunchMessage>,
+}
+
+impl std.Show for Launch {
+    fn show(_launch: Launch, mut out: str) { out.push("Launch([redacted])") }
+}
+
+pub fn Launch.shell(launch: Launch) -> bool { launch.local.is_some() }
+
+pub fn Launch.accepts_token(launch: Launch, token: str, now_secs: i64) -> bool {
+    let .Some(local) = launch.local else { return false }
+    raktar_launch.verify_startup_token(local.startup_secret, token, now_secs)
+}
+
+pub fn Launch.supplied_token_valid(launch: Launch, now_secs: i64) -> bool {
+    let .Some(local) = launch.local else { return false }
+    raktar_launch.verify_startup_token(local.startup_secret, local.startup_token.expose(), now_secs)
+}
+
+pub fn decode_start(options: Options, source: Option<raktar_host.Frame>) -> Launch fails { Failure } {
+    if options.protocol_version == 0 || options.server_version.trim().is_empty() { fail .Launch }
+    match source {
+        .None | .Some(.Closed) => Launch {
+            files: state_home(options.default_home)?, bind_host: LOOPBACK, port: DEFAULT_PORT, local: .None,
+        },
+        .Some(.Timeout) => fail .Launch,
+        .Some(.Message(text)) => {
+            let .Ok(.LocalLaunch(local)) = try raktar_launch.decode_launch(text, options.policy) else {
+                fail Failure.Launch
+            }
+            Launch {
+                files: state_home(local.home_path)?, bind_host: local.bind_host.clone(),
+                port: local.port, local: .Some(local),
+            }
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StopCause { StopRequest, Signal, ParentGone, Failure }
+
+pub fn stream_stop(shell: bool, frame: raktar_host.Frame) -> Option<StopCause> fails { Failure } {
+    if !shell { return .None }
+    match frame {
+        .Timeout => .None,
+        .Closed => .Some(.ParentGone),
+        .Message(text) => {
+            if (try raktar_launch.decode_launch(text)) is .Ok(.StopRequest) { return .Some(.StopRequest) }
+            fail Failure.Control
+        },
+    }
+}

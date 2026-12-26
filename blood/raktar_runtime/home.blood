@@ -1,0 +1,117 @@
+namespace raktar_runtime
+
+priv const DATABASE_NAME: str = "raktar.db"
+priv const DATABASE_SUFFIX: str = ".db"
+priv const LOCK_NAME: str = "server.lock"
+
+pub struct StateHome {
+    pub home: str,
+    pub database: str,
+    pub wal: str,
+    pub shm: str,
+    pub journal: str,
+    pub lock: str,
+    pub owner: str,
+    pub identity: str,
+    pub secrets: str,
+    pub settings: str,
+    pub logs: str,
+}
+
+pub fn state_home(path: str) -> StateHome fails { Failure } {
+    if raktar_paths.is_network_path(path) || !raktar_paths.allowed_workspace_root_in(std.os.target(), path) {
+        fail .Home
+    }
+    let flavor = std.path.host_flavor()
+    let home = std.path.normalize_in(flavor, path)
+    let database = std.path.join_in(flavor, home, DATABASE_NAME)
+    StateHome {
+        wal: "$database-wal", shm: "$database-shm", journal: "$database-journal",
+        lock: std.path.join_in(flavor, home, LOCK_NAME), owner: std.path.join_in(flavor, home, "owner.json"),
+        identity: std.path.join_in(flavor, home, "environment-id"), secrets: std.path.join_in(flavor, home, "secrets"),
+        settings: std.path.join_in(flavor, home, "settings.json"), logs: std.path.join_in(flavor, home, "logs"),
+        home, database,
+    }
+}
+
+pub fn StateHome.server_files(files: StateHome) -> raktar_paths.ServerFiles {
+    raktar_paths.ServerFiles {
+        state_home: files.home.clone(), database_suffix: DATABASE_SUFFIX,
+        lock_file: LOCK_NAME, secrets_dir: files.secrets.clone(),
+    }
+}
+
+priv const WRITE_BITS: u16 = 0o222
+
+priv fn targets(files: StateHome) -> Vec<str> {
+    [files.database.clone(), files.wal.clone(), files.shm.clone(), files.journal.clone()]
+}
+
+// Without the kernel lock, only inspect metadata. Even a temporary write could disturb an owner.
+priv fn home_failure(files: StateHome) -> Failure needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    match try std.sys.Fs.lstat(files.home) {
+        .Ok(st) => if (st.mode & WRITE_BITS) == 0 { paths.push(files.home.clone()) },
+        .Err(e) => if e.kind is .Denied | .NotFound { paths.push(files.home.clone()) },
+    }
+    for path in targets(files) {
+        match try std.sys.Fs.lstat(path) {
+            .Ok(st) => if !(st.kind is .File) || (st.mode & WRITE_BITS) == 0 { paths.push(path.clone()) },
+            .Err(e) => if !(e.kind is .NotFound) { paths.push(path.clone()) },
+        }
+    }
+    if paths.is_empty() { .Home } else { .UnwritablePaths(paths) }
+}
+
+priv fn prepare_home(files: StateHome) needs { raktar_paths.NativePaths, std.sys.Fs } fails { Failure } {
+    // Validate each ancestor without following a link, even if the last component is missing.
+    match try raktar_paths.file_identity_of_path(files.lock) {
+        .Ok(_) => return,
+        .Err(.Io { kind: .NotFound }) => (),
+        .Err(.Io { kind: .Denied }) => fail home_failure(files),
+        .Err(_) => fail .Home,
+    }
+    match try std.sys.Fs.lstat(files.home) {
+        .Ok(info) => if !(info.kind is .Dir) { fail .Home },
+        .Err(error) => {
+            if !(error.kind is .NotFound) { fail home_failure(files) }
+            if (try raktar_paths.create_owner_directory(files.home)).is_err() { fail home_failure(files) }
+        },
+    }
+}
+
+priv fn secure_locked_home(files: StateHome)
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    // Replacing permissions before the preflight could hide a read-only home.
+    let blocked = provide { ProbeCleanup } {
+        raktar_paths.unwritable_paths(files.home, targets(files))
+    }
+    if !blocked.is_empty() { fail .UnwritablePaths(blocked) }
+    if (try raktar_paths.create_owner_directory(files.home)).is_err() { fail .Home }
+}
+
+priv fn acquire(files: StateHome) -> raktar_host.HomeLock
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    prepare_home(files)?
+    let (lock, created) = claim_lock(files)?
+    if (try secure_locked_home(files)) is .Err(error) {
+        discard_sentinel(files, created)
+        if (try release(move lock)).is_err() { secondary(.Lock) }
+        fail error
+    }
+    move lock
+}
+
+pub struct LockWarning {
+    pub status: raktar_host.LockStatus,
+    pub message: str,
+}
+
+pub fn monitor(lock: raktar_host.HomeLock) -> Option<LockWarning>
+    needs { std.sys.Fs } fails { Failure } {
+    let .Ok(status) = try lock.status() else { fail .Home }
+    if status is .Held { return .None }
+    .Some(LockWarning {
+        status, message: "The lock changed and another server may share the state home.",
+    })
+}

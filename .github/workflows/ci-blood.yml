@@ -108,7 +108,8 @@ jobs:
           core_tests=132
           query_tests=77
           tool_tests=91
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests))
+          runtime_tests=72
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + runtime_tests))
           run_tests() {
             local expected=$1
             shift
@@ -137,6 +138,7 @@ jobs:
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
             run_tests "$tool_tests" raktar_tools
+            run_tests "$runtime_tests" raktar_runtime
             run_tests "$expected_tests"
           fi
       - name: Build and check the fake ACP agent on Linux
@@ -299,6 +301,7 @@ jobs:
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
           Test-BloodPackage raktar_tools 91
+          Test-BloodPackage raktar_runtime 71
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

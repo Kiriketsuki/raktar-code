@@ -1,0 +1,173 @@
+namespace raktar_runtime
+
+priv bundle BootIO = {
+    std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live,
+    std.sys.Threads.Live, std.sys.SystemStdio,
+}
+
+pub bundle RuntimeHost = {
+    BootIO, raktar_paths.NativePaths, std.sys.Signals.Live, Expiry.Exit, std.tasks.PoolTasks,
+}
+
+priv fn launch_input(options: Options) -> Launch needs { Control } fails { Failure } {
+    let .Ok(first) = try Control.read(std.u64.MAX) else { fail .Launch }
+    decode_start(options, .Some(first))?
+}
+
+priv fn fresh_database(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    match try std.sys.Fs.lstat(path) {
+        .Err(error) => if error.kind is .NotFound { true } else { fail Failure.Database },
+        .Ok(stat) => stat.len == 0,
+    }
+}
+
+priv fn serve<V: ActionCheck + std.Portable + std.Clone>(
+    options: Options, launch: Launch, check: V,
+    mut stop: Stop,
+) needs { BootIO, Server, Supervisor } fails { Failure } {
+    let driver = Driver {
+        shell: launch.shell(), protocol_version: options.protocol_version,
+        progress: Progress { fresh: fresh_database(launch.files.database)? },
+    }
+    let writer = start_writer(launch.files.database, check)?
+    let result = try drive(mut driver, writer)
+    let cause = if result is .Ok(trigger) { trigger } else { StopCause.Failure }
+    begin_stop(cause, mut stop)
+    let closed = try close_writer(move writer)
+    if result is .Err(error) {
+        if closed.is_err() { secondary(.Store) }
+        fail error
+    }
+    closed?
+    if cause == .Failure { fail .Database }
+}
+
+priv fn bind_and_serve<V: ActionCheck + std.Portable + std.Clone>(
+    options: Options, launch: Launch, check: V,
+    mut stop: Stop,
+) needs { BootIO, Server, Supervisor } fails { Failure } {
+    let id = environment_id(launch.files)?
+    if check_stop(.Check)? is .Some(cause) {
+        begin_stop(cause, mut stop)
+        drain(mut stop)
+        return
+    }
+    let .Unavailable(early) = gate(.Starting) else { fail .Listener }
+    let result = try {
+        Server.bind(launch, id, early)?
+        if check_stop(.Bound)? is .Some(cause) {
+            begin_stop(cause, mut stop)
+        } else {
+            serve(options, launch, check, mut stop)?
+        }
+    }
+    begin_stop(.Failure, mut stop)
+    drain(mut stop)
+    result?
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } fails { Failure } {
+    if (try signals.close()).is_err() { fail .Shutdown }
+}
+
+priv fn controller<V: ActionCheck + std.Portable + std.Clone>(
+    options: Options, launch: Launch, check: V,
+    commands: view std.sync.Channel<Command>, replies: view std.sync.Channel<Decision>,
+) -> Stop needs { BootIO, Server } fails { Failure } {
+    defer commands.close()
+    Server.phase(.Starting)
+    let stop = Stop {}
+    provide { ControlQueue(commands, replies) } {
+        bind_and_serve(options, launch, check, mut stop)?
+    }
+    stop
+}
+
+priv fn supervise<V: ActionCheck + std.Portable + std.Clone + std.Shareable>(
+    options: Options, launch: Launch, check: V, signals: std.sys.SignalWatcher, guard: Alarm,
+) -> Stop needs { RuntimeHost, Server, Control } fails { Failure } {
+    let decision = Decision {}
+    let lock = match try acquire(launch.files) {
+        .Ok(acquired) => move acquired,
+        .Err(error) => {
+            arm_once(guard, mut decision, .Failure)
+            Server.phase(.Starting)
+            fail error
+        },
+    }
+    let commands = std.sync.Channel.new<Command>(1)
+    defer commands.release()
+    let replies = std.sync.Channel.new<Decision>(1)
+    defer replies.release()
+    let owner: Option<OwnerReceipt> = .None
+    let result: Result<Stop, Failure> = .Err(.Shutdown)
+    scope {
+        let worker = fork { controller(options, launch, check, commands, replies)? }
+        decision = supervise_calls(lock, guard, signals, options, launch, mut owner, commands, replies)
+        result = std.tasks.Task.join(move worker)
+    }
+    if decision.stop.is_none() { arm_once(guard, mut decision, .Failure) }
+    if result.is_ok() && decision.problem is .Some(error) { result = .Err(error.clone()) }
+    if owner is .Some(original) && (try remove_owner(launch.files, original, lock)).is_err() {
+        if result.is_ok() { result = .Err(.Shutdown) } else { secondary(.Owner) }
+    }
+    if (try release(move lock)).is_err() {
+        if result.is_ok() { result = .Err(.Shutdown) } else { secondary(.Lock) }
+    }
+    result?
+}
+
+priv fn announce(error: Failure) -> Failure needs { Server } {
+    Server.phase(.Starting)
+    Server.phase(.Failed(error.exit_code()))
+    error.clone()
+}
+
+priv fn reject(error: Failure) -> Failure needs { RuntimeHost, Server } {
+    let .Ok(guard) = try alarm() else {
+        secondary(.Timer)
+        return announce(error)
+    }
+    let decision = Decision {}
+    arm_once(guard, mut decision, .Failure)
+    if decision.problem.is_some() { secondary(.Timer) }
+    let refusal = announce(error)
+    let _ = disarm(move guard)
+    refusal
+}
+
+priv fn conclude(move guard: Alarm, move result: Result<Stop, Failure>)
+    -> ShutdownReport needs { Server, std.sys.Clock } fails { Failure } {
+    let finished = try { finish(result?)? }
+    if finished is .Err(error) {
+        Server.phase(.Failed(error.exit_code()))
+    } else {
+        Server.phase(.Stopped)
+    }
+    let forced = disarm(move guard)
+    let report = finished?
+    if forced || report.limits.end.is_expired() { report.forced = true }
+    report
+}
+
+pub fn run<V: ActionCheck + std.Portable + std.Clone + std.Shareable>(options: Options, check: V)
+    -> ShutdownReport needs { RuntimeHost, Server, Control } fails { Failure } {
+    let launch = match try launch_input(options) {
+        .Ok(start) => start,
+        .Err(error) => fail reject(error),
+    }
+    // Worker threads inherit the signal mask, but the opening thread owns the watcher.
+    let .Ok(signals) = try std.sys.Signals.open([.Int, .Term]) else {
+        fail reject(.Launch)
+    }
+    let .Ok(guard) = try alarm() else {
+        if (try close_signals(move signals)).is_err() { secondary(.Signals) }
+        fail announce(.Shutdown)
+    }
+    let result = try supervise(options, launch, check, signals, guard)
+    if (try close_signals(move signals)).is_err() {
+        if result.is_ok() { return conclude(move guard, .Err(.Shutdown))? }
+        secondary(.Signals)
+    }
+    conclude(move guard, move result)?
+}

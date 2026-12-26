@@ -1,0 +1,70 @@
+namespace raktar_runtime
+
+priv fn optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+pub fn machine_facts(
+    os: std.os.Os, start_folder: str, info_path: str = MACHINE_INFO,
+) -> Machine needs { std.sys.Fs, std.sys.Env } {
+    let linux = os is .Linux
+    Machine {
+        os, start_folder: start_folder.clone(),
+        hostname: (try std.sys.Env.hostname()).ok(),
+        machine_info: if linux { optional_file(info_path) } else { .None },
+        distribution: if linux { std.sys.Env.var("WSL_DISTRO_NAME") } else { .None },
+        proc_version: if linux { optional_file(PROC_VERSION) } else { .None },
+    }
+}
+
+priv fn query_program(kind: NameQuery, remaining: u64) -> raktar_host.SpawnSpec {
+    match kind {
+        .LinuxPretty => raktar_host.SpawnSpec {
+            program: "/usr/bin/hostnamectl", arguments: ["--pretty"],
+            working_folder: "/", timeout_ns: .Some(remaining),
+        },
+        .ComputerName => raktar_host.SpawnSpec {
+            program: "/usr/sbin/scutil", arguments: ["--get", "ComputerName"],
+            working_folder: "/", timeout_ns: .Some(remaining),
+        },
+    }
+}
+
+priv fn close_query(move child: raktar_host.Child)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError } {
+    // Disposal must not give a process a new grace period after the query timed out.
+    let stopped = try child.stop_until(raktar_host.Deadline.after(0))
+    let disposed = try child.dispose()
+    stopped?
+    disposed?
+}
+
+priv fn ask_machine(spec: raktar_host.SpawnSpec, limit: raktar_host.Deadline) -> Option<str>
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, raktar_host.HostError } {
+    let child = raktar_host.spawn(spec)?
+    defer close_query(move child)?
+    child.close_stdin()?
+    let line = child.read_stdout_within(limit.remaining_ns())?
+    let .Message(text) = line else { return .None }
+    if child.wait_until(limit)? is .Code(0) && raktar_host.now_ns() <= limit.end_ns { return .Some(text) }
+    .None
+}
+
+pub fn query_machine(kind: NameQuery, limit: raktar_host.Deadline) -> Option<str>
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
+    if limit.is_expired() { return .None }
+    let answer: Option<Option<str>> = try ask_machine(query_program(kind, limit.remaining_ns()), limit)
+    answer ?? .None
+}
+
+pub fn default_display_name(configured: Option<str>, start_folder: str) -> str
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    if name_value(configured) is .Some(name) { return name }
+    let machine = machine_facts(std.os.target(), start_folder)
+    display_name(.None, machine, { kind, limit => query_machine(kind, limit) })
+}

@@ -1,0 +1,130 @@
+namespace raktar_runtime
+
+priv layer DenyKernelLock: std.sys.Fs needs { std.sys.Fs } {
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "lock")
+    }
+
+    fn temp_seed(leaf: str) -> (i32, u64) {
+        assert false
+        std.sys.Fs.temp_seed(leaf)
+    }
+    ..
+}
+
+test "a denied kernel lock never probes the state home or leaves its new lock file" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { DenyKernelLock } {
+            assert refused(files)? is .Home
+        }
+        assert std.sys.Fs.list(files.home)?.is_empty()
+    }
+}
+
+test "a lock denial preserves an existing sentinel without any write probe" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.lock, "keep")?
+        provide { DenyKernelLock } {
+            assert refused(files)? is .Home
+        }
+        assert std.sys.Fs.read_text(files.lock)? == "keep"
+    }
+}
+
+priv layer ChangeBeforeDenial(move path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        std.sys.Fs.remove(path)?
+        std.sys.write_text(path, "replacement")?
+        fail std.sys.io(.Denied, "lock")
+    }
+    ..
+}
+
+test "a failed first lock acquisition cannot remove a replacement sentinel" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { ChangeBeforeDenial(files.lock.clone()) } {
+            assert refused(files)? is .Home
+        }
+        assert std.sys.Fs.read_text(files.lock)? == "replacement"
+    }
+}
+
+test "a live read only lock reports the owner and a stale read only lock permits startup" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let record = sample_owner(std.sys.Process.pid().to_u64())
+        {
+            let lock = acquire(files)?
+            defer lock.release()?
+            write_owner(files, record)?
+            set_mode(files.lock, 0o400)?
+            let error = refused(files)?
+            set_mode(files.lock, 0o600)?
+            assert error is .OwnedHome(.Some(found)) && found == record
+            assert error.exit_code() == 10 && lock.status()? is .Held
+        }
+        set_mode(files.lock, 0o400)?
+        defer set_mode(files.lock, 0o600)?
+        let next = acquire(files)?
+        defer next.release()?
+        assert next.status()? is .Held
+    }
+}
+
+priv layer BusyProbe(move other: Option<str>): std.sys.Fs needs { std.sys.Fs } {
+    let busy: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.contains(".blood-tmp-") && busy.swap(false, .SeqCst) {
+            if other is .Some(replacement) {
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.rename(replacement, path)?
+            }
+            fail std.sys.io(.WouldBlock, path)
+        }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a transient busy error removes the probe and names only the read only database" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        std.sys.write_text(files.database, "saved")?
+        set_mode(files.database, 0o400)?
+        defer set_mode(files.database, 0o600)?
+        let error = provide { BusyProbe(.None) } { refused(files)? }
+        assert std.sys.Fs.list(files.home)?.len() == 1
+        assert std.sys.Fs.read_text(files.database)? == "saved"
+        assert error is .UnwritablePaths(paths) && paths == [files.database.clone()]
+    }
+}
+
+@target(os: "windows")
+test "a probe retry leaves another file at the same name untouched" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let other = dir.join("replacement")?
+        std.sys.write_text(other, "keep")?
+        let error = provide { BusyProbe(.Some(other)) } { refused(files)? }
+        assert error is .UnwritablePaths(paths) && paths == [files.home.clone()]
+        let names = std.sys.Fs.list(files.home)?
+        assert names.len() == 1
+        assert std.sys.Fs.read_text(dir.join(names[0].name)?)? == "keep"
+    }
+}

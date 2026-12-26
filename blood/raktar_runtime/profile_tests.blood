@@ -1,0 +1,152 @@
+namespace raktar_runtime
+
+priv fn linux_facts() -> Machine {
+    Machine {
+        os: .Linux, hostname: .Some("workstation"), start_folder: "/home/fern",
+        distribution: .Some("Mint"), machine_info: .Some("PRETTY_HOSTNAME=\"Green Home\""),
+    }
+}
+
+priv fn no_query(_kind: NameQuery, _limit: raktar_host.Deadline) -> Option<str> {
+    assert false
+    .None
+}
+
+test "an explicit display name takes precedence on every platform without a query" {
+    provide { std.sys.Clock.Test } {
+        let machine = linux_facts()
+        for os in [std.os.Os.Linux, .Windows, .MacOs] {
+            machine.os = os
+            assert display_name(.Some("  Birch "), machine, no_query) == "Birch"
+        }
+    }
+}
+
+test "machine info follows shell quoting and ignores comments and unrelated keys" {
+    assert pretty_hostname("# PRETTY_HOSTNAME=bad\nOTHER=x\nPRETTY_HOSTNAME=Desk") == .Some("Desk")
+    assert pretty_hostname(r#"PRETTY_HOSTNAME="Sora \"North\" \\ Office""#) == .Some(r#"Sora "North" \ Office"#)
+    assert pretty_hostname(r"PRETTY_HOSTNAME='A\B'") == .Some(r"A\B")
+    assert pretty_hostname(r"PRETTY_HOSTNAME=Moore\ Hall") == .Some("Moore Hall")
+    assert pretty_hostname(" PRETTY_HOSTNAME='  木  ' \r\n") == .Some("木")
+    assert pretty_hostname("PRETTY_HOSTNAME=old\nPRETTY_HOSTNAME=new") == .Some("new")
+    for value in ["", "PRETTY_HOSTNAME=", "PRETTY_HOSTNAME=''", "PRETTY_HOSTNAME=\"unclosed",
+        "PRETTY_HOSTNAME=trailing\\", "NOT_PRETTY_HOSTNAME=bad"] {
+        assert pretty_hostname(value).is_none()
+    }
+}
+
+test "a Linux pretty name from either source has no WSL mark" {
+    provide { std.sys.Clock.Test } {
+        let machine = linux_facts()
+        assert display_name(.Some("   "), machine, no_query) == "Green Home"
+        machine.machine_info = .Some("PRETTY_HOSTNAME=''")
+        let result = display_name(.None, machine) { query, limit =>
+            assert query is .LinuxPretty && limit.remaining_ns() == 5_000_000_000
+            .Some("  Silver Pine\n")
+        }
+        assert result == "Silver Pine"
+    }
+}
+
+test "a late Linux or macOS query falls back to the host name" {
+    provide { std.sys.Clock.Test } {
+        for os in [std.os.Os.Linux, .MacOs] {
+            let machine = Machine { os, hostname: .Some("cedar"), start_folder: "/home/test" }
+            let name = display_name(.None, machine) { query, limit =>
+                assert (os is .Linux && query is .LinuxPretty) || (os is .MacOs && query is .ComputerName)
+                assert limit.remaining_ns() == 5_000_000_000
+                raktar_host.sleep_ns(5_000_000_001)
+                .Some("Late")
+            }
+            assert name == "cedar"
+            assert display_name(.None, machine, { _, _ => .None }) == "cedar"
+            assert display_name(.None, machine, { _, _ => .Some(" \n") }) == "cedar"
+        }
+    }
+}
+
+test "a macOS computer name wins at exactly five seconds and ignores Linux facts" {
+    provide { std.sys.Clock.Test } {
+        let machine = linux_facts()
+        machine.os = .MacOs
+        let name = display_name(.None, machine) { kind, _ =>
+            assert kind is .ComputerName
+            raktar_host.sleep_ns(5_000_000_000)
+            .Some("Studio")
+        }
+        assert name == "Studio"
+        machine.os = .Windows
+        assert display_name(.None, machine, no_query) == "workstation"
+    }
+}
+
+test "only a Linux host with WSL facts gets a distribution or generic WSL mark" {
+    provide { std.sys.Clock.Test } {
+        let machine = linux_facts()
+        machine.machine_info = .None
+        assert display_name(.None, machine, { _, _ => .None }) == "workstation (WSL: Mint)"
+        machine.distribution = .None
+        machine.proc_version = .Some("Linux version 5.15.0-MICROSOFT-standard-WSL2")
+        assert display_name(.None, machine, { _, _ => .None }) == "workstation (WSL)"
+        machine.proc_version = .Some("Linux version 6.9")
+        assert display_name(.None, machine, { _, _ => .None }) == "workstation"
+    }
+}
+
+test "the start folder name precedes the fixed name when no machine name exists" {
+    provide { std.sys.Clock.Test } {
+        let machine = Machine { os: .Windows, hostname: .Some(" "), start_folder: r"C:\Home\Leaf\" }
+        assert display_name(.None, machine, no_query) == "Leaf"
+        machine.start_folder = r"C:\"
+        assert display_name(.None, machine, no_query) == "Raktar Environment"
+        machine.os = .Linux
+        machine.distribution = .Some("Linux")
+        machine.start_folder = "/home/person"
+        assert display_name(.None, machine, { _, _ => .None }) == "person"
+        machine.start_folder = "/"
+        assert display_name(.None, machine, { _, _ => .None }) == "Raktar Environment"
+    }
+}
+
+test "host inputs read machine info and the WSL distribution from the selected sources" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let file = dir.join("machine-info")?
+        std.sys.write_text(file, "PRETTY_HOSTNAME='Little Oak'\n")?
+        provide { std.sys.Env.Test, std.sys.Clock.Test } {
+            std.sys.Env.Test.set_hostname("fern")
+            std.sys.Env.Test.set("WSL_DISTRO_NAME", "Cloud")
+            let machine = machine_facts(.Linux, "/home/user", file)
+            assert display_name(.None, machine, no_query) == "Little Oak"
+            std.sys.Fs.remove(file)?
+            let missing = machine_facts(.Linux, "/home/user", file)
+            assert display_name(.None, missing, { _, _ => .None }) == "fern (WSL: Cloud)"
+        }
+    }
+}
+
+test "a profile reflects current settings and storage without launch or private fields" {
+    provide { std.sys.Clock.Test } {
+        let source = ProfileSource {
+            environment_id: "stable", server_version: "0.2.0", protocol_version: 1,
+            platform: Platform { os: "linux", arch: "x86_64", machine_kind: .Some("desktop") },
+            capabilities: Map.new(),
+        }
+        source.capabilities.insert("local", .Bool(true))
+        source.capabilities.insert("history", std.json.Value.parse(r#"{"limit":32}"#)?)
+        let first = profile(source, .None, linux_facts(), no_query)?
+        let json = std.json.encode(first)
+        assert first.display_name == "Green Home" && first.environment_id == "stable"
+        assert !json.contains("migration_head") && !json.contains("always_on_hint")
+        assert !json.contains("startup") && !json.contains("home_path")
+        source.migration_head = .Some(3)
+        let next = profile(source, .Some("Renamed"), linux_facts(), no_query)?
+        assert next.display_name == "Renamed" && next.migration_head == .Some(3)
+        assert next.platform.machine_kind == .Some("desktop") && next.protocol_version == 1
+        assert next.capabilities.get("local")?.as_bool() == .Some(true)
+        assert next.capabilities.get("history")?.get("limit")?.as_i64() == .Some(32)
+        source.protocol_version = 0
+        assert (try profile(source, .None, linux_facts(), no_query)) is .Err(.Profile)
+    }
+}

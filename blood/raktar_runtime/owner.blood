@@ -1,0 +1,112 @@
+namespace raktar_runtime
+
+priv const LAST_PORT: u64 = 65_535
+priv const MAX_RECORD_BYTES: u64 = 65_536
+
+@derive(std.Json, Eq)
+pub struct OwnerRuntimeRecord {
+    pub pid: u64,
+    pub port: u64,
+    @std.Json(omit_empty: true)
+    pub server_version: Option<str> = .None,
+    pub started_at: i64,
+    @std.Json(omit_empty: true)
+    pub service_manager: Option<bool> = .None,
+}
+
+priv fn owner_message(owner: Option<OwnerRuntimeRecord>) -> str {
+    let .Some(record) = owner else { return "Another server uses the state home." }
+    let pid = record.pid
+    let port = record.port
+    let message = "Server process $pid on port $port uses the state home."
+    if record.server_version is .Some(version) { message.push(" Server version $version.") }
+    if record.service_manager == .Some(true) { message.push(" A service manager started it.") }
+    message
+}
+
+priv fn record_text(path: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) || stat.len > MAX_RECORD_BYTES { fail std.sys.io(.Invalid, path) }
+    let bytes = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, 0, stat.len, mut bytes)? != stat.len { fail std.sys.io(.UnexpectedEof, path) }
+    bytes.to_str()?
+}
+
+priv fn live_owner(files: StateHome) -> Option<OwnerRuntimeRecord> needs { std.sys.Fs, std.sys.Process } {
+    let text = try {
+        record_text(files.owner)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None,
+    }
+    let .Ok(record) = try std.json.decode<OwnerRuntimeRecord>(text) else { return .None }
+    if record.port == 0 || record.port > LAST_PORT { return .None }
+    if record.server_version is .Some(version) && (version.contains("\n") || version.contains("\r")) {
+        return .None
+    }
+    if (try raktar_host.owner_alive(record.pid)) is .Ok(true) { .Some(record) } else { .None }
+}
+
+priv fn write_owner(files: StateHome, record: OwnerRuntimeRecord)
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { Failure } {
+    let data = std.json.encode(record)
+    if data.len() > MAX_RECORD_BYTES || (try raktar_paths.atomic_write_bytes(files.owner, data)).is_err() {
+        fail .OwnerRecord
+    }
+}
+
+priv fn record_owner(options: Options, launch: Launch) -> OwnerReceipt
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failure } {
+    let record = OwnerRuntimeRecord {
+        pid: std.sys.Process.pid().to_u64(), port: launch.port,
+        server_version: .Some(options.server_version.clone()), started_at: raktar_host.unix_millis(),
+        service_manager: options.service_manager,
+    }
+    write_owner(launch.files, record)?
+    let .Ok(id) = try raktar_paths.file_identity_of_path(launch.files.owner) else { fail .OwnerRecord }
+    OwnerReceipt { id, text: std.json.encode(record) }
+}
+
+priv struct OwnerReceipt {
+    id: raktar_paths.FileIdentity,
+    text: str,
+}
+
+priv fn clear_record(files: StateHome, original: OwnerReceipt, lock: raktar_host.HomeLock)
+    needs { raktar_paths.NativePaths, std.sys.Fs } fails { Failure } {
+    match try raktar_paths.file_identity_of_path(files.owner) {
+        .Err(.Io { kind: .NotFound }) => return,
+        .Err(_) => fail .Shutdown,
+        .Ok(current) => if current != original.id { return },
+    }
+    // An immediately reused file number alone cannot identify a successor's record.
+    let text = try {
+        record_text(files.owner)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => fail Failure.Shutdown,
+    }
+    if text != original.text { return }
+    if !((try lock.status()) is .Ok(.Held)) { fail .Shutdown }
+    if (try std.sys.Fs.remove(files.owner)) is .Err(error) && !(error.kind is .NotFound) { fail .Shutdown }
+}
+
+priv fn remove_owner(files: StateHome, original: OwnerReceipt, lock: raktar_host.HomeLock)
+    needs { raktar_paths.NativePaths, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let .Ok(status) = try lock.status() else { fail .Shutdown }
+    if status is .Held { return clear_record(files, original, lock)? }
+    // A replacement may already protect the next server during its bind.
+    match try claim_lock(files) {
+        .Err(.OwnedHome(_)) => return,
+        .Err(_) => fail .Shutdown,
+        .Ok(pair) => {
+            let (replacement, created) = move pair
+            let removed = try clear_record(files, original, replacement)
+            discard_sentinel(files, created)
+            release(move replacement)?
+            removed?
+        },
+    }
+}

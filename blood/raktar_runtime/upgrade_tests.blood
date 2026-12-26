@@ -1,0 +1,92 @@
+namespace raktar_runtime
+
+priv linear struct FirstStep {
+    committed: std.sync.Sink<()>,
+    hold: std.sync.Channel<()>,
+}
+
+impl raktar_store.Session for FirstStep {
+    fn report(mut s: Self, report: raktar_store.MigrationReport) {
+        if report is .Step(step) && step.version == 1 {
+            assert s.committed.send(()).is_ok()
+            // Keep the writer between transactions until the test process exits.
+            assert s.hold.recv_timeout(TEST_WAIT) is .Ok(())
+        }
+    }
+
+    fn action_error(_s: Self, _action: raktar_store.Action) -> Option<str> { .None }
+    fn publish(mut _s: Self, _snapshot: raktar_store.Snapshot) { assert false }
+    fn ready(mut _s: Self, _settings: raktar_store.Settings, _recovery: raktar_store.Recovery) { assert false }
+    fn next(mut _s: Self) -> Option<raktar_store.Request> { .None }
+    fn reply(mut _s: Self, move _result: Result<raktar_store.Reply, raktar_store.StoreError>) { assert false }
+}
+
+priv fn exit_after_commit(move gate: std.sync.Channel<()>) needs { std.sys.Process } {
+    defer gate.release()
+    if gate.recv_timeout(TEST_WAIT) is .Ok(()) { std.sys.Process.exit(0) }
+}
+
+priv fn release_first_step(move session: FirstStep) {
+    let FirstStep { committed, hold } = move session
+    committed.close()
+    committed.release()
+    hold.release()
+}
+
+priv fn interrupt_upgrade(files: StateHome)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.sys.Process }
+    fails { Failure, raktar_store.StoreError } {
+    let gate = std.sync.Channel.new<()>(1)
+    let first = FirstStep { committed: gate.sink(), hold: std.sync.Channel.new<()>(1) }
+    match std.sys.Thread.spawn(move gate, std.sys.Thread.Options {}, exit_after_commit) {
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            arg.release()
+            release_first_step(move first)
+            fail Failure.Database
+        },
+        .Ok(thread) => {
+            let result = try raktar_store.open(files.database, 1, mut first)
+            release_first_step(move first)
+            thread.join()
+            result?
+            assert false
+        },
+    }
+}
+
+@timeout(secs: 45)
+test "restart after a hard exit recovers the journal and reports only pending migrations" {
+    provide { BootTests, raktar_host.NativeIO } {
+        if std.sys.Env.var(TEST_HOME) is .Some(home) {
+            let files = state_home(home)?
+            let lock = acquire(files)?
+            defer lock.release()?
+            let _ = environment_id(files)?
+            write_owner(files, sample_owner(std.sys.Process.pid().to_u64()))?
+            interrupt_upgrade(files)?
+        } else {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let files = state_home(dir.path())?
+            let child = raktar_host.spawn(peer(dir.path(), "upgrade")?)?
+            defer child.dispose()?
+            assert child.wait_until(raktar_host.Deadline.after(TEST_WAIT))? is .Code(0)
+            assert std.sys.Fs.exists(files.owner)? && live_owner(files).is_none()
+            let id = std.sys.Fs.read_text(files.identity)?.trim()
+            let frame = local_frame(files.home, "localhost", 31000)?
+            provide { Scripted(frame, .Stop, files.clone()) } {
+                let report = run(options_for(files.home), KnownActions {})?
+                let t = Evidence.trace()
+                assert !report.forced && t.id == id && !t.fresh
+                assert t.reports == [
+                    .MigrationStartReport,
+                    .MigrationStepReport { step_number: 1, step_count: 2, is_long_step: false },
+                    .MigrationStepReport { step_number: 2, step_count: 2, is_long_step: true },
+                    .MigrationFinishReport,
+                    .ReadinessReport { protocol_version: 1, state: "ready" },
+                ]
+            }
+            check_released(files)?
+        }
+    }
+}

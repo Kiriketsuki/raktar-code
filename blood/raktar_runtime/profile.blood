@@ -1,0 +1,59 @@
+namespace raktar_runtime
+
+@derive(std.Json)
+pub struct Platform {
+    pub os: str,
+    pub arch: str,
+    @std.Json(omit_empty: true)
+    pub machine_kind: Option<str> = .None,
+}
+
+pub struct ProfileSource {
+    pub environment_id: str,
+    pub platform: Platform,
+    pub server_version: str,
+    pub protocol_version: u64,
+    pub migration_head: Option<i64> = .None,
+    pub capabilities: Map<str, std.json.Value>,
+}
+
+@derive(std.Json)
+pub struct EnvironmentProfile {
+    pub environment_id: str,
+    pub display_name: str,
+    pub platform: Platform,
+    pub server_version: str,
+    pub protocol_version: u64,
+    @std.Json(omit_empty: true)
+    pub migration_head: Option<i64> = .None,
+    pub capabilities: Map<str, std.json.Value>,
+}
+
+priv fn validate_profile(source: ProfileSource) fails { Failure } {
+    if source.environment_id.trim().is_empty() || source.server_version.trim().is_empty()
+        || source.protocol_version == 0 || source.platform.os.trim().is_empty()
+        || source.platform.arch.trim().is_empty() { fail .Profile }
+    if source.migration_head is .Some(head) && head < 0 { fail .Profile }
+    for name in source.capabilities.keys_view() {
+        if name.trim().is_empty() { fail .Profile }
+    }
+    for value in source.capabilities.values_view() {
+        if !(value.is_bool() || value.is_object()) { fail .Profile }
+    }
+}
+
+pub fn profile(
+    source: ProfileSource, configured: Option<str>, machine: Machine,
+    query: (NameQuery, raktar_host.Deadline) -> Option<str>,
+) -> EnvironmentProfile needs { std.sys.Clock } fails { Failure } {
+    validate_profile(source)?
+    EnvironmentProfile {
+        environment_id: source.environment_id.clone(),
+        display_name: display_name(configured, machine, query),
+        platform: source.platform.clone(),
+        server_version: source.server_version.clone(),
+        protocol_version: source.protocol_version,
+        migration_head: source.migration_head,
+        capabilities: source.capabilities.clone(),
+    }
+}

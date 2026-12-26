@@ -1,0 +1,81 @@
+namespace raktar_store
+
+test "each blocked file fails independently and every probe disappears before a retry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("paths.db")?
+        let files = [path.clone(), "${path}-wal", "${path}-shm", "${path}-journal"]
+        for file in files { std.sys.write_text(file, "preserve")? }
+        for file in files {
+            provide { DenyWrites([file.clone()], false) } {
+                let session = Observe {}
+                let result = try open(path, 1, mut session)
+                assert result is .Err(.UnwritablePaths(err)) && err.paths == [file.clone()]
+                assert session.reports.is_empty()
+            }
+            assert std.sys.Fs.list(dir.path())?.len() == files.len()
+            assert std.sys.Fs.read_text(file)? == "preserve"
+        }
+        provide { DenyWrites([], true) } {
+            let result = try check_write_access(path)
+            assert result is .Err(.UnwritablePaths(err)) && err.paths.len() == 1
+        }
+        check_write_access(path)?
+        assert std.sys.Fs.list(dir.path())?.len() == files.len()
+        for file in files { assert std.sys.Fs.read_text(file)? == "preserve" }
+    }
+}
+
+priv layer ProbeSeed: std.sys.Fs needs { std.sys.Fs } {
+    fn temp_seed(_leaf: str) -> (i32, u64) { (5, 7) }
+    ..
+}
+
+test "an existing probe name never replaces a file or blocks another probe" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("state.db")?
+        let existing = dir.join(".raktar-write-5-7")?
+        std.sys.write_text(existing, "preserve")?
+        provide { ProbeSeed } { check_write_access(path)? }
+        assert std.sys.Fs.read_text(existing)? == "preserve"
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "invalid boundary values leave no command or action behind" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let input = sample("id")
+        input.command.target_kind = "unknown"
+        assert (try commit(input)) is .Err(.InvalidRequest)
+        input.command.target_kind = "environment"
+        input.actions = []
+        assert (try commit(input)) is .Err(.InvalidRequest)
+        input.command.target_kind = "thread"
+        input.events[0].schema_version = 0
+        assert (try commit(input)) is .Err(.InvalidRequest)
+        input.events = []
+        input.changes = [.Delete { kind: "", key: "id" }]
+        assert (try commit(input)) is .Err(.InvalidRequest)
+        assert (try read_events(EventRange { command_id: .Some(" ") })) is .Err(.InvalidRequest)
+        assert (try page_models("kind", "thread", 1, -1)) is .Err(.InvalidRequest)
+        assert (try claim_next("one", "", 1)) is .Err(.InvalidRequest)
+        assert_empty()?
+    }
+}
+
+test "a failed stop claim restores the running steer and its owner" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        queue_for("one", [action("steer", "steer_turn")])?
+        let current = claimed("one", "owner", 80)?
+        let _ = commit(Commit { command: command("stop"), actions: [action("stop", "stop_turn")] })?
+        let _ = sql.exec("UPDATE follow_up_actions SET attempt_count=? WHERE action_id='stop'", [sql.int(std.i64.MAX)])?
+        assert (try claim_next("one", "next", 81)) is .Err(.Database(.Constraint))
+        assert saved_action("steer")? == current
+        assert saved_action("stop")?.status == "pending"
+    }
+}

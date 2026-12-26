@@ -1,0 +1,52 @@
+namespace raktar_store
+
+priv fn create_tables() needs { sql.Db } fails { sql.Error, Refusal } {
+    let session = Observe {}
+    migrate(1, mut session)?
+}
+
+priv fn command(id: str) -> Command {
+    Command {
+        command_id: id.clone(), target_kind: "thread", target: "one",
+        command_name: "rename", accepted_at: 80,
+    }
+}
+
+priv fn event(id: str, stream: str) -> NewEvent {
+    NewEvent {
+        event_id: id.clone(), stream: stream.clone(), event_type: "renamed",
+        schema_version: 1, occurred_at: 80, run_id: .Some("run"), turn_step_id: .Some("step"),
+        payload: "value '${id}'",
+    }
+}
+
+priv fn model(key: str, thread: str, place: i64) -> ReadModel {
+    ReadModel {
+        key: key.clone(), kind: "activity", record_text: "text $key",
+        thread_id: .Some(thread.clone()), place, updated_at: 80,
+    }
+}
+
+priv fn action(id: str, kind: str) -> NewAction {
+    NewAction {
+        action_id: id.clone(), kind: kind.clone(), request_body: "body $id",
+        available_at: 80, is_repeatable: true, is_start_run: false,
+    }
+}
+
+priv fn sample(id: str) -> Commit {
+    Commit {
+        command: command(id),
+        events: [event("first-$id", "one"), event("second-$id", "one")],
+        changes: [.Upsert(model(id, "one", 10))],
+        actions: [action("work-$id", "answer_request")],
+    }
+}
+
+priv fn assert_empty() needs { sql.Db } fails { sql.Error } {
+    for table in ["command_records", "events", "read_models", "follow_up_actions"] {
+        assert sql.scalar<i64>("SELECT count(*) FROM $table", [])? == 0
+    }
+    assert sql.scalar<i64>("SELECT projection_position FROM projection_meta", [])? == 0
+    assert sql.scalar<i64>("SELECT generation FROM projection_meta", [])? == 0
+}

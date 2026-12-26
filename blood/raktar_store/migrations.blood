@@ -1,0 +1,95 @@
+namespace raktar_store
+
+pub struct MigrationStep {
+    pub version: i64,
+    pub name: str,
+}
+
+pub enum MigrationReport {
+    Started,
+    Step(MigrationStep),
+    Finished,
+}
+
+priv struct Migration {
+    version: i64,
+    name: str,
+    objects: Vec<str>,
+    statements: Vec<str>,
+}
+
+@derive(sql.Row)
+priv struct Applied {
+    version: i64,
+    name: str,
+    checksum: str,
+    applied_at: i64,
+}
+
+priv fn checksum(step: Migration) -> str {
+    sql.Migration.checksum(std.text.join(step.statements, "\n"))
+}
+
+priv fn check_history(history: Vec<Applied>, known: Vec<Migration>) fails { Refusal } {
+    if history.len() > known.len() { fail Refusal { reason: .IncompatibleSchema } }
+    for i in 0..history.len() {
+        let row = history[i]
+        let step = known[i]
+        if row.version != step.version || row.name != step.name || row.checksum != checksum(step) {
+            fail Refusal { reason: .IncompatibleSchema }
+        }
+    }
+}
+
+priv fn apply_migration(step: Migration, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for statement in step.statements { let _ = sql.exec(statement, [])? }
+    let _ = sql.exec("INSERT INTO schema_migrations(version,name,checksum,applied_at) VALUES(?,?,?,?)", [
+        sql.int(step.version), sql.text(step.name), sql.text(checksum(step)), sql.int(now_ms),
+    ])?
+}
+
+@derive(sql.Row)
+priv struct SchemaObject {
+    name: str,
+}
+
+priv fn layout() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<SchemaObject>("SELECT name FROM sqlite_master WHERE type IN ('table','index')", [])?
+    [row.name.clone() for row in rows]
+}
+
+priv fn installed(known: Vec<Migration>) -> u64 needs { sql.Db } fails { sql.Error, Refusal } {
+    let names = layout()?
+    let history: Vec<Applied> = if names.contains("schema_migrations") {
+        try {
+            sql.query_as<Applied>("SELECT * FROM schema_migrations ORDER BY version", [])?
+        } catch {
+            sql.Error.Decode | sql.Error.Syntax { .. } => fail Refusal { reason: .IncompatibleSchema },
+            _ => ?,
+        }
+    } else { [] }
+    check_history(history, known)?
+    for i in 0..known.len() {
+        for name in known[i].objects {
+            if names.contains(name) != (i < history.len()) { fail Refusal { reason: .IncompatibleSchema } }
+        }
+    }
+    history.len()
+}
+
+priv fn migrate<S: ?Discard + Session>(now_ms: i64, mut session: S) needs { sql.Db } fails { sql.Error, Refusal } {
+    session.report(.Started)
+    let known = steps()
+    let count = installed(known)?
+    for i in count..known.len() {
+        let step = known[i]
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } {
+                if i == 0 { let _ = sql.exec(MIGRATIONS_TABLE, [])? }
+                apply_migration(step, now_ms)?
+            }
+        }?
+        session.report(.Step(MigrationStep { version: step.version, name: step.name.clone() }))
+    }
+    session.report(.Finished)
+}

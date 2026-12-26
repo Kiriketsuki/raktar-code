@@ -1,0 +1,105 @@
+namespace raktar_store
+
+priv const COMMAND_LOOKUP: str = "SELECT * FROM command_records WHERE command_id=?"
+
+pub fn read_command(command_id: str) -> Option<CommandRecord> needs { sql.Db } fails { StoreError } {
+    let id = checked_id(command_id)?
+    try {
+        sql.query_opt<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
+    } catch { e => fail database_error(e) }
+}
+
+priv fn outcome(move record: CommandRecord, repeated: bool, cancelled_count: i64)
+    -> Outcome needs { sql.Db } fails { sql.Error } {
+    let events: Vec<Event> = if record.status == "accepted" && record.target_kind == "thread" {
+        sql.query_as<Event>("SELECT * FROM events WHERE command_id=? ORDER BY seq", [sql.text(record.command_id)])?
+    } else { [] }
+    Outcome { record, events, cancelled_count, repeated, cursor: cursor()? }
+}
+
+priv const INSERT_COMMAND: str = """
+    INSERT INTO command_records
+        (command_id,target_kind,target,command_name,accepted_at,status,outcome_sequence,error_text,stored_reply)
+    VALUES(?,?,?,?,?,?,?,?,?)
+    """
+
+priv fn insert_command(id: str, input: Commit, rejection: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let cmd = input.command
+    let status = if rejection.is_some() { "rejected" } else { "accepted" }
+    let sequence = latest_stream_sequence(cmd.target)?
+    let _ = sql.exec(INSERT_COMMAND, [
+        sql.text(id), sql.text(cmd.target_kind), sql.text(cmd.target), sql.text(cmd.command_name),
+        sql.int(cmd.accepted_at), sql.text(status), sql.int(sequence), text_param(rejection),
+        text_param(input.stored_reply),
+    ])?
+}
+
+priv fn advance(id: str, input: Commit) needs { sql.Db } fails { sql.Error } {
+    let applies = input.command.target_kind == "thread" && !input.events.is_empty()
+    if !input.events.is_empty() {
+        let last = latest_sequence()?
+        let _ = sql.exec("UPDATE command_records SET outcome_sequence=? WHERE command_id=?", [
+            sql.int(last), sql.text(id),
+        ])?
+    }
+    if applies {
+        let _ = sql.exec("UPDATE projection_meta SET generation=generation+1,projection_position=? WHERE id=1", [
+            sql.int(latest_sequence()?),
+        ])?
+    } else {
+        let _ = sql.exec("UPDATE projection_meta SET generation=generation+1 WHERE id=1", [])?
+    }
+}
+
+priv fn write_changes(id: str, input: Commit) -> i64 needs { sql.Db } fails { sql.Error } {
+    for event in input.events { append_event(id, event)? }
+    for change in input.changes { apply_change(change)? }
+    advance(id, input)?
+    for action in input.actions { enqueue(id, input.command, action)? }
+    let cancelled = 0i64
+    for selection in input.cancellations {
+        cancelled += cancel_selected(input.command, selection)?
+    }
+    cancelled
+}
+
+priv fn record_once(id: str, input: Commit, rejection: Option<str>)
+    -> Outcome needs { sql.Db } fails { sql.Error, Refusal } {
+    let existing = sql.query_opt<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
+    if move existing is .Some(record) {
+        let c = input.command
+        if record.target != c.target || record.target_kind != c.target_kind || record.command_name != c.command_name {
+            fail Refusal { reason: .Conflict }
+        }
+        return outcome(move record, true, 0)?
+    }
+    if rejection.is_none() { validate_batch(input)? }
+    insert_command(id, input, rejection)?
+    let cancelled = if rejection.is_none() { write_changes(id, input)? } else { 0 }
+    let saved = sql.query_one<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
+    outcome(move saved, false, cancelled)?
+}
+
+priv fn submit(input: Commit, rejection: Option<str>) -> Outcome needs { sql.Db } fails { StoreError } {
+    let id = validate_command(input.command)?
+    try {
+        sql.tx_write { mut tx: sql.Tx =>
+            provide { sql.InTx(tx.id()) } {
+                record_once(id, input, rejection)?
+            }
+        }?
+    } catch {
+        Refusal { reason } => fail reason,
+        e => fail database_error(e),
+    }
+}
+
+pub fn commit(input: Commit) -> Outcome needs { sql.Db } fails { StoreError } {
+    submit(input, .None)?
+}
+
+/// Call only for final refusals. A retry must recheck policy limits and pending questions.
+pub fn commit_rejection(cmd: Command, error_text: str) -> Outcome needs { sql.Db } fails { StoreError } {
+    if blank(error_text) { fail .InvalidRequest }
+    submit(Commit { command: cmd.clone() }, .Some(error_text.clone()))?
+}

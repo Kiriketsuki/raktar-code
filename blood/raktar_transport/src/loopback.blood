@@ -1,0 +1,46 @@
+namespace raktar_transport
+
+// Streaming protocols own the lifetime of a reply. They need a socket without a deadline.
+pub struct LoopbackHttp {
+    pub url: http.Url,
+    priv destination: std.sys.SocketAddr,
+}
+
+priv fn valid_escapes(target: str) -> bool {
+    for i in 0..target.len() {
+        if target.byte(i) != '%' { continue }
+        if i + 2 >= target.len() || !std.text.is_ascii_hexdigit(target.byte(i + 1))
+            || !std.text.is_ascii_hexdigit(target.byte(i + 2)) { return false }
+    }
+    true
+}
+
+priv fn loopback_ip(host: str) -> std.sys.IpAddr fails { ClientError } {
+    // Pin localhost to the same IPv4 address as the listener. Never resolve a name.
+    if host.eq_ignore_ascii_case("localhost") { return std.sys.SocketAddr.localhost(0).ip() }
+    if raktar_addresses.classify_host(host) != .Loopback { fail .InvalidRequest }
+    if host.starts_with("[") && host.ends_with("]") {
+        let ip = std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) ?? fail .InvalidRequest
+        return .V6(ip)
+    }
+    let ip = std.sys.Ipv4Addr.parse(host) ?? fail .InvalidRequest
+    .V4(ip)
+}
+
+pub fn loopback_http(address: str) -> LoopbackHttp fails { ClientError } {
+    if address.contains("#") { fail .InvalidRequest }
+    let url = http.parse_url(address) ?? fail .InvalidRequest
+    if !(url.scheme is .Http) || !valid_escapes(url.target) { fail .InvalidRequest }
+    // The generic parser maps an empty port to 80. Reject a truncated configuration.
+    let start = (address.find("://") ?? fail .InvalidRequest) + 3
+    let end = std.bytes.find_byte2(address, start, address.len(), '/', '?')
+    if end == start || address.byte(end - 1) == ':' { fail .InvalidRequest }
+    let ip = loopback_ip(url.host)?
+    LoopbackHttp { destination: std.sys.SocketAddr.from_ip(ip, url.port), url }
+}
+
+pub fn LoopbackHttp.connect(service: LoopbackHttp) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(service.destination, .None)?
+    http.Socket.from_fd(move fd)?
+}

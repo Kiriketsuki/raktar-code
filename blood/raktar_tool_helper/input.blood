@@ -1,0 +1,72 @@
+namespace raktar_tool_helper
+
+pub const MAX_LINE_BYTES: u64 = 16_777_216
+priv const INPUT_CHUNK: u64 = 65_536
+
+pub enum Input { Line(str), Invalid, End }
+
+pub struct Lines {
+    priv framer: mcp.LineFramer,
+    priv chunk: u64,
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv offset: u64 = 0,
+    priv count: u64 = 0,
+    priv last_cr: bool = false,
+}
+
+pub fn Lines.new(limit: u64 = MAX_LINE_BYTES, chunk: u64 = INPUT_CHUNK) -> Lines fails { std.sys.IoError } {
+    if chunk == 0 || limit > MAX_LINE_BYTES { fail std.sys.io(.Invalid, "input limit") }
+    let framer = mcp.LineFramer.new(limit) ?? fail std.sys.io(.Invalid, "input limit")
+    Lines { framer, chunk }
+}
+
+priv fn decoded(move bytes: std.bytes.Bytes) -> Input {
+    match try bytes.into_str() {
+        .Ok(text) => .Line(move text),
+        .Err(_) => .Invalid,
+    }
+}
+
+priv fn Lines.finish(mut input: Lines) -> Input {
+    let output = std.bytes.Bytes.new()
+    let size = input.count
+    input.count = 0
+    match input.framer.finish_into(mut output) {
+        .Empty => if size == 0 { .End } else { .Invalid },
+        .TooLong => .Invalid,
+        .Line => if size > input.framer.max_line_bytes() { .Invalid } else { decoded(move output) },
+    }
+}
+
+// The MCP framer skips spaces and tabs too. Only a truly empty line can be skipped here.
+priv fn Lines.segment(mut input: Lines) -> Option<Input> {
+    let data = input.bytes.view_of()
+    let start = input.offset
+    let end = std.bytes.find_byte(data, start, data.len(), '\n')
+    let complete = end < data.len()
+    let next = if complete { end + 1 } else { end }
+    if end > start { input.last_cr = data[end - 1] == '\r' }
+    let size = std.num.min(input.count + (end - start), MAX_LINE_BYTES + 2)
+    input.count = if complete { 0 } else { size }
+    input.offset = next
+    let output = std.bytes.Bytes.new()
+    match input.framer.feed(data[start..next], mut output) {
+        .Line(_) => .Some(decoded(move output)),
+        .TooLong(_) => .Some(.Invalid),
+        .NeedMore => {
+            if !complete || size == 0 || (size == 1 && input.last_cr) { return .None }
+            .Some(.Invalid)
+        },
+    }
+}
+
+pub fn Lines.read(mut input: Lines) -> Input needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        if input.offset == input.bytes.len() {
+            input.bytes.clear()
+            input.offset = 0
+            if std.sys.Stdio.read_in_max(mut input.bytes, input.chunk)? == 0 { return input.finish() }
+        }
+        if input.segment() is .Some(line) { return move line }
+    }
+}

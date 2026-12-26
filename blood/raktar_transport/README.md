@@ -54,6 +54,10 @@ For a reply without length or chunk framing, the socket can confirm the end only
 Such a reply must end below the limit.
 If the budget runs out first, the client returns `ReplyTooLarge` and closes the connection without another read.
 
+For a local streaming protocol, use `loopback_http(address)` and call `connect()` on the result.
+The connector accepts only plain HTTP on a loopback address. It never performs a name lookup.
+It returns a socket without a deadline. The caller owns the message limits, reply framing and socket closure.
+
 ## Native socket checks
 
 Set `allow_ffi: true` on each dependency that leads to this package.

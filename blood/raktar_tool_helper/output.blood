@@ -1,0 +1,75 @@
+namespace raktar_tool_helper
+
+priv struct State {
+    session: Session = Session {},
+    credential: str,
+}
+
+priv linear struct Bridge {
+    state: std.sync.Shared<std.sync.Mutex<State>>,
+}
+
+priv fn new_bridge(move credential: str) -> Bridge {
+    Bridge { state: std.sync.Shared.new_mutex(State { credential }) }
+}
+
+priv fn share_bridge(bridge: Bridge) -> Bridge { Bridge { state: bridge.state.share() } }
+
+priv fn release_bridge(move bridge: Bridge) {
+    let Bridge { state } = move bridge
+    state.release_mutex_with { move context => std.text.zeroize(mut context.credential) }
+}
+
+priv fn safe_id(bridge: Bridge, frame: Frame) -> bool {
+    bridge.state.with_mutex { mut state => !exposes(frame.id, state.credential) }
+}
+
+priv fn prepare(bridge: Bridge, frame: Frame) -> PostHeaders fails { Failure } {
+    bridge.state.with_mutex { mut state => state.session.headers(frame)? }
+}
+
+priv fn request_head(call: Call) -> str fails { Failure } {
+    call.bridge.state.with_mutex { mut state =>
+        post_head(call.endpoint.url, call.headers.lines, state.credential, call.body.len())?
+    }
+}
+
+priv fn remember(call: Call, fields: http.ClientHeaders) fails { Failure } {
+    call.bridge.state.with_mutex { mut state =>
+        // A call from a replaced session can still finish. Only its result stays relevant.
+        if call.headers.session.is_empty() || call.headers.session == state.session.id {
+            let next = if call.frame.method == .Some("initialize") { Session {} } else { state.session.clone() }
+            next.accept(fields)?
+            state.session = move next
+        }
+    }
+}
+
+priv fn expire(call: Call) {
+    call.bridge.state.with_mutex { mut state => state.session.expire(call.headers) }
+}
+
+priv fn write_line(text: str) needs { std.sys.Stdio } fails { Failure } {
+    if !text.is_empty() { std.sys.Stdio.write_out_no_sigpipe("$text\n") ?? fail .Output }
+}
+
+priv fn report(bridge: Bridge, text: str) -> bool needs { std.sys.Stdio } {
+    if text.is_empty() { return true }
+    bridge.state.with_mutex { mut state =>
+        let line = if exposes(text, state.credential) { parse_error() } else { text.clone() }
+        (try write_line(line)).is_ok()
+    }
+}
+
+// Record the negotiated version before the reader can act on the line we print.
+priv fn forward(bridge: Bridge, call: Frame, text: str) -> bool
+    needs { std.sys.Stdio } fails { Failure } {
+    let frame = inspect(text)?
+    let line = one_line(text)
+    bridge.state.with_mutex { mut state =>
+        if exposes(line, state.credential) { fail .Invalid }
+        state.session.answer(call, frame)
+        write_line(line)?
+    }
+    frame.answers(call)
+}

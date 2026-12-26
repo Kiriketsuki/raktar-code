@@ -136,7 +136,7 @@ jobs:
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            helper_tests=41
+            helper_tests=55
             # Count the guards separately so extra tests cannot hide a missing guard.
             expected_guards=112
             expected_tests=$((expected_tests + expected_guards + helper_tests))
@@ -320,7 +320,7 @@ jobs:
           Test-BloodPackage raktar_host 54
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_transport 42
-          Test-BloodPackage raktar_tool_helper 41
+          Test-BloodPackage raktar_tool_helper 55
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77

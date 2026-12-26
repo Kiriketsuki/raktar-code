@@ -15,8 +15,7 @@ priv linear struct Call {
 }
 
 priv fn release_call(move call: Call) {
-    let Call { bridge, headers, .. } = move call
-    bridge.state.with_mutex { mut state => finish_routes(mut state.routing, headers) }
+    let Call { bridge, .. } = move call
     release_bridge(move bridge)
 }
 

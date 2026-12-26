@@ -3,6 +3,102 @@ namespace raktar_tool_helper
 priv const ACTIVE: str = "2025-06-18"
 priv const DISCOVER: str = r#"{"jsonrpc":"2.0","id":7,"method":"server/discover"}"#
 priv const REFUSED: str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Invalid params"}}"#
+priv const ROOTS: str = r#"{"jsonrpc":"2.0","id":"srv","method":"roots/list"}"#
+priv const ROOTS_RESULT: str = r#"{"jsonrpc":"2.0","id":"srv","result":{"roots":[]}}"#
+
+priv fn renew(mut routing: Routing, id: str) fails { Failure } {
+    let init = inspect(INIT)?
+    let sent = prepare_headers(mut routing, init)?
+    receive_frame(mut routing, sent, init, Session { id: id.clone() }, inspect(HELLO)?)?
+}
+
+test "05 B67 an HTTP 404 during initialization expires only the previous session" {
+    let routing = Routing {}
+    renew(mut routing, "first")?
+    let init = inspect(INIT)?
+    let pending = prepare_headers(mut routing, init)?
+    let ping = inspect(PING.replace("7,", "8,"))?
+    let sent = prepare_headers(mut routing, ping)?
+    assert sent.session == "first"
+    expire_session(mut routing, sent)
+    assert routing.active.id.is_empty()
+    receive_frame(mut routing, pending, init, Session { id: "next" }, inspect(HELLO)?)?
+    let next = prepare_headers(mut routing, ping)?
+    assert next.session == "next" && next.lines.contains("MCP-Protocol-Version: 2025-06-18")
+}
+
+test "05 B67 a ping with a version cannot supersede a pending initialization" {
+    let routing = Routing {}
+    renew(mut routing, "first")?
+    let init = inspect(INIT)?
+    let pending = prepare_headers(mut routing, init)?
+    let ping = inspect(PING.replace("7,", "8,"))?
+    let sent = prepare_headers(mut routing, ping)?
+    receive_frame(mut routing, sent, ping, Session { version: ACTIVE }, inspect(OK.replace("7,", "8,"))?)?
+    assert routing.active.id == "first"
+    receive_frame(mut routing, pending, init, Session { id: "next" }, inspect(HELLO)?)?
+    assert routing.active.id == "next" && routing.active.version == ACTIVE
+}
+
+test "05 B67 a ping sent during renewal cannot expire a reused session id" {
+    let routing = Routing {}
+    renew(mut routing, "same")?
+    let init = inspect(INIT)?
+    let pending = prepare_headers(mut routing, init)?
+    let sent = prepare_headers(mut routing, inspect(PING)?)?
+    receive_frame(mut routing, pending, init, Session { id: "same" }, inspect(HELLO)?)?
+    expire_session(mut routing, sent)
+    assert routing.active.id == "same" && routing.active.version == ACTIVE
+}
+
+test "22 B4 discovery during initial negotiation cannot suppress a successful initialization" {
+    let routing = Routing {}
+    let init = inspect(INIT)?
+    let pending = prepare_headers(mut routing, init)?
+    let discover = inspect(DISCOVER)?
+    let sent = prepare_headers(mut routing, discover)?
+    receive_frame(mut routing, sent, discover, Session { version: STATELESS }, inspect(OK)?)?
+    receive_frame(mut routing, pending, init, Session { id: "next" }, inspect(HELLO)?)?
+    assert routing.active.id == "next" && routing.active.version == ACTIVE
+}
+
+test "05 B68 a server request without echoed headers keeps the open stream session" {
+    let routing = Routing {}
+    renew(mut routing, "first")?
+    let list = inspect(PING.replace("ping", "tools/list"))?
+    let sent = prepare_headers(mut routing, list)?
+    receive_frame(mut routing, sent, list, Session {}, inspect(ROOTS)?)?
+    renew(mut routing, "next")?
+    let result = inspect(ROOTS_RESULT)?
+    let response = prepare_headers(mut routing, result)?
+    assert response.session == "first" && response.lines.contains("MCP-Protocol-Version: 2025-06-18")
+    assert prepare_headers(mut routing, result)?.session == "next"
+}
+
+priv fn trailing_request(bridge: Bridge) needs { std.sys.Stdio } fails { Failure } {
+    let ping = inspect(PING)?
+    let headers = prepare(bridge, ping)?
+    let endpoint = loopback_http(URL) ?? fail .Invalid
+    let stream = Call {
+        bridge: share_bridge(bridge), endpoint, frame: ping, headers, body: "",
+        received: Session { id: "first", version: ACTIVE },
+    }
+    defer release_call(move stream)
+    deliver(mut stream, OK)?
+    deliver(mut stream, ROOTS)?
+}
+
+test "05 B68 a trailing server request still has a route after the call closes" {
+    provide { std.sys.Stdio.Capture } {
+        let bridge = new_bridge("fixture")
+        defer release_bridge(move bridge)
+        bridge.state.with_mutex { mut state => renew(mut state.routing, "first")? }
+        trailing_request(bridge)?
+        bridge.state.with_mutex { mut state => renew(mut state.routing, "next")? }
+        assert prepare(bridge, inspect(ROOTS_RESULT)?)?.session == "first"
+        assert prepare(bridge, inspect(PING)?)?.session == "next"
+    }
+}
 
 test "05 B67 initialization order follows requests even when both results supply a version" {
     let routing = Routing {}
@@ -73,7 +169,119 @@ test "05 B68 only the matching response uses provisional stream headers" {
     let reply = inspect(r#"{"jsonrpc":"2.0","id":"7","result":{}}"#)?
     assert prepare_headers(mut routing, reply)?.session == "pending"
     assert prepare_headers(mut routing, reply)?.session == "active"
-    receive_frame(mut routing, sent, init, proposed, request)?
-    finish_routes(mut routing, sent)
-    assert prepare_headers(mut routing, reply)?.session == "active"
+}
+
+test "05 B68 partial headers use only the original stream for missing fields" {
+    let routing = Routing {}
+    renew(mut routing, "first")?
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    renew(mut routing, "next")?
+    for fields in [Session { version: ACTIVE }, Session { id: "echo" }] {
+        receive_frame(mut routing, sent, call, fields, inspect(ROOTS)?)?
+        let response = prepare_headers(mut routing, inspect(ROOTS_RESULT)?)?
+        let expected = if fields.id.is_empty() { "first" } else { "echo" }
+        assert response.session == expected && response.lines.contains("MCP-Protocol-Version: 2025-06-18")
+    }
+    assert routing.active.id == "next"
+}
+
+test "22 B6 an earlier stateless stream keeps its version without a session" {
+    let routing = Routing {}
+    let call = inspect(DISCOVER)?
+    let sent = prepare_headers(mut routing, call)?
+    renew(mut routing, "next")?
+    receive_frame(mut routing, sent, call, Session {}, inspect(ROOTS)?)?
+    let response = prepare_headers(mut routing, inspect(ROOTS_RESULT)?)?
+    assert response.lines == "MCP-Protocol-Version: 2026-07-28\r\n"
+    assert routing.active.id == "next" && routing.active.version == ACTIVE
+}
+
+test "05 B68 a result field cannot override the version of a server request" {
+    let routing = Routing {}
+    renew(mut routing, "first")?
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    receive_frame(mut routing, sent, call, Session {}, inspect(ROOTS)?)?
+    renew(mut routing, "next")?
+    let result = inspect(r#"{"jsonrpc":"2.0","id":"srv","result":{"roots":[],"protocolVersion":"2026-07-28"}}"#)?
+    let response = prepare_headers(mut routing, result)?
+    assert response.session == "first" && response.lines.contains("MCP-Protocol-Version: 2025-06-18")
+}
+
+test "05 B68 server requests with the same id in separate sessions keep both routes" {
+    let routing = Routing {}
+    let call = inspect(PING)?
+    for id in ["first", "second"] {
+        renew(mut routing, id)?
+        let sent = prepare_headers(mut routing, call)?
+        receive_frame(mut routing, sent, call, Session {}, inspect(ROOTS)?)?
+    }
+    renew(mut routing, "third")?
+    for id in ["first", "second", "third"] {
+        assert prepare_headers(mut routing, inspect(ROOTS_RESULT)?)?.session == id
+    }
+    assert routing.pending.is_empty()
+}
+
+test "05 B68 an HTTP 404 on a server reply cannot expire a later session with the same id" {
+    let routing = Routing {}
+    renew(mut routing, "same")?
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    receive_frame(mut routing, sent, call, Session { id: "same" }, inspect(ROOTS)?)?
+    renew(mut routing, "same")?
+    let response = prepare_headers(mut routing, inspect(ROOTS_RESULT)?)?
+    expire_session(mut routing, response)
+    assert routing.active.id == "same" && routing.active.version == ACTIVE
+}
+
+test "05 B68 a request after the initialize result uses the version from that result" {
+    provide { std.sys.Stdio.Capture } {
+        let bridge = new_bridge("fixture")
+        defer release_bridge(move bridge)
+        let init = inspect(INIT)?
+        let headers = prepare(bridge, init)?
+        let endpoint = loopback_http(URL)?
+        let call = Call {
+            bridge: share_bridge(bridge), endpoint, frame: init, headers, body: "",
+            received: Session { id: "first" },
+        }
+        defer release_call(move call)
+        deliver(mut call, HELLO)?
+        deliver(mut call, ROOTS)?
+        let reply = prepare(bridge, inspect(ROOTS_RESULT)?)?
+        assert reply.session == "first" && reply.lines.contains("MCP-Protocol-Version: 2025-06-18")
+    }
+}
+
+test "05 B68 bound pending routes and evict the oldest unanswered server request" {
+    let routing = Routing {}
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    let source = Session { id: "stream", version: ACTIVE }
+    for i in 0..258u64 {
+        let request = Frame { id: "$i", method: .Some("roots/list") }
+        receive_frame(mut routing, sent, call, source, request)?
+        if i == 2 { assert prepare_headers(mut routing, Frame { id: "1" })?.session == "stream" }
+    }
+    assert routing.pending.len() == 256
+    assert prepare_headers(mut routing, Frame { id: "0" })?.session.is_empty()
+    assert prepare_headers(mut routing, Frame { id: "2" })?.session == "stream"
+    assert prepare_headers(mut routing, Frame { id: "257" })?.session == "stream"
+}
+
+test "05 B68 bound the bytes of pending ids even below the route count limit" {
+    let routing = Routing {}
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    let source = Session { id: "stream", version: ACTIVE }
+    let prefix = "1".repeat(1_048_576)
+    for i in 0..32u64 {
+        let request = Frame { id: "$prefix$i", method: .Some("roots/list") }
+        receive_frame(mut routing, sent, call, source, request)?
+    }
+    assert routing.pending.len() == 31
+    assert prepare_headers(mut routing, Frame { id: "${prefix}0" })?.session.is_empty()
+    assert prepare_headers(mut routing, Frame { id: "${prefix}1" })?.session == "stream"
 }

@@ -62,7 +62,7 @@ priv fn body_for(head: http.ReplyHead, mut call: Call) -> Body fails { Failure }
 
 priv fn deliver(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {
     let text = std.bytes.to_str(bytes) ?? fail .Connection
-    if forward(call, text)? { call.answered = true }
+    if forward(mut call, text)? { call.answered = true }
 }
 
 priv fn messages(mut call: Call, bytes: [u8]) needs { std.sys.Stdio } fails { Failure } {

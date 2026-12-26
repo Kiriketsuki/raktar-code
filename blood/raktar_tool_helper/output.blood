@@ -51,10 +51,12 @@ priv fn report(bridge: Bridge, text: str) -> bool needs { std.sys.Stdio } {
 }
 
 // Record the negotiated version before the reader can act on the line we print.
-priv fn forward(call: Call, text: str) -> bool
+priv fn forward(mut call: Call, text: str) -> bool
     needs { std.sys.Stdio } fails { Failure } {
     let frame = inspect(text)?
     let line = one_line(text)
+    // A trailing request on this stream can need the version from the initialization result.
+    if !call.answered { call.received.answer(call.frame, frame) }
     call.bridge.state.with_mutex { mut state =>
         if exposes(line, state.credential) { fail .Invalid }
         if !call.answered || frame.is_request() {

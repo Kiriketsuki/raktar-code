@@ -14,6 +14,8 @@ pub struct Session {
 
 pub struct PostHeaders {
     priv sequence: u64 = 0,
+    priv epoch: u64 = 0,
+    priv version: str = "",
     pub lines: str = "",
     pub session: str = "",
 }
@@ -29,8 +31,10 @@ priv fn header(mut output: str, name: str, value: str) fails { Failure } {
 pub fn Session.headers(state: Session, frame: Frame) -> PostHeaders fails { Failure } {
     if frame.method == .Some("initialize") { return PostHeaders {} }
     let fields = PostHeaders {}
-    if frame.version == STATELESS || state.version == STATELESS || frame.method == .Some("server/discover") {
-        header(mut fields.lines, VERSION_HEADER, STATELESS)?
+    let offered = frame.method.is_some() && frame.version == STATELESS
+    if offered || state.version == STATELESS || frame.method == .Some("server/discover") {
+        fields.version = STATELESS
+        header(mut fields.lines, VERSION_HEADER, fields.version)?
         if frame.method is .Some(method) {
             header(mut fields.lines, "Mcp-Method", method)?
             if frame.target is .Some(name) { header(mut fields.lines, "Mcp-Name", name)? }
@@ -40,7 +44,8 @@ pub fn Session.headers(state: Session, frame: Frame) -> PostHeaders fails { Fail
             fields.session = state.id.clone()
             header(mut fields.lines, SESSION_HEADER, state.id)?
         }
-        if !state.version.is_empty() { header(mut fields.lines, VERSION_HEADER, state.version)? }
+        fields.version = state.version.clone()
+        if !fields.version.is_empty() { header(mut fields.lines, VERSION_HEADER, fields.version)? }
     }
     fields
 }

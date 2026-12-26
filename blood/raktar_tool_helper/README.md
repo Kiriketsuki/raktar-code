@@ -27,17 +27,26 @@ The next line starts a new message.
 Each message gets its own HTTP POST. The helper sends the original body and never follows redirects.
 The helper records the session id and protocol version after a successful reply.
 A rejected initialization or a late reply cannot replace a newer session.
+An ordinary reply cannot block a pending initialization.
 Discovery keeps the current session and protocol version.
-An HTTP 404 ends only the session that sent the request.
+An HTTP 404 ends only the session that sent the request, even if a later session uses the same id.
 For `2026-07-28`, send the request metadata in `params._meta`.
 The helper sends the method and target headers without a session id.
 
 The helper writes each JSON reply or server event on one line.
 It can post a response to a server request while the event stream stays open.
-The response uses that stream's session headers even during initialization.
+The response uses the session id and protocol version from the stream.
+If the endpoint omits either header, the helper uses that field from the original POST.
+
+The helper keeps the route after the stream closes and removes it when it reads the matching response.
+If two sessions use the same request id, the helper matches replies in the order it wrote the requests.
+The helper keeps up to 256 unanswered routes and 32 MiB of request ids and session headers.
+It removes the oldest route first when it needs space.
+
 The helper reads each stream to the end, including events that follow the result.
 The transport limit of 64 MiB applies to each JSON body, event line and event payload.
 An event stream has no total size limit.
+
 A failed request gets error `-32603` with its original id.
 A failed notification or response produces no output.
 An empty HTTP 202 reply produces no output.

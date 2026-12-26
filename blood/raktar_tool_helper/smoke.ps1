@@ -431,21 +431,107 @@ function Test-LateReplies($Child, $Listener) {
     if ((Read-Frame $Child).id -ne 7) { throw 'Missing final result' }
 }
 
-function Start-ActiveSession($Child, $Listener) {
+function Start-ActiveSession($Child, $Listener, [string]$Session = 'active') {
     Send-Line $Child $init
     $post = Receive-Post $Listener $init
-    Send-Reply $post $hello 200 "Mcp-Session-Id: active`r`nMCP-Protocol-Version: 2025-06-18`r`n"
+    Send-Reply $post $hello 200 "Mcp-Session-Id: $Session`r`nMCP-Protocol-Version: 2025-06-18`r`n"
     if ((Read-Frame $Child).id -ne 7) { throw 'Missing active session' }
 }
 
-function Assert-ActiveSession($Child, $Listener) {
+function Assert-ActiveSession($Child, $Listener, [string]$Session = 'active') {
     Send-Line $Child $ping
     $next = Receive-Post $Listener $ping
     $fields = $next.Fields
     Send-Reply $next $ok
     if ((Read-Frame $Child).id -ne 7) { throw 'Missing session probe' }
-    if ($fields.'Mcp-Session-Id' -cne 'active' -or $fields.'MCP-Protocol-Version' -cne '2025-06-18' -or
+    if ($fields.'Mcp-Session-Id' -cne $Session -or $fields.'MCP-Protocol-Version' -cne '2025-06-18' -or
         $fields.Contains('Mcp-Method')) { throw 'A reply replaced the active session or protocol version' }
+}
+
+function Test-PingDuringInitialize($Child, $Listener, [int]$Status) {
+    Start-ActiveSession $Child $Listener
+    $renew = $init.Replace('7', '2')
+    Send-Line $Child $renew
+    $held = Receive-Post $Listener $renew
+    try {
+        $probe = $ping.Replace('7', '3')
+        Send-Line $Child $probe
+        $post = Receive-Post $Listener $probe
+        if ($post.Fields.'Mcp-Session-Id' -cne 'active') { throw 'The pending session replaced the current one' }
+        if ($Status -eq 404) {
+            Send-Reply $post '' 404
+            Assert-ErrorFrame $Child 3 -32603 '404'
+        } else {
+            Send-Reply $post $ok.Replace('7', '3') 200 "MCP-Protocol-Version: 2025-06-18`r`n"
+            if ((Read-Frame $Child).id -ne 3) { throw 'Missing ping reply' }
+        }
+        Send-Reply $held $hello.Replace('7', '2') 200 "Mcp-Session-Id: next`r`n"
+        if ((Read-Frame $Child).id -ne 2) { throw 'Missing initialization reply' }
+        Assert-ActiveSession $Child $Listener 'next'
+    } finally { $held.Connection.Dispose() }
+}
+
+function Test-ServerReplyRoute($Child, $Listener, [string]$Mode) {
+    Start-ActiveSession $Child $Listener
+    $list = $ping.Replace('ping', 'tools/list').Replace('7', '8')
+    Send-Line $Child $list
+    $post = Receive-Post $Listener $list
+    try {
+        if ($post.Fields.'Mcp-Session-Id' -cne 'active') { throw 'The stream used the wrong session' }
+        Send-Wire $post "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`nTransfer-Encoding: chunked`r`n"
+        if ($Mode -eq 'closed') {
+            Send-Wire $post "Mcp-Session-Id: active`r`nMCP-Protocol-Version: 2025-06-18`r`n"
+        }
+        if ($Mode -eq 'late') { Send-Wire $post "MCP-Protocol-Version: 2025-06-18`r`n" }
+        Send-Wire $post "`r`n"
+        $result = $ok.Replace('7', '8')
+        if ($Mode -eq 'closed') {
+            Send-Chunk $post "data: $result`n`n"
+            if ((Read-Frame $Child).id -ne 8) { throw 'Missing stream result' }
+        }
+        if ($Mode -eq 'late') { Start-ActiveSession $Child $Listener 'next' }
+        $request = '{"jsonrpc":"2.0","id":"server","method":"roots/list"}'
+        Send-Chunk $post "data: $request`n`n"
+        if ($Mode -eq 'closed') { Send-Wire $post "0`r`n`r`n" }
+        if ((Read-Frame $Child).method -cne 'roots/list') { throw 'Missing server request' }
+        if ($Mode -eq 'closed' -and $post.Stream.ReadByte() -ne -1) { throw 'The stream did not close' }
+        if ($Mode -ne 'late') { Start-ActiveSession $Child $Listener 'next' }
+        if ($Mode -eq 'payload') {
+            $answer = '{"jsonrpc":"2.0","id":"server","result":{"roots":[],"protocolVersion":"2026-07-28"}}'
+        }
+        Send-Line $Child $answer
+        $reply = Receive-Post $Listener $answer
+        Send-Reply $reply '' 202
+        if ($reply.Fields.'Mcp-Session-Id' -cne 'active' -or $reply.Fields.'MCP-Protocol-Version' -cne '2025-06-18') {
+            throw 'The reply lost the original stream session or protocol version'
+        }
+        if ($Mode -ne 'closed') {
+            Send-Chunk $post "data: $result`n`n"
+            Send-Wire $post "0`r`n`r`n"
+            if ((Read-Frame $Child).id -ne 8) { throw 'Missing stream result' }
+        }
+        Assert-ActiveSession $Child $Listener 'next'
+    } finally { $post.Connection.Dispose() }
+}
+
+function Test-SameId($Child, $Listener) {
+    $request = '{"jsonrpc":"2.0","id":"server","method":"roots/list"}'
+    foreach ($name in 'first', 'second') {
+        Start-ActiveSession $Child $Listener $name
+        Send-Line $Child $ping
+        $post = Receive-Post $Listener $ping
+        Send-Reply $post "[$ok,$request]"
+        if ((Read-Frame $Child).id -ne 7) { throw 'Missing result' }
+        if ((Read-Frame $Child).id -cne 'server') { throw 'Missing server request' }
+    }
+    Start-ActiveSession $Child $Listener 'third'
+    foreach ($name in 'first', 'second', 'third') {
+        Send-Line $Child $answer
+        $reply = Receive-Post $Listener $answer
+        Send-Reply $reply '' 202
+        if ($reply.Fields.'Mcp-Session-Id' -cne $name) { throw 'Reused id lost its original route' }
+    }
+    Assert-ActiveSession $Child $Listener 'third'
 }
 
 function Test-LateDiscovery($Child, $Listener) {
@@ -594,6 +680,13 @@ Invoke-Case 'late replies from an older session' ${function:Test-LateReplies}
 Invoke-Case 'late discovery after initialization' ${function:Test-LateDiscovery}
 Invoke-Case 'discovery during an active session' ${function:Test-ActiveDiscovery}
 Invoke-Case 'initialization replies in reverse order' ${function:Test-LateInitialize}
+foreach ($status in 404, 200) {
+    Invoke-Case "ping HTTP $status during initialization" { param($client, $server) Test-PingDuringInitialize $client $server $status }
+}
+foreach ($mode in 'open', 'closed', 'late', 'payload') {
+    Invoke-Case "server request on a stream ($mode)" { param($client, $server) Test-ServerReplyRoute $client $server $mode }
+}
+Invoke-Case 'reuse of a server request id across sessions' ${function:Test-SameId}
 Invoke-Case 'rejected second initialization' ${function:Test-RejectedInitialize}
 Invoke-Case 'server request during a rejected initialization' ${function:Test-ProvisionalSession}
 Invoke-Case 'session expiry' ${function:Test-SessionExpiry}

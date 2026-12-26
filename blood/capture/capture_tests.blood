@@ -396,7 +396,6 @@ test "invalid_utf8_inherited_environment_returns_error" {
     }
 }
 
-@target(os: "linux")
 test "oversized_request_returns_error" {
     provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
         std.sys.Stdio.Capture.clear_stdout()
@@ -409,7 +408,6 @@ test "oversized_request_returns_error" {
     }
 }
 
-@target(os: "linux")
 test "invalid_json_request_returns_error" {
     provide { std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemProcess } {
         let error: TestErrorReply = std.json.decode<TestErrorReply>(invoke("not json"))?

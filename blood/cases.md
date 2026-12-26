@@ -15,9 +15,9 @@ A success reply holds `exit_code`, `stdout`, `stderr`, `stdout_overflow`, and `s
 An error reply holds `{"error":{"tag":"<tag>","message":"<message>"}}`.
 The tag and message text come from `error.rs`.
 
-All process cases carry `@target(os: "linux")`.
-Windows runs report those cases as skipped.
-The Linux cases use `/bin/sh` and `/tmp`.
+Linux and Windows test the byte limit, oversized requests and invalid JSON.
+The process tests use `/bin/sh` and `/tmp`.
+Windows skips these tests because they carry `@target(os: "linux")`.
 
 ## Case 1
 
@@ -263,8 +263,6 @@ Expected: error tag `invalid-argument`, message `argument is not valid`.
 - One request holds at most 1 MiB (`MAX_REQUEST_BYTES`).
   A larger request gets error tag `invalid-argument`.
   Rust `capture_process` takes a typed `StartProcess` value and has no JSON request bound at this layer.
-- The Blood tests cover Linux only.
-  Windows runs skip those tests through `@target(os: "linux")`.
 
 ## Probe tests kept
 

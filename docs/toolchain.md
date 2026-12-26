@@ -395,12 +395,14 @@ In this mode the run skips the pictures from the example programs.
 
 ## Blood trial
 
-The decision of 24 December 2026 is: stay in Rust, watch Blood.
+`blood/workspace.blood` pins `capture`, `group_signal` and `windows_host` to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+This release rejects older workspace pins.
+It includes official x86-64 archives for Linux and Windows.
+Windows support remains experimental.
+
 All app code stays in Rust.
-The small Blood parts stay in `blood/` with their tests.
-The next trial starts when a Blood release has a Windows download.
-Issue #8 is the place for the next trial.
-The Blood parts use the pinned Blood compiler `0.0.19`.
+The Blood packages and their tests stay in `blood/`.
+Issue #8 tracks the trial.
 
 ### What the first trial proved
 
@@ -411,250 +413,178 @@ The Blood parts use the pinned Blood compiler `0.0.19`.
 - The Windows compiler builds from source on a GitHub runner.
   The build needs about 12 GiB of memory.
 
-### What it did not test
+The first trial did not test long agent sessions, terminals or macOS.
+The manual `Blood Windows build` workflow in `.github/workflows/blood-windows-build.yml` keeps the original source build.
+The steps below use the release archives.
 
-- An agent that runs for hours.
-- Terminals.
-- macOS.
+### Workspace stores and test results
 
-### Known defect
+Blood 0.0.23 keeps the workspace store in `<cache>/v1/ws/<key>/f36/` and locked packages in `<cache>/v1/pkgs/`.
+The default cache root is `~/.cache/blood` on Linux and `%LOCALAPPDATA%\blood\cache` on Windows.
+`BLOOD_CACHE_DIR` selects another root.
+Removing a worktree or its `.blood/` folder leaves the cache in place.
 
-Blood keeps only 8 bits of an exit code on Windows.
-A program that ends with 256 reads as 1, and one that ends with 300 reads as 44.
-The other Windows limits are in [Known limits on Windows](#known-limits-on-windows).
+For a clean run, set `BLOOD_DB` to a new folder outside the checkout.
+Give each workspace its own folder, including each copy that you stage for tests.
+A shared store can return test results from another workspace with exit code 0.
+Keep the same store for commands in one workspace.
+
+Set `BLOOD_NO_VERDICT_CACHE=1` to run the tests again.
+Check `executed=` in the result line against the expected count.
+A cached test can increase `passed=` without increasing `executed=`.
 
 ### Install on Linux
 
-These steps ran on a GitHub `ubuntu-latest` runner in the `Blood` workflow.
-A Linux x86-64 host needs x86-64-v3 and glibc 2.27 or newer.
-Blood needs Clang 16 or later.
-The runner has Clang 21 on `PATH`, so it sets no `BLOOD_CC`.
-A host with Clang 16 or later on `PATH` runs no Clang setup step.
-
-Run these commands as a normal user:
+Use an x86-64-v3 host with glibc 2.27 or later and Clang 16 or later.
+Run these commands as a normal user in a shell with Clang on `PATH`.
+Keep the executable and `std-store/` together at the archive root.
 
 ```sh
 set -eu
-version=0.0.19
-archive=blood-$version-linux-x86_64.tar.gz
-sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
-base=https://github.com/anomalyco/blood/releases/download/v$version
-install_dir="$HOME/.local/blood"
-mkdir -p "$install_dir"
-curl -fsSL --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+archive=blood-0.0.23-linux-x86_64.tar.gz
+sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+base=https://github.com/anomalyco/blood/releases/download/v0.0.23
+install_dir="$HOME/.local/blood/0.0.23"
+mkdir -p "$HOME/.local/blood"
+mkdir "$install_dir"
+curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
 echo "$sha256  $install_dir/$archive" | sha256sum -c -
 tar -xzf "$install_dir/$archive" -C "$install_dir"
-rm "$install_dir/$archive"
-if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
-  echo "Blood archive is incomplete" >&2
-  exit 1
-fi
+test -x "$install_dir/blood"
+test -s "$install_dir/std-store/sysroot.k2"
+export PATH="$install_dir:$PATH"
+blood --version
 ```
 
-The archive holds `blood` and its `std-store/` folder at the root.
-Keep both in the same folder.
-Do not add the folder to a shell profile.
-The workflow adds `$HOME/.local/blood` to the runner `GITHUB_PATH` file.
-In a local shell, set `PATH` for each command:
+From the repository root, run the checks in the same shell.
+Expect 24 tests on Linux.
 
 ```sh
-PATH="$HOME/.local/blood:$PATH" blood --version
+cd blood || exit 1
+run_dir=$(mktemp -d)
+export BLOOD_DB="$run_dir/db"
+export BLOOD_NO_VERDICT_CACHE=1
+blood check
+blood lint
+blood test
+blood build capture.main -o "$run_dir/raktar-capture"
 ```
 
-From the repository root, run the checks in `blood/`:
+### Install on Windows
 
-```sh
-cd blood
-PATH="$HOME/.local/blood:$PATH" blood check
-PATH="$HOME/.local/blood:$PATH" blood lint
-PATH="$HOME/.local/blood:$PATH" blood test
-```
-
-These commands match the check, lint and test steps of the `Blood` workflow.
-
-### WSL
-
-The WSL steps are not run.
-GitHub proves Linux.
-The planned steps include a Clang `23.1.5-1` unpack into `~/.local/blood-clang` without root.
-The WSL setup and its times have no proof.
-
-### Linux check
-
-The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
-It runs on pull requests to `main` and pushes to `main` that touch `blood/**` or the workflow.
-It also runs by manual dispatch.
-The job uses `ubuntu-latest` with a 30 minute limit and read-only contents.
-The checkout step keeps no git credentials.
-It pins each action to a full commit SHA.
-It prints the Clang version and fails below Clang 16.
-It downloads the `0.0.19` archive and checks the pinned SHA-256 value.
-It runs `blood check`, `blood lint` and `blood test` in `blood/`.
-It runs no cargo command.
-The `Run Blood tests` step fails when fewer than 24 tests execute.
-Change the expected number in `.github/workflows/ci-blood.yml` when the test count changes.
-A manual dispatch has a `test_filter` input with an empty default.
-With a value, the job skips the check, lint, build and capture steps.
-It runs only `blood test -k` with that value.
-The value enters through an environment variable.
-With no value, the steps match push and pull request runs.
-
-### Build the Windows compiler
-
-The `Blood Windows build` workflow lives in `.github/workflows/blood-windows-build.yml`.
-A manual dispatch with an empty `compiler_run_id` builds the compiler.
-The workflow checks out the Blood source at the pinned tag `v0.0.19`.
-The `ir` job runs on `ubuntu-latest` and writes the Windows IR.
-The `windows` job runs on `windows-2025` and builds the compiler and the std-store.
-A build takes 21 to 30 minutes.
-Peak memory is about 12 GiB on both runners.
-The log lists memory in MiB.
-To load the source on Linux takes 11.9 to 12.2 GiB.
-To build the real compiler on Windows takes 10.2 to 11.8 GiB.
-The workflow uploads the compiler as artifact `blood-windows-x86_64-0.0.19`.
-The artifact stays 7 days.
-
-### Test the Windows host package
-
-The test job is `windows-host` in the `Blood Windows build` workflow.
-It runs when `compiler_run_id` is not empty.
-Start it by manual dispatch with two inputs:
-
-- `compiler_run_id` holds the run id of the compiler artifact.
-- `compiler_digest` holds the SHA-256 digest of that artifact.
-
-The default `compiler_digest` is the digest of run `51334940423`.
-Read the digest of a new run in its artifacts list.
-For example, run `gh api "repos/<owner>/<repo>/actions/runs/<run-id>/artifacts"`.
-The artifact of run `51334940423` ends on 30 December 2026.
-After that date, run the workflow without inputs and read the new digest.
-The test job checks the artifact digest and each SHA-256 value in `SHA256SUMS.txt`.
-It runs `blood check`, `blood lint` and `blood test` on the `windows_host` package.
-It also checks the whole `blood` workspace and builds the `capture` package.
-The `Test the host package` step fails when fewer than 6 tests execute.
-Change the expected number in `.github/workflows/blood-windows-build.yml` when the test count changes.
-
-### Windows host steps
-
-The steps ran on 24 December 2026 on the development host.
-The host used the Build Tools 2019 and LLVM 21.1.8.
-A script ran the commands with the same variables.
-The script gave each workspace its own store folder.
-It used at most 4 Blood jobs and a priority below normal.
-
-The table gives the measured time and peak memory.
-
-| Step on the host, first time | Time | Peak memory | Result |
-|:---|---:|---:|:---|
-| Build of `capture` | 3.6 s | 334 MiB | passed |
-| Tests of `windows_host` | 14.4 s | 354 MiB | 6 of 6 passed |
-| Test of a new package | 1.6 s | 194 MiB | 1 of 1 passed |
-| Build of a new package | 2.0 s | 231 MiB | passed |
-
-The numbers come from one run.
-The script sampled memory about every 50 ms.
-The Blood store was clean at the start.
-21 of the 22 tests of `capture` need Linux.
-The test of the whole workspace at once has no result.
-It reached 552 MiB, above the 512 MiB limit, so the script stopped it.
-
-Each workspace needs its own `BLOOD_DB` folder.
-With a shared folder, Blood warned on its error output.
-It tested another package from its cache and still ended with code 0.
-The warning names the workspace that owns the store.
-The warning line starts with this text:
-
-```text
-warning: BLOOD_DB '...' belongs to workspace '...'
-```
-
-Compare `picked=` with the number of tests in the package.
-A lower number means that Blood tested something else.
-`cached=` alone is normal for a second run with no change.
-For a proof, use a new store folder, so that `executed=` equals `picked=`.
-For example, `windows_host` has 6 tests, and this false result shows `picked=1`:
-
-```text
-ok listed=0 picked=1 executed=0 passed=1 failed=0 skipped=0 refused=0 cached=1
-```
-
-Use these placeholders in the steps:
-
-- `<owner>` and `<repo>` name the GitHub owner and repository.
-- `<download-dir>` is a new empty folder for downloaded files.
-- `<llvm-dir>` is a new empty folder for LLVM 21.1.8.
-- `<artifact-dir>` is a new empty folder for the compiler artifact.
-- `<blood-state>` is a folder for the Blood stores and caches.
-- `<workspace>` is the folder name of the workspace for the Blood command.
-- `<msvc>` is the MSVC tools folder for version 14.29.30133.
-- `<sdk>` is the Windows SDK folder for version 10.0.22000.0.
-
-Unpack LLVM 21.1.8 as a portable copy:
+Use an x64 developer PowerShell session with MSVC and the Windows SDK.
+The development host uses MSVC 14.29.30133 and Windows SDK 10.0.22000.0.
+If the developer shell cannot find Build Tools 2019, set these paths in PowerShell.
 
 ```powershell
-$downloadDir = '<download-dir>'
-$llvmDir = '<llvm-dir>'
+$msvc = 'C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Tools\MSVC\14.29.30133'
+$sdk = 'C:\Program Files (x86)\Windows Kits\10'
+$headers = "$sdk\Include\10.0.22000.0"
+$libs = "$sdk\Lib\10.0.22000.0"
+$env:PATH = @("$msvc\bin\Hostx64\x64", "$sdk\bin\10.0.22000.0\x64", $env:PATH) -join [IO.Path]::PathSeparator
+$env:INCLUDE = @("$msvc\include", "$headers\ucrt", "$headers\um", "$headers\shared") -join [IO.Path]::PathSeparator
+$env:LIB = @("$msvc\lib\x64", "$libs\ucrt\x64", "$libs\um\x64") -join [IO.Path]::PathSeparator
+```
+
+If you already have LLVM 21.1.8, set `$llvmDir` to its root and skip the LLVM download.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$llvmDir = Join-Path $HOME '.local\llvm-21.1.8'
 $archive = 'clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz'
 $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$archive"
 $sha256 = '749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47'
-curl.exe -fsSL --retry 3 --retry-delay 5 --proto '=https' -o "$downloadDir\$archive" $url
-$got = (Get-FileHash -LiteralPath "$downloadDir\$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($got -ne $sha256) { throw 'LLVM SHA-256 mismatch' }
-tar.exe -xf "$downloadDir\$archive" --strip-components=1 -C $llvmDir
-& "$llvmDir\bin\clang.exe" --version
+$file = Join-Path ([IO.Path]::GetTempPath()) $archive
+curl.exe -fsSL --retry 3 --proto '=https' -o $file $url
+if ($LASTEXITCODE -ne 0) { throw 'LLVM download failed' }
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha256) { throw 'LLVM SHA-256 mismatch' }
+New-Item -ItemType Directory -Path $llvmDir | Out-Null
+tar.exe -xf $file --strip-components=1 -C $llvmDir
+if ($LASTEXITCODE -ne 0) { throw 'LLVM unpack failed' }
 ```
 
-Run these artifact commands from a clone of this repository:
-Set `GH_TOKEN` to a token that can read Actions in this repository.
+Download the Blood ZIP and check its SHA-256 digest before you unpack it.
+Keep `bin\blood.exe` and `share\blood\std-store\sysroot.k2` in their original folders.
 
 ```powershell
-$artifactDir = '<artifact-dir>'
-$artifactDigest = 'sha256:df65a15dc419b2b846fd4268484d1d0f8c5cc33dd9d2e4c66c6080231887b09d'
-$got = gh api "repos/<owner>/<repo>/actions/artifacts/17666175819" --jq '.digest'
-if ($got -ne $artifactDigest) { throw 'Artifact digest mismatch' }
-gh run download 51334940423 --name blood-windows-x86_64-0.0.19 --dir $artifactDir
-$lines = Get-Content -LiteralPath "$artifactDir\SHA256SUMS.txt"
-foreach ($line in $lines) {
-    if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "Bad SHA256SUMS line: $line" }
-    $want = $Matches[1]
-    $file = Join-Path $artifactDir ($Matches[2] -replace '/', '\')
-    $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($got -ne $want) { throw "SHA-256 mismatch for $($Matches[2])" }
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $HOME '.local\blood\0.0.23'
+$archive = 'blood-0.0.23-windows-x86_64.zip'
+$base = 'https://github.com/anomalyco/blood/releases/download/v0.0.23'
+$sha256 = '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc'
+$zip = Join-Path ([IO.Path]::GetTempPath()) $archive
+curl.exe -fsSL --retry 3 --proto '=https' "$base/$archive" -o $zip
+if ($LASTEXITCODE -ne 0) { throw 'Blood download failed' }
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) { throw 'Blood SHA-256 mismatch' }
+if (Test-Path -LiteralPath $root) { throw 'Choose a new Blood folder' }
+Expand-Archive -LiteralPath $zip -DestinationPath $root
+foreach ($file in 'bin\blood.exe', 'share\blood\std-store\sysroot.k2') {
+    if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
 }
 ```
 
-Set these variables for one process:
+Set these variables for this session only.
+Run the checks from the repository root.
+Expect eight `windows_host` tests and three portable `capture` tests.
 
 ```powershell
-$env:PATH = "<llvm-dir>\bin;<msvc>\bin\Hostx64\x64;<sdk>\bin\10.0.22000.0\x64;$env:PATH"
-$env:BLOOD_CC = "<llvm-dir>\bin\clang.exe"
-$env:INCLUDE = "<msvc>\include;<msvc>\ATLMFC\include;<sdk>\Include\10.0.22000.0\ucrt;<sdk>\Include\10.0.22000.0\um;<sdk>\Include\10.0.22000.0\shared;<sdk>\Include\10.0.22000.0\winrt;<sdk>\Include\10.0.22000.0\cppwinrt"
-$env:LIB = "<msvc>\lib\x64;<msvc>\ATLMFC\lib\x64;<sdk>\Lib\10.0.22000.0\ucrt\x64;<sdk>\Lib\10.0.22000.0\um\x64"
-$env:BLOOD_DB = "<blood-state>\store-<workspace>"
-$env:BLOOD_OBJ_CACHE = "<blood-state>\objs"
-$env:BLOOD_PKG_CACHE = "<blood-state>\pkgs"
-$env:BLOOD_JOBS = '4'
-$env:BLOOD_THREADS = '4'
+$env:PATH = @("$llvmDir\bin", "$root\bin", $env:PATH) -join [IO.Path]::PathSeparator
+$env:BLOOD_CC = "$llvmDir\bin\clang.exe"
+foreach ($name in 'BLOOD_STD_STORE','BLOOD_LLVM_DLL','BLOOD_LIBLLVM','BLOOD_WIN_DIRECT_LLD') {
+    [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+}
+$runDir = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Path $runDir | Out-Null
+$env:BLOOD_DB = "$runDir\db"
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+$env:BLOOD_JOBS = '2'
+$env:BLOOD_THREADS = '2'
+Set-Location blood
+blood --version
+blood check
+blood lint
+blood test windows_host
+blood test capture
+blood build capture.main -o "$runDir\raktar-capture.exe"
 ```
-
-Set a different `BLOOD_DB` folder for each workspace.
-Remove `BLOOD_STD_STORE`, `BLOOD_LLVM_DLL`, `BLOOD_LIBLLVM` and `BLOOD_WIN_DIRECT_LLD` if they are set.
-Run the Blood commands in the same process.
 
 ### Known limits on Windows
 
-The exit code limit is in [Known defect](#known-defect).
-`cmd.exe` needs the raw argument form.
+Blood 0.0.23 still stores ordinary exit codes in eight bits.
+For a nonzero code with a zero low byte, Blood returns 1.
+The Windows host tests start PowerShell with `[Environment]::Exit` and check the result of `IoChild.wait`.
 
-### Remove the install
+| Windows exit code | Blood result | Capture reply field `exit_code` |
+| ---: | --- | ---: |
+| 7 | `Code(7)` | `7` |
+| 255 | `Code(255)` | `255` |
+| 256 | `Code(1)` | `1` |
+| 300 | `Code(44)` | `44` |
+| -1073741510 | `Signal(2)` | `null` |
 
-These removal steps are not run yet.
-Run these commands as a normal user:
+The last value is the Windows Ctrl+C status.
+For arguments with quotes, `cmd.exe` needs the raw argument form.
 
-```sh
-chmod -R u+rwX "$HOME/.local/blood"
-rm -rf "$HOME/.local/blood"
-rm -rf "$HOME/.cache/blood"
-```
+### Blood workflow
 
-To remove the local store of this repository, run `rm -rf blood/.blood`.
+The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
+It runs on pull requests to `main` and pushes to `main` that change `blood/**`, the workflow or the Windows toolchain action.
+Both jobs verify the release archive before use.
+Each job has a 30 minute limit, read-only contents and a fresh `BLOOD_DB` in the runner temp folder.
+The checkout keeps no credentials.
+
+- `blood-linux` runs on `ubuntu-latest`.
+  It checks Clang, then runs `blood check`, `blood lint` and `blood test` on the workspace.
+  It requires at least 24 tests, with 22 from `capture` and two from `group_signal`.
+  It builds `capture.main` and checks both output streams, exit code 7, a timeout and invalid JSON.
+  It also checks the length and overflow flags of a 16 MiB capture.
+- `blood-windows` runs on `windows-latest` with LF line endings.
+  The `windows-build-toolchain` action sets up MSVC and LLVM 21.1.8.
+  The job checks and lints `windows_host` and the whole workspace.
+  It requires at least eight `windows_host` tests and three `capture` tests.
+  It builds `capture.main` and checks both output streams, exit code 7, a timeout and batch file refusal.
+
+Update the minimum counts when the tests change.
+A manual run with a nonempty `test_filter` runs only `blood test -k` on Linux.
+At least one matching test must execute.
+An empty filter runs both jobs.

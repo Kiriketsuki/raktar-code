@@ -1,0 +1,102 @@
+namespace raktar_tools
+
+priv fn bad_input(tool: Tool, text: str, part: str) fails { FixtureError } {
+    let .Err(problem) = try arguments(tool, text) else { fail FixtureError.Shape }
+    assert problem.message.contains(part)
+}
+
+priv fn repeat_text(value: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(value) }
+    out
+}
+
+test "22 E13 every schema refuses extra fields and lists its accepted names" {
+    for tool in ALL_TOOLS {
+        let .Err(error) = try arguments(tool, r#"{"environment_id":"x"}"#) else { fail FixtureError.Shape }
+        for field in fields(tool) { assert error.message.contains(field.key) }
+        assert !error.message.contains("environment_id")
+        bad_input(tool, "[]", "object")?
+    }
+    bad_input(.ShowProjects, r#"{"cursor":1,"cursor":2}"#, "cursor")?
+    bad_input(.ShowProjects, r#"{"limit":null}"#, "limit")?
+    bad_input(.ShowProject, "{}", "project_id")?
+    bad_input(.ShowProject, r#"{"project_id":" \t "}"#, "project_id")?
+    bad_input(.ShowModels, r#"{"search":false}"#, "search")?
+    bad_input(.ShowThreads, r#"{"every_project":0}"#, "every_project")?
+    bad_input(.ShowThreads, r#"{"statuses":["pending"]}"#, "statuses")?
+    bad_input(.ShowThreads, r#"{"retired":"true"}"#, "retired")?
+    bad_input(.ShowThreads, r#"{"statuses":["idle","idle","idle","idle","idle","idle","idle","idle","idle","idle","idle"]}"#, "statuses")?
+    bad_input(.ShowThread, r#"{"thread_id":"a","view":"all"}"#, "view")?
+    bad_input(.ShowThread, r#"{"thread_id":"a","after":-2}"#, "after")?
+    bad_input(.BeginThread, r#"{"title":"a","work_style":"other"}"#, "work_style")?
+    bad_input(.BeginThread, r#"{"title":"a","permission_mode":"other"}"#, "permission_mode")?
+    bad_input(.WriteToThread, r#"{"thread_id":"a","text":"x","delivery":"now"}"#, "delivery")?
+    bad_input(.WaitOnThread, r#"{"thread_id":"a","wait_limit_ms":"2"}"#, "wait_limit_ms")?
+    bad_input(.HaltThread, r#"{"thread_id":"a","reason":42}"#, "reason")?
+}
+
+test "22 A22 positive counts clamp while invalid bounds fail" {
+    for value in ["0", "-1", "0.5", "true"] {
+        for key in ["limit", "char_limit", "run_cap"] {
+            bad_input(.ShowThread, "{\"thread_id\":\"x\",\"$key\":$value}", key)?
+        }
+    }
+    bad_input(.ShowProjects, r#"{"cursor":-1}"#, "cursor")?
+    bad_input(.ShowThread, r#"{"thread_id":"x","before":-1}"#, "before")?
+    let body = r#"{"thread_id":" x ","after":-1,"limit":101,"char_limit":30000,"run_cap":100}"#
+    let .Thread(q) = arguments(.ShowThread, body)? else { fail FixtureError.Shape }
+    assert q.thread_id == "x" && q.after == .Some(-1)
+    assert q.limit == 100 && q.char_limit == 20_000 && q.run_cap == .Some(50)
+    let .Projects(p) = arguments(.ShowProjects, "{}")? else { fail FixtureError.Shape }
+    assert p.cursor == 0 && p.limit == 20
+    let .Threads(t) = arguments(.ShowThreads, r#"{"title_has":" New ","statuses":["idle","running"]}"#)? else {
+        fail FixtureError.Shape
+    }
+    assert t.page.limit == 10 && t.title_has == "New" && t.statuses[1] == .Running
+}
+
+test "22 E14 and E16 paired choices and complete UTF16 text are required" {
+    bad_input(.BeginThread, r#"{"title":"a","provider":"p"}"#, "model")?
+    bad_input(.BeginThread, r#"{"title":"a","model":"m"}"#, "provider")?
+    bad_input(.HaltThread, r#"{"thread_id":"x","repeat_id":"\ud800"}"#, "UTF-16")?
+    bad_input(.HaltThread, r#"{"thread_id":"x","repeat_id":"\udfff"}"#, "UTF-16")?
+    bad_input(.HaltThread, r#"{"thread_id":"x","repeat_id":"\ufeff  "}"#, "repeat_id")?
+    let pair = std.text.from_scalar(0x10400)
+    let max_id = repeat_text(pair, 128)
+    bad_input(.HaltThread, "{\"thread_id\":\"x\",\"repeat_id\":\"${max_id}a\"}", "repeat_id")?
+    let body = "{\"thread_id\":\" x \",\"repeat_id\":\" $max_id \",\"reason\":\" note \"}"
+    let .Halt(halt) = arguments(.HaltThread, body)? else { fail FixtureError.Shape }
+    assert halt.thread_id == "x" && halt.repeat_id == .Some(max_id) && halt.reason == .Some(" note ")
+}
+
+test "22 A15 and A17 titles messages and sends have different trim rules" {
+    let title = repeat_text("z", 512)
+    bad_input(.BeginThread, "{\"title\":\"${title}x\"}", "title")?
+    let .Begin(a) = arguments(.BeginThread, "{\"title\":\" $title \",\"message\":\" \"}")? else {
+        fail FixtureError.Shape
+    }
+    assert a.title == title && a.message is .None
+    let named = r#"{"title":"\n Alpha \nBeta","message":" x ","provider":" local ","model":" M "}"#
+    let .Begin(b) = arguments(.BeginThread, named)? else { fail FixtureError.Shape }
+    assert b.title == "Alpha" && b.message == .Some(" x ") && b.provider == .Some("local") && b.model == .Some("M")
+    let message = repeat_text("a", 120_000)
+    bad_input(.BeginThread, "{\"title\":\"a\",\"message\":\" $message\"}", "message")?
+    bad_input(.WriteToThread, "{\"thread_id\":\"a\",\"text\":\"${message}x\"}", "text")?
+    bad_input(.WriteToThread, r#"{"thread_id":"a","text":" \n "}"#, "text")?
+    let .Write(w) = arguments(.WriteToThread, "{\"thread_id\":\" a \",\"text\":\" $message \"}")? else {
+        fail FixtureError.Shape
+    }
+    assert w.thread_id == "a" && w.text == message && w.delivery == .Automatic
+}
+
+test "22 A32 a fractional or out of range wait passes the number schema" {
+    for value in ["1.5", "0", "45001"] {
+        let .Wait(wait) = arguments(.WaitOnThread, "{\"thread_id\":\"t\",\"wait_limit_ms\":$value}")? else {
+            fail FixtureError.Shape
+        }
+        assert wait.wait_limit_ms == std.num.parse_f64(value)?
+    }
+    let .Wait(wait) = arguments(.WaitOnThread, r#"{"thread_id":"t","run_id":" r "}"#)? else { fail FixtureError.Shape }
+    assert wait.wait_limit_ms == 30_000.0 && wait.run_id == .Some("r")
+}

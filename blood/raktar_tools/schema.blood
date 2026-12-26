@@ -1,0 +1,140 @@
+namespace raktar_tools
+
+priv enum Rule {
+    Text(u64), Verbatim(u64), Choice(Vec<str>), Flag, Statuses,
+    Integer { minimum: i64, cap: u64 }, WaitNumber,
+}
+
+priv struct Field {
+    key: str,
+    rule: Rule,
+    required: bool = false,
+    fallback: Option<std.json.Value> = .None,
+}
+
+priv fn text_field(key: str, limit: u64 = 0, required: bool = false) -> Field {
+    Field { key: key.clone(), rule: .Text(limit), required }
+}
+
+priv fn integer(key: str, minimum: i64, cap: u64 = 0, value: Option<u64> = .None) -> Field {
+    let fallback: Option<std.json.Value> = if value is .Some(v) { .Some(.from_u64(v)) } else { .None }
+    Field { key: key.clone(), rule: .Integer { minimum, cap }, fallback }
+}
+
+priv fn begin_fields() -> Vec<Field> {
+    [
+        text_field("project_id"), text_field("title", raktar_messages.MAX_CALLER_TITLE_UNITS, true),
+        Field { key: "permission_mode", rule: .Choice(["ask_first", "accept_edits", "routine_actions", "unrestricted"]) },
+        Field { key: "work_style", rule: .Choice(["plan_only", "normal_work"]) },
+        text_field("provider"), text_field("model"),
+        Field { key: "message", rule: .Verbatim(raktar_messages.MAX_MESSAGE_UNITS) },
+        text_field("repeat_id", raktar_messages.MAX_REPEAT_ID_UNITS),
+    ]
+}
+
+priv fn fields(tool: Tool) -> Vec<Field> {
+    let thread = text_field("thread_id", 0, true)
+    let offset = integer("cursor", 0, 0, .Some(0))
+    let limit = integer("limit", 1, MAX_PAGE, .Some(THREAD_LIMIT))
+    let repeat_id = text_field("repeat_id", raktar_messages.MAX_REPEAT_ID_UNITS)
+    match tool {
+        .ShowProjects => [offset, integer("limit", 1, MAX_PAGE, .Some(PROJECT_LIMIT))],
+        .ShowProject => [text_field("project_id", 0, true)],
+        .ShowModels => [text_field("search", MAX_SEARCH)],
+        .ShowThreads => [
+            text_field("project_id"), Field { key: "every_project", rule: .Flag, fallback: .Some(.Bool(false)) },
+            Field { key: "retired", rule: .Flag }, Field { key: "statuses", rule: .Statuses },
+            text_field("title_has", MAX_TITLE_FILTER), offset, limit,
+        ],
+        .ShowThread => [
+            thread, Field { key: "view", rule: .Choice(["messages", "activity"]), fallback: .Some(.Str("messages")) },
+            text_field("item_id"), integer("text_from", 0, 0, .Some(0)), integer("after", -1), integer("before", 0),
+            limit, integer("run_cap", 1, MAX_RUNS), integer("char_limit", 1, MAX_TEXT, .Some(TEXT_LIMIT)),
+        ],
+        .BeginThread => begin_fields(),
+        .WriteToThread => [
+            thread, text_field("text", raktar_messages.MAX_MESSAGE_UNITS, true),
+            Field { key: "delivery", rule: .Choice(["automatic", "queue", "steer"]), fallback: .Some(.Str("automatic")) },
+            repeat_id,
+        ],
+        .WaitOnThread => [
+            thread, text_field("run_id"),
+            Field { key: "wait_limit_ms", rule: .WaitNumber, fallback: .Some(.from_u64(DEFAULT_WAIT_MS)) },
+        ],
+        .HaltThread => [
+            thread, Field { key: "reason", rule: .Verbatim(raktar_messages.MAX_STOP_REASON_UNITS) }, repeat_id,
+        ],
+    }
+}
+
+priv fn json_array(move items: Vec<std.json.Value>) -> std.json.Value {
+    .List(move items.items)
+}
+
+priv fn strings(values: Vec<str>) -> std.json.Value {
+    let items = Vec.new<std.json.Value>()
+    for value in values { items.push(.Str(value.clone())) }
+    json_array(move items)
+}
+
+priv fn choices(values: Vec<str>) -> std.json.Value {
+    let object = std.json.object()
+    object.push("type", .Str("string"))
+    object.push("enum", strings(values))
+    object.finish()
+}
+
+priv fn property(field: Field) -> std.json.Value {
+    let object = std.json.object()
+    match field.rule {
+        .Text(limit) | .Verbatim(limit) => {
+            object.push("type", .Str("string"))
+            if field.rule is .Text(_) { object.push("minLength", .from_u64(1)) }
+            if limit > 0 { object.push("maxLength", .from_u64(limit)) }
+        },
+        .Choice(values) => {
+            object.push("type", .Str("string"))
+            object.push("enum", strings(values))
+        },
+        .Integer { minimum, cap } => {
+            object.push("type", .Str("integer"))
+            object.push("minimum", .from_i64(minimum))
+            if cap > 0 { object.push("description", .Str("Values above $cap clamp to $cap.")) }
+        },
+        .Statuses => {
+            object.push("type", .Str("array"))
+            object.push("maxItems", .from_u64(MAX_STATUSES))
+            object.push("items", choices(["idle", "queued", "preparing", "starting", "running",
+                                         "completed", "interrupted", "failed", "cancelled"]))
+        },
+        .Flag => object.push("type", .Str("boolean")),
+        .WaitNumber => {
+            object.push("type", .Str("number"))
+            object.push("minimum", .from_u64(1))
+            object.push("maximum", .from_u64(MAX_WAIT_MS))
+        },
+    }
+    if field.fallback is .Some(value) { object.push("default", value) }
+    object.finish()
+}
+
+priv fn input_schema(tool: Tool) -> std.json.Value {
+    let object = std.json.object()
+    let properties = std.json.object()
+    let required = Vec.new<str>()
+    for field in fields(tool) {
+        properties.push(field.key, property(field))
+        if field.required { required.push(field.key.clone()) }
+    }
+    object.push("type", .Str("object"))
+    object.push("properties", properties.finish())
+    object.push("required", strings(required))
+    object.push("additionalProperties", .Bool(false))
+    if tool == .BeginThread {
+        let pair = std.json.object()
+        pair.push("provider", strings(["model"]))
+        pair.push("model", strings(["provider"]))
+        object.push("dependentRequired", pair.finish())
+    }
+    object.finish()
+}

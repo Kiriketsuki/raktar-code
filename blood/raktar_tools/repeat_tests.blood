@@ -1,0 +1,77 @@
+namespace raktar_tools
+
+test "22 B142 repeat checks follow permissions and precede project model or steer checks" {
+    let data = snapshot()
+    let saved = prior(.WriteToThread, "other")
+    let why = refusal(write_intent(.Steer), data, .RepeatConflict, .Some(saved))?
+    assert why.contains("repeat_id") && why.contains("new")
+    let _ = refusal(halt(), data, .RepeatConflict, .Some(prior(.HaltThread, "other")))?
+    data.threads[1].record.permission_mode = .Unrestricted
+    let _ = refusal(write_intent(), data, .PermissionAboveLimit, .Some(prior(.WriteToThread, "other")))?
+    data.projects.clear()
+    let _ = refusal(begin(), data, .RepeatConflict, .Some(prior(.BeginThread, "different")))?
+    assert command_plan(caller(), begin(), data, .Some(prior(.BeginThread, "p")))? is .Join(_)
+}
+
+test "04 B89 scope includes credential operation and trimmed repeat id" {
+    let data = snapshot()
+    let command = planned(halt(), data)?
+    assert command.key is .Some(key) && key.credential_id == "credential" && key.repeat_id == "again" && key.tool == .HaltThread
+    let unrelated = prior(.HaltThread, "different")
+    unrelated.key.credential_id = "another"
+    assert command_plan(caller(), halt(), data, .Some(unrelated))? is .Execute(_)
+    assert command_plan(caller(), halt(), data, .Some(prior(.WriteToThread, "different")))? is .Execute(_)
+    assert recheck(command, data, .Some(prior(.HaltThread, "target")))? is .Join(_)
+    let once = planned(.Halt(Halt { thread_id: "target" }), data)?
+    assert once.key is .None && once.continue_after_disconnect(false)
+}
+
+test "22 A27 a begin repeat ignores changed options and reports current run status" {
+    let data = snapshot()
+    data.threads[1].runs.push(run("target", 1, .Completed))
+    data.providers[0].models.clear()
+    let input = Intent.Begin(Begin {
+        title: "Other title", provider: .Some("local"), model: .Some("gone"), repeat_id: .Some("again"),
+    })
+    let record = prior(.BeginThread, "p", .Committed(.ToolCreateThread {
+        thread_id: "target", run_id: .Some("target-1"), status: .Running,
+    }))
+    let .Answer(value) = command_plan(caller(), input, data, .Some(record))? else { fail FixtureError.Shape }
+    assert value.get("thread_id")?.as_str() == .Some("target")
+    assert value.get("status")?.as_str() == .Some("completed")
+    assert value.get("model")?.as_str() == .Some("m") && value.len() == 7
+}
+
+test "22 A31 an idle begin repeat can add one message and must recheck the old thread" {
+    let data = snapshot()
+    data.threads[1].record.retired = true
+    let idle = prior(.BeginThread, "p", .Committed(.ToolCreateThread {
+        thread_id: "target", run_id: .None, status: .Idle,
+    }))
+    let .Answer(old) = command_plan(caller(), begin(), data, .Some(idle.clone()))? else { fail FixtureError.Shape }
+    assert old.get("status")?.is_null() && old.get("run_id")?.is_null()
+    let input = Intent.Begin(Begin { title: "Ignored", message: .Some(" note "), repeat_id: .Some("again") })
+    let add = planned(input, data, .Some(idle.clone()))?
+    assert add.append_to == .Some("target")
+    assert add.body is .ToolCreateThread { first_message: .Some(text), .. } && text == " note "
+    data.threads[1].record.permission_mode = .Unrestricted
+    assert (try recheck(add, data)) is .Err(e) && e.code == .PermissionAboveLimit
+    data.threads[1].record.deleted_at = .Some(20)
+    let _ = refusal(input, data, .AbsentThread, .Some(idle))?
+}
+
+test "22 A17 and A18 send and stop repeats preserve their original outcomes" {
+    let data = snapshot()
+    data.threads[1].runs.push(run("target", 1, .Interrupted))
+    let sent = prior(.WriteToThread, "target", .Committed(.ToolSendMessage {
+        message_id: "first", run_id: "target-1", outcome: .Queued,
+    }))
+    let .Answer(msg) = command_plan(caller(), write_intent(.Steer), data, .Some(sent))? else { fail FixtureError.Shape }
+    assert msg.get("status")?.as_str() == .Some("interrupted") && msg.get("delivery")?.as_str() == .Some("queued")
+    assert msg.get("message_id")?.as_str() == .Some("first") && msg.len() == 6
+    let stopped = prior(.HaltThread, "target", .Committed(.ToolStopThread {
+        run_id: .Some("target-1"), stop_requested: true,
+    }))
+    let .Answer(stop) = command_plan(caller(), halt(), data, .Some(stopped))? else { fail FixtureError.Shape }
+    assert stop.len() == 3 && stop.get("status")?.as_str() == .Some("requested")
+}

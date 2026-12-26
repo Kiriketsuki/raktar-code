@@ -1,0 +1,108 @@
+namespace raktar_tools
+
+pub const SESSION_LIMIT: u64 = 10_000
+
+priv struct Session {
+    owner: str,
+    generation: u64,
+    last_use: u64,
+    in_flight: u64 = 0,
+}
+
+pub struct Lease { priv id: str, priv generation: u64 }
+
+pub struct Sessions {
+    priv rows: Map<str, Session>,
+    priv serial: u64 = 0,
+}
+
+pub fn Sessions.new() -> Sessions {
+    Sessions { rows: Map.new<str, Session>() }
+}
+
+pub fn Sessions.count(book: Sessions) -> u64 { book.rows.len() }
+
+priv fn evict_idle(mut book: Sessions) -> bool {
+    let oldest = std.u64.MAX
+    let index = book.rows.len()
+    let rows = book.rows.values_view()
+    for i in 0..rows.len() {
+        if rows[i].in_flight == 0 && rows[i].last_use < oldest {
+            oldest = rows[i].last_use
+            index = i
+        }
+    }
+    if index == book.rows.len() { return false }
+    let id = book.rows.keys_view()[index].clone()
+    book.rows.remove(id) is .Some(_)
+}
+
+pub fn Sessions.open(mut book: Sessions, id: str, owner: str) -> bool {
+    if id.is_empty() || book.rows.contains(id) { return false }
+    for byte in std.bytes.of_str(id) {
+        if byte < '!' || byte > '~' { return false }
+    }
+    while book.count() >= SESSION_LIMIT && evict_idle(mut book) {}
+    book.serial += 1
+    book.rows.insert(id.clone(), Session { owner: owner.clone(), generation: book.serial, last_use: book.serial })
+    true
+}
+
+pub fn Sessions.touch(mut book: Sessions, id: str, owner: str) -> bool {
+    let .Some(index) = book.rows.index_of_str_opt(id) else { return false }
+    let rows = book.rows.values_view_mut()
+    if rows[index].owner != owner { return false }
+    book.serial += 1
+    rows[index].last_use = book.serial
+    true
+}
+
+pub fn Sessions.end(mut book: Sessions, id: str, owner: str) -> bool {
+    if !book.touch(id, owner) { return false }
+    book.rows.remove(id) is .Some(_)
+}
+
+pub fn Sessions.start(mut book: Sessions, id: str, owner: str) -> Option<Lease> {
+    if !book.touch(id, owner) { return .None }
+    let index = book.rows.index_of_str_opt(id)?
+    let rows = book.rows.values_view_mut()
+    rows[index].in_flight += 1
+    .Some(Lease { id: id.clone(), generation: rows[index].generation })
+}
+
+pub fn Sessions.finish(mut book: Sessions, lease: Lease) {
+    let .Some(index) = book.rows.index_of_str_opt(lease.id) else { return }
+    let rows = book.rows.values_view_mut()
+    // A late reply must never release work in a replacement session.
+    if rows[index].generation != lease.generation || rows[index].in_flight == 0 { return }
+    rows[index].in_flight -= 1
+    if book.count() > SESSION_LIMIT { let _ = evict_idle(mut book) }
+}
+
+pub const MAX_HISTORY_READS: u64 = 2
+
+pub struct HistoryGate {
+    priv active: Set<u64>,
+    priv waiting: Set<u64>,
+}
+
+pub fn HistoryGate.new() -> HistoryGate {
+    HistoryGate { active: Set.new<u64>(), waiting: Set.new<u64>() }
+}
+
+pub fn HistoryGate.admit(mut gate: HistoryGate, ticket: u64) -> bool {
+    if gate.active.len() < MAX_HISTORY_READS { return gate.active.insert(ticket) }
+    let _ = gate.waiting.insert(ticket)
+    false
+}
+
+pub fn HistoryGate.leave(mut gate: HistoryGate, ticket: u64) -> Option<u64> {
+    if !gate.active.remove(ticket) {
+        let _ = gate.waiting.shift_remove(ticket)
+        return .None
+    }
+    if gate.waiting.is_empty() { return .None }
+    let next = gate.waiting.items_view()[0]
+    if !gate.waiting.shift_remove(next) || !gate.active.insert(next) { return .None }
+    .Some(next)
+}

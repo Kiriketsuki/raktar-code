@@ -1,0 +1,265 @@
+namespace raktar_provider_acp
+
+priv fn split_error(wire: [u8], code: str, direct: str, credential: str) fails { ProtocolError } {
+    let reader = FrameDecoder.new()
+    let cut = wire.len() / 2
+    assert reader.feed_with_credential(wire[..cut], credential).is_empty()
+    assert reader.feed_with_credential(wire[cut..], credential).is_empty()
+    let frames = reader.feed_with_credential("\n", credential)
+    assert frames.len() == 1
+    let .Ok(.Error { error, .. }) = try frames.pop() else { fail ProtocolError.InvalidReply }
+    assert error.code == code && error.message == direct
+    assert reader.finish() == 0
+}
+
+priv fn boundary_message(input: str, credential: str) -> str fails { ProtocolError } {
+    let direct = clean_message(input, credential)
+    let body = std.json.encode(input)
+    for code in ["-32602", "2147483648"] {
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":$code,\"message\":$body}}"
+        if code == "-32602" {
+            let .Ok(.Response { response }) = try jsonrpc.parse_message(line) else { fail ProtocolError.InvalidReply }
+            let .Error { error } = move response.outcome else { fail ProtocolError.InvalidReply }
+            let plain = agent_error(error, credential)
+            assert plain.message == direct && plain.code == code
+        }
+        split_error("$line\r", code, direct, credential)?
+    }
+    direct
+}
+
+priv fn expect_boundary(input: str, want: str) fails { ProtocolError } {
+    let seen = boundary_message(input, "")?
+    assert !seen.contains("private") && !seen.contains("hidden") && !seen.contains("demo")
+    assert seen == want
+}
+
+test "an address can start after punctuation or inside an ordinary word" {
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    for prefix in ["-", "a_", "see", "url=", "see:", "+", "a-", "Read\\n", "Read\\r\\n"] {
+        let input = "See $prefix$url now"
+        expect_boundary(input, input.replace(url, "https://example.net/p"))?
+    }
+    expect_boundary("Try a_HtTp://u:demo@example.net/p?q=private", "Try a_http://example.net/p")?
+}
+
+test "an escaped space before an address keeps its spelling and the enclosing JSON" {
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    for gap in ["\\n", "try\\t", "try\\u0020", "\\r\\n", "try\\\\n", "\\u000A", "\n", " \t"] {
+        let input = "{\"text\":\"$gap$url\",\"other\":\"visible\"}"
+        expect_boundary(input, input.replace(url, "https://example.net/p"))?
+    }
+    let input = r##"{"text":"Try\nhttps://u:demo@example.net/p?filter=\"private\"#hidden now"}"##
+    expect_boundary(input, r#"{"text":"Try\nhttps://example.net/p now"}"#)?
+}
+
+test "word separators cannot hide the start of a credential" {
+    for start in ["_", "-", "**", "~~", "\u{0060}", "a_", "\\n", "\\r\\n", "\\u0020", "\\\\t"] {
+        expect_boundary("$start~~sk-demo", "$start~~[redacted]")?
+        expect_boundary("${start}sk-demo", "$start[redacted]")?
+        expect_boundary("${start}Bearer demo", "${start}Bearer [redacted]")?
+        expect_boundary("${start}bAsIc demo", "${start}bAsIc [redacted]")?
+        expect_boundary("${start}secret=demo", "${start}secret=[redacted]")?
+    }
+    expect_boundary("access_token=demo api_key=private", "access_token=[redacted] api_key=[redacted]")?
+}
+
+test "an inner double quote in a private URL part is data outside a double quoted string" {
+    let base = "https://example.net/p"
+    for suffix in ["?q=\"private\"", "#\"private\"", "#filter=\"private\"", "?q=\\\"private\\\"#hidden",
+                   "?filter=contains(\"name\",\"private\")#hidden"] {
+        let address = "$base$suffix"
+        for link in [address.clone(), "'$address'", "($address)", "[$address]", "<$address>", "[safe]($address)"] {
+            expect_boundary("Read $link next", "Read $link next".replace(address, base))?
+        }
+    }
+    expect_boundary("'$base?q=\"private\"'", "'$base'")?
+}
+
+test "only a quote at the enclosing escape depth ends a URL in JSON" {
+    let message = r#"{"text":"see https://u:demo@example.net/p?q=ab\"private#hidden","other":"visible"}"#
+    let public = r#"{"text":"see https://example.net/p","other":"visible"}"#
+    expect_boundary(message, public)?
+    expect_boundary(std.json.encode(message), std.json.encode(public))?
+    expect_boundary(std.json.encode(std.json.encode(message)), std.json.encode(std.json.encode(public)))?
+    let escaped = r#"{\"text\":\"Read https://u:demo@example.net/p?q=ab\\\"private#hidden\",\"other\":\"visible\"}"#
+    expect_boundary(escaped, r#"{\"text\":\"Read https://example.net/p\",\"other\":\"visible\"}"#)?
+    let nested = r##"{"text":"Read \"https://u:demo@example.net/p?q=\\\"private\\\"#hidden\" now"}"##
+    expect_boundary(nested, r#"{"text":"Read \"https://example.net/p\" now"}"#)?
+    let fields = r#"{"text":"see https://u:demo@example.net/p?q=private","secret":"demo"}"#
+    expect_boundary(fields, r#"{"text":"see https://example.net/p","secret":[redacted]}"#)?
+}
+
+test "escaped solidus characters in JSON do not hide a scheme or its authority" {
+    let input = r#"{"url":"https:\/\/u:demo@example.net\/p?q=private#hidden"}"#
+    let public = r#"{"url":"https:\/\/example.net\/p"}"#
+    expect_boundary(input, public)?
+    expect_boundary(std.json.encode(input), std.json.encode(public))?
+    expect_boundary("Read https://u:demo@example.net/a\\private?q=hidden now", "Read [redacted] now")?
+}
+
+test "emphasis leaves its marks around only the public part of a link" {
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    let public_link = "https://example.net/p"
+    for mark in ["_", "__", "*", "**", "~", "~~", "\u{0060}", "\u{0060}\u{0060}"] {
+        let input = "See $mark$url$mark now"
+        expect_boundary(input, input.replace(url, "https://example.net/p"))?
+        let label = "[$mark$url$mark](https://b:demo@two.test/b?q=private#hidden)"
+        expect_boundary(label, "[$mark${public_link}$mark](https://two.test/b)")?
+    }
+}
+
+test "an assignment after a link is separate from its path" {
+    let base = "https://example.net/p"
+    for url in [base.clone(), "https://u:demo@example.net/p"] {
+        for link in [url.clone(), "'$url'", "($url)", "[$url]", "<$url>", "_${url}_", "**$url**", "~~$url~~", "\u{0060}$url\u{0060}"] {
+            let public = link.replace(url, base)
+            expect_boundary("$link,secret=demo", "$public,secret=[redacted]")?
+            expect_boundary("$link,password=private", "$public,password=[redacted]")?
+            expect_boundary("$link,api_key=private", "$public,api_key=[redacted]")?
+            expect_boundary("$link,password=\"private\"", "$public,password=[redacted]")?
+            expect_boundary("$link\u{003b}token=demo", "$public\u{003b}token=[redacted]")?
+        }
+    }
+}
+
+test "extra closing marks do not join a secret field to a private query" {
+    let address = "https://u:demo@example.net/p?q=private#hidden"
+    for link in ["($address)", "'$address'", "[$address]", "<$address>", "_${address}_", "**$address**", "~~$address~~"] {
+        let public = link.replace(address, "https://example.net/p")
+        for tail in ["}", "]", ">", ".", "!", "?", ":", ")]", "},", "'"] {
+            expect_boundary("$link$tail,secret=demo", "$public$tail,secret=[redacted]")?
+        }
+    }
+}
+
+test "Markdown destinations cannot start at private brackets inside a query" {
+    let url = "https://example.net/p"
+    expect_boundary("Read [$url?next=](private)#hidden] now", "Read [$url] now")?
+    expect_boundary("Read [$url?next=](https://nested.test/private)#hidden] now", "Read [$url] now")?
+    let pair = "[https://O'.Brien:demo@one.test/a?private#hidden](https://A:de(m)o@two.test/b?foo=a(b)#private)"
+    expect_boundary("$pair,secret=demo", "[https://one.test/a](https://two.test/b),secret=[redacted]")?
+}
+
+test "adjacent links keep separate public paths" {
+    let first = "https://u:demo@example.net/p?q=private#hidden"
+    let next = "https://z:demo@two.test/b?private"
+    expect_boundary("[a]($first)[b]($next)", "[a](https://example.net/p)[b](https://two.test/b)")?
+    expect_boundary("<$first><$next>", "<https://example.net/p><https://two.test/b>")?
+    expect_boundary("\"$first\",\"$next\"", "\"https://example.net/p\",\"https://two.test/b\"")?
+}
+
+test "an interior delimiter is insufficient evidence of the end of a private part" {
+    for input in [
+        "Read 'https://u:d\"emo@example.net/p?q=private#hidden' next",
+        "Read 'https://O'.Brien:demo@example.net/p?q=private#hidden' next",
+        "Read 'https://u:one,secret=demo@example.net/p?q=private#hidden' next",
+        "Read (https://u:one)next:demo@example.net/p?q=private#hidden) next",
+        "Read (https://u:one\\demo@example.net/p?q=private#hidden) next",
+        "Read https://u:one@example.net/p?next=https://demo@example.net/private#hidden next",
+    ] {
+        let seen = boundary_message(input, "")?
+        assert !seen.contains("emo") && !seen.contains("private") && !seen.contains("hidden")
+        assert !seen.contains("one") && !seen.contains("Brien")
+        assert seen.starts_with("Read ") && seen.ends_with(" next")
+    }
+}
+
+test "an absent path stays absent and a colon after the address stays visible" {
+    expect_boundary("Read https://example.net?u:p@a#hidden@b next", "Read https://example.net next")?
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    expect_boundary("Read ($url): next", "Read (https://example.net/p): next")?
+    expect_boundary("Read $url: next", "Read https://example.net/p: next")?
+}
+
+priv fn no_private_parts(input: str) fails { ProtocolError } {
+    let seen = boundary_message(input, "")?
+    for marker in ["private", "hidden", "demo", "second"] {
+        assert !seen.contains(marker)
+    }
+}
+
+test "spaces within quoted URL arguments do not release the rest of a query" {
+    let base = "https://example.net/p"
+    for part in [
+        "?q=\"private second\"#hidden", "#name=\"private second\"",
+        "?filter=contains(\"name\",\"private second\")#hidden",
+        "?q=\\\"private second\\\"#hidden", "?q='private second'#hidden",
+    ] {
+        let url = "$base$part"
+        for link in [url.clone(), "'$url'", "($url)", "[$url]", "<$url>", "_${url}_", "[ok]($url)"] {
+            expect_boundary("See $link now", "See $link now".replace(url, base))?
+        }
+    }
+}
+
+test "credentials adjacent to URL punctuation keep their own boundary" {
+    let url = "https://u:demo@example.net/p"
+    for link in [url.clone(), "'$url'", "($url)", "[$url]", "<$url>", "_${url}_", "**$url**"] {
+        for sep in [",", "\u{003b}", "!", ".", ":", "|", "}", "]", ">", ")", "~", "*", "\u{0060}"] {
+            no_private_parts("$link${sep}secret=private")?
+            no_private_parts("$link${sep}api_key=\"private second\"")?
+            no_private_parts("$link${sep}Basic demo")?
+            no_private_parts("$link${sep}_Bearer demo")?
+        }
+    }
+}
+
+test "literal space escapes can separate a URL from a credential" {
+    for part in ["", "?q=private#hidden"] {
+        for gap in ["\\n", "\\r\\n", "\\t", "\\u0020", "\\\\n"] {
+            let url = "https://u:demo@example.net/p$part"
+            let line = "{\"text\":\"$url${gap}Bearer demo now\"}"
+            expect_boundary(line, "{\"text\":\"https://example.net/p${gap}Bearer [redacted] now\"}")?
+            no_private_parts("$url${gap}Basic demo")?
+            no_private_parts("$url${gap}secret=\"private second\"")?
+            no_private_parts("$url,secret=\"private second\"")?
+            no_private_parts("$url,Bearer demo")?
+        }
+    }
+}
+
+test "a credential inside a public path cannot bypass field cleaning" {
+    for tail in ["password=private", "api_key=private", "secret:private", "sk-demo", "x,token=private"] {
+        no_private_parts("https://example.net/p/$tail")?
+        no_private_parts("https://u:demo@example.net/p/${tail}#hidden")?
+    }
+    for value in ["?q=Bearer demo", "#Basic demo", "?authorization=Bearer demo"] {
+        no_private_parts("Read https://example.net/p$value now")?
+    }
+}
+
+test "a malformed quote cannot turn the remainder of an address into public prose" {
+    for url in [
+        "https://u:d\"emo@example.net/p?q=private#hidden",
+        "https://u:demo@example.net/p?q=\"private\"#hidden",
+        "https://example.net/p?q=contains(\"name\",\"private\")#hidden",
+    ] {
+        no_private_parts("see \"$url\" now")?
+        no_private_parts("see \"Read $url\" now")?
+    }
+}
+
+test "a link shaped query value stays inside its enclosing label" {
+    for tail in ["]", ")#hidden]", ",private#hidden]", "#hidden]", "private]"] {
+        no_private_parts("[https://example.net/p?q=](https://nested.net/private)$tail")?
+    }
+    no_private_parts("[https://example.net/p?x=[inner](https://example.net/private)#hidden]")?
+    for tail in ["#hidden", ",hidden", "hidden", ""] {
+        no_private_parts("(https://example.net/p?x=)[b](https://example.net/private)$tail)")?
+        no_private_parts("<https://example.net/p?x=><https://example.net/private>$tail>")?
+    }
+}
+
+test "a field after a URL keeps its complete quoted or structured value private" {
+    let base = "https://example.net/p"
+    for part in ["", "?q=private", "#hidden"] {
+        for value in ["demo", "\"private second\"", "[\"private\", \"hidden\"]", "{\"list\": [\"demo\", \"private\"]}"] {
+            expect_boundary("See $base$part,secret=$value now", "See $base,secret=[redacted] now")?
+            expect_boundary("See $base$part\u{003b}token=$value now", "See $base\u{003b}token=[redacted] now")?
+            if !part.is_empty() { no_private_parts("See $base$part,secret=$value,private#hidden now")? }
+        }
+    }
+    no_private_parts("See $base?secret=[\"private\", \"hidden\"]#hidden now")?
+    no_private_parts("See $base?secret={\"a\": \"private second\"} now")?
+}

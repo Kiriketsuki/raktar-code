@@ -11,17 +11,28 @@ pub fn clean_message(message: str, credential: str) -> str {
     let input = if credential.is_empty() { message.clone() } else { message.replace(credential, REDACTED) }
     let text = clean_controls(input)
     let out = ""
+    let quotes: Vec<u64> = []
     let at: u64 = 0
     while at < text.len() {
         let b = text.byte(at)
-        if (b == ':' || b == '=') && secret_field(text, at) {
+        let enclosing: Option<u64> = if quotes.is_empty() { .None } else { .Some(quotes[quotes.len() - 1]) }
+        let gap = escaped_space_end(text, at)
+        if web_address(text, at) {
+            let finish = url_end(text, at, enclosing)
+            out.push(public_url(text[at..finish]))
+            at = finish
+        } else if gap > at {
+            out.push(text[at..gap])
+            at = gap
+        } else if (b == ':' || b == '=') && secret_field(text, at) {
             let value = whitespace_end(text, at + 1)
             out.push(text[at..value])
             out.push(REDACTED)
-            at = value_end(text, value)
-        } else if word_byte(b) {
-            at = clean_word(text, at, mut out)
+            at = value_end(text, value, enclosing)
+        } else if std.text.is_ascii_alnum(b) {
+            at = clean_word(text, at, enclosing, mut out)
         } else {
+            if b == '"' { record_quote(text, at, mut quotes) }
             let next = at + std.text.scalar_len(b)
             out.push(text[at..next])
             at = next
@@ -50,6 +61,27 @@ priv fn word_byte(b: u8) -> bool {
 // A quote in an escaped JSON string has one backslash. An embedded quote has three.
 priv fn boundary_quote(slashes: u64, opening: u64) -> bool {
     slashes % (2 * (opening + 1)) == opening
+}
+
+// The same JSON string can be quoted again in a diagnostic or in another JSON value.
+priv fn quote_level(text: str, at: u64) -> u64 {
+    let slashes = at - text.rskip_bytes(at) { b => b == '\\' }
+    let level: u64 = 0
+    while !boundary_quote(slashes, level) { level = 2 * level + 1 }
+    level
+}
+
+priv fn record_quote(text: str, at: u64, mut quotes: Vec<u64>) {
+    let level = quote_level(text, at)
+    while !quotes.is_empty() {
+        let .Ok(active) = try quotes.pop() else { break }
+        if active == level { return }
+        if active < level {
+            quotes.push(active)
+            break
+        }
+    }
+    quotes.push(level)
 }
 
 // Read back from the assignment so that spaces and punctuation can belong to a key.
@@ -189,13 +221,11 @@ priv fn container_end(text: str, start: u64) -> u64 {
     text.len()
 }
 
-priv fn token_end(text: str, start: u64) -> u64 {
+priv fn literal_end(text: str, start: u64) -> u64 {
     if start == text.len() { return start }
     let b = text.byte(start)
     if b == '{' || (b == '[' && !prefix_at(text, start, REDACTED)) { return container_end(text, start) }
     if b == '"' || b == '\'' || b == '\\' { return quoted_end(text, start) }
-    // A comma can be part of the user name in a web address.
-    if web_address(text, start) { return url_end(text, start) }
     let at = start
     while at < text.len() {
         let scalar = text.decode_char(at)
@@ -216,9 +246,12 @@ priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
     if value > end { value } else { start }
 }
 
-priv fn value_end(text: str, start: u64) -> u64 {
+priv fn value_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
     let end = text.skip_bytes(start) { b => word_byte(b) }
-    token_end(text, credential_start(text, start, end))
+    let value = credential_start(text, start, end)
+    // A comma can be part of the user name in a web address.
+    if web_address(text, value) { return url_end(text, value, enclosing) }
+    literal_end(text, value)
 }
 
 priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
@@ -226,22 +259,21 @@ priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
     end <= text.len() && std.bytes.eq_ignore_ascii_case(text, start, end, prefix)
 }
 
-priv fn clean_word(text: str, start: u64, mut out: str) -> u64 {
-    if web_address(text, start) {
-        let finish = url_end(text, start)
-        out.push(public_url(text[start..finish]))
-        return finish
-    }
+priv fn clean_word(text: str, start: u64, enclosing: Option<u64>, mut out: str) -> u64 {
     if prefix_at(text, start, "sk-") {
         out.push(REDACTED)
-        return value_end(text, start)
+        return value_end(text, start, enclosing)
     }
-    let end = text.skip_bytes(start) { b => word_byte(b) }
+    // A scheme can follow a word with no separator. Compound field names are read backwards.
+    let end = start + 1
+    while end < text.len() && std.text.is_ascii_alnum(text.byte(end)) && !web_address(text, end) {
+        end += 1
+    }
     let value = credential_start(text, start, end)
     if value > start {
         out.push(text[start..value])
         out.push(REDACTED)
-        return value_end(text, value)
+        return value_end(text, value, enclosing)
     }
     out.push(text[start..end])
     end

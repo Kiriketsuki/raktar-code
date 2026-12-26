@@ -1,0 +1,92 @@
+namespace raktar_runtime
+
+priv layer RaceWinner(move path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.write_text(path, "winner\n")?
+        std.sys.Fs.link_os(from, to)?
+    }
+    ..
+}
+
+priv layer BlockPublish: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "identity")
+    }
+    ..
+}
+
+test "a first start publishes one complete identity and subsequent reads trim it" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let first = environment_id(files)?
+        assert std.Uuid.parse(first)?.version() == 4
+        assert environment_id(files)? == first
+        assert std.sys.Fs.read_text(files.identity)?.trim() == first
+        assert std.sys.Fs.list(files.home)?.len() == 1
+        std.sys.write_text(files.identity, "  existing id \r\n")?
+        assert environment_id(files)? == "existing id"
+        assert std.sys.Fs.read_text(files.identity)? == "  existing id \r\n"
+    }
+}
+
+test "an intervening first writer wins even after the new identity has been staged" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { RaceWinner(files.identity.clone()) } {
+            assert environment_id(files)? == "winner"
+        }
+        assert std.sys.Fs.read_text(files.identity)? == "winner\n"
+        assert std.sys.Fs.list(files.home)?.len() == 1
+    }
+}
+
+test "simultaneous initializers keep the same winning identity without a partial file" {
+    provide { HomeTests, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        scope {
+            let other = fork { environment_id(files)? }
+            let result = try environment_id(files)
+            let first = std.tasks.Task.join(move other)?
+            assert result? == first && environment_id(files)? == first
+        }
+        assert std.sys.Fs.list(files.home)?.len() == 1
+    }
+}
+
+test "failed publication leaves no candidate or empty identity" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        provide { BlockPublish } {
+            let result = try environment_id(files)
+            assert result is .Err(.Identity)
+        }
+        assert std.sys.Fs.list(files.home)?.is_empty()
+        assert Failure.Identity.exit_code() == 1
+        assert Failure.Identity.message().contains("environment identity")
+    }
+}
+
+test "an unreadable or blank identity is an error and never triggers replacement" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        for text in ["", "  \r\n", "bad\0value"] {
+            std.sys.write_text(files.identity, text)?
+            assert (try environment_id(files)) is .Err(.Identity)
+            assert std.sys.Fs.read_text(files.identity)? == text
+        }
+        std.sys.Fs.remove(files.identity)?
+        std.sys.Fs.create_dir(files.identity)?
+        assert (try environment_id(files)) is .Err(.Identity)
+        assert std.sys.Fs.lstat(files.identity)?.kind is .Dir
+    }
+}

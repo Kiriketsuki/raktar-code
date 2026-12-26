@@ -51,6 +51,11 @@ name = "linux_package_proof"
 path = "examples/linux_package_proof/main.rs"
 test = true
 
+[[example]]
+name = "linux_walk"
+path = "examples/linux_walk/main.rs"
+test = true
+
 [[test]]
 name = "app_log_crash"
 path = "tests/app_log_crash.rs"

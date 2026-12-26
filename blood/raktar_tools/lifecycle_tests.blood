@@ -1,0 +1,114 @@
+namespace raktar_tools
+
+priv fn legacy_request(body: str) -> Request {
+    let headers = media()
+    headers.push(header("mcp-session-id", "opaque-id"))
+    headers.push(header("mcp-protocol-version", STATEFUL))
+    Request { peer_is_loopback: true, headers, body: body.clone() }
+}
+
+test "22 A1 the initialized session can list and call tools with string request ids" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let start = Request { peer_is_loopback: true, headers: media(), body: START }
+        assert reply(sample(mut endpoint, mut keys, auth, move start))?.status == 200
+        let ready = legacy_request(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        assert reply(sample(mut endpoint, mut keys, auth, move ready))?.status == 202
+        let list = legacy_request(r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#)
+        let tools = result(reply(sample(mut endpoint, mut keys, auth, move list))?)?.get("tools")?
+        assert tools.len() == 9
+        let query = legacy_request(r#"{"jsonrpc":"2.0","id":"load","method":"tools/call","params":{"name":"show_projects"}}"#)
+        let call = dispatch(sample(mut endpoint, mut keys, auth, move query))?
+        let .Answer(answer) = call.plan(snapshot())? else { fail FixtureError.Shape }
+        let done = endpoint.complete(move call, .Ok(answer))
+        let packet = jsonrpc.parse_response(done.response.body)?
+        assert packet.id is .Str(name) && name == "load"
+        let data = packet.decode_result<std.json.Value>()?
+        assert data.get_view("resultType") is .None
+        assert data.get("structuredContent")?.get("projects")?.len() == 1
+        assert data.get("isError")?.as_bool() == .Some(false)
+    }
+}
+
+test "22 A28 admitted waits finish after revocation and deletion while a new call fails" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let req = call_request("wait_on_thread", r#"{"thread_id":"target"}"#)
+        let call = dispatch(sample(mut endpoint, mut keys, auth, req.clone()))?
+        let data = snapshot()
+        data.threads[1].runs.push(run("target", 1, .Running))
+        let .Waiting(wait) = call.plan(data)? else { fail FixtureError.Shape }
+        assert keys.revoke_thread("sender") is .Some(_)
+        data.threads[0].record.deleted_at = .Some(40)
+        assert wait.poll(data, 15.0, true)? is .Waiting(_)
+        auth_failure(reply(sample(mut endpoint, mut keys, auth, move req))?, false)
+        data.threads[1].runs[0].status = .Completed
+        let .Answer(answer) = wait.poll(data, 30.0, true)? else { fail FixtureError.Shape }
+        let done = endpoint.complete(move call, .Ok(answer))
+        let result_data = result(done.response)?.get("structuredContent")?
+        assert result_data.get("status")?.as_str() == .Some("completed")
+    }
+}
+
+test "22 B21 and B85 projected data cannot echo a secret even after revocation" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let req = call_request("show_projects", "{}")
+        let call = dispatch(sample(mut endpoint, mut keys, auth, move req))?
+        let .Presented(secret) = raktar_tool_keys.parse_bearer_header(auth) else { fail FixtureError.Secret }
+        assert keys.revoke_credential(id) is .Some(_)
+        let data = snapshot()
+        data.projects[0].title = "prefix${secret}suffix"
+        defer std.text.zeroize(mut data.projects[0].title)
+        let .Answer(answer) = call.plan(data)? else { fail FixtureError.Shape }
+        let done = endpoint.complete(move call, .Ok(answer))
+        if done.response.body.contains(secret) { fail FixtureError.Secret }
+        assert done.response.body.contains("endpoint-fault")
+        assert !done.response.body.contains("structuredContent")
+    }
+}
+
+test "22 E13 field lengths include surrogate pairs and preserve stop reason white space" {
+    let symbol = std.text.from_scalar(0x10400)
+    let search = repeat_text(symbol, 100)
+    let title = repeat_text(symbol, 128)
+    let reason = repeat_text(symbol, 1000)
+    bad_input(.ShowModels, "{\"search\":\"${search}a\"}", "search")?
+    bad_input(.ShowThreads, "{\"title_has\":\"${title}a\"}", "title_has")?
+    bad_input(.HaltThread, "{\"thread_id\":\"t\",\"reason\":\" ${reason}\"}", "reason")?
+    bad_input(.ShowModels, r#"{"search":" \n "}"#, "search")?
+    bad_input(.ShowThreads, r#"{"title_has":" \t "}"#, "title_has")?
+    assert arguments(.ShowModels, "{\"search\":\" ${search} \"}")? is .Models(q) && q == search
+    assert arguments(.ShowThreads, "{\"title_has\":\" ${title} \"}")? is .Threads(t) && t.title_has == title
+    let .Halt(stop) = arguments(.HaltThread, "{\"thread_id\":\"t\",\"reason\":\"$reason\"}")? else {
+        fail FixtureError.Shape
+    }
+    assert stop.reason == .Some(reason)
+}
+
+test "22 B148 counts above the signed range clamp without wrapping page offsets" {
+    let huge = "18446744073709551615"
+    let page = arguments(.ShowProjects, "{\"cursor\":$huge,\"limit\":$huge}")?
+    let .Projects(p) = page else { fail FixtureError.Shape }
+    assert p.cursor == std.u64.MAX && p.limit == MAX_PAGE
+    assert show_projects(snapshot(), p).get("projects")?.len() == 0
+    let body = "{\"thread_id\":\"target\",\"char_limit\":$huge,\"run_cap\":$huge,\"before\":$huge}"
+    let .Thread(query) = arguments(.ShowThread, body)? else { fail FixtureError.Shape }
+    assert query.char_limit == MAX_TEXT && query.run_cap == .Some(MAX_RUNS)
+    assert query.before == .Some(std.u64.MAX)
+}

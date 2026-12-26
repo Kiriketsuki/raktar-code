@@ -1,0 +1,63 @@
+namespace raktar_tools
+
+priv const TEST_ENV: str = "garden"
+priv const PROTOCOL: str = "2026-07-28"
+priv const META: str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}"#
+priv const START: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#
+priv const BROKEN: str = "{"
+priv const UNKNOWN_NOTICE: str = r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#
+
+@derive(Copy, Show)
+priv enum FixtureError { Secret, Reply, Dispatch, Shape }
+
+priv fn sample_time(t: u64) -> raktar_tool_keys.ClockReading {
+    raktar_tool_keys.ClockReading { wall_ms: t.to_i64(), mono_ms: t }
+}
+
+priv fn issue_key(mut keys: raktar_tool_keys.CredentialStore) -> str
+    needs { std.sys.Random } fails { raktar_tool_keys.IssueError }
+{
+    keys.issue_or_reuse(TEST_ENV, "sender", "local", sample_time(0))?.credential_id
+}
+
+priv fn bearer(mut keys: raktar_tool_keys.CredentialStore, id: str) -> str fails { FixtureError } {
+    let .Some(value) = keys.injection_secret(id, sample_time(0)) else { fail .Secret }
+    "bEaReR  ${value.expose()}"
+}
+
+priv fn header(name: str, value: str) -> Header {
+    Header { name: name.clone(), value: value.clone() }
+}
+
+priv fn media() -> Vec<Header> {
+    [header("CONTENT-type", "application/json; charset=utf-8"), header("Accept", "text/event-stream, application/json")]
+}
+
+priv fn sample(mut endpoint: Endpoint, mut keys: raktar_tool_keys.CredentialStore,
+               auth: str, move request: Request) -> Action {
+    request.headers.push(header("authorization", auth))
+    let index = request.headers.len() - 1
+    defer std.text.zeroize(mut request.headers[index].value)
+    endpoint.handle(mut keys, request, TEST_ENV, sample_time(25), "opaque-id")
+}
+
+priv fn reply(move action: Action) -> Response fails { FixtureError } {
+    let .Reply(response) = move action else { fail .Reply }
+    response
+}
+
+priv fn auth_failure(response: Response, malformed: bool) {
+    let challenge = if malformed { "Bearer" } else { r#"Bearer error="invalid_token""# }
+    assert response.status == 401
+    assert response.header("WWW-Authenticate") == challenge
+    assert response.header("Cache-Control") == "no-store"
+    assert response.header("Content-Type") == "application/json"
+    assert response.body == r#"{"error":"invalid-tool-credential","message":"A valid session tool credential is required."}"#
+    assert response.warning is .Some(_)
+}
+
+priv fn rpc_failure(response: Response, status: u64, code: i32) fails { jsonrpc.Error } {
+    assert response.status == status
+    let packet = jsonrpc.parse_response(response.body)?
+    assert packet.error() is .Some(error) && error.code == code
+}

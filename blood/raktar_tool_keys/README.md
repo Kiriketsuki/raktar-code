@@ -66,6 +66,14 @@ It renews the credential even if the tool then fails.
 Keep `record` and `state` internal to the server.
 Never save a credential or log a header or injection entry.
 
+## Screen outgoing text
+
+`credential_filter()` takes a snapshot of the digests of all current records.
+Use `detects` to check a string before it can enter a reply or warning.
+The filter never exposes a secret or renews a credential.
+Keep a snapshot only for the life of the call. For a delayed reply, check a fresh snapshot too.
+The store keeps no history of removed digests.
+
 ## End access
 
 Use `revoke_thread` or `revoke_credential` to end access immediately.

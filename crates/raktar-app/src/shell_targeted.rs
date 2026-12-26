@@ -25,12 +25,6 @@ use crate::shell_types::{FileContentReply, FileDiffReply, HistoryPageResult, emi
 
 const IDENTITY_MISMATCH_MESSAGE: &str = "the server identity changed before the command ran";
 
-pub(crate) enum ExpectedIdentity {
-    #[cfg(any(test, feature = "test-support"))]
-    Any,
-    Exact(Option<String>),
-}
-
 pub(crate) enum TargetedShellCommand {
     SetThread(Option<String>),
     LookupThread {
@@ -115,9 +109,8 @@ impl<'a> TargetedShellHandle<'a> {
         }
     }
     pub(crate) fn send_action(&self, action: TargetedShellCommand) -> Result<(), ShellWorkerError> {
-        let expected_identity = ExpectedIdentity::Exact(self.expected_identity.clone());
         self.shell.send_command(ShellCommand::Targeted {
-            expected_identity,
+            expected_identity: self.expected_identity.clone(),
             action: Box::new(action),
         })
     }
@@ -324,54 +317,43 @@ fn dispatch_read_or_binding(
 }
 
 fn dispatch_file_or_binding(
-    shell: &mut LocalConnectionShell,
-    expected_identity: Option<String>,
+    sh: &mut LocalConnectionShell,
+    id: Option<String>,
     command: TargetedShellCommand,
-    calls: &mut ShellCalls,
-    events: &Sender<ShellEvent>,
+    c: &mut ShellCalls,
+    ev: &Sender<ShellEvent>,
 ) {
-    use TargetedShellCommand as T;
     match command {
-        T::ReadFile {
+        TargetedShellCommand::ReadFile {
             read_id,
             folder,
             file_path,
-        } => start_file_call(
-            shell,
-            expected_identity,
-            FileReadRequest {
+        } => {
+            let req = FileReadRequest {
                 read_id,
                 folder,
                 file_path,
-            },
-            &mut calls.file,
-            &mut calls.pending_file_reads,
-            events,
-        ),
-        T::ReadFileDiff(req) => start_file_diff_call(
-            shell,
-            expected_identity,
-            req,
-            &mut calls.diff,
-            &mut calls.pending_file_diff_reads,
-            events,
-        ),
-        T::ReadHistoryPage {
+            };
+            let pending = &mut c.pending_file_reads;
+            start_file_call(sh, id, req, &mut c.file, pending, ev);
+        }
+        TargetedShellCommand::ReadFileDiff(req) => {
+            let pending = &mut c.pending_file_diff_reads;
+            start_file_diff_call(sh, id, req, &mut c.diff, pending, ev);
+        }
+        TargetedShellCommand::ReadHistoryPage {
             request_id,
             thread_id,
             token,
-        } => start_history_page_call(
-            shell,
-            expected_identity,
-            HistoryReadRequest {
+        } => {
+            let req = HistoryReadRequest {
                 request_id,
                 thread_id,
                 token,
-            },
-            &mut calls.history,
-            &mut calls.pending_history_reads,
-            events,
-        ),
+            };
+            let pending = &mut c.pending_history_reads;
+            start_history_page_call(sh, id, req, &mut c.history, pending, ev);
+        }
         _ => {}
     }
 }

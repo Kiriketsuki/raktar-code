@@ -112,6 +112,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         .to_string_lossy()
         .into_owned();
     shell
+        .for_identity(shell.live_connection().1)
         .start_local_agent_settings_update(
             "cmd-links-settings".to_string(),
             LocalAgentSettingsUpdate {
@@ -131,6 +132,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .request_check(
             "cmd-links-check".to_string(),
             CheckRequestInput {
@@ -167,6 +169,7 @@ fn create_project_and_thread(
     model: String,
 ) {
     shell
+        .for_identity(shell.live_connection().1)
         .start_project_create(
             "cmd-links-project".to_string(),
             CreateProjectInput {
@@ -185,6 +188,7 @@ fn create_project_and_thread(
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .start_create_thread(
             "cmd-links-thread".to_string(),
             CreateThreadInput {

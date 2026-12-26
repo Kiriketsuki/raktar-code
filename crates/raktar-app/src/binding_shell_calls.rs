@@ -13,11 +13,7 @@ use crate::app_lifecycle::with_shell;
 use crate::command_runner::CommandRunner;
 use crate::shell_call_client::ShellCallClient;
 use crate::shell_connection::LocalConnectionShell;
-#[cfg(any(test, feature = "test-support"))]
-use crate::shell_runner::{ShellCommand, ShellHandle};
 use crate::shell_runner::{ShellEvent, ShellWorkerError};
-#[cfg(any(test, feature = "test-support"))]
-use crate::shell_targeted::ExpectedIdentity;
 use crate::shell_targeted::{TargetedShellCommand, TargetedShellHandle};
 
 const CLIENT_UNAVAILABLE_MESSAGE: &str = "the connection client is not running";
@@ -106,43 +102,6 @@ impl TargetedShellHandle<'_> {
             replaced_binding,
         };
         self.send_action(TargetedShellCommand::KeyboardBinding(cmd))
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl ShellHandle {
-    pub fn start_keyboard_binding_save(
-        &self,
-        command_id: String,
-        binding: BindingRule,
-        replaced_binding: Option<BindingRule>,
-    ) -> Result<(), ShellWorkerError> {
-        let cmd = BindingShellCommand::Save {
-            command_id,
-            binding,
-            replaced_binding,
-        };
-        self.send_command(ShellCommand::Targeted {
-            expected_identity: ExpectedIdentity::Any,
-            action: Box::new(TargetedShellCommand::KeyboardBinding(cmd)),
-        })
-    }
-
-    pub fn start_keyboard_binding_reset(
-        &self,
-        command_id: String,
-        default_binding: BindingRule,
-        replaced_binding: BindingRule,
-    ) -> Result<(), ShellWorkerError> {
-        let cmd = BindingShellCommand::Reset {
-            command_id,
-            default_binding,
-            replaced_binding,
-        };
-        self.send_command(ShellCommand::Targeted {
-            expected_identity: ExpectedIdentity::Any,
-            action: Box::new(TargetedShellCommand::KeyboardBinding(cmd)),
-        })
     }
 }
 

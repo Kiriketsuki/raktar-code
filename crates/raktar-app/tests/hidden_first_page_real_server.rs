@@ -119,6 +119,7 @@ impl HistoryLoadPort for SharedShell {
     fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_history_page_read(request.request_id, request.thread_id, request.token)
                 .map_err(|error| error.message().to_string())
         })
@@ -184,6 +185,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         environment_variables: Vec::new(),
     };
     shell
+        .for_identity(shell.live_connection().1)
         .start_local_agent_settings_update(CMD_SETTINGS.to_string(), update)
         .expect("start settings update");
     wait_event(shell, events, |event| {
@@ -194,6 +196,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         provider_id: Some(PROVIDER_ID.to_string()),
     };
     shell
+        .for_identity(shell.live_connection().1)
         .request_check(CMD_CHECK.to_string(), check)
         .expect("request check");
     let ShellEvent::CheckRequest {
@@ -227,6 +230,7 @@ fn create_project_and_thread(
         create_folder: true,
     };
     shell
+        .for_identity(shell.live_connection().1)
         .start_project_create(CMD_PROJECT.to_string(), project)
         .expect("create project");
     wait_event(shell, events, |event| {
@@ -244,6 +248,7 @@ fn create_project_and_thread(
         first_message: None,
     };
     shell
+        .for_identity(shell.live_connection().1)
         .start_create_thread(CMD_THREAD.to_string(), thread)
         .expect("create thread");
     wait_event(shell, events, |event| {
@@ -431,6 +436,7 @@ fn connect_and_open_thread(
 ) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread");
     });

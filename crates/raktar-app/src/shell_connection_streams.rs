@@ -21,7 +21,7 @@ impl LocalConnectionShell {
         self.drain_catalog_events(now);
         self.drain_thread_events(now);
         self.drain_lookup_events();
-        let state = self.view.state;
+        let state = self.effective_connection_state();
         if self.last_connection != state {
             self.apply_connection_state(state, now);
         }

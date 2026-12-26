@@ -5,16 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use raktar_client::ConnectionState;
-#[cfg(any(test, feature = "test-support"))]
 use raktar_client::{
-    AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    DeleteThreadInput, EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate,
-    RemoveQueuedMessageInput, RenameThreadInput, SendMessageInput, SetThreadPermissionModeInput,
-    StopThreadInput, VisitThreadInput,
-};
-use raktar_client::{
-    AnswerApprovalRequestReply, CheckRequestReply, ClientError, CreateThreadReply,
+    AnswerApprovalRequestReply, CheckRequestReply, ClientError, ConnectionState, CreateThreadReply,
     DeleteThreadReply, EditQueuedMessageReply, EmergencyStopInput as EventEmergencyStopInput,
     EmergencyStopReply, LocalAgentSettingsReply, RemoveQueuedMessageReply, RenameThreadReply,
     SendMessageReply, ServerSettingsResetReply, SetThreadPermissionModeReply, StopThreadReply,
@@ -27,8 +19,6 @@ use crate::environment_data::EnvironmentViewData;
 use crate::launcher::MigrationReport;
 use crate::promoting_draft_recovery::PromotingAnswer;
 use crate::route_view::{CatalogData, ThreadData};
-#[cfg(any(test, feature = "test-support"))]
-use crate::shell_call_helpers::FileDiffReadRequest;
 use crate::shell_call_helpers::{
     ShellCalls, fail_pending_file_diff_reads, fail_pending_file_reads, fail_pending_history_reads,
     poll_calls,
@@ -36,7 +26,7 @@ use crate::shell_call_helpers::{
 use crate::shell_connection::{LocalConnectionShell, ShellConnectionError};
 pub use crate::shell_targeted::TargetedShellHandle;
 use crate::shell_targeted::{
-    ExpectedIdentity, TargetedShellCommand, dispatch_targeted_command, reject_targeted_command,
+    TargetedShellCommand, dispatch_targeted_command, reject_targeted_command,
 };
 pub use crate::shell_types::{
     FileContentReply, FileDiffReply, HistoryPageResult, ShellSnapshot, ShellWorkerError,
@@ -165,7 +155,7 @@ pub(crate) enum ShellCommand {
     Retry,
     Quit,
     Targeted {
-        expected_identity: ExpectedIdentity,
+        expected_identity: Option<String>,
         action: Box<TargetedShellCommand>,
     },
 }
@@ -176,7 +166,6 @@ type LiveConnectionState = Arc<Mutex<(ConnectionState, Option<String>)>>;
 pub struct ShellHandle {
     commands: Sender<ShellCommand>,
     events: Receiver<ShellEvent>,
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     live_state: LiveConnectionState,
     join: Option<JoinHandle<()>>,
     quit_sent: bool,
@@ -205,7 +194,6 @@ impl ShellHandle {
     }
 
     /// Return the latest worker connection state and identity without draining events.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn live_connection(&self) -> (ConnectionState, Option<String>) {
         self.live_state
             .lock()
@@ -235,220 +223,6 @@ impl ShellHandle {
     /// Return a handle that checks one expected environment identity before sending.
     pub fn for_identity(&self, expected_identity: Option<String>) -> TargetedShellHandle<'_> {
         TargetedShellHandle::new(self, expected_identity)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn send_any(&self, action: TargetedShellCommand) -> Result<(), ShellWorkerError> {
-        self.send_command(ShellCommand::Targeted {
-            expected_identity: ExpectedIdentity::Any,
-            action: Box::new(action),
-        })
-    }
-
-    /// Ask the worker to open one thread subscription or close the open one.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_thread(&self, thread_id: Option<String>) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::SetThread(thread_id))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_project_create(
-        &self,
-        command_id: String,
-        input: CreateProjectInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::CreateProject(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_approval_answer(
-        &self,
-        command_id: String,
-        input: AnswerApprovalRequestInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::AnswerApproval(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_send_message(
-        &self,
-        command_id: String,
-        input: SendMessageInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::SendMessage(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_create_thread(
-        &self,
-        command_id: String,
-        input: CreateThreadInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::CreateThread(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn lookup_thread(
-        &self,
-        thread_id: String,
-        first_message_id: Option<String>,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::LookupThread {
-            thread_id,
-            first_message_id,
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_thread_visit(
-        &self,
-        command_id: String,
-        input: VisitThreadInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::VisitThread(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_local_agent_settings_update(
-        &self,
-        command_id: String,
-        input: LocalAgentSettingsUpdate,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::UpdateLocalAgentSettings(
-            command_id, input,
-        ))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_server_settings_reset(&self, command_id: String) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::ResetServerSettings(command_id))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn request_check(
-        &self,
-        command_id: String,
-        input: CheckRequestInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::CheckRequest(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_set_thread_permission_mode(
-        &self,
-        command_id: String,
-        input: SetThreadPermissionModeInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::SetThreadPermissionMode(
-            command_id, input,
-        ))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_edit_queued_message(
-        &self,
-        command_id: String,
-        attempt_id: u64,
-        input: EditQueuedMessageInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::EditQueuedMessage(
-            command_id, attempt_id, input,
-        ))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_remove_queued_message(
-        &self,
-        command_id: String,
-        input: RemoveQueuedMessageInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::RemoveQueuedMessage(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_stop_thread(
-        &self,
-        command_id: String,
-        input: StopThreadInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::StopThread(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_rename_thread(
-        &self,
-        command_id: String,
-        input: RenameThreadInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::RenameThread(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_delete_thread(
-        &self,
-        command_id: String,
-        input: DeleteThreadInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::DeleteThread(command_id, input))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_emergency_stop(
-        &self,
-        command_id: String,
-        input: EmergencyStopInput,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::EmergencyStop(command_id, input))
-    }
-
-    /// Start one File content read without blocking the worker loop.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_file_content_read(
-        &self,
-        read_id: u64,
-        folder: String,
-        file_path: String,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::ReadFile {
-            read_id,
-            folder,
-            file_path,
-        })
-    }
-
-    /// Start one File diff read without blocking the worker loop.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_file_diff_read(
-        &self,
-        read_id: u64,
-        folder: String,
-        file_path: String,
-        previous_path: Option<String>,
-        ignore_white_space: bool,
-    ) -> Result<(), ShellWorkerError> {
-        let req = FileDiffReadRequest {
-            read_id,
-            folder,
-            file_path,
-            previous_path,
-            ignore_white_space,
-        };
-        self.send_any(TargetedShellCommand::ReadFileDiff(req))
-    }
-
-    /// Start one thread history page read without blocking the worker loop.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_history_page_read(
-        &self,
-        request_id: u64,
-        thread_id: String,
-        token: String,
-    ) -> Result<(), ShellWorkerError> {
-        self.send_any(TargetedShellCommand::ReadHistoryPage {
-            request_id,
-            thread_id,
-            token,
-        })
     }
 
     pub(crate) fn send_command(&self, command: ShellCommand) -> Result<(), ShellWorkerError> {
@@ -621,7 +395,7 @@ fn handle_shell_command(
 fn handle_targeted_command(
     shell: &mut LocalConnectionShell,
     origin: Instant,
-    expected_identity: ExpectedIdentity,
+    expected_identity: Option<String>,
     action: TargetedShellCommand,
     last_snapshot: &mut ShellSnapshot,
     calls: &mut ShellCalls,
@@ -630,20 +404,13 @@ fn handle_targeted_command(
     if !step_shell(shell, origin, last_snapshot, calls, events) {
         return false;
     }
-    let client_identity = match expected_identity {
-        #[cfg(any(test, feature = "test-support"))]
-        ExpectedIdentity::Any => None,
-        ExpectedIdentity::Exact(expected) => {
-            if !matches!(action, TargetedShellCommand::SetThread(None))
-                && !shell.identity_matches(expected.as_deref())
-            {
-                reject_targeted_command(expected, action, events);
-                return true;
-            }
-            expected
-        }
-    };
-    dispatch_targeted_command(shell, client_identity, action, calls, events);
+    if !matches!(action, TargetedShellCommand::SetThread(None))
+        && !shell.identity_matches(expected_identity.as_deref())
+    {
+        reject_targeted_command(expected_identity, action, events);
+        return true;
+    }
+    dispatch_targeted_command(shell, expected_identity, action, calls, events);
     true
 }
 

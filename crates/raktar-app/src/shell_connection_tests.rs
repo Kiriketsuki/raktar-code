@@ -293,3 +293,61 @@ fn case4_no_thread_subscription_or_lookup_while_disconnected() {
     shell.set_thread(Some("t1".to_string()));
     assert!(shell.thread_subscription.is_none());
 }
+
+fn shutdown_test_client(shell: &mut LocalConnectionShell) {
+    shell.thread_subscription = None;
+    shell.catalog_subscription = None;
+    if let Some(client) = shell.client.take() {
+        let owned = Arc::try_unwrap(client).ok().expect("sole client");
+        owned.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn set_thread_during_pending_address_confirmation_resumes_on_batched_reconnect() {
+    let listener_a = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a");
+    let listener_b = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind b");
+    let base_a = format!("http://{}", listener_a.local_addr().expect("addr a"));
+    let base_b = format!("http://{}", listener_b.local_addr().expect("addr b"));
+    let mut shell = test_shell();
+    shell.start_client(&base_a).expect("start client");
+    let tx = seed_old_identity(&mut shell);
+    shell.forwarded_ready = true;
+    shell.forwarded_address = Some(base_a.clone());
+    shell.last_connected_address = Some(base_a);
+    shell.set_thread(None);
+    let _ = shell.take_stream_notices();
+
+    shell.forward_ready(&base_b).expect("forward ready b");
+    assert_eq!(shell.last_connection, ConnectionState::Connecting);
+    assert_eq!(
+        shell.effective_connection_state(),
+        ConnectionState::Connecting
+    );
+    shell.set_thread(Some("t1".to_string()));
+    assert!(shell.thread_subscription.is_none());
+    assert_eq!(
+        shell.last_thread.as_ref().expect("held").phase,
+        ThreadPhase::Held
+    );
+    for state in [ConnectionState::Connecting, ConnectionState::Connected] {
+        let update = ConnectionUpdate {
+            state,
+            failure: None,
+            retry_delay: None,
+            identity: Some("env-a".to_string()),
+            address_generation: 1,
+        };
+        tx.send(update).expect("send batched update");
+    }
+    shell.poll_updates();
+    shell.poll_streams(Instant::now());
+    assert!(!shell.pending_address_confirmation);
+    assert_eq!(shell.last_connection, ConnectionState::Connected);
+    assert!(shell.thread_subscription.is_some());
+    assert_eq!(
+        shell.last_thread.as_ref().expect("resumed").phase,
+        ThreadPhase::Synchronizing
+    );
+    shutdown_test_client(&mut shell);
+}

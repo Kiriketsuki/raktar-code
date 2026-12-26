@@ -646,6 +646,7 @@ fn register_real_project(handle: &ShellHandle, repo: &Path) {
         create_folder: false,
     };
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create("cmd-project".to_string(), project)
         .expect("start project create");
     wait_shell_event(handle, |event| {
@@ -663,6 +664,7 @@ fn register_real_project(handle: &ShellHandle, repo: &Path) {
         first_message: None,
     };
     handle
+        .for_identity(handle.live_connection().1)
         .start_create_thread("cmd-thread".to_string(), thread)
         .expect("start create thread");
     wait_shell_event(handle, |event| {

@@ -315,6 +315,7 @@ impl ConnectionLoop {
             Arc::clone(&self.kept_identity),
             self.attempt_timing,
         ));
+        self.publish_signal(None, Some(None));
     }
 
     fn on_server_ready(&mut self, ready: bool) {
@@ -348,10 +349,10 @@ impl ConnectionLoop {
             .supervisor
             .clone()
             .on_address_change_with_generation(address_generation);
+        self.publish_signal(Some(address_generation), Some(None));
         if self.server_ready {
             self.start_attempt();
         }
-        self.publish_signal(Some(address_generation), Some(None));
         self.publish();
     }
 

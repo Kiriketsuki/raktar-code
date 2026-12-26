@@ -557,3 +557,39 @@ fn check_2_same_identity_new_address_delivers_repeated_send_once() {
     assert_eq!(count_thread_messages(&client, "thread-1", REPEATED_TEXT), 1);
     client.shutdown().expect("shutdown");
 }
+
+#[test]
+fn retry_clears_attempt_failure_so_command_waits_for_new_attempt() {
+    let server_a = ScriptedServer::new(ENV_A, TOKEN_A, PASS_A);
+    let base_a = spawn_steady_server(Arc::clone(&server_a));
+    let (base_b, enter_rx, gate_tx, b_commands) =
+        common::spawn_gated_retry_server(ENV_A, TOKEN_B, PASS_B);
+    let (client, updates) = start_client(base_a);
+    let client = Arc::new(client);
+    wait_connected(&updates);
+    client.set_server_ready_at(&base_b).expect("switch to b");
+    common::wait_state(&updates, ConnectionState::Reconnecting);
+    client.retry().expect("retry");
+    let bound = client.for_identity(ENV_A);
+    block_on(async {
+        let cmd = bound.command("cmd-retry", CREATE_THREAD, json!({"thread_id": THREAD_ID}));
+        tokio::pin!(cmd);
+        tokio::task::spawn_blocking(move || enter_rx.recv_timeout(WAIT).expect("retry card"))
+            .await
+            .expect("join retry wait");
+        let held = tokio::time::timeout(WAIT_BEFORE_SWITCH, &mut cmd).await;
+        assert!(held.is_err(), "command must wait during retry attempt");
+        let _ = gate_tx.send(());
+        cmd.await.expect("command succeeds after retry");
+    });
+    assert_eq!(
+        *b_commands.lock().expect("commands"),
+        vec![CREATE_THREAD.to_string()]
+    );
+    drop(bound);
+    Arc::try_unwrap(client)
+        .ok()
+        .expect("sole owner")
+        .shutdown()
+        .expect("shutdown");
+}

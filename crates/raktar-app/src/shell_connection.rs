@@ -410,6 +410,21 @@ impl LocalConnectionShell {
         self.forward_ready(&address)
     }
 
+    pub(super) fn effective_connection_state(&self) -> ConnectionState {
+        if self.pending_address_confirmation && self.view.state == ConnectionState::Connected {
+            ConnectionState::Connecting
+        } else {
+            self.view.state
+        }
+    }
+
+    pub(super) fn enter_pending_address_confirmation(&mut self) {
+        self.pending_address_confirmation = true;
+        if self.last_connection == ConnectionState::Connected {
+            self.apply_connection_state(ConnectionState::Connecting, Instant::now());
+        }
+    }
+
     fn forward_ready(&mut self, address: &str) -> Result<(), ShellConnectionError> {
         if self.view.startup_notice.is_some() {
             self.view = self.view.clone().apply_readiness(true);
@@ -424,14 +439,14 @@ impl LocalConnectionShell {
                 .is_some_and(|old| old != address);
             if address_changed {
                 self.poll_updates();
-                self.pending_address_confirmation = true;
+                self.enter_pending_address_confirmation();
             }
             if let Some(client) = self.client.as_ref() {
                 client.set_server_ready_at(address)?;
                 let next_generation = client.address_generation();
                 if next_generation > self.expected_address_generation || address_changed {
                     self.expected_address_generation = next_generation;
-                    self.pending_address_confirmation = true;
+                    self.enter_pending_address_confirmation();
                 }
             }
             self.forwarded_ready = true;

@@ -13,7 +13,6 @@ use crate::shell_runner::{ShellEvent, ShellHandle};
 use crate::shell_targeted::TargetedShellHandle;
 
 /// Return the live connection state and identity without draining shell events.
-#[cfg(any(test, feature = "test-support"))]
 pub fn shell_live_connection(cx: &App) -> Option<(raktar_client::ConnectionState, Option<String>)> {
     let runtime = cx.try_global::<AppRuntime>()?;
     runtime.shell.as_ref().map(ShellHandle::live_connection)

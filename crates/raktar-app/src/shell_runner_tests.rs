@@ -172,7 +172,7 @@ fn case2_targeted_command_reads_updates_and_rejects_mismatched_identity() {
     actions.push(TargetedShellCommand::SetThread(None));
     for action in actions {
         let cmd = ShellCommand::Targeted {
-            expected_identity: ExpectedIdentity::Exact(Some("env-a".to_string())),
+            expected_identity: Some("env-a".to_string()),
             action: Box::new(action),
         };
         assert!(handle_shell_command(

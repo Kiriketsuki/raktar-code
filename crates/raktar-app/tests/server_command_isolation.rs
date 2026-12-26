@@ -19,7 +19,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, px, size};
@@ -39,6 +39,7 @@ use raktar_app::{
     main_window::shell_live_connection,
     route_view::Route,
     send_machine::SendState,
+    shell_connection::{LocalConnectionShell, StreamNotice},
     shell_runner::{ShellEvent, ShellHandle},
     storage::{FileStateStore, LocalStateStore},
     thread_rename_model::RenameTarget,
@@ -56,6 +57,8 @@ const WAIT_HOLD_CHECK: Duration = Duration::from_millis(150);
 const DRAFT_ID_A: &str = "draft-case-1";
 const DUP_MSG_TEXT: &str = "Delivered once at new address";
 const SAME_DRAFT_TEXT: &str = "Draft delivered once at new address";
+const BATCH_RESUME_LIMIT: Duration = Duration::from_secs(10);
+const BATCH_QUEUE_SETTLE: Duration = Duration::from_millis(50);
 
 macro_rules! check_mismatch {
     ($events:expr, $var:ident, $id:expr) => {{
@@ -281,9 +284,15 @@ fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
     let shell = spawn_shell_from_launcher(launcher);
     servers.bind_relay();
     wait_shell_connected(&shell, &servers.env_a, "connected A");
-    shell.set_thread(Some(THREAD_ID.into())).expect("open A");
+    shell
+        .for_identity(Some(servers.env_a.clone()))
+        .set_thread(Some(THREAD_ID.into()))
+        .expect("open A");
     wait_thread_phase(&shell, &servers.env_a, ThreadPhase::Live, "thread A live");
-    shell.set_thread(None).expect("close A");
+    shell
+        .for_identity(Some(servers.env_a.clone()))
+        .set_thread(None)
+        .expect("close A");
     let _ = wait_shell_event(&shell, "closed", |e| matches!(e, ShellEvent::Thread(None)));
 
     servers.server_a = None;
@@ -292,7 +301,10 @@ fn case4_no_thread_subscription_during_disconnect_across_identity_switch() {
         "disconnected",
         |e| matches!(e, ShellEvent::Snapshot(s) if s.view.state != ConnectionState::Connected),
     );
-    shell.set_thread(Some(THREAD_ID.into())).expect("reopen");
+    shell
+        .for_identity(Some(servers.env_a.clone()))
+        .set_thread(Some(THREAD_ID.into()))
+        .expect("reopen");
     let env_a = servers.env_a.clone();
     let held_events = wait_shell_event(&shell, "held A cache", |e| {
         matches!(
@@ -416,6 +428,7 @@ fn check2_same_identity_new_address_keeps_cache_and_delivers_send_once() {
     let mut relay = SwitchRelay::bind_first(sh.path(), pa);
     wait_shell_connected(&shell, &env_a, "connected port A");
     shell
+        .for_identity(Some(env_a.clone()))
         .set_thread(Some(THREAD_ID.into()))
         .expect("set thread");
     wait_thread_phase(&shell, &env_a, ThreadPhase::Live, "thread live port A");
@@ -438,4 +451,123 @@ fn check2_same_identity_new_address_keeps_cache_and_delivers_send_once() {
     wait_repeated_pair(&shell);
     assert_same_identity_server_state(&s2.base_url(), secret);
     shell.shutdown().expect("shutdown shell");
+}
+
+fn step_direct_until(
+    shell: &mut LocalConnectionShell,
+    origin: Instant,
+    limit: Duration,
+    label: &str,
+    mut hit: impl FnMut(&LocalConnectionShell, &StreamNotice) -> bool,
+) -> Vec<StreamNotice> {
+    let deadline = Instant::now() + limit;
+    let mut all = Vec::new();
+    loop {
+        shell.step(origin.elapsed()).expect("step direct shell");
+        let batch = shell.take_stream_notices();
+        let found = batch.iter().any(|notice| hit(shell, notice));
+        all.extend(batch);
+        if found {
+            return all;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_direct_address_change(
+    shell: &mut LocalConnectionShell,
+    origin: Instant,
+    old_addr: Option<&str>,
+) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        shell.step(origin.elapsed()).expect("step switch");
+        let addr = shell.launcher().local_address();
+        if addr.is_some() && addr != old_addr && shell.launcher().readiness_report().is_some() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out for new address");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn setup_direct_shell(
+    sh: &std::path::Path,
+    pa: u16,
+    env_a: &str,
+    launcher: raktar_app::launcher::LocalServerLauncher,
+) -> (LocalConnectionShell, SwitchRelay, Instant) {
+    let origin = Instant::now();
+    let mut shell = LocalConnectionShell::new(launcher);
+    shell.start(Duration::ZERO).expect("start direct shell");
+    let relay = SwitchRelay::bind_first(sh, pa);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while shell.view().state != ConnectionState::Connected
+        || shell.view().identity.as_deref() != Some(env_a)
+    {
+        shell.step(origin.elapsed()).expect("step connect");
+        assert!(Instant::now() < deadline, "timed out connecting A");
+        thread::sleep(Duration::from_millis(10));
+    }
+    shell.set_thread(Some(THREAD_ID.into()));
+    step_direct_until(
+        &mut shell,
+        origin,
+        WAIT_LIMIT,
+        "live A",
+        |_, n| matches!(n, StreamNotice::Thread(Some(d)) if d.phase == ThreadPhase::Live),
+    );
+    shell.set_thread(None);
+    step_direct_until(&mut shell, origin, WAIT_LIMIT, "closed A", |_, n| {
+        matches!(n, StreamNotice::Thread(None))
+    });
+    (shell, relay, origin)
+}
+
+#[test]
+fn same_identity_set_thread_during_unconfirmed_address_resumes_from_batched_updates() {
+    let _guard = lock_tests();
+    let sh = composer::TempDir::new("iso-batch-sh");
+    let (pa, launcher) = (free_port(), create_switch_launcher(sh.path()));
+    let (pb, secret) = (distinct_port(pa), launcher.startup_secret());
+    let (home, _ws, s1, env_a) = seed_pair(
+        "iso-batch",
+        "1",
+        pa,
+        &secret,
+        TITLE_A,
+        (MSG_ID_A, ROW_TEXT_A),
+    );
+    let (mut shell, mut relay, origin) = setup_direct_shell(sh.path(), pa, &env_a, launcher);
+    let old_addr = shell.launcher().local_address().map(str::to_string);
+    drop(s1);
+    let _s2 = RealServer::start(home.path(), pb, &secret);
+    let spy = WsSpy::start(pb);
+    let spy_port = spy.port();
+    thread::scope(|scope| {
+        let sw = scope.spawn(|| relay.switch_to(spy_port));
+        wait_direct_address_change(&mut shell, origin, old_addr.as_deref());
+        sw.join().expect("switch relay");
+    });
+    let _ = shell.take_stream_notices();
+    shell.set_thread(Some(THREAD_ID.into()));
+    let notices = shell.take_stream_notices();
+    assert_eq!(spy.thread_subscribes(), 0);
+    assert!(notices.iter().all(|n| {
+        !matches!(n, StreamNotice::Thread(Some(d)) if d.phase == ThreadPhase::Synchronizing)
+    }));
+    poll_until("env unsubscribe on spy", || {
+        (spy.env_unsubscribes() >= 1).then_some(())
+    });
+    thread::sleep(BATCH_QUEUE_SETTLE);
+    step_direct_until(
+        &mut shell,
+        origin,
+        BATCH_RESUME_LIMIT,
+        "live B",
+        |_, n| matches!(n, StreamNotice::Thread(Some(d)) if d.phase == ThreadPhase::Live),
+    );
+    assert_eq!(spy.thread_subscribes(), 1);
+    shell.quit(origin.elapsed()).expect("quit direct shell");
 }

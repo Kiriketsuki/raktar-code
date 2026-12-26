@@ -1,0 +1,166 @@
+namespace raktar_provider_acp
+
+pub const MAX_TOOL_PATHS: u64 = 256
+
+pub struct Location {
+    pub path: str,
+    pub line: Option<u64>,
+    pub meta: Option<str>,
+}
+
+pub enum ToolContent {
+    Content { block: ContentBlock, meta: Option<str> },
+    Diff { path: str, old_text: Option<str>, new_text: str, meta: Option<str> },
+    Terminal { id: str, meta: Option<str> },
+    Unknown { kind: str, raw: str },
+}
+
+pub struct ToolCall {
+    pub id: str,
+    pub title: std.FieldPatch<str>,
+    pub kind: std.FieldPatch<str>,
+    pub name: Option<str>,
+    pub status: Option<str>,
+    pub raw_input: Option<str> = .None,
+    pub raw_output: Option<str>,
+    pub meta: Option<str>,
+    pub locations: Option<Vec<Location>> = .None,
+    pub content: Option<Vec<ToolContent>> = .None,
+    pub invalid_kind: bool = false,
+    pub path_count: u64 = 0,
+    pub paths_unknown: bool = false,
+    pub malformed: bool = false,
+}
+
+// A provider still has to check the paths on its host and combine earlier updates.
+priv fn note_path(mut call: ToolCall, path: str) {
+    call.path_count += 1
+    if call.path_count > MAX_TOOL_PATHS || trimmed(path).is_empty() || path.contains("\0") {
+        call.paths_unknown = true
+    }
+}
+
+priv fn read_input(node: std.json.DocNode, mut call: ToolCall) {
+    let .Some(input) = field(node, "rawInput") else { return }
+    if input.is_object() {
+        if input.len() == 0 { return }
+        for key in ["path", "filePath", "file_path"] {
+            let .Some(value) = field(input, key) else { continue }
+            if value.as_str() is .Some(path) { note_path(mut call, path) }
+            else { call.paths_unknown = true }
+        }
+    }
+    call.raw_input = .Some(input.encode())
+}
+
+priv fn read_location(node: std.json.DocNode) -> Location fails { ProtocolError } {
+    if !valid_meta(node) { fail ProtocolError.InvalidReply }
+    let line: Option<u64> = .None
+    if field(node, "line") is .Some(number) {
+        line = number.as_u64()
+        if line is .None { fail ProtocolError.InvalidReply }
+    }
+    Location { path: require_text(node, "path")?, line, meta: raw_field(node, "_meta") }
+}
+
+priv fn read_entry(node: std.json.DocNode) -> ToolContent fails { ProtocolError } {
+    if !valid_meta(node) { fail ProtocolError.InvalidReply }
+    let kind = require_text(node, "type")?
+    let meta = raw_field(node, "_meta")
+    match kind {
+        "content" => {
+            let .Some(block) = field(node, "content") else { fail ProtocolError.InvalidReply }
+            .Content { block: content_block(block, false)?, meta: move meta }
+        },
+        "diff" => {
+            if field(node, "changes") is .Some(changes) && changes.is_array() {
+                return .Unknown { kind: "diff", raw: node.encode() }
+            }
+            .Diff {
+                path: require_text(node, "path")?,
+                old_text: optional_text(node, "oldText")?,
+                new_text: require_text(node, "newText")?,
+                meta: move meta,
+            }
+        },
+        "terminal" => .Terminal { id: require_text(node, "terminalId")?, meta: move meta },
+        _ => .Unknown { kind: move kind, raw: node.encode() },
+    }
+}
+
+priv fn read_locations(node: std.json.DocNode, mut call: ToolCall) {
+    let .Some(list) = field(node, "locations") else { return }
+    if !list.is_array() {
+        call.malformed = true
+        return
+    }
+    let locations: Vec<Location> = []
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let .Ok(location) = try read_location(item) else {
+            call.malformed = true
+            continue
+        }
+        note_path(mut call, location.path)
+        locations.push(move location)
+    }
+    call.locations = .Some(move locations)
+}
+
+priv fn read_content(node: std.json.DocNode, mut call: ToolCall) {
+    let .Some(list) = field(node, "content") else { return }
+    if !list.is_array() {
+        call.malformed = true
+        return
+    }
+    let entries: Vec<ToolContent> = []
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let .Ok(entry) = try read_entry(item) else {
+            call.malformed = true
+            continue
+        }
+        if entry is .Terminal { .. } | .Unknown { .. } { call.paths_unknown = true }
+        if entry is .Diff { path, .. } {
+            note_path(mut call, path)
+            if field(item, "changes") is .Some(_) { call.paths_unknown = true }
+        }
+        entries.push(move entry)
+    }
+    call.content = .Some(move entries)
+}
+
+priv fn patch_text(node: std.json.DocNode, key: str, request: bool) -> std.FieldPatch<str> {
+    let .Some(value) = node.get(key) else { return .Unchanged }
+    let .Some(text) = value.as_str() else {
+        if value.is_null() && request { return .Unchanged }
+        return .Clear
+    }
+    if trimmed(text).is_empty() {
+        if request && key == "title" { return .Clear }
+        return .Unchanged
+    }
+    if key == "kind" { .Set { value: trimmed(text).to_owned() } } else { .Set { value: move text } }
+}
+
+priv fn read_tool(node: std.json.DocNode, move id: str, request: bool) -> ToolCall {
+    let invalid_kind = bad_text(node, "kind")
+    let malformed = invalid_kind || !valid_meta(node) || bad_text(node, "title") ||
+        bad_text(node, "name") || bad_text(node, "status")
+    let call = ToolCall {
+        id: move id,
+        title: patch_text(node, "title", request),
+        kind: patch_text(node, "kind", request),
+        name: text_field(node, "name"),
+        status: text_field(node, "status"),
+        raw_output: raw_field(node, "rawOutput"),
+        meta: if valid_meta(node) { raw_field(node, "_meta") } else { .None },
+        invalid_kind,
+        malformed,
+    }
+    read_locations(node, mut call)
+    read_content(node, mut call)
+    read_input(node, mut call)
+    call.paths_unknown = call.paths_unknown || call.malformed
+    call
+}

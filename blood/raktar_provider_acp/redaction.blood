@@ -1,0 +1,150 @@
+namespace raktar_provider_acp
+
+priv const REDACTED: str = "[redacted]"
+priv const MESSAGE_UNITS: u64 = 4_096
+
+pub fn clean_message(message: str, credential: str) -> str {
+    let input = if credential.is_empty() { message.clone() } else { message.replace(credential, REDACTED) }
+    let text = clean_controls(input)
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        if word_byte(text.byte(at)) {
+            at = clean_word(text, at, mut out)
+        } else {
+            let next = at + std.text.scalar_len(text.byte(at))
+            out.push(text[at..next])
+            at = next
+        }
+    }
+    if trimmed(out).is_empty() { return "The turn failed." }
+    limit_message(move out)
+}
+
+priv fn clean_controls(input: str) -> str {
+    let text = ""
+    for ch in input.chars() {
+        if (ch < 32 && ch != '\t' && ch != '\r' && ch != '\n') || (ch >= 127 && ch <= 159) {
+            text.push(" ")
+        } else {
+            text.push_char(ch)
+        }
+    }
+    text
+}
+
+priv fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '-'
+}
+
+priv fn secret_field(word: str) -> bool {
+    let name = word.replace("_", "").replace("-", "")
+    for key in ["token", "apikey", "authorization", "credential", "password", "secret"] {
+        if name.contains(key) { return true }
+    }
+    false
+}
+
+priv fn whitespace_end(text: str, start: u64) -> u64 {
+    text.skip_bytes(start) { b => std.text.is_ascii_space(b) }
+}
+
+priv fn value_start(text: str, end: u64) -> Option<u64> {
+    let at = end
+    if at < text.len() && (text.byte(at) == '"' || text.byte(at) == '\'') { at += 1 }
+    at = whitespace_end(text, at)
+    if at >= text.len() || (text.byte(at) != ':' && text.byte(at) != '=') { return .None }
+    .Some(whitespace_end(text, at + 1))
+}
+
+priv fn token_end(text: str, start: u64) -> u64 {
+    if start == text.len() { return start }
+    let quote = text.byte(start)
+    if quote == '"' || quote == '\'' {
+        let at = start + 1
+        while at < text.len() {
+            if text.byte(at) == quote { return at + 1 }
+            if text.byte(at) == '\\' && at + 1 < text.len() { at += 1 }
+            at += 1
+        }
+        return at
+    }
+    text.skip_bytes(start) { b => !std.text.is_ascii_space(b) && b != ',' && b != '}' && b != '"' && b != '\'' }
+}
+
+priv fn value_end(text: str, start: u64) -> u64 {
+    let end = token_end(text, start)
+    let first: view str = text[start..end]
+    if first.eq_ignore_ascii_case("bearer") || first.eq_ignore_ascii_case("basic") {
+        return token_end(text, whitespace_end(text, end))
+    }
+    end
+}
+
+priv fn follows_api(text: str, start: u64) -> bool {
+    let end = text.rskip_bytes(start) { b => std.text.is_ascii_space(b) }
+    if end < 3 || !text.is_char_boundary(end - 3) { return false }
+    text[end - 3..end].eq_ignore_ascii_case("api")
+}
+
+priv fn clean_word(text: str, start: u64, mut out: str) -> u64 {
+    let end = text.skip_bytes(start) { b => word_byte(b) }
+    let original: view str = text[start..end]
+    let word = original.to_owned().ascii_lower_str()
+    let rest: view str = text[end..]
+    if (word == "http" || word == "https") && rest.starts_with("://") {
+        let finish = text.skip_bytes(end) { b => !std.text.is_ascii_space(b) && b != '"' && b != '\'' }
+        out.push(public_url(text[start..finish]))
+        return finish
+    }
+    if word.starts_with("sk-") {
+        out.push(REDACTED)
+        return value_end(text, start)
+    }
+    let scheme = word == "bearer" || word == "basic"
+    if scheme && end < text.len() && std.text.is_ascii_space(text.byte(end)) {
+        let value = whitespace_end(text, end)
+        out.push(text[start..value])
+        out.push(REDACTED)
+        return value_end(text, value)
+    }
+    if scheme || secret_field(word) || (word == "key" && follows_api(text, start)) {
+        if value_start(text, end) is .Some(value) {
+            out.push(text[start..value])
+            out.push(REDACTED)
+            return value_end(text, value)
+        }
+    }
+    out.push(text[start..end])
+    end
+}
+
+priv fn public_url(input: str) -> str {
+    let url = try { std.url.parse(input)? } catch { std.Malformed {} => return REDACTED }
+    if url.host.is_empty() || url.path.contains("sk-") { return REDACTED }
+    let public = url.origin()
+    public.push(url.path)
+    public
+}
+
+priv fn limit_message(move text: str) -> str {
+    if text.len() <= MESSAGE_UNITS { return text }
+    let at: u64 = 0
+    let units: u64 = 0
+    let cut: u64 = 0
+    while at < text.len() {
+        let end = text.next_grapheme(at)
+        while at < end {
+            let width = std.text.scalar_len(text.byte(at))
+            units += if width == 4 { 2 } else { 1 }
+            at += width
+        }
+        if units > MESSAGE_UNITS {
+            let short = text[..cut].clone()
+            short.push("…")
+            return short
+        }
+        if units < MESSAGE_UNITS { cut = at }
+    }
+    text
+}

@@ -1,0 +1,102 @@
+namespace raktar_provider_acp
+
+pub const MAX_LINE_BYTES: u64 = 16_777_216
+// Peers that use doubles must see a different value for each request.
+priv const MAX_REQUEST_ID: i64 = 9_007_199_254_740_991
+
+@derive(Copy)
+pub struct RequestIds {
+    priv next_id: i64,
+}
+
+pub fn RequestIds.new() -> RequestIds { RequestIds { next_id: 1 } }
+
+pub fn RequestIds.next(mut ids: RequestIds) -> jsonrpc.Id fails { ProtocolError } {
+    if ids.next_id > MAX_REQUEST_ID { fail ProtocolError.IdExhausted }
+    let id = ids.next_id
+    ids.next_id += 1
+    jsonrpc.Id.int(id)
+}
+
+pub enum Frame {
+    Request { request: jsonrpc.Request },
+    Notification { notification: jsonrpc.Notification },
+    Result { id: jsonrpc.Id, raw: str },
+    Error { id: jsonrpc.Id, error: AgentError },
+    Malformed { code: i32 },
+    LineLimit,
+    Closed,
+}
+
+pub struct FrameDecoder {
+    priv line: std.bytes.Bytes,
+    priv closed: bool = false,
+}
+
+pub fn FrameDecoder.new() -> FrameDecoder {
+    FrameDecoder { line: std.bytes.Bytes.new() }
+}
+
+pub fn FrameDecoder.feed(mut reader: FrameDecoder, chunk: [u8]) -> Vec<Frame> {
+    reader.feed_with_credential(chunk, "")
+}
+
+pub fn FrameDecoder.feed_with_credential(mut reader: FrameDecoder, chunk: [u8], credential: str) -> Vec<Frame> {
+    if reader.closed { return [.Closed] }
+    let frames: Vec<Frame> = []
+    let start: u64 = 0
+    while start < chunk.len() {
+        // Only a possible CR and its LF can follow the last allowed byte.
+        let bound = MAX_LINE_BYTES + 2 - reader.line.len()
+        let stop = if chunk.len() - start < bound { chunk.len() } else { start + bound }
+        let end = std.bytes.find_byte(chunk, start, stop, '\n')
+        let part = chunk[start..end]
+        if line_length(reader.line, part) > MAX_LINE_BYTES {
+            reader.finish()
+            frames.push(.LineLimit)
+            break
+        }
+        if end == stop {
+            reader.line.push_bytes(part)
+            break
+        }
+        if reader.line.len() == 0 {
+            frames.push(parse_frame(part, credential))
+        } else {
+            reader.line.push_bytes(part)
+            frames.push(parse_frame(reader.line, credential))
+            reader.line.clear()
+        }
+        start = end + 1
+    }
+    frames
+}
+
+// Complete lines leave through feed. EOF can only discard an unfinished line.
+pub fn FrameDecoder.finish(mut reader: FrameDecoder) -> u64 {
+    let dropped = reader.line.len()
+    reader.line = std.bytes.Bytes.new()
+    reader.closed = true
+    dropped
+}
+
+priv fn line_length(prefix: [u8], part: [u8]) -> u64 {
+    let length = prefix.len() + part.len()
+    let tail = if part.len() == 0 { prefix } else { part }
+    if length > 0 && tail[tail.len() - 1] == '\r' { length - 1 } else { length }
+}
+
+priv fn parse_frame(bytes: [u8], credential: str) -> Frame {
+    let size = line_length([], bytes)
+    let message = try { jsonrpc.parse_message_bytes(bytes[..size])? } catch {
+        jsonrpc.Error { code, .. } => return .Malformed { code }
+    }
+    match move message {
+        .Request { request } => .Request { request: move request },
+        .Notification { notification } => .Notification { notification: move notification },
+        .Response { response } => match move response.outcome {
+            .Result { raw } => .Result { id: move response.id, raw: move raw },
+            .Error { error } => .Error { id: move response.id, error: agent_error(error, credential) },
+        },
+    }
+}

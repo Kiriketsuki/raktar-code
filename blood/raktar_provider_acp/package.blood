@@ -1,0 +1,7 @@
+Package {
+    name: "raktar_provider_acp"
+    version: "0.2.0"
+    caps: []
+    test_caps: []
+    deps: [Dep { name: "jsonrpc", source: .Blood }]
+}

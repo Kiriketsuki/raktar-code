@@ -1,0 +1,114 @@
+namespace raktar_provider_acp
+
+pub const TOOL_NAME: str = "raktar-code"
+
+pub struct EnvironmentEntry {
+    pub name: str,
+    pub value: str,
+}
+
+pub enum McpServerEntry {
+    Http { name: str, url: str, authorization_header: str },
+    Stdio { name: str, command: str, args: Vec<str>, env: Vec<EnvironmentEntry> },
+}
+
+impl std.Show for McpServerEntry {
+    fn show(entry: McpServerEntry, mut out: str) {
+        match entry {
+            .Http { .. } => out.push("HTTP tool entry"),
+            .Stdio { .. } => out.push("Standard stream tool entry"),
+        }
+    }
+}
+
+pub fn McpServerEntry.http(move url: str, credential: str) -> McpServerEntry {
+    .Http { name: TOOL_NAME, url: move url, authorization_header: "Bearer $credential" }
+}
+
+pub fn McpServerEntry.stdio(move command: str, move args: Vec<str>, move env: Vec<EnvironmentEntry>) -> McpServerEntry {
+    .Stdio { name: TOOL_NAME, command: move command, args: move args, env: move env }
+}
+
+priv fn program_name(executable: str) -> str {
+    let path = executable.replace("\\", "/")
+    let start = if (try path.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
+    let name: view str = path[start..]
+    name.to_owned().ascii_lower_str()
+}
+
+pub fn is_copilot(executable: str) -> bool {
+    program_name(executable) is "copilot" | "copilot.exe" | "copilot.cmd"
+}
+
+priv fn command_argument(argument: str) -> bool {
+    let normalized = argument.replace("\\", "/").ascii_lower_str()
+    let path = "/$normalized"
+    path.contains("/node_modules/command-code/") ||
+        path.ends_with("/command-code/dist/index.mjs") ||
+        path.ends_with("/command-code/dist/cli.mjs")
+}
+
+pub fn use_http(advertised: bool, executable: str, args: [str]) -> bool {
+    if !advertised { return false }
+    if is_copilot(executable) { return true }
+    let name = program_name(executable)
+    if name is "cmdc" | "cmdc.exe" | "command-code" | "command-code.exe" | "commandcode" | "commandcode.exe" {
+        return true
+    }
+    for arg in args {
+        if command_argument(arg) { return true }
+    }
+    false
+}
+
+pub fn tool_endpoint(host: str, port: u16, path: str) -> str fails { ProtocolError } {
+    if host.is_empty() || port == 0 || !path.starts_with("/") { fail ProtocolError.InvalidEndpoint }
+    let address = if host is "0.0.0.0" | "::" | "[::]" { "127.0.0.1" }
+        else if host.contains(":") && !host.starts_with("[") { "[$host]" }
+        else { host.clone() }
+    let url = "http://$address:$port$path"
+    let parsed = try { std.url.parse_view(url)? } catch {
+        std.Malformed {} => fail ProtocolError.InvalidEndpoint
+    }
+    if !parsed.userinfo.is_empty() || parsed.host.is_empty() || parsed.path != path || parsed.port != .Some(port) {
+        fail ProtocolError.InvalidEndpoint
+    }
+    url
+}
+
+priv fn write_servers(mut writer: std.json.Writer, servers: [McpServerEntry]) {
+    writer.key("mcpServers")
+    writer.begin_array()
+    for server in servers {
+        writer.begin_object()
+        match server {
+            .Http { name, url, authorization_header } => {
+                writer.field_str("name", name)
+                writer.field_str("type", "http")
+                writer.field_str("url", url)
+                writer.key("headers")
+                writer.begin_array()
+                write_pair(mut writer, "Authorization", authorization_header)
+                writer.end_array()
+            },
+            .Stdio { name, command, args, env } => {
+                writer.field_str("name", name)
+                writer.field_str("command", command)
+                writer.field("args", args)
+                writer.key("env")
+                writer.begin_array()
+                for item in env { write_pair(mut writer, item.name, item.value) }
+                writer.end_array()
+            },
+        }
+        writer.end_object()
+    }
+    writer.end_array()
+}
+
+priv fn write_pair(mut writer: std.json.Writer, name: str, value: str) {
+    writer.begin_object()
+    writer.field_str("name", name)
+    writer.field_str("value", value)
+    writer.end_object()
+}

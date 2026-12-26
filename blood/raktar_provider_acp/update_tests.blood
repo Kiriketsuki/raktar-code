@@ -1,0 +1,188 @@
+namespace raktar_provider_acp
+
+priv fn update_from(raw: str) -> SessionUpdate {
+    let params = "{\"sessionId\":\"s\",\"update\":$raw}"
+    decode_update(jsonrpc.Notification { method: "session/update", params: .Some(move params) })
+}
+
+priv fn message_from(block: str) -> SessionUpdate {
+    update_from("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":$block}")
+}
+
+test "assistant and thought chunks preserve spaces and the session" {
+    let text = message_from(r#"{"type":"text","text":"  hi\n"}"#)
+    assert text is .Message { session_id: "s", block: ContentBlock { kind: .Text, text: "  hi\n", .. } }
+    let thought = update_from(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"check"}}"#)
+    assert thought is .Thought { session_id: "s", block: ContentBlock { text: "check", .. } }
+    assert message_from(r#"{"type":"text","text":""}"#) is .Ignored
+}
+
+test "resource text and resource links produce readable content" {
+    let resource = message_from(r#"{"type":"resource","resource":{"uri":"file:///a","text":" file "}}"#)
+    assert resource is .Message { block: ContentBlock { kind: .Resource, text: " file ", .. }, .. }
+    let link = message_from(r#"{"type":"resource_link","name":"fallback","title":"Title","description":"Details","uri":"file:///b"}"#)
+    assert link is .Message { .. }
+    if link is .Message { block, .. } {
+        assert block.kind is .ResourceLink && block.text.contains("Title")
+        assert !block.text.contains("fallback") && block.text.contains("Details") && block.text.contains("file:///b")
+    }
+    let data = message_from(r#"{"type":"resource_link","name":"Name","uri":"data:text/plain,hidden"}"#)
+    assert data is .Message { block: ContentBlock { text: "Name", .. }, .. }
+}
+
+test "media and future block kinds show details without inline data" {
+    for kind in ["image", "audio", "future"] {
+        let event = message_from("{\"type\":\"$kind\",\"data\":\"AAAA\",\"mimeType\":\"test/mime\"}")
+        assert event is .Message { .. }
+        if event is .Message { block, .. } {
+            assert block.text.contains(kind) && block.text.contains("test/mime")
+            assert !block.text.contains("AAAA")
+        }
+    }
+}
+
+test "message limits count UTF16 units without cutting a character in half" {
+    let start = "x".repeat(65_535)
+    let full = "${start}𐐷z"
+    let block = "{\"type\":\"text\",\"text\":\"$full\"}"
+    let event = message_from(block)
+    assert event is .Message { .. }
+    if event is .Message { block: value, .. } { assert value.text == start }
+    let thought = update_from("{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":$block}")
+    assert thought is .Thought { .. }
+    if thought is .Thought { block: value, .. } { assert value.text == full }
+}
+
+test "tool calls keep raw values locations metadata and all entry kinds" {
+    let event = update_from("""
+        {
+          "sessionUpdate":"tool_call","toolCallId":"t","title":"Edit","kind":"edit",
+          "name":"tool","status":"pending","rawInput":{"path":"a"},"rawOutput":[1,true],
+          "_meta":{"label":"Edit"},"locations":[{"path":"a","line":0,"_meta":{"id":1}}],
+          "content":[
+            {"type":"content","content":{"type":"text","text":"output"}},
+            {"type":"diff","path":"a","oldText":null,"newText":"new"},
+            {"type":"terminal","terminalId":"console"}
+          ]
+        }
+        """)
+    assert event is .ToolCall { session_id: "s", .. }
+    if event is .ToolCall { call, .. } {
+        assert call.id == "t" && call.title is .Set { value: "Edit" }
+        assert call.name == .Some("tool") && call.kind is .Set { value: "edit" }
+        assert call.status == .Some("pending") && call.meta == .Some(r#"{"label":"Edit"}"#)
+        assert call.raw_input == .Some(r#"{"path":"a"}"#) && call.raw_output == .Some("[1,true]")
+        assert call.locations is .Some(_) && call.content is .Some(_)
+        if call.locations is .Some(locations) {
+            assert locations[0].path == "a" && locations[0].line == .Some(0)
+            assert locations[0].meta == .Some(r#"{"id":1}"#)
+        }
+        if call.content is .Some(entries) {
+            assert entries[0] is .Content { block: ContentBlock { text: "output", .. }, .. }
+            assert entries[1] is .Diff { path: "a", old_text: .None, new_text: "new", .. }
+            assert entries[2] is .Terminal { id: "console", .. }
+        }
+        assert call.paths_unknown
+    }
+}
+
+test "tool updates preserve omissions nulls and unknown status values" {
+    let event = update_from(r#"{"sessionUpdate":"tool_call_update","toolCallId":"t","kind":null,"status":"future","content":[]}"#)
+    assert event is .ToolCallUpdate { .. }
+    if event is .ToolCallUpdate { call, .. } {
+        assert call.title is .Unchanged && call.kind is .Clear
+        assert call.status == .Some("future") && call.raw_output is .None
+        assert call.content is .Some(_) && call.locations is .None
+    }
+    let second = update_from(r#"{"sessionUpdate":"tool_call_update","toolCallId":"t","title":null,"kind":"  read  "}"#)
+    assert second is .ToolCallUpdate { call: ToolCall { title: .Clear, kind: .Set { value: "read" }, .. }, .. }
+}
+
+test "unknown entries and change lists make tool paths unknown" {
+    for entry in [r#"{"type":"diff","changes":[]}"#, r#"{"type":"other"}"#, r#"{"type":"session"}"#] {
+        let event = update_from("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"content\":[$entry]}")
+        assert event is .ToolCall { call: ToolCall { paths_unknown: true, .. }, .. }
+    }
+    let future = r#"{"type":"content","content":{"type":"future"}}"#
+    let event = update_from("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"content\":[$future]}")
+    assert event is .ToolCall { call: ToolCall { paths_unknown: false, .. }, .. }
+}
+
+test "invalid resource links and media cannot change an earlier tool kind" {
+    for block in [
+        r#"{"type":"resource_link","uri":"file:///a"}"#,
+        r#"{"type":"resource_link","name":"a","uri":"file:///a","size":"big"}"#,
+        r#"{"type":"resource_link","name":"a","uri":"file:///a","mimeType":false}"#,
+        r#"{"type":"resource","resource":{"uri":"file:///a"}}"#,
+        r#"{"type":"resource","resource":{"uri":"file:///a","text":"x","mimeType":false}}"#,
+        r#"{"type":"image","mimeType":"image/png"}"#,
+        r#"{"type":"audio","data":7,"mimeType":"audio/wav"}"#,
+    ] {
+        let entry = "{\"type\":\"content\",\"content\":$block}"
+        let raw = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"kind\":\"read\",\"content\":[$entry]}"
+        assert update_from(raw) is .UnreadableTool { call_id: .Some("t"), .. }
+    }
+    let link = r#"{"type":"resource_link","name":"a","uri":"file:///a","size":null}"#
+    assert message_from(link) is .Message { .. }
+}
+
+test "unreadable tool changes leave only a mark for the right call" {
+    for part in [
+        r#""locations":[{"path":"a","line":-1}]"#, r#""locations":[{}]"#, r#""name":1"#,
+        r#""title":false"#, r#""_meta":[]"#, r#""status":7"#, r#""content":{}"#,
+        r#""content":[{"type":"diff","path":"a"}]"#, r#""content":[{"type":"content","content":{"type":"text"}}]"#,
+        r#""content":[{"type":"content","content":{"type":"text","text":"x","_meta":7}}]"#,
+    ] {
+        let event = update_from("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"a\",$part}")
+        assert event is .UnreadableTool { session_id: .Some("s"), call_id: .Some("a"), .. }
+    }
+    assert update_from(r#"{"sessionUpdate":"tool_call","kind":1,"toolCallId":"t"}"#) is .UnreadableTool { invalid_kind: true, .. }
+    assert update_from(r#"{"sessionUpdate":"tool_call"}"#) is .UnreadableTool { call_id: .None, .. }
+    assert update_from(r#"{"sessionUpdate":"tool_call_content_chunk","toolCallId":"t"}"#) is .UnreadableTool { call_id: .Some("t"), .. }
+    assert update_from(r#"{"sessionUpdate":false,"toolCallId":"t"}"#) is .UnreadableTool { call_id: .Some("t"), .. }
+}
+
+test "plans retain the step order and proposed plan fields" {
+    let event = update_from("""
+        {"sessionUpdate":"plan","planId":"p","markdown":"# Plan","file":"file:///plan",
+         "entries":[{"content":"One","status":"in_progress","priority":"high"},
+                    {"content":"Two","status":"cancelled","priority":"low"}]}
+        """)
+    assert event is .Plan { .. }
+    if event is .Plan { plan, .. } {
+        assert plan.id == .Some("p") && plan.markdown == .Some("# Plan") && plan.file == .Some("file:///plan")
+        assert plan.entries.len() == 2 && plan.entries[0].content == "One"
+        assert plan.entries[0].priority == "high" && plan.entries[1].status == "cancelled"
+    }
+    assert update_from(r#"{"sessionUpdate":"plan","entries":[]}"#) is .Plan { .. }
+    assert update_from(r#"{"sessionUpdate":"plan","markdown":"draft"}"#) is .Plan { .. }
+    assert update_from(r#"{"sessionUpdate":"plan","file":"file:///p"}"#) is .Plan { .. }
+}
+
+test "mode and config updates remain tied to their session" {
+    let mode = update_from(r#"{"sessionUpdate":"current_mode_update","currentModeId":"base#architect"}"#)
+    assert mode is .CurrentMode { session_id: "s", mode_id: "base#architect" }
+    let data = "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$MODEL_OPTIONS}"
+    let event = update_from(data)
+    assert event is .ConfigOptions { session_id: "s", .. }
+    if event is .ConfigOptions { options, .. } {
+        assert options.len() == 5
+        assert model_option(options) is .Some(_)
+        if model_option(options) is .Some(model) { assert model.choices.len() == 3 }
+    }
+    assert update_from(r#"{"sessionUpdate":"config_option_update","configOptions":[]}"#) is .ConfigOptions { .. }
+}
+
+test "a malformed or unrelated update does not stop the next one" {
+    for raw in [
+        "{", "null", r#"{"sessionUpdate":"next","toolCallId":"t"}"#,
+        r#"{"sessionUpdate":"current_mode_update","currentModeId":false}"#,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":4}}"#,
+        r#"{"sessionUpdate":"config_option_update","configOptions":{}}"#,
+        r#"{"sessionUpdate":"plan","entries":[false]}"#,
+    ] {
+        assert update_from(raw) is .Ignored
+    }
+    assert decode_update(jsonrpc.Notification.new("another")) is .Ignored
+    assert message_from(r#"{"type":"text","text":"ok"}"#) is .Message { .. }
+}

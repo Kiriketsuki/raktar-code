@@ -1,0 +1,49 @@
+namespace raktar_provider_acp
+
+pub const AUTH_REQUIRED: i32 = -32000
+
+@derive(Copy, Eq)
+pub enum ErrorKind { AuthRequired, InjectionRefused, Other }
+
+pub struct AgentError {
+    pub code: i32,
+    pub message: str,
+    pub kind: ErrorKind,
+}
+
+pub fn agent_error(error: jsonrpc.RpcError, credential: str) -> AgentError {
+    AgentError {
+        code: error.code,
+        message: clean_message(error.message, credential),
+        kind: classify_error(error.code, error.message),
+    }
+}
+
+pub fn classify_error(code: i32, message: str) -> ErrorKind {
+    if code == AUTH_REQUIRED { return .AuthRequired }
+    let lower = message.ascii_lower_str().replace("_", " ").replace("-", " ")
+    if rejects_entry(lower) { return .InjectionRefused }
+    for indicator in [
+        "auth required", "authentication required", "authentication is required",
+        "unauthenticated", "not authenticated", "please authenticate", "please sign in",
+        "please log in", "sign in to continue", "sign in required", "login required",
+        "not signed in", "not logged in", "requires authentication",
+    ] {
+        if lower.contains(indicator) { return .AuthRequired }
+    }
+    .Other
+}
+
+priv fn rejects_entry(message: str) -> bool {
+    if message.contains("mcpservers") { return true }
+    let entry = message.contains("mcp server") || message.contains("mcp injection") ||
+        message.contains("mcp transport") || message.contains("tool endpoint")
+    if !entry { return false }
+    for word in [
+        "refus", "reject", "invalid", "unsupported", "not supported", "disabled", "denied",
+        "not allowed", "forbidden", "not permitted", "cannot use", "does not support",
+    ] {
+        if message.contains(word) { return true }
+    }
+    false
+}

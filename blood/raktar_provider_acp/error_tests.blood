@@ -1,0 +1,81 @@
+namespace raktar_provider_acp
+
+test "a remote error retains the code and clean message and drops data" {
+    let reader = FrameDecoder.new()
+    let line = r#"{"jsonrpc":"2.0","id":"r","error":{"code":-32005,"message":"Stop","data":{"detail":"hidden"}}}"#
+    let frames = reader.feed("$line\n")
+    assert frames.len() == 1
+    assert frames[0] is .Error { id: .Str { value: "r" }, error: AgentError { code: -32005, message: "Stop", kind: .Other } }
+}
+
+test "sign in errors use the ACP code or an explicit requirement" {
+    assert classify_error(-32000, "Required") is .AuthRequired
+    for reason in ["Sign-in required", "Please sign in", "Authentication required", "Not authenticated", "Login required"] {
+        assert classify_error(-32603, reason) is .AuthRequired
+    }
+    assert classify_error(-32603, "Unable to load session") is .Other
+    assert classify_error(-32603, "Could not load sign-in history") is .Other
+}
+
+test "a tool entry refusal differs from a missing session" {
+    for reason in ["Unsupported mcpServers", "MCP server rejected", "Invalid mcp_servers entry", "Refused raktar-code tool endpoint"] {
+        assert classify_error(-32602, reason) is .InjectionRefused
+    }
+    assert classify_error(-32602, "Unknown sessionId") is .Other
+    assert classify_error(-32602, "Missing folder") is .Other
+}
+
+test "incoming diagnostics remove the injected value and common credential forms" {
+    let reader = FrameDecoder.new()
+    let line = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid mcpServers example Bearer abc Basic def sk-demo"}}"#
+    let frames = reader.feed_with_credential("$line\n", "example")
+    assert frames[0] is .Error { .. }
+    if frames[0] is .Error { error, .. } {
+        assert error.kind is .InjectionRefused && error.code == -32602
+        for value in ["example", "abc", "def", "sk-demo"] { assert !error.message.contains(value) }
+    }
+    let dirty = "access_token=a1 apiKey:b2 authorization=c3 credential=d4 password=e5 secret=f6 token=g7"
+    let clean = clean_message(dirty, "")
+    for value in ["a1", "b2", "c3", "d4", "e5", "f6", "g7"] { assert !clean.contains(value) }
+    assert !clean_message(r#"{"api_key":"two words"}"#, "").contains("words")
+}
+
+test "safe diagnostics preserve tabs line ends and the public part of an address" {
+    let dirty = "bad\0value\tat https://u:p@example.org:123/a?secret=one#hidden\nnext"
+    let clean = clean_message(dirty, "")
+    assert clean == "bad value\tat https://example.org:123/a\nnext"
+    assert !clean_message("invalid https://?abc", "").contains("abc")
+    assert clean_message(" \t ", "") == "The turn failed."
+}
+
+test "a diagnostic cut keeps whole grapheme clusters" {
+    let start = "x".repeat(4094)
+    let full = "${start}émore"
+    assert clean_message(full, "") == "$start…"
+    assert clean_message("x".repeat(4096), "").len() == 4096
+}
+
+test "auth and tool failures keep their meaning across common word forms" {
+    for text in ["AUTH_REQUIRED", "Sign in to continue", "Authentication is required", "Please log in first"] {
+        assert classify_error(-32603, text) is .AuthRequired
+    }
+    for text in ["MCP injection refused", "Unsupported MCP transport", "MCP servers are disabled"] {
+        assert classify_error(-32602, text) is .InjectionRefused
+    }
+    assert classify_error(-32000, "Sign in to configure MCP servers") is .AuthRequired
+    assert classify_error(-32603, "Session not found before MCP server setup") is .Other
+}
+
+test "quoted values and compound keys do not expose part of a credential" {
+    for input in [
+        "Authorization: Bearer \"first second\"",
+        "Authorization=Basic 'first second'",
+        "API  Key: \"first second\"",
+        "BASIC: \"first second\"",
+        "access-token=\"first second\"",
+        "水 key: ok password='first second'",
+    ] {
+        let clean = clean_message(input, "")
+        assert clean.contains("[redacted]") && !clean.contains("first") && !clean.contains("second")
+    }
+}

@@ -1,0 +1,96 @@
+namespace raktar_provider_acp
+
+@derive(Copy, Eq)
+pub enum SessionMethod {
+    New,
+    Load,
+    Resume,
+    Close,
+    Delete,
+    SetConfigOption,
+    SetMode,
+}
+
+priv fn method_name(method: SessionMethod) -> str {
+    match method {
+        .New => "session/new",
+        .Load => "session/load",
+        .Resume => "session/resume",
+        .Close => "session/close",
+        .Delete => "session/delete",
+        .SetConfigOption => "session/set_config_option",
+        .SetMode => "session/set_mode",
+    }
+}
+
+priv fn request_line(id: jsonrpc.Id, move method: str, move raw: str) -> str fails { jsonrpc.Error } {
+    let request = jsonrpc.Request.with_params_raw(id.clone(), move method, move raw)?
+    let line = jsonrpc.encode_request(request)?
+    line.push("\n")
+    line
+}
+
+pub fn new_session(id: jsonrpc.Id, cwd: str, directories: [str], servers: [McpServerEntry]) -> str fails { jsonrpc.Error } {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("cwd", cwd)
+    if !directories.is_empty() {
+        writer.key("additionalDirectories")
+        writer.begin_array()
+        for directory in directories { writer.str(directory) }
+        writer.end_array()
+    }
+    write_servers(mut writer, servers)
+    writer.end_object()
+    request_line(id, method_name(.New), writer.finish())?
+}
+
+priv fn session_params(session_id: str) -> std.json.Writer {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("sessionId", session_id)
+    writer
+}
+
+priv fn finish_request(id: jsonrpc.Id, method: SessionMethod, move writer: std.json.Writer) -> str fails { jsonrpc.Error } {
+    writer.end_object()
+    request_line(id, method_name(method), writer.finish())?
+}
+
+priv fn reactivate(id: jsonrpc.Id, method: SessionMethod, session_id: str, cwd: str, servers: [McpServerEntry])
+    -> str fails { jsonrpc.Error }
+{
+    let writer = session_params(session_id)
+    writer.field_str("cwd", cwd)
+    write_servers(mut writer, servers)
+    finish_request(id, method, move writer)?
+}
+
+pub fn load_session(id: jsonrpc.Id, session_id: str, cwd: str, servers: [McpServerEntry]) -> str fails { jsonrpc.Error } {
+    reactivate(id, .Load, session_id, cwd, servers)?
+}
+
+pub fn resume_session(id: jsonrpc.Id, session_id: str, cwd: str, servers: [McpServerEntry]) -> str fails { jsonrpc.Error } {
+    reactivate(id, .Resume, session_id, cwd, servers)?
+}
+
+pub fn close_session(id: jsonrpc.Id, session_id: str) -> str fails { jsonrpc.Error } {
+    finish_request(id, .Close, session_params(session_id))?
+}
+
+pub fn delete_session(id: jsonrpc.Id, session_id: str) -> str fails { jsonrpc.Error } {
+    finish_request(id, .Delete, session_params(session_id))?
+}
+
+pub fn set_config_option(id: jsonrpc.Id, session_id: str, config_id: str, value: str) -> str fails { jsonrpc.Error } {
+    let writer = session_params(session_id)
+    writer.field_str("configId", config_id)
+    writer.field_str("value", value)
+    finish_request(id, .SetConfigOption, move writer)?
+}
+
+pub fn set_mode(id: jsonrpc.Id, session_id: str, mode_id: str) -> str fails { jsonrpc.Error } {
+    let writer = session_params(session_id)
+    writer.field_str("modeId", mode_id)
+    finish_request(id, .SetMode, move writer)?
+}

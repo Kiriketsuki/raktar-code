@@ -1,0 +1,114 @@
+namespace raktar_provider_acp
+
+priv const TEXT_UNITS: u64 = 65_536
+priv const NAME_UNITS: u64 = 512
+priv const DESCRIPTION_UNITS: u64 = 2_048
+priv const ADDRESS_UNITS: u64 = 4_096
+priv const MIME_UNITS: u64 = 256
+priv const KIND_UNITS: u64 = 128
+
+@derive(Copy, Eq)
+pub enum BlockKind { Text, Resource, ResourceLink, Image, Audio, Unknown }
+
+pub struct ContentBlock {
+    pub kind: BlockKind,
+    pub text: str,
+    pub meta: Option<str>,
+}
+
+priv fn prefix_units(move text: str, limit: u64) -> str {
+    if text.len() <= limit { return text }
+    let at: u64 = 0
+    let units: u64 = 0
+    while at < text.len() {
+        let width = std.text.scalar_len(text.byte(at))
+        units += if width == 4 { 2 } else { 1 }
+        if units > limit { break }
+        at += width
+    }
+    text[..at].clone()
+}
+
+priv fn detail(node: std.json.DocNode, key: str, limit: u64) -> str fails { ProtocolError } {
+    let value = optional_text(node, key)? ?? ""
+    prefix_units(trimmed(value).to_owned(), limit)
+}
+
+priv fn address(node: std.json.DocNode) -> str fails { ProtocolError } {
+    let uri = detail(node, "uri", ADDRESS_UNITS)?
+    if uri.ascii_lower_str().starts_with("data:") { "" } else { uri }
+}
+
+priv fn append_detail(mut out: str, text: str) {
+    if !text.is_empty() {
+        if !out.is_empty() { out.push("\n") }
+        out.push(text)
+    }
+}
+
+priv fn block_details(node: std.json.DocNode) -> str fails { ProtocolError } {
+    let title = detail(node, "title", NAME_UNITS)?
+    let name = detail(node, "name", NAME_UNITS)?
+    let description = detail(node, "description", DESCRIPTION_UNITS)?
+    let uri = address(node)?
+    let out = if title.is_empty() { name } else { title }
+    append_detail(mut out, description)
+    append_detail(mut out, uri)
+    out
+}
+
+priv fn link_text(node: std.json.DocNode) -> str fails { ProtocolError } {
+    if field(node, "name") is .None || field(node, "uri") is .None || bad_text(node, "mimeType") {
+        fail ProtocolError.InvalidReply
+    }
+    if field(node, "size") is .Some(size) && size.as_u64() is .None { fail ProtocolError.InvalidReply }
+    block_details(node)?
+}
+
+priv fn media_text(node: std.json.DocNode, kind: str) -> str fails { ProtocolError } {
+    let out = prefix_units(trimmed(kind).to_owned(), KIND_UNITS)
+    let mime = detail(node, "mimeType", MIME_UNITS)?
+    if kind is "image" | "audio" {
+        let .Some(data) = node.get("data") else { fail ProtocolError.InvalidReply }
+        if !data.is_str() || field(node, "mimeType") is .None { fail ProtocolError.InvalidReply }
+    }
+    append_detail(mut out, mime)
+    append_detail(mut out, block_details(node)?)
+    out
+}
+
+priv fn resource_text(node: std.json.DocNode) -> str fails { ProtocolError } {
+    let .Some(resource) = field(node, "resource") else { fail ProtocolError.InvalidReply }
+    if !resource.is_object() || !valid_meta(resource) { fail ProtocolError.InvalidReply }
+    if bad_text(resource, "uri") || bad_text(resource, "mimeType") || bad_text(resource, "blob") {
+        fail ProtocolError.InvalidReply
+    }
+    let value = optional_text(resource, "text")?
+    if move value is .Some(text) { return prefix_units(move text, TEXT_UNITS) }
+    let .Some(blob) = resource.get("blob") else { fail ProtocolError.InvalidReply }
+    if !blob.is_str() { fail ProtocolError.InvalidReply }
+    media_text(resource, "resource")?
+}
+
+priv fn content_block(node: std.json.DocNode, limit_text: bool) -> ContentBlock fails { ProtocolError } {
+    if !valid_meta(node) { fail ProtocolError.InvalidReply }
+    let tag = require_text(node, "type")?
+    let kind: BlockKind = match tag {
+        "text" => BlockKind.Text,
+        "resource" => .Resource,
+        "resource_link" => .ResourceLink,
+        "image" => .Image,
+        "audio" => .Audio,
+        _ => .Unknown,
+    }
+    let text = match kind {
+        .Text => {
+            let value = require_text(node, "text")?
+            if limit_text { prefix_units(move value, TEXT_UNITS) } else { value }
+        },
+        .Resource => resource_text(node)?,
+        .ResourceLink => link_text(node)?,
+        _ => media_text(node, tag)?,
+    }
+    ContentBlock { kind, text: move text, meta: raw_field(node, "_meta") }
+}

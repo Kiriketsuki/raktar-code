@@ -1,0 +1,136 @@
+namespace raktar_provider_acp
+
+pub const PROTOCOL_VERSION: u64 = 1
+
+pub struct PeerInfo {
+    pub name: str,
+    pub version: str,
+}
+
+pub struct AuthMethod {
+    pub id: str,
+    pub name: str,
+    pub description: Option<str>,
+}
+
+@derive(Copy)
+pub struct SessionCapabilities {
+    pub load: bool = false,
+    pub resume: bool = false,
+    pub fork: bool = false,
+    pub close: bool = false,
+    pub delete: bool = false,
+}
+
+@derive(Copy)
+pub struct McpCapabilities {
+    pub http: bool = false,
+    pub acp: bool = false,
+}
+
+@derive(Copy)
+pub struct AgentCapabilities {
+    pub load_session: bool = false,
+    pub session: SessionCapabilities = SessionCapabilities {},
+    pub mcp: McpCapabilities = McpCapabilities {},
+}
+
+pub struct InitializeReply {
+    // Only the shape selects the protocol. The version can exceed machine integer range.
+    pub protocol_version: str,
+    pub agent_info: Option<PeerInfo>,
+    pub auth_methods: Vec<AuthMethod>,
+    pub capabilities: AgentCapabilities,
+}
+
+pub fn AgentCapabilities.reactivation(caps: AgentCapabilities) -> SessionMethod {
+    if caps.load_session || caps.session.load { .Load }
+    else if caps.session.resume { .Resume }
+    else { .New }
+}
+
+pub fn initialize(id: jsonrpc.Id, info: PeerInfo) -> str fails { jsonrpc.Error } {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_u64("protocolVersion", PROTOCOL_VERSION)
+    writer.key("clientCapabilities")
+    writer.begin_object()
+    writer.end_object()
+    writer.key("clientInfo")
+    writer.begin_object()
+    writer.field_str("name", info.name)
+    writer.field_str("version", info.version)
+    writer.end_object()
+    writer.end_object()
+    request_line(id, "initialize", writer.finish())?
+}
+
+pub fn decode_initialize(raw: str) -> InitializeReply fails { ProtocolError } {
+    try {
+        let doc = document(raw)?
+        initialize_reply(doc.root())?
+    } catch {
+        ProtocolError.VersionTwo => fail ProtocolError.VersionTwo,
+        _ => fail ProtocolError.InvalidInitialize,
+    }
+}
+
+priv fn initialize_reply(root: std.json.DocNode) -> InitializeReply fails { ProtocolError } {
+    if root.get("info") is .Some(info) && info.is_object() {
+        if text_field(info, "name") is .Some(_) && text_field(info, "version") is .Some(_) {
+            fail ProtocolError.VersionTwo
+        }
+    }
+    let .Some(version) = root.get("protocolVersion") else { fail ProtocolError.InvalidInitialize }
+    if !version.is_number() { fail ProtocolError.InvalidInitialize }
+    let identity: Option<PeerInfo> = .None
+    if field(root, "agentInfo") is .Some(peer) {
+        identity = .Some(PeerInfo { name: require_text(peer, "name")?, version: require_text(peer, "version")? })
+    }
+    let methods: Vec<AuthMethod> = []
+    if optional_array(root, "authMethods")? is .Some(list) {
+        let it = list.elems()
+        while it.next(list) is .Some(method) {
+            methods.push(AuthMethod {
+                id: require_text(method, "id")?,
+                name: require_text(method, "name")?,
+                description: optional_text(method, "description")?,
+            })
+        }
+    }
+    InitializeReply {
+        protocol_version: version.encode(),
+        agent_info: move identity,
+        auth_methods: move methods,
+        capabilities: read_capabilities(root)?,
+    }
+}
+
+priv fn flag(node: std.json.DocNode, key: str, allow_object: bool) -> bool fails { ProtocolError } {
+    let .Some(value) = field(node, key) else { return false }
+    if allow_object && value.is_object() { return true }
+    let .Some(enabled) = value.as_bool() else { fail ProtocolError.InvalidInitialize }
+    enabled
+}
+
+priv fn read_capabilities(root: std.json.DocNode) -> AgentCapabilities fails { ProtocolError } {
+    let .Some(caps) = field(root, "agentCapabilities") else { return AgentCapabilities {} }
+    if !caps.is_object() { fail ProtocolError.InvalidInitialize }
+    let session = SessionCapabilities {}
+    if field(caps, "sessionCapabilities") is .Some(s) {
+        if !s.is_object() { fail ProtocolError.InvalidInitialize }
+        session = SessionCapabilities {
+            load: flag(s, "load", true)?,
+            resume: flag(s, "resume", true)?,
+            fork: flag(s, "fork", true)?,
+            close: flag(s, "close", true)?,
+            delete: flag(s, "delete", true)?,
+        }
+    }
+    let mcp = McpCapabilities {}
+    if field(caps, "mcpCapabilities") is .Some(m) {
+        if !m.is_object() { fail ProtocolError.InvalidInitialize }
+        mcp = McpCapabilities { http: flag(m, "http", false)?, acp: flag(m, "acp", false)? }
+    }
+    AgentCapabilities { load_session: flag(caps, "loadSession", false)?, session, mcp }
+}

@@ -1,16 +1,14 @@
-//! Unit tests covering every check of linux_walk with both valid and wrong pictures/states.
+//! Unit tests for store, rkm1, scale and second-start checks of linux_walk.
 
 use raktar_app::preferences::ClockFormat;
 use raktar_app::theme::{SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
-use serde_json::json;
 
-use crate::backend::{BackendKind, WindowInfo, find_sway_node, parse_proc_sid, parse_xwininfo};
+use crate::backend::{BackendKind, WindowInfo};
 use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR};
 use crate::image::{Rgb, RgbImage, WindowRect};
 use crate::picture_checks::{
-    LIGHT_ACCENT, LIGHT_DANGER, check_home_scaled, check_no_copy_error_banner,
-    check_no_welcome_gate, check_picture_changed, check_scaled_sharpness, check_settings_open,
-    check_workspace_painted, find_non_black_window_rect, find_timeline_link_point,
+    LIGHT_ACCENT, check_home_scaled, check_picture_changed, check_scaled_sharpness,
+    check_settings_open, find_non_black_window_rect, find_timeline_link_point,
     find_welcome_button_scaled, theme_control_points,
 };
 use crate::rkm_parse::parse_rkm_record;
@@ -22,10 +20,22 @@ use crate::store_probe::{
     check_run_waiting, check_url_opener_capture,
 };
 use crate::walk_lifecycle::{GAP_750_CLOSED_MSG, SecondStartVerdict, evaluate_second_start};
-use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale};
+use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale, expected_window_size};
 use crate::window_checks::LIGHT_PANEL;
 
-fn solid_image(width: u32, height: u32, color: Rgb) -> RgbImage {
+pub(crate) const DARK_INK: Rgb = Rgb {
+    r: 30,
+    g: 30,
+    b: 30,
+};
+pub(crate) const RECT_1X: WindowRect = WindowRect {
+    x: 0,
+    y: 0,
+    width: 1100,
+    height: 780,
+};
+
+pub(crate) fn solid_image(width: u32, height: u32, color: Rgb) -> RgbImage {
     let mut rgb = Vec::with_capacity((width * height * 3) as usize);
     for _ in 0..(width * height) {
         rgb.push(color.r);
@@ -35,7 +45,7 @@ fn solid_image(width: u32, height: u32, color: Rgb) -> RgbImage {
     RgbImage::from_rgb(width, height, rgb).expect("solid image")
 }
 
-fn paint_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb) {
+pub(crate) fn paint_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb) {
     let img_w = img.width();
     let img_h = img.height();
     let mut bytes = img.as_bytes().to_vec();
@@ -50,10 +60,67 @@ fn paint_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb) 
     *img = RgbImage::from_rgb(img_w, img_h, bytes).expect("updated image");
 }
 
+pub(crate) fn painted_workspace_image() -> RgbImage {
+    let mut img = solid_image(1100, 780, LIGHT_BACKGROUND);
+    let sw = SIDEBAR_WIDTH as u32;
+    let th = TOP_BAR_HEIGHT as u32;
+    paint_rect(&mut img, 0, th, sw, 780 - th, LIGHT_SIDEBAR);
+    paint_rect(&mut img, sw, th, 1, 780 - th, LIGHT_BORDER);
+    paint_rect(&mut img, 20, th + 20, 120, 24, DARK_INK);
+    paint_rect(&mut img, sw + 40, th + 40, 200, 24, DARK_INK);
+    img
+}
+
 fn draw_button_box(img: &mut RgbImage, cx: u32, top: u32, height: u32, half_w: u32) {
     let x0 = cx.saturating_sub(half_w);
     paint_rect(img, x0, top, half_w * 2, 1, LIGHT_BORDER);
     paint_rect(img, x0, top + height, half_w * 2, 1, LIGHT_BORDER);
+}
+
+fn good_snapshot() -> StoreSnapshot {
+    let runs = ["completed", "completed", "running", "interrupted"]
+        .into_iter()
+        .map(|s| RunFact { status: s.into() })
+        .collect();
+    let messages = [
+        "This answer shows **bold** and https://example.com",
+        "You said yes.",
+        "Waiting for the stop.",
+    ]
+    .into_iter()
+    .map(|t| MessageFact {
+        role: "assistant".into(),
+        text: t.into(),
+    })
+    .collect();
+    StoreSnapshot {
+        projects: vec![ProjectFact {
+            workspace_root: "/tmp/project".into(),
+        }],
+        threads: vec![ThreadFact {
+            permission_mode: "ask_first".into(),
+        }],
+        runs,
+        approvals: vec![
+            ApprovalFact {
+                state: "resolved".into(),
+                decision: Some("approve".into()),
+            },
+            ApprovalFact {
+                state: "pending".into(),
+                decision: None,
+            },
+        ],
+        messages,
+        agent_settings: vec![AgentSettingsFact {
+            enabled: true,
+            executable: "/bin/fake".into(),
+            arguments: vec!["--by-hand=/tmp".into()],
+        }],
+        provider_records: vec![ProviderRecordFact {
+            status: "ready".into(),
+        }],
+    }
 }
 
 #[test]
@@ -74,7 +141,7 @@ fn rkm_parser_decodes_valid_record_and_rejects_broken_input() {
 }
 
 #[test]
-fn store_checks_accept_good_state_and_reject_wrong_state() {
+fn store_checks_reject_empty_snapshot() {
     let empty = StoreSnapshot::default();
     assert!(check_agent_ready(&empty, "/bin/fake", "--by-hand=/tmp").is_err());
     assert!(check_project_added(&empty, "/tmp/project").is_err());
@@ -84,61 +151,11 @@ fn store_checks_accept_good_state_and_reject_wrong_state() {
     assert!(check_approval_resolved(&empty, "approve", "You said yes.", 2).is_err());
     assert!(check_run_waiting(&empty, 4).is_err());
     assert!(check_run_stopped(&empty, 4).is_err());
+}
 
-    let good = StoreSnapshot {
-        projects: vec![ProjectFact {
-            workspace_root: "/tmp/project".into(),
-        }],
-        threads: vec![ThreadFact {
-            permission_mode: "ask_first".into(),
-        }],
-        runs: vec![
-            RunFact {
-                status: "completed".into(),
-            },
-            RunFact {
-                status: "completed".into(),
-            },
-            RunFact {
-                status: "running".into(),
-            },
-            RunFact {
-                status: "interrupted".into(),
-            },
-        ],
-        approvals: vec![
-            ApprovalFact {
-                state: "resolved".into(),
-                decision: Some("approve".into()),
-            },
-            ApprovalFact {
-                state: "pending".into(),
-                decision: None,
-            },
-        ],
-        messages: vec![
-            MessageFact {
-                role: "assistant".into(),
-                text: "This answer shows **bold** and https://example.com".into(),
-            },
-            MessageFact {
-                role: "assistant".into(),
-                text: "You said yes.".into(),
-            },
-            MessageFact {
-                role: "assistant".into(),
-                text: "Waiting for the stop.".into(),
-            },
-        ],
-        agent_settings: vec![AgentSettingsFact {
-            enabled: true,
-            executable: "/bin/fake".into(),
-            arguments: vec!["--by-hand=/tmp".into()],
-        }],
-        provider_records: vec![ProviderRecordFact {
-            status: "ready".into(),
-        }],
-    };
+#[test]
+fn store_checks_accept_good_state_and_reject_wrong_values() {
+    let good = good_snapshot();
     assert!(check_agent_ready(&good, "/bin/fake", "--by-hand=/tmp").is_ok());
     assert!(check_agent_ready(&good, "/bin/other", "--by-hand=/tmp").is_err());
     assert!(check_project_added(&good, "/tmp/project").is_ok());
@@ -184,21 +201,15 @@ fn preferences_url_and_clipboard_checks_reject_wrong_values() {
 }
 
 #[test]
-fn picture_checks_reject_wrong_pictures_and_accept_valid_ones() {
-    let rect = WindowRect {
-        x: 0,
-        y: 0,
-        width: 1100,
-        height: 780,
-    };
+fn picture_checks_accept_valid_settings_and_link() {
     let blank = solid_image(1100, 780, LIGHT_BACKGROUND);
-    assert!(check_picture_changed(&blank, &blank, rect, 0.5).is_err());
+    assert!(check_picture_changed(&blank, &blank, RECT_1X, 0.5).is_err());
     assert!(
-        !check_settings_open(&blank, rect)
+        !check_settings_open(&blank, RECT_1X)
             .expect("settings check")
             .ok
     );
-    assert!(find_timeline_link_point(&blank, rect).is_err());
+    assert!(find_timeline_link_point(&blank, RECT_1X).is_err());
 
     let mut settings = solid_image(
         1100,
@@ -210,29 +221,30 @@ fn picture_checks_reject_wrong_pictures_and_accept_valid_ones() {
         },
     );
     paint_rect(&mut settings, 220, 120, 660, 540, LIGHT_PANEL);
+    paint_rect(&mut settings, 260, 160, 160, 24, DARK_INK);
     assert!(
-        check_settings_open(&settings, rect)
+        check_settings_open(&settings, RECT_1X)
             .expect("settings open")
             .ok
     );
-    assert!(check_picture_changed(&blank, &settings, rect, 10.0).is_ok());
+    assert!(check_picture_changed(&blank, &settings, RECT_1X, 10.0).is_ok());
 
-    let mut with_link = blank.clone();
+    let mut with_link = painted_workspace_image();
     let link_x = (SIDEBAR_WIDTH as u32) + 80;
     let link_y = (TOP_BAR_HEIGHT as u32) + 120;
     paint_rect(&mut with_link, link_x, link_y, 60, 12, LIGHT_ACCENT);
-    let found = find_timeline_link_point(&with_link, rect).expect("link found");
+    let found = find_timeline_link_point(&with_link, RECT_1X).expect("link found");
     assert!(found.0 >= link_x && found.0 <= link_x + 60);
     assert!(found.1 >= link_y && found.1 <= link_y + 12);
 
-    let pts = theme_control_points(rect);
+    let pts = theme_control_points(RECT_1X);
     assert!(pts.sidebar_settings.0 < SIDEBAR_WIDTH as u32);
     assert!(pts.sidebar_settings.1 > 700);
     assert!(pts.composer_center.0 > SIDEBAR_WIDTH as u32);
 }
 
 #[test]
-fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
+fn scaled_welcome_home_and_sharpness_checks() {
     let rect_150 = WindowRect {
         x: 0,
         y: 0,
@@ -250,18 +262,7 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
     let mut welcome = blank.clone();
     draw_button_box(&mut welcome, 825, 360, 54, 150);
     draw_button_box(&mut welcome, 825, 460, 54, 150);
-    paint_rect(
-        &mut welcome,
-        760,
-        200,
-        120,
-        20,
-        Rgb {
-            r: 30,
-            g: 30,
-            b: 30,
-        },
-    );
+    paint_rect(&mut welcome, 760, 200, 120, 20, DARK_INK);
     let btn1 = find_welcome_button_scaled(&welcome, rect_150, 150, 1).expect("scaled button 1");
     assert_eq!(btn1.0, 825);
     assert!((480..=495).contains(&btn1.1));
@@ -271,36 +272,22 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
             .ok
     );
 
-    let mut home = blank.clone();
+    let mut home = blank;
     paint_rect(&mut home, 0, 54, 384, 1116, LIGHT_SIDEBAR);
     assert!(check_home_scaled(&welcome, &welcome, rect_150, 150).is_err());
     assert!(check_home_scaled(&welcome, &home, rect_150, 150).is_ok());
-    assert!(
-        check_no_welcome_gate(
-            &home,
-            WindowRect {
-                x: 0,
-                y: 0,
-                width: 1100,
-                height: 780
-            }
-        )
-        .is_ok()
-    );
+}
 
-    let wl_capture = capture_rect_for_scale(
-        BackendKind::Wayland,
-        WindowRect {
-            x: 100,
-            y: 50,
-            width: 1100,
-            height: 780,
-        },
-        150,
-        false,
-    );
-    assert_eq!(wl_capture.width, 1650);
-    assert_eq!(wl_capture.height, 1170);
+#[test]
+fn scale_coordinate_and_expected_size_helpers() {
+    let rect = WindowRect {
+        x: 100,
+        y: 50,
+        width: 1100,
+        height: 780,
+    };
+    let wl_capture = capture_rect_for_scale(BackendKind::Wayland, rect, 150, false);
+    assert_eq!((wl_capture.width, wl_capture.height), (1650, 1170));
     let phys_capture = capture_rect_for_scale(
         BackendKind::Wayland,
         WindowRect {
@@ -321,130 +308,64 @@ fn scaled_welcome_home_and_sharpness_checks_reject_wrong_pictures() {
         click_point_for_scale(BackendKind::X11, 900, 600, 150),
         (900, 600)
     );
+    assert_eq!(
+        expected_window_size(BackendKind::X11, 150, true),
+        (1650, 1170)
+    );
+    assert_eq!(
+        expected_window_size(BackendKind::Wayland, 200, true),
+        (2200, 1560)
+    );
+    assert_eq!(
+        expected_window_size(BackendKind::Wayland, 200, false),
+        (1100, 780)
+    );
+}
 
+#[test]
+fn non_black_window_rect_and_bottom_link_cluster() {
     let all_black = solid_image(400, 300, Rgb { r: 0, g: 0, b: 0 });
     assert!(find_non_black_window_rect(&all_black).is_err());
     let mut canvas = all_black;
     paint_rect(&mut canvas, 40, 20, 200, 160, LIGHT_BACKGROUND);
     let found_rect = find_non_black_window_rect(&canvas).expect("window rect");
-    assert_eq!(found_rect.x, 40);
-    assert_eq!(found_rect.y, 20);
-    assert_eq!(found_rect.width, 200);
-    assert_eq!(found_rect.height, 160);
+    assert_eq!(
+        (
+            found_rect.x,
+            found_rect.y,
+            found_rect.width,
+            found_rect.height
+        ),
+        (40, 20, 200, 160)
+    );
 
-    // Two blue links on the bottom link row below a blue code line must pick the first bottom link.
-    let rect_1x = WindowRect {
-        x: 0,
-        y: 0,
-        width: 1100,
-        height: 780,
-    };
-    let mut two_links = solid_image(1100, 780, LIGHT_BACKGROUND);
+    let mut two_links = painted_workspace_image();
     paint_rect(&mut two_links, 320, 300, 60, 12, LIGHT_ACCENT);
     paint_rect(&mut two_links, 300, 500, 80, 12, LIGHT_ACCENT);
     paint_rect(&mut two_links, 500, 500, 70, 12, LIGHT_ACCENT);
-    let link_pt = find_timeline_link_point(&two_links, rect_1x).expect("first link cluster");
+    let link_pt = find_timeline_link_point(&two_links, RECT_1X).expect("first link cluster");
     assert!(
         (300..=380).contains(&link_pt.0) && (498..=514).contains(&link_pt.1),
-        "expected click inside bottom first link cluster (300..=380, 498..=514), got {link_pt:?}"
+        "expected click inside bottom first link cluster, got {link_pt:?}"
     );
+}
 
-    // Workspace painted rejects a solid black image and accepts a painted workspace.
-    let black_win = solid_image(1100, 780, Rgb { r: 0, g: 0, b: 0 });
-    assert!(check_workspace_painted(&black_win, rect_1x).is_err());
-    let mut painted = solid_image(1100, 780, LIGHT_BACKGROUND);
-    paint_rect(&mut painted, 0, 36, 240, 744, LIGHT_SIDEBAR);
-    assert!(check_workspace_painted(&painted, rect_1x).is_ok());
-
-    // Copy error banner check rejects a red danger banner in the top timeline band.
-    assert!(check_no_copy_error_banner(&painted, rect_1x).is_ok());
-    let mut with_banner = painted;
-    paint_rect(&mut with_banner, 300, 80, 200, 4, LIGHT_DANGER);
-    assert!(check_no_copy_error_banner(&with_banner, rect_1x).is_err());
+fn make_win(focused: bool, minimized: bool) -> WindowInfo {
+    WindowInfo {
+        id: "w1".to_string(),
+        rect: RECT_1X,
+        focused,
+        urgent: false,
+        minimized,
+    }
 }
 
 #[test]
-fn backend_parsers_handle_valid_and_wrong_outputs() {
-    let xwi = "Absolute upper-left X:  12\nAbsolute upper-left Y:  34\nWidth: 1100\nHeight: 780\n";
-    let rect = parse_xwininfo(xwi).expect("xwininfo");
-    assert_eq!(
-        rect,
-        WindowRect {
-            x: 12,
-            y: 34,
-            width: 1100,
-            height: 780
-        }
-    );
-    assert!(parse_xwininfo("Width: 1100\n").is_err());
+fn second_start_verdict_x11_strict() {
+    let front = make_win(true, false);
+    let minimized = make_win(false, true);
+    let unfocused = make_win(false, false);
 
-    let tree = json!({
-        "nodes": [{
-            "id": 9,
-            "pid": 4242,
-            "app_id": "raktar-code",
-            "type": "floating_con",
-            "focused": true,
-            "urgent": false,
-            "visible": true,
-            "rect": { "x": 80, "y": 10, "width": 1100, "height": 780 }
-        }]
-    });
-    let node = find_sway_node(&tree, 4242, "raktar-code").expect("sway node");
-    assert_eq!(node.id, "9");
-    assert!(node.focused && !node.minimized);
-    assert!(find_sway_node(&tree, 9999, "raktar-code").is_none());
-
-    assert_eq!(
-        parse_proc_sid("123 (raktar-server) S 100 100 100 0"),
-        Some(100)
-    );
-    assert_eq!(parse_proc_sid("malformed"), None);
-}
-
-#[test]
-fn second_start_verdict_covers_x11_strict_and_wayland_gap_750_outcomes() {
-    let rect = WindowRect {
-        x: 90,
-        y: 20,
-        width: 1100,
-        height: 780,
-    };
-    let front = WindowInfo {
-        id: "w1".to_string(),
-        rect,
-        focused: true,
-        urgent: false,
-        minimized: false,
-    };
-    let minimized = WindowInfo {
-        id: "w1".to_string(),
-        rect: WindowRect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        },
-        focused: false,
-        urgent: false,
-        minimized: true,
-    };
-    let unfocused_visible = WindowInfo {
-        id: "w1".to_string(),
-        rect,
-        focused: false,
-        urgent: false,
-        minimized: false,
-    };
-    let focused_minimized = WindowInfo {
-        id: "w1".to_string(),
-        rect,
-        focused: true,
-        urgent: false,
-        minimized: true,
-    };
-
-    // X11 stays strict: passes only when restored to front, alive, and second start exited 0.
     assert!(matches!(
         evaluate_second_start(BackendKind::X11, true, true, Some(&front)),
         SecondStartVerdict::Passed(_)
@@ -454,7 +375,7 @@ fn second_start_verdict_covers_x11_strict_and_wayland_gap_750_outcomes() {
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::X11, true, true, Some(&unfocused_visible)),
+        evaluate_second_start(BackendKind::X11, true, true, Some(&unfocused)),
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
@@ -469,26 +390,29 @@ fn second_start_verdict_covers_x11_strict_and_wayland_gap_750_outcomes() {
         evaluate_second_start(BackendKind::X11, true, false, Some(&front)),
         SecondStartVerdict::Failed(_)
     ));
+}
 
-    // Wayland known gap #750: passes only when exit 0, first alive, and window still minimized.
+#[test]
+fn second_start_verdict_wayland_gap_750() {
+    let front = make_win(true, false);
+    let minimized = make_win(false, true);
+    let unfocused = make_win(false, false);
+    let focused_min = make_win(true, true);
+
     match evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)) {
-        SecondStartVerdict::KnownGap750(msg) => {
-            assert!(msg.contains("#750"), "summary must name #750: {msg}");
-        }
+        SecondStartVerdict::KnownGap750(msg) => assert!(msg.contains("#750")),
         other => panic!("expected KnownGap750, got {other:?}"),
     }
-    // Wayland window coming to front MUST fail with exact reminder to remove gap #750.
     assert_eq!(
         evaluate_second_start(BackendKind::Wayland, true, true, Some(&front)),
         SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string())
     );
-    // Any other Wayland wrong state fails.
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, true, true, Some(&unfocused_visible)),
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&unfocused)),
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, true, true, Some(&focused_minimized)),
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&focused_min)),
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(

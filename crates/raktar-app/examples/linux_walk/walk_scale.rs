@@ -2,18 +2,23 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use raktar_app::theme::{WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH};
 
-use crate::backend::{BackendKind, DisplayBackend, WindowInfo, find_leftover_pids};
+use crate::backend::{BackendKind, DisplayBackend, WindowInfo};
+use crate::backend_proc::{cleanup_failed_start, find_leftover_pids};
 use crate::image::WindowRect;
 use crate::load_png;
 use crate::picture_checks::{
     check_home_scaled, check_scaled_sharpness, find_welcome_button_scaled,
 };
-use crate::walk_lifecycle::wait_server_ready;
+use crate::walk_lifecycle::{
+    capture_log_baseline, check_logs_clean_in, collect_app_stdio_logs, copy_server_logs_to,
+    wait_server_ready,
+};
 use crate::window_checks::{SavedPlacementMode, check_saved_placement_json};
 
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(45);
@@ -36,6 +41,14 @@ pub struct ScaleOutcome {
     pub failures: Vec<String>,
 }
 
+struct ScalePaths {
+    tag: String,
+    data_home: PathBuf,
+    state_home: PathBuf,
+    log_dir: PathBuf,
+    real_server: PathBuf,
+}
+
 pub fn run_scale_check(cfg: &ScaleConfig) -> ScaleOutcome {
     let mut out = ScaleOutcome {
         summary: Vec::new(),
@@ -45,34 +58,35 @@ pub fn run_scale_check(cfg: &ScaleConfig) -> ScaleOutcome {
     out.summary
         .push(format!("### Scale check {tag} ({}%)", cfg.scale_percent));
     let data_home = cfg.work_dir.join(format!("{tag}-data"));
-    let _ = fs::create_dir_all(&data_home);
     let log_dir = cfg.out_dir.join("logs");
-    let _ = fs::create_dir_all(&log_dir);
-    let real_server = fs::canonicalize(&cfg.server_bin).unwrap_or_else(|_| cfg.server_bin.clone());
+    if let Err(err) = fs::create_dir_all(&data_home).and_then(|()| fs::create_dir_all(&log_dir)) {
+        out.failures
+            .push(format!("{tag}: setup dirs failed: {err}"));
+        return out;
+    }
+    let paths = ScalePaths {
+        state_home: data_home.join("raktar-code"),
+        real_server: fs::canonicalize(&cfg.server_bin).unwrap_or_else(|_| cfg.server_bin.clone()),
+        tag,
+        data_home,
+        log_dir,
+    };
+    run_initial_scale_launch(cfg, &paths, &mut out);
+    verify_scaled_placement(&paths.data_home, cfg.backend.kind(), &paths.tag, &mut out);
+    verify_scaled_restart(cfg, &paths, &mut out);
+    check_and_copy_scale_logs(&paths.state_home, &paths.log_dir, &paths.tag, &mut out);
+    out
+}
 
-    let mut child = match cfg.backend.spawn_app(
-        &cfg.app_bin,
-        &data_home,
-        &log_dir.join(format!("{tag}-stdout.log")),
-        &log_dir.join(format!("{tag}-stderr.log")),
-        None,
-    ) {
-        Ok(c) => c,
-        Err(msg) => {
-            out.failures.push(format!("{tag}: spawn failed: {msg}"));
-            return out;
-        }
+fn run_initial_scale_launch(cfg: &ScaleConfig, paths: &ScalePaths, out: &mut ScaleOutcome) {
+    let stdout = paths.log_dir.join(format!("{}-stdout.log", paths.tag));
+    let stderr = paths.log_dir.join(format!("{}-stderr.log", paths.tag));
+    let Some((mut child, win)) = spawn_scale_app(cfg, paths, &stdout, &stderr, "launch", out)
+    else {
+        return;
     };
     let pid = child.id();
-    let win = match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
-        Ok(w) => w,
-        Err(msg) => {
-            out.failures.push(format!("{tag}: {msg}"));
-            let _ = child.kill();
-            let _ = child.wait();
-            return out;
-        }
-    };
+    check_expected_scaled_size(cfg, &win, &paths.tag, "initial", out);
     let pic_rect = capture_rect_for_scale(
         cfg.backend.kind(),
         win.rect,
@@ -80,33 +94,122 @@ pub fn run_scale_check(cfg: &ScaleConfig) -> ScaleOutcome {
         cfg.backend.uses_physical_rect(),
     );
     out.summary.push(format!(
-        "- {tag}: window rect={}x{} at ({},{}) capture_rect={}x{}",
-        win.rect.width, win.rect.height, win.rect.x, win.rect.y, pic_rect.width, pic_rect.height
+        "- {}: window rect={}x{} at ({},{}) capture_rect={}x{}",
+        paths.tag,
+        win.rect.width,
+        win.rect.height,
+        win.rect.x,
+        win.rect.y,
+        pic_rect.width,
+        pic_rect.height
     ));
+    exercise_scaled_welcome(cfg, &win, pid, pic_rect, &paths.tag, out);
+    close_and_verify_scale_exit(
+        cfg,
+        &win,
+        &mut child,
+        pid,
+        &paths.real_server,
+        &paths.tag,
+        out,
+    );
+}
 
-    let welcome_png = cfg.out_dir.join(format!("{tag}-welcome.png"));
-    let btn = wait_scaled_welcome(cfg, &welcome_png, pic_rect, &mut out);
-    if let Some((px_x, px_y)) = btn {
-        let (click_x, click_y) =
-            click_point_for_scale(cfg.backend.kind(), px_x, px_y, cfg.scale_percent);
-        let home_png = cfg.out_dir.join(format!("{tag}-home.png"));
-        if let Err(msg) = cfg.backend.click(&win, pid, click_x, click_y) {
-            out.failures.push(format!("{tag}: click failed: {msg}"));
-        } else if let Err(msg) = wait_scaled_home(cfg, &welcome_png, &home_png, pic_rect) {
-            out.failures.push(format!(
-                "{tag}: scaled click at ({click_x},{click_y}) failed: {msg}"
-            ));
-        } else {
-            out.summary.push(format!(
-                "- {tag}: scaled click at ({click_x},{click_y}) opened Home view."
-            ));
+fn spawn_scale_app(
+    cfg: &ScaleConfig,
+    paths: &ScalePaths,
+    stdout_log: &Path,
+    stderr_log: &Path,
+    phase: &str,
+    out: &mut ScaleOutcome,
+) -> Option<(Child, WindowInfo)> {
+    let baseline = capture_log_baseline(&paths.state_home);
+    let mut child =
+        match cfg
+            .backend
+            .spawn_app(&cfg.app_bin, &paths.data_home, stdout_log, stderr_log, None)
+        {
+            Ok(c) => c,
+            Err(msg) => {
+                out.failures
+                    .push(format!("{} {phase}: spawn failed: {msg}", paths.tag));
+                return None;
+            }
+        };
+    let pid = child.id();
+    let targets = [paths.real_server.clone()];
+    let win = match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
+        Ok(w) => w,
+        Err(msg) => {
+            out.failures.push(format!("{} {phase}: {msg}", paths.tag));
+            cleanup_failed_start(&mut child, &targets);
+            return None;
         }
+    };
+    if let Err(msg) = wait_server_ready(&paths.state_home, &baseline, VIEW_TIMEOUT) {
+        out.failures.push(format!(
+            "{} {phase}: server_ready missing: {msg}",
+            paths.tag
+        ));
+        cleanup_failed_start(&mut child, &targets);
+        return None;
     }
+    Some((child, win))
+}
 
-    close_and_verify_scale_exit(cfg, &win, &mut child, pid, &real_server, &tag, &mut out);
-    verify_scaled_placement(&data_home, cfg.backend.kind(), &tag, &mut out);
-    verify_scaled_restart(cfg, &data_home, &real_server, &tag, &mut out);
-    out
+fn exercise_scaled_welcome(
+    cfg: &ScaleConfig,
+    win: &WindowInfo,
+    pid: u32,
+    pic_rect: WindowRect,
+    tag: &str,
+    out: &mut ScaleOutcome,
+) {
+    let welcome_png = cfg.out_dir.join(format!("{tag}-welcome.png"));
+    let Some((px_x, px_y)) = wait_scaled_welcome(cfg, &welcome_png, pic_rect, out) else {
+        return;
+    };
+    let (click_x, click_y) =
+        click_point_for_scale(cfg.backend.kind(), px_x, px_y, cfg.scale_percent);
+    let home_png = cfg.out_dir.join(format!("{tag}-home.png"));
+    if let Err(msg) = cfg.backend.click(win, pid, click_x, click_y) {
+        out.failures.push(format!("{tag}: click failed: {msg}"));
+    } else if let Err(msg) = wait_scaled_home(cfg, &welcome_png, &home_png, pic_rect) {
+        out.failures.push(format!(
+            "{tag}: scaled click at ({click_x},{click_y}) failed: {msg}"
+        ));
+    } else {
+        out.summary.push(format!(
+            "- {tag}: scaled click at ({click_x},{click_y}) opened Home view."
+        ));
+    }
+}
+
+fn check_expected_scaled_size(
+    cfg: &ScaleConfig,
+    win: &WindowInfo,
+    tag: &str,
+    phase: &str,
+    out: &mut ScaleOutcome,
+) {
+    let (exp_w, exp_h) = expected_window_size(
+        cfg.backend.kind(),
+        cfg.scale_percent,
+        cfg.backend.uses_physical_rect(),
+    );
+    let dw = (win.rect.width as i32 - exp_w).abs();
+    let dh = (win.rect.height as i32 - exp_h).abs();
+    if dw <= PLACEMENT_TOLERANCE_PX && dh <= PLACEMENT_TOLERANCE_PX {
+        out.summary.push(format!(
+            "- {tag}: {phase} window size {}x{} matches expected ~{exp_w}x{exp_h}.",
+            win.rect.width, win.rect.height
+        ));
+    } else {
+        out.failures.push(format!(
+            "{tag}: {phase} window size {}x{} drifted from ~{exp_w}x{exp_h}",
+            win.rect.width, win.rect.height
+        ));
+    }
 }
 
 fn wait_scaled_welcome(
@@ -123,27 +226,7 @@ fn wait_scaled_welcome(
         {
             match find_welcome_button_scaled(&img, pic_rect, cfg.scale_percent, 1) {
                 Ok(pt) => {
-                    match check_scaled_sharpness(&img, pic_rect, cfg.scale_percent) {
-                        Ok(rep) if rep.ok => {
-                            out.summary.push(format!(
-                                "- {}-scale-{}: sharp welcome ({}x{}, ink={}).",
-                                cfg.backend.kind().tag(),
-                                cfg.scale_percent,
-                                rep.width,
-                                rep.height,
-                                rep.ink_pixels
-                            ));
-                        }
-                        Ok(rep) => {
-                            out.failures.push(format!(
-                                "{}-scale-{}: sharpness check failed ({:?})",
-                                cfg.backend.kind().tag(),
-                                cfg.scale_percent,
-                                rep
-                            ));
-                        }
-                        Err(e) => out.failures.push(format!("sharpness error: {e}")),
-                    }
+                    record_welcome_sharpness(cfg, &img, pic_rect, out);
                     return Some(pt);
                 }
                 Err(e) => last_err = e,
@@ -157,6 +240,30 @@ fn wait_scaled_welcome(
         cfg.scale_percent
     ));
     None
+}
+
+fn record_welcome_sharpness(
+    cfg: &ScaleConfig,
+    img: &crate::image::RgbImage,
+    pic_rect: WindowRect,
+    out: &mut ScaleOutcome,
+) {
+    match check_scaled_sharpness(img, pic_rect, cfg.scale_percent) {
+        Ok(rep) if rep.ok => out.summary.push(format!(
+            "- {}-scale-{}: sharp welcome ({}x{}, ink={}).",
+            cfg.backend.kind().tag(),
+            cfg.scale_percent,
+            rep.width,
+            rep.height,
+            rep.ink_pixels
+        )),
+        Ok(rep) => out.failures.push(format!(
+            "{}-scale-{}: sharpness check failed ({rep:?})",
+            cfg.backend.kind().tag(),
+            cfg.scale_percent
+        )),
+        Err(e) => out.failures.push(format!("sharpness error: {e}")),
+    }
 }
 
 fn wait_scaled_home(
@@ -185,13 +292,17 @@ fn wait_scaled_home(
 fn close_and_verify_scale_exit(
     cfg: &ScaleConfig,
     win: &WindowInfo,
-    child: &mut std::process::Child,
+    child: &mut Child,
     pid: u32,
     real_server: &Path,
     tag: &str,
     out: &mut ScaleOutcome,
 ) {
-    let _ = cfg.backend.close_window(win, pid);
+    if let Err(err) = cfg.backend.close_window(win, pid) {
+        out.failures
+            .push(format!("{tag}: close signal failed: {err}"));
+    }
+    let targets = [real_server.to_path_buf()];
     let deadline = Instant::now() + CLOSE_TIMEOUT;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
@@ -199,15 +310,17 @@ fn close_and_verify_scale_exit(
                 out.failures
                     .push(format!("{tag}: app exited with {status} on close"));
             }
-            let _ = wait_no_leftovers(pid, &[real_server.to_path_buf()]);
+            if let Err(left) = wait_no_leftovers(pid, &targets) {
+                out.failures
+                    .push(format!("{tag}: leftover server after close: {left}"));
+            }
             return;
         }
         thread::sleep(POLL_STEP);
     }
-    let _ = child.kill();
-    let _ = child.wait();
     out.failures
         .push(format!("{tag}: app did not exit within {CLOSE_TIMEOUT:?}"));
+    cleanup_failed_start(child, &targets);
 }
 
 fn verify_scaled_placement(data_home: &Path, kind: BackendKind, tag: &str, out: &mut ScaleOutcome) {
@@ -229,85 +342,65 @@ fn verify_scaled_placement(data_home: &Path, kind: BackendKind, tag: &str, out: 
         false,
         PLACEMENT_TOLERANCE_PX,
     ) {
-        Ok(rep) if rep.ok => {
-            out.summary.push(format!(
-                "- {tag}: saved logical placement ok ({}).",
-                rep.format_line()
-            ));
-        }
-        Ok(rep) => {
-            out.failures.push(format!(
-                "{tag}: saved placement drifted from logical {}x{}: {}",
-                WINDOW_DEFAULT_WIDTH,
-                WINDOW_DEFAULT_HEIGHT,
-                rep.format_line()
-            ));
-        }
+        Ok(rep) if rep.ok => out.summary.push(format!(
+            "- {tag}: saved logical placement ok ({}).",
+            rep.format_line()
+        )),
+        Ok(rep) => out.failures.push(format!(
+            "{tag}: saved placement drifted from logical {}x{}: {}",
+            WINDOW_DEFAULT_WIDTH,
+            WINDOW_DEFAULT_HEIGHT,
+            rep.format_line()
+        )),
         Err(e) => out
             .failures
             .push(format!("{tag}: placement parse error: {e}")),
     }
 }
 
-fn verify_scaled_restart(
-    cfg: &ScaleConfig,
-    data_home: &Path,
-    real_server: &Path,
-    tag: &str,
-    out: &mut ScaleOutcome,
-) {
-    let log_dir = cfg.out_dir.join("logs");
-    let Ok(mut child) = cfg.backend.spawn_app(
-        &cfg.app_bin,
-        data_home,
-        &log_dir.join(format!("{tag}-restart-stdout.log")),
-        &log_dir.join(format!("{tag}-restart-stderr.log")),
-        None,
-    ) else {
-        out.failures.push(format!("{tag}: restart spawn failed"));
+fn verify_scaled_restart(cfg: &ScaleConfig, paths: &ScalePaths, out: &mut ScaleOutcome) {
+    let stdout = paths
+        .log_dir
+        .join(format!("{}-restart-stdout.log", paths.tag));
+    let stderr = paths
+        .log_dir
+        .join(format!("{}-restart-stderr.log", paths.tag));
+    let Some((mut child, win)) = spawn_scale_app(cfg, paths, &stdout, &stderr, "restart", out)
+    else {
         return;
     };
     let pid = child.id();
-    match cfg.backend.wait_for_window(pid, WINDOW_TIMEOUT) {
-        Ok(win) => {
-            let (exp_w, exp_h) = expected_window_size(
-                cfg.backend.kind(),
-                cfg.scale_percent,
-                cfg.backend.uses_physical_rect(),
-            );
-            let dw = (win.rect.width as i32 - exp_w).abs();
-            let dh = (win.rect.height as i32 - exp_h).abs();
-            if dw <= PLACEMENT_TOLERANCE_PX && dh <= PLACEMENT_TOLERANCE_PX {
-                out.summary.push(format!(
-                    "- {tag}: restart kept window size {}x{} (expected ~{exp_w}x{exp_h}).",
-                    win.rect.width, win.rect.height
-                ));
-            } else {
-                out.failures.push(format!(
-                    "{tag}: restart window size {}x{} drifted from ~{exp_w}x{exp_h}",
-                    win.rect.width, win.rect.height
-                ));
-            }
-            let state_home = data_home.join("raktar-code");
-            let _ = wait_server_ready(&state_home, VIEW_TIMEOUT);
-            wait_scaled_restart_painted(cfg, &win, tag);
-            if cfg.backend.kind() == BackendKind::X11 {
-                let cx = win.rect.x.max(0) as u32 + win.rect.width / 2;
-                let cy = win.rect.y.max(0) as u32 + 12;
-                let _ = cfg.backend.click(&win, pid, cx, cy);
-            }
-            close_and_verify_scale_exit(cfg, &win, &mut child, pid, real_server, tag, out);
-        }
-        Err(msg) => {
+    check_expected_scaled_size(cfg, &win, &paths.tag, "restart", out);
+    if let Err(err) = wait_scaled_restart_painted(cfg, &win, &paths.tag) {
+        out.failures.push(format!(
+            "{}: restart did not paint sharp frame: {err}",
+            paths.tag
+        ));
+    }
+    if cfg.backend.kind() == BackendKind::X11 {
+        let cx = win.rect.x.max(0) as u32 + win.rect.width / 2;
+        let cy = win.rect.y.max(0) as u32 + 12;
+        if let Err(err) = cfg.backend.click(&win, pid, cx, cy) {
             out.failures
-                .push(format!("{tag}: restart window missing: {msg}"));
-            let _ = child.kill();
-            let _ = child.wait();
+                .push(format!("{}: restart focus click failed: {err}", paths.tag));
         }
     }
+    close_and_verify_scale_exit(
+        cfg,
+        &win,
+        &mut child,
+        pid,
+        &paths.real_server,
+        &paths.tag,
+        out,
+    );
 }
 
-fn wait_scaled_restart_painted(cfg: &ScaleConfig, win: &WindowInfo, tag: &str) {
+fn wait_scaled_restart_painted(
+    cfg: &ScaleConfig,
+    win: &WindowInfo,
+    tag: &str,
+) -> Result<(), String> {
     let restart_png = cfg.out_dir.join(format!("{tag}-restart.png"));
     let pic_rect = capture_rect_for_scale(
         cfg.backend.kind(),
@@ -316,14 +409,34 @@ fn wait_scaled_restart_painted(cfg: &ScaleConfig, win: &WindowInfo, tag: &str) {
         cfg.backend.uses_physical_rect(),
     );
     let paint_deadline = Instant::now() + VIEW_TIMEOUT;
+    let mut last_err = "no restart screenshot".to_string();
     while Instant::now() < paint_deadline {
-        if cfg.backend.screenshot(&restart_png).is_ok()
-            && let Ok(img) = load_png(&restart_png)
-            && check_scaled_sharpness(&img, pic_rect, cfg.scale_percent).is_ok_and(|rep| rep.ok)
+        match cfg
+            .backend
+            .screenshot(&restart_png)
+            .and_then(|()| load_png(&restart_png))
+            .and_then(|img| check_scaled_sharpness(&img, pic_rect, cfg.scale_percent))
         {
-            break;
+            Ok(rep) if rep.ok => return Ok(()),
+            Ok(rep) => last_err = format!("sharpness not ok: {rep:?}"),
+            Err(err) => last_err = err,
         }
         thread::sleep(POLL_STEP);
+    }
+    Err(last_err)
+}
+
+fn check_and_copy_scale_logs(state_home: &Path, log_dir: &Path, tag: &str, out: &mut ScaleOutcome) {
+    let logs_dir = state_home.join("logs");
+    let prefix = format!("{tag}-");
+    let extra = collect_app_stdio_logs(log_dir, &prefix);
+    if let Err(err) = check_logs_clean_in(&logs_dir, &extra) {
+        out.failures.push(format!("{tag}: {err}"));
+    }
+    let dest = log_dir.join(format!("{tag}-server"));
+    if let Err(err) = copy_server_logs_to(state_home, &dest) {
+        out.failures
+            .push(format!("{tag}: copy server logs failed: {err}"));
     }
 }
 
@@ -363,7 +476,7 @@ pub fn click_point_for_scale(
     }
 }
 
-fn expected_window_size(
+pub fn expected_window_size(
     kind: BackendKind,
     scale_percent: u32,
     already_physical: bool,
@@ -378,13 +491,19 @@ fn expected_window_size(
     )
 }
 
-fn wait_no_leftovers(app_sid: u32, targets: &[PathBuf]) -> bool {
+fn wait_no_leftovers(app_sid: u32, targets: &[PathBuf]) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if find_leftover_pids(app_sid, targets).is_empty() {
-            return true;
+        let left = find_leftover_pids(app_sid, targets);
+        if left.is_empty() {
+            return Ok(());
         }
         thread::sleep(POLL_STEP);
     }
-    false
+    let left = find_leftover_pids(app_sid, targets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{left:?}"))
+    }
 }

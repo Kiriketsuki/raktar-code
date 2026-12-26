@@ -1,0 +1,252 @@
+//! Regression tests for every R1 repaired check with wrong pictures and wrong states.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use raktar_app::theme::{SIDEBAR_WIDTH, TOP_BAR_HEIGHT};
+use serde_json::json;
+
+use crate::backend_proc::{
+    find_sway_node, parse_proc_sid, parse_proc_state_alive, parse_x11_pid, parse_xwininfo,
+    x11_active_window_matches,
+};
+use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER};
+use crate::emit_lines;
+use crate::image::{Rgb, RgbImage, WindowRect};
+use crate::picture_checks::{
+    LIGHT_ACCENT, LIGHT_DANGER, LIGHT_FOCUS_MARK, LIGHT_HOVER_BACKGROUND, check_control_hovered,
+    check_no_copy_error_banner, check_no_welcome_gate, check_picture_changed,
+    check_restarted_thread_visible, check_settings_closed_to_welcome_or_workspace,
+    check_settings_closed_to_workspace, check_workspace_changed, check_workspace_painted,
+    find_timeline_link_point, theme_control_points,
+};
+use crate::tests::{RECT_1X, paint_rect, painted_workspace_image, solid_image};
+use crate::walk_lifecycle::{capture_log_baseline, check_logs_clean_in, has_new_server_ready};
+use crate::window_checks::LIGHT_PANEL;
+
+static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn fresh_temp_dir(label: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "raktar-linux-walk-test-{label}-{}-{seq}",
+        std::process::id()
+    ));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("clear stale temp test dir");
+    }
+    fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+fn blank_white_with_border() -> RgbImage {
+    let mut img = solid_image(1100, 780, LIGHT_BACKGROUND);
+    paint_rect(&mut img, 0, 0, 1100, 2, LIGHT_BORDER);
+    paint_rect(&mut img, 0, 778, 1100, 2, LIGHT_BORDER);
+    paint_rect(&mut img, 0, 0, 2, 780, LIGHT_BORDER);
+    paint_rect(&mut img, 1098, 0, 2, 780, LIGHT_BORDER);
+    img
+}
+
+#[test]
+fn negative_checks_reject_black_white_and_bordered_blank() {
+    let good = painted_workspace_image();
+    let black = solid_image(1100, 780, Rgb { r: 0, g: 0, b: 0 });
+    let white = solid_image(1100, 780, LIGHT_PANEL);
+    let bordered = blank_white_with_border();
+
+    for bad in [&black, &white, &bordered] {
+        assert!(check_workspace_painted(bad, RECT_1X).is_err());
+        assert!(check_no_welcome_gate(bad, RECT_1X).is_err());
+        assert!(check_settings_closed_to_workspace(bad, RECT_1X).is_err());
+        assert!(check_settings_closed_to_welcome_or_workspace(bad, RECT_1X).is_err());
+        assert!(check_no_copy_error_banner(bad, RECT_1X).is_err());
+        assert!(check_picture_changed(&good, bad, RECT_1X, 1.0).is_err());
+        assert!(check_workspace_changed(&good, bad, RECT_1X, 1.0).is_err());
+    }
+
+    assert!(check_workspace_painted(&good, RECT_1X).is_ok());
+    assert!(check_no_welcome_gate(&good, RECT_1X).is_ok());
+    assert!(check_settings_closed_to_workspace(&good, RECT_1X).is_ok());
+    assert!(check_settings_closed_to_welcome_or_workspace(&good, RECT_1X).is_ok());
+    assert!(check_no_copy_error_banner(&good, RECT_1X).is_ok());
+    let mut banner = good;
+    paint_rect(&mut banner, 300, 80, 200, 4, LIGHT_DANGER);
+    assert!(check_no_copy_error_banner(&banner, RECT_1X).is_err());
+}
+
+#[test]
+fn restarted_thread_visible_requires_sidebar_and_link() {
+    let bordered = blank_white_with_border();
+    assert!(check_restarted_thread_visible(&bordered, RECT_1X).is_err());
+
+    let no_link = painted_workspace_image();
+    assert!(check_restarted_thread_visible(&no_link, RECT_1X).is_err());
+
+    let mut with_link = no_link;
+    let x = SIDEBAR_WIDTH as u32 + 80;
+    let y = TOP_BAR_HEIGHT as u32 + 200;
+    paint_rect(&mut with_link, x, y, 80, 12, LIGHT_ACCENT);
+    assert!(check_restarted_thread_visible(&with_link, RECT_1X).is_ok());
+}
+
+#[test]
+fn link_finder_rejects_focus_mark_color_and_accepts_accent() {
+    let mut focus_only = painted_workspace_image();
+    let x = SIDEBAR_WIDTH as u32 + 100;
+    let y = TOP_BAR_HEIGHT as u32 + 240;
+    paint_rect(&mut focus_only, x, y, 120, 14, LIGHT_FOCUS_MARK);
+    assert!(find_timeline_link_point(&focus_only, RECT_1X).is_err());
+
+    let mut accent = painted_workspace_image();
+    paint_rect(&mut accent, x, y, 80, 12, LIGHT_ACCENT);
+    assert!(find_timeline_link_point(&accent, RECT_1X).is_ok());
+}
+
+#[test]
+fn control_hover_check_requires_hover_background() {
+    let pts = theme_control_points(RECT_1X);
+    let plain = painted_workspace_image();
+    assert!(check_control_hovered(&plain, RECT_1X, pts.sidebar_settings).is_err());
+
+    let mut hovered = plain;
+    let hx = pts.sidebar_settings.0.saturating_sub(20);
+    let hy = pts.sidebar_settings.1.saturating_sub(8);
+    paint_rect(&mut hovered, hx, hy, 40, 16, LIGHT_HOVER_BACKGROUND);
+    assert!(check_control_hovered(&hovered, RECT_1X, pts.sidebar_settings).is_ok());
+}
+
+#[test]
+fn server_ready_ignores_old_log_file_and_accepts_new_bytes_or_file() {
+    let root = fresh_temp_dir("ready");
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).expect("mkdir logs");
+    let old_log = logs.join("server-log-1.log");
+    fs::write(&old_log, "{\"event\":\"server_ready\"}\n").expect("write old log");
+
+    let base1 = capture_log_baseline(&root);
+    assert!(!has_new_server_ready(&logs, &base1).expect("scan 1"));
+
+    fs::write(
+        &old_log,
+        "{\"event\":\"server_ready\"}\n{\"event\":\"tick\"}\n",
+    )
+    .expect("append");
+    assert!(!has_new_server_ready(&logs, &base1).expect("scan 2"));
+
+    fs::write(
+        &old_log,
+        "{\"event\":\"server_ready\"}\n{\"event\":\"tick\"}\n{\"event\":\"server_ready\"}\n",
+    )
+    .expect("append ready");
+    assert!(has_new_server_ready(&logs, &base1).expect("scan 3"));
+
+    let base2 = capture_log_baseline(&root);
+    assert!(!has_new_server_ready(&logs, &base2).expect("scan 4"));
+    fs::write(
+        logs.join("server-log-2.log"),
+        "{\"message\":\"server is ready\"}\n",
+    )
+    .expect("new file");
+    assert!(has_new_server_ready(&logs, &base2).expect("scan 5"));
+    fs::remove_dir_all(&root).expect("remove temp dir");
+}
+
+#[test]
+fn logs_clean_fails_on_missing_or_empty_dir_and_bad_stdio_log() {
+    let root = fresh_temp_dir("logs-clean");
+    let logs = root.join("logs");
+    assert!(check_logs_clean_in(&logs, &[]).is_err());
+
+    fs::create_dir_all(&logs).expect("mkdir logs");
+    assert!(check_logs_clean_in(&logs, &[]).is_err());
+
+    fs::write(
+        logs.join("server-log-1.log"),
+        "{\"event\":\"server_ready\"}\n",
+    )
+    .expect("server");
+    let clean_err = root.join("app-stderr.log");
+    fs::write(&clean_err, "MESA: warning\n").expect("clean err");
+    assert!(check_logs_clean_in(&logs, std::slice::from_ref(&clean_err)).is_ok());
+
+    let panic_err = root.join("app-panic-stderr.log");
+    fs::write(&panic_err, "thread 'main' panicked at src/main.rs:10:5\n").expect("panic err");
+    assert!(check_logs_clean_in(&logs, &[panic_err]).is_err());
+
+    fs::write(logs.join("server-log-2.log"), "event=error_window\n").expect("error window");
+    assert!(check_logs_clean_in(&logs, &[clean_err]).is_err());
+    fs::remove_dir_all(&root).expect("remove temp dir");
+}
+
+#[test]
+fn proc_state_treats_zombie_and_dead_as_not_alive() {
+    assert!(!parse_proc_state_alive("123 (raktar) Z 100 100 100 0"));
+    assert!(!parse_proc_state_alive("123 (raktar) X 100 100 100 0"));
+    assert!(!parse_proc_state_alive("123 (raktar) x 100 100 100 0"));
+    assert!(!parse_proc_state_alive("malformed"));
+    assert!(parse_proc_state_alive("123 (raktar) S 100 100 100 0"));
+    assert!(parse_proc_state_alive("123 (my ) app) R 100 100 100 0"));
+}
+
+#[test]
+fn x11_pid_and_active_window_parsers_require_exact_match() {
+    assert_eq!(parse_x11_pid("_NET_WM_PID(CARDINAL) = 1234\n"), Some(1234));
+    assert_ne!(parse_x11_pid("_NET_WM_PID(CARDINAL) = 1234\n"), Some(123));
+    assert_eq!(parse_x11_pid("_NET_WM_PID(CARDINAL) = 123\n"), Some(123));
+    assert_eq!(parse_x11_pid("_NET_WM_PID: not found."), None);
+
+    let active_long = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x4000010\n";
+    let active_exact = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x400001\n";
+    let active_padded = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0400001, 0x0\n";
+    assert!(!x11_active_window_matches(active_long, "0x400001"));
+    assert!(x11_active_window_matches(active_exact, "0x400001"));
+    assert!(x11_active_window_matches(active_padded, "0x400001"));
+}
+
+#[test]
+fn backend_xwininfo_sway_and_sid_parsers() {
+    let xwi = "Absolute upper-left X:  12\nAbsolute upper-left Y:  34\nWidth: 1100\nHeight: 780\n";
+    assert_eq!(
+        parse_xwininfo(xwi).expect("xwininfo"),
+        WindowRect {
+            x: 12,
+            y: 34,
+            width: 1100,
+            height: 780
+        }
+    );
+    assert!(parse_xwininfo("Width: 1100\n").is_err());
+
+    let tree = json!({
+        "nodes": [{
+            "id": 9,
+            "pid": 4242,
+            "app_id": "raktar-code",
+            "type": "floating_con",
+            "focused": true,
+            "urgent": false,
+            "visible": true,
+            "rect": { "x": 80, "y": 10, "width": 1100, "height": 780 }
+        }]
+    });
+    let node = find_sway_node(&tree, 4242, "raktar-code").expect("sway node");
+    assert_eq!(node.id, "9");
+    assert!(node.focused && !node.minimized);
+    assert!(find_sway_node(&tree, 9999, "raktar-code").is_none());
+
+    assert_eq!(
+        parse_proc_sid("123 (raktar-server) S 100 100 100 0"),
+        Some(100)
+    );
+    assert_eq!(parse_proc_sid("malformed"), None);
+}
+
+#[test]
+fn emit_lines_fails_when_target_path_is_a_directory() {
+    let dir = fresh_temp_dir("emit-err");
+    let res = emit_lines(&["failure line".to_string()], Some(&dir));
+    assert!(res.is_err());
+    fs::remove_dir_all(&dir).expect("remove temp dir");
+}

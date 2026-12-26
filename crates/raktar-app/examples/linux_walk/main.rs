@@ -8,11 +8,14 @@ mod image;
 mod window_checks;
 
 mod backend;
+mod backend_proc;
 mod picture_checks;
 mod rkm_parse;
 mod store_probe;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;
 mod walk_lifecycle;
 mod walk_open_points;
 mod walk_scale;
@@ -90,30 +93,45 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
         let val = args
             .get(idx + 1)
             .ok_or_else(|| format!("missing value for {key}"))?;
-        match key {
-            "--backend" => flags.backend = Some(BackendKind::parse(val)?),
-            "--scale-percent" => {
-                flags.scale_percent = Some(
-                    val.parse::<u32>()
-                        .map_err(|_| format!("invalid scale-percent '{val}'"))?,
-                )
-            }
-            "--app-bin" => flags.app_bin = Some(PathBuf::from(val)),
-            "--server-bin" => flags.server_bin = Some(PathBuf::from(val)),
-            "--fake-agent-bin" => flags.fake_agent_bin = Some(PathBuf::from(val)),
-            "--out-dir" => flags.out_dir = Some(PathBuf::from(val)),
-            "--work-dir" => flags.work_dir = Some(PathBuf::from(val)),
-            "--display" => flags.display = Some(val.clone()),
-            "--wayland-display" => flags.wayland_display = Some(val.clone()),
-            "--sway-sock" => flags.sway_sock = Some(val.clone()),
-            "--runtime-dir" => flags.runtime_dir = Some(PathBuf::from(val)),
-            "--summary-file" => flags.summary_file = Some(PathBuf::from(val)),
-            "--failures-file" => flags.failures_file = Some(PathBuf::from(val)),
-            other => return Err(format!("unknown flag '{other}'")),
-        }
+        apply_flag(&mut flags, key, val)?;
         idx += 2;
     }
     Ok(flags)
+}
+
+fn apply_flag(flags: &mut CliFlags, key: &str, val: &str) -> Result<(), String> {
+    match key {
+        "--backend" => flags.backend = Some(BackendKind::parse(val)?),
+        "--scale-percent" => {
+            flags.scale_percent = Some(
+                val.parse::<u32>()
+                    .map_err(|_| format!("invalid scale-percent '{val}'"))?,
+            );
+        }
+        "--app-bin" => flags.app_bin = Some(PathBuf::from(val)),
+        "--server-bin" => flags.server_bin = Some(PathBuf::from(val)),
+        "--fake-agent-bin" => flags.fake_agent_bin = Some(PathBuf::from(val)),
+        "--out-dir" => flags.out_dir = Some(PathBuf::from(val)),
+        "--work-dir" => flags.work_dir = Some(PathBuf::from(val)),
+        "--display" => flags.display = Some(val.to_string()),
+        "--wayland-display" => flags.wayland_display = Some(val.to_string()),
+        "--sway-sock" => flags.sway_sock = Some(val.to_string()),
+        "--runtime-dir" => flags.runtime_dir = Some(PathBuf::from(val)),
+        "--summary-file" => flags.summary_file = Some(PathBuf::from(val)),
+        "--failures-file" => flags.failures_file = Some(PathBuf::from(val)),
+        other => return Err(format!("unknown flag '{other}'")),
+    }
+    Ok(())
+}
+
+fn backend_from_flags(kind: BackendKind, flags: &CliFlags) -> DisplayBackend {
+    DisplayBackend::new(BackendConfig {
+        kind,
+        display: flags.display.clone(),
+        wayland_display: flags.wayland_display.clone(),
+        sway_sock: flags.sway_sock.clone(),
+        runtime_dir: flags.runtime_dir.clone(),
+    })
 }
 
 fn run_walk_cli(args: &[String]) -> u8 {
@@ -133,38 +151,30 @@ fn run_walk_cli(args: &[String]) -> u8 {
         Some(work_dir),
     ) = (
         flags.backend,
-        flags.app_bin,
-        flags.server_bin,
-        flags.fake_agent_bin,
-        flags.out_dir,
-        flags.work_dir,
+        flags.app_bin.clone(),
+        flags.server_bin.clone(),
+        flags.fake_agent_bin.clone(),
+        flags.out_dir.clone(),
+        flags.work_dir.clone(),
     )
     else {
         eprintln!("missing required walk arguments");
         return EXIT_USAGE;
     };
-    let backend = DisplayBackend::new(BackendConfig {
-        kind,
-        display: flags.display,
-        wayland_display: flags.wayland_display,
-        sway_sock: flags.sway_sock,
-        runtime_dir: flags.runtime_dir,
-    });
     let report = run_walk(&WalkConfig {
-        backend,
+        backend: backend_from_flags(kind, &flags),
         app_bin,
         server_bin,
         fake_agent_bin,
         out_dir,
         work_dir,
     });
-    emit_lines(&report.summary, flags.summary_file.as_deref());
-    emit_lines(&report.failures, flags.failures_file.as_deref());
-    if report.failures.is_empty() {
-        EXIT_OK
-    } else {
-        EXIT_FAILED
-    }
+    finalize_cli_output(
+        &report.summary,
+        &report.failures,
+        flags.summary_file.as_deref(),
+        flags.failures_file.as_deref(),
+    )
 }
 
 fn run_scale_cli(args: &[String]) -> u8 {
@@ -185,53 +195,73 @@ fn run_scale_cli(args: &[String]) -> u8 {
     ) = (
         flags.backend,
         flags.scale_percent,
-        flags.app_bin,
-        flags.server_bin,
-        flags.out_dir,
-        flags.work_dir,
+        flags.app_bin.clone(),
+        flags.server_bin.clone(),
+        flags.out_dir.clone(),
+        flags.work_dir.clone(),
     )
     else {
         eprintln!("missing required scale arguments");
         return EXIT_USAGE;
     };
-    let backend = DisplayBackend::new(BackendConfig {
-        kind,
-        display: flags.display,
-        wayland_display: flags.wayland_display,
-        sway_sock: flags.sway_sock,
-        runtime_dir: flags.runtime_dir,
-    });
     let outcome = run_scale_check(&ScaleConfig {
-        backend,
+        backend: backend_from_flags(kind, &flags),
         app_bin,
         server_bin,
         out_dir,
         work_dir,
         scale_percent,
     });
-    emit_lines(&outcome.summary, flags.summary_file.as_deref());
-    emit_lines(&outcome.failures, flags.failures_file.as_deref());
-    if outcome.failures.is_empty() {
+    finalize_cli_output(
+        &outcome.summary,
+        &outcome.failures,
+        flags.summary_file.as_deref(),
+        flags.failures_file.as_deref(),
+    )
+}
+
+fn finalize_cli_output(
+    summary: &[String],
+    failures: &[String],
+    summary_file: Option<&Path>,
+    failures_file: Option<&Path>,
+) -> u8 {
+    let mut write_failed = false;
+    if let Err(msg) = emit_lines(summary, summary_file) {
+        eprintln!("failed to write summary file: {msg}");
+        write_failed = true;
+    }
+    if let Err(msg) = emit_lines(failures, failures_file) {
+        eprintln!("failed to write failures file: {msg}");
+        write_failed = true;
+    }
+    if failures.is_empty() && !write_failed {
         EXIT_OK
     } else {
         EXIT_FAILED
     }
 }
 
-fn emit_lines(lines: &[String], file_path: Option<&Path>) {
+pub(crate) fn emit_lines(lines: &[String], file_path: Option<&Path>) -> Result<(), String> {
     for line in lines {
         println!("{line}");
     }
-    if let Some(path) = file_path
-        && !lines.is_empty()
-    {
-        let mut text = fs::read_to_string(path).unwrap_or_default();
-        for line in lines {
-            text.push_str(line);
-            text.push('\n');
-        }
-        let _ = fs::write(path, text);
+    let Some(path) = file_path else {
+        return Ok(());
+    };
+    if lines.is_empty() {
+        return Ok(());
     }
+    let mut text = if path.exists() {
+        fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?
+    } else {
+        String::new()
+    };
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 pub(crate) fn load_png(path: &Path) -> Result<RgbImage, String> {

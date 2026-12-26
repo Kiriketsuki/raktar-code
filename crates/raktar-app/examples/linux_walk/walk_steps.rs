@@ -1,7 +1,7 @@
 //! Full Linux desktop walk (steps 1 to 4 + orchestration of steps 5 to 6 and open points 7 to 9).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use raktar_app::preferences::ClockFormat;
@@ -9,7 +9,10 @@ use raktar_app::preferences::ClockFormat;
 use crate::backend::{DisplayBackend, Key, WindowInfo};
 use crate::checks::check_welcome;
 use crate::load_png;
-use crate::picture_checks::{check_settings_open, theme_control_points};
+use crate::picture_checks::{
+    check_settings_closed_to_welcome_or_workspace, check_settings_closed_to_workspace,
+    theme_control_points,
+};
 use crate::store_probe::{
     check_agent_ready, check_answer_completed, check_approval_resolved,
     check_device_preferences_json, check_draft_text_json, check_pending_approval,
@@ -17,8 +20,9 @@ use crate::store_probe::{
     read_text_file,
 };
 use crate::walk_lifecycle::{
-    check_logs_clean, copy_server_logs, launch_and_wait, step5_close_and_verify,
-    step6_restart_and_second_start, wait_picture_diff, wait_settings_modal, wait_store, wait_until,
+    check_logs_clean, click_hovered_control, copy_server_logs, launch_and_wait,
+    step5_close_and_verify, step6_restart_and_second_start, wait_picture_diff, wait_settings_modal,
+    wait_store, wait_until, wait_workspace_diff,
 };
 use crate::walk_open_points::{
     create_fake_xdg_open, run_clipboard_checks, run_link_opener_check, run_missing_opener_check,
@@ -28,7 +32,8 @@ use crate::window_checks::find_add_project_button;
 
 pub const STATE_TIMEOUT: Duration = Duration::from_secs(30);
 const AGENT_READY_TIMEOUT: Duration = Duration::from_secs(45);
-const MIN_DIFF_PCT: f64 = 0.20;
+pub const MIN_DIFF_PCT: f64 = 0.20;
+const STEP3_MIN_DIFF_PCT: f64 = 0.05;
 pub const APPROVAL_YES_TEXT: &str = "You said yes.";
 pub const APPROVAL_NO_TEXT: &str = "You said no.";
 const PERSIST_CLIP_TEXT: &str = "persist-after-close-704";
@@ -93,14 +98,12 @@ pub fn run_walk(cfg: &WalkConfig) -> WalkReport {
         "## {} walk (steps 1 to 6 + open points 7 to 9)",
         env.tag
     ));
-
     let Ok((mut child, win)) =
         launch_and_wait(cfg, &env, "walk1", Some(&env.fake_path), &mut report)
     else {
         return report;
     };
     let pid = child.id();
-
     if step_configure_fake_agent(cfg, &env, &win, pid, &mut report)
         && step1_add_project(cfg, &env, &win, pid, &mut report)
         && step2_send_answer(cfg, &env, &win, pid, &mut report)
@@ -111,13 +114,12 @@ pub fn run_walk(cfg: &WalkConfig) -> WalkReport {
         step4_settings_change(cfg, &env, &win, pid, &mut report);
         prepare_after_exit_clipboard(cfg, &env, &win, pid, &mut report);
     }
-
     step5_close_and_verify(cfg, &env, &win, &mut child, pid, "walk1", &mut report);
     verify_clipboard_after_exit(cfg, &env, PERSIST_CLIP_TEXT, &mut report);
     step6_restart_and_second_start(cfg, &env, &mut report);
     run_missing_opener_check(cfg, &env, &mut report);
     check_logs_clean(&env, &mut report);
-    copy_server_logs(&env);
+    copy_server_logs(&env, &mut report);
     report
 }
 
@@ -184,17 +186,30 @@ fn step_configure_fake_agent(
             .copied()
             .ok_or_else(|| "welcome gate has no first button".to_string())
     });
-    let (bx, by) = match btn0 {
+    let btn_pt = match btn0 {
         Ok(pt) => pt,
         Err(err) => {
             report.fail(format!("{} welcome: {err}", env.tag));
             return false;
         }
     };
-    if let Err(e) = cfg.backend.click(win, pid, bx, by) {
+    let hover_png = cfg
+        .out_dir
+        .join(format!("{}-walk-welcome-hover.png", env.tag));
+    if let Err(e) = click_hovered_control(cfg, win, pid, btn_pt, &hover_png) {
         report.fail(format!("{} click Configure agent failed: {e}", env.tag));
         return false;
     }
+    configure_providers_modal(cfg, env, win, pid, report)
+}
+
+fn configure_providers_modal(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    report: &mut WalkReport,
+) -> bool {
     let providers_png = cfg.out_dir.join(format!("{}-walk-providers.png", env.tag));
     if let Err(e) = wait_settings_modal(cfg, win, &providers_png) {
         report.fail(format!("{} Providers modal did not open: {e}", env.tag));
@@ -215,7 +230,10 @@ fn step_configure_fake_agent(
         report.fail(format!("{} fake agent did not become ready: {e}", env.tag));
         return false;
     }
-    let _ = cfg.backend.screenshot(&providers_png);
+    if let Err(e) = cfg.backend.screenshot(&providers_png) {
+        report.fail(format!("{} providers screenshot failed: {e}", env.tag));
+        return false;
+    }
     close_providers_and_enter_home(cfg, env, win, pid, report)
 }
 
@@ -226,17 +244,30 @@ fn close_providers_and_enter_home(
     pid: u32,
     report: &mut WalkReport,
 ) -> bool {
-    if let Err(e) = close_settings_modal(cfg, env, win, pid, "walk-welcome-ready") {
-        report.fail(format!("{} {e}", env.tag));
-        return false;
-    }
     let ready_png = cfg
         .out_dir
         .join(format!("{}-walk-welcome-ready.png", env.tag));
-    let already_home = load_png(&ready_png)
-        .ok()
-        .and_then(|img| find_add_project_button(&img, win.rect).ok())
-        .is_some_and(|rep| rep.ok);
+    if let Err(e) = close_settings_once(
+        cfg,
+        win,
+        pid,
+        &ready_png,
+        check_settings_closed_to_welcome_or_workspace,
+    ) {
+        report.fail(format!("{} close Providers modal failed: {e}", env.tag));
+        return false;
+    }
+    let img = match load_png(&ready_png) {
+        Ok(img) => img,
+        Err(e) => {
+            report.fail(format!(
+                "{} load welcome ready picture failed: {e}",
+                env.tag
+            ));
+            return false;
+        }
+    };
+    let already_home = find_add_project_button(&img, win.rect).is_ok_and(|rep| rep.ok);
     if !already_home && let Err(e) = cfg.backend.send_key(win, pid, Key::Return) {
         report.fail(format!("{} press Start primary failed: {e}", env.tag));
         return false;
@@ -248,31 +279,22 @@ fn close_providers_and_enter_home(
     true
 }
 
-fn close_settings_modal(
+fn close_settings_once(
     cfg: &WalkConfig,
-    env: &WalkEnv,
     win: &WindowInfo,
     pid: u32,
-    shot_stem: &str,
+    closed_png: &Path,
+    verify: fn(&crate::image::RgbImage, crate::image::WindowRect) -> Result<(), String>,
 ) -> Result<(), String> {
-    let closed_png = cfg.out_dir.join(format!("{}-{shot_stem}.png", env.tag));
-    for _ in 0..3 {
-        cfg.backend.send_key(win, pid, Key::Escape)?;
-        let done = wait_until("settings closed", Duration::from_secs(4), || {
-            cfg.backend.screenshot(&closed_png)?;
-            let img = load_png(&closed_png)?;
-            if check_settings_open(&img, win.rect)?.ok {
-                return Err("settings modal still open".to_string());
-            }
-            Ok(())
-        });
-        if done.is_ok() {
-            return Ok(());
-        }
-    }
-    Err("settings modal stayed open after repeated Escape presses".to_string())
+    cfg.backend.send_key(win, pid, Key::Escape)?;
+    wait_until("settings closed", STATE_TIMEOUT, || {
+        cfg.backend.screenshot(closed_png)?;
+        let img = load_png(closed_png)?;
+        verify(&img, win.rect)
+    })
 }
 
+/// Fill Providers directly without Settings search so one Escape closes the modal.
 fn fill_providers_form(
     cfg: &WalkConfig,
     win: &WindowInfo,
@@ -280,11 +302,10 @@ fn fill_providers_form(
     fake_exec: &str,
     by_hand_arg: &str,
 ) -> Result<(), String> {
-    cfg.backend.send_key(win, pid, Key::Tab)?;
-    cfg.backend.send_key(win, pid, Key::Tab)?;
-    cfg.backend.type_text(win, pid, "Executable")?;
-    cfg.backend.send_key(win, pid, Key::Tab)?;
-    cfg.backend.send_key(win, pid, Key::Return)?;
+    // From initial modal focus, Shift+Tab x3 lands on Executable (before Add argument and Add variable).
+    cfg.backend.send_key(win, pid, Key::ShiftTab)?;
+    cfg.backend.send_key(win, pid, Key::ShiftTab)?;
+    cfg.backend.send_key(win, pid, Key::ShiftTab)?;
     cfg.backend.send_key(win, pid, Key::CtrlA)?;
     cfg.backend.type_text(win, pid, fake_exec)?;
     cfg.backend.send_key(win, pid, Key::Return)?;
@@ -312,20 +333,33 @@ fn step1_add_project(
         rep.center
             .ok_or_else(|| rep.format_status_line("add_project"))
     });
-    let (ax, ay) = match add_btn {
+    let add_pt = match add_btn {
         Ok(pt) => pt,
         Err(err) => {
             report.fail(format!("{} step 1: {err}", env.tag));
             return false;
         }
     };
+    submit_add_project_path(cfg, env, win, pid, &home_png, add_pt, report)
+}
+
+fn submit_add_project_path(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    home_png: &Path,
+    add_pt: (u32, u32),
+    report: &mut WalkReport,
+) -> bool {
     let project_str = env.project_dir.to_string_lossy().into_owned();
+    let hover_png = cfg.out_dir.join(format!("{}-step1-add-hover.png", env.tag));
     let panel_png = cfg
         .out_dir
         .join(format!("{}-step1-add-dialog.png", env.tag));
     let seq = (|| -> Result<(), String> {
-        cfg.backend.click(win, pid, ax, ay)?;
-        wait_picture_diff(cfg, win, &home_png, &panel_png, 5.0)?;
+        click_hovered_control(cfg, win, pid, add_pt, &hover_png)?;
+        wait_picture_diff(cfg, win, home_png, &panel_png, 5.0)?;
         cfg.backend.send_key(win, pid, Key::CtrlA)?;
         cfg.backend.type_text(win, pid, &project_str)?;
         cfg.backend.send_key(win, pid, Key::Return)?;
@@ -344,7 +378,7 @@ fn step1_add_project(
     let after_png = cfg
         .out_dir
         .join(format!("{}-step1-project-added.png", env.tag));
-    if let Err(e) = wait_picture_diff(cfg, win, &panel_png, &after_png, 5.0) {
+    if let Err(e) = wait_workspace_diff(cfg, win, &panel_png, &after_png, 5.0) {
         report.fail(format!(
             "{} step 1 dialog close picture failed: {e}",
             env.tag
@@ -368,11 +402,16 @@ fn step2_send_answer(
     let before_png = cfg
         .out_dir
         .join(format!("{}-step1-project-added.png", env.tag));
-    if let Err(e) = type_draft_text(cfg, env, win, pid, "answer") {
-        report.fail(format!("{} step 2 type failed: {e}", env.tag));
-        return false;
-    }
-    if let Err(e) = cfg.backend.send_key(win, pid, Key::Return) {
+    let drafts_path = env.state_home.join("drafts.json");
+    let send_res = (|| -> Result<(), String> {
+        cfg.backend.type_text(win, pid, "answer")?;
+        wait_until("draft text saved", STATE_TIMEOUT, || {
+            let raw = read_text_file(&drafts_path)?;
+            check_draft_text_json(&raw, "answer")
+        })?;
+        cfg.backend.send_key(win, pid, Key::Return)
+    })();
+    if let Err(e) = send_res {
         report.fail(format!("{} step 2 send failed: {e}", env.tag));
         return false;
     }
@@ -386,7 +425,7 @@ fn step2_send_answer(
         return false;
     }
     let answer_png = cfg.out_dir.join(format!("{}-step2-answer.png", env.tag));
-    if let Err(e) = wait_picture_diff(cfg, win, &before_png, &answer_png, MIN_DIFF_PCT) {
+    if let Err(e) = wait_workspace_diff(cfg, win, &before_png, &answer_png, MIN_DIFF_PCT) {
         report.fail(format!("{} step 2 picture proof failed: {e}", env.tag));
         return false;
     }
@@ -397,6 +436,31 @@ fn step2_send_answer(
     true
 }
 
+const STEP3A_CASE: ApprovalCase = ApprovalCase {
+    min_count: 1,
+    card_stem: "step3a-card",
+    done_stem: "step3a-approved",
+    shift_tabs: 2,
+    decision: "approve",
+    reply_text: APPROVAL_YES_TEXT,
+    min_runs: 2,
+    check_mode: true,
+    label: "step 3a",
+    summary: "request approved",
+};
+const STEP3B_CASE: ApprovalCase = ApprovalCase {
+    min_count: 2,
+    card_stem: "step3b-card",
+    done_stem: "step3b-declined",
+    shift_tabs: 1,
+    decision: "decline",
+    reply_text: APPROVAL_NO_TEXT,
+    min_runs: 3,
+    check_mode: false,
+    label: "step 3b",
+    summary: "request declined",
+};
+
 fn step3_approve_decline_stop(
     cfg: &WalkConfig,
     env: &WalkEnv,
@@ -404,72 +468,75 @@ fn step3_approve_decline_stop(
     pid: u32,
     report: &mut WalkReport,
 ) {
-    if !switch_to_ask_first(cfg, env, win, pid, report) {
+    let Some(mode_png) = switch_to_ask_first(cfg, env, win, pid, report) else {
         return;
-    }
+    };
+    let approved = step3_resolve_approval(cfg, env, win, pid, &mode_png, STEP3A_CASE, report);
+    let after_a = approved.as_deref().unwrap_or(&mode_png);
+    let declined = step3_resolve_approval(cfg, env, win, pid, after_a, STEP3B_CASE, report);
+    let after_b = declined.as_deref().unwrap_or(after_a);
+    step3c_stop_run(cfg, env, win, pid, after_b, report);
+}
+
+struct ApprovalCase {
+    min_count: usize,
+    card_stem: &'static str,
+    done_stem: &'static str,
+    shift_tabs: usize,
+    decision: &'static str,
+    reply_text: &'static str,
+    min_runs: usize,
+    check_mode: bool,
+    label: &'static str,
+    summary: &'static str,
+}
+
+fn step3_resolve_approval(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    before_png: &Path,
+    case: ApprovalCase,
+    report: &mut WalkReport,
+) -> Option<PathBuf> {
     let pts = theme_control_points(win.rect);
-    let _ = cfg
-        .backend
-        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-    if send_and_wait_approval(cfg, env, win, pid, 1, "step3a-card", report) {
-        let _ = cfg
-            .backend
-            .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::Return);
-        match wait_store(
-            &env.state_home,
-            "approval approved",
-            STATE_TIMEOUT,
-            |snap| {
-                check_permission_mode(snap, "ask_first")?;
-                check_approval_resolved(snap, "approve", APPROVAL_YES_TEXT, 2)
-            },
-        ) {
-            Ok(()) => {
-                let _ = cfg
-                    .backend
-                    .screenshot(&cfg.out_dir.join(format!("{}-step3a-approved.png", env.tag)));
-                report.note(format!(
-                    "- {} step 3a passed: request approved (picture + state.db).",
-                    env.tag
-                ));
-            }
-            Err(e) => report.fail(format!("{} step 3a approve failed: {e}", env.tag)),
+    let card_png = send_and_wait_approval(cfg, env, win, pid, before_png, &case, report)?;
+    let decide = (|| -> Result<(), String> {
+        cfg.backend
+            .click(win, pid, pts.composer_center.0, pts.composer_center.1)?;
+        for _ in 0..case.shift_tabs {
+            cfg.backend.send_key(win, pid, Key::ShiftTab)?;
+        }
+        cfg.backend.send_key(win, pid, Key::Return)
+    })();
+    if let Err(e) = decide {
+        report.fail(format!("{} {} input failed: {e}", env.tag, case.label));
+        return None;
+    }
+    let done_png = cfg
+        .out_dir
+        .join(format!("{}-{}.png", env.tag, case.done_stem));
+    let verified = wait_store(&env.state_home, case.summary, STATE_TIMEOUT, |snap| {
+        if case.check_mode {
+            check_permission_mode(snap, "ask_first")?;
+        }
+        check_approval_resolved(snap, case.decision, case.reply_text, case.min_runs)
+    })
+    .and_then(|()| wait_workspace_diff(cfg, win, &card_png, &done_png, STEP3_MIN_DIFF_PCT));
+    match verified {
+        Ok(()) => {
+            report.note(format!(
+                "- {} {} passed: {} (picture + state.db).",
+                env.tag, case.label, case.summary
+            ));
+            Some(done_png)
+        }
+        Err(e) => {
+            report.fail(format!("{} {} failed: {e}", env.tag, case.label));
+            None
         }
     }
-    let _ = cfg
-        .backend
-        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-    if send_and_wait_approval(cfg, env, win, pid, 2, "step3b-card", report) {
-        let _ = cfg
-            .backend
-            .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::Return);
-        match wait_store(
-            &env.state_home,
-            "approval declined",
-            STATE_TIMEOUT,
-            |snap| check_approval_resolved(snap, "decline", APPROVAL_NO_TEXT, 3),
-        ) {
-            Ok(()) => {
-                let _ = cfg
-                    .backend
-                    .screenshot(&cfg.out_dir.join(format!("{}-step3b-declined.png", env.tag)));
-                report.note(format!(
-                    "- {} step 3b passed: request declined (picture + state.db).",
-                    env.tag
-                ));
-            }
-            Err(e) => report.fail(format!("{} step 3b decline failed: {e}", env.tag)),
-        }
-    }
-    let _ = cfg
-        .backend
-        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-    step3c_stop_run(cfg, env, win, pid, report);
 }
 
 fn switch_to_ask_first(
@@ -478,14 +545,17 @@ fn switch_to_ask_first(
     win: &WindowInfo,
     pid: u32,
     report: &mut WalkReport,
-) -> bool {
+) -> Option<PathBuf> {
     let before_png = cfg
         .out_dir
         .join(format!("{}-step3-mode-before.png", env.tag));
     let after_png = cfg
         .out_dir
         .join(format!("{}-step3-mode-ask-first.png", env.tag));
-    let _ = cfg.backend.screenshot(&before_png);
+    if let Err(e) = cfg.backend.screenshot(&before_png) {
+        report.fail(format!("{} step 3 before screenshot failed: {e}", env.tag));
+        return None;
+    }
     let pts = theme_control_points(win.rect);
     let seq = (|| -> Result<(), String> {
         cfg.backend
@@ -495,22 +565,21 @@ fn switch_to_ask_first(
         cfg.backend.send_key(win, pid, Key::Tab)?;
         cfg.backend.send_key(win, pid, Key::Return)?;
         cfg.backend.send_key(win, pid, Key::Home)?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        Ok(())
+        cfg.backend.send_key(win, pid, Key::Return)
     })();
     if let Err(e) = seq {
         report.fail(format!("{} switch to Ask first failed: {e}", env.tag));
-        return false;
+        return None;
     }
     // Switching mode on a started thread stages Ask first in the composer row until the next send.
-    if let Err(e) = wait_picture_diff(cfg, win, &before_png, &after_png, 0.05) {
+    if let Err(e) = wait_workspace_diff(cfg, win, &before_png, &after_png, STEP3_MIN_DIFF_PCT) {
         report.fail(format!(
             "{} Ask first UI control did not appear: {e}",
             env.tag
         ));
-        return false;
+        return None;
     }
-    true
+    Some(after_png)
 }
 
 fn send_and_wait_approval(
@@ -518,29 +587,36 @@ fn send_and_wait_approval(
     env: &WalkEnv,
     win: &WindowInfo,
     pid: u32,
-    min_count: usize,
-    shot_stem: &str,
+    before_png: &Path,
+    case: &ApprovalCase,
     report: &mut WalkReport,
-) -> bool {
+) -> Option<PathBuf> {
+    let pts = theme_control_points(win.rect);
     let seq = (|| -> Result<(), String> {
+        cfg.backend
+            .click(win, pid, pts.composer_center.0, pts.composer_center.1)?;
         cfg.backend.type_text(win, pid, "ask")?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        Ok(())
+        cfg.backend.send_key(win, pid, Key::Return)
     })();
     if let Err(e) = seq {
         report.fail(format!("{} send ask failed: {e}", env.tag));
-        return false;
+        return None;
     }
-    if let Err(e) = wait_store(&env.state_home, "pending approval", STATE_TIMEOUT, |snap| {
-        check_pending_approval(snap, min_count)
-    }) {
-        report.fail(format!("{} {shot_stem} did not appear: {e}", env.tag));
-        return false;
+    let card_png = cfg
+        .out_dir
+        .join(format!("{}-{}.png", env.tag, case.card_stem));
+    let verified = wait_store(&env.state_home, "pending approval", STATE_TIMEOUT, |snap| {
+        check_pending_approval(snap, case.min_count)
+    })
+    .and_then(|()| wait_workspace_diff(cfg, win, before_png, &card_png, STEP3_MIN_DIFF_PCT));
+    if let Err(e) = verified {
+        report.fail(format!(
+            "{} {} did not appear: {e}",
+            env.tag, case.card_stem
+        ));
+        return None;
     }
-    let _ = cfg
-        .backend
-        .screenshot(&cfg.out_dir.join(format!("{}-{shot_stem}.png", env.tag)));
-    true
+    Some(card_png)
 }
 
 fn step3c_stop_run(
@@ -548,71 +624,45 @@ fn step3c_stop_run(
     env: &WalkEnv,
     win: &WindowInfo,
     pid: u32,
+    before_png: &Path,
     report: &mut WalkReport,
 ) {
-    let seq = (|| -> Result<(), String> {
-        cfg.backend.type_text(win, pid, "wait")?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        Ok(())
-    })();
-    if let Err(e) = seq {
-        report.fail(format!("{} step 3c send wait failed: {e}", env.tag));
-        return;
-    }
-    if let Err(e) = wait_store(&env.state_home, "run waiting", STATE_TIMEOUT, |snap| {
-        check_run_waiting(snap, 4)
-    }) {
+    let pts = theme_control_points(win.rect);
+    let waiting_png = cfg.out_dir.join(format!("{}-step3c-waiting.png", env.tag));
+    let started = cfg
+        .backend
+        .click(win, pid, pts.composer_center.0, pts.composer_center.1)
+        .and_then(|()| cfg.backend.type_text(win, pid, "wait"))
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::Return))
+        .and_then(|()| {
+            wait_store(&env.state_home, "run waiting", STATE_TIMEOUT, |snap| {
+                check_run_waiting(snap, 4)
+            })
+        })
+        .and_then(|()| wait_workspace_diff(cfg, win, before_png, &waiting_png, STEP3_MIN_DIFF_PCT));
+    if let Err(e) = started {
         report.fail(format!("{} step 3c wait run did not start: {e}", env.tag));
         return;
     }
-    let _ = cfg
+    let stopped_png = cfg.out_dir.join(format!("{}-step3c-stopped.png", env.tag));
+    let stopped = cfg
         .backend
-        .screenshot(&cfg.out_dir.join(format!("{}-step3c-waiting.png", env.tag)));
-    let _ = cfg.backend.send_key(win, pid, Key::Escape);
-    if let Err(e) = wait_store(&env.state_home, "run stopped", STATE_TIMEOUT, |snap| {
-        check_run_stopped(snap, 4)
-    }) {
-        report.fail(format!("{} step 3c stop run failed: {e}", env.tag));
-        return;
+        .send_key(win, pid, Key::Escape)
+        .and_then(|()| {
+            wait_store(&env.state_home, "run stopped", STATE_TIMEOUT, |snap| {
+                check_run_stopped(snap, 4)
+            })
+        })
+        .and_then(|()| {
+            wait_workspace_diff(cfg, win, &waiting_png, &stopped_png, STEP3_MIN_DIFF_PCT)
+        });
+    match stopped {
+        Ok(()) => report.note(format!(
+            "- {} step 3c passed: run stopped via Escape (picture + state.db).",
+            env.tag
+        )),
+        Err(e) => report.fail(format!("{} step 3c stop run failed: {e}", env.tag)),
     }
-    let _ = cfg
-        .backend
-        .screenshot(&cfg.out_dir.join(format!("{}-step3c-stopped.png", env.tag)));
-    report.note(format!(
-        "- {} step 3c passed: run stopped via Escape (picture + state.db).",
-        env.tag
-    ));
-}
-
-fn open_settings_with_retry(
-    cfg: &WalkConfig,
-    win: &WindowInfo,
-    pid: u32,
-    open_png: &std::path::Path,
-) -> Result<(), String> {
-    let pts = theme_control_points(win.rect);
-    let mut last_err = String::new();
-    for _ in 0..3 {
-        cfg.backend
-            .click(win, pid, pts.sidebar_settings.0, pts.sidebar_settings.1)?;
-        match wait_until("settings modal open", Duration::from_secs(6), || {
-            cfg.backend.screenshot(open_png)?;
-            let img = load_png(open_png)?;
-            let rep = check_settings_open(&img, win.rect)?;
-            if rep.ok {
-                Ok(())
-            } else {
-                Err(format!(
-                    "dim={:.2} panel={:.2}",
-                    rep.dim_ratio, rep.panel_ratio
-                ))
-            }
-        }) {
-            Ok(()) => return Ok(()),
-            Err(err) => last_err = err,
-        }
-    }
-    Err(last_err)
 }
 
 fn step4_settings_change(
@@ -622,22 +672,27 @@ fn step4_settings_change(
     pid: u32,
     report: &mut WalkReport,
 ) {
+    let hover_png = cfg
+        .out_dir
+        .join(format!("{}-step4-settings-hover.png", env.tag));
     let open_png = cfg
         .out_dir
         .join(format!("{}-step4-settings-open.png", env.tag));
-    if let Err(e) = open_settings_with_retry(cfg, win, pid, &open_png) {
+    let pts = theme_control_points(win.rect);
+    let opened = click_hovered_control(cfg, win, pid, pts.sidebar_settings, &hover_png)
+        .and_then(|()| wait_settings_modal(cfg, win, &open_png));
+    if let Err(e) = opened {
         report.fail(format!(
             "{} step 4 Settings modal did not open: {e}",
             env.tag
         ));
         return;
     }
-    // BasicPreferences opens by default; Tab -> Shift+Tab lands on the last focus stop (Clock format: 24 hour).
+    // BasicPreferences opens by default; Tab -> Shift+Tab lands on Clock format: 24 hour.
     let seq = (|| -> Result<(), String> {
         cfg.backend.send_key(win, pid, Key::Tab)?;
         cfg.backend.send_key(win, pid, Key::ShiftTab)?;
-        cfg.backend.send_key(win, pid, Key::Return)?;
-        Ok(())
+        cfg.backend.send_key(win, pid, Key::Return)
     })();
     if let Err(e) = seq {
         report.fail(format!(
@@ -646,6 +701,16 @@ fn step4_settings_change(
         ));
         return;
     }
+    verify_and_close_step4(cfg, env, win, pid, report);
+}
+
+fn verify_and_close_step4(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    report: &mut WalkReport,
+) {
     let prefs_path = env.state_home.join("device-preferences.json");
     if let Err(e) = wait_until("device-preferences 24_hour", STATE_TIMEOUT, || {
         check_device_preferences_json(&read_text_file(&prefs_path)?, ClockFormat::TwentyFourHour)
@@ -656,21 +721,23 @@ fn step4_settings_change(
         ));
         return;
     }
-    let _ = cfg.backend.screenshot(
-        &cfg.out_dir
-            .join(format!("{}-step4-settings-changed.png", env.tag)),
-    );
-    close_settings_after_change(cfg, env, win, pid, report);
-}
-
-fn close_settings_after_change(
-    cfg: &WalkConfig,
-    env: &WalkEnv,
-    win: &WindowInfo,
-    pid: u32,
-    report: &mut WalkReport,
-) {
-    if let Err(e) = close_settings_modal(cfg, env, win, pid, "step4-settings-closed") {
+    let changed_png = cfg
+        .out_dir
+        .join(format!("{}-step4-settings-changed.png", env.tag));
+    if let Err(e) = cfg.backend.screenshot(&changed_png) {
+        report.fail(format!("{} step 4 changed screenshot failed: {e}", env.tag));
+        return;
+    }
+    let closed_png = cfg
+        .out_dir
+        .join(format!("{}-step4-settings-closed.png", env.tag));
+    if let Err(e) = close_settings_once(
+        cfg,
+        win,
+        pid,
+        &closed_png,
+        check_settings_closed_to_workspace,
+    ) {
         report.fail(format!("{} step 4 close Settings failed: {e}", env.tag));
         return;
     }
@@ -688,14 +755,19 @@ fn prepare_after_exit_clipboard(
     report: &mut WalkReport,
 ) {
     let pts = theme_control_points(win.rect);
-    let _ = cfg
-        .backend
-        .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlA);
-    let _ = cfg.backend.type_text(win, pid, PERSIST_CLIP_TEXT);
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlA);
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlC);
-    let _ = cfg.backend.send_key(win, pid, Key::BackSpace);
+    let seq = (|| -> Result<(), String> {
+        cfg.backend
+            .click(win, pid, pts.composer_center.0, pts.composer_center.1)?;
+        cfg.backend.send_key(win, pid, Key::CtrlA)?;
+        cfg.backend.type_text(win, pid, PERSIST_CLIP_TEXT)?;
+        cfg.backend.send_key(win, pid, Key::CtrlA)?;
+        cfg.backend.send_key(win, pid, Key::CtrlC)?;
+        cfg.backend.send_key(win, pid, Key::BackSpace)
+    })();
+    if let Err(e) = seq {
+        report.fail(format!("{} clipboard prime input failed: {e}", env.tag));
+        return;
+    }
     match wait_until(
         "clipboard ready before close",
         Duration::from_secs(5),
@@ -709,33 +781,9 @@ fn prepare_after_exit_clipboard(
         },
     ) {
         Ok(()) => report.note(format!("- {} clipboard primed before close.", env.tag)),
-        Err(e) => report.note(format!(
-            "- {} clipboard prime before close note: {e}",
+        Err(e) => report.fail(format!(
+            "{} clipboard prime before close failed: {e}",
             env.tag
         )),
     }
-}
-
-fn type_draft_text(
-    cfg: &WalkConfig,
-    env: &WalkEnv,
-    win: &WindowInfo,
-    pid: u32,
-    expected: &str,
-) -> Result<(), String> {
-    let drafts_path = env.state_home.join("drafts.json");
-    let mut last_err = String::new();
-    for _ in 0..3 {
-        cfg.backend.send_key(win, pid, Key::CtrlA)?;
-        cfg.backend.send_key(win, pid, Key::BackSpace)?;
-        cfg.backend.type_text(win, pid, expected)?;
-        match wait_until("draft text saved", Duration::from_secs(4), || {
-            let raw = read_text_file(&drafts_path)?;
-            check_draft_text_json(&raw, expected)
-        }) {
-            Ok(()) => return Ok(()),
-            Err(err) => last_err = err,
-        }
-    }
-    Err(last_err)
 }

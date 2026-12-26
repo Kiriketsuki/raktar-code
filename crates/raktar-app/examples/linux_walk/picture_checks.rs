@@ -6,7 +6,9 @@ use raktar_app::theme::{
     WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH,
 };
 
-use crate::checks::{LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR, check_welcome};
+use crate::checks::{
+    LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR, check_welcome, measure_sidebar,
+};
 use crate::image::{Rgb, RgbImage, WindowRect, count_colors, measure_window_diff};
 use crate::window_checks::LIGHT_PANEL;
 
@@ -19,6 +21,13 @@ const LINK_CLUSTER_GAP: u32 = 16;
 const LINK_LINE_HEIGHT: u32 = 20;
 const SIDEBAR_SETTINGS_INSET_X: u32 = 36;
 const MIN_WORKSPACE_LIGHT_RATIO: f64 = 0.20;
+const MIN_PAINTED_LIGHT_RATIO: f64 = 0.05;
+const MIN_WORKSPACE_SIDEBAR_FILL: f64 = 0.50;
+const MIN_WORKSPACE_SIDEBAR_BORDER: f64 = 0.50;
+const MIN_WORKSPACE_INK_PIXELS: usize = 40;
+const HOVER_BOX_HALF_W: u32 = 24;
+const HOVER_BOX_HALF_H: u32 = 10;
+const MIN_HOVER_PIXELS: usize = 40;
 const MAX_ALLOWED_DANGER_PIXELS: usize = 20;
 const DIM_MAX_CHANNEL: u8 = 180;
 const DARK_INK_MAX_CHANNEL: u8 = 120;
@@ -38,6 +47,8 @@ const SCALED_HOME_DIFF_MIN: f64 = 1.0;
 
 pub const LIGHT_ACCENT: Rgb = Rgb::from_hex(LIGHT_PALETTE.accent);
 pub const LIGHT_DANGER: Rgb = Rgb::from_hex(LIGHT_PALETTE.danger);
+pub const LIGHT_FOCUS_MARK: Rgb = Rgb::from_hex(LIGHT_PALETTE.focus_mark);
+pub const LIGHT_HOVER_BACKGROUND: Rgb = Rgb::from_hex(LIGHT_PALETTE.hover_background);
 
 /// Control points computed from raktar_app::theme constants and current window bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +91,7 @@ pub fn check_picture_changed(
 ) -> Result<f64, String> {
     let (crop_before, _, _) = before.crop_window(rect).map_err(|e| e.to_string())?;
     let (crop_after, _, _) = after.crop_window(rect).map_err(|e| e.to_string())?;
+    check_non_blank_crop(&crop_after, MIN_PAINTED_LIGHT_RATIO)?;
     let (percent, _) = measure_window_diff(&crop_before, &crop_after);
     if percent < min_percent {
         return Err(format!(
@@ -89,47 +101,110 @@ pub fn check_picture_changed(
     Ok(percent)
 }
 
+pub fn check_workspace_changed(
+    before: &RgbImage,
+    after: &RgbImage,
+    rect: WindowRect,
+    min_percent: f64,
+) -> Result<f64, String> {
+    check_workspace_painted(after, rect)?;
+    check_picture_changed(before, after, rect, min_percent)
+}
+
 pub fn check_no_welcome_gate(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    check_workspace_painted(image, rect)
+}
+
+/// Check that the workspace window is painted with sidebar, divider, light surface and dark ink.
+pub fn check_workspace_painted(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
     let report = check_welcome(image, rect).map_err(|e| e.to_string())?;
     if report.ok {
         return Err("window still shows the welcome gate".to_string());
     }
-    Ok(())
-}
-
-/// Check that the workspace window is genuinely painted (not blank/black) and past the welcome gate.
-pub fn check_workspace_painted(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
-    check_no_welcome_gate(image, rect)?;
     let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
-    let colors = count_colors(&crop);
-    if !colors.has_multiple() {
-        return Err("workspace window appears single-color or black".to_string());
-    }
-    let mut light_hits = 0usize;
-    let mut total = 0usize;
-    for y in (0..crop.height()).step_by(8) {
-        for x in (0..crop.width()).step_by(8) {
-            total += 1;
-            if crop.pixel(x, y).is_some_and(|p| {
-                p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
-                    || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
-                    || p.is_close(LIGHT_SIDEBAR, COLOR_TOLERANCE)
-            }) {
-                light_hits += 1;
-            }
-        }
-    }
-    let light_ratio = ratio(light_hits, total);
-    if light_ratio < MIN_WORKSPACE_LIGHT_RATIO {
+    check_non_blank_crop(&crop, MIN_WORKSPACE_LIGHT_RATIO)?;
+    let sidebar = measure_sidebar(&crop);
+    if sidebar.fill_ratio < MIN_WORKSPACE_SIDEBAR_FILL
+        || sidebar.border_ratio < MIN_WORKSPACE_SIDEBAR_BORDER
+    {
         return Err(format!(
-            "workspace window not painted yet (light_ratio={light_ratio:.2})"
+            "workspace sidebar missing (fill={:.2} border={:.2})",
+            sidebar.fill_ratio, sidebar.border_ratio
         ));
     }
     Ok(())
 }
 
-/// Check that no red danger error banner appeared in the top timeline band after a copy.
+/// Check that Settings modal closed cleanly back to the painted workspace.
+pub fn check_settings_closed_to_workspace(
+    image: &RgbImage,
+    rect: WindowRect,
+) -> Result<(), String> {
+    if check_settings_open(image, rect)?.ok {
+        return Err("settings modal still open".to_string());
+    }
+    check_workspace_painted(image, rect)
+}
+
+/// Check that Settings modal closed cleanly back to either Welcome Gate or painted workspace.
+pub fn check_settings_closed_to_welcome_or_workspace(
+    image: &RgbImage,
+    rect: WindowRect,
+) -> Result<(), String> {
+    if check_settings_open(image, rect)?.ok {
+        return Err("settings modal still open".to_string());
+    }
+    if check_welcome(image, rect).map_err(|e| e.to_string())?.ok {
+        return Ok(());
+    }
+    check_workspace_painted(image, rect)
+}
+
+/// Check that a restarted workspace shows the sidebar and a visible thread link.
+pub fn check_restarted_thread_visible(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    check_no_welcome_gate(image, rect)?;
+    find_timeline_link_point(image, rect)?;
+    Ok(())
+}
+
+/// Check that a control at screen point `center` is painted with the light hover background.
+pub fn check_control_hovered(
+    image: &RgbImage,
+    rect: WindowRect,
+    center: (u32, u32),
+) -> Result<(), String> {
+    let (crop, left, top) = image.crop_window(rect).map_err(|e| e.to_string())?;
+    let rel_x = center.0.saturating_sub(left);
+    let rel_y = center.1.saturating_sub(top);
+    let x0 = rel_x.saturating_sub(HOVER_BOX_HALF_W);
+    let x1 = rel_x.saturating_add(HOVER_BOX_HALF_W + 1).min(crop.width());
+    let y0 = rel_y.saturating_sub(HOVER_BOX_HALF_H);
+    let y1 = rel_y
+        .saturating_add(HOVER_BOX_HALF_H + 1)
+        .min(crop.height());
+    let mut hits = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if crop
+                .pixel(x, y)
+                .is_some_and(|p| p.is_close(LIGHT_HOVER_BACKGROUND, COLOR_TOLERANCE))
+            {
+                hits += 1;
+            }
+        }
+    }
+    if hits < MIN_HOVER_PIXELS {
+        return Err(format!(
+            "control hover fill not painted at ({},{}) (hits={hits})",
+            center.0, center.1
+        ));
+    }
+    Ok(())
+}
+
+/// Check that no red danger error banner appeared in the top timeline band on a painted workspace.
 pub fn check_no_copy_error_banner(image: &RgbImage, rect: WindowRect) -> Result<(), String> {
+    check_workspace_painted(image, rect)?;
     let (crop, _, _) = image.crop_window(rect).map_err(|e| e.to_string())?;
     let x0 = (SIDEBAR_WIDTH as u32 + 12).min(crop.width());
     let x1 = crop.width().saturating_sub(12);
@@ -152,6 +227,45 @@ pub fn check_no_copy_error_banner(image: &RgbImage, rect: WindowRect) -> Result<
         ));
     }
     Ok(())
+}
+
+fn check_non_blank_crop(crop: &RgbImage, min_light_ratio: f64) -> Result<(), String> {
+    let colors = count_colors(crop);
+    if !colors.has_multiple() {
+        return Err("window appears single-color or black".to_string());
+    }
+    let (light_ratio, ink_pixels) = sample_light_and_ink(crop);
+    if light_ratio < min_light_ratio {
+        return Err(format!(
+            "window not painted yet (light_ratio={light_ratio:.2})"
+        ));
+    }
+    if ink_pixels < MIN_WORKSPACE_INK_PIXELS {
+        return Err(format!(
+            "window has no painted text or ink (ink_pixels={ink_pixels})"
+        ));
+    }
+    Ok(())
+}
+
+fn sample_light_and_ink(crop: &RgbImage) -> (f64, usize) {
+    let mut light_hits = 0usize;
+    let mut total = 0usize;
+    let mut ink_pixels = 0usize;
+    for y in (0..crop.height()).step_by(4) {
+        for x in (0..crop.width()).step_by(4) {
+            total += 1;
+            let Some(p) = crop.pixel(x, y) else {
+                continue;
+            };
+            if is_light_surface(p) {
+                light_hits += 1;
+            } else if is_dark_ink(p) {
+                ink_pixels += 1;
+            }
+        }
+    }
+    (ratio(light_hits, total), ink_pixels)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,8 +333,7 @@ fn sample_center_panel(crop: &RgbImage) -> f64 {
     ratio(hits, total)
 }
 
-/// Find button `button_index` (0 = Configure agent, 1 = Start without an agent) on Welcome Gate
-/// at any display scale percentage (100, 125, 150, 200).
+/// Find button `button_index` on Welcome Gate at any display scale percentage.
 pub fn find_welcome_button_scaled(
     image: &RgbImage,
     rect: WindowRect,
@@ -375,7 +488,7 @@ pub struct SharpnessReport {
     pub height: u32,
 }
 
-/// Check that a scaled capture is multi-colored, sharp (dark text ink on light bg) and properly sized.
+/// Check that a scaled capture is multi-colored, sharp and properly sized.
 pub fn check_scaled_sharpness(
     image: &RgbImage,
     rect: WindowRect,
@@ -388,10 +501,7 @@ pub fn check_scaled_sharpness(
     for y in (0..crop.height()).step_by(2) {
         for x in (0..crop.width()).step_by(2) {
             if let Some(p) = crop.pixel(x, y) {
-                if p.r <= DARK_INK_MAX_CHANNEL
-                    && p.g <= DARK_INK_MAX_CHANNEL
-                    && p.b <= DARK_INK_MAX_CHANNEL
-                {
+                if is_dark_ink(p) {
                     ink_pixels += 1;
                 } else if p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
                     || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
@@ -415,9 +525,21 @@ pub fn check_scaled_sharpness(
     })
 }
 
-/// Find the center of the first contiguous accent-colored link cluster on the bottom-most link row.
+/// Find the center of the first contiguous accent link cluster on the bottom-most link row.
 pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u32, u32), String> {
     let (crop, left, top) = image.crop_window(rect).map_err(|e| e.to_string())?;
+    let mut points = collect_bottom_link_points(&crop);
+    points.sort_unstable_by_key(|&(x, y)| (x, y));
+    let Some((cx, cy)) = first_cluster_center(&points) else {
+        return Err(format!(
+            "no accent-colored web link found in timeline (only {} accent pixels)",
+            points.len()
+        ));
+    };
+    Ok((left + cx, top + cy))
+}
+
+fn collect_bottom_link_points(crop: &RgbImage) -> Vec<(u32, u32)> {
     let x0 = (SIDEBAR_WIDTH as u32 + 24).min(crop.width());
     let x1 = crop.width().saturating_sub(24);
     let y0 = (TOP_BAR_HEIGHT as u32 + 24).min(crop.height());
@@ -425,7 +547,7 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
         .height()
         .saturating_sub(COMPOSER_ROW_HEIGHT as u32 + 80)
         .max(y0);
-    let mut points: Vec<(u32, u32)> = Vec::new();
+    let mut points = Vec::new();
     let mut last_y: Option<u32> = None;
     for y in (y0..y1).rev() {
         if let Some(ly) = last_y
@@ -434,10 +556,7 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
             break;
         }
         for x in x0..x1 {
-            if crop
-                .pixel(x, y)
-                .is_some_and(|p| p.is_close(LIGHT_ACCENT, ACCENT_TOLERANCE))
-            {
+            if crop.pixel(x, y).is_some_and(is_timeline_link_pixel) {
                 if last_y.is_none() {
                     last_y = Some(y);
                 }
@@ -445,12 +564,15 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
             }
         }
     }
-    points.sort_unstable_by_key(|&(x, y)| (x, y));
+    points
+}
+
+fn first_cluster_center(points: &[(u32, u32)]) -> Option<(u32, u32)> {
     let mut sum_x = 0u64;
     let mut sum_y = 0u64;
     let mut count = 0usize;
     let mut prev_x: Option<u32> = None;
-    for (x, y) in points {
+    for &(x, y) in points {
         if let Some(px) = prev_x
             && x > px + LINK_CLUSTER_GAP
         {
@@ -462,13 +584,31 @@ pub fn find_timeline_link_point(image: &RgbImage, rect: WindowRect) -> Result<(u
         count += 1;
     }
     if count < MIN_LINK_CLUSTER_PIXELS {
-        return Err(format!(
-            "no accent-colored web link found in timeline (only {count} accent pixels)"
-        ));
+        return None;
     }
-    let cx = (sum_x / count as u64) as u32;
-    let cy = (sum_y / count as u64) as u32;
-    Ok((left + cx, top + cy))
+    Some(((sum_x / count as u64) as u32, (sum_y / count as u64) as u32))
+}
+
+fn is_timeline_link_pixel(pixel: Rgb) -> bool {
+    pixel.is_close(LIGHT_ACCENT, ACCENT_TOLERANCE)
+        && color_dist_sq(pixel, LIGHT_ACCENT) < color_dist_sq(pixel, LIGHT_FOCUS_MARK)
+}
+
+fn color_dist_sq(a: Rgb, b: Rgb) -> u32 {
+    let dr = i32::from(a.r) - i32::from(b.r);
+    let dg = i32::from(a.g) - i32::from(b.g);
+    let db = i32::from(a.b) - i32::from(b.b);
+    (dr * dr + dg * dg + db * db) as u32
+}
+
+const fn is_light_surface(p: Rgb) -> bool {
+    p.is_close(LIGHT_BACKGROUND, COLOR_TOLERANCE)
+        || p.is_close(LIGHT_PANEL, COLOR_TOLERANCE)
+        || p.is_close(LIGHT_SIDEBAR, COLOR_TOLERANCE)
+}
+
+const fn is_dark_ink(p: Rgb) -> bool {
+    p.r <= DARK_INK_MAX_CHANNEL && p.g <= DARK_INK_MAX_CHANNEL && p.b <= DARK_INK_MAX_CHANNEL
 }
 
 fn scaled_u32(base: u32, scale: f64) -> u32 {

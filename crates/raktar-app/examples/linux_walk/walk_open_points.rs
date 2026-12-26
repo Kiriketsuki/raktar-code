@@ -11,9 +11,10 @@ use crate::picture_checks::{
 };
 use crate::store_probe::{check_clipboard_contains, check_url_opener_capture, read_text_file};
 use crate::walk_lifecycle::{
-    launch_and_wait, server_logs_have_marker, step5_close_and_verify, wait_until,
+    click_hovered_control, launch_and_wait, server_logs_have_marker, step5_close_and_verify,
+    wait_until, wait_workspace_diff,
 };
-use crate::walk_steps::{WalkConfig, WalkEnv, WalkReport};
+use crate::walk_steps::{MIN_DIFF_PCT, WalkConfig, WalkEnv, WalkReport};
 use crate::window_checks::check_notice_present;
 
 const CLIP_WAIT: Duration = Duration::from_secs(10);
@@ -41,7 +42,7 @@ pub fn create_fake_xdg_open(bin_dir: &Path, capture_file: &Path) -> Result<(), S
     Ok(())
 }
 
-/// Open point 8: copy timeline text -> external clipboard + composer, and external -> composer.
+/// Open point 8: copy timeline text to external clipboard and composer, then external to composer.
 pub fn run_clipboard_checks(
     cfg: &WalkConfig,
     env: &WalkEnv,
@@ -49,9 +50,27 @@ pub fn run_clipboard_checks(
     pid: u32,
     report: &mut WalkReport,
 ) {
+    run_point8a_timeline_copy(cfg, env, win, pid, report);
+    run_point8b_timeline_paste(cfg, env, win, pid, report);
+    run_point8c_external_paste(cfg, env, win, pid, report);
+}
+
+fn run_point8a_timeline_copy(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    report: &mut WalkReport,
+) {
     // From composer right after `answer` finishes: Shift+Tab x1 lands on Message Copy button.
-    let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-    let _ = cfg.backend.send_key(win, pid, Key::Return);
+    let copy_keys = cfg
+        .backend
+        .send_key(win, pid, Key::ShiftTab)
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::Return));
+    if let Err(e) = copy_keys {
+        report.fail(format!("{} point 8a copy keys failed: {e}", env.tag));
+        return;
+    }
     match wait_until(
         "timeline copy reaches external clipboard",
         CLIP_WAIT,
@@ -74,76 +93,96 @@ pub fn run_clipboard_checks(
                     env.tag,
                     got.len()
                 )),
-                Err(err) => report.fail(format!("{} point 8a copy banner check failed: {err}", env.tag)),
+                Err(err) => {
+                    report.fail(format!("{} point 8a copy banner check failed: {err}", env.tag))
+                }
             }
         }
         Err(e) => report.fail(format!("{} point 8a timeline copy failed: {e}", env.tag)),
     }
+}
 
-    // Tab back to composer, paste timeline copy and verify thread-texts.json holds it.
-    let _ = cfg.backend.send_key(win, pid, Key::Tab);
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlV);
+fn run_point8b_timeline_paste(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    report: &mut WalkReport,
+) {
+    let paste_keys = cfg
+        .backend
+        .send_key(win, pid, Key::Tab)
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::CtrlV));
+    if let Err(e) = paste_keys {
+        report.fail(format!("{} point 8b paste keys failed: {e}", env.tag));
+        return;
+    }
     let texts_path = env.state_home.join("thread-texts.json");
-    match wait_until(
+    let pasted = wait_until(
         "timeline paste saved in thread-texts.json",
         CLIP_WAIT,
         || {
             let raw = read_text_file(&texts_path)?;
             check_clipboard_contains(&raw, ANSWER_COPY_SNIPPET)
         },
-    ) {
-        Ok(()) => {
-            let png = cfg
-                .out_dir
-                .join(format!("{}-point8-pasted-timeline.png", env.tag));
-            let _ = cfg.backend.screenshot(&png);
-            report.note(format!(
-                "- {} point 8b passed: pasted timeline text into composer (picture + thread-texts.json).",
-                env.tag
-            ));
-        }
+    );
+    let png = cfg
+        .out_dir
+        .join(format!("{}-point8-pasted-timeline.png", env.tag));
+    match pasted.and_then(|()| cfg.backend.screenshot(&png)) {
+        Ok(()) => report.note(format!(
+            "- {} point 8b passed: pasted timeline text into composer (picture + thread-texts.json).",
+            env.tag
+        )),
         Err(e) => report.fail(format!(
             "{} point 8b paste into composer failed: {e}",
             env.tag
         )),
     }
+}
 
-    // Clear composer, write external text into system clipboard, paste into composer.
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlA);
-    let _ = cfg.backend.send_key(win, pid, Key::BackSpace);
-    if let Err(e) = cfg.backend.write_clipboard(EXTERNAL_PASTE_TEXT) {
-        report.fail(format!(
-            "{} point 8c external write_clipboard failed: {e}",
+fn run_point8c_external_paste(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    report: &mut WalkReport,
+) {
+    let texts_path = env.state_home.join("thread-texts.json");
+    let png = cfg
+        .out_dir
+        .join(format!("{}-point8-pasted-external.png", env.tag));
+    let res = cfg
+        .backend
+        .send_key(win, pid, Key::CtrlA)
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::BackSpace))
+        .and_then(|()| cfg.backend.write_clipboard(EXTERNAL_PASTE_TEXT))
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::CtrlV))
+        .and_then(|()| {
+            wait_until(
+                "external paste saved in thread-texts.json",
+                CLIP_WAIT,
+                || check_clipboard_contains(&read_text_file(&texts_path)?, EXTERNAL_PASTE_TEXT),
+            )
+        })
+        .and_then(|()| cfg.backend.screenshot(&png));
+    match res {
+        Ok(()) => report.note(format!(
+            "- {} point 8c passed: pasted text from external tool into composer (picture + thread-texts.json).",
             env.tag
-        ));
-        return;
-    }
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlV);
-    match wait_until(
-        "external paste saved in thread-texts.json",
-        CLIP_WAIT,
-        || {
-            let raw = read_text_file(&texts_path)?;
-            check_clipboard_contains(&raw, EXTERNAL_PASTE_TEXT)
-        },
-    ) {
-        Ok(()) => {
-            let png = cfg
-                .out_dir
-                .join(format!("{}-point8-pasted-external.png", env.tag));
-            let _ = cfg.backend.screenshot(&png);
-            report.note(format!(
-                "- {} point 8c passed: pasted text from external tool into composer (picture + thread-texts.json).",
-                env.tag
-            ));
-        }
+        )),
         Err(e) => report.fail(format!(
             "{} point 8c paste from external tool failed: {e}",
             env.tag
         )),
     }
-    let _ = cfg.backend.send_key(win, pid, Key::CtrlA);
-    let _ = cfg.backend.send_key(win, pid, Key::BackSpace);
+    let clear = cfg
+        .backend
+        .send_key(win, pid, Key::CtrlA)
+        .and_then(|()| cfg.backend.send_key(win, pid, Key::BackSpace));
+    if let Err(e) = clear {
+        report.fail(format!("{} point 8c clear composer failed: {e}", env.tag));
+    }
 }
 
 /// Open point 8d: check whether clipboard contents survive after the app exits.
@@ -162,21 +201,21 @@ pub fn verify_clipboard_after_exit(
         }
         Ok(other) => {
             report.note(format!(
-                "- {} point 8d: clipboard after app exit held {} bytes (cleared/changed; no clipboard manager daemon running).",
+                "- {} point 8d: clipboard after app exit held {} bytes (cleared/changed, no clipboard manager daemon running).",
                 env.tag,
                 other.len()
             ));
         }
         Err(err) => {
             report.note(format!(
-                "- {} point 8d: clipboard empty after app exit ({err}); expected without a desktop clipboard manager.",
+                "- {} point 8d: clipboard empty after app exit ({err}), expected without a desktop clipboard manager.",
                 env.tag
             ));
         }
     }
 }
 
-/// Open point 7a: activate allowed web link and confirm only allowed web scheme reaches xdg-open.
+/// Open point 7a: click allowed web link with pointer only and confirm xdg-open receives it.
 pub fn run_link_opener_check(
     cfg: &WalkConfig,
     env: &WalkEnv,
@@ -185,40 +224,38 @@ pub fn run_link_opener_check(
     report: &mut WalkReport,
 ) {
     let answer_png = cfg.out_dir.join(format!("{}-step2-answer.png", env.tag));
-    let _ = cfg.backend.screenshot(&answer_png);
-    let clicked = load_png(&answer_png)
+    let hover_png = cfg.out_dir.join(format!("{}-point7a-hover.png", env.tag));
+    let clicked = cfg
+        .backend
+        .screenshot(&answer_png)
+        .and_then(|()| load_png(&answer_png))
         .and_then(|img| find_timeline_link_point(&img, win.rect))
-        .and_then(|(lx, ly)| cfg.backend.click(win, pid, lx, ly));
-    if clicked.is_err() {
-        // Fallback to keyboard navigation: from composer Shift+Tab x3 reaches the web link.
-        let pts = theme_control_points(win.rect);
-        let _ = cfg
-            .backend
-            .click(win, pid, pts.composer_center.0, pts.composer_center.1);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::ShiftTab);
-        let _ = cfg.backend.send_key(win, pid, Key::Return);
+        .and_then(|pt| click_hovered_control(cfg, win, pid, pt, &hover_png));
+    if let Err(e) = clicked {
+        report.fail(format!(
+            "{} point 7a link pointer click failed: {e}",
+            env.tag
+        ));
+        return;
     }
-    match wait_until("fake xdg-open capture", LINK_WAIT, || {
+    let png = cfg
+        .out_dir
+        .join(format!("{}-point7a-link-opened.png", env.tag));
+    let verified = wait_until("fake xdg-open capture", LINK_WAIT, || {
         let raw = read_text_file(&env.url_capture)?;
         check_url_opener_capture(&raw, EXPECTED_WEB_LINK)
-    }) {
-        Ok(()) => {
-            let png = cfg
-                .out_dir
-                .join(format!("{}-point7a-link-opened.png", env.tag));
-            let _ = cfg.backend.screenshot(&png);
-            report.note(format!(
-                "- {} point 7a passed: fake xdg-open captured '{EXPECTED_WEB_LINK}' with no disallowed scheme.",
-                env.tag
-            ));
-        }
+    })
+    .and_then(|()| cfg.backend.screenshot(&png));
+    match verified {
+        Ok(()) => report.note(format!(
+            "- {} point 7a passed: fake xdg-open captured '{EXPECTED_WEB_LINK}' with no disallowed scheme.",
+            env.tag
+        )),
         Err(e) => report.fail(format!("{} point 7a link opener failed: {e}", env.tag)),
     }
 }
 
-/// Open point 7b: run with no xdg-open on PATH and prove error notice + app log event show.
+/// Open point 7b: run with no xdg-open on PATH and prove error notice and app log event show.
 pub fn run_missing_opener_check(cfg: &WalkConfig, env: &WalkEnv, report: &mut WalkReport) {
     let Ok((mut child, win)) =
         launch_and_wait(cfg, env, "no-opener", Some(&env.empty_path), report)
@@ -226,56 +263,83 @@ pub fn run_missing_opener_check(cfg: &WalkConfig, env: &WalkEnv, report: &mut Wa
         return;
     };
     let pid = child.id();
-    let pts = theme_control_points(win.rect);
-    let _ = cfg.backend.click(
-        &win,
-        pid,
-        pts.sidebar_first_thread.0,
-        pts.sidebar_first_thread.1,
-    );
-    let _ = cfg
-        .backend
-        .click(&win, pid, pts.composer_center.0, pts.composer_center.1);
-    let _ = cfg.backend.send_key(&win, pid, Key::Home);
     let before_png = cfg.out_dir.join(format!("{}-point7b-before.png", env.tag));
-    let link_pt = wait_until("web link visible after Home", LINK_WAIT, || {
-        cfg.backend.screenshot(&before_png)?;
-        let img = load_png(&before_png)?;
-        find_timeline_link_point(&img, win.rect)
-    });
-    match link_pt {
-        Ok((lx, ly)) => {
-            let _ = cfg.backend.click(&win, pid, lx, ly);
-            let after_png = cfg
-                .out_dir
-                .join(format!("{}-point7b-missing-opener.png", env.tag));
-            let notice_ok = wait_until("missing opener notice", LINK_WAIT, || {
-                cfg.backend.screenshot(&after_png)?;
-                let before = load_png(&before_png)?;
-                let after = load_png(&after_png)?;
-                let rep =
-                    check_notice_present(&before, &after, win.rect).map_err(|e| e.to_string())?;
-                if rep.ok {
-                    Ok(rep.format_line())
-                } else {
-                    Err(rep.format_line())
-                }
-            });
-            let log_ok = wait_until("url_open_failed log event", LINK_WAIT, || {
-                server_logs_have_marker(&env.state_home, URL_OPEN_FAILED_MARKER)
-            });
-            match (notice_ok, log_ok) {
-                (Ok(n), Ok(l)) => report.note(format!(
-                    "- {} point 7b passed: missing xdg-open showed error notice ({n}) and logged ({l}).",
-                    env.tag
-                )),
-                (n, l) => report.fail(format!(
-                    "{} point 7b missing opener failed: notice={n:?} log={l:?}",
-                    env.tag
-                )),
-            }
-        }
+    match open_thread_and_find_link(cfg, env, &win, pid, &before_png) {
+        Ok(pt) => verify_missing_opener_notice(cfg, env, &win, pid, &before_png, pt, report),
         Err(e) => report.fail(format!("{} point 7b could not find web link: {e}", env.tag)),
     }
     step5_close_and_verify(cfg, env, &win, &mut child, pid, "no-opener", report);
+}
+
+fn open_thread_and_find_link(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    before_png: &Path,
+) -> Result<(u32, u32), String> {
+    let start_png = cfg.out_dir.join(format!("{}-point7b-start.png", env.tag));
+    let hover_png = cfg
+        .out_dir
+        .join(format!("{}-point7b-thread-hover.png", env.tag));
+    let opened_png = cfg
+        .out_dir
+        .join(format!("{}-point7b-thread-opened.png", env.tag));
+    cfg.backend.screenshot(&start_png)?;
+    let pts = theme_control_points(win.rect);
+    click_hovered_control(cfg, win, pid, pts.sidebar_first_thread, &hover_png)?;
+    wait_workspace_diff(cfg, win, &start_png, &opened_png, MIN_DIFF_PCT)?;
+    cfg.backend
+        .click(win, pid, pts.composer_center.0, pts.composer_center.1)?;
+    cfg.backend.send_key(win, pid, Key::Home)?;
+    wait_until("web link visible after Home", LINK_WAIT, || {
+        cfg.backend.screenshot(before_png)?;
+        let img = load_png(before_png)?;
+        find_timeline_link_point(&img, win.rect)
+    })
+}
+
+fn verify_missing_opener_notice(
+    cfg: &WalkConfig,
+    env: &WalkEnv,
+    win: &WindowInfo,
+    pid: u32,
+    before_png: &Path,
+    link_pt: (u32, u32),
+    report: &mut WalkReport,
+) {
+    let hover_png = cfg
+        .out_dir
+        .join(format!("{}-point7b-link-hover.png", env.tag));
+    if let Err(e) = click_hovered_control(cfg, win, pid, link_pt, &hover_png) {
+        report.fail(format!("{} point 7b link click failed: {e}", env.tag));
+        return;
+    }
+    let after_png = cfg
+        .out_dir
+        .join(format!("{}-point7b-missing-opener.png", env.tag));
+    let notice_ok = wait_until("missing opener notice", LINK_WAIT, || {
+        cfg.backend.screenshot(&after_png)?;
+        let before = load_png(before_png)?;
+        let after = load_png(&after_png)?;
+        let rep = check_notice_present(&before, &after, win.rect).map_err(|e| e.to_string())?;
+        if rep.ok {
+            Ok(rep.format_line())
+        } else {
+            Err(rep.format_line())
+        }
+    });
+    let log_ok = wait_until("url_open_failed log event", LINK_WAIT, || {
+        server_logs_have_marker(&env.state_home, URL_OPEN_FAILED_MARKER)
+    });
+    match (notice_ok, log_ok) {
+        (Ok(n), Ok(l)) => report.note(format!(
+            "- {} point 7b passed: missing xdg-open showed error notice ({n}) and logged ({l}).",
+            env.tag
+        )),
+        (n, l) => report.fail(format!(
+            "{} point 7b missing opener failed: notice={n:?} log={l:?}",
+            env.tag
+        )),
+    }
 }

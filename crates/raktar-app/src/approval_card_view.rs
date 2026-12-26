@@ -525,8 +525,6 @@ fn actions_row(
     let item_id = approval.item_id.as_str();
     let approve_focus = action_focus(context, item_id, "approve", cx);
     let decline_focus = action_focus(context, item_id, "decline", cx);
-    crate::x11_key_proof_log::record_focus_tag("approve", &approve_focus);
-    crate::x11_key_proof_log::record_focus_tag("decline", &decline_focus);
     div()
         .flex()
         .items_center()
@@ -597,7 +595,6 @@ fn action_button(spec: ActionButton<'_>) -> AnyElement {
         let request_id = spec.request_id.to_string();
         button = button.on_click(
             move |event: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                crate::x11_key_proof_log::record_approval_press(decision);
                 let click_count = event.click_count();
                 let _ = weak.update(cx, |view, cx| {
                     view.press_approval(&request_id, decision, click_count, cx);

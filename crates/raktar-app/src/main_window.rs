@@ -386,6 +386,7 @@ impl MainWindow {
         crate::control_hint::on_window_hint_activation(window, cx);
         self.sync_thread_visit_focus(window, cx);
         if !window.is_window_active() {
+            crate::x11_held_key::reset_x11_held_keys(window, cx);
             self.internals.top_bar_drag.set(TopBarDragState::new());
             self.finish_timeline_selection(cx);
             self.cancel_work_panel_preview_drag(cx);

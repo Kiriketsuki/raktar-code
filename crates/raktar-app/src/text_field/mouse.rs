@@ -1,5 +1,6 @@
 use gpui::{
-    Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, px,
+    App, Context, KeyDownEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
+    px,
 };
 
 use super::scroll_bar::notify_field_scroll_bar;
@@ -158,6 +159,8 @@ pub(super) fn key_event(
     event: &KeyDownEvent,
     primary: bool,
     composition_open: bool,
+    window: &Window,
+    cx: &App,
 ) -> TextKeyEvent {
     let modifiers = event.keystroke.modifiers;
     TextKeyEvent {
@@ -165,7 +168,7 @@ pub(super) fn key_event(
         shift: modifiers.shift,
         alt: modifiers.alt,
         primary,
-        repeat: event.is_held,
+        repeat: crate::x11_held_key::is_key_held(event, window, cx),
         composition_open,
     }
 }

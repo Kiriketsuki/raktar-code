@@ -117,9 +117,8 @@ pub(crate) fn handle_escape_key(
     if event.keystroke.key.as_str() != "escape" || event.keystroke.modifiers.modified() {
         return false;
     }
-    parts.update(cx, |state, cx| {
-        state.handle_escape(event.is_held, window, cx)
-    })
+    let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+    parts.update(cx, |state, cx| state.handle_escape(is_held, window, cx))
 }
 
 pub fn escape_is_free(parts: &Entity<OpenPartsState>, is_repeat: bool, cx: &App) -> bool {

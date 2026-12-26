@@ -259,7 +259,8 @@ impl MainWindow {
         if composing {
             return false;
         }
-        self.on_rename_key(RenameKey::Escape, event.is_held, false, window, cx);
+        let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+        self.on_rename_key(RenameKey::Escape, is_held, false, window, cx);
         true
     }
 
@@ -300,7 +301,8 @@ impl MainWindow {
                     && !field_for_escape.read(cx).is_composing()
                 {
                     cx.stop_propagation();
-                    this.on_rename_key(RenameKey::Escape, event.is_held, false, window, cx);
+                    let is_held = crate::x11_held_key::is_key_held(event, window, cx);
+                    this.on_rename_key(RenameKey::Escape, is_held, false, window, cx);
                 }
             }))
             .child(field)

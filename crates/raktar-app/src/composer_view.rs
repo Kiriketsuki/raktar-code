@@ -127,8 +127,7 @@ impl ComposerView {
 impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl Render for ComposerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::x11_key_proof_log::record_focus_tag("composer", &self.focus_handle(cx));
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.field.clone()
     }
 }

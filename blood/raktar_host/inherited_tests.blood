@@ -1,0 +1,93 @@
+namespace raktar_host
+
+priv const PEER_MODE: str = "RAKTAR_HOST_TEST_PEER"
+priv const START: str = r#"{"kind":"start"}"#
+priv const READY: str = r#"{"kind":"ready"}"#
+priv const STOP: str = r#"{"kind":"stop"}"#
+
+// The native runner selects one test by its first argument. Reuse it for the other end.
+priv fn peer_spec(mode: str) -> SpawnSpec
+    needs { std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    SpawnSpec {
+        program: std.sys.Process.self_path()?,
+        arguments: [selector],
+        environment: [Variable { name: PEER_MODE, value: mode.clone() }],
+        working_folder: std.sys.temp_dir(),
+        timeout_ns: .Some(TEST_WAIT_NS),
+    }
+}
+
+@timeout(secs: 45)
+test "private launch peer distinguishes timeout stop and closed input" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if std.sys.Env.var(PEER_MODE) == .Some("launch") {
+            let input = ControlInput.new()
+            assert input.read_within(10_000_000)? is .Timeout
+            write_control(START)?
+            assert input.read_within(TEST_WAIT_NS)? == .Message(READY)
+            assert input.read_within(TEST_WAIT_NS)? == .Message(STOP)
+            assert input.read_within(TEST_WAIT_NS)? is .Closed
+            write_control(READY)?
+        } else {
+            let child = spawn(peer_spec("launch")?)?
+            defer child.dispose()?
+            assert child.read_control_within(TEST_WAIT_NS)? == .Message(START)
+            child.send_control(READY)?
+            child.send_control(STOP)?
+            child.close_stdin()?
+            assert child.read_control_within(TEST_WAIT_NS)? == .Message(READY)
+            assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        }
+    }
+}
+
+@timeout(secs: 45)
+test "a hard exit releases the state home for a second process" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemFs } {
+        if std.sys.Env.var(PEER_MODE) is .Some(home) {
+            let lock = acquire_home(home)?
+            defer lock.release()?
+            write_control(READY)?
+            sleep_ns(TEST_WAIT_NS)
+        } else {
+            let home = std.test.TempDir.with_prefix("owner")?
+            defer home.close_quiet()
+            let child = spawn(peer_spec(home.path())?)?
+            defer child.dispose()?
+            assert child.read_control_within(TEST_WAIT_NS)? == .Message(READY)
+            assert competing_code(home.path())? == 10
+            let pid = child.pid()
+            assert owner_alive(pid)?
+            std.sys.Process.kill(pid, SIGKILL)?
+            let _ = child.wait_until(Deadline.after(TEST_WAIT_NS))?
+            assert !owner_alive(pid)?
+            assert competing_code(home.path())? == 0
+        }
+    }
+}
+
+@timeout(secs: 45)
+test "an oversized live line stops the process before any newline" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if std.sys.Env.var(PEER_MODE) == .Some("long") {
+            std.sys.Stdio.write_out(std.text.repeat("x", AGENT_LIMIT + 1))?
+            sleep_ns(TEST_WAIT_NS)
+        } else {
+            let child = spawn(peer_spec("long")?)?
+            defer child.dispose()?
+            let overlong = try {
+                let _ = child.read_stdout_within(TEST_WAIT_NS)?
+                false
+            } catch {
+                HostError.LineTooLong => true,
+                e => fail e,
+            }
+            assert overlong && child.stdin_closed()
+            child.stop_until(Deadline.after(STOP_NS))?
+            assert wait_gone(child.pid())?
+        }
+    }
+}

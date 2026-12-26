@@ -1,0 +1,164 @@
+namespace raktar_host
+
+@derive(Copy, Eq)
+pub enum ExitStatus {
+    Code { value: u32 },
+    Signal { number: u8 },
+}
+
+// A linear owner must close both the process and its pipes on every return path.
+pub linear struct Child {
+    priv id: u64,
+    priv own_group: bool,
+    priv unix: Vec<std.sys.IoChild>,
+    priv win: WinChild,
+    priv exit: Option<ExitStatus> = .None,
+    priv run: Option<Deadline>,
+    priv drain: Option<Deadline> = .None,
+    priv force: Option<Deadline> = .None,
+    priv group_done: bool = false,
+    priv input_closed: bool = false,
+    priv stdout_closed: bool = false,
+    priv stderr_closed: bool = false,
+    priv lines: Lines,
+    priv discard: std.bytes.Bytes,
+}
+
+pub fn spawn(spec: SpawnSpec) -> Child
+    needs { std.sys.Env, ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let command = command_for(spec)?
+    let limit = run_limit(spec.timeout_ns)?
+    if std.os.target() is .Windows {
+        let win = launch_windows(command, spec.own_group, JOB_KILL_ON_CLOSE)?
+        return windows_child(win, limit)
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = spec.own_group
+    let io = std.sys.spawn_io(command, options)?
+    let id = io.pid().to_u64()
+    if id <= 1 || id > MAX_PID {
+        io.abort()
+        fail std.sys.io(.Invalid, "process identifier")
+    }
+    let unix: Vec<std.sys.IoChild> = Vec.new()
+    unix.push(move io)
+    Child {
+        id, own_group: spec.own_group, unix, win: WinChild {}, run: limit,
+        lines: new_lines(AGENT_LIMIT), discard: std.bytes.Bytes.new(),
+    }
+}
+
+priv fn run_limit(timeout: Option<u64>) -> Option<Deadline>
+    needs { std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    match timeout {
+        .Some(0) => fail std.sys.io(.TimedOut, "process"),
+        .Some(ns) => .Some(Deadline.after(ns)),
+        .None => .None,
+    }
+}
+
+priv fn windows_child(move win: WinChild, limit: Option<Deadline>) -> Child {
+    Child {
+        id: win.pid.to_u64(), own_group: win.job != 0, unix: Vec.new(), win,
+        run: limit, lines: new_lines(AGENT_LIMIT), discard: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn Child.pid(child: Child) -> u64 { child.id }
+
+pub fn Child.stdin_closed(child: Child) -> bool { child.input_closed }
+
+pub fn Child.close_stdin(mut child: Child) needs { ProcessHost } fails { std.sys.IoError } {
+    if child.input_closed { return }
+    if std.os.target() is .Windows {
+        close_windows_handle(mut child.win.input)?
+    } else {
+        std.sys.IoChild.close_stdin(mut child.unix[0])
+    }
+    child.input_closed = true
+}
+
+priv fn poll_exit(mut child: Child) -> Option<ExitStatus>
+    needs { ProcessHost }
+    fails { std.sys.IoError }
+{
+    if std.os.target() is .Windows {
+        return poll_windows(child.win.process)?
+    }
+    match std.sys.IoChild.try_wait(mut child.unix[0])? {
+        .None => .None,
+        .Some(.Code(code)) => .Some(.Code(code.to_u32())),
+        .Some(.Signal(number)) => .Some(.Signal(number)),
+        .Some(.Unknown) => fail std.sys.io(.Invalid, "process status"),
+    }
+}
+
+priv fn observe_exit(mut child: Child) needs { ProcessHost, std.sys.Clock } fails { std.sys.IoError } {
+    if child.exit.is_some() { return }
+    let .Some(status) = poll_exit(mut child)? else { return }
+    child.exit = .Some(status)
+    child.drain = .Some(Deadline.after(DRAIN_NS))
+    child.run = .None
+    child.close_stdin()?
+    if std.os.target() is .Windows {
+        close_windows_handle(mut child.win.job)?
+        child.group_done = true
+    } else if child.own_group {
+        start_group_stop(mut child, Deadline.after(STOP_NS))?
+    } else {
+        child.group_done = true
+    }
+}
+
+pub fn Child.try_wait(mut child: Child) -> Option<ExitStatus>
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    observe_exit(mut child)?
+    if child.run is .Some(limit) && limit.is_expired() {
+        child.stop_until(Deadline.after(0))?
+        fail std.sys.io(.TimedOut, "process")
+    }
+    if child.force.is_some() && !child.group_done { advance_stop(mut child)? }
+    child.exit
+}
+
+pub fn Child.wait_until(mut child: Child, deadline: Deadline) -> ExitStatus
+    needs { ProcessHost, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    loop {
+        if child.try_wait()? is .Some(status) { break status }
+        if deadline.is_expired() { fail std.sys.io(.TimedOut, "wait") }
+        let progress = child.drain_stderr()?
+        if !child.stdout_closed {
+            let step = if progress { 0u64 } else { std.num.min(POLL_NS, deadline.remaining_ns()) }
+            let _ = fill_stdout(mut child, step)?
+        } else if !progress {
+            sleep_ns(std.num.min(POLL_NS, deadline.remaining_ns()))
+        }
+    }
+}
+
+pub fn Child.dispose(move child: Child)
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let stopped = try child.stop_until(Deadline.after(STOP_NS))
+    let Child { unix, win, .. } = move child
+    let failure: Option<std.sys.IoError> = .None
+    unix.drain_with({ move io =>
+        if stopped is .Err(_) {
+            io.abort()
+        } else if (try io.wait()) is .Err(error) {
+            failure = .Some(error.clone())
+        }
+    })
+    if std.os.target() is .Windows { dispose_windows(win)? }
+    if stopped is .Err(error) { fail error }
+    if failure is .Some(error) { fail error }
+}

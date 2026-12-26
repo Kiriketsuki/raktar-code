@@ -1,0 +1,106 @@
+namespace raktar_host
+
+// A job with a zero active process limit refuses the suspended child.
+priv const JOB_ACTIVE_PROCESS: u32 = 8
+
+priv fn spawn_refused(spec: SpawnSpec) -> Child
+    needs { ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { HostError, std.sys.IoError }
+{
+    let cmd = command_for(spec)?
+    let limit = run_limit(spec.timeout_ns)?
+    let win = launch_windows(cmd, true, JOB_KILL_ON_CLOSE | JOB_ACTIVE_PROCESS)?
+    assert win.job == 0
+    windows_child(win, limit)
+}
+
+@target(os: "windows")
+@timeout(secs: 90)
+test "Windows preserves all process status bits including control C" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        for value in [0i64, 7i64, 10i64, 11i64, 255i64, 256i64, 259i64, 300i64, -1073741510i64] {
+            let child = spawn(script_spec("", "[Environment]::Exit($value)"))?
+            defer child.dispose()?
+            let expected = if value < 0 { 0xc000013au32 } else { value.to_u32() }
+            assert child.wait_until(Deadline.after(TEST_WAIT_NS))? == ExitStatus.Code(expected)
+            assert child.try_wait()? == .Some(.Code(expected))
+        }
+    }
+}
+
+@target(os: "windows")
+test "invalid process handles never supply exit or fallback evidence" {
+    provide { ProcessHost } {
+        assert (try windows_status(0)) is .Err(_)
+        assert (try terminate_confirmed(0, 0)) is .Err(_)
+    }
+}
+
+priv const START_DESCENDANT: str = r#"$s = New-Object System.Diagnostics.ProcessStartInfo; $s.FileName = 'C:\Windows\System32\ping.exe'; $s.Arguments = '-n 30 127.0.0.1'; $s.UseShellExecute = $false; $s.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($s); [Console]::WriteLine($p.Id); [Console]::Out.Flush(); "#
+
+@target(os: "windows")
+test "the Windows job ends descendants when the leader exits" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("", "${START_DESCENDANT}[Environment]::Exit(7)"))?
+        defer child.dispose()?
+        assert child.win.job != 0
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(7)
+        assert child.win.job == 0
+        assert wait_gone(descendant_pid(mut child)?)?
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+    }
+}
+
+@target(os: "windows")
+test "Windows stops the job and all live children" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn(script_spec("", "${START_DESCENDANT}$$p.WaitForExit()"))?
+        defer child.dispose()?
+        assert child.win.job != 0
+        let descendant = descendant_pid(mut child)?
+        assert owner_alive(descendant)?
+        child.stop_until(Deadline.after(5_000_000_000))?
+        assert child.stdin_closed()
+        assert wait_gone(child.pid())? && wait_gone(descendant)?
+    }
+}
+
+@target(os: "windows")
+test "job refusal confirms the suspended exit and runs only one agent" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("refusal")?
+        defer dir.close_quiet()
+        let marker = dir.join("starts")?
+        let spec = script_spec("", r#"[IO.File]::AppendAllText($env:RK_MARKER, 'x'); [Console]::WriteLine('started')"#)
+        spec.environment = [Variable { name: "RK_MARKER", value: marker.clone() }]
+        let child = spawn_refused(spec)?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("started")
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        assert child.read_stdout_within(TEST_WAIT_NS)? is .Closed
+        assert std.sys.Fs.read_text(marker)? == "x"
+    }
+}
+
+@target(os: "windows")
+test "a refused job still stops the whole live tree" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let child = spawn_refused(script_spec("", "${START_DESCENDANT}$$p.WaitForExit()"))?
+        defer child.dispose()?
+        let descendant = descendant_pid(mut child)?
+        assert owner_alive(descendant)?
+        child.stop_until(Deadline.after(5_000_000_000))?
+        assert wait_gone(child.pid())? && wait_gone(descendant)?
+    }
+}
+
+@target(os: "windows")
+test "a piped Windows process has no console window" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let spec = script_spec("", r#"Add-Type -Name Native -Namespace Host -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();'; [Console]::WriteLine([Host.Native]::GetConsoleWindow().ToInt64())"#)
+        let child = spawn(spec)?
+        defer child.dispose()?
+        assert child.read_stdout_within(TEST_WAIT_NS)? == .Message("0")
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+    }
+}

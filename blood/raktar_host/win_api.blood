@@ -1,0 +1,172 @@
+namespace raktar_host
+
+priv const STARTUP_INFO_EX_SIZE: u32 = 112
+priv const STARTF_USESTDHANDLES: u32 = 256
+priv const SNAPSHOT_ENTRY_SIZE: u32 = 568
+
+// The layout follows the Win64 ABI. Only these three pipe ends may cross a launch.
+@repr(C)
+priv struct StartupInfo {
+    size: u32 = STARTUP_INFO_EX_SIZE,
+    reserved: u64 = 0,
+    desktop: u64 = 0,
+    title: u64 = 0,
+    geometry: [u32; 7] = [0; 7],
+    flags: u32 = STARTF_USESTDHANDLES,
+    show: u16 = 0,
+    reserved_size: u16 = 0,
+    reserved_bytes: u64 = 0,
+    input: u64,
+    output: u64,
+    error: u64,
+    attributes: u64,
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ProcessInfo {
+    process: u64 = 0,
+    thread: u64 = 0,
+    pid: u32 = 0,
+    tid: u32 = 0,
+}
+
+@repr(C)
+priv struct JobLimits {
+    user_time: u64 = 0,
+    job_time: u64 = 0,
+    flags: u32,
+    reserved: [u32; 31] = [0; 31],
+}
+
+@repr(C)
+priv struct ProcessEntry {
+    size: u32 = SNAPSHOT_ENTRY_SIZE,
+    usage: u32 = 0,
+    pid: u32 = 0,
+    heap: u64 = 0,
+    module_id: u32 = 0,
+    threads: u32 = 0,
+    parent: u32 = 0,
+    priority: i32 = 0,
+    flags: u32 = 0,
+    executable: [u16; 260] = [0; 260],
+}
+
+@target(os: "windows")
+priv shareable extern service Win {
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    fn first(snapshot: u64, mut entry: ProcessEntry) -> i32 = "Process32FirstW";
+    fn next(snapshot: u64, mut entry: ProcessEntry) -> i32 = "Process32NextW";
+    fn open(rights: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn times(
+        handle: u64, mut start: u64, mut end: u64, mut kernel: u64, mut user: u64,
+    ) -> i32 = "GetProcessTimes";
+    fn last_error() -> u32 = "GetLastError";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn wait(process: u64, timeout_ms: u32) -> u32 = "WaitForSingleObject";
+    fn status(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn terminate(process: u64, code: u32) -> i32 = "TerminateProcess";
+    fn resume(thread: u64) -> u32 = "ResumeThread";
+    fn job(attributes: u64, name: u64) -> u64 = "CreateJobObjectW";
+    fn job_limits(job: u64, kind: u32, limits: JobLimits, size: u32) -> i32 = "SetInformationJobObject";
+    fn assign(job: u64, process: u64) -> i32 = "AssignProcessToJobObject";
+    fn end_job(job: u64, code: u32) -> i32 = "TerminateJobObject";
+    fn pipe(mut reader: u64, mut writer: u64, attrs: u64, size: u32) -> i32 = "CreatePipe";
+    fn inherit(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation";
+    fn mode(pipe: u64, mut flags: u32, count: u64, timeout: u64) -> i32 = "SetNamedPipeHandleState";
+    fn standard(which: i32) -> u64 = "GetStdHandle";
+    fn peek(pipe: u64, buf: u64, size: u32, read: u64, mut ready: u32, left: u64) -> i32 = "PeekNamedPipe";
+    fn read(pipe: u64, @ptr mut buf: [u8], size: u32, mut n: u32, event: u64) -> i32 = "ReadFile";
+    fn write(pipe: u64, @ptr buf: [u8], size: u32, mut n: u32, event: u64) -> i32 = "WriteFile";
+    fn allocate(flags: u32, size: u64) -> u64 = "LocalAlloc";
+    fn free(address: u64) -> u64 = "LocalFree";
+    fn init(address: u64, count: u32, flags: u32, mut size: u64) -> i32 = "InitializeProcThreadAttributeList";
+    fn handles(
+        address: u64, flags: u32, attribute: u64, @ptr handles: [u64],
+        size: u64, previous: u64, returned: u64,
+    ) -> i32 = "UpdateProcThreadAttribute";
+    fn delete(address: u64) = "DeleteProcThreadAttributeList";
+    fn create(
+        @ptr program: [u16], @ptr mut command: [u16], process_security: u64,
+        thread_security: u64, inherit: i32, flags: u32, @ptr environment: Option<[u16]>,
+        @ptr directory: [u16], startup: StartupInfo, mut info: ProcessInfo,
+    ) -> i32 = "CreateProcessW";
+}
+
+@target(os: "linux", os: "macos")
+priv shareable extern service Posix {
+    fn signal(pid: i32, number: i32) -> i32 fails { std.os.Errno } = "kill";
+    fn poll(mut fd: std.os.PollFd, count: std.ffi.CNfds, ms: i32) -> i32 fails { std.os.Errno } = "poll";
+}
+
+pub bundle NativeIO = { Win, Posix }
+pub bundle ProcessHost = { std.sys.SystemProcess, NativeIO }
+
+priv const WIN_WAIT_DONE: u32 = 0
+priv const WIN_WAIT_TIMEOUT: u32 = 258
+priv const WIN_KILLED: u32 = 1
+priv const WIN_WAIT_MS: u32 = 5000
+priv const WIN_INVALID: u64 = 18_446_744_073_709_551_615
+
+@derive(Copy)
+priv struct WinChild {
+    process: u64 = 0,
+    job: u64 = 0,
+    pid: u32 = 0,
+    input: u64 = 0,
+    output: u64 = 0,
+    error: u64 = 0,
+}
+
+priv fn win_error(operation: str) -> std.sys.IoError needs { Win } {
+    std.sys.win_error_to_io(Win.last_error(), operation)
+}
+
+priv fn close_handle(handle: u64) needs { Win } fails { std.sys.IoError } {
+    if handle != 0 && Win.close(handle) == 0 { fail win_error("close handle") }
+}
+
+priv fn close_windows_handle(mut handle: u64) needs { Win } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        close_handle(handle)?
+        handle = 0
+    }
+}
+
+// Only a signalled process has a final status. 259 is also a valid exit code.
+priv fn windows_status(handle: u64) -> ExitStatus needs { Win } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let code: u32 = 0
+        if Win.status(handle, mut code) == 0 { fail win_error("exit status") }
+        return .Code(code)
+    }
+    fail std.sys.io(.Invalid, "Windows exit")
+}
+
+priv fn poll_windows(handle: u64) -> Option<ExitStatus> needs { Win } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        match Win.wait(handle, 0) {
+            WIN_WAIT_DONE => return .Some(windows_status(handle)?),
+            WIN_WAIT_TIMEOUT => return .None,
+            _ => fail win_error("wait for exit"),
+        }
+    }
+    fail std.sys.io(.Invalid, "Windows wait")
+}
+
+priv fn terminate_confirmed(handle: u64, timeout_ms: u32) needs { Win } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let failure: Option<std.sys.IoError> = if Win.terminate(handle, WIN_KILLED) == 0 {
+            .Some(win_error("terminate child"))
+        } else { .None }
+        let result = Win.wait(handle, timeout_ms)
+        if result != WIN_WAIT_DONE && failure is .Some(error) { fail error }
+        match result {
+            WIN_WAIT_DONE => return,
+            WIN_WAIT_TIMEOUT => fail std.sys.io(.TimedOut, "terminate child"),
+            _ => fail win_error("confirm exit"),
+        }
+    }
+    fail std.sys.io(.Invalid, "Windows termination")
+}

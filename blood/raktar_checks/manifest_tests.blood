@@ -45,6 +45,8 @@ test "pure manifests forbid even an empty foreign interface" {
                 write_package(name, "$EMPTY_CAPS, ffi: $ffi")?
                 assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
             }
+            write_package(name, "$EMPTY_CAPS, symbols: [\"kill\"]")?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
             write_package(name, EMPTY_CAPS)?
         }
     }
@@ -80,6 +82,45 @@ test "pure packages cannot grant capabilities to dependencies" {
             deps: [Dep { name: "raktar_messages", caps: [.Clock] }]
         "#)?
         assert (try inspect(FIXTURE)) is .Err(.Grant { .. })
+    }
+}
+
+test "pure packages cannot authorize foreign calls or callbacks" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        for field in ["allow_ffi: true", "allow_callbacks: [\"callback\"]"] {
+            write_package("raktar_core", "$EMPTY_CAPS, deps: [Dep { name: \"raktar_messages\", $field }]")?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { name: "raktar_core", target: "raktar_messages" })
+        }
+    }
+}
+
+test "an external dependency cannot reuse an allowed product name" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        write_package("raktar_core", r#"
+            caps: [], test_caps: []
+            deps: [Dep { name: "raktar_messages", source: .Blood }]
+        "#)?
+        assert (try inspect(FIXTURE)) is .Err(.Import { name: "raktar_core", target: "raktar_messages" })
+    }
+}
+
+test "workspace members cannot be paths" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let body = r#"Workspace { members: ["nested/raktar_core"], toolchain: "0.0.23" }"#
+        std.sys.write_text("$FIXTURE/workspace.blood", body)?
+        assert (try inspect(FIXTURE)) is .Err(.Manifest { field: "members", .. })
+    }
+}
+
+test "a second manifest cannot follow a package block" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        let manifest = r#"Package { name: "raktar_messages", caps: [], test_caps: [] }"#
+        std.sys.write_text("$FIXTURE/raktar_messages/package.blood", "$manifest\n$manifest")?
+        assert (try inspect(FIXTURE)) is .Err(.Manifest { field: "Package", .. })
     }
 }
 

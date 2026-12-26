@@ -1,0 +1,120 @@
+namespace raktar_checks
+
+const DEPENDENCIES: str = "map --deps"
+const CALLERS: str = "show --callers"
+const PERF_CLOCK: str = "std.perf.now_ns"
+const DEBUG_PRINT: str = "std.dbg"
+const EDGE_LIMIT: str = "10000"
+
+@derive(std.Json)
+priv struct ModuleEdge {
+    @std.Json(rename: "from")
+    source: str,
+    to: str,
+}
+
+@derive(std.Json)
+priv struct Dependencies {
+    deps: Vec<ModuleEdge>,
+    skipped: u64,
+}
+
+@derive(std.Json)
+priv struct CallSite {
+    file: str,
+    line: u64,
+}
+
+@derive(std.Json)
+priv struct Callers {
+    target: str,
+    count: u64,
+    callers: Vec<CallSite>,
+}
+
+@derive(std.Json)
+priv struct CallerReport {
+    ok: bool,
+    count: u64,
+    items: Vec<Callers>,
+}
+
+priv fn report_error(query: str, reason: str) -> Violation {
+    Violation.Report { query: query.clone(), reason: reason.clone() }
+}
+
+priv fn report_text(query: str, output: std.sys.Output) -> str fails { Violation } {
+    if output.timed_out { fail report_error(query, "The compiler timed out.") }
+    if !(output.status is .Code { code: 0 }) { fail report_error(query, output.stderr) }
+    output.stdout.clone()
+}
+
+// A reopened namespace changes the symbol name but cannot change the source path.
+priv fn owner(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let end = std.text.find_byte_in(normalized, 0, normalized.len(), '/')
+    normalized[0..end].clone()
+}
+
+priv fn production_edge(packages: Vec<PackageInfo>, name: str, target: str) fails { Violation } {
+    if name == target || name == ".blood" { return }
+    if target == ".blood" && !pure(name) { return }
+    for pkg in packages {
+        if pkg.name != name { continue }
+        let product = name.starts_with("raktar_")
+        let allowed: Vec<str> = if product { allowed_imports(name)? } else { [] }
+        check_target(name, target, false, allowed)?
+        if product && !declares(pkg.deps, target) {
+            fail Violation.Import { name: name.clone(), target: target.clone() }
+        }
+        return
+    }
+    fail report_error(DEPENDENCIES, "Unknown source package $name")
+}
+
+priv fn resolved_edges(packages: Vec<PackageInfo>, text: str) fails { Violation } {
+    let report = std.json.decode<Dependencies>(text) catch {
+        std.json.Bad { .. } => fail report_error(DEPENDENCIES, "Expected a dependency report."),
+    }
+    if report.skipped != 0 { fail report_error(DEPENDENCIES, "The compiler skipped dependencies.") }
+    for edge in report.deps {
+        production_edge(packages, owner(edge.source), owner(edge.to))?
+    }
+}
+
+priv fn resolved_callers(text: str) fails { Violation } {
+    let report = std.json.decode<CallerReport>(text) catch {
+        std.json.Bad { .. } => fail report_error(CALLERS, "Expected a caller report."),
+    }
+    let targets: Vec<str> = [PERF_CLOCK, DEBUG_PRINT]
+    if !report.ok || report.count != targets.len() || report.items.len() != report.count {
+        fail report_error(CALLERS, "The caller report is incomplete.")
+    }
+    let seen: Set<str> = Set.new()
+    for item in report.items {
+        if !targets.contains(item.target) || !seen.insert(item.target.clone()) || item.count != item.callers.len() {
+            fail report_error(CALLERS, "The caller list does not match the query.")
+        }
+        for caller in item.callers {
+            if pure(owner(caller.file)) {
+                fail Violation.Caller { target: item.target.clone(), path: caller.file.clone(), line: caller.line }
+            }
+        }
+    }
+}
+
+priv fn inspect_resolved(base: str, root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
+    try {
+        let members = workspace_members(read_document("$root/workspace.blood")?)?
+        let packages = load_packages(root, members)?
+        let deps = run_compiler(base, root, ["map", "--deps", "--json", "--limit", EDGE_LIMIT])?
+        let edges = report_text(DEPENDENCIES, deps)?
+        let calls = run_compiler(base, root, ["show", "--callers", PERF_CLOCK, DEBUG_PRINT, "--json"])?
+        let callers = report_text(CALLERS, calls)?
+        resolved_edges(packages, edges)?
+        resolved_callers(callers)?
+    } catch {
+        std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
+        error => fail error,
+    }
+}

@@ -1,6 +1,7 @@
 namespace raktar_checks
 
 const ASCII_LIMIT: u64 = 128
+const DELETE_BYTE: u8 = 0x7f
 
 priv struct Token {
     text: str,
@@ -120,6 +121,13 @@ priv fn scan_tokens(
 }
 
 priv fn lex(path: str, text: str) -> Vec<Token> fails { Violation } {
+    // A stray carriage return ends a Blood comment even without a line feed.
+    for at in 0..text.len() {
+        let b = text.byte(at)
+        if b >= ' ' && b != DELETE_BYTE { continue }
+        if b == '\n' || b == '\t' || (b == '\r' && byte_at(text, at + 1) == '\n') { continue }
+        fail Violation.Syntax { path: path.clone(), at }
+    }
     let tokens: Vec<Token> = []
     let _ = scan_tokens(path, text, 0, false, mut tokens)?
     tokens

@@ -11,10 +11,12 @@ test "grouping cannot hide a standard module or a package" {
             source("raktar_core", "pub fn tick() -> u64 { $call }")?
             assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.perf", .. })
         }
-        source("raktar_core", "pub fn call() -> u64 { ((raktar_host)).sample() }")?
-        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_host", .. })
+        source("raktar_core", "pub fn call() -> u64 { ((raktar_wire)).sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_wire", .. })
         source("raktar_core", "pub fn call() -> u64 { (capture).sample() }")?
         assert (try inspect(FIXTURE)) is .Err(.Trial { target: "capture", .. })
+        source("raktar_core", "pub fn call() -> u64 { (raktar_fake_agent).sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { target: "raktar_fake_agent", .. })
     }
 }
 

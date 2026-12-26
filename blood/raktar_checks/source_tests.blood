@@ -73,15 +73,22 @@ test "pure code rejects host modules in production and test files" {
     }
 }
 
-test "pure code rejects anonymous effects and entropy" {
+test "pure code rejects each implicit prelude effect" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
-        for name in ["Random", "Tasks", "fork", "scope", "race_ok", "par_map", "with_timeout"] {
-            assert effect(name, "(")
-        }
-        for body in ["pub fn trace(x: u64) -> u64 { dbg(x) }", "pub fn shared() -> Mutex<u64> { Mutex.new(1u64) }"] {
+        let cases: Vec<(str, str)> = [
+            ("dbg", "pub fn trace(x: u64) -> u64 { dbg(x) }"),
+            ("Mutex", "pub fn locked() -> Mutex<u64> { Mutex.new(1u64) }"),
+            ("Atomic", "pub fn counter() -> Atomic<u64> { Atomic.new(1u64) }"),
+            ("Shared", "pub fn shared() -> Shared<u64> { Shared.new(1u64) }"),
+        ]
+        for (name, body) in cases {
             source("raktar_core", body)?
-            assert (try inspect(FIXTURE)) is .Err(.Effect { .. })
+            if (try inspect(FIXTURE)) is .Err(.Effect { word, .. }) {
+                assert word == name
+            } else {
+                std.r#test.fail_msg(body)
+            }
         }
     }
 }
@@ -89,7 +96,6 @@ test "pure code rejects anonymous effects and entropy" {
 test "pure modules cannot supply entropy or read a file descriptor" {
     provide { std.sys.MemFs } {
         fixture(["raktar_core"])?
-        assert effect("read_from_fd", "(")
         for body in [SECURE_MAP, READ_AT] {
             source("raktar_core", body)?
             assert (try inspect(FIXTURE)) is .Err(.Effect { .. })
@@ -124,11 +130,13 @@ test "pure code cannot request or supply services" {
     }
 }
 
-test "pure code rejects external namespaces and raw identifiers" {
+test "pure code rejects external modules and raw module paths" {
     provide { std.sys.MemFs } {
         fixture(["raktar_messages"])?
-        let path = lex("path", "pkg.http")?
-        assert (try check_pure_token("path", path, 0)) is .Err(.ForbiddenModule { module: "pkg.http", .. })
+        let tokens = lex("path", "pkg.http")?
+        let path = index_code("path", move tokens)?
+        let result = try check_pure_token("path", path, Scopes {}, 0)
+        assert result is .Err(.ForbiddenModule { module: "pkg.http", .. })
         for call in ["r#std.r#sys.Clock.now()", "std // split\n .perf.now_ns()"] {
             source("raktar_messages", "pub fn tick() -> u64 { $call }")?
             assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { .. })
@@ -183,8 +191,10 @@ test "a broken literal or mismatched group fails closed" {
         fixture(["raktar_messages"])?
         source("raktar_messages", "const VALUE: str = \"broken\nstd.sys.Clock.now()")?
         assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
-        source("raktar_messages", "pub fn bad() { ([)] }")?
-        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        for broken in ["pub fn bad() { ([)] }", "pub fn bad() {", ")", "r#\"unterminated", "r#"] {
+            source("raktar_messages", broken)?
+            assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        }
     }
 }
 

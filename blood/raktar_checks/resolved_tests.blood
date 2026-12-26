@@ -1,0 +1,125 @@
+namespace raktar_checks
+
+const FAKE_IMPORT: str = r#"caps: [], test_caps: [], test_deps: [Dep { name: "raktar_fake_agent" }]"#
+const SAMPLE_VALUE: str = "pub fn sample() -> u64 { 1 }"
+
+@timeout(secs: 60)
+test "the live compiler reports only allowed production edges and callers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let root = workspace_root(".")?
+        let temp = std.r#test.TempDir.with_prefix("workspace-report")?
+        let result = try inspect_resolved(temp.path(), root)
+        std.r#test.TempDir.close(move temp)?
+        if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
+    }
+}
+
+test "the compiler and guard accept pure methods with familiar names" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample { name: "raktar_core", body: PURE_NAMES }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "a grouped workspace call creates a forbidden production edge" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let wire = Sample { name: "raktar_wire", body: SAMPLE_VALUE }
+        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (raktar_wire).sample() }" }
+        let result = verify_case([core, wire], .Accepted)?
+        assert result.inspection is .Err(.Import { target: "raktar_wire", .. })
+        assert result.resolved is .Some(.Err(.Import { target: "raktar_wire", .. }))
+    }
+}
+
+test "an allowed production edge still needs a declaration" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let messages = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
+        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { raktar_messages.sample() }" }
+        let result = verify_case([core, messages], .Accepted)?
+        assert result.inspection is .Err(.Import { target: "raktar_messages", .. })
+        assert result.resolved is .Some(.Err(.Import { target: "raktar_messages", .. }))
+    }
+}
+
+test "a grouped trial call creates a forbidden production edge" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let trial = Sample { name: "capture", body: SAMPLE_VALUE }
+        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (capture).sample() }" }
+        let result = verify_case([core, trial], .Accepted)?
+        assert result.inspection is .Err(.Trial { target: "capture", .. })
+        assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
+    }
+}
+
+test "a production entry cannot call a test dependency even if it compiles" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let fake = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE }
+        let host = Sample {
+            name: "raktar_host", fields: FAKE_IMPORT,
+            body: "pub fn main() -> u8 { (raktar_fake_agent).sample().to_u8() }",
+        }
+        let result = verify_case([host, fake], .Accepted)?
+        assert result.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. })
+        assert result.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. }))
+    }
+}
+
+test "using the fake agent in a test creates no production edge" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let fake = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE }
+        let host = Sample {
+            name: "raktar_host", fields: FAKE_IMPORT, tests: true,
+            body: r#"test "peer" { assert raktar_fake_agent.sample() == 1 }"#,
+        }
+        let result = verify_case([host, fake], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
+    }
+}
+
+test "a caller in a reopened namespace belongs to its source package" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample {
+            name: "raktar_core", space: "std",
+            body: "pub fn tick() -> u64 { perf.now_ns() }",
+        }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.Namespace { found: "std", .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
+    }
+}
+
+test "a vertical tab cannot hide a resolved clock call" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let core = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { std\x0b.perf.now_ns() }" }
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.Syntax { .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
+    }
+}
+
+test "incomplete or malformed compiler reports fail the guard" {
+    let packages: Vec<PackageInfo> = []
+    for report in ["", "{}", r#"{"deps":[],"skipped":1}"#] {
+        assert (try resolved_edges(packages, report)) is .Err(.Report { .. })
+    }
+    for report in ["", "{}", r#"{"ok":true,"items":[],"count":0}"#] {
+        assert (try resolved_callers(report)) is .Err(.Report { .. })
+    }
+    let empty = r#"{"target":"std.dbg","count":0,"callers":[]}"#
+    let duplicates = "{\"ok\":true,\"items\":[$empty,$empty],\"count\":2}"
+    assert (try resolved_callers(duplicates)) is .Err(.Report { .. })
+}
+
+test "module folders in compiler reports identify their owning package" {
+    let core = PackageInfo { name: "raktar_core", deps: [], test_deps: [] }
+    let edges = r#"{"deps":[{"from":"raktar_core/src","to":"capture\\src"}],"skipped":0}"#
+    assert (try resolved_edges([core], edges)) is .Err(.Trial { target: "capture", .. })
+    let calls = r#"{"ok":true,"count":2,"items":[
+        {"target":"std.perf.now_ns","count":0,"callers":[]},
+        {"target":"std.dbg","count":1,"callers":[{"file":"raktar_messages\\src\\file.blood","line":3}]}
+    ]}"#
+    assert (try resolved_callers(calls)) is .Err(.Caller { target: "std.dbg", line: 3, .. })
+}

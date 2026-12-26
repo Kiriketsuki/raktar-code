@@ -7,6 +7,7 @@ priv struct Sample {
     body: str,
     fields: str = EMPTY_CAPS,
     tests: bool = false,
+    space: str = "",
 }
 
 priv enum Expectation { Accepted, Rejected(str) }
@@ -14,6 +15,7 @@ priv enum Expectation { Accepted, Rejected(str) }
 priv struct Evidence {
     output: std.sys.Output,
     inspection: std.Result<(), Violation>,
+    resolved: Option<std.Result<(), Violation>>,
 }
 
 priv fn stage(root: str, samples: Vec<Sample>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -26,7 +28,8 @@ priv fn stage(root: str, samples: Vec<Sample>) needs { std.sys.Fs } fails { std.
         let manifest = "Package { name: \"$name\", ${sample.fields} }"
         std.sys.write_text("$dir/package.blood", manifest)?
         let file = if sample.tests { "sample_tests.blood" } else { "sample.blood" }
-        std.sys.write_text("$dir/$file", "namespace $name\n${sample.body}")?
+        let space = if sample.space.is_empty() { name.clone() } else { sample.space.clone() }
+        std.sys.write_text("$dir/$file", "namespace $space\n${sample.body}")?
     }
     let workspace = "Workspace { members: ${std.json.encode(names)}, toolchain: \"$TOOLCHAIN\" }"
     std.sys.write_text("$root/workspace.blood", workspace)?
@@ -50,22 +53,36 @@ priv fn compiler_settings(base: str) -> Vec<str> needs { std.sys.Env } {
     for key in ["PATH", "HOME", "TMPDIR", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"] {
         if std.sys.Env.var(key) is .Some(value) { settings.push("$key=$value") }
     }
+    // Only the locked package downloads can be shared with the live workspace.
+    if std.sys.Env.var("BLOOD_PKG_CACHE") is .Some(packages) {
+        settings.push("BLOOD_PKG_CACHE=$packages")
+    } else if std.sys.Env.var("BLOOD_CACHE_DIR") is .Some(cache) {
+        settings.push("BLOOD_PKG_CACHE=$cache/v1/pkgs")
+    }
     settings
+}
+
+priv fn run_compiler(base: str, root: str, args: Vec<str>) -> std.sys.Output
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$base/db")?
+    std.sys.Fs.make_dir_all("$base/cache")?
+    let cmd = std.sys.command(compiler_path()?)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, root)
+    std.sys.timeout(mut cmd, CHECK_LIMIT_NS)
+    cmd.env = .Some(compiler_settings(base))
+    std.sys.Process.run_status(cmd)?
 }
 
 priv fn collect_evidence(base: str, samples: Vec<Sample>) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let root = "$base/workspace"
-    std.sys.Fs.make_dir_all("$base/db")?
-    std.sys.Fs.make_dir_all("$base/cache")?
     stage(root, samples)?
-    let cmd = std.sys.command(compiler_path()?)
-    std.sys.arg(mut cmd, "check")
-    std.sys.in_dir(mut cmd, root)
-    std.sys.timeout(mut cmd, CHECK_LIMIT_NS)
-    cmd.env = .Some(compiler_settings(base))
-    let output = std.sys.Process.run_status(cmd)?
-    Evidence { output, inspection: try inspect(root) }
+    let output = run_compiler(base, root, ["check"])?
+    let resolved: Option<std.Result<(), Violation>> = if output.status is .Code { code: 0 } {
+        .Some(try inspect_resolved(base, root))
+    } else { .None }
+    Evidence { output, inspection: try inspect(root), resolved }
 }
 
 priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { std.r#test.Asserts } {
@@ -83,7 +100,7 @@ priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { 
     }
 }
 
-priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> std.Result<(), Violation>
+priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("workspace-guard")?
     // Close the store before propagating a staging error or asserting a diagnostic.
@@ -94,5 +111,8 @@ priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> std.Result<(
         .Err(error) => fail error,
     }
     check_diagnostic(evidence.output, expected)
-    evidence.inspection
+    if evidence.resolved is .Some(.Err(.Report { query, reason })) {
+        std.r#test.fail_msg("$query failed. $reason")
+    }
+    evidence
 }

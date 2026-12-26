@@ -26,7 +26,9 @@ test "the compiler and guard accept a pure codec and its caller" {
                 pub fn render(r#needs: u64) -> str { raktar_messages.encode(r#needs) }
             "#,
         }
-        assert verify_case([messages, core], .Accepted)? is .Ok(())
+        let result = verify_case([messages, core], .Accepted)?
+        assert result.inspection is .Ok(())
+        assert result.resolved is .Some(.Ok(()))
     }
 }
 
@@ -45,7 +47,7 @@ test "the compiler reports the missing service for each direct effect" {
         for (service, body) in cases {
             let reason = "service_wiring: this call needs `$service`"
             let core = Sample { name: "raktar_core", body: body.clone() }
-            assert verify_case([core], .Rejected(reason))? is .Err(.ForbiddenModule { .. })
+            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
         }
     }
 }
@@ -55,7 +57,7 @@ test "even audited modules can request a service" {
         for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
             let core = Sample { name: "raktar_core", body: body.clone() }
             let reason = "service_wiring: this call needs `$service`"
-            assert verify_case([core], .Rejected(reason))? is .Err(.Effect { .. })
+            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.Effect { .. })
         }
     }
 }
@@ -69,7 +71,8 @@ test "an indirect host dependency exceeds the capability ceiling" {
             body: "pub fn tick() -> u64 { raktar_host.tick() }",
         }
         let reason = "dependency 'raktar_host' requires capability .Clock"
-        assert verify_case([core, host], .Rejected(reason))? is .Err(.Import { target: "raktar_host", .. })
+        let result = verify_case([core, host], .Rejected(reason))?
+        assert result.inspection is .Err(.Import { target: "raktar_host", .. })
     }
 }
 
@@ -80,7 +83,7 @@ test "a pure package cannot provide a clock in a test" {
             tests: true,
             body: r#"test "tick" { provide { std.sys.Clock.Live } { let _ = std.sys.Clock.now() } }"#,
         }
-        assert verify_case([sample], .Rejected(NO_CLOCK))? is .Err(.Provide { .. })
+        assert verify_case([sample], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
     }
 }
 
@@ -92,7 +95,7 @@ test "a privileged executable cannot extend the core capability ceiling" {
             fields: PRIVILEGED_ENTRY,
             body: "pub fn main() -> u8 { raktar_core.tick().to_u8() }",
         }
-        assert verify_case([core, main], .Rejected(NO_CLOCK))? is .Err(.Provide { .. })
+        assert verify_case([core, main], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
     }
 }
 
@@ -104,7 +107,9 @@ test "the guard rejects a clock supplied to the core by its caller" {
             fields: PRIVILEGED_ENTRY,
             body: "pub fn main() -> u8 { provide { std.sys.Clock.Live } { raktar_core.tick().to_u8() } }",
         }
-        assert verify_case([core, main], .Accepted)? is .Err(.Needs { .. })
+        let result = verify_case([core, main], .Accepted)?
+        assert result.inspection is .Err(.Needs { .. })
+        assert result.resolved is .Some(.Ok(()))
     }
 }
 
@@ -113,7 +118,9 @@ test "clock calls that compile with empty capabilities still fail the guard" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
             let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
-            assert verify_case([sample], .Accepted)? is .Err(.ForbiddenModule { module: "std.perf", .. })
+            let result = verify_case([sample], .Accepted)?
+            assert result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. })
+            assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
         }
     }
 }
@@ -121,7 +128,9 @@ test "clock calls that compile with empty capabilities still fail the guard" {
 test "a grouped debug call compiles but has an output effect" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let core = Sample { name: "raktar_core", body: "pub fn trace() -> u64 { (dbg)(1u64) }" }
-        assert verify_case([core], .Accepted)? is .Err(.Effect { word: "dbg", .. })
+        let result = verify_case([core], .Accepted)?
+        assert result.inspection is .Err(.Effect { word: "dbg", .. })
+        assert result.resolved is .Some(.Err(.Caller { target: "std.dbg", .. }))
     }
 }
 
@@ -131,6 +140,8 @@ test "an unused foreign service compiles but cannot enter a pure package" {
             name: "raktar_messages",
             body: r#"priv extern service Host { fn tick() -> i32 = "clock"; }"#,
         }
-        assert verify_case([sample], .Accepted)? is .Err(.Foreign { word: "extern", .. })
+        let result = verify_case([sample], .Accepted)?
+        assert result.inspection is .Err(.Foreign { word: "extern", .. })
+        assert result.resolved is .Some(.Ok(()))
     }
 }

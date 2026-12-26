@@ -24,9 +24,21 @@ priv fn with_import(name: str, field: str, target: str) needs { std.sys.Fs } fai
     write_package(name, "$EMPTY_CAPS, $field: [Dep { name: \"$target\" }]")?
 }
 
+priv fn workspace_root(start: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.resolve(start)?.replace("\\", "/")
+    while !std.sys.Fs.exists("$dir/workspace.blood")? {
+        let parent = std.path.parent(dir) catch {
+            NotFound { .. } => fail std.sys.io(std.sys.IoKind.NotFound, "workspace.blood"),
+        }
+        if parent == dir { fail std.sys.io(std.sys.IoKind.NotFound, "workspace.blood") }
+        dir = parent
+    }
+    dir
+}
+
 test "live workspace respects package boundaries" {
     provide { std.sys.SystemFs } {
-        let root = if std.sys.Fs.exists("workspace.blood")? { "." } else { ".." }
+        let root = workspace_root(".")?
         if (try inspect(root)) is .Err(problem) {
             std.r#test.fail_msg(std.text.show(problem))
         }

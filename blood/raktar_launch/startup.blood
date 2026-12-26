@@ -1,0 +1,49 @@
+namespace raktar_launch
+
+pub struct StartupSecret {
+    priv value: str,
+}
+
+pub struct StartupToken {
+    priv value: str,
+}
+
+impl std.Show for StartupSecret {
+    fn show(_secret: StartupSecret, mut out: str) { out.push("[redacted]") }
+}
+
+impl std.Show for StartupToken {
+    fn show(_token: StartupToken, mut out: str) { out.push("[redacted]") }
+}
+
+pub fn StartupSecret.expose(secret: StartupSecret) -> view str from { secret } {
+    secret.value[0..]
+}
+
+pub fn StartupToken.expose(token: StartupToken) -> view str from { token } {
+    token.value[0..]
+}
+
+pub fn new_startup_secret() -> StartupSecret needs { std.sys.Random } fails { LaunchError } {
+    let .Ok(value) = try raktar_crypto.random_token() else { fail .EntropyUnavailable }
+    StartupSecret { value }
+}
+
+pub fn signed_launch(
+    secret: StartupSecret, home_path: str, bind_host: str, port: u64, now_secs: i64,
+    policy: BindPolicy = .Slice1,
+) -> LocalLaunchMessage fails { LaunchError } {
+    let host = validate_target(policy, home_path, bind_host, port)?
+    let .Ok(token) = try raktar_crypto.startup_token(secret.value, now_secs) else { fail .EmptySecret }
+    LocalLaunchMessage {
+        home_path: home_path.clone(),
+        bind_host: host,
+        port,
+        startup_secret: secret.clone(),
+        startup_token: StartupToken { value: token },
+    }
+}
+
+pub fn verify_startup_token(secret: StartupSecret, candidate: str, now_secs: i64) -> bool {
+    raktar_crypto.verify_startup_token(secret.value, candidate, now_secs)
+}

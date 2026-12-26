@@ -1,0 +1,143 @@
+namespace raktar_streams
+
+test "the first catalog keeps the newest retired rows with ties and every active row" {
+    let source = feed(1)
+    for seq in 1..=28 {
+        let retired = topic("old$seq")
+        retired.retired = true
+        retired.retired_at = .Some(if seq == 3 { 4 } else { seq.to_i64() })
+        source.rows.threads.push(move retired)
+    }
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let payload = next_frame(mut socket)?.payload
+    let root = std.json.Value.parse(payload)?
+    assert root.get("threads")?.len() == 1 && root.get("projects")?.len() == 1
+    assert root.get("retired_threads")?.len() == 26
+    assert !payload.contains(r#""old2""#) && payload.contains(r#""old3""#)
+    assert payload.contains("\"latest_activity_at\":5")
+}
+
+test "a thousand catalog updates and their marker precede the newest live row for the same thread" {
+    let source = feed(raktar_wire.CATALOG_REPLAY_MAX_EVENTS)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    let first = socket.window("a") ?? fail std.NotFound {}
+    assert first.live_items == 0 && first.first_items == 1000
+    let thread = row("t")
+    thread.thread.title = "Waiting"
+    socket.catalog_update("a", 1001, .Thread(thread.clone()))?
+    thread.thread.title = "Latest"
+    socket.catalog_update("a", 1002, .Thread(thread.clone()))?
+    let window = socket.window("a") ?? fail std.NotFound {}
+    assert window.live_items == 1 && window.first_bytes == first.first_bytes
+    assert socket.waiting_bytes() == window.live_bytes + first.first_bytes
+    for cursor in 1..=1000 {
+        let payload = expect_update(mut socket, "a", cursor)?
+        assert payload.contains("Topic t") && !payload.contains("Latest")
+    }
+    expect_marker(mut socket, "a", .Some(1000))?
+    assert socket.waiting_bytes() == window.live_bytes
+    let update = next_text(mut socket)?
+    assert update.len() == window.live_bytes && update.contains("Latest") && update.contains("\"cursor\":1002")
+    assert socket.waiting_bytes() == 0 && socket.take()? is .None
+}
+
+test "coalescing keeps project and thread ids distinct and moves replacements behind earlier changes" {
+    let socket = SocketStreams.new()
+    let source = feed(0)
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    socket.catalog_update("a", 1, .Project(project("same")))?
+    socket.catalog_update("a", 2, .Thread(row("same")))?
+    socket.catalog_update("a", 3, .Position)?
+    socket.catalog_update("a", 4, .RemoveProject("same"))?
+    let bytes = socket.waiting_bytes()
+    socket.catalog_update("a", 1, .Project(project("same")))?
+    socket.catalog_update("a", 4, .Position)?
+    assert socket.waiting_bytes() == bytes
+    assert expect_update(mut socket, "a", 2)?.contains("Topic same")
+    assert expect_update(mut socket, "a", 3)? == r#"{"cursor":3}"#
+    let removal = expect_update(mut socket, "a", 4)?
+    assert removal.contains("project-removed") && removal.contains("\"id\":\"same\"")
+    assert socket.waiting_bytes() == 0
+}
+
+test "retirement rename removal and reactivation keep the thread location" {
+    let source = feed(0)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    let thread = row("t")
+    thread.thread.retired = true
+    thread.thread.retired_at = .Some(10)
+    socket.catalog_update("a", 1, .Thread(thread.clone()))?
+    assert expect_update(mut socket, "a", 1)?.contains(r#""location":"retired""#)
+    thread.thread.title = "New title"
+    socket.catalog_update("a", 2, .Thread(thread.clone()))?
+    let renamed = expect_update(mut socket, "a", 2)?
+    assert renamed.contains("New title") && renamed.contains(r#""location":"retired""#)
+    socket.catalog_update("a", 3, .RemoveThread { id: "t", retired: true })?
+    let removed = expect_update(mut socket, "a", 3)?
+    assert removed.contains("thread-removed") && removed.contains(r#""location":"retired""#)
+    socket.catalog_update("a", 4, .Thread(row("t")))?
+    assert expect_update(mut socket, "a", 4)?.contains(r#""location":"active""#)
+}
+
+test "replay sends current project rows and preserves a retired deletion and cursor only change" {
+    let source = feed(3)
+    source.rows.threads[0].retired = true
+    source.rows.threads[0].retired_at = .Some(9)
+    source.rows.threads[0].deleted_at = .Some(10)
+    source.log[0] = event(1, .ProjectCreated(project("p")))
+    source.log[1] = event(2, .ThreadDeleted(.{ thread_id: "t" }))
+    source.log[2] = event(3, .ServerSettingsReset)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    assert expect_update(mut socket, "a", 1)?.contains("Project p")
+    let removed = expect_update(mut socket, "a", 2)?
+    assert removed.contains("thread-removed") && removed.contains(r#""location":"retired""#)
+    assert expect_update(mut socket, "a", 3)? == r#"{"cursor":3}"#
+    expect_marker(mut socket, "a", .Some(3))?
+}
+
+test "a replay over the event cap falls back instead of queuing a partial replay" {
+    let source = feed(raktar_wire.CATALOG_REPLAY_MAX_EVENTS + 1)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    assert next_frame(mut socket)?.kind == .Snapshot
+    expect_marker(mut socket, "a", .None)?
+    assert socket.take()? is .None
+}
+
+test "current catalog rows larger than the replay byte window select a snapshot" {
+    let source = feed(3)
+    source.rows.threads[0].title = "x".repeat(raktar_wire.CATALOG_REPLAY_MAX_BYTES / 2)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    assert next_frame(mut socket)?.kind == .Snapshot
+    expect_marker(mut socket, "a", .None)?
+    assert socket.active("a") && socket.take()? is .None
+}
+
+test "a retired row outside the snapshot cutoff retains its latest user activity on replay" {
+    let source = feed(1)
+    source.rows.threads[0].retired = true
+    source.rows.threads[0].retired_at = .Some(1)
+    let posted = message("older")
+    posted.body.role = .Some(.User)
+    posted.body.created_at = .Some(3)
+    source.rows.items.push(move posted)
+    for i in 2..=27 {
+        let newer = topic("t$i")
+        newer.retired = true
+        newer.retired_at = .Some(i.to_i64())
+        source.rows.threads.push(move newer)
+    }
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "one", mut source)?
+    let payload = expect_update(mut socket, "a", 1)?
+    assert payload.contains(r#""location":"retired""#) && payload.contains("Topic t")
+    assert payload.contains("\"latest_activity_at\":3")
+    expect_marker(mut socket, "a", .Some(1))?
+}

@@ -1,0 +1,19 @@
+namespace raktar_runtime
+
+@derive(Copy)
+priv enum Cleanup { Lock, Sentinel, Owner, Signals, Store, Stop, Drain, Timer }
+
+priv fn secondary(issue: Cleanup) needs { std.sys.Stdio } {
+    let message = match issue {
+        .Lock => "The server could not release the state home lock.\n",
+        .Sentinel => "The server could not remove its new lock file.\n",
+        .Owner => "The server could not remove its owner record.\n",
+        .Signals => "The server could not close the signal watcher.\n",
+        .Store => "The server could not close the store.\n",
+        .Stop => "The server could not stop all workers.\n",
+        .Timer => "The server could not start the shutdown timer.\n",
+        .Drain => "The server could not finish worker cleanup.\n",
+    }
+    // A closed error stream must not replace the startup refusal either.
+    if (try std.sys.Stdio.write_err_bytes_no_sigpipe(message)).is_err() { return }
+}

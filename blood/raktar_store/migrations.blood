@@ -77,10 +77,16 @@ priv fn installed(known: Vec<Migration>) -> u64 needs { sql.Db } fails { sql.Err
     history.len()
 }
 
-priv fn migrate<S: ?Discard + Session>(now_ms: i64, mut session: S) needs { sql.Db } fails { sql.Error, Refusal } {
-    session.report(.Started)
+priv fn migrate<S: ?Discard + Session>(
+    now_ms: i64, mut session: S, pending_only: bool = false,
+) needs { sql.Db } fails { sql.Error, Refusal } {
+    if !pending_only { session.report(.Started) }
     let known = steps()
     let count = installed(known)?
+    if pending_only {
+        if count == known.len() { return }
+        session.report(.Started)
+    }
     for i in count..known.len() {
         let step = known[i]
         sql.tx_write { mut tx: sql.Tx =>

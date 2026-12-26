@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext, Background, TestAppContext, VisualTestContext, rgb};
+use gpui::{AnyWindowHandle, Background, TestAppContext, VisualTestContext, rgb};
 use raktar_app::error_notice::ErrorOrigin;
 use raktar_app::error_window::{ErrorDialog, open_error_window_with_quit};
 use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
@@ -582,8 +582,12 @@ fn spec08_a6_b12_reopen_main_window_reopens_after_close_and_skips_after_fatal(
     cx.run_until_parked();
     assert_single_main(cx);
     cx.update(|app| {
-        let quit = Arc::new(|_| {});
-        open_error_window_with_quit(app, ErrorOrigin::Startup, FATAL_TEXT.into(), quit);
+        open_error_window_with_quit(
+            app,
+            ErrorOrigin::Startup,
+            FATAL_TEXT.into(),
+            Arc::new(|_| {}),
+        );
     });
     cx.run_until_parked();
     close_all_windows(cx);

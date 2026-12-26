@@ -344,3 +344,56 @@ fn reanchor_at_track_ends_does_not_snap_backward_on_small_move() {
         "small move up off reanchored w0=1 snapped forward to End: {target_up:?}"
     );
 }
+
+const Y_AT_EPSILON_PX: f32 = 1e-3;
+
+fn assert_y_at_matches_prefix_sums(table: &RowHeightTable, label: &str) {
+    let prefix = table.prefix_sums();
+    assert_eq!(prefix.len(), table.len().saturating_add(1), "{label}");
+    for (index, &expected) in prefix.iter().enumerate() {
+        let actual = table.y_at(index, 0.0, None);
+        assert!(
+            (actual - expected).abs() <= Y_AT_EPSILON_PX,
+            "{label} index={index}: y_at={actual} prefix={expected}"
+        );
+    }
+    let avg = table.average_height();
+    for index in 0..table.len() {
+        let eff = table.effective_height(index);
+        let offset = eff * 0.25;
+        let expected = prefix.get(index).copied().unwrap_or(0.0) + offset;
+        let actual = table.y_at(index, offset, Some(eff));
+        assert!(
+            (actual - expected).abs() <= Y_AT_EPSILON_PX,
+            "{label} fractional index={index} avg={avg}: y_at={actual} expected={expected}"
+        );
+    }
+}
+
+#[test]
+fn y_at_matches_prefix_sums_across_table_edits() {
+    let mut table = RowHeightTable::new();
+    assert_y_at_matches_prefix_sums(&table, "empty");
+
+    table.sync_ids(vec!["a".into()]);
+    assert_y_at_matches_prefix_sums(&table, "one unmeasured");
+    assert!(table.record_height(0, 84.0));
+    assert_y_at_matches_prefix_sums(&table, "one measured");
+
+    table.sync_ids(vec![
+        "top1".into(),
+        "top2".into(),
+        "a".into(),
+        "tail".into(),
+    ]);
+    assert_y_at_matches_prefix_sums(&table, "insert at top with mixed heights");
+    assert!(table.record_height(0, 32.0));
+    assert!(table.record_height(3, 140.0));
+    assert_y_at_matches_prefix_sums(&table, "after recording inserted rows");
+
+    table.sync_ids(vec!["top2".into(), "tail".into()]);
+    assert_y_at_matches_prefix_sums(&table, "after removal");
+
+    assert!(table.record_height(1, 220.0));
+    assert_y_at_matches_prefix_sums(&table, "after height change");
+}

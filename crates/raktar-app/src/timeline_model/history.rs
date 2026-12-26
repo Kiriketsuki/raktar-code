@@ -35,13 +35,11 @@ impl TimelineHistoryData {
         self.content_version = self.content_version.wrapping_add(1);
     }
 
-    pub(super) fn effective_items<'a>(&'a self, content: Option<&'a Value>) -> &'a [Value] {
+    pub(super) fn effective_items<'a>(&'a self, content_items: &'a [Value]) -> &'a [Value] {
         if !self.older_items.is_empty() {
             return &self.merged_items;
         }
-        content
-            .map(|content| array_field(content, ITEMS_FIELD))
-            .unwrap_or(&[])
+        content_items
     }
 }
 
@@ -98,10 +96,7 @@ impl TimelineModel {
         if !self.history_data.older_items.is_empty() {
             return &self.history_data.merged_items;
         }
-        self.content
-            .as_deref()
-            .map(|content| array_field(content, ITEMS_FIELD))
-            .unwrap_or(&[])
+        self.content.items()
     }
 
     pub(super) fn rebuild_merged_items(&mut self) {
@@ -110,13 +105,8 @@ impl TimelineModel {
             self.history_data.merged_items.clear();
             return;
         }
-        let current = self
-            .content
-            .as_deref()
-            .map(|content| array_field(content, ITEMS_FIELD))
-            .unwrap_or(&[]);
         self.history_data.merged_items =
-            combine_timeline_items(&self.history_data.older_items, current);
+            combine_timeline_items(&self.history_data.older_items, self.content.items());
     }
 
     pub(super) fn sync_history_snapshot(&mut self, data: &ThreadData) -> bool {

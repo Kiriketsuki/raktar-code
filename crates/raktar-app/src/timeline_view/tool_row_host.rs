@@ -60,11 +60,15 @@ impl TimelineView {
     pub(crate) fn sync_live_run_labels(&mut self, cx: &mut Context<Self>) -> bool {
         let present = self.model.present();
         let mut changed = false;
-        if let Some(index) = self.model.refresh_status_labels_at(present) {
+        let status = self.model.refresh_status_labels_at_counted(present);
+        self.frame_work.add_rows_visited(status.rows_visited);
+        if let Some(index) = status.changed {
             self.sync_row_at(index);
             changed = true;
         }
-        if let Some(index) = self.model.refresh_thinking_labels_at(present) {
+        let thinking = self.model.refresh_thinking_labels_at_counted(present);
+        self.frame_work.add_rows_visited(thinking.rows_visited);
+        if let Some(index) = thinking.changed {
             self.sync_row_at(index);
             changed = true;
         }
@@ -133,6 +137,13 @@ impl TimelineView {
     }
 
     fn sync_reasoning_views(&mut self, cx: &mut Context<Self>) {
+        if self.model.open_rows().is_empty()
+            && self.tool_views.reasoning.is_empty()
+            && self.tool_views.scroll.borrow().is_empty()
+            && self.tool_views.reasoning_overflow.borrow().is_empty()
+        {
+            return;
+        }
         let wanted = self.collect_wanted_reasoning();
         let wanted_ids: HashSet<String> = wanted.iter().map(|(id, _)| id.clone()).collect();
         for (id, text) in wanted {
@@ -149,11 +160,11 @@ impl TimelineView {
         self.tool_views
             .reasoning
             .retain(|id, _| wanted_ids.contains(id));
-        let keep_scroll: HashSet<String> = self.model.open_rows().iter().cloned().collect();
+        let open = self.model.open_rows();
         self.tool_views
             .scroll
             .borrow_mut()
-            .retain(|id, _| keep_scroll.contains(id));
+            .retain(|id, _| open.contains(id));
         self.tool_views
             .reasoning_overflow
             .borrow_mut()
@@ -161,13 +172,13 @@ impl TimelineView {
     }
 
     fn collect_wanted_reasoning(&self) -> Vec<(String, Arc<str>)> {
-        let open = self.model.open_rows();
         let mut wanted = Vec::new();
-        for row in self.model.rows() {
-            let TimelineRow::Tool(tool) = row else {
+        for id in self.model.open_rows() {
+            self.frame_work.add_rows_visited(1);
+            let Some(TimelineRow::Tool(tool)) = self.model.row_by_id(id) else {
                 continue;
             };
-            if tool.kind != ToolRowKind::Reasoning || !open.contains(&tool.item_id) {
+            if tool.kind != ToolRowKind::Reasoning {
                 continue;
             }
             if let Some(section) = self

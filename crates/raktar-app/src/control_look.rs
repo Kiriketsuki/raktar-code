@@ -2,6 +2,7 @@
 //! Spec 08 B60 to B64, B70, B73.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, BorderStyle, BoxShadow, DispatchPhase, Div, Edges,
@@ -29,8 +30,8 @@ pub(crate) struct ApprovalActionStamp {
     pub item_id: String,
     pub request_id: String,
     pub kind_word: &'static str,
-    pub detail: String,
-    pub reason: Option<String>,
+    pub detail: Arc<str>,
+    pub reason: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for ApprovalActionStamp {

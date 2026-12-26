@@ -219,7 +219,7 @@ pub(crate) fn render_plain_drag_text(
 pub(crate) fn render_highlighted_drag_text(
     row_id: &str,
     block_index: usize,
-    text: &str,
+    text: Arc<str>,
     highlights: &[(Range<usize>, HighlightStyle)],
     context: &RenderContext,
 ) -> AnyElement {
@@ -227,7 +227,7 @@ pub(crate) fn render_highlighted_drag_text(
         DragTextProps {
             row_id,
             block_index,
-            text: Arc::from(text),
+            text,
             base_highlights: highlights.to_vec(),
             allow_press_start: false,
         },

@@ -1,0 +1,88 @@
+namespace raktar_tool_keys
+
+priv const NEXT_LINE: u32 = 0x0085
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+
+priv fn blank(text: str) -> bool {
+    // The shared white space set includes the byte order mark and excludes next line.
+    for c in std.text.chars(text) {
+        if c == NEXT_LINE || (c != BYTE_ORDER_MARK && !std.text.is_whitespace(c)) { return false }
+    }
+    true
+}
+
+priv fn duplicate_secret(store: CredentialStore, digest: [u8; 32], previous: Option<view CredentialRecord>) -> bool {
+    // Check the credential that this call just retired without keeping a history of old secrets.
+    if previous is .Some(old) && raktar_crypto.ct_eq_fixed(old.digest, digest) { return true }
+    for session in store.threads.values_view() {
+        if raktar_crypto.ct_eq_fixed(session.record.digest, digest) { return true }
+    }
+    false
+}
+
+priv fn fresh(
+    mut store: CredentialStore, environment_id: str, thread_id: str, provider_id: str,
+    now: ClockReading, move holders: Holders, previous: Option<view CredentialRecord>,
+) -> IssuedCredential needs { std.sys.Random } fails { IssueError } {
+    let .Ok(uuid) = try raktar_crypto.uuid_v4() else { fail .EntropyUnavailable }
+    let id = uuid.text()
+    if store.thread_by_id.contains(id) { fail .DuplicateCredential }
+    if previous is .Some(old) && old.credential_id == id { fail .DuplicateCredential }
+    let .Ok(secret) = try raktar_crypto.random_token() else { fail .EntropyUnavailable }
+    let digest = raktar_crypto.sha256(secret)
+    if duplicate_secret(store, digest, previous) {
+        std.text.zeroize(mut secret)
+        fail .DuplicateCredential
+    }
+    let record = CredentialRecord {
+        credential_id: id.clone(),
+        environment_id: environment_id.clone(),
+        thread_id: thread_id.clone(),
+        provider_id: provider_id.clone(),
+        digest,
+        state: .Live,
+        last_live: now,
+    }
+    store.thread_by_id.insert(id.clone(), thread_id.clone())
+    store.threads.insert(thread_id.clone(), Session { record, secret, holders })
+    IssuedCredential { credential_id: id, reused: false }
+}
+
+pub fn CredentialStore.issue_or_reuse(
+    mut store: CredentialStore, environment_id: str, thread_id: str, provider_id: str,
+    now: ClockReading, holder: Holder = .Unclaimed,
+) -> IssuedCredential needs { std.sys.Random } fails { IssueError } {
+    if blank(environment_id) || blank(thread_id) || blank(provider_id) { fail .InvalidBinding }
+    if !valid_holder(holder) { fail .InvalidHolder }
+    if store.threads.index_of_str_opt(thread_id) is .Some(index) {
+        if check_live(mut store, index, now) {
+            let sessions = store.threads.values_view_mut()
+            let record = sessions[index].record
+            if record.environment_id == environment_id && record.provider_id == provider_id {
+                track(mut sessions[index].holders, holder)
+                return IssuedCredential { credential_id: record.credential_id.clone(), reused: true }
+            }
+        }
+    }
+    let retired = store.revoke_thread(thread_id)
+    let previous: Option<view CredentialRecord> = if retired is .Some(old) { .Some(old) } else { .None }
+    let holders = Holders { workers: Set.new<str>(), claims: Set.new<str>() }
+    track(mut holders, holder)
+    fresh(mut store, environment_id, thread_id, provider_id, now, move holders, previous)?
+}
+
+pub fn CredentialStore.start_turn(
+    mut store: CredentialStore, id: str, can_reactivate: bool, now: ClockReading,
+) -> TurnStart needs { std.sys.Random } fails { IssueError } {
+    let .Some(index) = session_index(store, id) else { fail .Unavailable }
+    if refresh(mut store, index, now) { return .KeepLive }
+    if !can_reactivate { return .KeepExpired }
+    // Running workers keep the conversation. Pending starts still hold the old secret.
+    let thread_id = store.threads.values_view()[index].record.thread_id.clone()
+    let .Some(old) = retire(mut store, thread_id) else { fail .Unavailable }
+    let holders = Holders { workers: move old.holders.workers, claims: Set.new<str>() }
+    let next = fresh(
+        mut store, old.record.environment_id, thread_id, old.record.provider_id, now, move holders, .Some(old.record),
+    )?
+    .Replaced(move next.credential_id)
+}

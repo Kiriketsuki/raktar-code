@@ -1,0 +1,114 @@
+namespace raktar_transport
+
+pub struct WebSocketClient {
+    priv connection: Option<http.WsConn>,
+    priv max_frame: u64,
+}
+
+priv fn dial_config(timeout_ms: u64, max_frame: u64) -> http.WsDialConfig fails { http.WsConnError } {
+    if timeout_ms == 0 { fail .Transport(.Timeout {}) }
+    let cap = std.num.min(MAX_FRAME_BYTES, max_frame)
+    http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: timeout_ms,
+        client: http.WsClientConfig { max_frame_bytes: cap, max_message_bytes: cap },
+    }
+}
+
+pub fn connect_websocket(url: str, headers: [(str, str)], timeout_ms: u64,
+    max_frame: u64 = MAX_FRAME_BYTES) -> WebSocketClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { http.WsConnError } {
+    let config = dial_config(timeout_ms, max_frame)?
+    let conn = http.WsConn.connect(url, headers, .None, config)?
+    WebSocketClient { connection: .Some(move conn), max_frame: config.client.max_frame_bytes }
+}
+
+pub fn connect_websocket_with_roots(url: str, headers: [(str, str)], timeout_ms: u64,
+    roots: tls.TrustStore, max_frame: u64 = MAX_FRAME_BYTES) -> WebSocketClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { http.WsConnError } {
+    let config = dial_config(timeout_ms, max_frame)?
+    let conn = http.WsConn.connect_with_roots(url, headers, .None, config, roots)?
+    WebSocketClient { connection: .Some(move conn), max_frame: config.client.max_frame_bytes }
+}
+
+pub fn WebSocketClient.is_tls(client: WebSocketClient) -> bool {
+    if client.connection is .Some(conn) { return conn.is_tls() }
+    false
+}
+
+pub fn WebSocketClient.next_event(mut client: WebSocketClient, deadline: u64) -> Option<http.WsEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    let .Some(conn) = move client.connection else {
+        client.connection = .None
+        return .None
+    }
+    let event = try { conn.next_event(deadline)? } catch {
+        http.WsConnError.Transport(.Timeout {}) => {
+            client.connection = .Some(move conn)
+            fail .Transport(.Timeout {})
+        },
+        error => {
+            conn.abort()
+            client.connection = .None
+            fail error
+        },
+    }
+    if event is .Some(.Message(.Binary(_))) {
+        conn.abort()
+        client.connection = .None
+        fail .Protocol(.MalformedFrame)
+    }
+    client.connection = .Some(move conn)
+    event
+}
+
+priv fn client_write(mut client: WebSocketClient, opcode: u8, data: str, payload: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    let .Some(conn) = move client.connection else {
+        client.connection = .None
+        fail .Protocol(.InvalidState)
+    }
+    errdefer {
+        conn.abort()
+        client.connection = .None
+    }
+    if opcode == http.WS_OPCODE_TEXT {
+        conn.send_text(data, deadline)?
+    } else if opcode == http.WS_OPCODE_PING {
+        conn.send_ping(payload, deadline)?
+    } else {
+        conn.send_pong(payload, deadline)?
+    }
+    client.connection = .Some(move conn)
+}
+
+pub fn WebSocketClient.send_text(mut client: WebSocketClient, text: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    if text.len() > client.max_frame {
+        fail .Protocol(.TooLarge { len: text.len(), max: client.max_frame })
+    }
+    client_write(mut client, http.WS_OPCODE_TEXT, text, [], deadline)?
+}
+
+pub fn WebSocketClient.send_ping(mut client: WebSocketClient, data: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    client_write(mut client, http.WS_OPCODE_PING, "", data, deadline)?
+}
+
+pub fn WebSocketClient.send_pong(mut client: WebSocketClient, data: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    client_write(mut client, http.WS_OPCODE_PONG, "", data, deadline)?
+}
+
+pub fn WebSocketClient.close(move client: WebSocketClient, timeout_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if move client.connection is .Some(conn) { conn.close(.NoStatus, timeout_ms) }
+}
+
+pub fn WebSocketClient.abort(move client: WebSocketClient)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if move client.connection is .Some(conn) { conn.abort() }
+}

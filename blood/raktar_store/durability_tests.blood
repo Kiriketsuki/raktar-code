@@ -1,0 +1,133 @@
+namespace raktar_store
+
+priv shareable service WritePolicy {
+    fn block(value: bool)
+    fn blocked() -> bool
+}
+
+priv layer FailSwitch: WritePolicy {
+    let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    fn block(value: bool) { armed.store(value, .SeqCst) }
+    fn blocked() -> bool { armed.load(.SeqCst) }
+}
+
+priv layer FaultWrites: std.sys.Fs needs { std.sys.Fs, WritePolicy } {
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if WritePolicy.blocked() { fail std.sys.IoError { kind: .Denied, path: "write" } }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if WritePolicy.blocked() { fail std.sys.IoError { kind: .Denied, path: "write" } }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "an input output failure leaves no partial commit on disk" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("fault.db")?
+        let first = Observe {}
+        open(path, 1, mut first)?
+        provide { FailSwitch, FaultWrites } {
+            provide { sql.sqlite.Open(path, options()) } {
+                WritePolicy.block(true)
+                let result = try commit(sample("fault"))
+                WritePolicy.block(false)
+                assert result.is_err()
+                assert result is .Err(.Database(_))
+            }
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            assert_empty()?
+            let retry = commit(sample("fault"))?
+            assert !retry.repeated && retry.events[0].seq == 1
+        }
+    }
+}
+
+test "a failed action insert rolls back the file and releases the transaction before reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("atomic.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            let _ = sql.exec("CREATE UNIQUE INDEX reject_second ON follow_up_actions(kind)", [])?
+            let input = sample("cmd")
+            input.actions.push(action("different", "answer_request"))
+            assert (try commit(input)) is .Err(.Database(.UniqueViolation | .Constraint))
+            let next = sql.Db.begin(.Immediate)?
+            sql.Db.rollback(next)?
+            assert_empty()?
+        }
+        {
+            let db = bsqlite.Database.open(path)?
+            defer bsqlite.Database.close(move db)
+            assert !db.is_in_transaction()
+            let rows = db.query("PRAGMA integrity_check")?
+            assert rows.cell(0, 0) is .Some(v) && v.as_str() == .Some("ok")
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            assert_empty()?
+            assert commit(sample("cmd"))?.events[0].seq == 1
+        }
+    }
+}
+
+test "an absent migration record or missing table is an incompatible history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cases: Vec<str> = [
+            "DELETE FROM schema_migrations WHERE version=2",
+            "DROP TABLE schema_migrations",
+            "DROP TABLE tool_repeat_records",
+        ]
+        for i in 0..cases.len() {
+            let path = dir.join("gap-$i.db")?
+            let first = Observe { requests: [.Commit(sample("a"))] }
+            open(path, 1, mut first)?
+            {
+                let db = bsqlite.Database.open_rw(path)?
+                defer bsqlite.Database.close(move db)
+                let _ = db.exec(cases[i])?
+            }
+            let next = Observe {}
+            assert (try open(path, 2, mut next)) is .Err(.IncompatibleSchema)
+            assert next.visits == 0 && next.published.is_empty()
+            let db = bsqlite.Database.open(path)?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query("SELECT count(*) FROM events")?
+            assert rows.cell(0, 0) is .Some(v) && v.as_i64() == .Some(2)
+            if i == 1 {
+                let names = db.query("SELECT name FROM sqlite_master WHERE name='schema_migrations'")?
+                assert names.len() == 0
+            }
+        }
+    }
+}
+
+test "small appends reuse free page space instead of retaining one page per row" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let current = load_snapshot()?
+        defer Snapshot.release(move current)
+        for i in 100..180 {
+            let input = Commit {
+                command: command("add-$i"),
+                changes: [.Upsert(model("item-$i", "one", i.to_i64()))],
+            }
+            let result = commit(input)?
+            let next = updated(current, input.changes, result.cursor)
+            let prior = std.mem.replace(mut current, move next)
+            Snapshot.release(move prior)
+        }
+        assert current.pages.len() == 2
+        assert current.records("activity") == list_models("activity")?
+    }
+}

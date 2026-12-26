@@ -1,0 +1,68 @@
+namespace raktar_store
+
+priv linear struct ReaderSession {
+    snapshots: std.sync.Channel<Snapshot>,
+    submitted: bool = false,
+    finished: bool = false,
+}
+
+impl Session for ReaderSession {
+    fn report(mut s: Self, step: MigrationReport) {
+        assert !s.submitted
+        if step is .Finished { s.finished = true }
+    }
+
+    fn action_error(_s: Self, _action: Action) -> Option<str> { .None }
+
+    fn publish(mut s: Self, snapshot: Snapshot) {
+        match s.snapshots.try_send(snapshot.share()) {
+            .Ok(()) => (),
+            .Err(error) => {
+                let item = match move error {
+                    .Closed { item } => move item,
+                    .Full { item } => move item,
+                }
+                Snapshot.release(move item)
+                assert false
+            },
+        }
+    }
+
+    fn ready(mut s: Self, settings: Settings, recovery: Recovery) {
+        assert s.finished && settings.foreign_keys == 1 && recovery.cancelled == 0
+    }
+
+    fn next(mut s: Self) -> Option<Request> {
+        if s.submitted { return .None }
+        s.submitted = true
+        .Some(.Commit(sample("new")))
+    }
+
+    fn reply(mut s: Self, move result: Result<Reply, StoreError>) {
+        assert s.submitted && result is .Ok(.Outcome(saved)) && saved.cursor.generation == 1
+    }
+}
+
+priv fn release_session(move session: ReaderSession) {
+    let ReaderSession { snapshots, .. } = move session
+    close_readers(move snapshots)
+}
+
+test "a bounded session retains immutable snapshots after the writer closes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("owned.db")?
+        let session = ReaderSession { snapshots: std.sync.Channel.new<Snapshot>(2) }
+        defer release_session(move session)
+        open(path, 1, mut session)?
+        assert session.snapshots.len() == 2
+        let first = session.snapshots.recv()?
+        defer Snapshot.release(move first)
+        let second = session.snapshots.recv()?
+        defer Snapshot.release(move second)
+        assert first.cursor.generation == 0 && first.records("activity").is_empty()
+        assert second.cursor.generation == 1 && second.cursor.latest_sequence == 2
+        assert second.lookup("activity", "new") is .Some(row) && row.record_text == "text new"
+    }
+}

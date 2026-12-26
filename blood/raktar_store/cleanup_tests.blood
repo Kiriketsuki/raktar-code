@@ -1,0 +1,106 @@
+namespace raktar_store
+
+test "a failed cleanup marker rolls back each redaction" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(settings_save("keep"))?
+        let _ = sql.exec("DROP TABLE redaction_cleanup", [])?
+        for request in redact_both().requests {
+            assert (try dispatch(request)) is .Err(.Database(_))
+        }
+        assert read_events(EventRange {})?.events[0].payload == "keep"
+        assert read_command("save")? is .Some(row) && row.stored_reply == .Some("keep")
+        let next = sql.Db.begin(.Immediate)?
+        sql.Db.rollback(next)?
+    }
+}
+
+test "a pending cleanup survives a failed compaction and clears on the next open" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("retry.db")?
+        provide { FailSwitch, FaultWrites } {
+            provide { sql.sqlite.Open(path, options()) } {
+                create_tables()?
+                let _ = commit(large_settings_save())?
+                for request in redact_both().requests { assert dispatch(request)? is .Done }
+                assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 1
+                WritePolicy.block(true)
+                let result = try finish_redactions()
+                WritePolicy.block(false)
+                assert result.is_err()
+            }
+        }
+        provide { sql.sqlite.Open(path, options()) } {
+            assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 1
+        }
+        let session = Observe {}
+        open(path, 2, mut session)?
+        assert !contains_old_value(dir.path())?
+        provide { sql.sqlite.Open(path, options()) } {
+            assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 0
+            assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
+        }
+    }
+}
+
+test "reopen finishes pending cleanup after an interrupted session" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("interrupted.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            let _ = commit(large_settings_save())?
+            for request in redact_both().requests { assert dispatch(request)? is .Done }
+        }
+        let session = Observe { requests: [.Events(EventRange {}), .ReadCommand("save"), .Commit(sample("next"))] }
+        open(path, 2, mut session)?
+        assert session.results[0] is .Ok(.Events(page)) && page.events[0].payload == "hidden"
+        assert session.results[1] is .Ok(.Command(.Some(row))) && row.stored_reply == .Some("safe")
+        assert session.results[2] is .Ok(.Outcome(saved)) && saved.events[0].seq == 2
+        assert !contains_old_value(dir.path())?
+    }
+}
+
+test "upgrading a store clears bytes from pages released by earlier redactions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("previous.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            let _ = sql.exec(MIGRATIONS_TABLE, [])?
+            apply_migration(steps()[0], 1)?
+            apply_migration(steps()[1], 1)?
+            let _ = commit(large_settings_save())?
+            let _ = sql.exec("UPDATE events SET payload='hidden'", [])?
+            let _ = sql.exec("UPDATE command_records SET stored_reply='safe'", [])?
+        }
+        assert contains_old_value(dir.path())?
+        let session = Observe { requests: [.Events(EventRange {}), .ReadCommand("save")] }
+        open(path, 2, mut session)?
+        assert !contains_old_value(dir.path())?
+        assert session.results[0] is .Ok(.Events(page)) && page.events[0].payload == "hidden"
+        assert session.results[1] is .Ok(.Command(.Some(row))) && row.stored_reply == .Some("safe")
+    }
+}
+
+test "standalone redaction clears old bytes before the writer closes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("standalone.db")?
+        provide { sql.sqlite.Open(path, options()) } {
+            create_tables()?
+            let _ = commit(large_settings_save())?
+            redact_event_payload("change", "hidden")?
+            redact_command_reply("save", "safe")?
+            let _ = read_settings()?
+            assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
+            assert sql.sqlite.Sqlite.pragma_i64("freelist_count")? == 0
+            assert commit(sample("next"))?.events[0].seq == 2
+        }
+        assert !contains_old_value(dir.path())?
+    }
+}

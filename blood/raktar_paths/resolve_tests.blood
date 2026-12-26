@@ -19,7 +19,9 @@ test "resolve_existing_prefix_and_keep_missing_tail" {
         let wanted = std.path.join(sub, "Missing")
         let result = resolve_path(folder, std.path.join(wanted, "file.txt"))?
         assert result.entry.is_none()
-        assert same_path_in(std.os.target(), result.path, std.path.join(wanted, "file.txt"))
+        let base = resolve_path(folder, folder)?.path
+        let expected = std.path.join_in(std.path.host_flavor(), base, "Sub Folder/Missing/file.txt")
+        assert same_path_in(std.os.target(), result.path, expected)
         assert resolve_path(folder, sub)?.entry.is_some()
         assert resolve_path(folder, folder)?.entry.is_some()
     }
@@ -51,7 +53,8 @@ test "confine_folder_before_file_and_hide_outside_existence" {
         std.sys.write_text(other, "outside")?
         assert (try resolve_confined(first, first, other, roots)) is .Err(.PathOutsideFolder)
         let full = std.path.join(second, "new")
-        assert same_path_in(std.os.target(), resolve_confined(first, first, full, roots)?.path, full)
+        let expected = std.path.join_in(std.path.host_flavor(), resolve_path(second, second)?.path, "new")
+        assert same_path_in(std.os.target(), resolve_confined(first, first, full, roots)?.path, expected)
         assert (try resolve_confined(first, first, "new", [])) is .Err(.FolderNotAllowed)
     }
 }
@@ -147,10 +150,12 @@ test "stop_filesystem_lookups_at_the_first_missing_component" {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
         let path = dir.join("missing/unseen")?
+        let base = resolve_path(dir.path(), dir.path())?.path
+        let expected = std.path.join_in(std.path.host_flavor(), base, "missing/unseen")
         provide { DenyMissingTail } {
             let resolved = resolve_path(dir.path(), path)?
             assert resolved.entry.is_none()
-            assert same_path_in(std.os.target(), resolved.path, path)
+            assert same_path_in(std.os.target(), resolved.path, expected)
         }
     }
 }

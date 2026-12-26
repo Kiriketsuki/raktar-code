@@ -18,7 +18,8 @@ test "resolve_windows_junction_before_missing_leaf_and_root_check" {
         make_junctions(root)?
         let alias = dir.join("alias")?
         let resolved = resolve_path(root, std.path.join(alias, "new"))?
-        assert same_path_in(.Windows, resolved.path, std.path.join(real, "new"))
+        let base = resolve_path(root, root)?.path
+        assert same_path_in(.Windows, resolved.path, std.path.join_in(.Windows, base, "real/new"))
         assert resolved.entry.is_none()
         assert (try resolve_confined(alias, root, "new", [real.clone()])).is_ok()
         assert (try resolve_confined(real, root, "new", [alias.clone()])).is_ok()

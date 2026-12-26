@@ -3,7 +3,7 @@ namespace raktar_paths
 const WIN: std.os.Os = .Windows
 const UNIX: std.os.Os = .Linux
 const PROJECT: str = r"D:\Work\Paper"
-const HOME: str = r"C:\Users\Reader"
+const HOME: str = r"C:\Home\Reader"
 
 test "reject_empty_paths_and_nul_before_expansion" {
     for path in ["", "  ", "dir\0name", "file\0"] {
@@ -18,7 +18,7 @@ test "workspace_expands_only_leading_home_markers" {
     assert workspace_path_in(UNIX, "/work", "/home/me", "~")? == "/home/me"
     assert workspace_path_in(UNIX, "/work", "/home/me", "~/a/../b//")? == "/home/me/b"
     assert workspace_path_in(UNIX, "/work", "/home/me", r"~\notes")? == "/home/me/notes"
-    assert workspace_path_in(WIN, PROJECT, HOME, r"~\notes/./a/..")? == r"C:\Users\Reader\notes"
+    assert workspace_path_in(WIN, PROJECT, HOME, r"~\notes/./a/..")? == r"C:\Home\Reader\notes"
     assert workspace_path_in(UNIX, "/work", "/home", "~other/a")? == "/work/~other/a"
     assert workspace_path_in(UNIX, "/work", "/home", "./a/~/b")? == "/work/a/~/b"
 }

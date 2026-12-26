@@ -172,19 +172,29 @@ test "private_windows_objects_give_access_only_to_the_current_user" {
             std.sys.arg(mut cmd, arg)
         }
         std.sys.in_dir(mut cmd, dir.path())
-        let _ = std.sys.Process.run(cmd)?
+        let result = std.sys.Process.run_status(cmd)?
+        assert result.status is .Code { .. }
+        if result.status is .Code { code } { assert code == 0 }
     }
 }
 
 const VERIFY_DACL: str = r#"
 $ErrorActionPreference = 'Stop'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$base = 0
 foreach ($file in 'private', 'private\value', 'existing', 'sibling') {
-    $acl = Get-Acl -LiteralPath $file
+    $base += 10
+    $acl = if ($file -eq 'private') {
+        [System.IO.Directory]::GetAccessControl($file)
+    } else {
+        [System.IO.File]::GetAccessControl($file)
+    }
     $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-    if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { exit 1 }
-    if ($rules[0].IdentityReference -ne $user -or $rules[0].AccessControlType -ne 'Allow') { exit 2 }
-    if ($rules[0].FileSystemRights -ne 'FullControl') { exit 3 }
+    if (!$acl.AreAccessRulesProtected) { exit ($base + 1) }
+    if ($rules.Count -ne 1) { exit ($base + 2) }
+    if ($rules[0].IdentityReference -ne $user) { exit ($base + 3) }
+    if ($rules[0].AccessControlType -ne 'Allow') { exit ($base + 4) }
+    if ($rules[0].FileSystemRights -ne 'FullControl') { exit ($base + 5) }
 }
 "#
 

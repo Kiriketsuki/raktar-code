@@ -5,10 +5,10 @@ use raktar_app::theme::{
 };
 
 #[cfg(test)]
-pub use crate::checks_shared::BadLogHit;
+pub use crate::checks_shared::{BadLogHit, LIGHT_SIDEBAR};
 pub use crate::checks_shared::{
-    LIGHT_BACKGROUND, LIGHT_BORDER, LIGHT_SIDEBAR, SIDEBAR_WIDTH_PX, SidebarMetrics,
-    TOP_BAR_HEIGHT_PX, check_welcome, find_bad_log_line, measure_sidebar,
+    LIGHT_BACKGROUND, LIGHT_BORDER, SIDEBAR_WIDTH_PX, SidebarMetrics, TOP_BAR_HEIGHT_PX,
+    check_welcome, find_bad_log_line, measure_sidebar,
 };
 pub(crate) use crate::checks_shared::{bool_label, ratio};
 use crate::image::{

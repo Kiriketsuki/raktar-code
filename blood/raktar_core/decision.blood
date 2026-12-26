@@ -1,0 +1,109 @@
+namespace raktar_core
+
+@derive(Copy, Eq)
+pub enum Steering {
+    None,
+    Active,
+    Restart,
+}
+
+@derive(Eq)
+pub struct ProviderFacts {
+    pub provider_id: str,
+    pub enabled: bool = true,
+    pub ready: bool = true,
+    pub models: Vec<str> = [],
+    pub modes: Vec<raktar_messages.PermissionMode> = [],
+    pub steering: Steering = .None,
+    pub accepts_queue: bool = true,
+    pub automatic_steer: bool = false,
+}
+
+// The writer supplies only the message and activity rows needed for this decision.
+pub struct DecisionFacts {
+    pub now: i64,
+    pub source_id: str = "",
+    pub thread_id: str = "",
+    pub message_id: str = "",
+    pub run_id: str = "",
+    pub attempt_id: str = "",
+    pub conversation_id: str = "",
+    pub providers: Vec<ProviderFacts> = [],
+    pub workspace_root: Option<str> = .None,
+    pub windows_paths: bool = false,
+    pub workspace_error: Option<str> = .None,
+    pub retire_blocked: bool = false,
+    pub pending_question: bool = false,
+    pub worker_releasing: bool = false,
+    pub messages: Vec<raktar_messages.QueuedMessage> = [],
+    pub items: Vec<raktar_messages.ActivityItemRecord> = [],
+    pub checks: Vec<raktar_messages.ProviderCheckResult> = [],
+}
+
+@derive(Eq)
+pub enum Cancellation {
+    StartAttempt(str),
+    ThreadStarts(str),
+    Turn { run_id: str, turn_id: str },
+    OldProcess,
+}
+
+@derive(Eq)
+pub struct DecisionOutcome {
+    pub state: CoreState,
+    pub events: Vec<raktar_messages.DomainEvent> = [],
+    pub changes: Vec<raktar_messages.ReadModelChange> = [],
+    pub actions: Vec<raktar_messages.FollowUpAction> = [],
+    pub cancellations: Vec<Cancellation> = [],
+    pub reply: Option<raktar_messages.CommandReply> = .None,
+    pub dropped_bindings: u64 = 0,
+    priv cause: str,
+}
+
+priv fn begin(state: CoreState, cause: str) -> DecisionOutcome {
+    DecisionOutcome { state: state.clone(), cause: cause.clone() }
+}
+
+priv fn enqueue(mut out: DecisionOutcome, thread_id: str, request: raktar_messages.ActionRequest, now: i64) {
+    let index = out.actions.len()
+    out.actions.push(raktar_messages.FollowUpAction {
+        action_id: "${out.cause}:$index", command_id: out.cause.clone(), thread_id: thread_id.clone(),
+        request: request.clone(), status: .Pending, attempt_count: 0, available_at: now,
+        created_at: now, updated_at: now,
+    })
+}
+
+priv fn checked(command: raktar_messages.Command) -> raktar_messages.Command fails { DecisionError } {
+    match try raktar_messages.checked_command(command) {
+        .Ok(value) => value,
+        .Err(error) => fail invalid_input(error),
+    }
+}
+
+pub fn decide(state: CoreState, command: raktar_messages.Command, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    if state.rejected && command.body is .SaveServerSettings(_) | .SaveProviderConfig(_) {
+        fail conflict(.SettingsFileRejected, "Reset the rejected settings before saving.")
+    }
+    let cmd = checked(command)?
+    if cmd.body is .ToolCreateThread { .. } | .ToolSendMessage { .. } | .ToolStopThread { .. } {
+        return commit_call(state, admit_checked(state, cmd, input)?, input)?
+    }
+    let out = begin(state, cmd.command_id)
+    match cmd.body {
+        .CreateProject { project_id, title, workspace_root, .. } => {
+            create_project(mut out, project_id, title, workspace_root, input)?
+        },
+        .CreateThread { .. } => create_thread(mut out, cmd.body, input)?,
+        .SendMessage { thread_id, message_id, text, delivery } => {
+            let message = raktar_messages.QueuedMessage { message_id: message_id.clone(), text: text.clone(), created_at: input.now }
+            send(mut out, thread_id, message, delivery, input)?
+        },
+        .SaveKeyboardBinding { rule, replaces } => save_binding(mut out, rule, replaces, false, input.now)?,
+        .ResetKeyboardBinding { rule, replaces } => save_binding(mut out, rule, .Some(replaces.clone()), true, input.now)?,
+        .SaveServerSettings(_) | .ResetServerSettings | .SaveProviderConfig(_) | .RequestProviderCheck(_) => {
+            change_settings(mut out, cmd.body, input)?
+        },
+        _ => change_thread(mut out, cmd.body, input)?,
+    }
+    out
+}

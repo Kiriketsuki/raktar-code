@@ -1,0 +1,147 @@
+namespace raktar_core
+
+priv fn request(id: str, created_at: i64) -> raktar_messages.RequestRecord {
+    raktar_messages.RequestRecord {
+        request_id: id.clone(), thread_id: "t", turn_step_id: "step-$id", provider_turn_id: .Some("turn"),
+        kind: .FileChange, status: .Pending, answer_state: .Live, created_at,
+    }
+}
+
+priv fn raise(state: CoreState, id: str, now: i64) -> DecisionOutcome fails { DecisionError } {
+    let body = raktar_messages.ActivityBody { label: "Write file", reason: .Some("Apply the change."), changed_files: ["file"] }
+    request_raised(state, "run-3", request(id, now), body, facts(now))?
+}
+
+priv fn answer(id: str, decision: raktar_messages.ApprovalDecision) -> raktar_messages.CommandBody {
+    .AnswerRequest { thread_id: "t", request_id: id.clone(), decision }
+}
+
+test "an_answer_ends_one_request_and_restores_the_previous_pending_mark" {
+    let state = running_state()?
+    let first = raise(state, "q", 5)?
+    let second = raise(first.state, "r", 6)?
+    assert second.state.threads[0].pending_request is .Some(raktar_messages.PendingRequest { request_id: "r", .. })
+    assert second.state.threads[0].status == .Running && activity(second)[0].status == .Waiting
+    let result = command(second.state, answer("r", .Approve), next_facts(second, 7))?
+    assert result.actions.len() == 1 && result.actions[0].kind() == .AnswerRequest
+    assert result.events[0] is .RequestResolved(raktar_messages.RequestRecord { decision: .Some(.Approve), resolved_at: .Some(7), .. })
+    assert result.state.threads[0].pending_request is .Some(raktar_messages.PendingRequest { request_id: "q", .. })
+    assert result.state.pending.len() == 1 && result.state.pending[0].request_id == "q"
+    assert activity(result)[0].body == activity(second)[0].body
+    assert activity(result)[0].status == .Completed
+    assert rejection(result.state, answer("r", .Decline), facts(8))?.error.details.reason == .RequestNotPending
+    let last = command(result.state, answer("q", .Decline), next_facts(first, 9))?
+    assert last.state.pending.is_empty() && last.state.threads[0].pending_request is .None
+    assert_commit(state, first, 5)?
+    assert_commit(second.state, result, 7)?
+    assert_commit(result.state, last, 9)?
+}
+
+test "declining_resolves_the_request_and_cancels_its_row_with_the_original_prompt" {
+    let opened = raise(running_state()?, "q", 5)?
+    let input = next_facts(opened, 6)
+    let result = command(opened.state, answer("q", .Decline), input)?
+    assert result.events[0] is .RequestResolved(raktar_messages.RequestRecord { status: .Resolved, decision: .Some(.Decline), .. })
+    assert activity(result)[0].status == .Cancelled && activity(result)[0].body == activity(opened)[0].body
+    assert result.actions[0].request is .AnswerRequest(raktar_messages.AnswerRequest { decision: .Decline, .. })
+    assert_projection(opened.state, result, input)?
+}
+
+test "stale_unavailable_and_unknown_requests_have_distinct_errors" {
+    let state = running_state()?
+    let body = raktar_messages.ActivityBody { label: "Write file" }
+    let stale = request("q", 5)
+    stale.provider_turn_id = .Some("old")
+    assert (try request_raised(state, "run-3", stale, body, facts(5))) is .Err(_)
+    let offline = request("q", 5)
+    offline.answer_state = .Unavailable
+    offline.unavailable_reason = .Some("Disconnected")
+    let result = request_raised(state, "run-3", offline, body, facts(5))?
+    assert rejection(result.state, answer("q", .Approve), facts(6))?.error.details.reason == .AnswerUnavailable
+    assert rejection(state, answer("q", .Approve), facts(6))?.error.details.reason == .UnknownRequest
+    assert (try raise(result.state, "q", 7)) is .Err(_)
+}
+
+test "stop_ends_the_wait_immediately_without_ending_the_turn" {
+    let opened = raise(running_state()?, "q", 5)?
+    let result = command(opened.state, .StopThread("t"), next_facts(opened, 6))?
+    assert result.state.pending.is_empty() && result.state.threads[0].pending_request is .None
+    assert result.state.threads[0].status == .Running
+    assert result.events[0] is .RequestCancelled(raktar_messages.RequestRecord { status: .Cancelled, .. })
+    assert activity(result)[0].status == .Interrupted
+    assert activity(result)[0].body == activity(opened)[0].body
+    assert rejection(result.state, answer("q", .Approve), facts(7))?.error.details.reason == .RequestNotPending
+    assert_commit(opened.state, result, 6)?
+}
+
+test "a_replacement_attempt_cancels_pending_requests_but_a_queue_does_not" {
+    let opened = raise(running_state()?, "q", 5)?
+    let waiting = command(opened.state, send_input("wait", .Queue), facts(6))?
+    assert waiting.state.pending.len() == 1
+    let result = command(opened.state, send_input("new", .Steer), next_facts(opened, 6))?
+    assert result.state.pending.is_empty() && activity(result)[0].status == .Cancelled
+    assert_commit(opened.state, result, 6)?
+}
+
+test "an_end_without_an_answer_cancels_the_request_before_the_turn" {
+    let opened = raise(running_state()?, "q", 5)?
+    let result = turn_ended(opened.state, "run-3", turn(.Completed), next_facts(opened, 6))?
+    assert result.events[0] is .RequestCancelled(_)
+    assert result.state.threads[0].pending_request is .None
+    assert_commit(opened.state, result, 6)?
+}
+
+test "a_connection_failure_expires_each_pending_request_and_fails_its_row_before_promotion" {
+    let one = raise(queued_state()?, "q", 6)?
+    let two = raise(one.state, "r", 7)?
+    let input = next_facts(one, 8)
+    input.items.push(activity(two)[0].clone())
+    input.messages = queued_facts(8).messages
+    let result = worker_connection_failed(two.state, "run-3", "attempt-3", input)?
+    assert result.events[0] is .RequestExpired(raktar_messages.RequestRecord { request_id: "q", status: .Expired, .. })
+    assert result.events[2] is .RequestExpired(raktar_messages.RequestRecord { request_id: "r", resolved_at: .Some(8), .. })
+    let rows = activity(result)
+    for i in 0..2 {
+        assert rows[i].status == .Failed && rows[i].body == input.items[i].body
+        assert rows[i].item_id == input.items[i].item_id && rows[i].ordinal == input.items[i].ordinal
+    }
+    assert rows[2].item_type == .Error && rows[2].run_id == .Some("run-3")
+    assert result.state.pending.is_empty() && result.state.threads[0].pending_request is .None
+    assert recorded_status(result.state, "run-3")? == .Failed
+    assert result.actions.len() == 1 && require_start(result)?.message.message_id == "wait"
+    assert rejection(result.state, answer("q", .Approve), facts(9))?.error.details.reason == .RequestNotPending
+    assert (try worker_connection_failed(two.state, "run-3", "old", input)) is .Err(_)
+    assert (try worker_connection_failed(result.state, "run-3", "attempt-3", input)) is .Err(_)
+    assert_projection(two.state, result, input)?
+}
+
+test "a_connection_failure_after_stop_keeps_the_interruption_and_the_queue_hold" {
+    let opened = raise(queued_state()?, "q", 6)?
+    let input = next_facts(opened, 7)
+    input.messages = queued_facts(7).messages
+    let stopped = command(opened.state, .StopThread("t"), input)?
+    let result = worker_connection_failed(stopped.state, "run-3", "attempt-3", facts(8))?
+    assert result.state.runs[0].record.status == .Interrupted
+    assert result.state.runs[0].record.stopped_by == .Some(.Person)
+    assert result.state.runs[1].record.on_hold && result.actions.is_empty()
+    assert activity(result).is_empty()
+    assert_commit(stopped.state, result, 8)?
+}
+
+test "a_process_exit_cancels_the_request_and_its_row" {
+    let opened = raise(running_state()?, "q", 5)?
+    let input = next_facts(opened, 6)
+    let result = turn_ended(opened.state, "run-3", turn(.Failed), input)?
+    assert result.events[0] is .RequestCancelled(raktar_messages.RequestRecord { status: .Cancelled, .. })
+    assert activity(result)[0].status == .Cancelled
+    assert_projection(opened.state, result, input)?
+}
+
+test "emergency_and_delete_cancel_each_pending_approval" {
+    let opened = raise(running_state()?, "q", 5)?
+    for cmd in [raktar_messages.CommandBody.DeleteThread("t"), .EmergencyStop { thread_id: "t", run_id: .None }] {
+        let result = command(opened.state, cmd, next_facts(opened, 6))?
+        assert result.state.pending.is_empty() && activity(result)[0].status == .Cancelled
+        assert_commit(opened.state, result, 6)?
+    }
+}

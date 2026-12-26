@@ -1,0 +1,59 @@
+namespace raktar_core
+
+@derive(Eq)
+pub struct DecisionError {
+    pub error: raktar_messages.DomainError,
+    pub storable: bool,
+}
+
+pub fn storable_rejection(reason: raktar_messages.ErrorReason) -> bool {
+    !(reason is .PermissionLimitExceeded | .PolicyLimitExceeded | .PendingQuestion)
+}
+
+priv fn refusal(tag: raktar_messages.ErrorTag, details: raktar_messages.ErrorDetails, message: str) -> DecisionError {
+    DecisionError {
+        error: raktar_messages.DomainError { tag, message: message.clone(), details: details.clone() },
+        storable: storable_rejection(details.reason),
+    }
+}
+
+priv fn conflict(reason: raktar_messages.ErrorReason, message: str) -> DecisionError {
+    refusal(.Conflict, raktar_messages.ErrorDetails { reason }, message)
+}
+
+priv fn missing(reason: raktar_messages.ErrorReason, message: str) -> DecisionError {
+    refusal(.NotFound, raktar_messages.ErrorDetails { reason }, message)
+}
+
+priv fn invalid_field(field: str) -> DecisionError {
+    let details = raktar_messages.ErrorDetails { reason: .InvalidField, field: .Some(field.clone()) }
+    refusal(.InvalidRequest, details, "Check the value of $field.")
+}
+
+priv fn invalid_input(error: raktar_messages.CodecError) -> DecisionError {
+    match error {
+        .InvalidField(field) => invalid_field(field),
+        _ => invalid_field("input"),
+    }
+}
+
+// Missing facts mean that the writer cannot evaluate the command yet.
+priv fn missing_fact(field: str) -> DecisionError {
+    let details = raktar_messages.ErrorDetails { reason: .InternalError, field: .Some(field.clone()) }
+    let error = refusal(.InternalError, details, "Supply $field for this decision.")
+    error.storable = false
+    error
+}
+
+priv fn supplied_id(id: str, field: str) -> str fails { DecisionError } {
+    match try raktar_messages.checked_id(id) {
+        .Ok(value) if value == id => value,
+        _ => fail missing_fact(field),
+    }
+}
+
+priv fn unused_message(state: CoreState, id: str) -> () fails { DecisionError } {
+    if state.known_message_ids.contains(id) {
+        fail conflict(.MessageIdInUse, "This message id already belongs to a message.")
+    }
+}

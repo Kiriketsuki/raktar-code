@@ -1,0 +1,33 @@
+namespace raktar_core
+
+// Blood exposes letter and number checks but has no currency category predicate.
+priv const CURRENCY_SIGNS: str = r#"$¢£¤¥֏؋߾߿৲৳৻૱௹฿៛₠₡₢₣₤₥₦₧₨₩₪₫€₭₮₯₰₱₲₳₴₵₶₷₸₹₺₻₼₽₾₿⃀꠸﷼﹩＄￠￡￥￦𑿝𑿞𑿟𑿠𞋿𞲰"#
+
+priv fn command_prefix(text: str) -> bool {
+    let value = raktar_messages.trim_text(text)
+    if value.starts_with("/") { return true }
+    if value.is_empty() { return false }
+    let first = std.text.decode_char(value, 0)
+    if !CURRENCY_SIGNS.contains(value[0..first.len]) { return false }
+    for c in value[first.len..value.len()].chars() {
+        if std.text.is_alphabetic(c) { return true }
+        if !std.text.is_alphanumeric(c) && c != ':' && c != '-' && c != '_' { return false }
+    }
+    false
+}
+
+pub fn format_agent_message_text(sending_thread_id: str, text: str) -> str {
+    if command_prefix(text) { return text.clone() }
+    let id = std.json.encode(sending_thread_id)
+    "An agent in thread $id sent this message. The user did not send it.\n\n$text"
+}
+
+pub fn provider_message_text(message: raktar_messages.QueuedMessage) -> str fails { DecisionError } {
+    if message.maker == .Agent {
+        let .Some(id) = message.sending_thread_id else { fail invalid_field("sending_thread_id") }
+        if raktar_messages.trim_text(id).is_empty() { fail invalid_field("sending_thread_id") }
+        return format_agent_message_text(id, message.text)
+    }
+    if message.sending_thread_id is .Some(_) { fail invalid_field("sending_thread_id") }
+    message.text.clone()
+}

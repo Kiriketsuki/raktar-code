@@ -1,0 +1,105 @@
+namespace raktar_core
+
+test "create_project_and_thread_commit_their_own_projections" {
+    let project = command(CoreState {}, project_input(), facts(1))?
+    assert project.events.len() == 1 && project.events[0] is .ProjectCreated(_)
+    assert project.changes.len() == 1 && project.changes[0].kind() == .Project
+    assert project.reply is .Some(.Project(_))
+    assert project.state.projects[0].title == "Sample"
+    let created = command(project.state, create_input("t", .None), facts(2))?
+    assert created.events.len() == 1 && created.events[0] is .ThreadCreated(_)
+    assert created.changes.len() == 1 && created.changes[0].kind() == .Thread
+    assert created.reply is .Some(.Thread(_))
+    assert created.state.threads[0].title == "One"
+    assert created.state.threads[0].status == .Idle
+    assert created.state.runs.is_empty() && created.actions.is_empty()
+}
+
+test "project_ids_and_active_workspace_roots_are_unique" {
+    let state = project_state()?
+    assert rejection(state, project_input(), facts(2))?.error.tag == .Conflict
+    let other = raktar_messages.CommandBody.CreateProject {
+        project_id: "other", title: "Two", workspace_root: "/work", create_folder: false,
+    }
+    assert rejection(state, other, facts(2))?.error.tag == .Conflict
+    let windows = facts(3)
+    windows.windows_paths = true
+    windows.workspace_root = .Some("/WORK")
+    assert rejection(state, other, windows)?.error.tag == .Conflict
+}
+
+test "invalid_creations_leave_no_thread_or_first_run" {
+    let body = create_input("t", .None)
+    assert rejection(CoreState {}, body, facts(2))?.error.details.reason == .UnknownProject
+    let state = idle_state()?
+    assert rejection(state, body, facts(3))?.error.tag == .Conflict
+    let input = facts(2)
+    input.providers[0].enabled = false
+    assert rejection(project_state()?, body, input)?.error.details.reason == .UnknownProvider
+    input.providers.clear()
+    assert rejection(project_state()?, body, input)?.error.details.reason == .UnknownProvider
+    let first = raktar_messages.FirstMessage { text: copies("𝄞", 60_001) }
+    assert rejection(state, create_input("u", .Some(first)), facts(3))?.error.tag == .InvalidRequest
+    assert state.runs.is_empty()
+}
+
+test "a_first_message_prepares_a_run_with_one_pending_attempt" {
+    let first = raktar_messages.FirstMessage { text: "  hello " }
+    let result = command(project_state()?, create_input("t", .Some(first)), facts(2))?
+    assert result.state.threads[0].status == .Preparing
+    assert result.state.threads[0].last_visit_at == .Some(1)
+    assert result.state.runs[0].record.status == .Preparing
+    assert result.state.runs[0].record.user_message_id == "message-2"
+    assert result.state.runs[0].attempt is .Some(raktar_messages.AttemptRecord { status: .Pending, ordinal: 1, .. })
+    assert result.actions.is_empty()
+    assert result.events[0] is .ThreadCreated(_)
+    assert result.state.known_message_ids.contains("message-2")
+}
+
+test "person_send_retains_each_space_and_checks_utf16_before_commit" {
+    let state = idle_state()?
+    let result = command(state, send_input("one", .Automatic), facts(3))?
+    assert result.state.threads[0].status == .Starting
+    assert result.actions.len() == 1 && result.actions[0].command_id == "cmd-3"
+    let .StartTurn(start) = result.actions[0].request else { fail raktar_messages.CodecError.InvalidShape }
+    assert start.message.text == " text " && start.message.maker == .User
+    assert start.workspace_root == "/work" && start.permission_mode == .RoutineActions
+    let text = copies("𐐀", 60_000)
+    let long = raktar_messages.CommandBody.SendMessage {
+        thread_id: "t", message_id: "two", text: " $text", delivery: .Automatic,
+    }
+    assert rejection(state, long, facts(4))?.error.tag == .InvalidRequest
+    let exact = raktar_messages.CommandBody.SendMessage {
+        thread_id: "t", message_id: "two", text: text.clone(), delivery: .Queue,
+    }
+    assert command(state, exact, facts(4))?.state.runs.len() == 1
+}
+
+test "used_ids_are_global_across_new_threads_and_sends" {
+    let state = starting_state()?
+    let body = create_input("second", .Some(raktar_messages.FirstMessage { message_id: .Some("one"), text: "changed" }))
+    for cmd in [body, send_input("one", .Queue)] {
+        let error = rejection(state, cmd, facts(4))?
+        assert error.error.tag == .Conflict && error.error.details.reason == .MessageIdInUse
+    }
+}
+
+test "replay_decoded_envelopes_matches_each_incremental_decision" {
+    let state = CoreState {}
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    let now: i64 = 1
+    for cmd in [project_input(), create_input("t", .None), send_input("one", .Automatic), send_input("two", .Queue)] {
+        let result = command(state, cmd, facts(now))?
+        append_events(mut events, result, now)
+        for event in result.events {
+            let envelope = event_at(event, now, events.len())
+            let stored = raktar_messages.decode_event(raktar_messages.encode_event(envelope)?)?
+            state = apply_event(state, stored)?
+        }
+        assert replay_events(events)? == result.state
+        assert state == result.state
+        for change in result.changes { assert raktar_messages.decode_change(raktar_messages.encode_change(change)?)? == change }
+        for action in result.actions { assert raktar_messages.decode_action(raktar_messages.encode_action(action)?)? == action }
+        now += 1
+    }
+}

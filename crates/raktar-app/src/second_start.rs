@@ -548,9 +548,7 @@ fn take_request_token(state_home: &Path) -> Option<ActivationToken> {
     let path = state_home.join(SHOW_REQUEST_FILE);
     let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
     let mut bytes = Vec::new();
-    let read_ok = file
-        .by_ref()
-        .take(MAX_ACTIVATION_TOKEN_READ_BYTES as u64)
+    let read_ok = Read::take(&mut file, MAX_ACTIVATION_TOKEN_READ_BYTES as u64)
         .read_to_end(&mut bytes)
         .is_ok();
     let _ = clear_open_file(&mut file);

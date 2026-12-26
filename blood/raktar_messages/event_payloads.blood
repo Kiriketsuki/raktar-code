@@ -1,0 +1,87 @@
+namespace raktar_messages
+
+@derive(Eq, std.Json)
+pub struct ThreadRef {
+    pub thread_id: str,
+}
+
+@derive(Eq, std.Json)
+pub struct TitleChange {
+    pub thread_id: str,
+    pub title: str,
+}
+
+@derive(Eq, std.Json)
+pub struct PermissionChange {
+    pub thread_id: str,
+    pub permission_mode: PermissionMode,
+}
+
+@derive(Eq, std.Json)
+pub struct ThreadState {
+    pub thread_id: str,
+    pub status: ThreadStatus,
+}
+
+@derive(Eq, std.Json)
+pub struct ThreadVisit {
+    pub thread_id: str,
+    pub visited_at: i64,
+}
+
+@derive(Copy, Eq, TextChoice)
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+    Cancelled,
+}
+
+@derive(Eq, std.Json)
+pub struct TurnState {
+    pub attempt_id: str,
+    pub conversation_id: str,
+    pub turn_id: str,
+    pub status: TurnStatus,
+}
+
+@derive(Eq, std.Json)
+pub struct QueueEdit {
+    pub run_id: str,
+    pub message_id: str,
+    pub text: str,
+}
+
+@derive(Eq, std.Json)
+pub struct QueueRemoval {
+    pub run_id: str,
+    pub message_id: str,
+}
+
+@derive(Eq, std.Json)
+pub struct QueueHold {
+    pub run_id: str,
+    pub on_hold: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct ActivityText {
+    pub item_id: str,
+    pub offset: u64,
+    pub text: str,
+    pub complete: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct StopNotice {
+    pub thread_id: str,
+    pub run_id: Option<str> = .None,
+    pub stopped_by: StopMaker = .Person,
+    pub stop_reason: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct SavedBindings {
+    pub rules: Vec<KeyboardBindingRule>,
+}

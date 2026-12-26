@@ -1,0 +1,139 @@
+namespace raktar_messages
+
+// Stored identifiers and text can predate the limits on new commands.
+priv fn require_text(value: str, field: str) -> () fails { CodecError } {
+    if trim_text(value).is_empty() { fail CodecError.InvalidField(field.clone()) }
+}
+
+priv fn validate_sender(maker: Maker, sender: Option<str>) -> () fails { CodecError } {
+    if (maker == .Agent) != (sender is .Some(_)) { fail .InvalidField("sending_thread_id") }
+    if sender is .Some(id) { require_text(id, "sending_thread_id")? }
+}
+
+priv fn validate_message(message: QueuedMessage) -> () fails { CodecError } {
+    require_text(message.message_id, "message_id")?
+    validate_sender(message.maker, message.sending_thread_id)?
+}
+
+priv fn validate_thread(thread: ThreadRecord) -> () fails { CodecError } {
+    require_text(thread.thread_id, "thread_id")?
+    require_text(thread.project_id, "project_id")?
+    require_text(thread.title, "title")?
+    require_text(thread.provider_id, "provider_id")?
+    require_text(thread.model, "model")?
+    if thread.retired != (thread.retired_at is .Some(_)) { fail .InvalidField("retired_at") }
+    if thread.pending_request is .Some(request) { require_text(request.request_id, "request_id")? }
+}
+
+priv fn validate_run(run: RunRecord) -> () fails { CodecError } {
+    require_text(run.run_id, "run_id")?
+    require_text(run.thread_id, "thread_id")?
+    require_text(run.user_message_id, "user_message_id")?
+    require_text(run.provider_id, "provider_id")?
+    require_text(run.model, "model")?
+    if run.current_attempt is .Some(id) { require_text(id, "current_attempt")? }
+    if run.queued_message is .Some(message) {
+        if run.status != .Queued || message.message_id != run.user_message_id {
+            fail .InvalidField("queued_message")
+        }
+        validate_message(message)?
+    }
+    if run.stopped_by is .Some(_) && run.status != .Interrupted { fail .InvalidField("stopped_by") }
+    if run.stop_reason is .Some(reason) {
+        if run.stopped_by != .Some(.Agent) || utf16_length(reason) > MAX_STOP_REASON_UNITS {
+            fail .InvalidField("stop_reason")
+        }
+    }
+}
+
+priv fn validate_attempt(attempt: AttemptRecord) -> () fails { CodecError } {
+    require_text(attempt.attempt_id, "attempt_id")?
+    require_text(attempt.run_id, "run_id")?
+    if attempt.ordinal == 0 { fail .InvalidField("ordinal") }
+    require_text(attempt.provider_conversation_id, "provider_conversation_id")?
+}
+
+priv fn validate_message_row(body: ActivityBody) -> () fails { CodecError } {
+    if body.message_id is .None { fail .InvalidField("message_id") }
+    if body.role is .None { fail .InvalidField("role") }
+    if body.text is .None { fail .InvalidField("text") }
+    if body.streaming is .None { fail .InvalidField("streaming") }
+    if body.created_at is .None { fail .InvalidField("created_at") }
+}
+
+priv fn validate_request_row(item: ActivityItemRecord) -> () fails { CodecError } {
+    if item.run_id is .None { fail .InvalidField("run_id") }
+    if item.body.request_id is .None { fail .InvalidField("request_id") }
+    if item.body.request_kind is .None { fail .InvalidField("request_kind") }
+    if !(item.body.detail is .Null | .Str(_)) { fail .InvalidField("detail") }
+    if !(item.status is .Waiting | .Completed | .Cancelled | .Failed | .Interrupted) {
+        fail .InvalidField("status")
+    }
+}
+
+priv fn validate_activity(item: ActivityItemRecord) -> () fails { CodecError } {
+    require_text(item.item_id, "item_id")?
+    require_text(item.thread_id, "thread_id")?
+    if item.run_id is .Some(id) { require_text(id, "run_id")? }
+    if item.attempt_id is .Some(id) { require_text(id, "attempt_id")? }
+    if item.body.message_id is .Some(id) { require_text(id, "message_id")? }
+    if item.body.request_id is .Some(id) { require_text(id, "request_id")? }
+    if item.item_type == .Message { validate_message_row(item.body)? }
+    if item.item_type == .Request { validate_request_row(item)? }
+    if item.body.role is .Some(.User) || item.body.sending_thread_id is .Some(_) {
+        validate_sender(item.body.maker, item.body.sending_thread_id)?
+    }
+}
+
+priv fn validate_request(request: RequestRecord) -> () fails { CodecError } {
+    require_text(request.request_id, "request_id")?
+    require_text(request.thread_id, "thread_id")?
+    require_text(request.turn_step_id, "turn_step_id")?
+    if request.provider_turn_id is .Some(id) { require_text(id, "provider_turn_id")? }
+    if (request.status == .Pending) != (request.resolved_at is .None) { fail .InvalidField("resolved_at") }
+    if (request.status == .Resolved) != (request.decision is .Some(_)) { fail .InvalidField("decision") }
+    if (request.answer_state == .Unavailable) != (request.unavailable_reason is .Some(_)) {
+        fail .InvalidField("unavailable_reason")
+    }
+}
+
+priv fn validate_provider(config: ProviderConfig) -> () fails { CodecError } {
+    let _ = checked_provider_id(config.provider_id)?
+    let _ = provider_key(config.driver, "driver")?
+    validate_provider_labels(config.display_name, config.accent_color)?
+    validate_driver_choices(config.driver_config)?
+    for variable in config.variables {
+        match variable {
+            .Plain { name, .. } | .Sensitive { name, .. } => {
+                let _ = checked_variable_name(name)?
+            },
+        }
+    }
+}
+
+priv fn validate_project(project: ProjectRecord) -> () fails { CodecError } {
+    require_text(project.project_id, "project_id")?
+    require_text(project.title, "title")?
+    require_text(project.workspace_root, "workspace_root")?
+}
+
+priv fn validate_settings(settings: ServerSettings) -> () fails { CodecError } {
+    validate_display_length(trim_text(settings.display_name))?
+}
+
+priv fn validate_record(record: ReadModelRecord) -> () fails { CodecError } {
+    match record {
+        .Project(project) => validate_project(project)?,
+        .Thread(thread) => validate_thread(thread)?,
+        .Run(run) => validate_run(run)?,
+        .Attempt(attempt) => validate_attempt(attempt)?,
+        .ActivityItem(item) => validate_activity(item)?,
+        .Request(request) => validate_request(request)?,
+        .ServerSettings(settings) => validate_settings(settings)?,
+        .ProviderConfig(config) => validate_provider(config)?,
+        .KeyboardBindingProblem(problem) => require_text(problem.message, "message")?,
+        .SettingsFileProblem(problem) => require_text(problem.message, "message")?,
+        // Unreadable saved bindings keep their place until a later version can read them.
+        .KeyboardBinding(_) => (),
+    }
+}

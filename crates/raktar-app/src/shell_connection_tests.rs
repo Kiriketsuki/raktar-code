@@ -38,6 +38,7 @@ fn test_shell() -> LocalConnectionShell {
 }
 
 fn seed_old_identity(shell: &mut LocalConnectionShell) -> mpsc::Sender<ConnectionUpdate> {
+    assert!(shell.updates.is_none(), "take real updates first");
     let (tx, rx) = mpsc::channel();
     let now = Instant::now();
     let mut controller = StreamController::new();
@@ -294,13 +295,18 @@ fn case4_no_thread_subscription_or_lookup_while_disconnected() {
     assert!(shell.thread_subscription.is_none());
 }
 
-fn shutdown_test_client(shell: &mut LocalConnectionShell) {
+fn shutdown_test_client(
+    shell: &mut LocalConnectionShell,
+    real_updates: Receiver<ConnectionUpdate>,
+) {
     shell.thread_subscription = None;
     shell.catalog_subscription = None;
     if let Some(client) = shell.client.take() {
         let owned = Arc::try_unwrap(client).ok().expect("sole client");
         owned.shutdown().expect("shutdown");
     }
+    shell.updates = None;
+    drop(real_updates);
 }
 
 #[test]
@@ -311,6 +317,8 @@ fn set_thread_during_pending_address_confirmation_resumes_on_batched_reconnect()
     let base_b = format!("http://{}", listener_b.local_addr().expect("addr b"));
     let mut shell = test_shell();
     shell.start_client(&base_a).expect("start client");
+    // Keep the real client receiver alive until shutdown so the client thread stays running.
+    let real_updates = shell.updates.take().expect("real client updates");
     let tx = seed_old_identity(&mut shell);
     shell.forwarded_ready = true;
     shell.forwarded_address = Some(base_a.clone());
@@ -345,5 +353,5 @@ fn set_thread_during_pending_address_confirmation_resumes_on_batched_reconnect()
         shell.last_thread.as_ref().expect("resumed").phase,
         ThreadPhase::Synchronizing
     );
-    shutdown_test_client(&mut shell);
+    shutdown_test_client(&mut shell, real_updates);
 }

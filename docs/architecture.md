@@ -123,9 +123,12 @@ Record each symbol, target, purpose and failure test. No product code uses a Rus
 5. Acquire the state home lock before state access or bind. Detect dead owners. Hold the lock until exit. Keep one stable environment identity.
 6. Bind before migration. Answer early requests with HTTP 503, `unavailable` and `Retry-After: 1`. Check write access before opening the database.
 7. Send migration start, step and finish reports on the private control stream. Rebuild state and recover work before readiness.
-8. Report ready only when the listener accepts commands. The shell waits up to three minutes. Stop automatic restarts on exit 10 for a live owner.
-9. Stop retries on exit 11 for an incompatible database. For other early crashes, rescan after 500 ms. Double the delay up to ten seconds.
-10. Report failure after three failed starts. Readiness resets the delay. Stop the owned server on quit or parent death. Leave a manual server running.
+8. Report ready only when the listener accepts commands. The shell waits for this report while the server lives.
+   Continue past three minutes while migrations show progress. After three minutes without readiness or progress, report a startup failure and keep waiting.
+9. Stop automatic restarts on exit 10 for a live owner or exit 11 for an incompatible database.
+   After other early exits, rescan the ports before each retry. Start with a 500 ms delay and double it up to ten seconds.
+10. After three failed starts without readiness, report the failure and keep retrying. Readiness resets the delay.
+    Stop the owned server on quit or parent death. Leave a manual server running.
 
 In Slice 1 accept only loopback binds. Map `localhost` to `127.0.0.1`.
 Slice 2 adds the IPv4 wildcard bind in Network mode.
@@ -329,7 +332,12 @@ Keep request IDs separate in each direction. Handle replies, notifications and p
 
 - Bound each agent output line to 16 MiB without the line end. Test the boundary byte, split UTF-8 and a full stderr pipe.
 - Give startup calls their 90-second limit and the ready check its 60-second budget. Give a prompt no deadline.
-  Try load before resume. Suppress duplicate history and test the new conversation notice.
+- Use `session/load` whenever the agent advertises it. Suppress replayed history.
+  Use `session/resume` only when the agent offers it without `session/load`.
+  If the agent offers neither call or returns an ordinary reactivation error, use `session/new` in the same turn.
+  Test the new conversation notice under 05 B210.
+- An injection refusal fails the start and turn under 05 E12. Revoke any credential issued for that attempt. Never retry without the entry.
+  On process exit, connection failure or timeout during reactivation, fail the turn. Retry reactivation on the next turn under 05 B211.
 - Apply the block rules of [05 B133 to B141](specs/05-provider-engine.md).
   Limit ordinary text steps to one per 400 ms. Flush held text after 800 ms of silence.
 - Allow one active run in a thread. Keep attempted work, the turn, approvals, queue and steer decisions in the core.
@@ -358,14 +366,26 @@ Apply server scope and workspace checks to every path form.
 Check network paths before filesystem access and each link before following it. Include junctions, short names, case changes and missing targets.
 Verify the opened file identity to prevent a link change from escaping the permitted folder.
 For remote sessions the server start folder grants no access by itself.
-Reveal neither file existence nor the resolved target on a denied read. Keep previews read-only and enforce the 1 MiB cutoff.
+If a link leads to a network path outside `folder`, refuse the read without contacting the target host.
+For the local desktop session, show `path-resolves-outside-folder` and the resolved path under 16 E7.
+For a remote session, show only the reason for a refused path. Hide file existence, resolved paths and link targets under 16 B49.
+Keep previews read-only and enforce the 1 MiB cutoff.
 
 Use system Git for [19](specs/19-git-and-checkpoints.md). Its status, filters and path behaviour define the contract.
 The read-only `pkg/git` proof covered nested and linked worktrees, separate indexes, shared refs, HEAD, status and a patch.
 Keep this library optional. Neither slice adds Git writes.
 Use literal paths. Disable external diff, text conversion, file monitoring and optional locks as specified. Keep clean filters.
 Bound each query to 30 seconds. Apply separate output limits, including 16 MiB for status and 1 MiB for the patch.
-Preserve partial results. Check both diff paths and links. Repository metadata outside an allowed folder grants no file content access.
+If status output exceeds 16 MiB or a required repository state query fails, return `git-error` without a partial list under 19 B26.
+If a required diff query fails or a patch query times out, return `git-error` without data under 19 B27.
+Limit partial results to these cases under 19 B23, B28, B29, E5 and E10.
+
+- Cut a patch above 1 MiB at that limit and set the truncation flag. Cut excess patch error output separately and continue.
+- If the untracked scan fails or an untracked file exceeds 256 MiB, return only the tracked patch or an empty patch.
+  Set the truncation flag in either case.
+
+If Git is missing, the file diff read returns no change, an empty patch and a false truncation flag under 19 E10.
+Check both diff paths and links. Repository metadata outside an allowed folder grants no file content access.
 
 ## Tool endpoint in Slice 2
 
@@ -398,8 +418,12 @@ The agent starts the helper. Forward one JSON-RPC message per line and stream re
 Remember the negotiated version and any protocol session ID. Recover after a line above 16 MiB.
 Test missing input settings, malformed lines, notifications, errors, disconnects and end of input under 05 B64 to B71.
 
-Keep one live credential per thread and configured provider match. Verify its digest and retain the secret only in memory for injection.
-Respect other live workers and pending claims before revocation. Test hourly refresh, 24-hour idle expiry and restart discard.
+Keep at most one live session tool credential per thread under 22 B29.
+Reuse it only when both the thread and the configured provider match.
+Otherwise revoke the previous credential before issuing its replacement under 05 B57.
+Verify its digest and retain the secret only in memory for injection.
+On worker release, revoke the credential unless another live worker uses it or a starting worker has claimed it.
+Test hourly refresh, 24-hour idle expiry and restart discard.
 Use 05 B114 to B117 when a running agent holds an expired credential.
 Only an agent report creates a tool activity item.
 
@@ -463,8 +487,9 @@ Increase the expected counts with the test suite. Verify the observed native res
 | [3e2ef80c](https://github.com/Kiriketsuki/raktar-code/blob/3e2ef80ca332fb91670ea3428c59e4cd0049a417/blood/proofs/net_db/README.md) | 21 of 21 | Three HTTP, three WebSocket, seven TLS and eight database tests passed. They include both socket addresses, reconnect, overflow, HTTPS and WSS. |
 | [93593759](https://github.com/Kiriketsuki/raktar-code/blob/93593759e7608bff8c5627996113e5c7702b7f0d/blood/proofs/host_proto/README.md) | 37 of 37 | Process control, Git, ACP pipes, both MCP transports, Markdown, diffs, JSON, randomness, UUIDs and P-256 proofs passed. |
 
-- The UI proof checked 130,560 opaque pixels in each PNG. Windows wrote 14,863 bytes and Linux wrote 18,958 bytes.
-  It restored 480 by 272 after 496 by 288. It tested pointer, keys, text, selection, scrolling and delivery from a worker.
+- Each captured PNG had 130,560 opaque pixels. Windows wrote 14,863 bytes and Linux wrote 18,958 bytes.
+  The [automated pixel test](https://github.com/Kiriketsuki/raktar-code/blob/3cacc64fa0d406f63eaff21b48f5615ea1092420/blood/proofs/ui/proof/pixels.blood) checks colour and opacity thresholds in header rows 0 through 55.
+  The UI proof restored 480 by 272 after 496 by 288. It tested pointer, keys, text, selection, scrolling and delivery from a worker.
   `Get-Clipboard` and `xclip` checked system clipboard copy and Unicode paste.
 - TLS tests covered SNI, ALPN, custom and system roots, wrong hosts and unknown authorities.
   The database tests covered WAL, foreign keys, busy handling, commit, rollback, reopen, replay persistence, upserts, indexes, `AUTOINCREMENT` and `WITHOUT ROWID`.

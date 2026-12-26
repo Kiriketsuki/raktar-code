@@ -1,0 +1,155 @@
+namespace raktar_streams
+
+@derive(std.Json)
+pub struct Platform {
+    pub os: str,
+    pub architecture: str,
+    @std.Json(omit_empty)
+    pub machine_kind: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct EnvironmentProfile {
+    pub environment_id: str,
+    pub display_name: str,
+    pub platform: Platform,
+    pub server_version: str,
+    pub protocol_version: u64 = raktar_wire.PROTOCOL_VERSION,
+    @std.Json(omit_empty)
+    pub migration_head: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub always_on: Option<bool> = .None,
+    pub capabilities: Map<str, std.json.Value> = Map.new<str, std.json.Value>(),
+}
+
+@derive(std.Json)
+pub struct StartupReport {
+    pub start_folder: str,
+    pub start_folder_name: str,
+    @std.Json(omit_empty)
+    pub startup_project: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub startup_project_created: Option<bool> = .None,
+    @std.Json(omit_empty)
+    pub startup_thread: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub startup_thread_created: Option<bool> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum AddressClass {
+    @std.Json(rename: "local network")
+    LocalNetwork,
+    @std.Json(rename: "tailnet")
+    Tailnet,
+}
+
+@derive(Eq, std.Json)
+pub struct ReportedAddress {
+    pub address: str,
+    pub class: AddressClass,
+}
+
+pub struct Environment {
+    pub environment_profile: EnvironmentProfile,
+    pub server_settings: raktar_messages.ServerSettings,
+    pub keyboard_bindings: raktar_messages.KeyboardBindings,
+    pub provider_records: Vec<raktar_messages.ProviderCheckResult>,
+    pub local_agent_settings: raktar_messages.ProviderConfig,
+    pub startup_report: Option<StartupReport> = .None,
+    pub reported_addresses: Option<Vec<ReportedAddress>> = .None,
+}
+
+pub enum EnvironmentChange {
+    Profile(EnvironmentProfile),
+    Settings { settings: raktar_messages.ServerSettings, profile: EnvironmentProfile },
+    Bindings(raktar_messages.KeyboardBindings),
+    Providers(Vec<raktar_messages.ProviderCheckResult>),
+    Agent(raktar_messages.ProviderConfig),
+    Startup(StartupReport),
+}
+
+priv fn public_settings(config: raktar_messages.ProviderConfig) -> raktar_messages.ProviderConfig {
+    let settings = config.clone()
+    for variable in mut settings.variables {
+        if variable is .Sensitive { name, .. } {
+            variable = .Sensitive { name: name.clone(), redacted: true }
+        }
+    }
+    move settings
+}
+
+priv fn environment_payload(data: Environment) -> str {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field("environment_profile", data.environment_profile)
+    out.field("server_settings", data.server_settings)
+    out.field("keyboard_bindings", data.keyboard_bindings)
+    out.field("provider_records", data.provider_records)
+    out.field("local_agent_settings", public_settings(data.local_agent_settings))
+    out.field_opt("startup_report", data.startup_report)
+    out.field_opt("reported_addresses", data.reported_addresses)
+    out.end_object()
+    out.finish()
+}
+
+priv fn open_environment(socket: SocketStreams, frame: raktar_wire.Envelope, scopes: [raktar_wire.Scope],
+    snapshot_id: str, data: Environment) -> Subscription fails { raktar_wire.ErrorPayload } {
+    let sub = begin(socket, frame, scopes)?
+    if sub.stream != .Environment { fail invalid() }
+    sub.addresses = data.reported_addresses.clone()
+    sub.startup_sent = data.startup_report.is_some()
+    sub.display_name = data.server_settings.display_name.clone()
+    snapshot(mut sub, environment_payload(data), snapshot_id)?
+    move sub
+}
+
+pub fn SocketStreams.subscribe_environment(mut socket: SocketStreams, frame: raktar_wire.Envelope,
+    scopes: [raktar_wire.Scope], snapshot_id: str, data: Environment) fails { raktar_wire.ErrorPayload } {
+    let result = try open_environment(socket, frame, scopes, snapshot_id, data)
+    install(mut socket, frame, move result)?
+}
+
+priv fn send_part<T: std.Json>(mut socket: SocketStreams, i: u64, part: raktar_wire.EnvironmentUpdatePart,
+    value: T) fails { raktar_wire.ErrorPayload } {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field("part", part)
+    out.field("value", value)
+    out.end_object()
+    queue_live(mut socket, i, out.finish(), .None)?
+}
+
+pub fn SocketStreams.update_environment(mut socket: SocketStreams, id: str, change: EnvironmentChange)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if socket.streams[i].stream != .Environment { fail invalid() }
+    match change {
+        .Profile(profile) => send_part(mut socket, i, .EnvironmentProfile, profile)?,
+        .Settings { settings, profile } => {
+            let changed = socket.streams[i].display_name != settings.display_name
+            socket.streams[i].display_name = settings.display_name.clone()
+            send_part(mut socket, i, .ServerSettings, settings)?
+            if changed && socket.active(id) { send_part(mut socket, i, .EnvironmentProfile, profile)? }
+        },
+        .Bindings(bindings) => send_part(mut socket, i, .KeyboardBindings, bindings)?,
+        .Providers(records) => send_part(mut socket, i, .ProviderRecords, records)?,
+        .Agent(config) => send_part(mut socket, i, .LocalAgentSettings, public_settings(config))?,
+        .Startup(report) => {
+            if socket.streams[i].startup_sent { return }
+            socket.streams[i].startup_sent = true
+            send_part(mut socket, i, .StartupReport, report)?
+        },
+    }
+}
+
+// An unchanged result also consumes the one late resolution.
+pub fn SocketStreams.resolve_addresses(mut socket: SocketStreams, id: str, addresses: Vec<ReportedAddress>)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if socket.streams[i].stream != .Environment { fail invalid() }
+    let original = std.mem.replace(mut socket.streams[i].addresses, .None)
+    if original is .Some(rows) && rows != addresses {
+        send_part(mut socket, i, .ReportedAddresses, addresses)?
+    }
+}

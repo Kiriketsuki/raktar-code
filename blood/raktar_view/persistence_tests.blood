@@ -1,0 +1,85 @@
+namespace raktar_view
+
+test "discarding_an_open_draft_replaces_the_route_and_undo_preserves_the_new_route" {
+    let history = RouteHistory.new().push(.Draft("d"))
+    let draft = test_draft("d", "draft", 1)
+    let result = DiscardUndoBuffer {}.remove(.Draft(draft.clone()), history, 10)
+    assert result.history.current() is .Home && result.history.entries.len() == 2
+    assert result.write == .Persist(.RemoveDraft("d"))
+    let later = result.history.push(test_key("a").route())
+    let restored = result.buffer.restore([], later, 11)
+    assert restored.history == later && restored.buffer.entries.is_empty()
+    assert restored.writes == [.Persist(.SaveDraft(draft))]
+    assert restored.buffer.restore([], later, 12).writes.is_empty()
+}
+
+test "discarding_thread_text_clears_only_that_field_and_conflicts_keep_later_text" {
+    let history = RouteHistory.new().push(test_key("b").route())
+    let text = ThreadText { key: test_key("a"), text: "old" }
+    let result = DiscardUndoBuffer {}.remove(.Thread(text.clone()), history, 0)
+    assert result.write == .Persist(.SaveThreadText(ThreadText { key: test_key("a"), text: "" }))
+    assert result.history == history
+    text.text = "later"
+    let undone = result.buffer.restore([.Thread(text.clone())], history, 1)
+    assert undone.writes.is_empty() && undone.conflicts == [.Thread(text.key)]
+    assert result.buffer.advance(4_999) == result.buffer
+    assert result.buffer.advance(5_000).entries.is_empty()
+}
+
+test "saved_first_sends_wait_for_live_evidence_and_never_send_again_on_recovery" {
+    let draft = test_draft("d", "hello", 1)
+    draft.phase = .Promoting { thread_id: "t", message_id: "m", command_id: "c" }
+    let catalog = test_catalog("local")
+    catalog.live = false
+    assert draft.recover(catalog) is .None
+    catalog.live = true
+    assert draft.recover(catalog) is .Some(.Persist(.SaveDraft(Draft { phase: .Saved, text: "hello", .. })))
+    catalog.threads.push(test_thread("t", "one", 2))
+    assert draft.recover(catalog) == .Some(.Persist(.RemoveDraft("d")))
+    catalog.environment.environment_id = "remote"
+    assert draft.recover(catalog) is .None
+}
+
+test "a_send_copy_waits_for_the_matching_thread_and_recovers_without_overwriting_new_text" {
+    let saved = PendingText { key: test_key("a"), message_id: "m", text: "before" }
+    assert saved.persist() is .Persist(.SavePendingText { message_id: "m", .. })
+    assert saved.recover(test_key("b"), .Missing, "") is .Waiting
+    assert saved.recover(test_key("a"), .Waiting, "") is .Waiting
+    assert saved.recover(test_key("a"), .Accepted, "") is .Remove(_)
+    assert saved.recover(test_key("a"), .Missing, "") is .Restore(ThreadText { text: "before", .. })
+    let .OfferCopy(notice) = saved.recover(test_key("a"), .Missing, "after") else {
+        assert false
+        return
+    }
+    assert notice.persistent && notice.copy == .UnsentText("before")
+    assert saved.remove() == .Persist(.RemovePendingText { key: test_key("a"), message_id: "m" })
+}
+
+test "the_folder_dialog_is_local_and_a_second_press_waits_for_its_reply" {
+    let step = AddProjectStep.new([test_environment("local")])
+    let start = step.browse()
+    assert start.step.dialog_open && start.intent is .Some(.FolderDialog { environment_id: "local", start: .None })
+    assert start.step.browse().intent is .None
+    let catalog = test_catalog("local")
+    let cancelled = start.step.chosen(.None, catalog, .None)
+    assert cancelled.step == step && cancelled.action is .None
+    let selected = start.step.chosen(.Some("/tmp/project"), catalog, .None)
+    assert selected.action is .Some(.Create { title: "project", create_folder: false, .. })
+    let far = AddProjectStep.new([test_environment("far")])
+    assert far.browse().intent is .None
+}
+
+test "unreadable_shortcuts_never_replace_a_default_and_reconnect_keeps_a_warning_quiet" {
+    let bad = binding("primary+b+x", .None)
+    let odd = binding("Primary+N", .Some("terminal &&"))
+    let future = binding("Primary+A", .None)
+    future.action = "future_action"
+    assert effective_bindings([bad, odd, future]) == default_bindings()
+    let state = BindingWarnings {}
+    let local = test_environment("local")
+    let first = state.observe(local, ["First", "Other"])
+    assert first.message == .Some("First")
+    assert first.state.observe(local, ["First"]).message is .None
+    assert first.state.observe(local, ["Next"]).message == .Some("Next")
+    assert state.observe(test_environment("far"), ["First"]).message is .None
+}

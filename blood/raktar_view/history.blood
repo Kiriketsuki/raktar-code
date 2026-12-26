@@ -1,0 +1,75 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub enum PageTrigger { Button, NearTop }
+
+@derive(Eq)
+pub enum HistoryState {
+    Hidden,
+    Ready { token: str, generation: u64 },
+    Loading { token: str, generation: u64 },
+    Failed { token: str, generation: u64, reason: str },
+}
+
+pub fn HistoryState.snapshot(token: Option<str>, generation: u64) -> HistoryState {
+    if token is .Some(value) && !value.is_empty() { return .Ready { token: value.clone(), generation } }
+    .Hidden
+}
+
+pub fn HistoryState.request(state: HistoryState, trigger: PageTrigger) -> HistoryState {
+    match state {
+        .Ready { token, generation } => .Loading { token: token.clone(), generation },
+        .Failed { token, generation, .. } if trigger is .Button => .Loading { token: token.clone(), generation },
+        _ => state.clone(),
+    }
+}
+
+pub fn HistoryState.accepts(state: HistoryState, token: str, generation: u64) -> bool {
+    if state is .Loading { token: current, generation: expected } {
+        return current == token && generation == expected
+    }
+    false
+}
+
+pub fn HistoryState.fail_page(state: HistoryState, token: str, generation: u64, reason: str) -> HistoryState {
+    if !state.accepts(token, generation) { return state.clone() }
+    .Failed { token: token.clone(), generation, reason: reason.clone() }
+}
+
+pub fn HistoryState.finish(state: HistoryState, token: str, generation: u64, next: Option<str>) -> HistoryState {
+    if !state.accepts(token, generation) { return state.clone() }
+    HistoryState.snapshot(next, generation)
+}
+
+pub fn merge_history(older: Vec<raktar_messages.ActivityItemRecord>,
+    current: Vec<raktar_messages.ActivityItemRecord>) -> Vec<raktar_messages.ActivityItemRecord> {
+    let result = current.clone()
+    let known = Set.new<str>()
+    for row in current { let _ = known.insert(row.item_id.clone()) }
+    for row in older {
+        if known.insert(row.item_id.clone()) { result.push(row.clone()) }
+    }
+    result.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    result
+}
+
+@derive(Eq)
+pub struct TextChunk {
+    pub thread_id: str,
+    pub item_id: str,
+    pub offset: u64,
+    pub text: str,
+}
+
+@derive(Eq)
+pub enum ChunkResult { Applied(raktar_messages.ActivityItemRecord), Refresh }
+
+pub fn apply_chunk(item: raktar_messages.ActivityItemRecord, chunk: TextChunk) -> ChunkResult {
+    if item.item_id != chunk.item_id || item.thread_id != chunk.thread_id { return .Refresh }
+    if item.item_type != .Message && item.item_type != .Reasoning { return .Refresh }
+    let .Some(existing) = item.body.text else { return .Refresh }
+    if raktar_messages.utf16_length(existing) != chunk.offset { return .Refresh }
+    let updated = item.clone()
+    updated.body.text = .Some("$existing${chunk.text}")
+    .Applied(updated)
+}

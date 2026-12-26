@@ -1,0 +1,105 @@
+namespace raktar_view
+
+@derive(Eq)
+pub enum MessageValidation { Blank, TooLong { excess: u64 }, Ready(str) }
+
+pub fn validate_message(text: str) -> MessageValidation {
+    let trimmed = raktar_messages.trim_text(text)
+    if trimmed.is_empty() { return .Blank }
+    let units = raktar_messages.utf16_length(trimmed)
+    if units > raktar_messages.MAX_MESSAGE_UNITS {
+        return .TooLong { excess: units - raktar_messages.MAX_MESSAGE_UNITS }
+    }
+    .Ready(trimmed)
+}
+
+@derive(Copy, Eq)
+pub enum ComposerAction { Disabled, Send, Steer, Stop }
+
+@derive(Eq)
+pub struct ComposerInput {
+    pub machine: Environment,
+    pub draft: bool = false,
+    pub working: bool = false,
+    pub project_available: bool = true,
+    pub provider_available: bool = false,
+    pub stop_pending: bool = false,
+    pub submitting: bool = false,
+}
+
+pub fn composer_action(input: ComposerInput, text: str) -> ComposerAction {
+    if !input.machine.can_operate() || input.submitting { return .Disabled }
+    let working = input.working && !input.draft
+    let message = validate_message(text)
+    if working && message is .Blank && !input.stop_pending { return .Stop }
+    if message is .Blank | .TooLong(_) || !input.provider_available { return .Disabled }
+    if input.draft && !input.project_available { return .Disabled }
+    if working { return .Steer }
+    .Send
+}
+
+pub fn permission_options(supported: Vec<raktar_messages.PermissionMode>) -> Vec<raktar_messages.PermissionMode> {
+    let modes: Vec<raktar_messages.PermissionMode> = []
+    for mode in [raktar_messages.PermissionMode.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted] {
+        if supported.contains(mode) { modes.push(mode) }
+    }
+    modes
+}
+
+pub fn shown_permission(mode: raktar_messages.PermissionMode,
+    supported: Vec<raktar_messages.PermissionMode>) -> raktar_messages.PermissionMode {
+    if supported.contains(mode) { mode } else { .AskFirst }
+}
+
+@derive(Eq)
+pub struct ThreadMessage {
+    pub key: ThreadKey,
+    pub message_id: str,
+    pub text: str,
+    pub current_mode: raktar_messages.PermissionMode,
+    pub selected_mode: raktar_messages.PermissionMode,
+}
+
+@derive(Eq)
+pub struct MessagePlan {
+    pub first: ServerCommand,
+    priv pending: Option<ServerCommand> = .None,
+}
+
+pub fn prepare_message(input: ThreadMessage, state: ComposerInput) -> Option<MessagePlan> {
+    if state.draft || state.machine.environment_id != input.key.environment_id { return .None }
+    let delivery: raktar_messages.DeliveryChoice = match composer_action(state, input.text) {
+        .Send => .Automatic,
+        .Steer => .Steer,
+        _ => return .None,
+    }
+    let command = ServerCommand {
+        environment_id: input.key.environment_id.clone(),
+        body: .SendMessage {
+            thread_id: input.key.thread_id.clone(), message_id: input.message_id.clone(),
+            text: raktar_messages.trim_text(input.text), delivery,
+        },
+    }
+    if input.current_mode == input.selected_mode { return .Some(MessagePlan { first: command }) }
+    let first = ServerCommand {
+        environment_id: input.key.environment_id.clone(),
+        body: .SetThreadPermissionMode { thread_id: input.key.thread_id.clone(), permission_mode: input.selected_mode },
+    }
+    .Some(MessagePlan { first, pending: .Some(command) })
+}
+
+pub fn MessagePlan.after_permission(plan: MessagePlan, accepted: bool) -> Option<ServerCommand> {
+    if !accepted { return .None }
+    plan.pending.clone()
+}
+
+@derive(Eq)
+pub struct FailedSend {
+    pub text: str,
+    pub copy: Option<str> = .None,
+}
+
+pub fn failed_send(original: str, current: str) -> FailedSend {
+    if current.is_empty() { return FailedSend { text: original.clone() } }
+    FailedSend { text: current.clone(), copy: .Some(original.clone()) }
+}

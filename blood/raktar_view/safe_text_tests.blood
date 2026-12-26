@@ -1,0 +1,52 @@
+namespace raktar_view
+
+test "approval_text_marks_controls_bidi_and_default_ignorables_but_keeps_tabs_and_newlines" {
+    let source = "a\r${std.text.from_scalar(8)}${std.text.from_scalar(27)}\t\n"
+    let rendered = safe_text(source)
+    assert rendered.plain() == "a\\r\\b\\e\t\n"
+    assert rendered.spans.len() == 3 && rendered.spans[1] is .Escape(_)
+    let controls = [0u32, 0x85, 0x034f, 0x200b, 0x2028, 0x2029, 0x202e, 0x2066, 0xe0072]
+    let text = ""
+    for c in controls { text.push(std.text.from_scalar(c)) }
+    assert safe_text(text).plain() == "U+0000U+0085U+034FU+200BU+2028U+2029U+202EU+2066U+E0072"
+}
+
+test "joiners_and_variation_selectors_need_an_emoji_context" {
+    let joiner = std.text.from_scalar(0x200d)
+    let selector = std.text.from_scalar(0xfe0f)
+    let lady = std.text.from_scalar(0x1f469)
+    let laptop = std.text.from_scalar(0x1f4bb)
+    let symbol = "$lady$selector$joiner$laptop"
+    assert safe_text(symbol).plain() == symbol
+    assert safe_text("x${joiner}z$selector").plain() == "xU+200DzU+FE0F"
+}
+
+test "approval_text_keeps_the_last_four_thousand_units_and_counts_the_middle" {
+    let start = std.text.repeat("a", 96_000)
+    let end = std.text.repeat("b", 4_000)
+    let full = safe_text("$start$end")
+    assert full.hidden_units == 0
+    let cut = safe_text("${start}x$end")
+    assert cut.hidden_units == 1
+    assert cut.spans[0] == .Literal(start) && cut.spans[1] == .Omitted(1) && cut.spans[2] == .Literal(end)
+}
+
+test "cuts_never_split_a_supplementary_character_at_either_boundary" {
+    let start = std.text.repeat("a", 95_999)
+    let end = std.text.repeat("b", 3_999)
+    let symbol = std.text.from_scalar(0x1f343)
+    let cut = safe_text("$start$symbol$symbol$end")
+    assert cut.hidden_units == 4
+    assert cut.spans[0] == .Literal(start) && cut.spans[2] == .Literal(end)
+}
+
+test "approval_text_limits_escape_groups_at_both_edges" {
+    let input = std.text.repeat("x\r", 2_500)
+    let cut = safe_text(input)
+    let groups: u64 = 0
+    for part in cut.spans {
+        if part is .Escape(_) { groups += 1 }
+    }
+    assert cut.hidden_units > 0 && groups <= 2_200 && cut.plain().ends_with("\\r")
+    assert safe_text(std.text.repeat("\r", 2_001)).hidden_units == 0
+}

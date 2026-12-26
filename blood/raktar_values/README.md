@@ -14,6 +14,9 @@ Use `value_key(provider_id, variable_name)` to trim and check each name.
 The file name holds the two lowercase names and a bit for each original letter case.
 The bit pattern keeps case variants distinct on Windows.
 No part of the value enters the file name.
+Only the exact file name in the directory identifies a record.
+Reads and cleanup ignore other spellings, even when Windows can open them by the same path.
+The server refuses a write that would replace a different spelling.
 
 Use `read_value` for one key.
 Use `read_provider` for executable lookup and process startup only.
@@ -37,6 +40,7 @@ An omitted key counts as a removal.
    If an old file blocks that change, the save fails before the commit.
    Each replacement uses a complete private file.
    The plan holds all readable previous bytes in memory, including invalid text.
+   If the server cannot verify the size after a complete read, it stops the save before replacement.
 2. Use `plan.active_keys()` for the redacted flags.
    Commit the settings with names and flags only.
 3. If the commit fails, call `rollback_save`.

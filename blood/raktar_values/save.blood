@@ -33,12 +33,33 @@ priv fn checked_active(variables: [Variable]) -> Vec<Key> fails { ValueError } {
     active
 }
 
-priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
+priv fn check_destination(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
     let dir = open_directory(directory)?
     defer close_directory(move dir)?
-    let _ = file_at(dir, leaf)?
-    try { raktar_paths.atomic_write_bytes(std.path.join(directory, leaf), bytes)? } catch {
-        _ => fail ValueError.Directory,
+    if file_at(dir, leaf)?.is_some() && !has_exact_name(dir, leaf)? { fail .Directory }
+}
+
+// Windows can resolve a new case alias between creation of the sibling and the final rename.
+priv layer ExactDestination(move directory: str, move leaf: str): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        match try std.sys.Fs.lstat(to) {
+            .Err(error) => if !(error.kind is .NotFound) { fail error },
+            .Ok(info) => {
+                if !(info.kind is .File) || info.nlink > 1 { fail std.sys.io(.Denied, "") }
+                if !includes_leaf(std.sys.Fs.list(directory)?, leaf) { fail std.sys.io(.Denied, "") }
+            },
+        }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
+    check_destination(directory, leaf)?
+    provide { ExactDestination(directory.clone(), leaf.clone()) } {
+        try { raktar_paths.atomic_write_bytes(std.path.join(directory, leaf), bytes)? } catch {
+            _ => fail ValueError.Directory,
+        }
     }
 }
 
@@ -54,9 +75,7 @@ pub fn write_migrated_value(root: str, key: Key, value: str) needs { Storage } f
 }
 
 priv fn delete_record(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
-    let dir = open_directory(directory)?
-    defer close_directory(move dir)?
-    delete_at(dir, leaf)?
+    if !delete_files(directory, [leaf.clone()]).is_empty() { fail .Directory }
 }
 
 priv fn stage(mut plan: SavePlan, prior: std.Set<str>, item: Variable) needs { Storage } fails { ValueError } {

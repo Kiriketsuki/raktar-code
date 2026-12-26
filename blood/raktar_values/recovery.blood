@@ -40,9 +40,15 @@ priv fn obsolete_files(directory: str, keys: [Key]) -> Vec<str>
 priv fn delete_files(directory: str, leaves: [str]) -> Vec<Warning> needs { std.os.Libc } {
     if leaves.len == 0 { return [] }
     let .Ok(dir) = try open_directory(directory) else { return [Warning.Directory] }
+    let pending = std.Set.new<str>()
+    for leaf in leaves { let _ = pending.insert(leaf.clone()) }
     let warnings: Vec<Warning> = []
-    for leaf in leaves {
-        if (try delete_at(dir, leaf)).is_err() { warnings.push(.Delete) }
+    // A name from the save plan can refer to a different entry after the commit.
+    match try dir.list_dir() {
+        .Err(_) => warnings.push(.Directory),
+        .Ok(files) => for file in files {
+            if pending.contains(file.name) && (try delete_listed(dir, file)).is_err() { warnings.push(.Delete) }
+        },
     }
     if (try close_directory(move dir)).is_err() { warnings.push(.Directory) }
     warnings
@@ -65,7 +71,7 @@ priv fn clean_directory(directory: str, active: std.Set<str>) -> Vec<Warning> ne
             if active.contains(file.name) {
                 if (try protect_active(dir, directory, file.name)).is_err() { warnings.push(.Protection) }
             } else if is_record(file.name) || is_partial(file.name) {
-                if (try delete_at(dir, file.name)).is_err() { warnings.push(.Delete) }
+                if (try delete_listed(dir, file)).is_err() { warnings.push(.Delete) }
             }
         },
     }

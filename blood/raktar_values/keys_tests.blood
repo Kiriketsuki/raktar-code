@@ -35,13 +35,6 @@ test "case_and_component_boundaries_survive_a_case_insensitive_file_system" {
         for i in 0..keys.len() {
             write_migrated_value(root, keys[i], "item$i")?
         }
-        if std.os.target() is .Windows {
-            let path = record_path(root, keys[0])?
-            let held = dir.join("held")?
-            let alias = path.replace("v1.ab.", "v1.AB.")
-            std.sys.Fs.rename(path, held)?
-            std.sys.Fs.rename(held, alias)?
-        }
         assert sweep(root, keys, false).is_empty()
         for i in 0..keys.len() {
             let .Present(value) = read_value(root, keys[i]) else {

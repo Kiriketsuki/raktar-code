@@ -66,6 +66,50 @@ test "corrupt_bytes_name_the_variable_and_never_reach_a_diagnostic" {
     }
 }
 
+priv layer SizeFault(move fail_query: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        if fail_query { fail std.sys.io(.Denied, "original") }
+        std.sys.Fs.size(fd)? + 1
+    }
+    ..
+}
+
+priv fn stage_with_size_fault(root: str, key: Key, fail_query: bool)
+    -> SavePlan needs { Storage } fails { ValueError } {
+    provide { SizeFault(fail_query) } {
+        let proposed = [changed("local", "NEW", "pending")?, changed("local", "EXISTING", "replacement")?]
+        prepare_save(root, [key.clone()], proposed)?
+    }
+}
+
+test "a_failed_size_check_after_a_complete_read_cannot_discard_a_readable_backup" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "EXISTING")?
+        write_migrated_value(root, key, "original")?
+        let path = record_path(root, key)?
+        let original = raktar_paths.file_identity_of_path(path)?
+        for fail_query in [false, true] {
+            let refused = match try stage_with_size_fault(root, key, fail_query) {
+                .Err(error) => {
+                    assert error.message() == "Cannot read the value of EXISTING."
+                    true
+                },
+                .Ok(plan) => {
+                    rollback_save(move plan)?
+                    false
+                },
+            }
+            assert read_value(root, key) is .Present("original")
+            assert raktar_paths.file_identity_of_path(path)? == original
+            assert read_value(root, value_key("local", "NEW")?) is .Missing
+            assert refused
+        }
+    }
+}
+
 priv layer WrongIdentity: std.sys.Fs needs { std.sys.Fs } {
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
         let info = std.sys.Fs.stat_fd(fd)?

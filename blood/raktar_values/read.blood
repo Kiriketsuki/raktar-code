@@ -36,7 +36,7 @@ priv fn read_complete(dir: std.os.DirFd, leaf: str, expected: raktar_paths.FileI
     let bytes = std.bytes.Bytes.new()
     let .Ok(count) = try std.sys.Fs.read_at(fd, 0, length, mut bytes) else { return .None }
     if count != length { return .None }
-    let .Ok(size) = try std.sys.Fs.size(fd) else { return .None }
+    let .Ok(size) = try std.sys.Fs.size(fd) else { fail ValueError.Directory }
     if size != length { fail .Directory }
     .Some(bytes)
 }
@@ -46,6 +46,7 @@ priv fn snapshot(directory: str, key: Key) -> Option<Snapshot>
     needs { Storage } fails { ValueError } {
     let dir = open_directory(directory)?
     defer close_directory(move dir)?
+    if !has_exact_name(dir, key.leaf)? { return .None }
     let .Some(info) = file_at(dir, key.leaf)? else { return .None }
     let .Some(id) = info.file_id() else { fail ValueError.Directory }
     let identity = raktar_paths.FileIdentity { device: id.dev, index: id.low, index_high: id.high }

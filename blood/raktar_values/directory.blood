@@ -47,6 +47,19 @@ priv fn entries(directory: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } f
     try { dir.list_dir()? } catch { _ => fail ValueError.Directory }
 }
 
+// A successful Windows lookup can refer to another spelling or a short name.
+priv fn includes_leaf(files: [std.sys.DirEntry], leaf: str) -> bool {
+    for file in files {
+        if file.name == leaf { return true }
+    }
+    false
+}
+
+priv fn has_exact_name(dir: std.os.DirFd, leaf: str) -> bool needs { std.os.Libc } fails { ValueError } {
+    let files = try { dir.list_dir()? } catch { _ => fail ValueError.Directory }
+    includes_leaf(files, leaf)
+}
+
 priv fn file_at(dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
     needs { std.os.Libc } fails { ValueError } {
     let raw = try { dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)? } catch {
@@ -60,9 +73,9 @@ priv fn file_at(dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
     .Some(info)
 }
 
-priv fn delete_at(dir: std.os.DirFd, leaf: str) needs { std.os.Libc } fails { ValueError } {
-    if file_at(dir, leaf)?.is_none() { return }
-    try { dir.unlink_at(leaf, 0)? } catch {
+priv fn delete_listed(dir: std.os.DirFd, entry: std.sys.DirEntry) needs { std.os.Libc } fails { ValueError } {
+    if file_at(dir, entry.name)?.is_none() { return }
+    try { dir.unlink_at(entry.name, 0)? } catch {
         e => if e.code != std.os.ENOENT { fail ValueError.Directory },
     }
 }

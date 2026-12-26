@@ -1,0 +1,197 @@
+namespace raktar_values
+
+priv fn unrelated_leaf(root: str) -> str fails { ValueError } {
+    std.path.join(values_directory(root)?, "v1.Ab.cd.0")
+}
+
+test "a_case_rename_hides_the_record_from_reads_removal_sweep_and_reset" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("Ab", "C")?
+        let path = record_path(root, key)?
+        let folder = values_directory(root)?
+        let alias = std.path.join(folder, "v1.AB.c.5")
+        let held = dir.join("held")?
+        let initial = prepare_save(root, [], [changed("Ab", "C", "before")?])?
+        assert finish_save(move initial).is_empty()
+        assert key.leaf == "v1.ab.c.5"
+        let original = raktar_paths.file_identity_of_path(path)?
+        std.sys.Fs.rename(path, held)?
+        std.sys.Fs.rename(held, alias)?
+        assert std.sys.Fs.list(folder)?[0].name == "v1.AB.c.5"
+        assert read_value(root, key) is .Missing
+        let prior = [key.clone()]
+        let resolved = read_provider(root, "Ab", prior)?
+        assert resolved.len() == 1 && resolved[0].name == "C" && resolved[0].value == ""
+        assert sweep(root, prior, false).is_empty()
+        let removal = prepare_save(root, prior, [])?
+        assert finish_save(move removal).is_empty()
+        assert sweep(root, [], false).is_empty()
+        assert delete_all_for_reset(root).is_empty()
+        assert read_value(root, key) is .Missing
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "before"
+    }
+}
+
+test "a_new_redacted_key_and_its_rollback_leave_a_different_spelling_alone" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let alias = unrelated_leaf(root)?
+        let key = value_key("ab", "cd")?
+        assert key.leaf == "v1.ab.cd.0"
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        let proposed = [kept("ab", "cd", "ignored")?]
+        let plan = prepare_save(root, [], proposed)?
+        let survived = std.sys.Fs.exists(alias)?
+        rollback_save(move plan)?
+        assert survived && std.sys.Fs.exists(alias)?
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        let committed = prepare_save(root, [], proposed)?
+        let values = read_provider(root, "ab", committed.active_keys())?
+        assert values.len() == 1 && values[0].value == ""
+        assert finish_save(move committed).is_empty()
+        assert read_value(root, key) is .Missing
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+    }
+}
+
+test "a_value_write_cannot_replace_a_different_spelling" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let alias = unrelated_leaf(root)?
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        let key = value_key("ab", "cd")?
+        let proposed = [changed("ab", "new", "pending")?, changed("ab", "cd", "private")?]
+        if std.sys.Fs.exists(record_path(root, key)?)? {
+            let result = try prepare_save(root, [], proposed)
+            assert result is .Err(.Write { variable: "cd" })
+            assert read_value(root, value_key("ab", "new")?) is .Missing
+            assert read_value(root, key) is .Missing
+        } else {
+            let plan = prepare_save(root, [], proposed)?
+            assert read_value(root, key) is .Present("private")
+            rollback_save(move plan)?
+        }
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+    }
+}
+
+test "migration_cannot_replace_a_different_spelling" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let alias = unrelated_leaf(root)?
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        let key = value_key("ab", "cd")?
+        if std.sys.Fs.exists(record_path(root, key)?)? {
+            assert (try write_migrated_value(root, key, "private")) is .Err(.Write { variable: "cd" })
+        } else {
+            write_migrated_value(root, key, "private")?
+            assert read_value(root, key) is .Present("private")
+        }
+        assert delete_all_for_reset(root).is_empty()
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+    }
+}
+
+test "a_pending_delete_rechecks_the_name_after_prepare" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("ab", "cd")?
+        write_migrated_value(root, key, "old")?
+        let plan = prepare_save(root, [key.clone()], [])?
+        std.sys.Fs.remove(record_path(root, key)?)?
+        let alias = unrelated_leaf(root)?
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        assert finish_save(move plan).is_empty()
+        assert std.sys.Fs.exists(alias)?
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+    }
+}
+
+test "rollback_cannot_restore_previous_bytes_over_a_different_spelling" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("ab", "cd")?
+        let path = record_path(root, key)?
+        write_migrated_value(root, key, "before")?
+        let plan = prepare_save(root, [key.clone()], [changed("ab", "cd", "after")?])?
+        std.sys.Fs.remove(path)?
+        let alias = unrelated_leaf(root)?
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        if std.sys.Fs.exists(path)? {
+            assert (try rollback_save(move plan)) is .Err(.Rollback)
+        } else {
+            rollback_save(move plan)?
+            assert read_value(root, key) is .Present("before")
+        }
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+    }
+}
+
+priv layer InsertAlias(move held: str, move alias: str): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        std.sys.Fs.sync(fd, how)?
+        std.sys.Fs.rename(held, alias)?
+    }
+    ..
+}
+
+test "a_different_spelling_that_appears_during_the_write_survives_publication" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        raktar_paths.create_owner_directory(values_directory(root)?)?
+        let key = value_key("ab", "cd")?
+        let path = record_path(root, key)?
+        let alias = unrelated_leaf(root)?
+        let held = dir.join("held")?
+        std.sys.write_text(alias, "unrelated")?
+        let original = raktar_paths.file_identity_of_path(alias)?
+        let collides = std.sys.Fs.exists(path)?
+        std.sys.Fs.rename(alias, held)?
+        provide { InsertAlias(held.clone(), alias.clone()) } {
+            let proposed = [changed("ab", "cd", "private")?]
+            match try prepare_save(root, [], proposed) {
+                .Ok(plan) => {
+                    assert !collides
+                    rollback_save(move plan)?
+                },
+                .Err(error) => {
+                    assert collides
+                    assert error is .Write { variable: "cd" }
+                },
+            }
+        }
+        assert read_value(root, key) is .Missing
+        assert raktar_paths.file_identity_of_path(alias)? == original
+        assert std.sys.Fs.read_text(alias)? == "unrelated"
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}

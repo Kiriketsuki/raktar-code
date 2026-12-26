@@ -580,9 +580,13 @@ fn spec08_a6_b12_reopen_main_window_reopens_after_close_and_skips_after_fatal(
     cx.update(reopen_main_window);
     cx.run_until_parked();
     assert_single_main(cx);
-    let quit = Arc::new(|_| {});
     cx.update(|app| {
-        open_error_window_with_quit(app, ErrorOrigin::Startup, FATAL_TEXT.into(), quit)
+        open_error_window_with_quit(
+            app,
+            ErrorOrigin::Startup,
+            FATAL_TEXT.into(),
+            Arc::new(|_| {}),
+        )
     });
     cx.run_until_parked();
     close_all_windows(cx);

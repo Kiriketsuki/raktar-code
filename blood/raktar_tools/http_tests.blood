@@ -1,0 +1,88 @@
+namespace raktar_tools
+
+test "22 A3 missing malformed and unrelated credentials get the correct challenges" {
+    let keys = raktar_tool_keys.CredentialStore.new()
+    defer keys.close()
+    let endpoint = Endpoint.new()?
+    for value in ["", "Basic unrelated", "Bearer ", "Bearer x y", "Bearer"] {
+        auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, true)
+    }
+    for value in ["Bearer invalid", "Bearer desktop", "Bearer remote"] {
+        auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, false)
+    }
+    let request = Request { headers: [header("ORIGIN", "")], peer_is_loopback: false }
+    let denied = reply(sample(mut endpoint, mut keys, "Bearer invalid", move request))?
+    assert denied.status == 403 && denied.body.is_empty() && denied.warning is .None
+}
+
+test "22 A24 origin peer and proxy refusals never renew a live credential" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let origin = Request { headers: [header("Origin", "x")], peer_is_loopback: false }
+        assert reply(sample(mut endpoint, mut keys, auth, move origin))?.status == 403
+        for field in ["Forwarded", "x-FORWARDED-for"] {
+            let req = Request { peer_is_loopback: true, headers: [header(field, "")] }
+            auth_failure(reply(sample(mut endpoint, mut keys, auth, move req))?, false)
+            auth_failure(reply(sample(mut endpoint, mut keys, "", peer_is_loopback: true, headers: [header(field, "127.0.0.1")]))?, false)
+        }
+        auth_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: false))?, false)
+        auth_failure(reply(sample(mut endpoint, mut keys, "", peer_is_loopback: false))?, false)
+        assert keys.record(id, sample_time(25)) is .Some(r) && r.last_live == sample_time(0)
+        let refused = reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, method: "GET"))?
+        assert refused.status == 405 && refused.header("Allow") == "POST, DELETE"
+        assert refused.body.is_empty()
+        assert keys.record(id, sample_time(25)) is .Some(r) && r.last_live == sample_time(25)
+    }
+}
+
+test "22 A26 media version and session checks precede JSON parsing" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let headers: Vec<Header> = [header("Content-Type", "text/plain")]
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: headers, body: BROKEN))?, 415, -32600)?
+        let partial: Vec<Header> = [header("Content-Type", "application/json"), header("Accept", "application/json")]
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: partial, body: BROKEN))?, 406, -32600)?
+        let wrong = media()
+        wrong.push(header("MCP-Protocol-Version", "2025-11-25"))
+        wrong.push(header("Mcp-Session-Id", "absent"))
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: wrong, body: BROKEN))?, 400, -32022)?
+        let ended = media()
+        ended.push(header("Mcp-Session-Id", "absent"))
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: ended, body: BROKEN))?, 404, -32600)?
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: media(), body: BROKEN))?, 200, -32700)?
+        let list = r#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, peer_is_loopback: true, headers: media(), body: list))?, 400, -32600)?
+    }
+}
+
+test "22 A26 only an authenticated unknown stateless notification skips method and media checks" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let request = Request {
+            peer_is_loopback: true, body: UNKNOWN_NOTICE, method: "PATCH", headers: [header("mcp-protocol-version", PROTOCOL)],
+        }
+        auth_failure(reply(sample(mut endpoint, mut keys, "", request.clone()))?, true)
+        let ignored = reply(sample(mut endpoint, mut keys, auth, request.clone()))?
+        assert ignored.status == 202 && ignored.body.is_empty()
+        for invalid in [BROKEN, r#"{"method":"unknown"}"#, r#"{"jsonrpc":"2.0","method":"unknown","id":1}"#,
+                        r#"{"jsonrpc":"2.0","method":"tools/list"}"#] {
+            let other = Request { body: invalid.clone(), ..request.clone() }
+            assert reply(sample(mut endpoint, mut keys, auth, move other))?.status == 405
+        }
+    }
+}

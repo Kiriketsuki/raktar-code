@@ -1,0 +1,82 @@
+namespace raktar_tools
+
+priv fn model_data() -> Snapshot {
+    let data = snapshot()
+    data.threads[0].record.model = "m15"
+    data.threads[0].record.permission_mode = .RoutineActions
+    data.providers[0].models.clear()
+    data.providers[0].name = .Some("Atelier-Café")
+    for i in 1..=20 {
+        let name = if i <= 10 { "Part Film $i" } else { "M$i" }
+        data.providers[0].models.push(raktar_messages.ModelEntry { id: "m$i", name })
+    }
+    data
+}
+
+test "22 A29 search removes provider words and pins the fifteenth model in an unfiltered list" {
+    let data = model_data()
+    for term in ["", "local", "CAFÉ", "atelier", "atel", "acp"] {
+        let result = read_value(.Models(term.clone()), data)?
+        assert result.len() == 5 && result.get("permission_mode")?.as_str() == .Some("ask_first")
+        assert result.get("own_provider")?.as_str() == .Some("local") && result.get("own_model")?.as_str() == .Some("m15")
+        let row = result.get("providers")?.at(0)?
+        assert row.get("not_shown")?.as_u64() == .Some(11)
+        let shown = row.get("models")?
+        assert shown.len() == 9 && shown.at(8)?.get("id")?.as_str() == .Some("m15")
+        assert shown.at(8)?.get_view("label") is .None
+        assert shown.at(0)?.get("label")?.as_str() == .Some("Part Film 1")
+        assert row.get_view("permission_modes") is .None
+    }
+}
+
+test "22 A34 search counts only matches and retains a provider fragment shared with a model" {
+    let data = model_data()
+    let accent = std.text.from_scalar(0x301)
+    let rows = read_value(.Models("cafe$accent FILM"), data)?.get("providers")?
+    assert rows.at(0)?.get("not_shown")?.as_u64() == .Some(2)
+    assert rows.at(0)?.get("models")?.len() == 8
+    data.providers[0].models[6].name = "Atelier façade"
+    for query in ["Atel", "ATEL façade", "fac", "facade"] {
+        let page = read_value(.Models(query.clone()), data)?.get("providers")?.at(0)?
+        if query == "facade" {
+            assert page.get("models")?.len() == 0
+        } else {
+            assert page.get("models")?.len() == 1
+            assert page.get("models")?.at(0)?.get("id")?.as_str() == .Some("m7")
+        }
+        assert page.get_view("not_shown") is .None
+    }
+    let word = read_value(.Models("atelier"), data)?.get("providers")?.at(0)?
+    assert word.get("models")?.len() == 9
+}
+
+test "22 B60 disabled constraints take precedence and provider order stays stable" {
+    let data = model_data()
+    data.providers[0].enabled = false
+    data.providers[0].found = false
+    data.providers[0].status = .Error
+    data.providers[0].sign_in = .Unauthenticated
+    let other = data.providers[0].clone()
+    other.provider = "second"
+    other.enabled = true
+    other.name = .None
+    data.providers.push(other)
+    let providers = read_value(.Models("nothing"), data)?.get("providers")?
+    assert providers.len() == 2 && providers.at(0)?.get("provider")?.as_str() == .Some("local")
+    let disabled = providers.at(0)?.get("constraints")?
+    assert disabled.len() == 1 && disabled.encode().contains("disabled")
+    assert providers.at(1)?.get("constraints")?.len() == 3
+    assert providers.at(1)?.get_view("name") is .None && providers.at(1)?.get_view("not_shown") is .None
+}
+
+test "22 B56 and B65 normalize combining order Hangul and case before search" {
+    let acute = std.text.from_scalar(0x301)
+    let dot = std.text.from_scalar(0x323)
+    assert folded_nfd("Á$dot") == folded_nfd("a$dot$acute")
+    assert folded_nfc("Á$dot") == folded_nfc("a$dot$acute")
+    assert folded_nfd("é").contains("e") && !folded_nfc("é").contains("e")
+    assert folded_nfd("한") == "한" && folded_nfc("한") == "한"
+    assert folded_nfc("Straße") == folded_nfc("STRASSE")
+    assert folded_nfc("ﬄ") == "ffl"
+    assert folded_nfd("Résumé") == folded_nfd("RE${acute}SUME$acute")
+}

@@ -1,0 +1,42 @@
+namespace raktar_tool_keys
+
+test "22 B21 the filter detects credentials across environments without renewing them" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        let first = issue(mut store)?
+        let second = store.issue_or_reuse("elsewhere", "other", PROVIDER, at(1))?.credential_id
+        let a = request_secret(mut store, first, at(2))?
+        defer std.text.zeroize(mut a)
+        let b = request_secret(mut store, second, at(2))?
+        defer std.text.zeroize(mut b)
+        let screen = store.credential_filter()
+        let text = "prefix${b}suffix"
+        defer std.text.zeroize(mut text)
+        if !screen.detects(a) || !screen.detects(text) { fail FixtureError.NoSecret }
+        assert !screen.detects("unrelated") && !screen.detects(first)
+        assert store.record(first, at(5)) is .Some(record) && record.last_live == at(0)
+        assert store.record(second, at(5)) is .Some(record) && record.last_live == at(1)
+        assert store.expire_idle(at(DAY + 1)) == 2
+        if !store.credential_filter().detects(a) { fail FixtureError.NoSecret }
+        store.discard_all()
+        if store.credential_filter().detects(b) || !screen.detects(b) { fail FixtureError.NoSecret }
+    }
+}
+
+test "22 B21 repeated worker release leaves no digest history in the store" {
+    provide { std.sys.Random.Live } {
+        let store = CredentialStore.new()
+        defer store.close()
+        for i in 0..512 {
+            let now = at(i.to_i64())
+            let id = store.issue_or_reuse(ENV, THREAD, PROVIDER, now, .Worker("worker"))?.credential_id
+            let value = request_secret(mut store, id, now)?
+            defer std.text.zeroize(mut value)
+            let screen = store.credential_filter()
+            if !screen.detects(value) { fail FixtureError.NoSecret }
+            assert store.release_worker(THREAD, id, "worker")
+            if store.credential_filter().detects(value) || !screen.detects(value) { fail FixtureError.NoSecret }
+        }
+    }
+}

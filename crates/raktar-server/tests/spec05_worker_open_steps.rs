@@ -8,9 +8,11 @@ mod provider_worker_support;
 mod turn_support;
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::TempHome;
+use common::process::{kill_matching_process, wait_process_gone};
 use conversation_support::{
     PROJECT_ID, RunningServer, THREAD_ID, count_log_line, log_lines, thread_projection,
 };
@@ -27,15 +29,12 @@ use raktar_core::{
 use raktar_messages::{
     ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
-use raktar_server::command_task::{CommandSystem, CreateThreadInput, ThreadCreateOutcome};
-use raktar_server::follow_up_task::FollowUpConfig;
-use raktar_server::identity::load_or_create_environment_identity;
+use raktar_server::command_task::{CreateThreadInput, ThreadCreateOutcome};
 use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
-use raktar_server::state_home;
-use raktar_store::Store;
 
 const THREAD_A: &str = "thread-reopen-a";
 const THREAD_B: &str = "thread-reopen-b";
+const THREAD_RESUME_EXIT: &str = "thread-resume-exit";
 const MODEL_ALPHA_ARG: &str = "model-a=Alpha";
 const MODEL_ALPHA_ID: &str = "model-a";
 const DEFAULT_MODEL: &str = "default";
@@ -49,10 +48,13 @@ const OUTCOME_ALLOW_ONCE: &str = "allow-once";
 const OUTCOME_REJECT_ONCE: &str = "reject-once";
 const WARNING_STATUS: &str = "warning";
 const PROTOCOL_VERSION_2_TAG: &str = "protocol-version-2";
+const CONVERSATION_RESUME_FAILED_TAG: &str = "conversation-resume-failed";
 const SINGLE_ROW_COUNT: usize = 1;
 const ROUND_ONE_PID_COUNT: usize = 2;
 const ROUND_TWO_PID_COUNT: usize = 3;
 const ROUND_TWO_LOAD_COUNT: usize = 2;
+const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
+const PIPE_EOF_SETTLE_DELAY: Duration = Duration::from_millis(100);
 
 fn home_file(home: &TempHome, name: &str) -> String {
     home.path.join(name).to_string_lossy().into_owned()
@@ -65,11 +67,34 @@ fn read_trimmed(path: &str) -> String {
         .to_string()
 }
 
-fn assert_base_capabilities(report: &raktar_provider_acp::CapabilityReport) {
+fn assert_worker_capabilities(
+    report: &raktar_provider_acp::CapabilityReport,
+    expect_agent_flags: bool,
+) {
     assert!(report.turns.interrupt);
     assert!(report.approvals.command);
     assert!(report.policy.permission_policy_enforced_at_client_boundary);
     assert!(!report.sessions.many_conversations_per_worker);
+    assert!(report.tools.mcp_tools);
+    assert_eq!(report.sessions.model_switch, expect_agent_flags);
+    assert_eq!(report.conversations.snapshot_read, expect_agent_flags);
+    assert_eq!(report.checkpoints.agent_reads_snapshot, expect_agent_flags);
+    assert_eq!(report.conversations.fork, expect_agent_flags);
+}
+
+fn assert_projected_capabilities(
+    report: &raktar_messages::CapabilityReport,
+    expect_agent_flags: bool,
+) {
+    assert!(report.turns.interrupt);
+    assert!(report.approvals.command);
+    assert!(report.policy.permission_policy_enforced_at_client_boundary);
+    assert!(!report.sessions.many_conversations_per_worker);
+    assert!(report.tools.mcp_tools);
+    assert_eq!(report.sessions.model_switch, expect_agent_flags);
+    assert_eq!(report.conversations.snapshot_read, expect_agent_flags);
+    assert_eq!(report.checkpoints.agent_reads_snapshot, expect_agent_flags);
+    assert_eq!(report.conversations.fork, expect_agent_flags);
 }
 
 async fn run_capability_case(
@@ -87,23 +112,17 @@ async fn run_capability_case(
         agent_settings(&fake_agent_path(), &args(agent_args)),
     )
     .await;
-    let mut request = turn_request(
-        thread_id,
-        &rig.workspace,
-        PermissionMode::AskFirst,
-        WorkStyle::Normal,
-    );
-    request.model = model.to_string();
-    let (status, error, _) = provider_worker_support::simple_turn(&rig, request).await;
-    assert_eq!(status, ProviderTurnStatus::Completed);
-    assert!(error.is_none());
+    turn_support::seed_ready_with_model(&rig, PROJECT_ID, thread_id, model).await;
+    run_completed_turn(&rig, "cmd-send-cap", thread_id, "msg-cap").await;
     let snapshot = rig.workers.snapshot();
     assert_eq!(snapshot.workers.len(), SINGLE_ROW_COUNT);
-    let report = &snapshot.workers[0].capability_report;
-    assert_base_capabilities(report);
-    assert_eq!(report.sessions.model_switch, expect_agent_flags);
-    assert_eq!(report.conversations.snapshot_read, expect_agent_flags);
-    assert_eq!(report.checkpoints.agent_reads_snapshot, expect_agent_flags);
+    assert_worker_capabilities(&snapshot.workers[0].capability_report, expect_agent_flags);
+    let projected = turn_support::projection_of(&rig, thread_id)
+        .await
+        .expect("projection")
+        .capability_report
+        .expect("projected capability report");
+    assert_projected_capabilities(&projected, expect_agent_flags);
     stop_rig(rig).await;
 }
 
@@ -121,6 +140,7 @@ async fn spec05_a2_b3_b5_worker_capability_report_holds_base_and_agent_values() 
             "--models",
             MODEL_ALPHA_ARG,
             "--load-session",
+            "--fork-session",
         ],
         true,
     )
@@ -136,19 +156,57 @@ async fn spec05_a2_b3_b5_worker_capability_report_holds_base_and_agent_values() 
     .await;
 }
 
-async fn open_rig_in_home(home: TempHome, workspace: &Path) -> WorkerRig {
-    let identity = load_or_create_environment_identity(&home.path).expect("identity");
-    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
-    let mut system =
-        CommandSystem::start_with_follow_up(store, identity, FollowUpConfig::default())
-            .expect("command system");
-    let workers = system.start_provider_workers(fast_config());
-    WorkerRig {
-        home,
-        system,
-        workers,
-        workspace: workspace.to_path_buf(),
+struct AgentPidGuard {
+    program_name: String,
+    home_marker: String,
+    pid_log: PathBuf,
+}
+
+impl AgentPidGuard {
+    fn new(home: &Path, pid_log: &Path) -> Self {
+        let program_name = fake_agent_path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("fake agent file name")
+            .to_string();
+        Self {
+            program_name,
+            home_marker: home.to_string_lossy().into_owned(),
+            pid_log: pid_log.to_path_buf(),
+        }
     }
+
+    fn kill_and_wait(&self, pid: u32) {
+        kill_matching_process(pid, &self.program_name, &self.home_marker);
+        assert!(
+            wait_process_gone(pid, PROCESS_EXIT_TIMEOUT),
+            "agent process {pid} stayed alive"
+        );
+    }
+}
+
+impl Drop for AgentPidGuard {
+    fn drop(&mut self) {
+        if let Ok(text) = std::fs::read_to_string(&self.pid_log) {
+            for line in text.lines() {
+                if let Ok(pid) = line.trim().parse::<u32>() {
+                    kill_matching_process(pid, &self.program_name, &self.home_marker);
+                }
+            }
+        }
+    }
+}
+
+async fn kill_logged_pids_and_wait(guard: &AgentPidGuard, pid_log: &Path, expected: usize) {
+    let lines = log_lines(pid_log);
+    assert_eq!(lines.len(), expected);
+    assert_distinct_pids(&lines);
+    for line in lines {
+        let pid = line.parse::<u32>().expect("parse agent pid");
+        guard.kill_and_wait(pid);
+    }
+    // Wait briefly so reader tasks observe EOF before the next turn starts.
+    tokio::time::sleep(PIPE_EOF_SETTLE_DELAY).await;
 }
 
 async fn create_second_thread(rig: &WorkerRig, thread_id: &str) {
@@ -226,6 +284,7 @@ async fn run_reopen_round_two(rig: &WorkerRig, pid_log: &Path, request_log: &Pat
     run_completed_turn(rig, "cmd-send-b2", THREAD_B, "msg-b2").await;
     let round_two_pids = log_lines(pid_log);
     assert_eq!(round_two_pids.len(), ROUND_TWO_PID_COUNT);
+    assert_distinct_pids(&round_two_pids);
     assert_eq!(
         count_log_line(request_log, SESSION_LOAD_LINE),
         ROUND_TWO_LOAD_COUNT
@@ -264,6 +323,7 @@ async fn spec05_a63_b10_b184_fallback_session_new_runs_at_most_once_per_agent_pr
     let run_counter = rig.home.path.join(RUN_COUNTER_FILE_NAME);
     let pid_log = rig.home.path.join(PID_LOG_FILE_NAME);
     let request_log = rig.home.path.join(REQUEST_LOG_FILE_NAME);
+    let guard = AgentPidGuard::new(&rig.home.path, &pid_log);
     let agent_args = reopen_agent_args(&run_counter, &pid_log, &request_log);
     save_agent(
         &rig,
@@ -274,15 +334,7 @@ async fn spec05_a63_b10_b184_fallback_session_new_runs_at_most_once_per_agent_pr
     turn_support::seed_ready(&rig, PROJECT_ID, THREAD_A).await;
     create_second_thread(&rig, THREAD_B).await;
     run_reopen_round_one(&rig, &pid_log, &request_log).await;
-    let WorkerRig {
-        home,
-        mut system,
-        workers,
-        workspace,
-    } = rig;
-    system.shutdown().await;
-    drop(workers);
-    let rig = open_rig_in_home(home, &workspace).await;
+    kill_logged_pids_and_wait(&guard, &pid_log, ROUND_ONE_PID_COUNT).await;
     run_reopen_round_two(&rig, &pid_log, &request_log).await;
     run_completed_turn(&rig, "cmd-send-a3", THREAD_A, "msg-a3").await;
     run_completed_turn(&rig, "cmd-send-b3", THREAD_B, "msg-b3").await;
@@ -291,6 +343,57 @@ async fn spec05_a63_b10_b184_fallback_session_new_runs_at_most_once_per_agent_pr
         count_log_line(&request_log, SESSION_NEW_LINE),
         ROUND_TWO_PID_COUNT
     );
+    drop(guard);
+    stop_rig(rig).await;
+}
+
+// Spec 05 A63 and B184: live worker exit during session/load reports resume failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spec05_a63_b184_live_worker_load_exit_reports_resume_failed() {
+    let rig = start_rig("spec05-live-load-exit", fast_config()).await;
+    let pid_log = rig.home.path.join(PID_LOG_FILE_NAME);
+    let pid_log_text = pid_log.to_string_lossy().into_owned();
+    let guard = AgentPidGuard::new(&rig.home.path, &pid_log);
+    let agent_args = args(&[
+        "--turn-script",
+        "end-turn",
+        "--load-session",
+        "--exit-on-load",
+        "--new-session-pid-log",
+        &pid_log_text,
+    ]);
+    save_agent(
+        &rig,
+        "cmd-agent-resume-exit",
+        agent_settings(&fake_agent_path(), &agent_args),
+    )
+    .await;
+    turn_support::seed_ready(&rig, PROJECT_ID, THREAD_RESUME_EXIT).await;
+    run_completed_turn(&rig, "cmd-resume-1", THREAD_RESUME_EXIT, "msg-resume-1").await;
+    kill_logged_pids_and_wait(&guard, &pid_log, SINGLE_ROW_COUNT).await;
+    let run_id = turn_support::send_run_id(
+        &rig.system.handle(),
+        "cmd-resume-2",
+        THREAD_RESUME_EXIT,
+        "msg-resume-2",
+        "Resume after agent exit",
+        DeliveryChoice::Automatic,
+    )
+    .await;
+    let projection =
+        turn_support::wait_run_status(&rig, THREAD_RESUME_EXIT, &run_id, THREAD_STATUS_FAILED)
+            .await;
+    let tags: Vec<Option<&str>> = projection
+        .items
+        .iter()
+        .filter(|item| {
+            item.item_type == ACTIVITY_ITEM_TYPE_ERROR
+                && item.run_id.as_deref() == Some(run_id.as_str())
+        })
+        .map(|item| turn_support::body_text(item, "tag"))
+        .collect();
+    assert_eq!(tags, vec![Some(CONVERSATION_RESUME_FAILED_TAG)]);
+    drop(guard);
     stop_rig(rig).await;
 }
 

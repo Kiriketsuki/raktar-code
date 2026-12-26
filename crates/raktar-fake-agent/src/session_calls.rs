@@ -126,6 +126,11 @@ pub(crate) async fn handle_set_mode(
 ) -> Result<()> {
     log_request(options, "session/set_mode");
     let count = SET_MODE_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    write_marker(
+        options.set_mode_arrived.as_deref(),
+        SET_CONFIG_ARRIVED_CONTENT,
+        "set mode marker write failed",
+    )?;
     if let Some(path) = options.set_mode_wait_for.clone()
         && count == 1
     {
@@ -168,6 +173,7 @@ pub(crate) async fn handle_load_session(
 ) -> Result<()> {
     log_request(options, "session/load");
     log_request(options, &format!("session/load id={}", request.session_id));
+    wait_for_session_call(options).await?;
     let count = next_load_count(options)?;
     crate::stderr_script::maybe_exit_with_stderr_file(
         options,
@@ -245,6 +251,7 @@ pub(crate) async fn handle_resume_session(
         options,
         &format!("session/resume id={}", request.session_id),
     );
+    wait_for_session_call(options).await?;
     crate::stderr_script::maybe_exit_with_stderr_file(
         options,
         options.stderr_on_load_file.as_deref(),
@@ -399,6 +406,11 @@ pub(crate) fn record_prompt_markers(options: &ScriptOptions) -> Result<()> {
 }
 
 pub(crate) async fn wait_for_handshake(options: &ScriptOptions) -> Result<()> {
+    write_marker(
+        options.handshake_arrived.as_deref(),
+        SET_CONFIG_ARRIVED_CONTENT,
+        "handshake marker write failed",
+    )?;
     if let Some(path) = &options.handshake_wait_for {
         wait_for_path(path).await?;
     }
@@ -408,7 +420,24 @@ pub(crate) async fn wait_for_handshake(options: &ScriptOptions) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn wait_for_session_call(options: &ScriptOptions) -> Result<()> {
+    write_marker(
+        options.session_call_arrived.as_deref(),
+        SET_CONFIG_ARRIVED_CONTENT,
+        "session call marker write failed",
+    )?;
+    if let Some(path) = &options.session_call_wait_for {
+        wait_for_path(path).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn wait_for_prompt(options: &ScriptOptions) -> Result<()> {
+    write_marker(
+        options.prompt_arrived.as_deref(),
+        SET_CONFIG_ARRIVED_CONTENT,
+        "prompt marker write failed",
+    )?;
     if let Some(path) = &options.prompt_wait_for {
         wait_for_path(path).await?;
     }

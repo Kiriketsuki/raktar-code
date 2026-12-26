@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 const PROJECT_ID: &str = "project-1";
 const THREAD_ID: &str = "thread-1";
 const PROCESS_POLL: Duration = Duration::from_millis(20);
+const PROJECTION_POLL: Duration = Duration::from_millis(10);
 const EMERGENCY_WAIT: Duration = Duration::from_secs(3);
 const FIRST_CLOCK_TIME: &str = "2027-01-01T00:00:00Z";
 const LATER_CLOCK_TIME: &str = "2027-01-01T00:01:00Z";
@@ -163,7 +164,7 @@ where
             tokio::time::Instant::now() < deadline,
             "timed out waiting for thread projection"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(PROJECTION_POLL).await;
     }
 }
 

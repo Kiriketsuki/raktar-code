@@ -109,8 +109,17 @@ mod unix_tests {
         }
     }
 
+    // Linux hosts must provide setsid. Other Unix hosts may skip this test.
+    fn setsid_program() -> Option<String> {
+        let resolved = try_resolve_program("setsid");
+        #[cfg(target_os = "linux")]
+        return Some(resolved.expect("setsid must be available on Linux"));
+        #[cfg(not(target_os = "linux"))]
+        resolved
+    }
+
     fn detached_child_agent(pid_file: &Path, tmp_file: &Path) -> Option<TestCommand> {
-        let setsid = quote_shell(&try_resolve_program("setsid")?);
+        let setsid = quote_shell(&setsid_program()?);
         let sh = quote_shell(&resolve_program("sh"));
         let sleep = quote_shell(&resolve_program("sleep"));
         let pid_quoted = quote_shell(&pid_file.to_string_lossy());
@@ -276,7 +285,7 @@ mod unix_tests {
         remove_file_if_present(&tmp_file);
         let _files = PidFileGuard::new(vec![pid_file.clone(), tmp_file.clone()]);
         let Some(command) = detached_child_agent(&pid_file, &tmp_file) else {
-            // Skip hosts that do not provide setsid on PATH.
+            // Non-Linux Unix hosts without setsid on PATH skip this test.
             return;
         };
         let mut host = spawn_host(host_config(HostConfig::default().exit_read_timeout_ms));

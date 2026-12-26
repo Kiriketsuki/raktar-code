@@ -47,9 +47,10 @@ const TAG_TRANSPORT_CLOSED: &str = "transport-closed";
 const CANCEL_WAIT_LIMIT: Duration = Duration::from_millis(150);
 // Allow operating system timer granularity below the requested wait.
 const CANCEL_WAIT_MIN: Duration = Duration::from_millis(130);
+const CANCEL_WAIT_UPPER_BOUND: Duration = Duration::from_secs(2);
 const CANCEL_EXIT_WAIT: Duration = Duration::from_secs(10);
-const STARTUP_CALL_TIMEOUT: Duration = Duration::from_millis(400);
-const STARTUP_CALL_DELAY: Duration = Duration::from_millis(250);
+const STARTUP_CALL_TIMEOUT: Duration = Duration::from_millis(1_000);
+const STARTUP_CALL_DELAY: Duration = Duration::from_millis(600);
 const SHORT_TIMEOUT: Duration = Duration::from_millis(60);
 const PROMPT_HOLD: Duration = Duration::from_millis(200);
 const TWO_MODES: [(&str, &str); 2] = [(MODE_CODE, "Code"), (MODE_PLAN, "Plan")];
@@ -372,9 +373,10 @@ fn spec05_a8_e8_cancelled_without_stop_waits_for_limit() {
     });
     assert_eq!(end.status, TurnStatus::Cancelled);
     assert!(end.error_item.is_none());
+    assert!(elapsed >= CANCEL_WAIT_MIN, "ended early after {elapsed:?}");
     assert!(
-        elapsed >= CANCEL_WAIT_MIN,
-        "cancelled wait ended early after {elapsed:?}"
+        elapsed < CANCEL_WAIT_UPPER_BOUND,
+        "ended late after {elapsed:?}"
     );
 }
 

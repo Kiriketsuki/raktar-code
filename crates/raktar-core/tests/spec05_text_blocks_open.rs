@@ -90,4 +90,5 @@ fn spec05_a43_b135_bold_only_then_list_item_ends_no_block() {
 // Spec 05 A43 and B135. A heading after a bold only line ends no block.
 fn spec05_a43_b135_bold_only_then_heading_ends_no_block() {
     check_marker_then_heading("**Plan**\n", "## Detail\n");
+    check_marker_then_heading("**Plan**:\n", "## Detail\n");
 }

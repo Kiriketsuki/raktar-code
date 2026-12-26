@@ -1,5 +1,7 @@
 //! Extra turn scripts and version 2 handshake helper for tests.
 
+use std::time::Duration;
+
 use agent_client_protocol::v1::schema::{
     Content, ContentBlock, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown, PlanUpdate,
     PlanUpdateContent, PromptResponse, SessionUpdate, StopReason, TextContent, ToolCall,
@@ -28,6 +30,7 @@ const HELD_TOOL_TITLE: &str = "Tool while text is held";
 const HELD_TOOL_OUTPUT: &str = "Tool output while text is held.";
 const THOUGHT_FIRST_BLOCK: &str = "First thought.\n\n";
 const THOUGHT_SECOND_BLOCK: &str = "Second thought.\n\nTail thought";
+const CANCELLED_EXIT_DELAY: Duration = Duration::from_millis(200);
 
 pub(crate) async fn maybe_handle_version_2_initialize(
     dispatch: Dispatch<UntypedMessage, UntypedMessage>,
@@ -118,5 +121,16 @@ pub(crate) fn handle_stream_two_thought_blocks(
             wait_for_path(&path).await?;
         }
         responder.respond(PromptResponse::new(StopReason::EndTurn))
+    })
+}
+
+pub(crate) fn handle_cancelled_then_exit(
+    responder: Responder<PromptResponse>,
+    cx: ConnectionTo<Client>,
+) -> Result<()> {
+    responder.respond(PromptResponse::new(StopReason::Cancelled))?;
+    cx.spawn(async move {
+        tokio::time::sleep(CANCELLED_EXIT_DELAY).await;
+        std::process::exit(0);
     })
 }

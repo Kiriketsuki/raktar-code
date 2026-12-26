@@ -1,7 +1,9 @@
 mod common;
 mod provider_worker_support;
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::process::{kill_matching_process, process_alive, wait_process_gone};
@@ -11,11 +13,14 @@ use provider_worker_support::{
     wait_turn_end,
 };
 use raktar_messages::{PermissionMode, TurnStopReply, TurnStopRequest, WorkStyle};
-use raktar_provider_acp::SESSION_CLOSE_TIMEOUT;
+use raktar_provider_acp::{AcpOptions, SESSION_CLOSE_TIMEOUT};
 use raktar_server::provider_worker::{
-    ORDERLY_CLOSE_TIMEOUT, ProviderTurnStatus, ProviderWorkerConfig,
+    ORDERLY_CLOSE_TIMEOUT, ProviderEvent, ProviderTurnStatus, ProviderWorkerConfig,
 };
+use serde_json::Value;
+use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::timeout;
+use tracing_subscriber::fmt::MakeWriter;
 
 const AGENT_PID_FILE: &str = "agent.pid";
 const CHILD_PID_FILE: &str = "child.pid";
@@ -26,9 +31,11 @@ const CLOSE_REPLIED_FILE: &str = "close.replied";
 const DISCONNECT_MARKER_FILE: &str = "disconnect.eof";
 const SESSION_CLOSE_METHOD: &str = "session/close";
 const STOP_TIMEOUT_TAG: &str = "stop-timeout";
+const CLOSE_SESSION_FAILED_EVENT: &str = "provider_worker_close_session_failed";
 const EXPECTED_ORDERLY_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_STOP_TIMEOUT: Duration = Duration::from_millis(150);
-const SHORT_CLOSE_TIMEOUT: Duration = Duration::from_millis(150);
+const SHORT_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
+const SHORT_CLOSE_LOWER_BOUND: Duration = Duration::from_millis(200);
 const SHORT_CLOSE_UPPER_BOUND: Duration = Duration::from_secs(5);
 const B107_CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
 const B107_STOP_GRACE_MS: u64 = 500;
@@ -38,6 +45,112 @@ const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const WORKING_CHUNK: &str = "Working.";
 const RELEASE_BYTES: &[u8] = b"go";
+
+static CAPTURED_LOGS: Mutex<String> = Mutex::new(String::new());
+static LOG_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct CaptureWriter;
+
+impl<'a> MakeWriter<'a> for CaptureWriter {
+    type Writer = CaptureWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        CaptureWriter
+    }
+}
+
+impl io::Write for CaptureWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        logs_mut().push_str(&String::from_utf8_lossy(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logs_mut() -> MutexGuard<'static, String> {
+    match CAPTURED_LOGS.lock() {
+        Ok(logs) => logs,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+async fn lock_log_capture() -> tokio::sync::MutexGuard<'static, ()> {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CaptureWriter)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("the log capture subscriber must install");
+    });
+    LOG_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+fn single_worker_id(rig: &WorkerRig) -> String {
+    let workers = rig.workers.snapshot().workers;
+    assert_eq!(workers.len(), 1, "expected one provider worker record");
+    workers[0].id.clone()
+}
+
+fn assert_no_close_session_failed(worker_id: &str) {
+    let unexpected: Vec<String> = logs_mut()
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .is_some_and(|entry| {
+                    entry["event"] == CLOSE_SESSION_FAILED_EVENT && entry["worker_id"] == worker_id
+                })
+        })
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "unexpected {CLOSE_SESSION_FAILED_EVENT} events: {unexpected:?}"
+    );
+}
+
+fn assert_turn_still_running(
+    rig: &WorkerRig,
+    events: &mut broadcast::Receiver<ProviderEvent>,
+    turn_id: &str,
+) {
+    let snapshot = rig.workers.snapshot();
+    let turn = snapshot
+        .turns
+        .iter()
+        .find(|record| record.id == turn_id)
+        .expect("turn must stay in snapshot after stop timeout");
+    assert_eq!(turn.status, ProviderTurnStatus::Running);
+    assert!(
+        turn.completed_at.is_none(),
+        "turn must not have completed_at"
+    );
+    loop {
+        match events.try_recv() {
+            Ok(ProviderEvent::TurnEnded {
+                turn_id: ended_id, ..
+            }) => assert_ne!(ended_id, turn_id, "turn must not emit TurnEnded"),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Closed) => panic!("provider event channel closed"),
+        }
+    }
+}
 
 struct FakeAgentCleanupGuard {
     program_name: String,
@@ -96,34 +209,32 @@ fn read_pid(path: &Path) -> Option<u32> {
         .and_then(|text| text.trim().parse::<u32>().ok())
 }
 
-async fn wait_pid_file(path: &Path, limit: Duration) -> u32 {
+async fn wait_until<T>(
+    limit: Duration,
+    label: &str,
+    path: &Path,
+    mut check: impl FnMut() -> Option<T>,
+) -> T {
     let deadline = Instant::now() + limit;
     loop {
-        if let Some(pid) = read_pid(path) {
-            return pid;
+        if let Some(value) = check() {
+            return value;
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for pid file {}",
+            "timed out waiting for {label} {}",
             path.display()
         );
         tokio::time::sleep(FILE_POLL_INTERVAL).await;
     }
 }
 
+async fn wait_pid_file(path: &Path, limit: Duration) -> u32 {
+    wait_until(limit, "pid file", path, || read_pid(path)).await
+}
+
 async fn wait_file_exists(path: &Path, limit: Duration) {
-    let deadline = Instant::now() + limit;
-    loop {
-        if path.is_file() {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for marker file {}",
-            path.display()
-        );
-        tokio::time::sleep(FILE_POLL_INTERVAL).await;
-    }
+    wait_until(limit, "marker file", path, || path.is_file().then_some(())).await;
 }
 
 fn assert_process_gone(pid: u32, context: &str) {
@@ -168,75 +279,58 @@ async fn run_completed_turn(rig: &WorkerRig, thread_id: &str) {
     assert!(error.is_none());
 }
 
-async fn save_b101_agent(rig: &WorkerRig, agent_pid_file: &Path, child_pid_file: &Path) {
-    let agent_text = path_text(agent_pid_file);
-    let child_text = path_text(child_pid_file);
-    let agent_args = args(&[
-        "--turn-script",
-        "wait-cancel",
-        "--ignore-cancel",
-        "--pid-file",
-        &agent_text,
-        "--child-pid-file",
-        &child_text,
-    ]);
+async fn save_fake_agent(
+    rig: &WorkerRig,
+    command_id: &str,
+    flags: &[&str],
+    pairs: &[(&str, String)],
+) {
+    let mut raw = Vec::with_capacity(flags.len() + pairs.len() * 2);
+    raw.extend(flags.iter().copied());
+    for (flag, value) in pairs {
+        raw.extend([*flag, value.as_str()]);
+    }
     save_agent(
         rig,
-        "cmd-b101",
-        agent_settings(&fake_agent_path(), &agent_args),
+        command_id,
+        agent_settings(&fake_agent_path(), &args(&raw)),
     )
     .await;
+}
+
+async fn save_b101_agent(rig: &WorkerRig, agent_pid_file: &Path, child_pid_file: &Path) {
+    let pairs = [
+        ("--turn-script", "wait-cancel".to_string()),
+        ("--pid-file", path_text(agent_pid_file)),
+        ("--child-pid-file", path_text(child_pid_file)),
+    ];
+    save_fake_agent(rig, "cmd-b101", &["--ignore-cancel"], &pairs).await;
 }
 
 async fn save_b105_agent(rig: &WorkerRig, agent_pid_file: &Path, arrived: &Path, wait_for: &Path) {
-    let agent_text = path_text(agent_pid_file);
-    let arrived_text = path_text(arrived);
-    let wait_text = path_text(wait_for);
-    let agent_args = args(&[
-        "--turn-script",
-        "end-turn",
-        "--close-session",
-        "--close-arrived-file",
-        &arrived_text,
-        "--close-wait-for",
-        &wait_text,
-        "--pid-file",
-        &agent_text,
-    ]);
-    save_agent(
-        rig,
-        "cmd-b105",
-        agent_settings(&fake_agent_path(), &agent_args),
-    )
-    .await;
+    let pairs = [
+        ("--turn-script", "end-turn".to_string()),
+        ("--close-arrived-file", path_text(arrived)),
+        ("--close-wait-for", path_text(wait_for)),
+        ("--pid-file", path_text(agent_pid_file)),
+    ];
+    save_fake_agent(rig, "cmd-b105", &["--close-session"], &pairs).await;
 }
 
 async fn save_b107_agent(rig: &WorkerRig, markers: &B107Markers) {
-    let agent_text = path_text(&markers.agent_pid_file);
-    let arrived_text = path_text(&markers.arrived);
-    let release_text = path_text(&markers.release);
-    let replied_text = path_text(&markers.replied);
-    let eof_text = path_text(&markers.eof);
-    let agent_args = args(&[
-        "--turn-script",
-        "end-turn",
-        "--close-session",
-        "--close-arrived-file",
-        &arrived_text,
-        "--close-wait-for",
-        &release_text,
-        "--close-replied-file",
-        &replied_text,
-        "--disconnect-marker",
-        &eof_text,
-        "--ignore-stop",
-        "--pid-file",
-        &agent_text,
-    ]);
-    save_agent(
+    let pairs = [
+        ("--turn-script", "end-turn".to_string()),
+        ("--close-arrived-file", path_text(&markers.arrived)),
+        ("--close-wait-for", path_text(&markers.release)),
+        ("--close-replied-file", path_text(&markers.replied)),
+        ("--disconnect-marker", path_text(&markers.eof)),
+        ("--pid-file", path_text(&markers.agent_pid_file)),
+    ];
+    save_fake_agent(
         rig,
         "cmd-b107",
-        agent_settings(&fake_agent_path(), &agent_args),
+        &["--close-session", "--ignore-stop"],
+        &pairs,
     )
     .await;
 }
@@ -247,26 +341,13 @@ async fn save_b109_agent(
     child_pid_file: &Path,
     request_log: &Path,
 ) {
-    let agent_text = path_text(agent_pid_file);
-    let child_text = path_text(child_pid_file);
-    let log_text = path_text(request_log);
-    let agent_args = args(&[
-        "--turn-script",
-        "break-transport",
-        "--close-session",
-        "--request-log",
-        &log_text,
-        "--pid-file",
-        &agent_text,
-        "--child-pid-file",
-        &child_text,
-    ]);
-    save_agent(
-        rig,
-        "cmd-b109",
-        agent_settings(&fake_agent_path(), &agent_args),
-    )
-    .await;
+    let pairs = [
+        ("--turn-script", "break-transport".to_string()),
+        ("--request-log", path_text(request_log)),
+        ("--pid-file", path_text(agent_pid_file)),
+        ("--child-pid-file", path_text(child_pid_file)),
+    ];
+    save_fake_agent(rig, "cmd-b109", &["--close-session"], &pairs).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -301,13 +382,14 @@ async fn spec05_a27_b101_unconfirmed_stop_keeps_agent_and_child_alive() {
         .stop_turn(TurnStopRequest {
             thread_id: "thread-b101-open".to_string(),
             conversation_id,
-            turn_id,
+            turn_id: turn_id.clone(),
         })
         .await;
     match stop {
         TurnStopReply::Failed { error } => assert_eq!(error.tag, STOP_TIMEOUT_TAG),
         other => panic!("unconfirmed stop must time out: {other:?}"),
     }
+    assert_turn_still_running(&rig, &mut events, &turn_id);
     assert!(process_alive(agent_pid), "agent exited after stop timeout");
     assert!(process_alive(child_pid), "child exited after stop timeout");
     stop_rig(rig).await;
@@ -320,6 +402,14 @@ async fn spec05_a27_b101_unconfirmed_stop_keeps_agent_and_child_alive() {
 async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
     assert_eq!(ORDERLY_CLOSE_TIMEOUT, EXPECTED_ORDERLY_CLOSE_TIMEOUT);
     assert_eq!(SESSION_CLOSE_TIMEOUT, EXPECTED_ORDERLY_CLOSE_TIMEOUT);
+    assert_eq!(
+        ProviderWorkerConfig::default().close_session_timeout,
+        EXPECTED_ORDERLY_CLOSE_TIMEOUT
+    );
+    assert_eq!(
+        AcpOptions::default().close_session_timeout,
+        EXPECTED_ORDERLY_CLOSE_TIMEOUT
+    );
     let config = config_with_close_timeout(SHORT_CLOSE_TIMEOUT);
     let rig = start_rig("spec05-a28-b105", config).await;
     let agent_pid_file = rig.home.path.join(AGENT_PID_FILE);
@@ -337,6 +427,10 @@ async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
     let elapsed = close_started.elapsed();
     assert!(arrived.is_file(), "session/close was not sent");
     assert!(
+        elapsed >= SHORT_CLOSE_LOWER_BOUND,
+        "shutdown returned before the short close timeout: {elapsed:?}"
+    );
+    assert!(
         elapsed < SHORT_CLOSE_UPPER_BOUND,
         "shutdown waited past the short close timeout: {elapsed:?}"
     );
@@ -346,35 +440,28 @@ async fn spec05_a28_b105_orderly_close_timeout_and_short_timeout_sends_close() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 A28 and B106: orderly close skips session/close when the agent has exited.
 async fn spec05_a28_b106_orderly_close_skips_session_close_after_agent_exit() {
+    let _log_guard = lock_log_capture().await;
     let config = config_with_close_timeout(SHORT_CLOSE_TIMEOUT);
     let rig = start_rig("spec05-a28-b106", config).await;
     let agent_pid_file = rig.home.path.join(AGENT_PID_FILE);
     let request_log = rig.home.path.join(REQUEST_LOG_FILE);
-    let agent_text = path_text(&agent_pid_file);
-    let log_text = path_text(&request_log);
-    let agent_args = args(&[
-        "--turn-script",
-        "answer-then-exit",
-        "--close-session",
-        "--request-log",
-        &log_text,
-        "--pid-file",
-        &agent_text,
-    ]);
-    save_agent(
-        &rig,
-        "cmd-b106",
-        agent_settings(&fake_agent_path(), &agent_args),
-    )
-    .await;
+    let pairs = [
+        ("--turn-script", "answer-then-exit".to_string()),
+        ("--request-log", path_text(&request_log)),
+        ("--pid-file", path_text(&agent_pid_file)),
+    ];
+    save_fake_agent(&rig, "cmd-b106", &["--close-session"], &pairs).await;
     run_completed_turn(&rig, "thread-b106-open").await;
     let agent_pid = wait_pid_file(&agent_pid_file, FILE_WAIT_TIMEOUT).await;
     assert_process_gone(agent_pid, "b106-agent-before-close");
+    let worker_id = single_worker_id(&rig);
+    logs_mut().clear();
     let WorkerRig {
         home, mut system, ..
     } = rig;
     let _guard = FakeAgentCleanupGuard::new(&home.path, vec![agent_pid_file]);
     system.shutdown().await;
+    assert_no_close_session_failed(&worker_id);
     assert!(
         !has_session_close(&request_log),
         "session/close must be skipped after the agent exits"
@@ -421,26 +508,13 @@ async fn spec05_a28_b107_skip_close_session_closes_stdin() {
     let agent_pid_file = rig.home.path.join(AGENT_PID_FILE);
     let request_log = rig.home.path.join(REQUEST_LOG_FILE);
     let eof = rig.home.path.join(DISCONNECT_MARKER_FILE);
-    let agent_text = path_text(&agent_pid_file);
-    let log_text = path_text(&request_log);
-    let eof_text = path_text(&eof);
-    let agent_args = args(&[
-        "--turn-script",
-        "end-turn",
-        "--disconnect-marker",
-        &eof_text,
-        "--ignore-stop",
-        "--request-log",
-        &log_text,
-        "--pid-file",
-        &agent_text,
-    ]);
-    save_agent(
-        &rig,
-        "cmd-b107-skip",
-        agent_settings(&fake_agent_path(), &agent_args),
-    )
-    .await;
+    let pairs = [
+        ("--turn-script", "end-turn".to_string()),
+        ("--disconnect-marker", path_text(&eof)),
+        ("--request-log", path_text(&request_log)),
+        ("--pid-file", path_text(&agent_pid_file)),
+    ];
+    save_fake_agent(&rig, "cmd-b107-skip", &["--ignore-stop"], &pairs).await;
     run_completed_turn(&rig, "thread-b107-skip").await;
     let agent_pid = wait_pid_file(&agent_pid_file, FILE_WAIT_TIMEOUT).await;
     let WorkerRig {
@@ -459,6 +533,7 @@ async fn spec05_a28_b107_skip_close_session_closes_stdin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 // Spec 05 A28 and B109: broken transport sends no session/close and ends agent and child.
 async fn spec05_a28_b109_broken_transport_skips_session_close_and_ends_tree() {
+    let _log_guard = lock_log_capture().await;
     let rig = start_rig("spec05-a28-b109", fast_config()).await;
     let agent_pid_file = rig.home.path.join(AGENT_PID_FILE);
     let child_pid_file = rig.home.path.join(CHILD_PID_FILE);
@@ -468,6 +543,7 @@ async fn spec05_a28_b109_broken_transport_skips_session_close_and_ends_tree() {
         vec![child_pid_file.clone(), agent_pid_file.clone()],
     );
     save_b109_agent(&rig, &agent_pid_file, &child_pid_file, &request_log).await;
+    logs_mut().clear();
     let mut events = rig.workers.subscribe();
     let request = turn_request(
         "thread-b109-open",
@@ -479,6 +555,7 @@ async fn spec05_a28_b109_broken_transport_skips_session_close_and_ends_tree() {
     let (status, error, _) = wait_turn_end(&mut events, &turn_id).await;
     assert_eq!(status, ProviderTurnStatus::Failed);
     assert!(error.is_some(), "broken transport must report an error");
+    let worker_id = single_worker_id(&rig);
     let agent_pid = wait_pid_file(&agent_pid_file, FILE_WAIT_TIMEOUT).await;
     let child_pid = wait_pid_file(&child_pid_file, FILE_WAIT_TIMEOUT).await;
     assert_process_gone(agent_pid, "b109-agent");
@@ -488,4 +565,5 @@ async fn spec05_a28_b109_broken_transport_skips_session_close_and_ends_tree() {
         "session/close must not be sent after a broken transport"
     );
     stop_rig(rig).await;
+    assert_no_close_session_failed(&worker_id);
 }

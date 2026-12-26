@@ -356,8 +356,8 @@ fn spec12_a11_pending_approval_wait_ends_failed_on_transport_close() {
 }
 
 #[test]
-// Spec 12 A11, B22: orderly close cancels a waiting approval cleanly.
-fn spec12_a11_pending_approval_wait_cancels_on_close_active_turn() {
+// Driver close_active_turn cancels a waiting approval (not server orderly stop).
+fn spec12_driver_close_active_turn_cancels_pending_approval() {
     let (outcome_tx, outcome_rx) = oneshot::channel();
     let mode = PeerAfterPermission::RecordOutcomeThenDrain { outcome_tx };
     let (cancel_error, answer_error, outcome) = run_raw_scenario(

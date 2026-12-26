@@ -1,0 +1,78 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct FenceInfo {
+    pub language: str,
+    pub title: Option<str> = .None,
+}
+
+priv fn filename_token(token: str) -> bool {
+    if token.starts_with("/") || !token.contains(".") || !filename(token) { return false }
+    for c in token.chars() {
+        if !std.text.is_alphanumeric(c) && c != '_' && c != '@' && c != '.' && c != '/' && c != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn word_end(line: str, start: u64) -> u64 {
+    let i = start
+    while i < line.len() {
+        let part = std.text.decode_char(line, i)
+        if std.text.is_whitespace(part.c) { break }
+        i += part.len
+    }
+    i
+}
+
+priv fn title_start(token: str) -> Option<u64> {
+    let lower = std.text.lower(token)
+    for prefix in ["title=", "file=", "filename="] {
+        if lower.starts_with(prefix) { return .Some(prefix.len()) }
+    }
+    .None
+}
+
+pub fn fence_info(info: str) -> FenceInfo {
+    let line = raktar_messages.trim_text(info)
+    if line.is_empty() { return FenceInfo { language: "text" } }
+    let i = word_end(line, 0)
+    let result = FenceInfo { language: line[0..i].clone() }
+    while i < line.len() {
+        let part = std.text.decode_char(line, i)
+        if std.text.is_whitespace(part.c) {
+            i += part.len
+            continue
+        }
+        let start = i
+        i = word_end(line, start)
+        let token = line[start..i].clone()
+        if title_start(token) is .Some(prefix) {
+            let value = start + prefix
+            if value >= i { continue }
+            let quote = line.byte(value)
+            let name = line[value..i].clone()
+            if quote == '"' || quote == 39 {
+                i = value + 1
+                while i < line.len() && line.byte(i) != quote { i += 1 }
+                if i == line.len() { break }
+                name = raktar_messages.trim_text(line[value + 1..i])
+                i += 1
+            }
+            if !name.is_empty() {
+                result.title = .Some(name)
+                return result
+            }
+        } else if result.title is .None && filename_token(token) {
+            result.title = .Some(token)
+        }
+    }
+    result
+}
+
+pub fn code_to_copy(body: str) -> str {
+    if body.ends_with("\r\n") { return body[0..body.len() - 2].clone() }
+    if body.ends_with("\n") || body.ends_with("\r") { return body[0..body.len() - 1].clone() }
+    body.clone()
+}

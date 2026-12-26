@@ -1,0 +1,119 @@
+namespace raktar_device
+
+priv layer FailUnprotect: SecureBackend needs { SecureBackend } {
+    fn unprotect(_directory: str, _purpose: ProtectedRecord, _sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        fail .ProtectionFailed
+    }
+    ..
+}
+
+priv layer InvalidEntryJson: SecureBackend needs { SecureBackend } {
+    fn unprotect(_directory: str, _purpose: ProtectedRecord, _sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let plain = std.bytes.Bytes.new()
+        plain.push_bytes("{")
+        plain
+    }
+    ..
+}
+
+priv fn check_unchanged_store(expected: EnvironmentStore, before: [u8])
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
+    assert file_equals(environment_path(), before)?
+    assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+    assert !std.sys.Fs.exists("/state/environments.bin.pending")?
+    let reopened = device().load_environments()?
+    assert reopened.status() is .Ready && reopened.entries == expected.entries
+}
+
+test "a stale ready save cannot drop a concurrent entry when only decryption fails" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let first = device().load_environments()?.put_entry(entry("a")?)?
+        let latest = device().load_environments()?.put_entry(entry("b")?)?
+        device().cache().save("b", "view")?
+        device().save_draft(draft("b"))?
+        device().save_unsent(composer("b", "unsent"))?
+        device().prepare_send(thread("b"), "first")?
+        device().save_unsent(composer("b", "newer"))?
+        let before = std.sys.Fs.read(environment_path())?
+        provide { FailUnprotect } {
+            assert (try first.save(first.entries)) is .Err(.Conflict)
+        }
+        check_unchanged_store(latest, before.view_of())?
+        assert latest.entries.len() == 2 && device().cache().load("b")? == .Some("view")
+        let book = device().load_drafts("b")
+        assert book.find("draft") == .Some(draft("b"))
+        assert book.send_text("same", "first") == .Some("unsent")
+        assert book.composer_text("same") == .Some("newer")
+    }
+}
+
+test "a stale empty save cannot replace a first entry when only decryption fails" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let empty = device().load_environments()?
+        let saved = removal_fixture()?
+        let before = std.sys.Fs.read(environment_path())?
+        provide { FailUnprotect } {
+            assert (try empty.save([entry("b")?])) is .Err(.Conflict)
+            assert (try empty.save([])) is .Err(.Conflict)
+        }
+        check_unchanged_store(saved, before.view_of())?
+        check_retry(saved)?
+    }
+}
+
+test "a ready save cannot repair unchanged bytes after a decryption failure" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let before = std.sys.Fs.read(environment_path())?
+        provide { FailUnprotect } {
+            assert (try saved.put_entry(entry("b")?)) is .Err(.Conflict)
+            assert (try saved.remove_environment("a")) is .Err(.Conflict)
+        }
+        check_unchanged_store(saved, before.view_of())?
+        check_retry(saved)?
+    }
+}
+
+test "a parse error on unchanged bytes cannot turn a ready save into a repair" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let before = std.sys.Fs.read(environment_path())?
+        provide { InvalidEntryJson } {
+            assert (try saved.set_pinned("a", true)) is .Err(.Conflict)
+        }
+        check_unchanged_store(saved, before.view_of())?
+        check_retry(saved)?
+    }
+}
+
+test "normal saves reject a missing revision or an unreadable file at the same path" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let empty = device().load_environments()?
+        let saved = empty.put_entry(entry("a")?)?
+        std.sys.Fs.remove(environment_path())?
+        assert (try saved.save(saved.entries)) is .Err(.Conflict)
+        assert (try saved.save([])) is .Err(.Conflict)
+        assert !std.sys.Fs.exists(environment_path())?
+        std.sys.Fs.make_dir_all(environment_path())?
+        assert (try empty.save([])) is .Err(.Conflict)
+        assert (try saved.save(saved.entries)) is .Err(.Conflict)
+        assert std.sys.Fs.list(environment_path())?.is_empty()
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+    }
+}
+
+test "each successful save returns the revision for the next change" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let first = device().load_environments()?.put_entry(entry("a")?)?
+        let second = first.put_entry(entry("b")?)?
+        let third = second.set_enabled("a", false)?
+        let latest = third.set_pinned("b", true)?
+        let before = std.sys.Fs.read(environment_path())?
+        assert !latest.entries[0].enabled && latest.entries[1].pinned
+        assert (try first.save(first.entries)) is .Err(.Conflict)
+        assert (try second.save(second.entries)) is .Err(.Conflict)
+        assert (try third.save(third.entries)) is .Err(.Conflict)
+        assert (try latest.save([entry("a")?])) is .Err(.RemovalRequired)
+        check_unchanged_store(latest, before.view_of())?
+    }
+}

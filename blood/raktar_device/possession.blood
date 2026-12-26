@@ -1,0 +1,72 @@
+namespace raktar_device
+
+priv const POSSESSION_FILE: str = "possession.bin"
+
+priv fn read_scalar(directory: str, data: [u8], mut key: [u8; 32])
+    needs { SecureBackend } fails { DeviceError } {
+    errdefer std.mem.volatile_zero_slice(mut key)
+    let bytes = match try SecureBackend.unprotect(directory, .Possession, data) {
+        .Ok(plain) => plain,
+        .Err(.ProtectionFailed) => fail .InvalidKey,
+        .Err(e) => fail e,
+    }
+    defer bytes.zeroize()
+    if bytes.len() != KEY_BYTES { fail .InvalidKey }
+    let scalar = bytes.view_of()
+    for i in 0..KEY_BYTES { key[i] = scalar[i] }
+    if (try raktar_crypto.public_jwk(key)) is .Err(_) { fail .InvalidKey }
+}
+
+priv fn load_or_create(store: DeviceStore, mut key: [u8; 32])
+    needs { std.sys.Fs, std.sys.Random, SecureBackend } fails { DeviceError } {
+    errdefer std.mem.volatile_zero_slice(mut key)
+    store.check_secure_storage()?
+    let lock = record_lock(store.directory, POSSESSION_FILE)?
+    defer std.sys.Fs.Lock.release(move lock)
+    if read_record(store.directory, POSSESSION_FILE)? is .Some(data) {
+        return read_scalar(store.directory, data.view_of(), mut key)?
+    }
+    if (try raktar_crypto.generate_key(mut key)) is .Err(_) { fail .EntropyFailed }
+    let protected = SecureBackend.protect(store.directory, .Possession, key)?
+    replace_record(store.directory, POSSESSION_FILE, protected.view_of())?
+}
+
+pub fn DeviceStore.public_jwk(store: DeviceStore) -> raktar_crypto.PublicJwk
+    needs { std.sys.Fs, std.sys.Random, SecureBackend } fails { DeviceError } {
+    let key: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut key)
+    load_or_create(store, mut key)?
+    let .Ok(public) = try raktar_crypto.public_jwk(key) else { fail .InvalidKey }
+    public
+}
+
+pub fn DeviceStore.jwk_thumbprint(store: DeviceStore) -> str
+    needs { std.sys.Fs, std.sys.Random, SecureBackend } fails { DeviceError } {
+    let public = store.public_jwk()?
+    let .Ok(print) = try raktar_crypto.jwk_thumbprint(public) else { fail .InvalidKey }
+    print
+}
+
+pub fn DeviceStore.sign_proof(
+    store: DeviceStore, target: raktar_crypto.ProofTarget, jti: str, iat: i64, credential: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Random, SecureBackend } fails { DeviceError } {
+    let key: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut key)
+    load_or_create(store, mut key)?
+    let .Ok(proof) = try raktar_crypto.sign_proof(key, target, jti, iat, credential) else { fail .InvalidProof }
+    proof
+}
+
+pub fn DeviceStore.fresh_proof(
+    store: DeviceStore, target: raktar_crypto.ProofTarget, iat: i64, credential: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Random, SecureBackend } fails { DeviceError } {
+    let key: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero_slice(mut key)
+    load_or_create(store, mut key)?
+    try {
+        raktar_crypto.fresh_proof(key, target, iat, credential)?
+    } catch {
+        std.os.Errno { .. } => fail .EntropyFailed,
+        _ => fail .InvalidProof,
+    }
+}

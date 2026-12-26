@@ -1,0 +1,45 @@
+namespace raktar_device
+
+pub const DEFAULT_WINDOW_WIDTH: i32 = 1100
+pub const DEFAULT_WINDOW_HEIGHT: i32 = 780
+pub const MIN_WINDOW_WIDTH: i32 = 400
+pub const MIN_WINDOW_HEIGHT: i32 = 360
+pub const PLACEMENT_SAVE_DELAY_MS: u64 = 500
+priv const MAX_LOGICAL_PIXELS: i32 = 1_000_000
+priv const EDGE_TOLERANCE: i32 = 1
+priv const PLACEMENT_FILE: str = "window-placement.json"
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct WindowPlacement {
+    pub x: i32, pub y: i32, pub width: i32, pub height: i32, pub maximized: bool,
+}
+
+@derive(Copy, Eq)
+pub enum PlacementResult { Missing, Invalid, Saved(WindowPlacement) }
+
+priv fn valid_bounds(p: WindowPlacement) -> bool {
+    p.x >= -MAX_LOGICAL_PIXELS && p.x <= MAX_LOGICAL_PIXELS &&
+        p.y >= -MAX_LOGICAL_PIXELS && p.y <= MAX_LOGICAL_PIXELS &&
+        p.width >= MIN_WINDOW_WIDTH && p.width <= MAX_LOGICAL_PIXELS &&
+        p.height >= MIN_WINDOW_HEIGHT && p.height <= MAX_LOGICAL_PIXELS
+}
+
+pub fn WindowPlacement.fits(p: WindowPlacement, display: WindowPlacement) -> bool {
+    if !valid_bounds(p) || !valid_bounds(display) { return false }
+    p.x >= display.x - EDGE_TOLERANCE && p.y >= display.y - EDGE_TOLERANCE &&
+        p.x + p.width <= display.x + display.width + EDGE_TOLERANCE &&
+        p.y + p.height <= display.y + display.height + EDGE_TOLERANCE
+}
+
+pub fn DeviceStore.load_placement(store: DeviceStore) -> PlacementResult needs { std.sys.Fs } {
+    let .Ok(record) = try load_record<WindowPlacement>(store, PLACEMENT_FILE) else { return .Invalid }
+    let .Some(p) = record else { return .Missing }
+    if valid_bounds(p) { .Saved(p) } else { .Invalid }
+}
+
+pub fn DeviceStore.save_placement(store: DeviceStore, p: WindowPlacement)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_bounds(p) { fail .InvalidRecord }
+    save_record(store, PLACEMENT_FILE, p)?
+}

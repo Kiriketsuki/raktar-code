@@ -1,0 +1,71 @@
+namespace raktar_view
+
+test "scope_loss_hides_all_open_files_and_rejects_in_flight_reads" {
+    let machine = test_environment("local")
+    let state = test_panel().preview(test_reference("src/a"), machine).state
+    let ready = state.receive_preview(state.generation, .Text { text: "visible", truncated: false })
+    let waiting = ready.diff("src/b", machine).state
+    let other = test_environment("other")
+    other.scopes = .None
+    assert waiting.permissions(other).state == waiting
+    machine.scopes = .None
+    let denied = waiting.permissions(machine)
+    assert denied.read is .None
+    assert denied.state.tabs[0] is .Preview(PreviewTab { state: .ScopeDenied, .. })
+    assert denied.state.tabs[1] is .Diff(DiffTab { state: .ScopeDenied, pending: .None, .. })
+    assert denied.state.tabs[0].copy_contents() is .None
+    assert denied.state.receive_diff(waiting.generation, .Failed("stale")) == denied.state
+    let restored = denied.state.permissions(test_environment("local"))
+    assert restored.read is .Some(.Diff { .. })
+}
+
+test "reopening_a_hidden_preview_reloads_and_preserves_the_last_text" {
+    let machine = test_environment("local")
+    let state = test_panel().preview(test_reference("src/a"), machine).state
+    let ready = state.receive_preview(state.generation, .Text { text: "held", truncated: false })
+    let hidden = ready.toggle(true)
+    assert !hidden.open
+    let visible = hidden.reveal(machine)
+    assert visible.state.open && visible.read is .Some(.Preview { .. })
+    assert visible.state.tabs[0].copy_contents() == .Some("held")
+    assert visible.state.generation > hidden.generation
+    machine.connection = .Reconnecting
+    let offline = hidden.reveal(machine)
+    assert offline.read is .None && offline.state.tabs[0].copy_contents() == .Some("held")
+    assert hidden.diff("src/b", machine).read is .None
+}
+
+test "share_controls_check_the_live_address_and_expiry_and_drop_stale_codes" {
+    let machine = access_machine()
+    let address = ReachableAddress { address: "https://host", kind: .Tailnet }
+    let loopback = ReachableAddress { address: "http://127.0.0.1", kind: .Loopback }
+    let exposure = ExposureState { running: .Some(.Network), addresses: [address.clone(), loopback.clone()] }
+    let page = AccessPage.new("local").created(machine, "i", "sample", .Some(address))
+    let record = InvitationRecord { id: "i", created_at: 10, expires_at: 50 }
+    let current = page.reconcile(machine, [record.clone()], 20)
+    assert current.link(machine, exposure) == .Some("https://host/join#code=sample")
+    let selected = current.choose_address(loopback, machine, exposure)
+    assert selected.link(machine, exposure) == .Some("http://127.0.0.1/join#code=sample")
+    assert exposure.preferred is .None
+    let expired = current.reconcile(machine, [record], 50)
+    assert expired.code("i", machine) is .None && expired.sharing is .None
+    machine.scopes = .None
+    let cleared = current.reconcile(machine, [], 21)
+    assert cleared.code("i", access_machine()) is .None
+}
+
+test "access_actions_allow_one_request_only_for_a_current_visible_and_revocable_row" {
+    let machine = access_machine()
+    let own = SessionRecord { id: "me", issued_at: 0, kind: "Desktop", current: true }
+    let other = SessionRecord { id: "other", issued_at: 1, kind: "Remote" }
+    let rows = session_rows([other, own], machine, 10)
+    assert rows[0].revoke_intent(machine) is .None
+    assert rows[1].revoke_intent(machine) == .Some(.Access { environment_id: "local", action: .RevokeSession("other") })
+    assert rows[1].revoke_intent(test_environment("far")) is .None
+    let inv = InvitationRecord { id: "i", created_at: 2, expires_at: 7 }
+    let row = invitation_rows([inv], machine, 5)[0]
+    assert row.revoke_intent(machine, 6) is .Some(.Access { action: .RevokeInvitation("i"), .. })
+    assert row.revoke_intent(machine, 7) is .None
+    machine.scopes = .Some(["sessions-read"])
+    assert rows[1].revoke_intent(machine) is .None && row.revoke_intent(machine, 6) is .None
+}

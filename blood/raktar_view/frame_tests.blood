@@ -1,0 +1,96 @@
+namespace raktar_view
+
+test "sidebar_keeps_the_inline_choice_separate_from_the_overlay" {
+    let state = SidebarState {}
+    assert state.layout(768, true) == .Inline { open: true, width: 256 }
+    assert state.layout(767, true) == .Overlay { open: false, width: 755 }
+    let overlay = state.toggle(390, true)
+    assert overlay.layout(390, true) == .Overlay { open: true, width: 378 }
+    assert !overlay.show_control(390, true)
+    assert overlay.close_overlay().layout(768, true) == state.layout(768, true)
+    assert state.layout(768, false) is .Hidden
+    assert state.toggle(768, false) == state
+    assert !state.toggle(768, true).inline_open
+}
+
+test "escape_dismisses_only_one_layer_before_a_stop" {
+    let keys = EscapeContext {
+        composing: true, recording: true, popup: true, search_text: true, search_overlay: true,
+        settings: true, sidebar_overlay: true, work_overlay: true, can_stop: true,
+    }
+    assert escape_action(keys) is .Composition
+    keys.composing = false
+    assert escape_action(keys) is .Recording
+    keys.recording = false
+    assert escape_action(keys) is .Popup
+    keys.popup = false
+    assert escape_action(keys) is .ClearSearch
+    keys.search_text = false
+    assert escape_action(keys) is .CloseSearch
+    keys.search_overlay = false
+    assert escape_action(keys) is .Settings
+    keys.settings = false
+    assert escape_action(keys) is .Sidebar
+    keys.sidebar_overlay = false
+    assert escape_action(keys) is .WorkPanel
+    keys.work_overlay = false
+    assert escape_action(keys) is .Stop
+}
+
+test "stop_ignores_repeat_edits_and_terminal_or_work_panel_focus" {
+    let keys = EscapeContext { can_stop: true, repeat: true }
+    assert escape_action(keys) is .Ignore
+    keys.settings = true
+    assert escape_action(keys) is .Ignore
+    keys.settings = false
+    keys.repeat = false
+    for target in [FocusTarget.Terminal, .WorkPanel, .Editable, .Composer] {
+        keys.focus = target
+        assert escape_action(keys) is .Ignore
+    }
+    keys.composer_empty = true
+    assert escape_action(keys) is .Stop
+    keys.can_stop = false
+    assert escape_action(keys) is .Ignore
+}
+
+test "focus_wraps_inside_the_modal_and_restores_the_nearest_usable_control" {
+    let controls: Vec<FocusControl> = [
+        FocusControl { id: "behind" },
+        FocusControl { id: "first", modal: true },
+        FocusControl { id: "middle", modal: true, enabled: false },
+        FocusControl { id: "last", modal: true },
+    ]
+    assert tab_focus(controls, "first", .Forward, true) == .Some("last")
+    assert tab_focus(controls, "first", .Backward, true) == .Some("last")
+    assert tab_focus(controls, "last", .Forward, true) == .Some("first")
+    assert restore_focus(controls, "first", 0, .Modal) == .Some("first")
+    assert restore_focus(controls, "gone", 2, .Modal) == .Some("last")
+    assert restore_focus(controls, "gone", 2, .Timeline) == .Some("composer")
+}
+
+test "notices_show_the_newest_three_and_pause_hidden_or_inactive_time" {
+    let queue = NoticeQueue {}
+    for id in ["a", "b", "c", "d"] {
+        queue = queue.post(Notice { id: id.clone(), message: "Saved" })
+    }
+    let visible = queue.visible()
+    assert visible.len() == 3 && visible[0].id == "d" && visible[2].id == "b"
+    let paused = queue.advance(5_000, false, "", "")
+    assert paused == queue
+    let next = queue.advance(5_000, true, "b", "c")
+    assert next.visible().len() == 3 && next.visible()[2].id == "a"
+    assert next.advance(4_999, true, "", "").visible().len() == 3
+    assert next.advance(5_000, true, "", "").visible().is_empty()
+}
+
+test "persistent_error_copy_marks_expire_independently_of_dismissal" {
+    let queue = NoticeQueue {}
+    queue = queue.post(Notice { id: "e", message: "Failed", persistent: true, copy: .Reason("Denied") })
+    assert queue.copy_text("e") == .Some("Denied")
+    queue = queue.copied("e")
+    assert queue.visible()[0].copied_ms > 0
+    queue = queue.advance(5_000, true, "", "")
+    assert queue.visible()[0].copied_ms == 0
+    assert queue.close("e").visible().is_empty()
+}

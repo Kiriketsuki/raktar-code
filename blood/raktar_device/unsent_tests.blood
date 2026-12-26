@@ -1,0 +1,107 @@
+namespace raktar_device
+
+priv fn composer(environment: str, text: str) -> UnsentThreadText {
+    UnsentThreadText {
+        environment_id: environment.clone(), thread_id: "same",
+        text: text.clone(), message_id: .None,
+    }
+}
+
+test "a thread keeps one composer and separate in flight copies" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "first"))?
+        device().save_unsent(composer("a", "edited"))?
+        device().prepare_send(thread("a"), "one")?
+        assert device().load_drafts("a").composer_text("same") is .None
+        device().save_unsent(composer("a", "next"))?
+        device().prepare_send(thread("a"), "two")?
+        device().save_unsent(composer("a", "newest"))?
+        let saved = device().load_drafts("a")
+        assert saved.unsent.len() == 3
+        assert saved.composer_text("same") == .Some("newest")
+        assert saved.send_text("same", "one") == .Some("edited")
+        assert saved.send_text("same", "two") == .Some("next")
+        assert (try device().prepare_send(thread("a"), "one")) is .Err(.InvalidRecord)
+        assert device().load_drafts("a") == saved
+    }
+}
+
+test "confirmed messages consume just their own saved copies" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "sent"))?
+        device().prepare_send(thread("a"), "one")?
+        device().save_unsent(composer("a", "new"))?
+        assert device().reconcile_send(thread("a"), "one", true)? is .Consumed
+        let book = device().load_drafts("a")
+        assert book.unsent.len() == 1 && book.composer_text("same") == .Some("new")
+        assert device().reconcile_send(thread("a"), "one", true)? is .Missing
+    }
+}
+
+test "a missing message restores its text into an empty composer" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "sent"))?
+        device().prepare_send(thread("a"), "one")?
+        assert device().reconcile_send(thread("a"), "one", false)? is .Restored
+        let book = device().load_drafts("a")
+        assert book.composer_text("same") == .Some("sent")
+        assert book.send_text("same", "one") is .None
+        device().save_unsent(composer("a", ""))?
+        assert device().load_drafts("a").unsent.is_empty()
+    }
+}
+
+test "a newer composer keeps its text and a notice offers the older text until dismissal" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "first"))?
+        device().prepare_send(thread("a"), "one")?
+        device().save_unsent(composer("a", "newer"))?
+        let outcome = device().reconcile_send(thread("a"), "one", false)?
+        assert outcome is .Notice(copy) && copy.text == "first" && copy.message_id == .Some("one")
+        assert device().load_drafts("a").composer_text("same") == .Some("newer")
+        assert device().load_drafts("a").send_text("same", "one") == .Some("first")
+        device().dismiss_send(thread("a"), "one")?
+        assert device().load_drafts("a").unsent.len() == 1
+        assert device().load_drafts("a").composer_text("same") == .Some("newer")
+    }
+}
+
+test "a failed send copy write preserves the original composer" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "source"))?
+        provide { FailReplace } {
+            assert (try device().prepare_send(thread("a"), "id")) is .Err(.WriteFailed)
+        }
+        let saved = device().load_drafts("a")
+        assert saved.composer_text("same") == .Some("source") && saved.unsent.len() == 1
+    }
+}
+
+test "thread removal clears its composer and send copies alone" {
+    provide { std.sys.MemFs } {
+        device().save_unsent(composer("a", "sent"))?
+        device().prepare_send(thread("a"), "id")?
+        device().save_unsent(composer("a", "later"))?
+        device().save_unsent(UnsentThreadText { thread_id: "other", ..composer("a", "other") })?
+        device().remove_thread_text(thread("a"))?
+        let saved = device().load_drafts("a")
+        assert saved.unsent.len() == 1 && saved.composer_text("other") == .Some("other")
+    }
+}
+
+test "environment removal clears drafts and send copies only in that environment" {
+    provide { std.sys.MemFs } {
+        for id in ["a", "b"] {
+            device().save_draft(draft(id))?
+            device().save_unsent(composer(id, "sent"))?
+            device().prepare_send(thread(id), "same")?
+            device().save_unsent(composer(id, "later"))?
+        }
+        device().remove_environment_drafts("a")?
+        device().remove_environment_drafts("a")?
+        let removed = device().load_drafts("a")
+        assert removed.drafts.is_empty() && removed.unsent.is_empty()
+        let retained = device().load_drafts("b")
+        assert retained.drafts.len() == 1 && retained.unsent.len() == 2
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "raktar_view"
+    version: "0.2.0"
+    deps: [Dep { name: "raktar_messages", caps: [] }]
+    caps: []
+    test_caps: []
+}

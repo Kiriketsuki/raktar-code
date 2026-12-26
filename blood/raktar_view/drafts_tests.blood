@@ -1,0 +1,54 @@
+namespace raktar_view
+
+priv fn test_draft(id: str, text: str, created_at: i64) -> Draft {
+    Draft { draft_id: id.clone(), project: test_target("local"), text: text.clone(), created_at }
+}
+
+test "draft_rows_use_the_opening_snapshot_and_skip_blank_or_promoting_drafts" {
+    let early = test_draft("early", " \n hello\nsecond ", 1)
+    let sending = test_draft("sending", "typing", 3)
+    sending.phase = .Promoting { thread_id: "t", message_id: "u", command_id: "c" }
+    let open = test_draft("open", "now", 2)
+    let drafts: Vec<Draft> = [early, test_draft("blank", " ", 4), sending, open]
+    let snapshot = DraftSnapshot { draft_id: "open", text: "then" }
+    let projects = project_entries([test_catalog("local")])
+    let rows = draft_rows(drafts, projects, .Some(snapshot.clone()))
+    assert rows.len() == 2 && rows[0].preview == "then" && rows[1].preview == "hello"
+    assert rows[0].project == "one" && rows[0].speech.contains("Draft")
+    snapshot.text = ""
+    assert draft_rows(drafts, projects, .Some(snapshot)).len() == 1
+}
+
+test "discard_batches_restart_the_deadline_and_keep_the_last_discard_for_each_composer" {
+    let buffer = DiscardUndoBuffer {}
+    let first = test_draft("one", "text", 1)
+    let second = test_draft("two", "next", 2)
+    buffer = buffer.discard(.Draft(first.clone()), 0)
+    buffer = buffer.discard(.Draft(second), 4_999)
+    first.text = "replaced"
+    first.permission_mode = .AskFirst
+    buffer = buffer.discard(.Draft(first.clone()), 6_000)
+    let undo = buffer.undo([], 10_999)
+    assert undo.restored.len() == 2 && undo.restored.contains(.Draft(first))
+    assert undo.conflicts.is_empty()
+    assert buffer.undo([], 11_000).restored.is_empty()
+}
+
+test "discard_undo_preserves_new_text_and_isolates_matching_ids_on_other_machines" {
+    let a = ThreadText { key: test_key("a"), text: "old" }
+    let b = a.clone()
+    b.key.environment_id = "b"
+    let buffer = DiscardUndoBuffer {}.discard(.Thread(a.clone()), 0).discard(.Thread(b.clone()), 1)
+    a.text = "new"
+    let result = buffer.undo([.Thread(a.clone())], 2)
+    assert result.restored.len() == 1 && result.restored[0] == .Thread(b)
+    assert result.conflicts.len() == 1 && result.conflicts[0] == .Thread(a.key)
+}
+
+test "expired_discard_entries_do_not_return_with_the_next_batch" {
+    let buffer = DiscardUndoBuffer {}.discard(.Draft(test_draft("a", "abc", 1)), 1)
+    let next = buffer.discard(.Draft(test_draft("b", "bcd", 2)), 5_001)
+    let result = next.undo([.Draft(test_draft("a", "different", 2))], 5_002)
+    assert result.restored.len() == 1 && result.conflicts.is_empty()
+    assert result.restored[0] is .Draft(Draft { draft_id: "b", .. })
+}

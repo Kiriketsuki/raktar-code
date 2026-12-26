@@ -1,0 +1,71 @@
+namespace raktar_device
+
+priv const PRIVATE_MODE: u32 = 0o600
+priv const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024
+
+pub struct DeviceStore { pub directory: str }
+
+@derive(Copy, Eq)
+pub enum DeviceError {
+    InvalidRecord, RemovalRequired, Unreadable, Corrupt, WriteFailed, SecureStorageUnavailable,
+    ProtectionFailed, BackupFailed, RestoreFailed, Conflict, InvalidKey, InvalidProof, EntropyFailed,
+}
+
+priv fn record_path(directory: str, name: str) -> str fails { DeviceError } {
+    if directory.trim().is_empty() || directory.contains("\0") { fail .InvalidRecord }
+    std.path.join(directory, name)
+}
+
+priv fn record_lock(directory: str, name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { DeviceError } {
+    let path = record_path(directory, name)?
+    let .Ok(_) = try std.sys.Fs.make_dir_all(directory) else { fail .WriteFailed }
+    let candidate = try { std.sys.Fs.try_lock_path(path)? } catch {
+        std.sys.IoError { .. } => fail .WriteFailed,
+    }
+    let .Some(lock) = candidate else { fail .Conflict }
+    move lock
+}
+
+priv fn read_record(directory: str, name: str) -> Option<std.bytes.Bytes>
+    needs { std.sys.Fs } fails { DeviceError } {
+    let path = record_path(directory, name)?
+    match try std.sys.Fs.read_regular_bounded_nofollow(path, MAX_RECORD_BYTES) {
+        .Ok(data) => .Some(data),
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail .Unreadable
+        },
+    }
+}
+
+priv fn replace_record(directory: str, name: str, data: [u8])
+    needs { std.sys.Fs } fails { DeviceError } {
+    let path = record_path(directory, name)?
+    if data.len > MAX_RECORD_BYTES { fail .InvalidRecord }
+    let .Ok(_) = try std.sys.Fs.make_dir_all(directory) else { fail .WriteFailed }
+    let .Ok(file) = try std.sys.AtomicFile.create(path, PRIVATE_MODE) else { fail .WriteFailed }
+    if (try file.write_all(data)) is .Err(_) {
+        file.abort()
+        fail .WriteFailed
+    }
+    if (try file.commit()) is .Err(_) { fail .WriteFailed }
+}
+
+priv fn remove_record(directory: str, name: str) needs { std.sys.Fs } fails { DeviceError } {
+    let path = record_path(directory, name)?
+    if (try std.sys.Fs.remove(path)) is .Err(e) && !(e.kind is .NotFound) {
+        fail .WriteFailed
+    }
+}
+
+priv fn load_record<T: std.Json>(store: DeviceStore, name: str) -> Option<T>
+    needs { std.sys.Fs } fails { DeviceError } {
+    let .Some(data) = read_record(store.directory, name)? else { return .None }
+    let .Ok(record) = try std.json.decode_bytes<T>(data.view_of()) else { fail .Corrupt }
+    .Some(record)
+}
+
+priv fn save_record<T: std.Json>(store: DeviceStore, name: str, record: T)
+    needs { std.sys.Fs } fails { DeviceError } {
+    replace_record(store.directory, name, std.json.encode(record))?
+}

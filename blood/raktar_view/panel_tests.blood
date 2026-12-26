@@ -1,0 +1,116 @@
+namespace raktar_view
+
+priv fn test_panel() -> WorkPanelState {
+    WorkPanelState { key: test_key("a"), folder: "/work" }
+}
+
+priv fn test_reference(path: str) -> PathReference {
+    PathReference { path: path.clone() }
+}
+
+test "a_preview_reuses_its_tab_updates_the_line_and_rejects_an_old_reply" {
+    let local = test_environment("local")
+    let first = test_panel().preview(test_reference("src/a.rs"), local)
+    assert first.read is .Some(.Preview { path: "src/a.rs", .. }) && first.state.open
+    let target = PathReference { path: "src/a.rs", line: .Some(90) }
+    let again = first.state.preview(target, local)
+    assert again.state.tabs.len() == 1 && again.state.active_tab == .Some(0)
+    assert again.state.receive_preview(first.state.generation, .Text { text: "old", truncated: false }) == again.state
+    let ready = again.state.receive_preview(again.state.generation, .Text { text: "a\nb\nc", truncated: false })
+    assert ready.tabs[0] is .Preview(PreviewTab { line: .Some(3), wrap: true, .. })
+    assert ready.tabs[0].title() == "a.rs"
+    assert ready.tabs[0].copy_contents() == .Some("a\nb\nc")
+}
+
+test "a_reload_keeps_the_last_preview_until_a_failure_clears_it" {
+    let local = test_environment("local")
+    let initial = test_panel().preview(test_reference("a.rs"), local).state
+    let ready = initial.receive_preview(initial.generation, .Text { text: "held", truncated: false })
+    let other = ready.preview(test_reference("b.rs"), local).state
+    let back = other.activate(0, local)
+    assert back.read is .Some(.Preview { .. })
+    assert back.state.tabs[0].copy_contents() == .Some("held")
+    let failed = back.state.receive_preview(back.state.generation, .Failed("Gone"))
+    assert failed.tabs[0].copy_contents() is .None
+    assert failed.tabs[0] is .Preview(PreviewTab { state: .Failed("Gone"), .. })
+}
+
+test "empty_truncated_and_unscoped_previews_hide_copy_and_suppress_denied_reads" {
+    let local = test_environment("local")
+    let state = test_panel().preview(test_reference("a.rs"), local).state
+    let empty = state.receive_preview(state.generation, .Text { text: "", truncated: false })
+    assert empty.tabs[0].copy_contents() is .None && empty.tabs[0] is .Preview(PreviewTab { state: .Empty, .. })
+    let cut = state.receive_preview(state.generation, .Text { text: "part", truncated: true })
+    assert cut.tabs[0].copy_contents() is .None
+    local.scopes = .None
+    let denied = cut.preview(test_reference("a.rs"), local)
+    assert denied.read is .None && denied.state.tabs[0] is .Preview(PreviewTab { state: .ScopeDenied, .. })
+    let diff = denied.state.diff("a.rs", local)
+    assert diff.read is .None && diff.state.tabs[1] is .Diff(DiffTab { state: .ScopeDenied, .. })
+}
+
+test "diff_uses_one_tab_and_refreshes_with_the_folder_and_absolute_path" {
+    let local = test_environment("local")
+    let first = test_panel().diff("src/a.rs", local)
+    assert first.read is .Some(.Diff { path: "/work/src/a.rs", folder: "/work", ignore_whitespace: true, .. })
+    let second = first.state.diff("/work/b.rs", local)
+    assert second.state.tabs.len() == 1 && second.state.tabs[0] is .Diff(DiffTab {
+        path: "/work/b.rs", wrap: true, split: false, body_open: true, state: .Loading, ..
+    })
+    let split = second.state.toggle_option(.Split, local)
+    assert split.read is .None && split.state.tabs[0] is .Diff(DiffTab { split: true, .. })
+    let reread = split.state.toggle_option(.IgnoreWhitespace, local)
+    assert reread.read is .Some(.Diff { ignore_whitespace: false, .. })
+    assert copy_path("src/file.rs", true) == "src\\file.rs"
+    assert copy_path("src\\file.rs", false) == "src/file.rs"
+}
+
+test "diff_distinguishes_no_change_raw_patch_binary_and_failure" {
+    let state = test_panel().diff("a.rs", test_environment("local")).state
+    let no_change = state.receive_diff(state.generation, .Data(DiffContent {}))
+    assert no_change.tabs[0] is .Diff(DiffTab { state: .NoChange, .. })
+    let raw = state.receive_diff(state.generation, .Data(DiffContent { patch: "?", parsed: false }))
+    assert raw.tabs[0] is .Diff(DiffTab { state: .Raw(_), .. })
+    let binary = state.receive_diff(state.generation, .Data(DiffContent { patch: "Binary", binary: true }))
+    assert binary.tabs[0] is .Diff(DiffTab { state: .Rendered(DiffContent { binary: true, .. }), .. })
+    let failed = state.receive_diff(state.generation, .Failed("Denied"))
+    assert failed.tabs[0] is .Diff(DiffTab { state: .Failed("Denied"), .. })
+}
+
+test "closing_the_active_tab_selects_the_right_neighbor_then_left_then_hides" {
+    let local = test_environment("local")
+    let state = test_panel()
+    for file in ["a.rs", "b.rs", "c.rs"] { state = state.preview(test_reference(file), local).state }
+    state = state.activate(1, local).state
+    let right = state.close(1, local)
+    assert right.state.active_tab == .Some(1) && right.state.tabs[1].title() == "c.rs"
+    let left = right.state.close(1, local)
+    assert left.state.active_tab == .Some(0) && left.state.tabs[0].title() == "a.rs"
+    let empty = left.state.close(0, local)
+    assert !empty.state.open && empty.state.active_tab is .None && empty.focus is .Composer
+    assert empty.state.tabs.is_empty()
+}
+
+test "hiding_keeps_tabs_and_close_shortcuts_ignore_hidden_tabs_repeat_and_terminal_focus" {
+    let local = test_environment("local")
+    let input = PanelShortcut {}
+    let state = test_panel().preview(test_reference("a.rs"), local).state
+    let hidden = state.toggle(true)
+    assert !hidden.open && hidden.tabs == state.tabs
+    assert hidden.close_shortcut(input, local).state == hidden
+    input.terminal = true
+    assert state.close_shortcut(input, local).state == state
+    input.terminal = false
+    input.repeat = true
+    assert state.close_shortcut(input, local).state == state
+    assert !hidden.toggle(false).open
+}
+
+test "the_panel_preserves_chat_width_and_obeys_the_overlay_breakpoints" {
+    assert panel_layout(1200, 1050) == .Beside(540)
+    assert panel_layout(981, 800) == .Beside(440)
+    assert panel_layout(980, 980) == .Overlay(411)
+    assert panel_layout(760, 760) == .Overlay(320)
+    assert panel_layout(759, 759) == .Overlay(384)
+    assert panel_layout(400, 400) == .Overlay(352)
+}

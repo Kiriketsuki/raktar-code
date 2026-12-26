@@ -1,0 +1,110 @@
+namespace raktar_addresses
+
+pub type Port = u16 where self > 0
+
+pub struct ReportedAddress {
+    pub address: str,
+    pub class: ReportedClass,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReachableClass { Loopback, LocalNetwork, Tailnet }
+
+pub fn ReachableClass.label(kind: ReachableClass) -> str {
+    match kind {
+        .Loopback => "loopback",
+        .LocalNetwork => "local network",
+        .Tailnet => "tailnet",
+    }
+}
+
+pub struct ReachableAddress {
+    pub address: str,
+    pub class: ReachableClass,
+}
+
+pub fn ReachableAddress.route(value: ReachableAddress) -> Route {
+    let class: RouteClass = match value.class {
+        .Loopback => .Loopback,
+        .LocalNetwork => .LocalNetwork,
+        .Tailnet => .Tailnet,
+    }
+    Route { scheme: .Http, class }
+}
+
+priv fn reportable(ip: std.sys.Ipv4Addr) -> bool {
+    if (ip.bits() & MASK_16) == LINK_LOCAL { return false }
+    classify_v4(ip) is .LocalNetwork | .Vpn
+}
+
+pub fn reported_addresses(mode: ExposureMode, port: Port, os: Os, interfaces: [Interface]) -> Vec<ReportedAddress> {
+    let rows: Vec<ReportedAddress> = []
+    if mode == .Loopback { return rows }
+    let seen = Set.new<u32>()
+    let number: u16 = port
+    for item in interfaces {
+        if exclude_report(item, os) { continue }
+        let class: ReportedClass = if is_tailnet(item) { .Tailnet } else { .LocalNetwork }
+        for value in item.ipv4 {
+            let .Ok(ip) = try std.sys.Ipv4Addr.parse(value.address) else { continue }
+            if !reportable(ip) || !seen.insert(ip.bits()) { continue }
+            rows.push(ReportedAddress { address: "http://${value.address}:$number/", class })
+        }
+    }
+    rows
+}
+
+@derive(Copy, Eq)
+priv enum Priority { Physical, Bridge, Virtual }
+
+priv fn priority(name: str) -> Priority {
+    if is_virtual(name) { return .Virtual }
+    if name.starts_with(BRIDGE_PREFIX) { return .Bridge }
+    .Physical
+}
+
+priv fn tailnet_addresses(interfaces: [Interface]) -> Set<std.sys.Ipv4Addr> {
+    let tailnet = Set.new<std.sys.Ipv4Addr>()
+    for item in interfaces {
+        if !is_tailnet(item) { continue }
+        for value in item.ipv4 {
+            if usable_ipv4(value) is .Some(ip) { let _ = tailnet.insert(ip) }
+        }
+    }
+    tailnet
+}
+
+priv fn local_address(interfaces: [Interface], tailnet: Set<std.sys.Ipv4Addr>) -> Option<str> {
+    for step in [Priority.Physical, Priority.Bridge, Priority.Virtual] {
+        for item in interfaces {
+            if priority(item.name) != step { continue }
+            for value in item.ipv4 {
+                let .Some(ip) = usable_ipv4(value) else { continue }
+                if classify_v4(ip) != .Vpn && !tailnet.contains(ip) {
+                    return .Some(value.address.clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn reachable(host: str, port: Port, class: ReachableClass) -> ReachableAddress {
+    let number: u16 = port
+    ReachableAddress { address: "http://$host:$number", class }
+}
+
+pub fn reachable_addresses(mode: ExposureMode, port: Port, interfaces: [Interface]) -> Vec<ReachableAddress> {
+    let rows: Vec<ReachableAddress> = []
+    if mode == .Loopback { return rows }
+    rows.push(reachable(LOCAL_HOST, port, .Loopback))
+    // An address can occur on both a local interface and a tailnet interface.
+    let tailnet = tailnet_addresses(interfaces)
+    if local_address(interfaces, tailnet) is .Some(address) {
+        rows.push(reachable(address, port, .LocalNetwork))
+    }
+    for ip in tailnet.items_view() {
+        rows.push(reachable(ip.text(), port, .Tailnet))
+    }
+    rows
+}

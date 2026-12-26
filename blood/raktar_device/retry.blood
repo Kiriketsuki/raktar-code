@@ -1,0 +1,29 @@
+namespace raktar_device
+
+pub const DRAFT_SAVE_DELAY_MS: u64 = 300
+pub const NOTICE_AFTER_FAILURES: u64 = 4
+priv const SHORT_RETRY_MS: u64 = 1_000
+priv const LONG_RETRY_MS: u64 = 30_000
+
+@derive(Copy)
+pub struct SaveRetryTracker { pub consecutive_failures: u64 = 0 }
+
+@derive(Copy)
+pub struct SaveRetry {
+    pub tracker: SaveRetryTracker,
+    pub retry_ms: u64,
+    pub notice: bool,
+}
+
+pub fn SaveRetryTracker.failed(tracker: SaveRetryTracker) -> SaveRetry {
+    let count = std.u64.saturating_add(tracker.consecutive_failures, 1)
+    SaveRetry {
+        tracker: SaveRetryTracker { consecutive_failures: count },
+        retry_ms: if count >= NOTICE_AFTER_FAILURES { LONG_RETRY_MS } else { SHORT_RETRY_MS },
+        notice: count == NOTICE_AFTER_FAILURES,
+    }
+}
+
+pub fn SaveRetryTracker.succeeded(_tracker: SaveRetryTracker) -> SaveRetryTracker {
+    SaveRetryTracker {}
+}

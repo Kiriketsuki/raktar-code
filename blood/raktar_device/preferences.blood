@@ -1,0 +1,89 @@
+namespace raktar_device
+
+priv const PREFERENCES_FILE: str = "device-preferences.json"
+priv const ENGLISH: str = "en"
+priv const SUPPORTED_LANGUAGES: [str; 1] = [ENGLISH]
+
+@derive(Copy, Eq, std.Json)
+pub enum AppearanceMode { System, Light, Dark }
+
+@derive(Eq, std.Json)
+pub enum InterfaceLanguage { SystemDefault, Code(str) }
+
+@derive(Copy, Eq, std.Json)
+pub enum ClockFormat { SystemDefault, Hour12, Hour24 }
+
+@derive(Copy, Eq, std.Json)
+pub enum SendShortcut { Enter, PrimaryEnterMultiline, PrimaryEnterAlways }
+
+@derive(Copy, Eq)
+pub enum PreferenceField { AppearanceMode, InterfaceLanguage, ClockFormat, SendShortcut }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DevicePreferences {
+    pub appearance_mode: AppearanceMode,
+    pub interface_language: InterfaceLanguage,
+    pub clock_format: ClockFormat,
+    pub send_shortcut: SendShortcut,
+}
+
+pub struct PreferenceUpdate {
+    pub current: DevicePreferences,
+    pub saved: bool,
+    pub notice: bool,
+}
+
+pub fn DevicePreferences.defaults() -> DevicePreferences {
+    DevicePreferences {
+        appearance_mode: .System, interface_language: .Code(ENGLISH),
+        clock_format: .SystemDefault, send_shortcut: .Enter,
+    }
+}
+
+pub fn DevicePreferences.changed_fields(prefs: DevicePreferences) -> Vec<PreferenceField> {
+    let defaults = DevicePreferences.defaults()
+    let fields: Vec<PreferenceField> = []
+    if prefs.appearance_mode != defaults.appearance_mode { fields.push(.AppearanceMode) }
+    if prefs.interface_language != defaults.interface_language { fields.push(.InterfaceLanguage) }
+    if prefs.clock_format != defaults.clock_format { fields.push(.ClockFormat) }
+    if prefs.send_shortcut != defaults.send_shortcut { fields.push(.SendShortcut) }
+    fields
+}
+
+priv fn valid_language(language: InterfaceLanguage) -> bool {
+    let .Code(code) = language else { return true }
+    for supported in SUPPORTED_LANGUAGES {
+        if code == supported { return true }
+    }
+    false
+}
+
+pub fn DeviceStore.load_preferences(store: DeviceStore) -> DevicePreferences
+    needs { std.sys.Fs } fails { DeviceError } {
+    let .Some(prefs) = load_record<DevicePreferences>(store, PREFERENCES_FILE)? else {
+        return DevicePreferences.defaults()
+    }
+    if !valid_language(prefs.interface_language) { fail .Corrupt }
+    prefs
+}
+
+pub fn DeviceStore.save_preferences(store: DeviceStore, prefs: DevicePreferences)
+    needs { std.sys.Fs } fails { DeviceError } {
+    if !valid_language(prefs.interface_language) { fail .InvalidRecord }
+    save_record(store, PREFERENCES_FILE, prefs)?
+}
+
+pub fn DeviceStore.restore_defaults(store: DeviceStore) needs { std.sys.Fs } fails { DeviceError } {
+    store.save_preferences(DevicePreferences.defaults())?
+}
+
+pub fn DeviceStore.apply_preferences(
+    store: DeviceStore, previous: DevicePreferences, next: DevicePreferences,
+) -> PreferenceUpdate needs { std.sys.Fs } {
+    let saved = (try store.save_preferences(next)) is .Ok(_)
+    let notice = !saved && previous.appearance_mode != next.appearance_mode
+    let current = next.clone()
+    if notice { current.appearance_mode = previous.appearance_mode }
+    PreferenceUpdate { current, saved, notice }
+}

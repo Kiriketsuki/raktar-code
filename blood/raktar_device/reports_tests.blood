@@ -1,0 +1,69 @@
+namespace raktar_device
+
+priv fn report(address: str) -> ReportedAddress {
+    ReportedAddress { address: address.clone(), route_class: .LocalNetwork }
+}
+
+test "reported addresses skip loopback duplicate stored and disallowed routes" {
+    let current = add(empty_entry("one"), "owner", "https://private.lan")?
+    let updated = current.apply_reports("owner", .Some([
+        report("https://127.0.0.1"), report("http://[::1]"), report("https://PRIVATE.lan:443/"),
+        report("http://second.lan"), report("http://100.64.0.2"), report("http://public.test"),
+        report("http://new.ts.net"), report("https://extra.test"), report("https://EXTRA.test/"),
+    ]))?
+    assert updated.routes.len() == 3
+    assert updated.routes[0].route_id == "owner" && !updated.routes[0].reported
+    assert updated.routes[1].route_class is .Tailnet && updated.routes[1].reported
+    assert updated.routes[2].route_class is .Public && updated.routes[2].reported
+    assert updated.routes[2].token_entry_id == .Some("token-owner")
+    assert updated.token_entries.len() == 1
+}
+
+test "the tailnet report hint overrides the host class but cannot admit loopback" {
+    let current = add(empty_entry("a"), "source", "https://public.test")?
+    let tail = ReportedAddress { address: "http://100.64.0.1", route_class: .Tailnet }
+    let local = ReportedAddress { address: "http://localhost", route_class: .Tailnet }
+    let next = current.apply_reports("source", .Some([tail, local]))?
+    assert next.routes.len() == 2 && next.routes[0].route_class == .Tailnet
+    assert next.routes[1].route_id == "source"
+}
+
+test "new reports follow peers of equal rank and precede the next later rank" {
+    let public = add(entry("a")?, "last", "https://public.example")?
+    let stored = add(public, "vpn", "http://100.72.0.1")?
+    let updated = stored.apply_reports("local", .Some([report("http://a.ts.net"), report("http://b.lan")]))?
+    assert updated.routes[0].route_id == "local"
+    assert updated.routes[1].address == "http://b.lan"
+    assert updated.routes[2].route_id == "vpn"
+    assert updated.routes[3].address == "http://a.ts.net"
+    assert updated.routes[4].route_id == "last"
+}
+
+test "reports retain their first binding across active route changes" {
+    let both = add(entry("a")?, "second", "https://host.org")?
+    let initial = both.apply_reports("local", .Some([report("http://first.lan")]))?
+    let updated = initial.apply_reports("second", .Some([
+        report("http://FIRST.LAN:80/"), report("https://second.lan"),
+    ]))?
+    assert updated.routes[1].route_id == initial.routes[1].route_id
+    assert updated.routes[1].token_entry_id == .Some("token-local")
+    assert updated.routes[2].token_entry_id == .Some("token-second")
+    let removed = updated.apply_reports("second", .Some([report("https://second.lan")]))?
+    assert removed.routes.len() == 3 && removed.routes[1].route_id == updated.routes[2].route_id
+}
+
+test "omission retains reported routes and an empty list clears them" {
+    let original = entry("one")?
+    let reported = original.apply_reports("local", .Some([report("http://new.local")]))?
+    let active = reported.with_last_used(reported.routes[1].route_id)?
+    assert active.apply_reports("local", .None)? == active
+    assert active.apply_reports("local", .Some([]))? == original
+    assert (try active.apply_reports("absent", .Some([report("https://new.test")]))) is .Err(.InvalidRecord)
+}
+
+test "a reported route can pass its original binding to another reported route" {
+    let first = entry("one")?.apply_reports("local", .Some([report("http://new.local")]))?
+    let changed = first.apply_reports(first.routes[1].route_id, .Some([report("http://other.local")]))?
+    assert changed.routes[1].address == "http://other.local"
+    assert changed.routes[1].token_entry_id == .Some("token-local")
+}

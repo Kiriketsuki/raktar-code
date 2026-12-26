@@ -95,16 +95,19 @@ test "a_link_in_place_of_a_value_cannot_reach_its_target" {
 const VERIFY_PRIVATE: str = r#"
 $ErrorActionPreference = 'Stop'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$items = @((Get-Item -LiteralPath .)) + @(Get-ChildItem -Force -LiteralPath .)
-if ($items.Count -ne 2) { exit 1 }
-foreach ($item in $items) {
-    $acl = Get-Acl -LiteralPath $item.FullName
+$entries = [System.IO.Directory]::GetFileSystemEntries('.')
+if ($entries.Length -ne 1) { exit 10 }
+$directory = [System.IO.Directory]::GetAccessControl('.')
+$file = [System.IO.File]::GetAccessControl($entries[0])
+$base = 10
+foreach ($acl in $directory, $file) {
+    $base += 10
     $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-    if (!$acl.AreAccessRulesProtected) { exit 2 }
-    if ($rules.Count -ne 1) { exit 3 }
-    if ($rules[0].IdentityReference -ne $user) { exit 4 }
-    if ($rules[0].AccessControlType -ne 'Allow') { exit 5 }
-    if ($rules[0].FileSystemRights -ne 'FullControl') { exit 6 }
+    if (!$acl.AreAccessRulesProtected) { exit ($base + 1) }
+    if ($rules.Count -ne 1) { exit ($base + 2) }
+    if ($rules[0].IdentityReference -ne $user) { exit ($base + 3) }
+    if ($rules[0].AccessControlType -ne 'Allow') { exit ($base + 4) }
+    if ($rules[0].FileSystemRights -ne 'FullControl') { exit ($base + 5) }
 }
 "#
 

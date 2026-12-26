@@ -685,6 +685,7 @@ fn picture_snapshot(banner: bool) -> ShellEvent {
         failure,
         retry_delay: None,
         identity: Some("picture".to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,

@@ -180,8 +180,7 @@ fn table_padding_edits(input: &str, table: &TableSpan) -> Option<[TextEdit; 2]> 
         extra,
         DELIMITER_PAD_CELL,
     );
-    if !edit_within_bound(&header_edit, input.len()) || !edit_within_bound(&delim_edit, input.len())
-    {
+    if !edit_within_bound(&header_edit, input) || !edit_within_bound(&delim_edit, input) {
         return None;
     }
     Some([header_edit, delim_edit])
@@ -228,7 +227,7 @@ fn pad_line_edit(
     cell: &str,
 ) -> TextEdit {
     let line = input.get(start..content_end).unwrap_or("");
-    let trimmed = line.trim_end();
+    let trimmed = line.trim_end_matches(LINE_SPACE_CHARS);
     let trimmed_end = start + trimmed.len();
     let needs_closing = !ends_with_unescaped_pipe(trimmed);
     let capacity = extra * cell.len()
@@ -278,12 +277,16 @@ fn count_unescaped_pipes(text: &str) -> usize {
     count
 }
 
-fn edit_within_bound(edit: &TextEdit, input_len: usize) -> bool {
+fn edit_within_bound(edit: &TextEdit, input: &str) -> bool {
     edit.bound.start <= edit.bound.end
-        && edit.bound.end <= input_len
+        && edit.bound.end <= input.len()
         && edit.range.start >= edit.bound.start
         && edit.range.end <= edit.bound.end
         && edit.range.start <= edit.range.end
+        && input.is_char_boundary(edit.bound.start)
+        && input.is_char_boundary(edit.bound.end)
+        && input.is_char_boundary(edit.range.start)
+        && input.is_char_boundary(edit.range.end)
 }
 
 fn apply_edits(input: &str, edits: &[TextEdit]) -> String {
@@ -291,7 +294,7 @@ fn apply_edits(input: &str, edits: &[TextEdit]) -> String {
     let mut output = String::with_capacity(input.len() + extra_len);
     let mut cursor = 0usize;
     for edit in edits {
-        if !edit_within_bound(edit, input.len()) || edit.range.start < cursor {
+        if !edit_within_bound(edit, input) || edit.range.start < cursor {
             continue;
         }
         if let Some(chunk) = input.get(cursor..edit.range.start) {

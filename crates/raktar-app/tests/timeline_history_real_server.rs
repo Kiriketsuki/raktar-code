@@ -99,6 +99,7 @@ impl HistoryLoadPort for SharedShell {
     fn start_history_load(&mut self, request: HistoryLoadRequest) -> Result<(), String> {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_history_page_read(request.request_id, request.thread_id, request.token)
                 .map_err(|error| error.message().to_string())
         })
@@ -165,6 +166,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         .to_string_lossy()
         .into_owned();
     shell
+        .for_identity(shell.live_connection().1)
         .start_local_agent_settings_update(
             "cmd-settings".to_string(),
             LocalAgentSettingsUpdate {
@@ -184,6 +186,7 @@ fn configure_fake_agent(shell: &ShellHandle, events: &mut Vec<ShellEvent>) -> St
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .request_check(
             "cmd-check".to_string(),
             CheckRequestInput {
@@ -220,6 +223,7 @@ fn create_project_and_thread(
     model: String,
 ) {
     shell
+        .for_identity(shell.live_connection().1)
         .start_project_create(
             "cmd-project".to_string(),
             CreateProjectInput {
@@ -238,6 +242,7 @@ fn create_project_and_thread(
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .start_create_thread(
             "cmd-thread".to_string(),
             CreateThreadInput {
@@ -260,6 +265,7 @@ fn create_project_and_thread(
         )
     });
     shell
+        .for_identity(shell.live_connection().1)
         .set_thread(Some(THREAD_ID.to_string()))
         .expect("subscribe thread");
 }
@@ -267,6 +273,7 @@ fn create_project_and_thread(
 fn send_completed_turns(shell: &ShellHandle, events: &mut Vec<ShellEvent>, count: usize) {
     for index in 1..=count {
         shell
+            .for_identity(shell.live_connection().1)
             .start_send_message(
                 format!("cmd-send-{index}"),
                 SendMessageInput {
@@ -390,6 +397,7 @@ fn a9_b30_b31_b33_b34_real_server_loads_older_history_page_into_view(cx: &mut Te
     let started = Instant::now();
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread");
     });

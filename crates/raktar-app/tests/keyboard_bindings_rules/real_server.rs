@@ -118,6 +118,7 @@ fn m6_real_server_save_and_reset_keyboard_binding_round_trip() {
     let custom = rule("primary+k");
     let primary_default = rule(NEW_THREAD_DEFAULT_CHORD);
     handle
+        .for_identity(handle.live_connection().1)
         .start_keyboard_binding_save(
             save_id.clone(),
             custom.clone(),
@@ -136,6 +137,7 @@ fn m6_real_server_save_and_reset_keyboard_binding_round_trip() {
 
     let reset_id = "00000000000000000000000000000002".to_string();
     handle
+        .for_identity(handle.live_connection().1)
         .start_keyboard_binding_reset(reset_id.clone(), primary_default.clone(), custom.clone())
         .expect("send reset");
     let reset = wait_for_reset_reply(&handle, &reset_id);

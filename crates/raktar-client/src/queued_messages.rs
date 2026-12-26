@@ -14,8 +14,8 @@ use crate::connection::ConnectionClient;
 use crate::error::ClientError;
 
 const REDACTED_DEBUG: &str = "[redacted]";
-const BAD_EDIT_REPLY: &str = "the edit queued message reply is not valid";
-const BAD_REMOVE_REPLY: &str = "the remove queued message reply is not valid";
+pub(crate) const BAD_EDIT_REPLY: &str = "the edit queued message reply is not valid";
+pub(crate) const BAD_REMOVE_REPLY: &str = "the remove queued message reply is not valid";
 
 /// Input of the edit queued message call of spec 13.
 #[derive(Clone, PartialEq, Eq)]
@@ -89,7 +89,7 @@ impl ConnectionClient {
     }
 }
 
-fn edit_queued_message_payload(input: &EditQueuedMessageInput) -> Value {
+pub(crate) fn edit_queued_message_payload(input: &EditQueuedMessageInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_RUN_ID, &input.run_id);
@@ -97,7 +97,7 @@ fn edit_queued_message_payload(input: &EditQueuedMessageInput) -> Value {
     Value::Object(payload)
 }
 
-fn remove_queued_message_payload(input: &RemoveQueuedMessageInput) -> Value {
+pub(crate) fn remove_queued_message_payload(input: &RemoveQueuedMessageInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_RUN_ID, &input.run_id);

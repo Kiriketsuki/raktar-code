@@ -6,8 +6,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,8 +18,8 @@ use raktar_client::{
 };
 use raktar_launch::{STARTUP_WINDOW_SECONDS, derive_startup_token};
 use raktar_wire::{
-    ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, EnvironmentPart, StartupToken, decode_http,
-    decode_socket, encode_http, encode_socket,
+    CONNECTION_PASS, ENVIRONMENT_CARD_REQUEST, Envelope, EnvelopeKind, EnvironmentPart,
+    SESSION_START, StartupToken, decode_http, decode_socket, encode_http, encode_socket,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -307,15 +308,85 @@ pub fn accept_environment_handshake_for(ws: &mut TestWebSocket, identity: &str) 
 }
 
 pub fn wait_connected(updates: &Receiver<ConnectionUpdate>) {
+    wait_state(updates, ConnectionState::Connected);
+}
+
+pub fn wait_state(updates: &Receiver<ConnectionUpdate>, target: ConnectionState) {
     let deadline = Instant::now() + WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "connection did not become ready");
+        assert!(!remaining.is_zero(), "timed out waiting for {target:?}");
         let update = updates.recv_timeout(remaining).expect("connection update");
-        if update.state == ConnectionState::Connected {
+        if update.state == target {
             return;
         }
     }
+}
+
+pub type GatedRetryServer = (
+    String,
+    Receiver<()>,
+    mpsc::Sender<()>,
+    Arc<Mutex<Vec<String>>>,
+);
+
+/// Server that drops its first card read and holds the second until released.
+pub fn spawn_gated_retry_server(
+    identity: &'static str,
+    token: &'static str,
+    pass: &'static str,
+) -> GatedRetryServer {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (enter_tx, enter_rx) = mpsc::channel();
+    let enter_tx = Mutex::new(enter_tx);
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let gate_rx = Mutex::new(gate_rx);
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let logged = Arc::clone(&commands);
+    let base = spawn_scripted(move |mut stream| {
+        let line = peek_request_line(&stream);
+        if line.starts_with("GET /v1/socket") {
+            serve_idle_socket(stream, identity);
+        } else if line.starts_with("GET /v1/environment/card") {
+            if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                return;
+            }
+            let _ = enter_tx.lock().expect("enter tx").send(());
+            let _ = gate_rx.lock().expect("gate rx").recv_timeout(WAIT);
+            let _ = read_http_head(&mut stream);
+            write_card_reply(&mut stream, identity);
+        } else {
+            reply_retry_http(&mut stream, token, pass, &logged);
+        }
+    });
+    (base, enter_rx, gate_tx, commands)
+}
+
+fn serve_idle_socket(stream: TcpStream, identity: &str) {
+    let mut ws = accept_websocket(stream);
+    let _ = accept_environment_handshake_for(&mut ws, identity);
+    while let Ok(msg) = ws.read() {
+        if matches!(msg, Message::Close(_)) {
+            break;
+        }
+    }
+}
+
+fn reply_retry_http(stream: &mut TcpStream, token: &str, pass: &str, logged: &Mutex<Vec<String>>) {
+    let req = read_http_request(stream);
+    let payload = match req.name.as_str() {
+        SESSION_START => json!({
+            "session_token": token,
+            "scopes": ["state-read", "state-operate"],
+            "expires_at": TIMESTAMP_TEXT,
+        }),
+        CONNECTION_PASS => json!({"pass": pass, "expires_at": TIMESTAMP_TEXT}),
+        _ => {
+            logged.lock().expect("commands").push(req.name.clone());
+            json!({})
+        }
+    };
+    write_http(stream, &reply_for(&req, payload));
 }
 
 pub fn server_binary() -> PathBuf {

@@ -46,7 +46,7 @@ pub(crate) fn box_shell(
     context: &RenderContext,
     code: bool,
 ) -> Stateful<Div> {
-    let aria = SharedString::from(cached.display.text.as_str());
+    let aria = SharedString::from(cached.display.text.clone());
     let debug = selector.clone();
     let background = if code {
         context.theme.palette.code_background

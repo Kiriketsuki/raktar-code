@@ -674,3 +674,34 @@ fn b62_r2_n3_drag_selection_and_copy_beside_link_with_cjk_and_emoji(cx: &mut Tes
         "expected copied text after link to come from café🎉, got {copied_after:?}"
     );
 }
+
+#[gpui::test]
+fn b50_failed_web_link_open_shows_error_notice_with_reason(cx: &mut TestAppContext) {
+    let opener = UrlOpener::custom(Arc::new(|_url| {
+        Err("could not start the system browser: NotFound".to_string())
+    }));
+    cx.update(|app| app.set_global(AppUrlOpener::new(opener)));
+    let (_dir, _window, mut visual) = open_thread_window(
+        cx,
+        "link-open-failed",
+        "Visit [example](https://example.com/missing-opener).",
+    );
+
+    let link = support::bounds_of(&mut visual, "message-text-link-0").expect("web link");
+    visual.simulate_click(link.center(), Modifiers::none());
+    support::draw(&mut visual);
+
+    assert!(
+        support::bounds_of(&mut visual, "notice-item-0").is_some(),
+        "missing browser opener must show an error notice"
+    );
+    let tree = support::a11y_tree(&mut visual);
+    assert!(
+        tree.contains("Could not open the link: could not start the system browser: NotFound"),
+        "expected link open error notice in accessibility tree, got: {tree}"
+    );
+    assert!(
+        support::bounds_of(&mut visual, "notice-reason-copy-0").is_some(),
+        "link open error notice must offer the copy reason control"
+    );
+}

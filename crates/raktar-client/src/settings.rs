@@ -14,7 +14,7 @@ use crate::http::HttpClient;
 
 const BAD_BINDING_RULE: &str = "the binding rule could not be encoded";
 const BAD_BINDING_REPLY: &str = "the keyboard binding reply is not valid";
-const BAD_RESET_REPLY: &str = "the server settings reset reply is not valid";
+pub(crate) const BAD_RESET_REPLY: &str = "the server settings reset reply is not valid";
 
 /// One rejected settings file problem reported by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

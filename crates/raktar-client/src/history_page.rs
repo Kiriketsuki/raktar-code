@@ -46,11 +46,25 @@ impl ConnectionClient {
         thread_id: &str,
         cursor: Option<&str>,
     ) -> Result<HistoryPageReply, ClientError> {
+        self.read_history_page_with_identity(None, thread_id, cursor)
+            .await
+    }
+
+    pub(crate) async fn read_history_page_with_identity(
+        &self,
+        expected_identity: Option<String>,
+        thread_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<HistoryPageReply, ClientError> {
         if thread_id.trim().is_empty() {
             return Err(ClientError::input(EMPTY_THREAD_ID_MESSAGE));
         }
         let reply = self
-            .read_history_route(thread_id.to_string(), cursor.map(str::to_string))
+            .read_history_route_with_identity(
+                expected_identity,
+                thread_id.to_string(),
+                cursor.map(str::to_string),
+            )
             .await?;
         parse_history_page(reply)
     }

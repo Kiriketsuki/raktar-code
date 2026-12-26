@@ -116,6 +116,7 @@ impl RenameThreadCall for SharedShell {
     fn start_rename_thread(&self, command_id: String, input: RenameThreadInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_rename_thread(command_id, input)
                 .expect("start rename thread");
         });
@@ -126,6 +127,7 @@ impl DeleteThreadCall for SharedShell {
     fn start_delete_thread(&self, command_id: String, input: DeleteThreadInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_delete_thread(command_id, input)
                 .expect("start delete thread");
         });
@@ -345,6 +347,7 @@ impl Harness {
     fn wait_thread_live(&mut self, thread_id: &str) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .set_thread(Some(thread_id.to_string()))
                 .expect("subscribe thread");
         });
@@ -460,6 +463,7 @@ fn wait_event(
 fn create_project_and_threads(shell: &SharedShell, events: &mut Vec<ShellEvent>, workspace: &Path) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_project_create(
                 CMD_PROJECT.to_string(),
                 CreateProjectInput {
@@ -513,6 +517,7 @@ fn create_one_thread(
 ) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_create_thread(
                 cmd_id.to_string(),
                 CreateThreadInput {

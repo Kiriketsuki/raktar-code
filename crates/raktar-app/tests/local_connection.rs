@@ -64,6 +64,7 @@ fn update(
         failure,
         retry_delay: None,
         identity: identity.map(str::to_string),
+        address_generation: 0,
     }
 }
 

@@ -350,6 +350,7 @@ fn seed_rows_and_thread(handle: &ShellHandle, home: &Path) -> bool {
     let workspace = home.join("workspace");
     fs::create_dir_all(&workspace).expect("create workspace");
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create("cmd-project".to_string(), project_input("p1", &workspace))
         .expect("start project create");
     wait_for_project_create(handle, "cmd-project");
@@ -367,10 +368,12 @@ fn seed_rows_and_thread(handle: &ShellHandle, home: &Path) -> bool {
         }),
     };
     handle
+        .for_identity(handle.live_connection().1)
         .start_create_thread("cmd-thread".to_string(), input)
         .expect("start thread create");
     wait_for_thread_create(handle, "cmd-thread");
     handle
+        .for_identity(handle.live_connection().1)
         .set_thread(Some("t1".to_string()))
         .expect("set thread");
     handle.request_snapshot().expect("request snapshot");
@@ -520,6 +523,7 @@ fn h1_lookup_waiting_during_retry_gets_an_answer() {
     );
     handle.drain_events();
     handle
+        .for_identity(handle.live_connection().1)
         .lookup_thread("missing-thread".to_string(), None)
         .expect("lookup thread");
     handle.request_retry().expect("request retry");
@@ -574,12 +578,14 @@ fn a1_a18_shell_worker_runs_two_project_create_calls_with_command_ids() {
     let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
     wait_connected(&handle);
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create(
             "cmd-one".to_string(),
             project_input("p-one", &first_workspace),
         )
         .expect("start first call");
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create(
             "cmd-two".to_string(),
             project_input("p-two", &second_workspace),
@@ -623,6 +629,7 @@ fn a1_a18_shell_worker_quit_drops_a_pending_project_call() {
     let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
     wait_connected(&handle);
     handle
+        .for_identity(handle.live_connection().1)
         .start_project_create(
             "cmd-pending".to_string(),
             project_input("p-pending", &workspace),
@@ -658,9 +665,11 @@ fn b35_e7_shell_worker_reports_answer_calls_with_command_ids() {
     let handle = ShellHandle::spawn(shell, origin).expect("spawn worker");
     wait_connected(&handle);
     handle
+        .for_identity(handle.live_connection().1)
         .start_approval_answer("cmd-answer-one".to_string(), answer_input("missing-one"))
         .expect("start first answer");
     handle
+        .for_identity(handle.live_connection().1)
         .start_approval_answer("cmd-answer-two".to_string(), answer_input("missing-two"))
         .expect("start second answer");
     let deadline = Instant::now() + TEST_TIMEOUT;
@@ -699,6 +708,7 @@ fn p1_b24_shell_worker_reads_real_file_through_server() {
     let handle = ShellHandle::spawn(shell, Instant::now()).expect("spawn worker");
     wait_connected(&handle);
     handle
+        .for_identity(handle.live_connection().1)
         .start_file_content_read(
             1,
             workspace.to_string_lossy().into_owned(),

@@ -81,7 +81,7 @@ jobs:
         env:
           APP_WINDOW_RUN_SHORT_RUN: ${{ inputs.short_run || 'on' }}
           APP_WINDOW_RUN_PROGRAMS_DIR: ${{ inputs.profile == 'release' && format('{0}\target\release', github.workspace) || '' }}
-          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && 'true' || 'false' }}
+          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && (inputs.short_run || 'on') != 'only' && 'true' || 'false' }}
         run: |
           & "$env:GITHUB_WORKSPACE/.github/scripts/app-window-run.ps1"
       - name: Upload the run artifacts
@@ -157,7 +157,7 @@ jobs:
         env:
           APP_WINDOW_RUN_PROGRAMS_DIR: ${{ inputs.profile == 'release' && format('{0}/target/release', github.workspace) || format('{0}/target/debug', github.workspace) }}
           APP_WINDOW_RUN_OUT_DIR: ${{ runner.temp }}/app-window-run-linux/artifact
-          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && 'true' || 'false' }}
+          APP_WINDOW_RUN_QUIET_WAIT: ${{ inputs.quiet_wait == true && (inputs.short_run || 'on') != 'only' && 'true' || 'false' }}
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/app-window-run/linux/run.sh"
       - name: Upload the Linux run artifacts

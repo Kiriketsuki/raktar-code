@@ -287,18 +287,11 @@ function Invoke-FileDiffPicturesRun {
         return
     }
     Write-PlacementFile -Path (Join-Path $stateHome 'window-placement.json') -Values $FileDiffPlacement
-    $appIsGui = Test-ExecutableIsGuiSubsystem -ExecutablePath $AppProgramPath
     $watcher = $null
     $run = $null
     try {
-        $preConsoles = Get-VisibleConsoleHandleList
         $watcher = Start-ConsoleWindowListener -Tag $FileDiffBaseName
         $run = Start-AppRun -Tag "run-$FileDiffBaseName" -LocalAppData $localAppData -ExtraEnv $Successful.Attempt.Env -WaitSeconds $WindowWaitSeconds -RepoRootPath $RepoRoot -LogPath $LogDir
-        if (-not $appIsGui) {
-            $postConsoles = Get-VisibleConsoleHandleList
-            $added = @($postConsoles | Where-Object { $preConsoles -notcontains $_ })
-            Add-IgnoredConsoleHandles -Watcher $watcher -Handles $added
-        }
         if (-not $run.Visible) {
             Complete-FailedStart -Run $run -Heading $FileDiffStepLabel
             return

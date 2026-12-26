@@ -1,4 +1,4 @@
-//! Unit tests for the console window event listener model and CLI checks.
+//! Unit tests for the console window event listener model, self-test verdict and CLI checks.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{
     CONSOLE_CLASS_NAME, ConsoleMeta, ConsoleSighting, EVENT_CREATE_VISIBLE, EVENT_SHOW,
-    TERMINAL_CLASS_NAME, WatcherTracker, filter_sightings, format_handle, is_console_class,
-    parse_handle, parse_handle_list, parse_sightings_log,
+    TERMINAL_CLASS_NAME, VisibleConsole, WatcherTracker, filter_sightings, format_handle,
+    is_console_class, parse_handle, parse_handle_list, parse_sightings_log,
+    verify_self_test_result,
 };
 use crate::{EXIT_FAILED, EXIT_OK, run_cli};
 
@@ -43,10 +44,8 @@ fn console_class_names_match_classic_and_terminal() {
 fn short_flash_closed_before_show_lookup_still_records_sighting() {
     let mut tracker = WatcherTracker::new(BTreeSet::new());
     let hwnd = 0x1020_u64;
-    // Hidden at creation, so no sighting yet, but class metadata is cached.
     let at_create = tracker.on_create(hwnd, false, console_meta(4242, "cmd.exe"));
     assert!(at_create.is_none());
-    // Window closed before GetClassNameW ran on EVENT_OBJECT_SHOW (live_meta is None).
     let at_show = tracker
         .on_show(hwnd, None)
         .expect("cached create metadata must catch short flash");
@@ -91,7 +90,7 @@ fn baseline_console_windows_are_ignored() {
 }
 
 #[test]
-fn sighting_format_and_parse_round_trip() {
+fn sighting_and_visible_console_formatting_round_trip() {
     let sighting = ConsoleSighting {
         event: EVENT_SHOW.to_string(),
         hwnd: 0x0abc,
@@ -112,6 +111,15 @@ fn sighting_format_and_parse_round_trip() {
     assert_eq!(format_handle(0x0abc), "0xabc");
     assert_eq!(parse_handle("0xabc").expect("hex"), 0x0abc);
     assert_eq!(parse_handle("2748").expect("dec"), 2748);
+
+    let visible = VisibleConsole {
+        hwnd: 0x1234,
+        meta: console_meta(55, "raktar.exe"),
+    };
+    assert_eq!(
+        visible.format_line(),
+        "hwnd=0x1234 pid=55 class=ConsoleWindowClass title=raktar.exe"
+    );
 }
 
 #[test]
@@ -136,7 +144,30 @@ fn filter_sightings_excludes_only_ignored_debug_handles() {
 }
 
 #[test]
-fn cli_check_log_fails_on_unexpected_sighting_and_passes_when_empty() {
+fn self_test_verdict_requires_exit_one_empty_stderr_and_valid_sighting() {
+    let valid_stdout =
+        "console_sightings=1\nevent=show hwnd=0x99 pid=12 class=ConsoleWindowClass title=flash\n";
+    let verdict = verify_self_test_result(1, valid_stdout, "").expect("valid self-test");
+    assert_eq!(verdict.sightings_count, 1);
+    assert_eq!(verdict.first.hwnd, 0x99);
+
+    assert!(verify_self_test_result(0, "console_sightings=0\n", "").is_err());
+    assert!(verify_self_test_result(2, "", "unknown flag: --bad\n").is_err());
+    assert!(verify_self_test_result(1, "", "check_log_error=could not read file\n").is_err());
+    assert!(verify_self_test_result(1, valid_stdout, "warning on stderr\n").is_err());
+    assert!(verify_self_test_result(1, "console_sightings=1\nnot-a-sighting\n", "").is_err());
+    assert!(
+        verify_self_test_result(
+            1,
+            "console_sightings=2\nevent=show hwnd=0x1 pid=2 class=ConsoleWindowClass title=x\n",
+            ""
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cli_check_log_fails_on_sighting_and_passes_when_ignored() {
     let log_path = temp_file_path("sightings");
     let ignore_path = temp_file_path("ignore");
     let sighting = ConsoleSighting {
@@ -169,4 +200,29 @@ fn cli_check_log_fails_on_unexpected_sighting_and_passes_when_empty() {
 
     let _ = fs::remove_file(&log_path);
     let _ = fs::remove_file(&ignore_path);
+}
+
+#[test]
+fn cli_verify_self_test_rejects_stderr_and_accepts_valid_sighting() {
+    let stdout_path = temp_file_path("stdout");
+    let stderr_path = temp_file_path("stderr");
+    let line = "event=show hwnd=0x5555 pid=3030 class=ConsoleWindowClass title=short flash";
+    fs::write(&stdout_path, format!("console_sightings=1\n{line}\n")).expect("write stdout");
+    fs::write(&stderr_path, "").expect("write stderr");
+    let verify_args = vec![
+        "verify-self-test".to_string(),
+        "--exit-code".to_string(),
+        "1".to_string(),
+        "--stdout-file".to_string(),
+        stdout_path.display().to_string(),
+        "--stderr-file".to_string(),
+        stderr_path.display().to_string(),
+    ];
+    assert_eq!(run_cli(&verify_args), EXIT_OK);
+
+    fs::write(&stderr_path, "check_log_error=io failure\n").expect("write stderr err");
+    assert_eq!(run_cli(&verify_args), EXIT_FAILED);
+
+    let _ = fs::remove_file(&stdout_path);
+    let _ = fs::remove_file(&stderr_path);
 }

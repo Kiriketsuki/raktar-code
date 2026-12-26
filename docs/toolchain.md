@@ -347,11 +347,12 @@ Use the `quiet_wait` input to run the 305 second quiet connection check.
 The default is `false`.
 Push runs on `main` and `short_run=only` runs skip the quiet connection check.
 When `quiet_wait` is `true`, both Windows and Linux keep the app and server connected for 305 seconds without input.
-The `window_picture_check quiet-wait` command proves that the same loopback socket stays open and no reconnect happens.
+The `window_picture_check quiet-wait` command waits for a stable socket list, holds 305 seconds and proves no reconnect happens.
+After the wait, the run sends `answer` to the fake agent and confirms the kept socket stays open.
 This step covers spec 02 B168 to B170 and spec 14 B3 and B139 to B141.
 On Windows, the `console_window_watch` example of `raktar-win32` listens for new or shown console windows with `SetWinEventHook`.
 It runs from app start to app close during the file diff step and the short run.
-A self-test step opens a 10 millisecond console window and checks that `console_window_watch` catches it and fails `check-log`.
+A self-test step opens a 10 millisecond console window and runs `verify-self-test` on `check-log` to confirm the hook catches it.
 The Linux job runs the app in a real window on X11 and on Wayland.
 It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
 Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.

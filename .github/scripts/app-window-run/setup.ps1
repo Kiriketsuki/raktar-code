@@ -18,6 +18,7 @@ $ConsoleWindowWatchRelativePath = 'target\debug\examples\console_window_watch.ex
 $ConsoleWindowWatchReleaseRelativePath = 'target\release\examples\console_window_watch.exe'
 $QuietWaitSeconds = 305
 $QuietWaitSampleSeconds = 5
+$QuietWaitStableSeconds = 10
 $SecretPattern = '[0-9a-fA-F]{64}'
 $RestorePlacement = @{ X = 60; Y = 40; Width = 800; Height = 600; Maximized = $false }
 $OffDisplayPlacement = @{ X = 5000; Y = 5000; Width = 800; Height = 600; Maximized = $false }

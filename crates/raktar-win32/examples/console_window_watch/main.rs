@@ -13,7 +13,9 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use crate::model::{filter_sightings, parse_handle_list, parse_sightings_log};
+use crate::model::{
+    filter_sightings, parse_handle_list, parse_sightings_log, verify_self_test_result,
+};
 
 pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_FAILED: u8 = 1;
@@ -35,8 +37,8 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "list-visible" => run_list_visible_cli(rest),
         "flash-console" => run_flash_console_cli(rest),
         "flash-child" => run_flash_child_cli(rest),
-        "self-test" => run_self_test_cli(rest),
         "check-log" => run_check_log_cli(rest),
+        "verify-self-test" => run_verify_self_test_cli(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             print_usage();
@@ -47,7 +49,7 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
 
 fn print_usage() {
     eprintln!(
-        "usage: console_window_watch <watch|list-visible|flash-console|flash-child|self-test|check-log> ..."
+        "usage: console_window_watch <watch|list-visible|flash-console|flash-child|check-log|verify-self-test> ..."
     );
 }
 
@@ -109,10 +111,18 @@ fn run_list_visible_cli(args: &[String]) -> u8 {
     }
     #[cfg(windows)]
     {
-        for handle in win32_hook::list_visible_console_handles() {
-            println!("{}", crate::model::format_handle(handle));
+        match win32_hook::list_visible_console_windows() {
+            Ok(windows) => {
+                for entry in windows {
+                    println!("{}", entry.format_line());
+                }
+                EXIT_OK
+            }
+            Err(err) => {
+                eprintln!("list_visible_error={err}");
+                EXIT_FAILED
+            }
         }
-        EXIT_OK
     }
     #[cfg(not(windows))]
     {
@@ -163,43 +173,6 @@ fn run_flash_child_cli(args: &[String]) -> u8 {
         thread::sleep(Duration::from_millis(hold_ms));
     }
     EXIT_OK
-}
-
-fn run_self_test_cli(args: &[String]) -> u8 {
-    let hold_ms = match parse_hold_ms_flag(args) {
-        Ok(ms) => ms,
-        Err(msg) => {
-            eprintln!("{msg}");
-            return EXIT_USAGE;
-        }
-    };
-    #[cfg(windows)]
-    {
-        match win32_hook::run_self_test(hold_ms) {
-            Ok(sightings) if !sightings.is_empty() => {
-                let first = sightings[0].format_line();
-                println!(
-                    "console_watcher_self_test=PASS hold_ms={hold_ms} sightings={} first={first}",
-                    sightings.len()
-                );
-                EXIT_OK
-            }
-            Ok(_) => {
-                println!("console_watcher_self_test=FAIL hold_ms={hold_ms} sightings=0");
-                EXIT_FAILED
-            }
-            Err(err) => {
-                eprintln!("self_test_error={err}");
-                EXIT_FAILED
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = hold_ms;
-        eprintln!("console_window_watch self-test is only supported on Windows");
-        EXIT_USAGE
-    }
 }
 
 fn parse_hold_ms_flag(args: &[String]) -> Result<u64, String> {
@@ -280,4 +253,73 @@ fn evaluate_log_files(
         _ => BTreeSet::new(),
     };
     Ok(filter_sightings(&sightings, &ignored))
+}
+
+fn run_verify_self_test_cli(args: &[String]) -> u8 {
+    let (exit_code, stdout_path, stderr_path) = match parse_verify_self_test_flags(args) {
+        Ok(tuple) => tuple,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return EXIT_USAGE;
+        }
+    };
+    let stdout = match fs::read_to_string(&stdout_path) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("verify_self_test_error=could not read stdout file: {err}");
+            return EXIT_FAILED;
+        }
+    };
+    let stderr = match fs::read_to_string(&stderr_path) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("verify_self_test_error=could not read stderr file: {err}");
+            return EXIT_FAILED;
+        }
+    };
+    match verify_self_test_result(exit_code, &stdout, &stderr) {
+        Ok(verdict) => {
+            println!(
+                "console_watcher_self_test=PASS sightings={} first={}",
+                verdict.sightings_count,
+                verdict.first.format_line()
+            );
+            EXIT_OK
+        }
+        Err(reason) => {
+            println!("console_watcher_self_test=FAIL reason={reason}");
+            EXIT_FAILED
+        }
+    }
+}
+
+fn parse_verify_self_test_flags(args: &[String]) -> Result<(i32, PathBuf, PathBuf), String> {
+    let mut exit_code = None;
+    let mut stdout_file = None;
+    let mut stderr_file = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag {
+            "--exit-code" => {
+                exit_code = Some(
+                    value
+                        .parse::<i32>()
+                        .map_err(|_| format!("invalid --exit-code: {value}"))?,
+                );
+            }
+            "--stdout-file" => stdout_file = Some(PathBuf::from(value)),
+            "--stderr-file" => stderr_file = Some(PathBuf::from(value)),
+            other => return Err(format!("unknown flag: {other}")),
+        }
+        index += 2;
+    }
+    Ok((
+        exit_code.ok_or_else(|| "missing --exit-code".to_string())?,
+        stdout_file.ok_or_else(|| "missing --stdout-file".to_string())?,
+        stderr_file.ok_or_else(|| "missing --stderr-file".to_string())?,
+    ))
 }

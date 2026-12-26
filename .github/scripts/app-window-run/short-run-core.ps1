@@ -188,20 +188,67 @@ function New-ShortcutRunRecord {
     }
 }
 
+function Test-ProcessHasConhostChild {
+    param([int]$ParentPid)
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $ParentPid" -ErrorAction SilentlyContinue)
+    foreach ($child in $children) {
+        if ($child.Name -ieq 'conhost.exe' -or $child.Name -ieq 'OpenConsole.exe') { return $true }
+    }
+    return $false
+}
+
+function Test-ServerHasConhostChild {
+    param([int]$AppProcessId)
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $AppProcessId" -ErrorAction SilentlyContinue)
+    foreach ($child in $children) {
+        if ($child.Name -ieq $ServerName -and (Test-ProcessHasConhostChild -ParentPid ([int]$child.ProcessId))) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-ConsoleOwnedByDebugApp {
+    param($Entry, [int]$AppProcessId)
+    if ($Entry.Pid -eq $AppProcessId) { return $true }
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($Entry.Pid)" -ErrorAction SilentlyContinue
+    if ($null -ne $owner -and $owner.Name -ieq 'conhost.exe' -and [int]$owner.ParentProcessId -eq $AppProcessId) {
+        return $true
+    }
+    if ($Entry.Class -ne 'CASCADIA_HOSTING_WINDOW_CLASS') { return $false }
+    if (Test-ServerHasConhostChild -AppProcessId $AppProcessId) { return $false }
+    $title = [string]$Entry.Title
+    if ($title -match 'raktar-server|raktar-fake-agent|git\.exe|taskkill') { return $false }
+    if ($title -match 'raktar\.exe') { return $true }
+    if ($title -ne 'Windows Terminal') { return $false }
+    if (Test-ProcessHasConhostChild -ParentPid $AppProcessId) { return $true }
+    $appProc = Get-CimInstance Win32_Process -Filter "ProcessId = $AppProcessId" -ErrorAction SilentlyContinue
+    if ($null -eq $appProc) { return $false }
+    $appParent = Get-CimInstance Win32_Process -Filter "ProcessId = $($appProc.ParentProcessId)" -ErrorAction SilentlyContinue
+    return ($null -ne $appParent -and $appParent.Name -imatch '^(OpenConsole|WindowsTerminal|explorer)\.exe$')
+}
+
 function Add-DebugStartConsolesToBaseline {
-    param($Context, [string[]]$BeforeHandles)
+    param($Context, [string[]]$BeforeHandles, [int]$AppProcessId)
     if ($Context.AppIsGuiSubsystem) { return }
-    $after = Get-VisibleConsoleHandleList
-    $added = @($after | Where-Object { $BeforeHandles -notcontains $_ })
-    if ($added.Count -gt 0) {
-        Add-IgnoredConsoleHandles -Watcher $Context.ConsoleWatcher -Handles $added
+    $after = Get-VisibleConsoleWindows
+    $added = @($after | Where-Object { $BeforeHandles -notcontains $_.Hwnd })
+    if ($added.Count -eq 0) { return }
+    if ($added.Count -gt 1) {
+        Add-Failure "Debug shortcut start opened $($added.Count) console windows, expected at most 1 for raktar.exe."
+        return
+    }
+    if (Test-ConsoleOwnedByDebugApp -Entry $added[0] -AppProcessId $AppProcessId) {
+        Add-IgnoredConsoleHandles -Watcher $Context.ConsoleWatcher -Handles @($added[0].Hwnd)
+    } else {
+        Add-Failure "Debug shortcut start console ($($added[0].Hwnd) pid=$($added[0].Pid) class=$($added[0].Class) title='$($added[0].Title)') did not belong to debug raktar.exe (pid=$AppProcessId)."
     }
 }
 
 function Start-AppViaShortcut {
     param($Context, [string]$Tag)
     $beforePids = @(Get-Process -Name 'raktar' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-    $preConsoles = Get-VisibleConsoleHandleList
+    $preConsoles = @(Get-VisibleConsoleWindows | ForEach-Object { $_.Hwnd })
     $savedEnv = @{}
     $savedEnv['LOCALAPPDATA'] = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
     [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $Context.LocalAppData, 'Process')
@@ -231,7 +278,7 @@ function Start-AppViaShortcut {
     }
     try { $null = $process.Handle } catch { }
     $window = Wait-AppWindow -Process $process -WaitSeconds $WindowWaitSeconds
-    Add-DebugStartConsolesToBaseline -Context $Context -BeforeHandles $preConsoles
+    Add-DebugStartConsolesToBaseline -Context $Context -BeforeHandles $preConsoles -AppProcessId $process.Id
     $run = New-ShortcutRunRecord -Tag $Tag -Process $process -Window $window
     $script:LiveRuns.Add($run)
     $Context.Sessions.Add($run)

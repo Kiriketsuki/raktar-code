@@ -23,57 +23,85 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 
-use crate::model::{ConsoleMeta, ConsoleSighting, WatcherTracker, is_console_class};
+use crate::model::{ConsoleMeta, VisibleConsole, WatcherTracker, is_console_class};
 
 const CLASS_NAME_BUFFER_LEN: usize = 128;
 const WINDOW_TITLE_BUFFER_LEN: usize = 256;
 const CHILD_ID_SELF: i32 = 0;
 const STOP_POLL_MS: u64 = 10;
-const SELF_TEST_DRAIN_MS: u64 = 250;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 const ENUM_CONTINUE: BOOL = 1;
+const GET_MESSAGE_ERROR: i32 = -1;
 
 struct HookState {
     tracker: WatcherTracker,
-    log_file: Option<File>,
+    log_file: File,
+    hook_tid: u32,
+    write_error: Option<String>,
 }
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
 }
 
-pub fn list_visible_console_handles() -> BTreeSet<u64> {
-    let mut handles = BTreeSet::new();
-    let ptr = (&mut handles as *mut BTreeSet<u64>) as LPARAM;
+pub fn list_visible_console_windows() -> Result<Vec<VisibleConsole>, String> {
+    let mut windows = Vec::new();
+    let ptr = (&mut windows as *mut Vec<VisibleConsole>) as LPARAM;
     // SAFETY: EnumWindows invokes enum_visible_console_proc synchronously on this thread
-    // before returning, so the mutable reference to handles stays valid and exclusive.
+    // before returning, so the mutable reference to windows stays valid and exclusive.
     #[allow(unsafe_code)]
-    unsafe {
-        let _ = EnumWindows(Some(enum_visible_console_proc), ptr);
+    let ok = unsafe { EnumWindows(Some(enum_visible_console_proc), ptr) };
+    if ok == 0 {
+        return Err("EnumWindows failed while listing visible consoles".to_string());
     }
-    handles
+    windows.sort_by_key(|entry| entry.hwnd);
+    Ok(windows)
 }
 
 pub fn run_watch(ready_file: &Path, stop_file: &Path, log_file: &Path) -> Result<(), String> {
     let log = create_log_file(log_file)?;
-    let baseline = list_visible_console_handles();
+    let baseline_windows = list_visible_console_windows()?;
+    let baseline: BTreeSet<u64> = baseline_windows.iter().map(|entry| entry.hwnd).collect();
     let baseline_count = baseline.len();
     let hook_tid = current_thread_id();
     ensure_message_queue();
     let state = HookState {
         tracker: WatcherTracker::new(baseline),
-        log_file: Some(log),
+        log_file: log,
+        hook_tid,
+        write_error: None,
     };
     let hook = install_hook(state)?;
     let stop_done = Arc::new(AtomicBool::new(false));
     let watcher = spawn_stop_watcher(stop_file.to_path_buf(), hook_tid, Arc::clone(&stop_done));
-    write_ready_file(ready_file, baseline_count)?;
-    pump_messages();
+    let ready_result = write_ready_file(ready_file, baseline_count);
+    let pump_result = if ready_result.is_ok() {
+        pump_messages()
+    } else {
+        Ok(())
+    };
+    cleanup_watch(hook, stop_done, watcher, ready_result, pump_result)
+}
+
+fn cleanup_watch(
+    hook: HWINEVENTHOOK,
+    stop_done: Arc<AtomicBool>,
+    watcher: thread::JoinHandle<()>,
+    ready_result: Result<(), String>,
+    pump_result: Result<(), String>,
+) -> Result<(), String> {
     stop_done.store(true, Ordering::Release);
     uninstall_hook(hook);
-    let _ = take_hook_state();
-    let _ = watcher.join();
-    Ok(())
+    let write_error = take_hook_state().and_then(|state| state.write_error);
+    let join_result = watcher
+        .join()
+        .map_err(|_| "stop-watcher thread panicked".to_string());
+    ready_result?;
+    pump_result?;
+    if let Some(err) = write_error {
+        return Err(err);
+    }
+    join_result
 }
 
 pub fn flash_console(hold_ms: u64) -> Result<(), String> {
@@ -89,52 +117,6 @@ pub fn flash_console(hold_ms: u64) -> Result<(), String> {
         return Err(format!("flash-child exited with status {status}"));
     }
     Ok(())
-}
-
-pub fn run_self_test(hold_ms: u64) -> Result<Vec<ConsoleSighting>, String> {
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
-    let hook_thread = thread::spawn(move || run_in_memory_hook(ready_tx));
-    let hook_tid = ready_rx
-        .recv()
-        .map_err(|_| "hook thread stopped before reporting ready".to_string())??;
-    let flash_result = flash_console(hold_ms);
-    thread::sleep(Duration::from_millis(SELF_TEST_DRAIN_MS));
-    post_quit(hook_tid);
-    let sightings = hook_thread
-        .join()
-        .map_err(|_| "hook thread panicked during self-test".to_string())??;
-    flash_result?;
-    Ok(sightings)
-}
-
-fn run_in_memory_hook(
-    ready_tx: std::sync::mpsc::Sender<Result<u32, String>>,
-) -> Result<Vec<ConsoleSighting>, String> {
-    let baseline = list_visible_console_handles();
-    let hook_tid = current_thread_id();
-    ensure_message_queue();
-    let state = HookState {
-        tracker: WatcherTracker::new(baseline),
-        log_file: None,
-    };
-    let hook = match install_hook(state) {
-        Ok(hook) => hook,
-        Err(err) => {
-            let _ = ready_tx.send(Err(err.clone()));
-            return Err(err);
-        }
-    };
-    if ready_tx.send(Ok(hook_tid)).is_err() {
-        uninstall_hook(hook);
-        let _ = take_hook_state();
-        return Err("self-test coordinator dropped before ready".to_string());
-    }
-    pump_messages();
-    uninstall_hook(hook);
-    let sightings = take_hook_state()
-        .map(|s| s.tracker.sightings().to_vec())
-        .unwrap_or_default();
-    Ok(sightings)
 }
 
 fn create_log_file(path: &Path) -> Result<File, String> {
@@ -192,6 +174,7 @@ fn current_thread_id() -> u32 {
 
 #[allow(unsafe_code)]
 fn ensure_message_queue() {
+    // SAFETY: MSG is a plain Win32 struct of integer and pointer fields.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: Calling PeekMessageW with a null HWND creates the thread message queue
     // before another thread posts WM_QUIT.
@@ -234,11 +217,19 @@ fn uninstall_hook(hook: HWINEVENTHOOK) {
 }
 
 #[allow(unsafe_code)]
-fn pump_messages() {
+fn pump_messages() -> Result<(), String> {
+    // SAFETY: MSG is a plain Win32 struct of integer and pointer fields.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: GetMessageW pumps messages for this thread until WM_QUIT returns 0 or error -1.
-    unsafe {
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+    loop {
+        let status = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+        if status == GET_MESSAGE_ERROR {
+            return Err("GetMessageW returned -1".to_string());
+        }
+        if status == 0 {
+            return Ok(());
+        }
+        unsafe {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
         }
@@ -270,9 +261,12 @@ unsafe extern "system" fn enum_visible_console_proc(hwnd: HWND, lparam: LPARAM) 
     if let Some(meta) = read_window_meta(hwnd)
         && is_console_class(&meta.class_name)
     {
-        // SAFETY: lparam points to the BTreeSet<u64> owned by list_visible_console_handles.
-        let handles = unsafe { &mut *(lparam as *mut BTreeSet<u64>) };
-        handles.insert(hwnd as usize as u64);
+        // SAFETY: lparam points to the Vec<VisibleConsole> owned by list_visible_console_windows.
+        let windows = unsafe { &mut *(lparam as *mut Vec<VisibleConsole>) };
+        windows.push(VisibleConsole {
+            hwnd: hwnd as usize as u64,
+            meta,
+        });
     }
     ENUM_CONTINUE
 }
@@ -307,13 +301,18 @@ unsafe extern "system" fn win_event_proc(
         } else {
             state.tracker.on_show(hwnd_value, live_meta)
         };
-        if let Some(sighting) = sighting
-            && let Some(file) = state.log_file.as_mut()
-        {
-            let _ = writeln!(file, "{}", sighting.format_line());
-            let _ = file.flush();
+        if let Some(sighting) = sighting {
+            write_sighting_or_record_error(state, &sighting.format_line());
         }
     });
+}
+
+fn write_sighting_or_record_error(state: &mut HookState, line: &str) {
+    let write_res = writeln!(state.log_file, "{line}").and_then(|()| state.log_file.flush());
+    if let Err(err) = write_res {
+        state.write_error = Some(format!("could not write or flush sighting: {err}"));
+        post_quit(state.hook_tid);
+    }
 }
 
 #[allow(unsafe_code)]

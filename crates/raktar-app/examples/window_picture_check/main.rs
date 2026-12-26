@@ -42,7 +42,7 @@ fn main() -> ExitCode {
 pub(crate) fn run_cli(args: &[String]) -> u8 {
     let Some((subcommand, rest)) = args.split_first() else {
         eprintln!(
-            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|error-dialog-message-bounds|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker|quiet-wait> ..."
+            "usage: window_picture_check <colors|window-size|logs|welcome|home|error-dialog|error-dialog-size|error-dialog-message-bounds|fatal-startup-logs|drag-points|drag-verdict|top-bar-buttons|no-black-border|add-project-button|choose-folder-button|notice-present|log-has-marker|quiet-wait|quiet-wait-kept> ..."
         );
         return EXIT_USAGE_ERROR;
     };
@@ -67,6 +67,7 @@ pub(crate) fn run_cli(args: &[String]) -> u8 {
         "saved-placement" => window_checks_cli::run_saved_placement(rest),
         "log-has-marker" => window_checks_cli::run_log_has_marker(rest),
         "quiet-wait" => quiet_wait_check::run_quiet_wait(rest),
+        "quiet-wait-kept" => quiet_wait_check::run_quiet_wait_kept(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             EXIT_USAGE_ERROR

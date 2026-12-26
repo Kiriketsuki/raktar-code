@@ -1,4 +1,4 @@
-//! Pure tracker and log codec for the Windows console window event listener.
+//! Pure tracker, log codec and self-test verdict for the Windows console window listener.
 
 #[cfg(any(windows, test))]
 use std::collections::BTreeMap;
@@ -12,6 +12,8 @@ pub const TERMINAL_CLASS_NAME: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 pub const EVENT_CREATE_VISIBLE: &str = "create_visible";
 #[cfg(any(windows, test))]
 pub const EVENT_SHOW: &str = "show";
+const SIGHTINGS_COUNT_PREFIX: &str = "console_sightings=";
+const EXPECTED_SELF_TEST_EXIT_CODE: i32 = 1;
 
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +23,26 @@ pub struct ConsoleMeta {
     pub title: String,
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleConsole {
+    pub hwnd: u64,
+    pub meta: ConsoleMeta,
+}
+
+#[cfg(any(windows, test))]
+impl VisibleConsole {
+    pub fn format_line(&self) -> String {
+        let clean_class = sanitize_field(&self.meta.class_name);
+        let clean_title = sanitize_field(&self.meta.title);
+        format!(
+            "hwnd={} pid={} class={clean_class} title={clean_title}",
+            format_handle(self.hwnd),
+            self.meta.pid
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleSighting {
     pub event: String,
@@ -28,6 +50,12 @@ pub struct ConsoleSighting {
     pub pid: u32,
     pub class_name: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfTestVerdict {
+    pub sightings_count: usize,
+    pub first: ConsoleSighting,
 }
 
 impl ConsoleSighting {
@@ -202,6 +230,7 @@ impl WatcherTracker {
         Some(sighting)
     }
 
+    #[cfg(test)]
     pub fn sightings(&self) -> &[ConsoleSighting] {
         &self.sightings
     }
@@ -230,4 +259,68 @@ pub fn filter_sightings(
         .filter(|sighting| !ignored_handles.contains(&sighting.hwnd))
         .cloned()
         .collect()
+}
+
+/// Self-test passes only when check-log exits 1 with empty stderr, count >= 1 and valid event lines.
+pub fn verify_self_test_result(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<SelfTestVerdict, String> {
+    if !stderr.trim().is_empty() {
+        return Err(format!("check-log wrote to stderr: {}", stderr.trim()));
+    }
+    if exit_code != EXPECTED_SELF_TEST_EXIT_CODE {
+        return Err(format!(
+            "expected check-log exit code {EXPECTED_SELF_TEST_EXIT_CODE}, got {exit_code}"
+        ));
+    }
+    let lines: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let Some((header, rest)) = lines.split_first() else {
+        return Err("check-log produced empty stdout".to_string());
+    };
+    let count = parse_sightings_count_header(header)?;
+    let sightings = parse_self_test_sightings(rest, count)?;
+    Ok(SelfTestVerdict {
+        sightings_count: count,
+        first: sightings[0].clone(),
+    })
+}
+
+fn parse_sightings_count_header(header: &str) -> Result<usize, String> {
+    let Some(raw) = header.strip_prefix(SIGHTINGS_COUNT_PREFIX) else {
+        return Err(format!(
+            "expected first line to start with {SIGHTINGS_COUNT_PREFIX}, got: {header}"
+        ));
+    };
+    let count = raw
+        .parse::<usize>()
+        .map_err(|_| format!("invalid sightings count in header: {header}"))?;
+    if count == 0 {
+        return Err("self-test saw 0 console sightings".to_string());
+    }
+    Ok(count)
+}
+
+fn parse_self_test_sightings(
+    lines: &[&str],
+    expected_count: usize,
+) -> Result<Vec<ConsoleSighting>, String> {
+    let mut sightings = Vec::with_capacity(lines.len());
+    for line in lines {
+        let sighting = ConsoleSighting::parse_line(line)
+            .ok_or_else(|| format!("invalid self-test sighting line: {line}"))?;
+        sightings.push(sighting);
+    }
+    if sightings.len() != expected_count {
+        return Err(format!(
+            "header reported {expected_count} sightings but stdout held {}",
+            sightings.len()
+        ));
+    }
+    Ok(sightings)
 }

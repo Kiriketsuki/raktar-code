@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Raktar Code
+Comment=Native control plane for coding agents
+Exec=raktar
+Icon=raktar-code
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=raktar-code

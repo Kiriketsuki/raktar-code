@@ -46,7 +46,10 @@ if [ ! -x "$LINUX_WALK_BIN" ]; then
     printf 'Missing executable: %s\n' "$LINUX_WALK_BIN" >&2
     exit 1
 fi
+REAL_PROGRAMS_DIR="$(readlink -f "$PROGRAMS_DIR")"
+REAL_APP_BIN="$(readlink -f "$APP_BIN")"
 REAL_SERVER_BIN="$(readlink -f "$SERVER_BIN")"
+REAL_FAKE_AGENT_BIN="$(readlink -f "$FAKE_AGENT_BIN")"
 
 OUT_DIR="${APP_WINDOW_RUN_OUT_DIR:-${RUNNER_TEMP:-/tmp}/app-window-run-linux/artifact}"
 WORK_ROOT="${RUNNER_TEMP:-/tmp}/app-window-run-linux/work"

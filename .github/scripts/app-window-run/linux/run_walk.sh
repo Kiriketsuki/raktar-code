@@ -86,9 +86,12 @@ run_wayland_walk_session() {
         cleanup_all
         return 1
     fi
-    wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --custom-mode 1280x800 >/dev/null 2>&1 \
-        || wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --mode 1280x800 >/dev/null 2>&1 \
-        || true
+    if ! wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --custom-mode 1280x800 >/dev/null 2>&1 \
+        && ! wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --mode 1280x800 >/dev/null 2>&1; then
+        failure_add 'Wayland walk: wlr-randr failed to set 1280x800 output.'
+        cleanup_all
+        return 1
+    fi
 
     "$LINUX_WALK_BIN" walk \
         --backend wayland \
@@ -123,8 +126,12 @@ run_x11_scale_case() {
         return 1
     fi
 
-    printf 'Xft.dpi: %s\n' "$dpi" | DISPLAY="$scale_display" xrdb -merge \
-        >"$LOG_DIR/x11-scale-${pct}-xrdb.log" 2>&1 || true
+    if ! printf 'Xft.dpi: %s\n' "$dpi" | DISPLAY="$scale_display" xrdb -merge \
+        >"$LOG_DIR/x11-scale-${pct}-xrdb.log" 2>&1; then
+        failure_add "X11 scale ${pct}%: xrdb -merge failed for Xft.dpi ${dpi}."
+        cleanup_all
+        return 1
+    fi
 
     ( unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS; export DISPLAY="$scale_display"; exec openbox --sm-disable ) \
         >"$LOG_DIR/x11-scale-${pct}-openbox.log" 2>&1 &
@@ -177,9 +184,12 @@ run_wayland_scale_case() {
         cleanup_all
         return 1
     fi
-    wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --custom-mode 2560x1600 --scale "$factor" >/dev/null 2>&1 \
-        || wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --mode 2560x1600 --scale "$factor" >/dev/null 2>&1 \
-        || true
+    if ! wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --custom-mode 2560x1600 --scale "$factor" >/dev/null 2>&1 \
+        && ! wl_max_run "$wl_runtime" "$WAYLAND_MAX_SOCK" wlr-randr --output HEADLESS-1 --mode 2560x1600 --scale "$factor" >/dev/null 2>&1; then
+        failure_add "Wayland scale ${pct}%: wlr-randr failed to set 2560x1600 scale ${factor}."
+        cleanup_all
+        return 1
+    fi
 
     "$LINUX_WALK_BIN" scale \
         --backend wayland \

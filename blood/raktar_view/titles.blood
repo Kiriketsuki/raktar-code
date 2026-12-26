@@ -1,0 +1,42 @@
+namespace raktar_view
+
+pub const TITLE_CODE_POINTS: u64 = 50
+
+priv fn search_key(text: str) -> str {
+    let folded = ""
+    for c in composed_text(text).chars() { std.text.push_char(mut folded, std.text.fold_char(c)) }
+    folded
+}
+
+pub fn matches_text(text: str, query: str) -> bool {
+    let needle = raktar_messages.trim_text(query)
+    needle.is_empty() || search_key(text).contains(search_key(needle))
+}
+
+priv fn collapse_spaces(text: str) -> str {
+    let collapsed = ""
+    let space = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) || c == 0xfeff {
+            space = !collapsed.is_empty()
+            continue
+        }
+        if space { collapsed.push(" ") }
+        space = false
+        std.text.push_char(mut collapsed, c)
+    }
+    collapsed
+}
+
+pub fn first_title(text: str) -> str {
+    let title = composed_text(collapse_spaces(text))
+    let used: u64 = 0
+    let offset: u64 = 0
+    while offset < title.len() {
+        let next = std.text.next_grapheme(title, offset)
+        for _ in title[offset..next].chars() { used += 1 }
+        if used > TITLE_CODE_POINTS { return "${raktar_messages.trim_text(title[0..offset])}..." }
+        offset = next
+    }
+    title
+}

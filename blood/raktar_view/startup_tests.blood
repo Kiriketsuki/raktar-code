@@ -1,0 +1,61 @@
+namespace raktar_view
+
+test "welcome_needs_a_local_catalog_and_ignores_startup_threads_without_their_project" {
+    let input = WelcomeInput {
+        settings: .Loaded(100), local_live: true,
+        startup: .Some(StartupEvidence {
+            project_id: .Some("one"), start_folder: "/work/one", thread_id: .Some("a"),
+        }),
+    }
+    assert welcome_gate(input, []) is .Pending
+    let local = test_catalog("local")
+    local.projects = []
+    assert welcome_gate(input, [local.clone()]) is .App
+    local.threads = []
+    assert welcome_gate(input, [local]) is .Welcome
+}
+
+test "a_large_catalog_skips_setup_before_it_can_persist_the_mark" {
+    let local = test_catalog("local")
+    let waiting = Catalog { environment: test_environment("remote") }
+    local.projects.push(test_project("two", 3))
+    let input = WelcomeInput { settings: .Loaded(1) }
+    let data: Vec<Catalog> = [local, waiting]
+    assert welcome_gate(input, data) is .App && !should_mark_welcome(input, data)
+    input.local_live = true
+    assert !should_mark_welcome(input, data)
+    data[1].first_catalog = true
+    assert should_mark_welcome(input, data)
+}
+
+test "retry_disables_a_second_read_and_reload_starts_the_timeout_again" {
+    let input = WelcomeInput { settings: .Failed, now: 20_000 }
+    let retry = input.recover([])
+    assert retry.input.settings is .Retrying && retry.intent is .Some(.ReloadSettings)
+    assert retry.input.recover([]).intent is .None
+    input.settings = .Loaded(2)
+    input.startup = .Some(StartupEvidence {})
+    input.local_live = true
+    let reload = input.recover([])
+    assert reload.input.settings is .Pending && reload.input.startup is .None && !reload.input.local_live
+    assert reload.intent is .Some(.ReloadStartup)
+    assert welcome_gate(reload.input, []) is .Pending
+    let next = reload.input
+    next.settings = .Loaded(next.now)
+    assert welcome_gate(next, []) is .Pending
+}
+
+test "marking_a_covered_change_unread_never_reports_that_change_while_the_thread_stays_open" {
+    let input = VisitInput {
+        key: test_key("a"), visible: true, focused: true, connected: true,
+        changed_at: 100, last_visit: .Some(100), now: 50, connection_id: 1,
+    }
+    let observed = VisitState.new(test_key("a")).schedule(input)
+    input.last_visit = .None
+    input.now = 75_000
+    assert observed.state.schedule(input).command is .None
+    input.changed_at = 101
+    assert observed.state.schedule(input).command is .Some(_)
+    input.changed_at = 100
+    assert VisitState.new(test_key("a")).schedule(input).command is .Some(_)
+}

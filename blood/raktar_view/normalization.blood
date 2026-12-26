@@ -1,0 +1,144 @@
+namespace raktar_view
+
+priv const TRIPLE: u64 = 3
+priv const HANGUL_BASE: u32 = 0xac00
+priv const LEAD_BASE: u32 = 0x1100
+priv const VOWEL_BASE: u32 = 0x1161
+priv const TAIL_BASE: u32 = 0x11a7
+priv const LEAD_COUNT: u32 = 19
+priv const VOWEL_COUNT: u32 = 21
+priv const TAIL_COUNT: u32 = 28
+priv const SYLLABLE_COUNT: u32 = LEAD_COUNT * VOWEL_COUNT * TAIL_COUNT
+
+priv fn within_ranges(c: u32, ranges: [u32]) -> bool {
+    let lo: u64 = 0
+    let hi = ranges.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c < ranges[mid * 2] { hi = mid }
+        else if c > ranges[mid * 2 + 1] { lo = mid + 1 }
+        else { return true }
+    }
+    false
+}
+
+priv fn combining_class(c: u32) -> u32 {
+    if c < MARK_CLASSES[0] { return 0 }
+    let lo: u64 = 0
+    let hi = MARK_CLASSES.len() / TRIPLE
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let i = mid * TRIPLE
+        if c < MARK_CLASSES[i] { hi = mid }
+        else if c > MARK_CLASSES[i + 1] { lo = mid + 1 }
+        else { return MARK_CLASSES[i + 2] }
+    }
+    0
+}
+
+priv fn decompose(c: u32, mut output: Vec<u32>) -> () {
+    if c >= HANGUL_BASE && c < HANGUL_BASE + SYLLABLE_COUNT {
+        let n = c - HANGUL_BASE
+        output.push(LEAD_BASE + n / (VOWEL_COUNT * TAIL_COUNT))
+        output.push(VOWEL_BASE + n / TAIL_COUNT % VOWEL_COUNT)
+        if n % TAIL_COUNT != 0 { output.push(TAIL_BASE + n % TAIL_COUNT) }
+        return
+    }
+    let lo: u64 = 0
+    let hi = CANONICAL_PAIRS.len() / TRIPLE
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let i = mid * TRIPLE
+        if c < CANONICAL_PAIRS[i] { hi = mid }
+        else if c > CANONICAL_PAIRS[i] { lo = mid + 1 }
+        else {
+            decompose(CANONICAL_PAIRS[i + 1], mut output)
+            if CANONICAL_PAIRS[i + 2] != 0 { decompose(CANONICAL_PAIRS[i + 2], mut output) }
+            return
+        }
+    }
+    output.push(c)
+}
+
+priv fn compose_pair(a: u32, b: u32) -> Option<u32> {
+    if a >= LEAD_BASE && a < LEAD_BASE + LEAD_COUNT && b >= VOWEL_BASE && b < VOWEL_BASE + VOWEL_COUNT {
+        return .Some(HANGUL_BASE + ((a - LEAD_BASE) * VOWEL_COUNT + (b - VOWEL_BASE)) * TAIL_COUNT)
+    }
+    if a >= HANGUL_BASE && a < HANGUL_BASE + SYLLABLE_COUNT &&
+        (a - HANGUL_BASE) % TAIL_COUNT == 0 && b > TAIL_BASE && b < TAIL_BASE + TAIL_COUNT {
+        return .Some(a + (b - TAIL_BASE))
+    }
+    let lo: u64 = 0
+    let hi = COMPOSITION_INDEX.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let i = COMPOSITION_INDEX[mid].to_u64() * TRIPLE
+        let left = CANONICAL_PAIRS[i + 1]
+        let right = CANONICAL_PAIRS[i + 2]
+        if a == left && b == right { return .Some(CANONICAL_PAIRS[i]) }
+        if a < left || (a == left && b < right) { hi = mid } else { lo = mid + 1 }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Mark {
+    scalar: u32,
+    weight: u32,
+    index: u64,
+}
+
+priv fn flush_marks(mut marks: Vec<Mark>, mut output: Vec<u32>) -> () {
+    if marks.is_empty() { return }
+    marks.sort_by { a, b =>
+        if a.weight == b.weight { a.index.cmp(b.index) } else { a.weight.cmp(b.weight) }
+    }
+    for mark in marks { output.push(mark.scalar) }
+    marks.clear()
+}
+
+priv fn ordered_scalars(text: str) -> Vec<u32> {
+    let parts: Vec<u32> = []
+    for c in text.chars() {
+        let scalar: u32 = c
+        if scalar < CANONICAL_PAIRS[0] { parts.push(scalar) } else { decompose(scalar, mut parts) }
+    }
+    let marks: Vec<Mark> = []
+    let ordered: Vec<u32> = []
+    for scalar in parts {
+        let weight = combining_class(scalar)
+        if weight == 0 {
+            flush_marks(mut marks, mut ordered)
+            ordered.push(scalar)
+        } else {
+            marks.push(Mark { scalar, weight, index: marks.len() })
+        }
+    }
+    flush_marks(mut marks, mut ordered)
+    ordered
+}
+
+pub fn composed_text(text: str) -> str {
+    let needs_composition = for c in text.chars() {
+        if c >= CANONICAL_PAIRS[0] { break true }
+    } else { false }
+    if !needs_composition { return text.clone() }
+    let result: Vec<u32> = []
+    let starter: Option<u64> = .None
+    let previous: u32 = 0
+    for scalar in ordered_scalars(text) {
+        let weight = combining_class(scalar)
+        if starter is .Some(i) && (previous == 0 || previous < weight) {
+            if compose_pair(result[i], scalar) is .Some(joined) {
+                result[i] = joined
+                continue
+            }
+        }
+        if weight == 0 { starter = .Some(result.len()) }
+        previous = weight
+        result.push(scalar)
+    }
+    let output = ""
+    for c in result { std.text.push_char(mut output, std.text.Char(c)) }
+    output
+}

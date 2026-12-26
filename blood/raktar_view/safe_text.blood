@@ -1,0 +1,142 @@
+namespace raktar_view
+
+pub const APPROVAL_TEXT_UNITS: u64 = 100_000
+pub const APPROVAL_TAIL_UNITS: u64 = 4_000
+pub const APPROVAL_HEAD_GROUPS: u64 = 2_000
+pub const APPROVAL_TAIL_GROUPS: u64 = 200
+priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
+priv const JOINER: u32 = 0x200d
+priv const TEXT_VARIANT: u32 = 0xfe0e
+priv const EMOJI_VARIANT: u32 = 0xfe0f
+
+@derive(Eq)
+pub enum SafeSpan { Literal(str), Escape(str), Omitted(u64) }
+
+@derive(Eq)
+pub struct SafeText {
+    pub spans: Vec<SafeSpan> = [],
+    pub hidden_units: u64 = 0,
+}
+
+pub fn SafeText.plain(value: SafeText) -> str {
+    let result = ""
+    for span in value.spans {
+        match span {
+            .Literal(text) | .Escape(text) => result.push(text),
+            .Omitted(count) => result.push(" [$count hidden] "),
+        }
+    }
+    result
+}
+
+priv fn joinable_emoji(c: u32) -> bool {
+    // ASCII emoji bases form keycaps, never joined pictures.
+    c >= 0x80 && within_ranges(c, EMOJI_RANGES)
+}
+
+priv fn emoji_before(text: str, at: u64, joiner: bool) -> bool {
+    let pos = at
+    while pos > 0 {
+        pos = std.text.char_start_before(text, pos)
+        let c = std.text.scalar_at(text, pos)
+        if joiner && (c == TEXT_VARIANT || c == EMOJI_VARIANT || (c >= 0x1f3fb && c <= 0x1f3ff)) {
+            continue
+        }
+        if joiner { return joinable_emoji(c) }
+        return within_ranges(c, EMOJI_RANGES)
+    }
+    false
+}
+
+priv fn escape_at(text: str, at: u64) -> bool {
+    let part = std.text.decode_char(text, at)
+    let c: u32 = part.c
+    if c == 9 || c == 10 { return false }
+    if c == TEXT_VARIANT || c == EMOJI_VARIANT { return !emoji_before(text, at, false) }
+    if c == JOINER {
+        let next = at + part.len
+        return next >= text.len() || !joinable_emoji(std.text.scalar_at(text, next)) ||
+            !emoji_before(text, at, true)
+    }
+    within_ranges(c, INVISIBLE_RANGES)
+}
+
+priv fn escaped(c: u32) -> str {
+    if c == 13 { return "\\r" }
+    if c == 8 { return "\\b" }
+    if c == 27 { return "\\e" }
+    let digits = "0123456789ABCDEF"
+    let value = c
+    let result = ""
+    while value != 0 || result.len() < 4 {
+        let index = (value % 16).to_u64()
+        result = "${digits[index..index + 1]}$result"
+        value /= 16
+    }
+    "U+$result"
+}
+
+@derive(Copy)
+priv struct TextEdge { offset: u64, units: u64 }
+
+priv fn text_edge(text: str, tail: bool, limit: u64, groups_limit: u64) -> TextEdge {
+    let offset = if tail { text.len() } else { 0u64 }
+    let units: u64 = 0
+    let groups: u64 = 0
+    let in_group = false
+    while (tail && offset > 0) || (!tail && offset < text.len()) {
+        let at = if tail { std.text.char_start_before(text, offset) } else { offset }
+        let part = std.text.decode_char(text, at)
+        let width = if part.c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if units + width > limit { break }
+        let escape = escape_at(text, at)
+        if escape && !in_group {
+            if groups >= groups_limit { break }
+            groups += 1
+        }
+        in_group = escape
+        units += width
+        offset = if tail { at } else { at + part.len }
+    }
+    TextEdge { offset, units }
+}
+
+priv fn safe_segment(text: str, start: u64, end: u64, mut spans: Vec<SafeSpan>) -> () {
+    let i = start
+    let begin = start
+    while i < end {
+        if !escape_at(text, i) {
+            i += std.text.decode_char(text, i).len
+            continue
+        }
+        if i > begin { spans.push(.Literal(text[begin..i].clone())) }
+        let names = ""
+        while i < end && escape_at(text, i) {
+            names.push(escaped(std.text.scalar_at(text, i)))
+            i += std.text.decode_char(text, i).len
+        }
+        spans.push(.Escape(names))
+        begin = i
+    }
+    if end > begin { spans.push(.Literal(text[begin..end].clone())) }
+}
+
+pub fn safe_text(text: str) -> SafeText {
+    let total = raktar_messages.utf16_length(text)
+    let value = SafeText {}
+    if total <= APPROVAL_TEXT_UNITS {
+        let all = text_edge(text, false, APPROVAL_TEXT_UNITS, APPROVAL_HEAD_GROUPS)
+        if all.offset == text.len() {
+            safe_segment(text, 0, text.len(), mut value.spans)
+            return value
+        }
+    }
+    let tail = text_edge(text, true, APPROVAL_TAIL_UNITS, APPROVAL_TAIL_GROUPS)
+    let budget = std.num.min(APPROVAL_TEXT_UNITS - APPROVAL_TAIL_UNITS, total - tail.units - 1)
+    let head = text_edge(text, false, budget, APPROVAL_HEAD_GROUPS)
+    value.hidden_units = total - head.units - tail.units
+    safe_segment(text, 0, head.offset, mut value.spans)
+    value.spans.push(.Omitted(value.hidden_units))
+    safe_segment(text, tail.offset, text.len(), mut value.spans)
+    value
+}

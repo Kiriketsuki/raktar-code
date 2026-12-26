@@ -1,0 +1,61 @@
+namespace raktar_view
+
+pub const DISCARD_UNDO_TIMEOUT_MS: i64 = 5_000
+
+@derive(Eq)
+pub enum ComposerKey { Draft(str), Thread(ThreadKey) }
+
+@derive(Eq)
+pub enum ComposerContent { Draft(Draft), Thread(ThreadText) }
+
+pub fn ComposerContent.key(content: ComposerContent) -> ComposerKey {
+    match content {
+        .Draft(draft) => .Draft(draft.draft_id.clone()),
+        .Thread(thread) => .Thread(thread.key.clone()),
+    }
+}
+
+priv fn occupied(content: ComposerContent) -> bool {
+    match content {
+        .Draft(draft) => draft.phase != .Saved || !draft.text.is_empty(),
+        .Thread(thread) => !thread.text.is_empty(),
+    }
+}
+
+@derive(Eq)
+pub struct DiscardUndoBuffer {
+    pub entries: Vec<ComposerContent> = [],
+    pub expires_at: i64 = 0,
+}
+
+@derive(Eq)
+pub struct UndoResult {
+    pub restored: Vec<ComposerContent> = [],
+    pub conflicts: Vec<ComposerKey> = [],
+}
+
+pub fn DiscardUndoBuffer.discard(buffer: DiscardUndoBuffer, value: ComposerContent,
+    now: i64) -> DiscardUndoBuffer {
+    let entries: Vec<ComposerContent> = []
+    if now < buffer.expires_at {
+        for entry in buffer.entries {
+            if entry.key() != value.key() { entries.push(entry.clone()) }
+        }
+    }
+    entries.push(value.clone())
+    DiscardUndoBuffer { entries, expires_at: now.saturating_add(DISCARD_UNDO_TIMEOUT_MS) }
+}
+
+pub fn DiscardUndoBuffer.undo(buffer: DiscardUndoBuffer, current: Vec<ComposerContent>,
+    now: i64) -> UndoResult {
+    let result = UndoResult {}
+    if now >= buffer.expires_at { return result }
+    for entry in buffer.entries {
+        let key = entry.key()
+        let conflict = for composer in current {
+            if composer.key() == key && occupied(composer) { break true }
+        } else { false }
+        if conflict { result.conflicts.push(key) } else { result.restored.push(entry.clone()) }
+    }
+    result
+}

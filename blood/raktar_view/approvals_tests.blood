@@ -1,0 +1,106 @@
+namespace raktar_view
+
+priv fn test_request(id: str) -> raktar_messages.RequestRecord {
+    raktar_messages.RequestRecord {
+        request_id: id.clone(), thread_id: "a", turn_step_id: "s", kind: .Command,
+        status: .Pending, answer_state: .Live, created_at: 1,
+    }
+}
+
+priv fn test_approval(id: str) -> ApprovalInput {
+    ApprovalInput {
+        request: test_request(id), body: raktar_messages.ActivityBody { label: "Title", text: .Some("command") },
+    }
+}
+
+test "typing_hides_only_new_cards_until_pause_blur_or_send" {
+    let typing = ApprovalTyping { focused: true, changed_at: .Some(100), now: 1_599 }
+    assert !typing.show(false) && typing.show(true)
+    typing.now = 1_600
+    assert typing.show(false)
+    typing.now = 120
+    typing.focused = false
+    assert typing.show(false)
+    typing.focused = true
+    typing.sending = true
+    assert typing.show(false)
+}
+
+test "cards_prefer_command_text_sanitize_reasons_and_keep_all_file_paths" {
+    let input = test_approval("q")
+    input.body.reason = .Some("why\r")
+    let card = approval_card(input, test_environment("local"))
+    assert card.detail.plain() == "command" && card.reason.plain() == "why\\r"
+    input.body.text = .None
+    assert approval_card(input, test_environment("local")).detail.plain() == "Title"
+    input.request.kind = .FileChange
+    input.body.text = .Some("edit")
+    input.body.changed_files = ["a", "b"]
+    input.body.paths_unknown = true
+    let change = approval_card(input, test_environment("local"))
+    assert change.detail.plain() == "a\nb\nedit" && change.paths_unknown
+}
+
+test "stale_cards_hide_actions_and_lost_connections_keep_scoped_actions" {
+    let input = test_approval("q")
+    let machine = test_environment("local")
+    machine.connection = .Reconnecting
+    assert approval_card(input, machine).actions is .Enabled
+    machine.scopes = .None
+    assert approval_card(input, machine).actions is .Disabled
+    input.request.answer_state = .Unavailable
+    assert approval_card(input, machine).actions is .Stale
+    input.request.status = .Expired
+    assert approval_card(input, machine).actions is .Ended
+}
+
+priv fn approval_context() -> ApprovalContext {
+    ApprovalContext {
+        thread: test_key("a"), text: "steer", requests: [test_approval("first"), test_approval("second")],
+    }
+}
+
+test "sending_waits_for_one_reply_per_visible_live_request" {
+    let input = approval_context()
+    let first = begin_declines(input)
+    assert first.command() is .Some(ServerCommand {
+        body: .AnswerRequest { request_id: "first", decision: .Decline, .. }, ..
+    })
+    let second = first.reply("first", .None, input)
+    assert second.command() is .Some(ServerCommand {
+        body: .AnswerRequest { request_id: "second", decision: .Decline, .. }, ..
+    })
+    assert second.reply("second", .None, input) == .Send { thread: test_key("a"), text: "steer" }
+    assert second.reply("first", .None, input) == second
+    assert second.repeat_blocked()
+}
+
+test "a_send_declines_neither_an_unseen_request_nor_a_stale_one" {
+    let input = approval_context()
+    input.requests[0].visible = false
+    input.requests[1].request.answer_state = .Unavailable
+    assert begin_declines(input) is .Send { .. }
+    input.requests[1].request.answer_state = .Live
+    input.requests[1].answering = true
+    assert begin_declines(input) is .Blocked(.AnswerInProgress)
+}
+
+test "a_refusal_changed_text_open_thread_or_new_request_interrupts_declines" {
+    let input = approval_context()
+    let first = begin_declines(input)
+    assert first.reply("first", .Some("Denied"), input) == .Blocked(.Failed("Denied"))
+    input.text = "different"
+    assert first.reply("first", .None, input) == .Blocked(.Changed)
+    input.text = "steer"
+    input.requests.push(test_approval("new"))
+    assert first.reply("first", .None, input) == .Blocked(.NewRequest)
+    input.thread = test_key("b")
+    assert first.reply("first", .None, input) is .LeftThread
+}
+
+test "changing_threads_before_the_first_decline_sends_to_the_original_thread" {
+    let input = approval_context()
+    let plan = DeclinePlan.new(input)
+    input.thread = test_key("other")
+    assert plan.start(input) == .Send { thread: test_key("a"), text: "steer" }
+}

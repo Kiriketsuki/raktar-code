@@ -1,0 +1,188 @@
+namespace raktar_view
+
+pub const CONNECTION_BANNER_DELAY_MS: i64 = 2_000
+pub const DISCONNECT_DELAY_MS: i64 = 20_000
+
+@derive(Copy, Eq)
+pub enum FailureReason {
+    NoAnswer, Network, TimeLimit, ConnectionBreak, ServerError, SocketLimit,
+    NoCredential, Expired, Revoked, Rejected, Clock, WrongEnvironment, Incompatible, MissingScope, Unknown,
+}
+
+@derive(Copy, Eq)
+pub enum FailureClass { Temporary, Blocking, Unknown }
+
+pub fn FailureReason.classification(reason: FailureReason) -> FailureClass {
+    match reason {
+        .Network | .TimeLimit | .ConnectionBreak | .NoAnswer | .ServerError | .SocketLimit => .Temporary,
+        .NoCredential | .Expired | .Revoked | .Rejected | .Clock |
+            .MissingScope | .WrongEnvironment | .Incompatible => .Blocking,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn FailureReason.label(reason: FailureReason) -> str {
+    match reason {
+        .Network => "Network failure",
+        .TimeLimit => "Time limit",
+        .ConnectionBreak => "Connection break",
+        .NoAnswer => "No answer",
+        .ServerError => "Server error",
+        .SocketLimit => "Connection limit",
+        .NoCredential => "No credential",
+        .Expired => "Expired session",
+        .Revoked => "Revoked session",
+        .Rejected => "Rejected credential",
+        .Clock => "Clock difference",
+        .MissingScope => "Missing scope",
+        .WrongEnvironment => "Environment mismatch",
+        .Incompatible => "Versions do not fit",
+        .Unknown => "Unknown failure",
+    }
+}
+
+pub fn failure_help(reason: FailureReason, local: bool) -> str {
+    match reason {
+        .Revoked | .Expired | .NoCredential | .Rejected => {
+            if local { return "Start the app again." }
+            "Get a new invitation and connect again."
+        },
+        .ConnectionBreak => "The app will reconnect.",
+        .NoAnswer => "The app will retry. Check the address and network. Check that the server runs on the other machine.",
+        .Clock => "Check the clocks on both machines. Correct the time and retry.",
+        .SocketLimit => "The app will retry. Close an unused connection to free a place.",
+        .Incompatible => "Update the app and the server to compatible versions.",
+        .WrongEnvironment => {
+            if local { return "Another environment answers at the local address. Start the app again." }
+            "This route leads to another environment. Remove the route or environment entry and add it again."
+        },
+        .MissingScope => "Request an invitation that grants access to read the environment.",
+        .Network | .TimeLimit | .ServerError => "The app will retry.",
+        .Unknown => "Check the connection details and retry.",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RetryAction { Retry, SwitchOn }
+
+@derive(Copy, Eq)
+pub struct ConnectionTiming {
+    pub disconnected_at: i64,
+    pub selected_at: i64,
+    pub now: i64,
+    pub reason: Option<FailureReason> = .None,
+    pub switching_off: bool = false,
+}
+
+@derive(Eq)
+pub struct ConnectionBanner {
+    pub environment_id: str,
+    pub name: str,
+    pub connection: Connection,
+    pub reason: Option<FailureReason>,
+    pub retry: RetryAction,
+    pub advice: Option<str>,
+    pub disconnect: bool,
+}
+
+pub fn connection_banner(machine: Environment, timing: ConnectionTiming) -> Option<ConnectionBanner> {
+    if machine.connection is .Connected { return .None }
+    let elapsed = timing.now.saturating_sub(timing.disconnected_at)
+    if machine.connection is .Connecting | .Reconnecting && elapsed < CONNECTION_BANNER_DELAY_MS { return .None }
+    let reason: Option<FailureReason> = if machine.connection is .Connecting | .Off { .None } else { timing.reason }
+    let retry: RetryAction = if machine.connection is .Off { .SwitchOn } else { .Retry }
+    let advice: Option<str> = match reason {
+        .Some(cause) => .Some(failure_help(cause, machine.local)),
+        .None => .None,
+    }
+    let disconnect = !machine.local && machine.connection != .Off && !timing.switching_off &&
+        elapsed >= DISCONNECT_DELAY_MS && timing.now.saturating_sub(timing.selected_at) >= DISCONNECT_DELAY_MS
+    .Some(ConnectionBanner {
+        environment_id: machine.environment_id.clone(), name: machine.display_name.clone(),
+        connection: machine.connection, reason, retry, advice, disconnect,
+    })
+}
+
+pub fn after_disconnect(requested: ThreadKey, current: Route, success: bool) -> Route {
+    if success && requested.route() == current { return .Home }
+    current.clone()
+}
+
+@derive(Eq)
+pub struct ConnectionFailure {
+    pub reason: FailureReason,
+    pub http_status: Option<u64> = .None,
+    pub retry_at: Option<i64> = .None,
+    pub app_version: Option<str> = .None,
+    pub server_version: Option<str> = .None,
+    pub safe_message: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct FailureDetails {
+    pub reason: FailureReason,
+    pub retry_seconds: Option<i64>,
+    pub attempt: u64,
+    pub summary: str,
+    pub text: str,
+    pub copy: str,
+}
+
+// A session credential encodes 32 bytes without padding.
+priv const SESSION_CREDENTIAL_LENGTH: u64 = 43
+
+priv fn failure_fact(value: str) -> Option<str> {
+    let text = raktar_messages.trim_text(value)
+    if text.is_empty() { return .None }
+    let lower = std.text.lower(value)
+    for field in ["authorization:", "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
+        if lower.contains(field) { return .None }
+    }
+    let length: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' {
+            length += 1
+            if length >= SESSION_CREDENTIAL_LENGTH { return .None }
+        } else { length = 0 }
+    }
+    .Some(text)
+}
+
+priv fn failure_metadata(failure: ConnectionFailure, mut lines: Vec<str>) -> () {
+    if failure.app_version is .Some(raw) && failure_fact(raw) is .Some(version) {
+        lines.push("App version $version")
+    }
+    if failure.server_version is .Some(raw) && failure_fact(raw) is .Some(version) {
+        lines.push("Server version $version")
+    }
+    if failure.safe_message is .Some(raw) && failure_fact(raw) is .Some(message) {
+        lines.push(message.clone())
+    }
+}
+
+pub fn failure_details(machine: Environment, failure: ConnectionFailure, now: i64) -> FailureDetails {
+    let reason = failure.reason
+    let cause = reason.label()
+    let summary: Vec<str> = [cause.clone()]
+    let lines: Vec<str> = [failure_help(reason, machine.local), cause]
+    let attempt = machine.failed_attempts
+    let seconds: Option<i64> = .None
+    if failure.http_status is .Some(status) { lines.push("HTTP $status") }
+    if attempt > 0 {
+        lines.push("Attempt $attempt")
+        summary.push("Attempt $attempt")
+    }
+    if reason.classification() is .Temporary && failure.retry_at is .Some(at) && at > now {
+        let left = at.saturating_sub(now)
+        let delay = 1 + (left - 1) / SECOND_MS
+        seconds = .Some(delay)
+        summary.push("Retry in $delay s")
+        lines.push("Next attempt $at")
+    }
+    failure_metadata(failure, mut lines)
+    let text = std.text.join(lines, "\n")
+    let name = failure_fact(machine.display_name) ?? "Environment"
+    let copy = "$name\n$text"
+    FailureDetails { reason, retry_seconds: seconds, attempt, summary: std.text.join(summary, " / "), text, copy }
+}

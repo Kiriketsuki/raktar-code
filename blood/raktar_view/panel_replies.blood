@@ -1,0 +1,49 @@
+namespace raktar_view
+
+priv fn clamp_line(target: Option<u64>, text: str) -> Option<u64> {
+    let .Some(line) = target else { return .None }
+    let count: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' && i + 1 < text.len() { count += 1 }
+    }
+    .Some(std.num.clamp(line, 1u64, count))
+}
+
+pub fn WorkPanelState.receive_preview(state: WorkPanelState, generation: u64, reply: PreviewReply) -> WorkPanelState {
+    let next = state.clone()
+    for i in 0..state.tabs.len() {
+        let .Preview(tab) = state.tabs[i] else { continue }
+        if tab.pending != .Some(generation) { continue }
+        let file = tab.clone()
+        file.pending = .None
+        file.state = match reply {
+            .Failed(reason) => .Failed(reason.clone()),
+            .Text { text, truncated } => {
+                file.line = clamp_line(file.line, text)
+                if text.is_empty() { .Empty } else { .Loaded { text: text.clone(), truncated } }
+            },
+        }
+        next.tabs[i] = .Preview(file)
+        break
+    }
+    next
+}
+
+pub fn WorkPanelState.receive_diff(state: WorkPanelState, generation: u64, reply: DiffReply) -> WorkPanelState {
+    let next = state.clone()
+    for i in 0..state.tabs.len() {
+        let .Diff(tab) = state.tabs[i] else { continue }
+        if tab.pending != .Some(generation) { continue }
+        let diff = tab.clone()
+        diff.pending = .None
+        diff.state = match reply {
+            .Failed(reason) => .Failed(reason.clone()),
+            .Data(data) if data.change is .None && data.patch.is_empty() => .NoChange,
+            .Data(data) if !data.parsed && !data.binary => .Raw(data.clone()),
+            .Data(data) => .Rendered(data.clone()),
+        }
+        next.tabs[i] = .Diff(diff)
+        break
+    }
+    next
+}

@@ -231,7 +231,7 @@ fn b48_a14_main_window_draws_with_chosen_fonts(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b48_a14_main_window_draws_with_fallback_fonts(cx: &mut TestAppContext) {
     draw_main_window(cx, "fallback-main", ChosenFonts::default());
-    cx.update(assert_fallback_fonts);
+    cx.update(|app| assert_fallback_fonts(app));
 }
 
 #[gpui::test]
@@ -243,7 +243,7 @@ fn b48_a14_error_dialog_draws_with_chosen_fonts(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b48_a14_error_dialog_draws_with_fallback_fonts(cx: &mut TestAppContext) {
     draw_error_dialog(cx, ChosenFonts::default());
-    cx.update(assert_fallback_fonts);
+    cx.update(|app| assert_fallback_fonts(app));
 }
 
 #[gpui::test]
@@ -255,7 +255,7 @@ fn b48_a14_text_field_draws_with_chosen_fonts(cx: &mut TestAppContext) {
 #[gpui::test]
 fn b48_a14_text_field_draws_with_fallback_fonts(cx: &mut TestAppContext) {
     draw_text_field(cx, ChosenFonts::default());
-    cx.update(assert_fallback_fonts);
+    cx.update(|app| assert_fallback_fonts(app));
 }
 
 #[gpui::test]
@@ -273,7 +273,7 @@ fn b48_a14_message_view_draws_with_fallback_fonts(cx: &mut TestAppContext) {
     assert!(tree.contains("inline_code"));
     assert!(tree.contains("src/main.rs:12"));
     assert!(tree.contains("\"role\": \"Code\""));
-    cx.update(assert_fallback_fonts);
+    cx.update(|app| assert_fallback_fonts(app));
 }
 
 #[gpui::test]

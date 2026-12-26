@@ -1,0 +1,79 @@
+namespace raktar_fake_agent
+
+const APPROVAL_CASES: str = "../docs/specs/cases/approval-cases.json"
+const CASE_COUNT: u64 = 502
+const TURN_COUNT: u64 = 512
+const FRAME_COUNT: u64 = 9_055
+const ASK_COUNT: u64 = 508
+
+@derive(Copy)
+priv struct Totals { frames: u64 = 0, asks: u64 = 0, turns: u64 = 0 }
+
+priv fn fixture_answer(id: str, expected: str) -> str {
+    if expected == "error" {
+        return rpc_error(id, -32602, "Invalid params")
+    }
+    if expected == "cancelled" {
+        return response(id, "result", r#"{"outcome":{"outcome":"cancelled"}}"#)
+    }
+    response(id, "result", r#"{"outcome":{"outcome":"selected","optionId":"allow"}}"#)
+}
+
+priv fn check_messages(mut peer: Peer, messages: std.json.Value, mut totals: Totals)
+    fails { Invalid, std.json.Bad, std.NotFound }
+{
+    for i in 0..messages.len() {
+        let step = messages.at(i)?
+        let copies = step.get_view("times")
+        let count = if copies is .Some(n) { n.as_u64() ?? 0 } else { 1u64 }
+        for index in 0..count {
+            let frame = take_frame(mut peer)?
+            let method = step.get("method")?.as_str()
+            assert frame.get("method")?.as_str() == method
+            let n = index + 1
+            let params = step.get("params")?.encode()
+            let expected = params.replace("{session}", "s").replace("{n}", "$n")
+                .replace("{project}", "/work").replace("{outside}", "/outside")
+                .replace("{project-no-drive}", "/work").replace("{outside-no-drive}", "/outside")
+            assert frame.get("params")?.encode() == expected
+            totals.frames += 1
+            if method == .Some("session/request_permission") {
+                assert peer.next()? is .Read
+                let id = frame.get("id")?.encode()
+                peer.receive(fixture_answer(id, string(step, "expect")))?
+                totals.asks += 1
+            } else {
+                assert frame.get_view("id") is .None
+            }
+        }
+    }
+}
+
+// Replay every wire shape. The provider tests own the policy, cards and filesystem.
+@timeout(secs: 60)
+test "fake_replays_all_raw_approval_cases_on_either_host" {
+    provide { std.sys.SystemFs } {
+        let fixture = std.json.Value.parse(std.sys.Fs.read_text(APPROVAL_CASES)?)?
+        let cases = fixture.get("cases")?
+        let totals = Totals {}
+        assert cases.len() == CASE_COUNT
+        for i in 0..cases.len() {
+            let entry = cases.at(i)?
+            let peer = script(entry.encode())?
+            let turns = entry.get("turns")?
+            for j in 0..turns.len() {
+                let turn = turns.at(j)?
+                peer.receive(PROMPT)?
+                check_messages(mut peer, turn.get("messages")?, mut totals)?
+                check_stop(mut peer, "end_turn")?
+                if turn.get_view("after") is .Some(after) {
+                    check_messages(mut peer, after, mut totals)?
+                }
+                assert peer.next()? is .Read
+                totals.turns += 1
+            }
+        }
+        assert totals.turns == TURN_COUNT
+        assert totals.frames == FRAME_COUNT && totals.asks == ASK_COUNT
+    }
+}

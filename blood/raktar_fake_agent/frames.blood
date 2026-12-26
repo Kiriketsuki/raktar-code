@@ -1,0 +1,59 @@
+namespace raktar_fake_agent
+
+const READ_CHUNK: u64 = 65_536
+const WRITE_CHUNK: u64 = 16_384
+const MIN_LINE: u64 = 160
+const UPDATE_TAIL: str = "\"}}}}"
+
+pub struct Frames {
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    scanned: u64 = 0,
+}
+
+// Keep coalesced frames. Allow one CR after the last payload byte.
+pub fn Frames.take(mut frames: Frames, limit: u64) -> Option<str> fails { std.sys.IoError } {
+    let size = frames.pending.len()
+    let end = std.bytes.find_byte(frames.pending.view_of(), frames.scanned, size, '\n')
+    let cr = end > 0 && frames.pending.view_of()[end - 1] == '\r'
+    let count = if cr { end - 1 } else { end }
+    if count > limit { fail std.sys.io(.Invalid, "input line too long") }
+    if end == size {
+        frames.scanned = size
+        return .None
+    }
+    let line = try { frames.pending.to_str_range(0, count)? } catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, "input encoding"),
+    }
+    frames.pending.consume(end + 1)
+    frames.scanned = 0
+    .Some(line)
+}
+
+pub fn Frames.read_line(mut frames: Frames) -> Option<str>
+    needs { std.sys.Stdio } fails { std.sys.IoError }
+{
+    loop {
+        if frames.take(LINE_LIMIT)? is .Some(line) { return .Some(line) }
+        let room = LINE_LIMIT + 2 - frames.pending.len()
+        if std.sys.Stdio.read_in_max(mut frames.pending, std.num.min(room, READ_CHUNK))? == 0 {
+            return .None
+        }
+    }
+}
+
+// Write a valid update of exactly the requested byte length without a large allocation.
+priv fn sized_update(peer: Peer, count: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let empty = peer.update(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""}}"#)
+    if empty.len() > count { fail std.sys.io(.Invalid, "line size") }
+    let cut = empty.len() - UPDATE_TAIL.len()
+    let block = "x".repeat(WRITE_CHUNK)
+    let left = count - empty.len()
+    std.sys.Stdio.write_out(empty[0..cut])?
+    while left > 0 {
+        let amount = std.num.min(left, WRITE_CHUNK)
+        std.sys.Stdio.write_out(block[0..amount])?
+        left -= amount
+    }
+    let tail = empty[cut..empty.len()]
+    std.sys.Stdio.write_out("$tail\n")?
+}

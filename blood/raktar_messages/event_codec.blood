@@ -1,0 +1,125 @@
+namespace raktar_messages
+
+@derive(std.Json)
+priv struct EventText {
+    event_sequence: u64,
+    event_id: str,
+    command_id: Option<str>,
+    stream: str,
+    stream_position: u64,
+    event_type: str,
+    schema_version: u64,
+    occurred_at: i64,
+    run_id: Option<str>,
+    turn_step_id: Option<str>,
+    @std.Json(raw)
+    payload: str,
+}
+
+priv fn event_payload_text(event: DomainEvent) -> str {
+    match event {
+        .ProjectCreated(value) => std.json.encode(value),
+        .ThreadCreated(value) => std.json.encode(value),
+        .ThreadRenamed(value) => std.json.encode(value),
+        .ThreadPermissionModeSet(value) => std.json.encode(value),
+        .ThreadStatusChanged(value) => std.json.encode(value),
+        .ThreadVisitRecorded(value) => std.json.encode(value),
+        .ThreadRetired(value) => std.json.encode(value),
+        .ThreadReactivated(value) => std.json.encode(value),
+        .ThreadDeleted(value) => std.json.encode(value),
+        .RunCreated(value) => std.json.encode(value),
+        .RunStatusChanged(value) => std.json.encode(value),
+        .AttemptCreated(value) => std.json.encode(value),
+        .AttemptStatusChanged(value) => std.json.encode(value),
+        .TurnChanged(value) => std.json.encode(value),
+        .MessageQueued(value) => std.json.encode(value),
+        .QueuedMessageEdited(value) => std.json.encode(value),
+        .QueuedMessageRemoved(value) => std.json.encode(value),
+        .QueueHoldChanged(value) => std.json.encode(value),
+        .MessageSteered(value) => std.json.encode(value),
+        .RunRecovered(value) => std.json.encode(value),
+        .ActivityItemUpdated(value) => std.json.encode(value),
+        .ActivityTextAppended(value) => std.json.encode(value),
+        .RequestOpened(value) => std.json.encode(value),
+        .RequestResolved(value) => std.json.encode(value),
+        .RequestExpired(value) => std.json.encode(value),
+        .RequestCancelled(value) => std.json.encode(value),
+        .StopRequested(value) => std.json.encode(value),
+        .StopUnanswered(value) => std.json.encode(value),
+        .EmergencyStopped(value) => std.json.encode(value),
+        .ServerSettingsSaved(value) => std.json.encode(value),
+        .ServerSettingsReset => "{}",
+        .KeyboardBindingsSaved(value) => std.json.encode(value),
+        .KeyboardBindingReset(value) => std.json.encode(value),
+        .ProviderConfigSaved(value) => std.json.encode(value),
+        .Unknown { payload, .. } => payload.clone(),
+    }
+}
+
+priv fn decode_payload(name: str, body: str) -> DomainEvent fails { CodecError } {
+    match name {
+        "project_created" => .ProjectCreated(read_payload<ProjectRecord>(body)?),
+        "thread_created" => .ThreadCreated(read_payload<ThreadRecord>(body)?),
+        "thread_renamed" => .ThreadRenamed(read_payload<TitleChange>(body)?),
+        "thread_permission_mode_set" => .ThreadPermissionModeSet(read_payload<PermissionChange>(body)?),
+        "thread_status_changed" => .ThreadStatusChanged(read_payload<ThreadState>(body)?),
+        "thread_visit_recorded" => .ThreadVisitRecorded(read_payload<ThreadVisit>(body)?),
+        "thread_retired" => .ThreadRetired(read_payload<ThreadRef>(body)?),
+        "thread_reactivated" => .ThreadReactivated(read_payload<ThreadRef>(body)?),
+        "thread_deleted" => .ThreadDeleted(read_payload<ThreadRef>(body)?),
+        "run_created" => .RunCreated(read_payload<RunRecord>(body)?),
+        "run_status_changed" => .RunStatusChanged(read_payload<RunRecord>(body)?),
+        "attempt_created" => .AttemptCreated(read_payload<AttemptRecord>(body)?),
+        "attempt_status_changed" => .AttemptStatusChanged(read_payload<AttemptRecord>(body)?),
+        "turn_changed" => .TurnChanged(read_payload<TurnState>(body)?),
+        "message_queued" => .MessageQueued(read_payload<RunRecord>(body)?),
+        "queued_message_edited" => .QueuedMessageEdited(read_payload<QueueEdit>(body)?),
+        "queued_message_removed" => .QueuedMessageRemoved(read_payload<QueueRemoval>(body)?),
+        "queue_hold_changed" => .QueueHoldChanged(read_payload<QueueHold>(body)?),
+        "message_steered" => .MessageSteered(read_payload<QueuedMessage>(body)?),
+        "run_recovered" => .RunRecovered(read_payload<RunRecord>(body)?),
+        "activity_item_updated" => .ActivityItemUpdated(read_payload<ActivityItemRecord>(body)?),
+        "activity_text_appended" => .ActivityTextAppended(read_payload<ActivityText>(body)?),
+        "request_opened" => .RequestOpened(read_payload<RequestRecord>(body)?),
+        "request_resolved" => .RequestResolved(read_payload<RequestRecord>(body)?),
+        "request_expired" => .RequestExpired(read_payload<RequestRecord>(body)?),
+        "request_cancelled" => .RequestCancelled(read_payload<RequestRecord>(body)?),
+        "stop_requested" => .StopRequested(read_payload<StopNotice>(body)?),
+        "stop_unanswered" => .StopUnanswered(read_payload<StopNotice>(body)?),
+        "emergency_stopped" => .EmergencyStopped(read_payload<StopNotice>(body)?),
+        "settings.server" => .ServerSettingsSaved(read_payload<ServerSettings>(body)?),
+        "settings.reset" => {
+            validate_object(body)?
+            .ServerSettingsReset
+        },
+        "settings.keyboard_bindings" => .KeyboardBindingsSaved(read_payload<SavedBindings>(body)?),
+        "settings.keyboard_reset" => .KeyboardBindingReset(read_payload<SavedBindings>(body)?),
+        "settings.provider_config" => .ProviderConfigSaved(read_payload<ProviderConfig>(body)?),
+        _ => .Unknown { event_type: name.clone(), payload: body.clone() },
+    }
+}
+
+pub fn encode_event(event: EventEnvelope) -> str fails { CodecError } {
+    validate_event(event)?
+    if event.payload is .ActivityItemUpdated(item) { validate_body_data(item.body, EVENT_BODY_DEPTH)? }
+    std.json.encode(EventText {
+        event_sequence: event.event_sequence, event_id: event.event_id.clone(),
+        command_id: event.command_id.clone(), stream: event.stream.clone(),
+        stream_position: event.stream_position, event_type: event.event_type(),
+        schema_version: event.schema_version, occurred_at: event.occurred_at,
+        run_id: event.run_id.clone(), turn_step_id: event.turn_step_id.clone(),
+        payload: event_payload_text(event.payload),
+    })
+}
+
+pub fn decode_event(text: str) -> EventEnvelope fails { CodecError } {
+    let data = read_json<EventText>(versioned_document(text)?)?
+    let payload = decode_payload(data.event_type, data.payload)?
+    let event = EventEnvelope {
+        event_sequence: data.event_sequence, event_id: data.event_id, command_id: data.command_id,
+        stream: data.stream, stream_position: data.stream_position, schema_version: data.schema_version,
+        occurred_at: data.occurred_at, run_id: data.run_id, turn_step_id: data.turn_step_id, payload,
+    }
+    validate_event(event)?
+    event
+}

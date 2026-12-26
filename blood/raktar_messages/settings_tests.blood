@@ -1,0 +1,67 @@
+namespace raktar_messages
+
+priv fn binding_problem() -> KeyboardBindingProblem {
+    KeyboardBindingProblem { place: 0, message: "The chord is unreadable." }
+}
+
+priv fn settings_problem() -> SettingsFileProblem {
+    SettingsFileProblem { message: "The stored settings failed. Defaults apply. A save will fail." }
+}
+
+priv fn settings() -> ServerSettings {
+    ServerSettings { display_name: "Room", problem: .None }
+}
+
+priv fn bindings() -> KeyboardBindings {
+    KeyboardBindings { rules: [rule()], problems: [binding_problem()] }
+}
+
+test "settings_records_keep_rules_and_both_problem_kinds" {
+    check_record(.ServerSettings(settings()), .ServerSettings)?
+    check_record(.KeyboardBinding(rule()), .KeyboardBinding)?
+    check_record(.KeyboardBindingProblem(binding_problem()), .KeyboardBindingProblem)?
+    check_record(.SettingsFileProblem(settings_problem()), .SettingsFileProblem)?
+    let problem = encode_record(.KeyboardBindingProblem(binding_problem()))?
+    assert problem.contains(r#""kind":"unreadable-rule""#)
+    let rejected = encode_record(.SettingsFileProblem(settings_problem()))?
+    assert rejected.contains(r#""kind":"settings-file-rejected""#)
+}
+
+test "a_saved_rule_keeps_an_unknown_action_for_a_later_version" {
+    let future = KeyboardBindingRule { action: "future", chord: "?", condition: .None }
+    assert (try checked_binding(future)) is .Err(.InvalidField("action"))
+    check_record(.KeyboardBinding(future), .KeyboardBinding)?
+}
+
+test "only_plain_variables_expose_a_value" {
+    let config = config_input().redacted()?
+    assert config.variables[0] == .Plain { name: "_ONE", value: "plain" }
+    assert config.variables[1] == .Sensitive { name: "TWO2", redacted: true }
+    assert config.variables[2] == .Sensitive { name: "THREE", redacted: true }
+    let encoded = std.json.encode(config)
+    assert !encoded.contains("private sample")
+    assert encoded.contains(r#"{"name":"TWO2","sensitive":true,"redacted":true}"#)
+    assert encoded.contains(r#""value":"plain""#)
+    check_record(.ProviderConfig(config), .ProviderConfig)?
+}
+
+test "sensitive_empty_and_redacted_values_have_different_marks" {
+    let input = ProviderConfigInput {
+        provider_id: "p", variables: [
+            VariableInput { name: "EMPTY", sensitive: true, value: .Some("") },
+            VariableInput { name: "KEEP", sensitive: true, redacted: true },
+        ],
+    }
+    let config = input.redacted()?
+    assert config.variables[0] == .Sensitive { name: "EMPTY", redacted: false }
+    assert config.variables[1] == .Sensitive { name: "KEEP", redacted: true }
+    assert !std.json.encode(config).contains(r#""value""#)
+}
+
+test "a_sensitive_value_in_a_stored_record_is_not_a_valid_output" {
+    let bad = r#"{"schema_version":2,"payload":{"kind":"provider_config","record":{"provider_id":"p","driver":"acp","variables":[{"name":"X","sensitive":true,"value":"private sample"}]}}}"#
+    assert (try decode_record(bad)) is .Err(.InvalidShape)
+    let old = r#"{"schema_version":1,"payload":{"kind":"provider_config","record":{"provider_id":"p","driver":"acp","variables":[{"name":"X"}]}}}"#
+    let .ProviderConfig(config) = decode_record(old)? else { fail CodecError.InvalidShape }
+    assert config.enabled && config.variables[0] == .Plain { name: "X", value: "" }
+}

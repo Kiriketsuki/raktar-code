@@ -1,0 +1,207 @@
+namespace raktar_messages
+
+// Change a known string in a valid document so only its JSON shape differs.
+priv fn wrapped_choice(text: str, name: str) -> str {
+    let word = std.json.encode(name)
+    assert text.contains(word)
+    text.replace(word, r#"{KEY:{}}"#.replace("KEY", word))
+}
+
+priv fn reject_record_choices(record: ReadModelRecord, choices: Vec<str>) -> () fails { CodecError } {
+    let text = encode_record(record)?
+    assert decode_record(text)? == record
+    for name in choices {
+        assert (try decode_record(wrapped_choice(text, name))) is .Err(.InvalidShape)
+    }
+}
+
+priv fn reject_event_choices(payload: DomainEvent, choices: Vec<str>) -> () fails { CodecError } {
+    let event = envelope(payload)
+    let text = encode_event(event)?
+    assert decode_event(text)? == event
+    for name in choices {
+        assert (try decode_event(wrapped_choice(text, name))) is .Err(.InvalidShape)
+    }
+}
+
+priv fn reject_action_choices(action: FollowUpAction, choices: Vec<str>) -> () fails { CodecError } {
+    let text = encode_action(action)?
+    assert decode_action(text)? == action
+    for name in choices {
+        assert (try decode_action(wrapped_choice(text, name))) is .Err(.InvalidShape)
+    }
+}
+
+priv fn reject_stored_choices(record: CommandRecord, choices: Vec<str>) -> () fails { CodecError } {
+    let text = encode_command_record(record)?
+    assert decode_command_record(text)? == record
+    for name in choices {
+        assert (try decode_command_record(wrapped_choice(text, name))) is .Err(.InvalidShape)
+    }
+}
+
+test "commands_require_text_for_required_and_optional_choices" {
+    let caller = ToolCaller { thread_id: "caller", provider_id: "p" }
+    let body = CommandBody.ToolCreateThread {
+        caller, project_id: .None, title: "T", provider_id: .None, model: .None,
+        permission_mode: .Some(.Unrestricted), work_style: .Some(.NormalWork), first_message: .None,
+    }
+    let command = Command { command_id: "c", body }
+    let text = encode_command(command)?
+    assert decode_command(text)? == command
+    for name in ["unrestricted", "normal_work", "tool_create_thread"] {
+        assert (try decode_command(wrapped_choice(text, name))) is .Err(.InvalidShape)
+    }
+    let mode = command_text(r#"{"kind":"set_thread_permission_mode","thread_id":"t","permission_mode":"unrestricted"}"#)
+    let original = decode_command(mode)?
+    assert decode_command(mode.replace("unrestricted", r"\u0075nrestricted"))? == original
+    assert (try decode_command(wrapped_choice(mode, "unrestricted"))) is .Err(.InvalidShape)
+}
+
+test "thread_events_require_text_permission_mode_and_status" {
+    let mode = PermissionChange { thread_id: "t", permission_mode: .Unrestricted }
+    reject_event_choices(.ThreadPermissionModeSet(mode), ["unrestricted", "thread_permission_mode_set"])?
+    let status = ThreadState { thread_id: "t", status: .Starting }
+    reject_event_choices(.ThreadStatusChanged(status), ["starting"])?
+    reject_event_choices(.ThreadCreated(thread_record()), ["normal_work", "idle", "accept_edits", "agent"])?
+}
+
+test "turn_and_queue_events_require_text_status_and_attribution" {
+    let turn = TurnState { attempt_id: "a", conversation_id: "v", turn_id: "turn", status: .Running }
+    reject_event_choices(.TurnChanged(turn), ["running"])?
+    reject_event_choices(.AttemptCreated(attempt_record()), ["steer_restart", "running"])?
+    reject_event_choices(.MessageQueued(run_record()), ["agent", "automatic", "queued"])?
+    reject_event_choices(.MessageSteered(queued_message()), ["agent"])?
+    let stop = StopNotice { thread_id: "t", run_id: .Some("r"), stopped_by: .Agent }
+    reject_event_choices(.StopRequested(stop), ["agent"])?
+}
+
+test "pending_start_actions_require_text_in_the_envelope_and_request" {
+    let request = StartTurn { permission_mode: .Unrestricted, ..start_request() }
+    let action = FollowUpAction {
+        owner: .None, status: .Pending, ..action_record(.StartTurn(request)),
+    }
+    reject_action_choices(action, ["unrestricted", "plan_only", "steer_restart", "agent", "pending", "start_turn"])?
+}
+
+test "steer_and_answer_actions_require_text_status_and_choices" {
+    let steer = SteerTurn { run_id: "r", attempt_id: "a", turn_id: "turn", message: queued_message() }
+    reject_action_choices(action_record(.SteerTurn(steer)), ["agent", "running"])?
+    let answer = AnswerRequest { request_id: "q", decision: .Decline }
+    reject_action_choices(action_record(.AnswerRequest(answer)), ["decline", "running"])?
+}
+
+test "thread_records_require_text_including_a_pending_request_kind" {
+    let pending = PendingRequest { request_id: "q", kind: .FileRead, created_at: 1 }
+    let thread = ThreadRecord {
+        permission_mode: .Unrestricted, pending_request: .Some(pending), ..thread_record()
+    }
+    reject_record_choices(.Thread(thread), ["unrestricted", "normal_work", "idle", "agent", "file_read"])?
+}
+
+test "runs_and_attempts_require_text_including_a_queued_message_maker" {
+    reject_record_choices(.Run(run_record()), ["queued", "agent", "automatic"])?
+    let stopped = RunRecord {
+        status: .Interrupted, queued_message: .None, stopped_by: .Some(.Person), ..run_record()
+    }
+    reject_record_choices(.Run(stopped), ["person", "interrupted"])?
+    reject_record_choices(.Attempt(attempt_record()), ["steer_restart", "running"])?
+}
+
+test "activity_rows_require_text_for_type_status_role_maker_and_plan_steps" {
+    reject_record_choices(.ActivityItem(activity_record()), ["message", "completed", "user", "agent"])?
+    let body = ActivityBody { label: "Plan", steps: [PlanStep { text: "Check", status: .Pending }] }
+    let item = ActivityItemRecord { body, item_type: .Plan, ..activity_record() }
+    reject_record_choices(.ActivityItem(item.clone()), ["pending"])?
+    reject_event_choices(.ActivityItemUpdated(item), ["pending"])?
+}
+
+test "request_records_and_events_require_text_state_and_kind" {
+    let choices: Vec<str> = ["resolved", "live", "file_change", "approve"]
+    reject_record_choices(.Request(request_record()), choices)?
+    reject_event_choices(.RequestResolved(request_record()), choices)?
+}
+
+test "changes_require_a_text_kind_and_text_choices_in_the_record" {
+    let remove = ReadModelChange.Delete { kind: .Attempt, key: "a", thread_id: .None, place: .None }
+    let text = encode_change(remove)?
+    assert decode_change(text)? == remove
+    assert (try decode_change(wrapped_choice(text, "attempt"))) is .Err(.InvalidShape)
+    let add = ReadModelChange.Upsert {
+        key: "r", thread_id: .Some("t"), place: .Some(3), record: .Run(run_record()),
+    }
+    let saved = encode_change(add)?
+    assert decode_change(saved)? == add
+    for name in ["automatic", "queued", "agent", "upsert", "run"] {
+        assert (try decode_change(wrapped_choice(saved, name))) is .Err(.InvalidShape)
+    }
+}
+
+test "stored_commands_require_text_status_and_target_kind" {
+    let accepted = CommandRecord {
+        command_id: "c", target_kind: .Thread, target: "t", command_name: "stop_thread",
+        accepted_at: 1, status: .Accepted, outcome_sequence: 2,
+    }
+    reject_stored_choices(accepted, ["accepted", "thread"])?
+}
+
+test "stored_errors_require_text_tags_and_detail_reasons" {
+    let error = DomainError {
+        tag: .NotFound, message: "This thread does not exist.",
+        details: ErrorDetails { reason: .UnknownThread, thread_id: .Some("t") },
+    }
+    let record = CommandRecord {
+        command_id: "c", target_kind: .Thread, target: "t", command_name: "send_message",
+        accepted_at: 3, status: .Rejected, outcome_sequence: 2, error: .Some(error),
+    }
+    reject_stored_choices(record, ["not-found", "unknown-thread", "rejected"])?
+}
+
+test "stored_replies_require_text_outcomes_and_thread_values" {
+    let base = CommandRecord {
+        command_id: "c", target_kind: .Thread, target: "t", command_name: "emergency_stop",
+        accepted_at: 1, status: .Accepted, outcome_sequence: 2,
+    }
+    let stop = CommandReply.EmergencyStop { outcome: .Released, shared_thread_ids: [] }
+    reject_stored_choices(CommandRecord { stored_reply: .Some(stop), ..base.clone() }, ["released"])?
+    let send = CommandReply.ToolSendMessage { message_id: "m", run_id: "r", outcome: .Steered }
+    let sent = CommandRecord { command_name: "tool_send_message", stored_reply: .Some(send), ..base.clone() }
+    reject_stored_choices(sent, ["steered"])?
+    let reply = CommandReply.Thread(thread_record())
+    let created = CommandRecord { command_name: "create_thread", stored_reply: .Some(reply), ..base }
+    reject_stored_choices(created, ["accept_edits", "normal_work", "agent", "idle"])?
+}
+
+test "provider_replies_require_text_status_and_permission_lists" {
+    let check = ProviderCheckResult {
+        provider_id: "p", status: .Ready, found: true, sign_in_status: .Authenticated, checked_at: 1,
+        models: [ModelEntry { id: "m", name: "M" }], permission_modes: .Some([.AskFirst, .AcceptEdits]),
+    }
+    let reply = environment_command(.ProviderCheck([check]))
+    reject_stored_choices(reply, ["ready", "authenticated", "ask_first", "accept_edits"])?
+}
+
+test "settings_require_text_problem_kinds_and_driver_errors" {
+    reject_record_choices(.KeyboardBindingProblem(binding_problem()), ["unreadable-rule"])?
+    reject_record_choices(.SettingsFileProblem(settings_problem()), ["settings-file-rejected"])?
+    let server = ServerSettings { problem: .Some(settings_problem()) }
+    reject_event_choices(.ServerSettingsSaved(server), ["settings-file-rejected"])?
+    let config = ProviderConfig { provider_id: "p", driver: "acp", driver_error: .Some(.InvalidArguments) }
+    reject_record_choices(.ProviderConfig(config.clone()), ["invalid_arguments"])?
+    reject_event_choices(.ProviderConfigSaved(config), ["invalid_arguments"])?
+}
+
+test "objects_in_extensions_and_open_activity_data_are_preserved_or_ignored" {
+    let body = r#"{"status":{"pending":{}},"permission_mode":{"unrestricted":{}}}"#
+    let event = DomainEvent.Unknown { event_type: "future", payload: body.clone() }
+    let unknown = envelope(event)
+    assert decode_event(encode_event(unknown)?)? == unknown
+    let action = ActionRequest.Unknown { kind: "future", body: body.clone() }
+    check_action(action, "future", .Unknown("future"))?
+    let detail = std.json.decode<std.json.Value>(body)?
+    let info = ActivityBody { label: "Detail", detail }
+    let row = ActivityItemRecord { body: info, item_type: .OtherToolCall, ..activity_record() }
+    check_record(.ActivityItem(row), .ActivityItem)?
+    let value = command_text(r#"{"kind":"stop_thread","thread_id":"t","permission_mode":{"unrestricted":{}}}"#)
+    assert decode_command(value)?.body == .StopThread { thread_id: "t" }
+}

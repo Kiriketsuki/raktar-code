@@ -1,6 +1,9 @@
-//! Real X11 held-key proof driver for issue #624.
-//! Starts the desktop app under Xvfb with a real server and fake agent,
-//! drives held keys with xdotool, and reports the GPUI events and store outcomes.
+//! Real X11 held-key check runner for issue #624.
+//! Verifies in a real Xvfb window with a real server and fake agent:
+//! 1. Held letter and Space still repeat in the composer.
+//! 2. Held Return across a Mode popup focus change to composer does nothing.
+//! 3. 1.2 s held Return in the composer gives ONE send.
+//! 4. 1.2 s held Space on Approve gives ONE approval.
 
 mod cases;
 mod driver;
@@ -14,17 +17,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cases::{
-    ProofReport, run_case_0_pure_hold, run_case_1_space_to_approve, run_case_2_long_press_approve,
-    run_case_3_enter_to_send, trigger_approval_turn,
+    ProofReport, check_held_after_focus_change, check_held_letter_and_space_repeat,
+    check_held_return_gives_one_send, check_held_space_on_approve_gives_one_approval,
 };
-use driver::{ProofTrace, StoreCounts, X11Driver, seed_state_home};
+use driver::{StoreCounts, X11Driver, seed_state_home};
 
 const WINDOW_WAIT_SECONDS: u64 = 30;
-const COMPOSER_WAIT_SECONDS: u64 = 30;
+const INITIAL_SETTLE_MS: u64 = 1500;
 const POLL_MILLIS: u64 = 100;
 const SHUTDOWN_WAIT_MILLIS: u64 = 3000;
 const APP_STATE_SUBDIR: &str = "raktar-code";
-const PROOF_LOG_NAME: &str = "x11-held-key-events.log";
 const REPORT_FILE_NAME: &str = "x11-held-key-report.txt";
 const XSET_FILE_NAME: &str = "x11-held-key-xset.txt";
 const APP_LOG_NAME: &str = "x11-held-key-app.log";
@@ -71,44 +73,34 @@ fn run_main() -> Result<(), String> {
     )?;
     report.note("Seeded state home with ready fake agent and one project.");
 
-    let proof_log_path = config.out_dir.join(PROOF_LOG_NAME);
-    let _ = fs::remove_file(&proof_log_path);
-    let mut app_child = launch_app(&config, &xdg_dir, &proof_log_path, &logs_dir)?;
-    let run_result = drive_proof(
-        &x11,
-        &mut app_child,
-        &proof_log_path,
-        &state_home,
-        &mut report,
-    );
+    let mut app_child = launch_app(&config, &xdg_dir, &logs_dir)?;
+    let run_result = drive_checks(&x11, &mut app_child, &state_home, &mut report);
     stop_app(&x11, &mut app_child);
 
     if let Err(err) = run_result {
-        report.note(format!("Driver stopped early: {err}"));
+        report.note(format!("FAIL: {err}"));
         write_outputs(&config, &report)?;
         return Err(err);
     }
+    report.note("PASS: all four X11 held-key checks passed.");
     write_outputs(&config, &report)
 }
 
-fn drive_proof(
+fn drive_checks(
     x11: &X11Driver,
     app_child: &mut Child,
-    proof_log_path: &Path,
     state_home: &Path,
     report: &mut ProofReport,
 ) -> Result<(), String> {
     let win_id = wait_for_window(x11, app_child)?;
     x11.activate_window(&win_id)?;
-    let mut trace = ProofTrace::new(proof_log_path.to_path_buf());
-    wait_for_composer_tag(&mut trace, app_child)?;
+    thread::sleep(Duration::from_millis(INITIAL_SETTLE_MS));
     let store = StoreCounts::new(state_home.join("state.db"));
 
-    run_case_0_pure_hold(x11, &win_id, &mut trace, report)?;
-    trigger_approval_turn(x11, &win_id, &mut trace, &store, "first", report)?;
-    run_case_1_space_to_approve(x11, &win_id, &mut trace, &store, report)?;
-    run_case_2_long_press_approve(x11, &win_id, &mut trace, &store, report)?;
-    run_case_3_enter_to_send(x11, &win_id, &mut trace, &store, report)?;
+    check_held_letter_and_space_repeat(x11, &win_id, state_home, report)?;
+    check_held_after_focus_change(x11, &win_id, state_home, &store, report)?;
+    check_held_return_gives_one_send(x11, &win_id, &store, report)?;
+    check_held_space_on_approve_gives_one_approval(x11, &win_id, &store, report)?;
     Ok(())
 }
 
@@ -130,12 +122,7 @@ fn record_xset_state(
     Ok(())
 }
 
-fn launch_app(
-    config: &ProofConfig,
-    xdg_dir: &Path,
-    proof_log_path: &Path,
-    logs_dir: &Path,
-) -> Result<Child, String> {
+fn launch_app(config: &ProofConfig, xdg_dir: &Path, logs_dir: &Path) -> Result<Child, String> {
     let app_log = fs::File::create(logs_dir.join(APP_LOG_NAME))
         .map_err(|err| format!("create app log: {err}"))?;
     let app_err = app_log
@@ -146,7 +133,6 @@ fn launch_app(
         .env_remove("WAYLAND_DISPLAY")
         .env("XDG_DATA_HOME", xdg_dir)
         .env("RAKTAR_SERVER_BIN", &config.server_bin)
-        .env("RAKTAR_X11_KEY_PROOF_LOG", proof_log_path)
         .stdout(Stdio::from(app_log))
         .stderr(Stdio::from(app_err))
         .spawn()
@@ -166,21 +152,6 @@ fn wait_for_window(x11: &X11Driver, child: &mut Child) -> Result<String, String>
         thread::sleep(Duration::from_millis(POLL_MILLIS));
     }
     Err("timed out waiting for app X11 window".to_string())
-}
-
-fn wait_for_composer_tag(trace: &mut ProofTrace, child: &mut Child) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(COMPOSER_WAIT_SECONDS);
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("app exited before composer rendered: {status}"));
-        }
-        trace.refresh()?;
-        if trace.tag_focus("composer").is_some() {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(POLL_MILLIS));
-    }
-    Err("timed out waiting for composer focus tag in proof log".to_string())
 }
 
 fn stop_app(x11: &X11Driver, child: &mut Child) {
@@ -206,7 +177,7 @@ fn write_outputs(config: &ProofConfig, report: &ProofReport) -> Result<(), Strin
             .append(true)
             .open(summary_path)
             .map_err(|err| format!("open summary file: {err}"))?;
-        writeln!(file, "\n## X11 held-key proof\n\n```text\n{body}```")
+        writeln!(file, "\n## X11 held-key check\n\n```text\n{body}```")
             .map_err(|err| format!("append summary: {err}"))?;
     }
     println!("{body}");

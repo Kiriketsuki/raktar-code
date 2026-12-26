@@ -1,6 +1,5 @@
-//! State-home seeding, xdotool/xset wrappers, proof log parser, and store queries.
+//! State-home seeding, xdotool/xset wrappers, drafts reader, and store queries.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,6 +13,7 @@ use raktar_client::{
     CheckRequestInput, CreateProjectInput, LocalAgentSettingsUpdate, ProviderStatus,
 };
 use raktar_store::{EventFilter, Store};
+use serde_json::Value;
 
 const SEED_WAIT_SECONDS: u64 = 30;
 const SEED_POLL_MILLIS: u64 = 50;
@@ -23,6 +23,7 @@ const AGENT_NAME: &str = "Fake Agent";
 const APPROVAL_PENDING_EVENT: &str = "approval_request.pending";
 const APPROVAL_ENDED_EVENT: &str = "approval_request.ended";
 const RUN_CREATED_EVENT: &str = "run.created";
+const ACTIVITY_ITEM_EVENT: &str = "activity_item.changed";
 
 pub(crate) fn seed_state_home(
     server_bin: &Path,
@@ -213,103 +214,48 @@ impl X11Driver {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct TraceLine {
-    pub raw: String,
-    pub frame: u64,
-    pub event: String,
-    pub fields: BTreeMap<String, String>,
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DraftEntry {
+    pub text: String,
+    pub permission_mode: Option<String>,
 }
 
-pub(crate) struct ProofTrace {
-    path: PathBuf,
-    lines: Vec<TraceLine>,
-    tags: BTreeMap<String, u64>,
-    current_focus: Option<u64>,
-}
-
-impl ProofTrace {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            lines: Vec::new(),
-            tags: BTreeMap::new(),
-            current_focus: None,
+pub(crate) fn read_latest_draft(state_home: &Path) -> Result<Option<DraftEntry>, String> {
+    let path = state_home.join("drafts.json");
+    let Ok(content) = fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let parsed: Value =
+        serde_json::from_str(&content).map_err(|err| format!("parse drafts.json: {err}"))?;
+    let Some(map) = parsed.as_object() else {
+        return Ok(None);
+    };
+    let mut best: Option<(i64, DraftEntry)> = None;
+    for value in map.values() {
+        let created = value
+            .get("created_at_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let text = value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let permission_mode = value
+            .get("permission_mode")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if best.as_ref().is_none_or(|(prev, _)| created >= *prev) {
+            best = Some((
+                created,
+                DraftEntry {
+                    text,
+                    permission_mode,
+                },
+            ));
         }
     }
-
-    pub(crate) fn refresh(&mut self) -> Result<(), String> {
-        let Ok(content) = fs::read_to_string(&self.path) else {
-            return Ok(());
-        };
-        let all: Vec<&str> = content.lines().collect();
-        if all.len() <= self.lines.len() {
-            return Ok(());
-        }
-        for raw in all.into_iter().skip(self.lines.len()) {
-            let parsed = parse_trace_line(raw);
-            if parsed.event == "focus_tag"
-                && let (Some(tag), Some(focus)) = (
-                    parsed.fields.get("tag"),
-                    parsed
-                        .fields
-                        .get("focus")
-                        .and_then(|v| v.parse::<u64>().ok()),
-                )
-            {
-                self.tags.insert(tag.clone(), focus);
-            }
-            if let Some(focus) = parsed
-                .fields
-                .get("focus")
-                .and_then(|v| v.parse::<u64>().ok())
-                && matches!(
-                    parsed.event.as_str(),
-                    "focus_change" | "key_down" | "key_up"
-                )
-            {
-                self.current_focus = Some(focus);
-            }
-            self.lines.push(parsed);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn offset(&self) -> usize {
-        self.lines.len()
-    }
-
-    pub(crate) fn lines_since(&self, start: usize) -> &[TraceLine] {
-        self.lines.get(start..).unwrap_or(&[])
-    }
-
-    pub(crate) fn tag_focus(&self, tag: &str) -> Option<u64> {
-        self.tags.get(tag).copied()
-    }
-
-    pub(crate) fn current_focus(&self) -> Option<u64> {
-        self.current_focus
-    }
-}
-
-fn parse_trace_line(raw: &str) -> TraceLine {
-    let mut fields = BTreeMap::new();
-    for token in raw.split_whitespace() {
-        if let Some((key, value)) = token.split_once('=') {
-            fields.insert(key.to_string(), value.to_string());
-        }
-    }
-    let frame = fields
-        .get("frame")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-    let event = fields.get("event").cloned().unwrap_or_default();
-    TraceLine {
-        raw: raw.to_string(),
-        frame,
-        event,
-        fields,
-    }
+    Ok(best.map(|(_, entry)| entry))
 }
 
 pub(crate) struct StoreCounts {
@@ -321,6 +267,7 @@ pub(crate) struct StoreSnapshot {
     pub approvals_pending: usize,
     pub approvals_ended: usize,
     pub runs_created: usize,
+    pub user_messages: usize,
     pub ended_payloads: Vec<String>,
 }
 
@@ -340,6 +287,16 @@ impl StoreCounts {
             })
             .map_err(|err| format!("read ended approvals: {}", err.message()))?;
         let runs = count_event(&store, RUN_CREATED_EVENT)?;
+        let activity = store
+            .read_events(&EventFilter {
+                event_type: Some(ACTIVITY_ITEM_EVENT.to_string()),
+                ..EventFilter::default()
+            })
+            .map_err(|err| format!("read activity items: {}", err.message()))?;
+        let user_messages = activity
+            .iter()
+            .filter(|event| event.payload.contains("\"user\""))
+            .count();
         let ended_payloads: Vec<String> = ended_events
             .into_iter()
             .map(|event| summarize_ended_payload(&event.payload))
@@ -348,6 +305,7 @@ impl StoreCounts {
             approvals_pending: pending,
             approvals_ended: ended_payloads.len(),
             runs_created: runs,
+            user_messages,
             ended_payloads,
         })
     }

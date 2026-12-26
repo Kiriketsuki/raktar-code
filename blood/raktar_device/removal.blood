@@ -1,0 +1,53 @@
+namespace raktar_device
+
+priv const PENDING_REMOVAL: str = "environments.bin.pending"
+
+priv struct LocalRecord { name: str, data: Option<std.bytes.Bytes> }
+priv struct RemovedRecords { cache: LocalRecord, drafts: LocalRecord }
+
+priv fn snapshot_record(directory: str, kind: str, environment_id: str)
+    -> LocalRecord needs { std.sys.Fs } fails { DeviceError } {
+    let name = environment_file(kind, environment_id)?
+    let .Ok(data) = try read_record(directory, name) else { fail .WriteFailed }
+    LocalRecord { name, data }
+}
+
+priv fn restore_record(directory: str, record: LocalRecord) needs { std.sys.Fs } fails { DeviceError } {
+    if record.data is .Some(data) {
+        if (try replace_record(directory, record.name, data.view_of())) is .Err(_) { fail .RestoreFailed }
+    }
+}
+
+priv fn remove_local_records(directory: str, environment_id: str)
+    -> RemovedRecords needs { std.sys.Fs } fails { DeviceError } {
+    let cache = snapshot_record(directory, "cache", environment_id)?
+    let drafts = snapshot_record(directory, "drafts", environment_id)?
+    remove_record(directory, cache.name)?
+    if (try remove_record(directory, drafts.name)) is .Err(e) {
+        restore_record(directory, cache)?
+        fail e
+    }
+    RemovedRecords { cache, drafts }
+}
+
+priv fn publish_removal(directory: str, environment_id: str) needs { std.sys.Fs } fails { DeviceError } {
+    let from = std.path.OsPath.from_str(record_path(directory, PENDING_REMOVAL)?)
+    let to = std.path.OsPath.from_str(record_path(directory, ENTRY_FILE)?)
+    let removed = remove_local_records(directory, environment_id)?
+    if (try std.sys.Fs.rename_os(from, to)) is .Err(_) {
+        let cache = try restore_record(directory, removed.cache)
+        let drafts = try restore_record(directory, removed.drafts)
+        if cache is .Err(_) || drafts is .Err(_) { fail .RestoreFailed }
+        fail .WriteFailed
+    }
+}
+
+priv fn commit_removal(directory: str, environment_id: str, cipher: [u8])
+    needs { std.sys.Fs } fails { DeviceError } {
+    // Finish the protected write before deleting local data. Both locks stay held through publication.
+    replace_record(directory, PENDING_REMOVAL, cipher)?
+    if (try publish_removal(directory, environment_id)) is .Err(e) {
+        if (try remove_record(directory, PENDING_REMOVAL)) is .Err(_) { fail .RestoreFailed }
+        fail e
+    }
+}

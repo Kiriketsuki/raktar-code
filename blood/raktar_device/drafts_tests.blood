@@ -6,7 +6,7 @@ priv fn draft(env: str) -> SavedDraft {
         created_at: 1_750_000_000, text: "text\nwith \"quotes\"",
         configured_provider: .Some("provider"), model: .Some("choice"),
         permission_mode: .Some(.AcceptEdits), promotion_target: .None,
-        state: .Saved, pending_command_id: .None,
+        state: .Saved, pending_command_id: .None, first_message_id: .None,
     }
 }
 
@@ -50,15 +50,16 @@ test "only a draft with no text and no choice is discarded" {
 test "a pending promotion keeps text and choices until live data arrives" {
     provide { std.sys.MemFs } {
         let source = draft("a")
-        let pending = source.promote("new-thread", "command")?
+        let pending = source.promote("new-thread", "command", "first-message")?
         device().save_draft(pending)?
         let restored = device().load_drafts("a").drafts[0].clone()
         assert restored.state is .Promoting && restored.pending_command_id == .Some("command")
         assert restored.promotion_target is .Some(target) && target.thread_id == "new-thread"
-        device().reconcile_promotion("a", "draft", false)?
+        assert restored.first_message_id == .Some("first-message")
+        assert device().reconcile_promotion("a", "draft", false)? is .Restored
         assert device().load_drafts("a").drafts[0] == source
         device().save_draft(pending)?
-        device().reconcile_promotion("a", "draft", true)?
+        assert device().reconcile_promotion("a", "draft", true)? is .Consumed
         assert device().load_drafts("a").drafts.is_empty()
     }
 }
@@ -67,10 +68,12 @@ test "an invalid promotion cannot replace the last saved draft" {
     provide { std.sys.MemFs } {
         let source = draft("a")
         device().save_draft(source)?
-        let invalid = source.promote("thread", "command")?
+        let invalid = source.promote("thread", "command", "message")?
         invalid.promotion_target = .Some(PromotionTarget { environment_id: "b", thread_id: "thread" })
         assert (try device().save_draft(invalid)) is .Err(.InvalidRecord)
-        assert (try source.promote("", "command")) is .Err(.InvalidRecord)
+        assert (try source.promote("", "command", "message")) is .Err(.InvalidRecord)
+        assert (try source.promote("target", " ", "message")) is .Err(.InvalidRecord)
+        assert (try source.promote("target", "command", "")) is .Err(.InvalidRecord)
         assert device().load_drafts("a").drafts[0] == source
     }
 }
@@ -92,7 +95,7 @@ test "a saved draft can change projects while a promotion stays in its first pro
         assert device().load_drafts("a").find("draft") is .None
         let expected = SavedDraft { environment_id: "b", project_id: "second", ..source }
         assert device().load_drafts("b").find("draft") == .Some(expected.clone())
-        let pending = expected.promote("target", "message")?
+        let pending = expected.promote("target", "command", "message")?
         device().save_draft(pending)?
         assert (try device().move_draft("b", "draft", project("a"))) is .Err(.InvalidRecord)
         assert device().load_drafts("b").find("draft") == .Some(pending)

@@ -8,7 +8,7 @@ pub struct DeviceStore { pub directory: str }
 @derive(Copy, Eq)
 pub enum DeviceError {
     InvalidRecord, Unreadable, Corrupt, WriteFailed, SecureStorageUnavailable,
-    ProtectionFailed, BackupFailed, Conflict, InvalidKey, InvalidProof, EntropyFailed,
+    ProtectionFailed, BackupFailed, RestoreFailed, Conflict, InvalidKey, InvalidProof, EntropyFailed,
 }
 
 priv fn record_path(directory: str, name: str) -> str fails { DeviceError } {

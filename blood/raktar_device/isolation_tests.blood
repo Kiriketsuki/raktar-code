@@ -5,7 +5,7 @@ test "a competing draft update cannot overwrite a composer or a promotion" {
         device().save_draft(draft("a"))?
         device().save_unsent(composer("a", "original"))?
         let before = device().load_drafts("a")
-        let promoting = draft("a").promote("thread", "command")?
+        let promoting = draft("a").promote("thread", "command", "message")?
         let lock = record_lock("/state", environment_file("drafts", "a")?)?
         let send = try device().prepare_send(thread("a"), "message")
         let promotion = try device().save_draft(promoting)

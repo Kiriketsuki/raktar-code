@@ -157,6 +157,49 @@ test "a stale save cannot clobber a different valid entry change" {
     }
 }
 
+test "two recovery handles cannot replace the first repair or back it up again" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        damaged_json("{")?
+        let damaged = std.sys.Fs.read(environment_path())?
+        let first = device().load_environments()?
+        let second = device().load_environments()?
+        assert first.status is .Issue(.Corrupt) && second.status is .Issue(.Corrupt)
+        let repaired = first.put_entry(entry("first")?)?
+        assert (try second.put_entry(entry("second")?)) is .Err(.Conflict)
+        assert device().load_environments()?.entries == repaired.entries
+        assert file_equals("/state/environments.bin.bak.1", damaged.view_of())?
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.2")?
+    }
+}
+
+test "a recovery handle refuses changed or missing damaged bytes" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text(environment_path(), "bad")?
+        let original = device().load_environments()?
+        assert original.status is .Issue(.Unreadable)
+        std.sys.write_text(environment_path(), "new")?
+        assert (try original.put_entry(entry("a")?)) is .Err(.Conflict)
+        assert file_equals(environment_path(), "new")?
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+        std.sys.Fs.remove(environment_path())?
+        assert (try original.put_entry(entry("a")?)) is .Err(.Conflict)
+        assert !std.sys.Fs.exists(environment_path())?
+    }
+}
+
+test "a handle with no readable revision cannot replace a later valid store" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        std.sys.Fs.make_dir_all(environment_path())?
+        let failed = device().load_environments()?
+        std.sys.Fs.remove_tree(environment_path())?
+        let saved = device().load_environments()?.put_entry(entry("live")?)?
+        assert (try failed.put_entry(entry("old")?)) is .Err(.Conflict)
+        assert device().load_environments()?.entries == saved.entries
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+    }
+}
+
 test "invalid entry relationships fail before any replacement" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let initial = device().load_environments()?

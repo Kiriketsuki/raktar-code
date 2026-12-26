@@ -8,7 +8,7 @@ priv struct DataBlob { size: u32, data: u64 }
 priv extern service Dpapi {
     fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
     fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
-    fn wipe(address: u64, byte: i32, count: u64) -> u64 = "memset";
+    fn wipe(address: u64, count: u64) -> u64 = "raktar_device_wipe";
     fn free(address: u64) -> u64 = "LocalFree";
     fn protect(
         mut input: DataBlob, description: u64, mut entropy: DataBlob, reserved: u64,
@@ -23,6 +23,31 @@ priv extern service Dpapi {
 priv const UI_FORBIDDEN: u32 = 1
 priv const FIRST_BYTE: u64 = 1
 
+// The C ABI lets Blood borrow the DPAPI allocation as a mutable slice for the volatile wipe.
+@target(os: "windows")
+@export("raktar_device_wipe")
+pub fn wipe_native_bytes(mut bytes: [u8]) -> u64 {
+    std.mem.volatile_zero(mut bytes)
+    bytes.len
+}
+
+priv service BlobMemory {
+    fn copy(mut bytes: [u8], source: u64) -> bool;
+    fn wipe(address: u64, size: u64) -> bool;
+    fn release(address: u64) -> bool;
+}
+
+priv layer BlobMemory.Windows: BlobMemory needs { Dpapi } {
+    fn copy(mut bytes: [u8], source: u64) -> bool {
+        let size = bytes.len
+        Dpapi.copy(mut bytes, source, size) != 0
+    }
+
+    fn wipe(address: u64, size: u64) -> bool { Dpapi.wipe(address, size) == size }
+
+    fn release(address: u64) -> bool { Dpapi.free(address) == 0 }
+}
+
 priv fn input_blob(data: [u8]) -> DataBlob needs { Dpapi } fails { DeviceError } {
     if data.len == 0 || data.len > MAX_RECORD_BYTES { fail .ProtectionFailed }
     // A one-byte search borrows the first byte address without copying the private input.
@@ -33,7 +58,7 @@ priv fn input_blob(data: [u8]) -> DataBlob needs { Dpapi } fails { DeviceError }
 
 priv fn hold_input(_data: [u8]) {}
 
-priv fn take_blob(blob: DataBlob, ok: bool) -> std.bytes.Bytes needs { Dpapi } fails { DeviceError } {
+priv fn take_blob(blob: DataBlob, ok: bool) -> std.bytes.Bytes needs { BlobMemory } fails { DeviceError } {
     if blob.data == 0 { fail .ProtectionFailed }
     let count = blob.size.to_u64()
     let valid = ok && count > 0 && count <= MAX_RECORD_BYTES
@@ -41,15 +66,10 @@ priv fn take_blob(blob: DataBlob, ok: bool) -> std.bytes.Bytes needs { Dpapi } f
     let copied = false
     if valid {
         bytes.resize_u8(count, 0)
-        copied = Dpapi.copy(mut bytes[0..count], blob.data, count) != 0
+        copied = BlobMemory.copy(mut bytes[0..count], blob.data)
     }
-    let wiped = Dpapi.wipe(blob.data, 0, count) == blob.data
-    let freed = Dpapi.free(blob.data) == 0
-    finish_copy(move bytes, copied, wiped, freed)?
-}
-
-priv fn finish_copy(move bytes: Vec<u8>, copied: bool, wiped: bool, freed: bool)
-    -> std.bytes.Bytes fails { DeviceError } {
+    let wiped = BlobMemory.wipe(blob.data, count)
+    let freed = BlobMemory.release(blob.data)
     if !copied || !wiped || !freed {
         let size = bytes.len()
         std.mem.volatile_zero(mut bytes[0..size])
@@ -59,7 +79,7 @@ priv fn finish_copy(move bytes: Vec<u8>, copied: bool, wiped: bool, freed: bool)
 }
 
 priv fn transform(data: [u8], purpose: ProtectedRecord, encrypt: bool)
-    -> std.bytes.Bytes needs { Dpapi } fails { DeviceError } {
+    -> std.bytes.Bytes needs { Dpapi, BlobMemory } fails { DeviceError } {
     let label = protected_label(purpose)
     defer hold_input(label)
     defer hold_input(data)
@@ -74,7 +94,7 @@ priv fn transform(data: [u8], purpose: ProtectedRecord, encrypt: bool)
     take_blob(output, ok != 0)?
 }
 
-priv layer SecureBackend.Windows: SecureBackend needs { Dpapi } {
+priv layer SecureBackend.Windows: SecureBackend needs { Dpapi, BlobMemory } {
     fn probe(_directory: str) fails { DeviceError } {
         let sample = "availability"
         let .Ok(cipher) = try transform(sample, .Environments, true) else { fail .SecureStorageUnavailable }
@@ -92,4 +112,4 @@ priv layer SecureBackend.Windows: SecureBackend needs { Dpapi } {
     }
 }
 
-pub bundle WindowsStorage = { Dpapi, SecureBackend.Windows }
+pub bundle WindowsStorage = { Dpapi, BlobMemory.Windows, SecureBackend.Windows }

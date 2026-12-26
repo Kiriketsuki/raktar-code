@@ -69,6 +69,47 @@ test "only an exact permutation replaces the route order" {
     assert original.last_used_route == .Some("second")
 }
 
+test "a tailnet replacement removes only newly forbidden reports from its credential" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let owner = add(entry("a")?, "second", "http://other.lan")?
+        let first = owner.apply_reports("local", .Some([
+            report("http://peer.lan"), report("http://host.ts.net"), report("https://keep.example"),
+        ]))?
+        let both = first.apply_reports("second", .Some([
+            report("http://peer.lan"), report("http://host.ts.net"), report("https://keep.example"),
+            report("http://second-peer.lan"),
+        ]))?
+        let tail = both.routes[4].route_id.clone()
+        let active = both.with_last_used(tail)?
+        let saved = device().load_environments()?.put_entry(active)?
+        let replacement = sample_token("new", TokenOrigin { route_class: .LocalNetwork, is_https: false })
+        replacement.expires_at = .Some(97)
+        let changed = saved.add_route("a", "unused", "http://HOST.ts.net:80/", replacement)?
+        let updated = device().load_environments()?.entries[0].clone()
+        assert changed.entries[0] == updated && updated.last_used_route == .Some(tail)
+        assert updated.routes == [
+            both.routes[0].clone(), both.routes[1].clone(), both.routes[3].clone(),
+            both.routes[4].clone(), both.routes[5].clone(),
+        ]
+        assert updated.routes[2].token_entry_id == .Some("token-second")
+        assert updated.routes[4].token_entry_id == .Some("token-local")
+        assert updated.token_entries.len() == 2
+        assert updated.token_entries[0].origin.route_class is .Tailnet
+        assert updated.token_entries[0].expires_at == .Some(97)
+    }
+}
+
+test "a replacement forgets the last route only if the new origin excludes it" {
+    let owner = entry("a")?
+    let hint = ReportedAddress { address: "http://100.64.0.1", route_class: .Tailnet }
+    let both = owner.apply_reports("local", .Some([report("http://peer.lan"), hint]))?
+    let active = both.with_last_used(both.routes[1].route_id)?
+    let updated = add(active, "unused", "http://100.64.0.1")?
+    assert updated.last_used_route is .None
+    assert updated.routes.len() == 2 && updated.routes[1] == both.routes[2]
+    assert updated.token_entries[0].origin.route_class is .Tailnet
+}
+
 test "duplicate identifiers cannot alias routes or credentials" {
     let old = entry("a")?
     assert (try add(old, "local", "https://new.lan")) is .Err(.InvalidRecord)

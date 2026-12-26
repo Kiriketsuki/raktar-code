@@ -16,11 +16,25 @@ priv fn place_route(mut routes: Vec<StoredRoute>, move added: StoredRoute) {
     }
 }
 
+priv fn allowed_routes(routes: [StoredRoute], token: TokenEntry) -> Vec<StoredRoute> {
+    let kept: Vec<StoredRoute> = []
+    for route in routes {
+        if route.reported && route.token_entry_id is .Some(id) && id == token.token_entry_id {
+            if !route_allows_token(route, token) { continue }
+        }
+        kept.push(route.clone())
+    }
+    kept
+}
+
 priv fn update_credential(mut entry: EnvironmentEntry, index: u64, move token: TokenEntry)
     fails { DeviceError } {
     if entry.routes[index].token_entry_id is .Some(id) {
         let .Some(slot) = token_index(entry, id) else { fail .InvalidRecord }
         token.token_entry_id = id.clone()
+        token.origin.route_class = entry.routes[index].route_class
+        entry.routes = allowed_routes(entry.routes, token)
+        clear_missing_last(mut entry)
         entry.token_entries[slot] = move token
     } else {
         if token_index(entry, token.token_entry_id).is_some() { fail .InvalidRecord }

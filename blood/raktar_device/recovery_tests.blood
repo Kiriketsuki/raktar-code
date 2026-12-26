@@ -1,12 +1,54 @@
 namespace raktar_device
 
-test "an empty promotion persists until reconciliation even before it has a target" {
+test "a promotion requires its target and both identifiers on save and load" {
     provide { std.sys.MemFs } {
-        let pending = SavedDraft { state: .Promoting, pending_command_id: .Some("command"), ..blank() }
-        device().save_draft(pending)?
-        assert device().load_drafts("a").find("draft") == .Some(pending)
-        device().reconcile_promotion("a", "draft", false)?
+        let pending = blank().promote("thread", "command", "message")?
+        let untargeted = SavedDraft { promotion_target: .None, ..pending.clone() }
+        let untracked = SavedDraft { pending_command_id: .None, ..pending.clone() }
+        let unidentified = SavedDraft { first_message_id: .None, ..pending.clone() }
+        let empty_id = SavedDraft { first_message_id: .Some(" "), ..pending }
+        let stale = SavedDraft { first_message_id: .Some("message"), ..draft("a") }
+        for invalid in [untargeted, untracked, unidentified, empty_id, stale] {
+            assert (try device().save_draft(invalid)) is .Err(.InvalidRecord)
+            let book = DraftBook { drafts: [invalid.clone()], unsent: [] }
+            save_record(device(), environment_file("drafts", "a")?, book)?
+            assert (try read_book(device(), "a")) is .Err(.Corrupt)
+            assert device().load_drafts("a").drafts.is_empty()
+        }
+    }
+}
+
+test "a failed first send restores the draft and offers its text beside newer composer text" {
+    provide { std.sys.MemFs } {
+        let source = draft("a")
+        device().save_draft(source.promote("same", "create", "first")?)?
+        device().save_unsent(composer("a", "newer"))?
+        let after_restart = device().load_drafts("a")
+        assert after_restart.drafts[0].first_message_id == .Some("first")
+        let result = device().reconcile_promotion("a", "draft", false)?
+        assert result is .Notice(copy) && copy.text == source.text && copy.message_id == .Some("first")
+        assert result is .Notice(item) && item.environment_id == "a" && item.thread_id == "same"
+        let saved = device().load_drafts("a")
+        assert saved.find("draft") == .Some(source)
+        assert saved.composer_text("same") == .Some("newer")
+        assert device().reconcile_promotion("a", "draft", false)? is .Missing
+    }
+}
+
+test "a confirmed first send keeps newer composer text and independently reconciles a later copy" {
+    provide { std.sys.MemFs } {
+        device().save_draft(draft("a").promote("same", "create", "first")?)?
+        device().save_unsent(composer("a", "second message"))?
+        device().prepare_send(thread("a"), "second")?
+        device().save_unsent(composer("a", "latest"))?
+        assert device().load_drafts("a").drafts[0].first_message_id == .Some("first")
+        assert device().reconcile_promotion("a", "draft", true)? is .Consumed
+        let result = device().reconcile_send(thread("a"), "second", false)?
+        assert result is .Notice(copy) && copy.text == "second message" && copy.message_id == .Some("second")
         assert device().load_drafts("a").drafts.is_empty()
+        assert device().load_drafts("a").composer_text("same") == .Some("latest")
+        device().dismiss_send(thread("a"), "second")?
+        assert device().load_drafts("a").unsent.len() == 1
     }
 }
 
@@ -15,7 +57,7 @@ test "a pending draft write prevents partial environment removal" {
         let initial = device().load_environments()?.put_entry(entry("a")?)?
         device().save_draft(draft("a"))?
         device().cache().save("a", "keep")?
-        let lock = draft_lock(device(), "a")?
+        let lock = environment_lock(device().directory, "a")?
         let failed = try initial.remove_environment("a")
         std.sys.Fs.Lock.release(move lock)
         assert failed is .Err(.Conflict)

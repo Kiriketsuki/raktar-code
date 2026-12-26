@@ -79,17 +79,11 @@ pub fn EnvironmentStore.remove_route(
     }
 }
 
-priv fn clear_local_records(store: DeviceStore, environment_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
-    store.cache().remove_environment(environment_id)?
-    remove_record(store.directory, environment_file("drafts", environment_id)?)?
-}
-
 pub fn DeviceStore.clear_environment_data(store: DeviceStore, environment_id: str)
     needs { std.sys.Fs } fails { DeviceError } {
-    let lock = draft_lock(store, environment_id)?
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
-    clear_local_records(store, environment_id)?
+    let _ = remove_local_records(store.directory, environment_id)?
 }
 
 pub fn EnvironmentStore.remove_environment(store: EnvironmentStore, environment_id: str)
@@ -99,10 +93,7 @@ pub fn EnvironmentStore.remove_environment(store: EnvironmentStore, environment_
         if entry.environment_id != environment_id { entries.push(entry.clone()) }
     }
     if entries.len() == store.entries.len() { fail .InvalidRecord }
-    let device = DeviceStore { directory: store.directory.clone() }
-    let lock = draft_lock(device, environment_id)?
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
-    let saved = store.save(entries)?
-    clear_local_records(device, environment_id)?
-    saved
+    save_entries(store, entries, .Some(environment_id.clone()))?
 }

@@ -29,12 +29,75 @@ test "Windows rejects empty input and damaged ciphertext" {
     }
 }
 
+@derive(Copy, Eq)
+priv enum OutputFault { None, Copy, Wipe, Release, Rejected }
+
+priv layer TraceOutput(fault: OutputFault, releases: std.cell.Cell<u64>): BlobMemory needs { BlobMemory, Dpapi } {
+    let wiped: std.cell.Cell<bool> = std.cell.Cell.new(false)
+
+    fn copy(mut bytes: [u8], source: u64) -> bool {
+        assert fault != .Rejected
+        let copied = BlobMemory.copy(mut bytes, source)
+        copied && fault != .Copy
+    }
+
+    fn wipe(address: u64, size: u64) -> bool {
+        let cleared = BlobMemory.wipe(address, size)
+        let observed: Vec<u8> = []
+        observed.resize_u8(size, 1)
+        assert Dpapi.copy(mut observed[0..size], address, size) != 0
+        for byte in observed { assert byte == 0 }
+        wiped.set(true)
+        cleared && fault != .Wipe
+    }
+
+    fn release(address: u64) -> bool {
+        assert wiped.get() && releases.get() == 0
+        let freed = BlobMemory.release(address)
+        releases.set(releases.get() + 1)
+        assert freed
+        freed && fault != .Release
+    }
+}
+
+priv fn check_rejected_output(releases: std.cell.Cell<u64>)
+    needs { Dpapi, BlobMemory } fails { DeviceError } {
+    let input = input_blob("rejected output")?
+    let entropy = input_blob("purpose")?
+    let blob = DataBlob { size: 0, data: 0 }
+    assert Dpapi.protect(mut input, 0, mut entropy, 0, 0, UI_FORBIDDEN, mut blob) != 0
+    provide { TraceOutput(.Rejected, releases) } {
+        let empty = DataBlob { size: 0, data: 0 }
+        assert (try take_blob(empty, false)) is .Err(.ProtectionFailed)
+        assert releases.get() == 0
+        assert (try take_blob(blob, false)) is .Err(.ProtectionFailed)
+        assert releases.get() == 1
+    }
+}
+
+priv fn check_output(fault: OutputFault, releases: std.cell.Cell<u64>, cipher: [u8])
+    needs { Dpapi, BlobMemory } {
+    provide { TraceOutput(fault, releases) } {
+        let result = try transform(cipher, .Possession, false)
+        assert releases.get() == 1
+        if fault == .None {
+            assert result is .Ok(value) && raktar_crypto.ct_eq(value.view_of(), "private sample")
+        } else {
+            assert result is .Err(.ProtectionFailed)
+        }
+    }
+}
+
 @target(os: "windows")
-test "Windows checks copy, wipe and release failures" {
+test "Windows wipes and releases each native output once despite a copy, wipe or release failure" {
     assert std.mem.size_of<DataBlob>() == 16
-    assert (try finish_copy([1, 2], false, true, true)) is .Err(.ProtectionFailed)
-    assert (try finish_copy([1, 2], true, false, true)) is .Err(.ProtectionFailed)
-    assert (try finish_copy([1, 2], true, true, false)) is .Err(.ProtectionFailed)
+    provide { WindowsStorage } {
+        let cipher = transform("private sample", .Possession, true)?
+        for fault in [OutputFault.None, .Copy, .Wipe, .Release] {
+            check_output(fault, std.cell.Cell.new(0u64), cipher.view_of())
+        }
+        check_rejected_output(std.cell.Cell.new(0u64))?
+    }
 }
 
 test "the memory backend authenticates protected records" {

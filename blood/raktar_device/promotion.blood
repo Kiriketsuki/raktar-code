@@ -1,28 +1,46 @@
 namespace raktar_device
 
-pub fn SavedDraft.promote(item: SavedDraft, thread_id: str, command_id: str) -> SavedDraft fails { DeviceError } {
-    if item.state is .Promoting || !valid_id(thread_id) || !valid_id(command_id) { fail .InvalidRecord }
+pub fn SavedDraft.promote(item: SavedDraft, thread_id: str, command_id: str, first_message_id: str)
+    -> SavedDraft fails { DeviceError } {
+    if item.state is .Promoting || !valid_draft(item) { fail .InvalidRecord }
+    if !valid_id(thread_id) || !valid_id(command_id) || !valid_id(first_message_id) { fail .InvalidRecord }
     let target = PromotionTarget { environment_id: item.environment_id.clone(), thread_id: thread_id.clone() }
     SavedDraft {
         state: .Promoting, promotion_target: .Some(target), pending_command_id: .Some(command_id.clone()),
-        ..item.clone()
+        first_message_id: .Some(first_message_id.clone()), ..item.clone()
     }
+}
+
+priv fn promotion_recovery(book: DraftBook, item: SavedDraft) -> SendRecovery fails { DeviceError } {
+    let .Some(target) = item.promotion_target else { fail .Corrupt }
+    if item.text.is_empty() || text_index(book, target.thread_id, .None).is_none() { return .Restored }
+    .Notice(UnsentThreadText {
+        environment_id: target.environment_id.clone(), thread_id: target.thread_id.clone(),
+        text: item.text.clone(), message_id: item.first_message_id.clone(),
+    })
 }
 
 pub fn DeviceStore.reconcile_promotion(
     store: DeviceStore, environment_id: str, draft_id: str, server_has_target: bool,
-) needs { std.sys.Fs } fails { DeviceError } {
-    let lock = draft_lock(store, environment_id)?
+) -> SendRecovery needs { std.sys.Fs } fails { DeviceError } {
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     let book = read_book(store, environment_id)?
-    let .Some(item) = book.find(draft_id) else { return }
-    if item.state is .Saved { return }
+    let .Some(item) = book.find(draft_id) else { return .Missing }
+    if item.state is .Saved { return .Missing }
     let next = without_draft(move book, draft_id)
-    if !server_has_target {
-        let restored = SavedDraft { state: .Saved, promotion_target: .None, pending_command_id: .None, ..item }
+    let outcome = if server_has_target {
+        SendRecovery.Consumed
+    } else {
+        let result = promotion_recovery(next, item)?
+        let restored = SavedDraft {
+            state: .Saved, promotion_target: .None, pending_command_id: .None, first_message_id: .None, ..item
+        }
         if keep_draft(restored) { next.drafts.push(move restored) }
+        result
     }
     write_book(store, environment_id, next)?
+    outcome
 }
 
 priv fn insert_moved(move book: DraftBook, move item: SavedDraft) -> DraftBook fails { DeviceError } {
@@ -42,7 +60,7 @@ priv fn insert_moved(move book: DraftBook, move item: SavedDraft) -> DraftBook f
 pub fn DeviceStore.move_draft(store: DeviceStore, environment_id: str, draft_id: str, target: ProjectKey)
     needs { std.sys.Fs } fails { DeviceError } {
     if !valid_project(target) { fail .InvalidRecord }
-    let lock = draft_lock(store, environment_id)?
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     let source = read_book(store, environment_id)?
     let .Some(item) = source.find(draft_id) else { fail .InvalidRecord }
@@ -56,7 +74,7 @@ pub fn DeviceStore.move_draft(store: DeviceStore, environment_id: str, draft_id:
         return write_book(store, environment_id, insert_moved(move remaining, move moved)?)?
     }
     // Save the destination first so an interrupted move can retry without losing the draft.
-    let destination_lock = draft_lock(store, target.environment_id)?
+    let destination_lock = environment_lock(store.directory, target.environment_id)?
     defer std.sys.Fs.Lock.release(move destination_lock)
     let destination = read_book(store, target.environment_id)?
     write_book(store, target.environment_id, insert_moved(move destination, move moved)?)?

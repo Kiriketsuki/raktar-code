@@ -1,0 +1,106 @@
+namespace raktar_device
+
+priv layer DenyDelete(blocked: str): std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path == blocked { fail std.sys.io(.Denied, "remove") }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+priv layer DenyEntryCommit: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.eq_bytes(environment_path()) { fail std.sys.io(.Denied, "rename") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+priv fn removal_fixture() -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    let saved = device().load_environments()?.put_entry(entry("a")?)?
+    device().cache().save("a", "view")?
+    device().save_draft(draft("a"))?
+    device().save_unsent(composer("a", "unsent"))?
+    saved
+}
+
+priv fn check_retry(saved: EnvironmentStore)
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
+    let reopened = device().load_environments()?
+    assert !std.sys.Fs.exists("/state/environments.bin.pending")?
+    assert reopened.entries == saved.entries
+    assert device().cache().load("a")? == .Some("view")
+    assert device().load_drafts("a").find("draft") == .Some(draft("a"))
+    assert device().load_drafts("a").composer_text("same") == .Some("unsent")
+    let removed = reopened.remove_environment("a")?
+    assert removed.entries.is_empty() && device().load_environments()?.entries.is_empty()
+    assert device().cache().load("a")? is .None
+    assert device().load_drafts("a") == empty_book()
+}
+
+test "an entry lock prevents a removal from touching either local record" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let lock = record_lock("/state", ENTRY_FILE)?
+        let result = try saved.remove_environment("a")
+        std.sys.Fs.Lock.release(move lock)
+        assert result is .Err(.Conflict)
+        check_retry(saved)?
+    }
+}
+
+test "a denied cache deletion keeps the environment and its drafts for retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let path = record_path("/state", environment_file("cache", "a")?)?
+        provide { DenyDelete(path) } {
+            assert (try saved.remove_environment("a")) is .Err(.WriteFailed)
+        }
+        check_retry(saved)?
+    }
+}
+
+test "a denied draft deletion keeps the last route and the cache for retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let path = record_path("/state", environment_file("drafts", "a")?)?
+        provide { DenyDelete(path) } {
+            assert (try saved.remove_route("a", "local")) is .Err(.WriteFailed)
+        }
+        check_retry(saved)?
+    }
+}
+
+test "a failed entry commit restores both local records before retry" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let original = std.sys.Fs.list("/state")?
+        provide { DenyEntryCommit } {
+            assert (try saved.remove_environment("a")) is .Err(.WriteFailed)
+        }
+        assert std.sys.Fs.list("/state")?.len() == original.len()
+        check_retry(saved)?
+    }
+}
+
+test "a stale removal cannot delete newer local state" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let newer = saved.set_pinned("a", true)?
+        assert (try saved.remove_environment("a")) is .Err(.Conflict)
+        check_retry(newer)?
+    }
+}
+
+test "cache writers respect the lock for environment cleanup" {
+    provide { std.sys.MemFs } {
+        device().cache().save("a", "before")?
+        let lock = environment_lock(device().directory, "a")?
+        let update = try device().cache().save("a", "during")
+        let removal = try device().cache().remove_environment("a")
+        let other = try device().cache().save("b", "outside")
+        std.sys.Fs.Lock.release(move lock)
+        assert update is .Err(.Conflict) && removal is .Err(.Conflict)
+        assert other is .Ok(_) && device().cache().load("a")? == .Some("before")
+    }
+}

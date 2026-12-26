@@ -19,7 +19,19 @@ priv fn check_native_records() needs { std.sys.Fs, std.sys.Env, std.sys.Random, 
     assert recovery.status is .Issue(.Unreadable)
     let restored = recovery.put_entry(entry("test")?)?
     assert file_equals(dir.join("environments.bin.bak.1")?, "damage")?
+    state.cache().save("test", "kept")?
+    state.save_draft(draft("test"))?
+    let blocked = record_path(state.directory, environment_file("drafts", "test")?)?
+    provide { DenyDelete(blocked) } {
+        let result = try restored.remove_environment("test")
+        assert result is .Err(_)
+        assert result is .Err(.WriteFailed)
+    }
+    assert state.load_environments()?.entries == restored.entries
+    assert state.cache().load("test")? == .Some("kept")
+    assert state.load_drafts("test").find("draft") == .Some(draft("test"))
     let _ = restored.remove_environment("test")?
+    assert state.cache().load("test")? is .None && state.load_drafts("test") == empty_book()
     assert state.jwk_thumbprint()? == thumbprint
 }
 

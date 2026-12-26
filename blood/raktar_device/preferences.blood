@@ -2,8 +2,7 @@ namespace raktar_device
 
 priv const PREFERENCES_FILE: str = "device-preferences.json"
 priv const ENGLISH: str = "en"
-priv const LANGUAGE_PART_LIMIT: u64 = 8
-priv const LANGUAGE_LIMIT: u64 = 63
+priv const SUPPORTED_LANGUAGES: [str; 1] = [ENGLISH]
 
 @derive(Copy, Eq, std.Json)
 pub enum AppearanceMode { System, Light, Dark }
@@ -54,17 +53,10 @@ pub fn DevicePreferences.changed_fields(prefs: DevicePreferences) -> Vec<Prefere
 
 priv fn valid_language(language: InterfaceLanguage) -> bool {
     let .Code(code) = language else { return true }
-    if code.is_empty() || code.len() > LANGUAGE_LIMIT { return false }
-    let first = true
-    for part in code.split("-") {
-        if part.is_empty() || part.len() > LANGUAGE_PART_LIMIT { return false }
-        let bytes: [u8] = part
-        for b in bytes {
-            if !std.text.is_ascii_alnum(b) || (first && !std.text.is_ascii_alpha(b)) { return false }
-        }
-        first = false
+    for supported in SUPPORTED_LANGUAGES {
+        if code == supported { return true }
     }
-    true
+    false
 }
 
 pub fn DeviceStore.load_preferences(store: DeviceStore) -> DevicePreferences

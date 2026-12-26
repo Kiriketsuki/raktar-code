@@ -24,18 +24,25 @@ priv fn empty_store(directory: str, status: StoreStatus) -> EnvironmentStore {
     EnvironmentStore { entries: [], status, directory: directory.clone(), revision: .None }
 }
 
+priv fn damaged_store(directory: str, issue: StoreLoadIssue, data: [u8]) -> EnvironmentStore {
+    EnvironmentStore {
+        entries: [], status: .Issue(issue), directory: directory.clone(),
+        revision: .Some(raktar_crypto.sha256_hex(data)),
+    }
+}
+
 priv fn decode_store(directory: str, data: [u8]) -> EnvironmentStore
     needs { SecureBackend } fails { DeviceError } {
     let plain = match try SecureBackend.unprotect(directory, .Environments, data) {
         .Ok(bytes) => bytes,
-        .Err(.ProtectionFailed) => return empty_store(directory, .Issue(.Unreadable)),
+        .Err(.ProtectionFailed) => return damaged_store(directory, .Unreadable, data),
         .Err(e) => fail e,
     }
     defer plain.zeroize()
     let .Ok(value) = try std.json.decode_bytes<StoredEnvironments>(plain.view_of()) else {
-        return empty_store(directory, .Issue(.Corrupt))
+        return damaged_store(directory, .Corrupt, data)
     }
-    if !valid_entries(value.entries) { return empty_store(directory, .Issue(.Corrupt)) }
+    if !valid_entries(value.entries) { return damaged_store(directory, .Corrupt, data) }
     EnvironmentStore {
         entries: move value.entries, status: .Ready, directory: directory.clone(),
         revision: .Some(raktar_crypto.sha256_hex(data)),
@@ -70,10 +77,13 @@ priv fn backup_store(directory: str, data: [u8]) needs { std.sys.Fs } fails { De
 priv fn check_previous(store: EnvironmentStore) needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else { fail .BackupFailed }
     let .Some(data) = previous else {
-        if store.status is .Ready { fail .Conflict }
+        if !(store.status is .Empty) { fail .Conflict }
         return
     }
-    if store.status is .Issue(_) { return backup_store(store.directory, data.view_of())? }
+    if store.status is .Issue(_) {
+        if store.revision != .Some(raktar_crypto.sha256_hex(data.view_of())) { fail .Conflict }
+        return backup_store(store.directory, data.view_of())?
+    }
     let current = decode_store(store.directory, data.view_of())?
     if current.status is .Issue(_) { return backup_store(store.directory, data.view_of())? }
     if current.revision != store.revision { fail .Conflict }
@@ -88,13 +98,22 @@ priv fn encode_store(directory: str, entries: Vec<EnvironmentEntry>) -> std.byte
 
 pub fn EnvironmentStore.save(store: EnvironmentStore, entries: Vec<EnvironmentEntry>) -> EnvironmentStore
     needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    save_entries(store, entries, .None)?
+}
+
+priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, removed: Option<str>)
+    -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     SecureBackend.probe(store.directory)?
     if !valid_entries(entries) { fail .InvalidRecord }
     let cipher = encode_store(store.directory, entries)?
     let lock = record_lock(store.directory, ENTRY_FILE)?
     defer std.sys.Fs.Lock.release(move lock)
     check_previous(store)?
-    replace_record(store.directory, ENTRY_FILE, cipher.view_of())?
+    if removed is .Some(id) {
+        commit_removal(store.directory, id, cipher.view_of())?
+    } else {
+        replace_record(store.directory, ENTRY_FILE, cipher.view_of())?
+    }
     EnvironmentStore {
         entries: entries.clone(), status: .Ready, directory: store.directory.clone(),
         revision: .Some(raktar_crypto.sha256_hex(cipher.view_of())),

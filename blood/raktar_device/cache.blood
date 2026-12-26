@@ -26,10 +26,14 @@ pub fn EnvironmentCacheStore.load(cache: EnvironmentCacheStore, environment_id: 
 
 pub fn EnvironmentCacheStore.save(cache: EnvironmentCacheStore, environment_id: str, payload: str)
     needs { std.sys.Fs } fails { DeviceError } {
+    let lock = environment_lock(cache.directory, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
     replace_record(cache.directory, environment_file("cache", environment_id)?, payload)?
 }
 
 pub fn EnvironmentCacheStore.remove_environment(cache: EnvironmentCacheStore, environment_id: str)
     needs { std.sys.Fs } fails { DeviceError } {
+    let lock = environment_lock(cache.directory, environment_id)?
+    defer std.sys.Fs.Lock.release(move lock)
     remove_record(cache.directory, environment_file("cache", environment_id)?)?
 }

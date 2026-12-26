@@ -97,10 +97,10 @@ jobs:
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 58 store tests and 43 tool key tests.
-          # The 100 device tests bring the Linux total to 568.
+          # The 115 device tests bring the Linux total to 583.
           store_tests=58
           tool_key_tests=43
-          device_tests=100
+          device_tests=115
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + device_tests))
           run_tests() {
             local expected=$1
@@ -269,7 +269,7 @@ jobs:
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 58
           Test-BloodPackage raktar_tool_keys 43
-          Test-BloodPackage raktar_device 100
+          Test-BloodPackage raktar_device 115
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

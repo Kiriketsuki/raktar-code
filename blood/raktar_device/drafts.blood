@@ -24,6 +24,7 @@ pub struct SavedDraft {
     pub promotion_target: Option<PromotionTarget>,
     pub state: DraftState,
     pub pending_command_id: Option<str>,
+    pub first_message_id: Option<str>,
 }
 
 @derive(Eq, std.Json)
@@ -43,11 +44,15 @@ priv fn valid_optional_id(id: Option<str>) -> bool {
 priv fn valid_draft(item: SavedDraft) -> bool {
     if !valid_id(item.environment_id) || !valid_id(item.project_id) || !valid_id(item.draft_id) { return false }
     if !valid_optional_id(item.configured_provider) || !valid_optional_id(item.model) { return false }
-    if !valid_optional_id(item.pending_command_id) { return false }
+    if !valid_optional_id(item.pending_command_id) || !valid_optional_id(item.first_message_id) { return false }
     if item.promotion_target is .Some(target) {
         if target.environment_id != item.environment_id || !valid_id(target.thread_id) { return false }
     }
-    item.state is .Promoting || item.pending_command_id is .None
+    match item.state {
+        .Saved => item.pending_command_id.is_none() && item.first_message_id.is_none(),
+        .Promoting => item.promotion_target.is_some() && item.pending_command_id.is_some() &&
+            item.first_message_id.is_some(),
+    }
 }
 
 priv fn keep_draft(item: SavedDraft) -> bool {
@@ -64,9 +69,9 @@ priv fn valid_book(book: DraftBook, environment_id: str) -> bool {
     valid_unsent(book.unsent, environment_id)
 }
 
-priv fn draft_lock(store: DeviceStore, environment_id: str)
+priv fn environment_lock(directory: str, environment_id: str)
     -> std.sys.Fs.Lock needs { std.sys.Fs } fails { DeviceError } {
-    record_lock(store.directory, environment_file("drafts", environment_id)?)?
+    record_lock(directory, environment_file("drafts", environment_id)?)?
 }
 
 priv fn read_book(store: DeviceStore, environment_id: str) -> DraftBook
@@ -92,7 +97,7 @@ pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> Draft
 
 pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id: str)
     needs { std.sys.Fs } fails { DeviceError } {
-    let lock = draft_lock(store, environment_id)?
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     remove_record(store.directory, environment_file("drafts", environment_id)?)?
 }
@@ -115,7 +120,7 @@ priv fn without_draft(move book: DraftBook, draft_id: str) -> DraftBook {
 pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
     needs { std.sys.Fs } fails { DeviceError } {
     if !valid_draft(item) { fail .InvalidRecord }
-    let lock = draft_lock(store, item.environment_id)?
+    let lock = environment_lock(store.directory, item.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     let book = without_draft(read_book(store, item.environment_id)?, item.draft_id)
     if keep_draft(item) { book.drafts.push(item.clone()) }
@@ -125,7 +130,7 @@ pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
 pub fn DeviceStore.remove_draft(store: DeviceStore, environment_id: str, draft_id: str)
     needs { std.sys.Fs } fails { DeviceError } {
     if !valid_id(draft_id) { fail .InvalidRecord }
-    let lock = draft_lock(store, environment_id)?
+    let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     let book = read_book(store, environment_id)?
     write_book(store, environment_id, without_draft(move book, draft_id))?

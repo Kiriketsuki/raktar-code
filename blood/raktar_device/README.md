@@ -9,14 +9,22 @@ The package imports only `raktar_crypto`.
 Preferences, the welcome mark, exposure, the default link, the local pin and the last choice each have a file.
 A missing preference file gives defaults.
 On a read error, keep the file and offer a retry.
+Slice 1 accepts English (`en`) and `SystemDefault` for the interface language.
 Placement and sidebar records have separate files.
 
 Each environment has its own cache and draft files.
 A digest of the environment ID selects each file.
 A draft file holds drafts, composer text and send copies.
+
+Before the first send, call `promote` with the thread ID, command ID and first message ID.
+Save the returned draft before sending the command.
 The `prepare_send` method saves a send copy and clears the composer in one write.
+
 After live data arrives, call `reconcile_send` or `reconcile_promotion`.
-A restore notice keeps the copy until `dismiss_send`.
+For a promotion, check the saved target thread and first message against the live data.
+If the server lacks the target, the draft returns to Saved with its text and choices.
+When the composer has newer text, both methods return a notice with the earlier text.
+For a send copy, `dismiss_send` removes the copy when the person closes the notice.
 
 The caller schedules writes with the delay constants and flushes pending changes on close.
 Keep one `SaveRetryTracker` per pending save.
@@ -37,11 +45,17 @@ Use the returned `EnvironmentStore` for each change.
 If the save succeeds, keep the new store.
 On `Conflict`, reload the store before another change.
 A save checks the current file and backs up damaged data as `environments.bin.bak.N` before replacement.
+A recovery save compares the digest of the damaged file under the store lock.
+If the file changed or disappeared, the save returns `Conflict` before it makes a backup.
 A backup failure stops the save.
 
 Use `display_order` for rows without credentials.
-On removal, the store also clears the cache and drafts.
-Use `clear_environment_data` for a local identity change or to retry cleanup.
+On removal, the store locks the environment and stages the protected entry file.
+It clears the cache and drafts before it replaces the entry file.
+If cleanup fails, the entry stays available for a retry.
+If the final replacement fails, the store restores both local records.
+`RestoreFailed` reports a second error during recovery.
+Use `clear_environment_data` for a local identity change.
 Removal preserves sidebar visits, work panel state and the separate possession key.
 
 Use `public_jwk`, `jwk_thumbprint`, `sign_proof` and `fresh_proof` on the device store.
@@ -54,15 +68,17 @@ Windows uses the current account and forbids prompts.
 The record purpose supplies the extra entropy for each operation.
 The Windows x64 adapter uses these symbols.
 The failure tests are in `protection_tests.blood`.
+The cleanup test injects failures after each native operation.
+It reads the allocation after the wipe and counts releases of each nonempty result.
 
 | Symbol | Purpose | Failure test |
 | --- | --- | --- |
 | `CryptProtectData` | Protect the input for the current account. | Windows rejects empty input and damaged ciphertext. |
 | `CryptUnprotectData` | Recover data for the same record purpose. | Windows protects binary data and refuses damaged or misplaced data. |
 | `memchr` | Borrow the first byte address for the input record. | Windows rejects empty input and damaged ciphertext. |
-| `memcpy` | Copy the bounded output into an owned buffer. | Windows checks copy, wipe and release failures. |
-| `memset` | Clear the native output before release. | Windows checks copy, wipe and release failures. |
-| `LocalFree` | Release the native output and check the result. | Windows checks copy, wipe and release failures. |
+| `memcpy` | Copy the bounded output into an owned buffer. | Windows wipes and releases each native output once despite a copy, wipe or release failure. |
+| `raktar_device_wipe` | Pass the native allocation to `std.mem.volatile_zero` through a local Blood export. | Windows wipes and releases each native output once despite a copy, wipe or release failure. |
+| `LocalFree` | Release the native output and check the result. | Windows wipes and releases each native output once despite a copy, wipe or release failure. |
 
 Linux uses Secret Service through `/usr/bin/secret-tool`.
 Each child has two seconds to finish.

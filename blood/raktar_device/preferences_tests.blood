@@ -32,19 +32,38 @@ test "device preferences survive a restart and reset lists only changed fields" 
     }
 }
 
-test "language codes and alternate keyboard and clock settings round trip" {
+test "English and system default round trip with the alternate keyboard and clock settings" {
     provide { std.sys.MemFs } {
         let prefs = DevicePreferences.defaults()
         prefs.appearance_mode = .Light
         prefs.clock_format = .Hour24
         prefs.send_shortcut = .PrimaryEnterAlways
         assert prefs.changed_fields().len() == 3
-        prefs.interface_language = .Code("fr-CA")
-        device().save_preferences(prefs)?
-        assert device().load_preferences()? == prefs
-        prefs.interface_language = .Code("")
-        assert (try device().save_preferences(prefs)) is .Err(.InvalidRecord)
-        assert device().load_preferences()?.interface_language is .Code("fr-CA")
+        for language in [InterfaceLanguage.Code("en"), .SystemDefault] {
+            prefs.interface_language = language.clone()
+            device().save_preferences(prefs)?
+            assert device().load_preferences()? == prefs
+        }
+    }
+}
+
+test "unsupported language codes cannot replace the saved English choice" {
+    provide { std.sys.MemFs } {
+        device().restore_defaults()?
+        for code in ["fr-CA", "de", "en-US", "EN", "xx", ""] {
+            let prefs = DevicePreferences { interface_language: .Code(code.clone()), ..DevicePreferences.defaults() }
+            assert (try device().save_preferences(prefs)) is .Err(.InvalidRecord)
+            assert device().load_preferences()?.interface_language is .Code("en")
+        }
+    }
+}
+
+test "unsupported language codes on disk report corrupt preferences without changing them" {
+    provide { std.sys.MemFs } {
+        let prefs = DevicePreferences { interface_language: .Code("fr-CA"), ..DevicePreferences.defaults() }
+        save_record(device(), PREFERENCES_FILE, prefs)?
+        assert (try device().load_preferences()) is .Err(.Corrupt)
+        assert std.sys.Fs.read_text("/state/device-preferences.json")? == std.json.encode(prefs)
     }
 }
 

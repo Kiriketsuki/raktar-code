@@ -1,0 +1,101 @@
+namespace raktar_streams
+
+pub enum CatalogChange {
+    Position,
+    Project(raktar_messages.ProjectRecord),
+    Thread(raktar_queries.CatalogThread),
+    RemoveProject(str),
+    RemoveThread { id: str, retired: bool },
+}
+
+@derive(std.Json)
+priv struct CatalogRow {
+    thread: raktar_messages.ThreadRecord,
+    latest_activity_at: i64,
+}
+
+priv fn catalog_rows(move rows: Vec<raktar_queries.CatalogThread>) -> Vec<CatalogRow> {
+    let result: Vec<CatalogRow> = Vec.with_capacity(rows.len())
+    for row in move rows {
+        result.push(CatalogRow { thread: row.thread, latest_activity_at: row.latest_activity_at })
+    }
+    move result
+}
+
+priv fn catalog_payload(view: raktar_queries.Projections) -> str {
+    let catalog = raktar_queries.read_catalog(view)
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_u64("cursor", catalog.cursor.latest_sequence.to_u64())
+    out.field("projects", catalog.projects)
+    out.field("threads", catalog_rows(move catalog.threads))
+    out.field("retired_threads", catalog_rows(move catalog.retired_threads))
+    out.end_object()
+    out.finish()
+}
+
+priv fn row_key(change: CatalogChange) -> Option<str> {
+    match change {
+        .Position => .None,
+        .Project(p) => .Some("project:${p.project_id}"),
+        .Thread(t) => .Some("thread:${t.thread.thread_id}"),
+        .RemoveProject(id) => .Some("project:$id"),
+        .RemoveThread { id, .. } => .Some("thread:$id"),
+    }
+}
+
+priv fn location(retired: bool) -> raktar_wire.CatalogLocation {
+    if retired { .Retired } else { .Active }
+}
+
+priv fn write_change(mut out: std.json.Writer, change: CatalogChange) {
+    match change {
+        .Position => (),
+        .Project(project) => {
+            out.field_str("type", "project-changed")
+            out.field("record", project)
+        },
+        .Thread(row) => {
+            out.field_str("type", "thread-changed")
+            out.field("location", location(row.thread.retired))
+            out.field("record", CatalogRow { thread: row.thread.clone(), latest_activity_at: row.latest_activity_at })
+        },
+        .RemoveProject(id) => {
+            out.field_str("type", "project-removed")
+            out.field_str("id", id)
+        },
+        .RemoveThread { id, retired } => {
+            out.field_str("type", "thread-removed")
+            out.field("location", location(retired))
+            out.field_str("id", id)
+        },
+    }
+}
+
+priv fn catalog_update_payload(cursor: u64, change: CatalogChange) -> str {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_u64("cursor", cursor)
+    if !(change is .Position) {
+        out.key("change")
+        out.begin_object()
+        write_change(mut out, change)
+        out.end_object()
+    }
+    out.end_object()
+    out.finish()
+}
+
+pub fn SocketStreams.catalog_update(mut socket: SocketStreams, id: str, cursor: u64, change: CatalogChange)
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(i) = find_stream(socket, id) else { return }
+    if socket.streams[i].stream != .Catalog { fail invalid() }
+    let previous = socket.streams[i].cursor
+    if cursor <= previous { return }
+    if cursor - previous != 1 {
+        terminate(mut socket, i, overflow(raktar_wire.WINDOW_FULL))?
+        return
+    }
+    socket.streams[i].cursor = cursor
+    queue_live(mut socket, i, catalog_update_payload(cursor, change), row_key(change))?
+}

@@ -1,0 +1,134 @@
+namespace raktar_queries
+
+priv const MAX_STATUSES: u64 = 10
+priv const MAX_SEARCH_UNITS: u64 = 256
+
+pub struct ThreadFilter {
+    pub project_id: Option<str> = .None,
+    pub every_project: bool = false,
+    pub retired: Option<bool> = .None,
+    pub statuses: Vec<raktar_messages.ThreadStatus> = [],
+    pub title_has: Option<str> = .None,
+    pub cursor: u64 = 0,
+    pub limit: u64 = DEFAULT_ROWS,
+}
+
+@derive(std.Json)
+pub struct ThreadEntry {
+    pub thread_id: str,
+    pub project_id: str,
+    pub title: str,
+    pub link: str,
+    pub maker: raktar_messages.Maker,
+    pub status: raktar_messages.ThreadStatus,
+    pub newest_run: Option<str>,
+    pub provider: str,
+    pub model: str,
+    pub permission_mode: raktar_messages.PermissionMode,
+    pub work_style: raktar_messages.WorkStyle,
+    pub retired: bool,
+    pub retired_at: Option<i64>,
+    pub needs_answer: bool,
+    pub items_total: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+@derive(std.Json)
+pub struct ThreadList {
+    pub project_id: Option<str>,
+    pub caller: Option<str>,
+    pub threads: Vec<ThreadEntry>,
+    pub next_cursor: Option<u64>,
+    pub total: u64,
+}
+
+priv fn thread_link(environment: str, thread: str) -> str {
+    let address = "[Thread](raktar://thread/"
+    std.enc.push_percent(mut address, environment, .Component)
+    address.push("/")
+    std.enc.push_percent(mut address, thread, .Component)
+    address.push(")")
+    move address
+}
+
+priv fn thread_entry(view: Projections, environment: str, t: raktar_messages.ThreadRecord,
+    source: Timeline) -> ThreadEntry {
+    let newest_run: Option<str> = .None
+    if presented(source.runs) is .Some(index) { newest_run = .Some(source.runs[index].run_id.clone()) }
+    ThreadEntry {
+        thread_id: t.thread_id.clone(), project_id: t.project_id.clone(), title: t.title.clone(),
+        link: thread_link(environment, t.thread_id), maker: t.maker, status: t.status, newest_run,
+        provider: t.provider_id.clone(), model: t.model.clone(), permission_mode: t.permission_mode,
+        work_style: t.work_style, retired: t.retired, retired_at: t.retired_at,
+        needs_answer: pending_count(view, t) > 0, items_total: source.entries.len(),
+        created_at: t.created_at, updated_at: t.updated_at,
+    }
+}
+
+priv fn selected_project(view: Projections, caller: str, filter: ThreadFilter) -> Option<str> fails { QueryError } {
+    if filter.every_project { return .None }
+    if filter.project_id is .Some(raw) {
+        let id = call_id(raw)?
+        let _ = find_project(view, id)?
+        return .Some(move id)
+    }
+    let thread = find_thread(view, caller) ?? fail QueryError.AbsentThread
+    .Some(thread.project_id)
+}
+
+priv fn matching_threads(view: Projections, project_id: Option<str>, filter: ThreadFilter)
+    -> Vec<u64> fails { QueryError } {
+    let needle = ""
+    let form: Option<Normalizer> = .None
+    if filter.title_has is .Some(raw) {
+        let text = raktar_messages.trim_text(raw)
+        if text.is_empty() || raktar_messages.utf16_length(text) > MAX_SEARCH_UNITS { fail .InvalidCall }
+        let normal = normalizer()
+        needle = title_key(normal, text)
+        form = .Some(move normal)
+    }
+    let found: Vec<u64> = []
+    for i in 0..view.threads.len() {
+        let row = view.threads[i]
+        if row.deleted_at.is_some() { continue }
+        if project_id is .Some(id) && id != row.project_id { continue }
+        if filter.retired is .Some(retired) && row.retired != retired { continue }
+        if !filter.statuses.is_empty() && !filter.statuses.contains(row.status) { continue }
+        if form is .Some(normal) && !title_key(normal, row.title).contains(needle) { continue }
+        found.push(i)
+    }
+    found.sort_by { a, b =>
+        let left = view.threads[a]
+        let right = view.threads[b]
+        if left.updated_at == right.updated_at { std.text.cmp(right.thread_id, left.thread_id) }
+        else { right.updated_at.cmp(left.updated_at) }
+    }
+    move found
+}
+
+pub fn show_threads(view: Projections, caller: Caller, filter: ThreadFilter) -> Committed<ThreadList>
+    fails { QueryError } {
+    if filter.limit == 0 || filter.statuses.len() > MAX_STATUSES { fail .InvalidCall }
+    let environment = call_id(caller.environment_id)?
+    let id = call_id(caller.thread_id)?
+    let project_id = selected_project(view, id, filter)?
+    let matches = matching_threads(view, project_id, filter)?
+    let page = ThreadList {
+        project_id, caller: .Some(move id), total: matches.len(), threads: [], next_cursor: .None,
+    }
+    let at = std.num.min(filter.cursor, matches.len())
+    let end = at + std.num.min(matches.len() - at, std.num.min(filter.limit, MAX_ROWS))
+    while at < end {
+        let t = view.threads[matches[at]]
+        page.threads.push(thread_entry(view, environment, t, timeline(view, t.thread_id)))
+        at += 1
+        page.next_cursor = if at < matches.len() { .Some(at) } else { .None }
+        if page.threads.len() > 1 && std.json.encode(page).len() > REPLY_BYTES {
+            page.threads.truncate(page.threads.len() - 1)
+            page.next_cursor = .Some(at - 1)
+            break
+        }
+    }
+    Committed { cursor: view.cursor, value: page }
+}

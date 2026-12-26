@@ -1,0 +1,69 @@
+namespace raktar_queries
+
+pub const MAX_ROWS: u64 = 100
+pub const REPLY_BYTES: u64 = 30_000
+priv const DEFAULT_PROJECTS: u64 = 20
+priv const DEFAULT_ROWS: u64 = 10
+
+pub struct Caller {
+    pub environment_id: str,
+    pub thread_id: str,
+}
+
+@derive(Copy)
+pub struct PageOptions {
+    pub cursor: u64 = 0,
+    pub limit: u64 = DEFAULT_PROJECTS,
+}
+
+@derive(std.Json)
+pub struct ProjectEntry {
+    pub project_id: str,
+    pub title: str,
+    pub workspace_root: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+@derive(std.Json)
+pub struct ProjectPage {
+    pub projects: Vec<ProjectEntry>,
+    pub next_cursor: Option<u64>,
+}
+
+priv fn call_id(raw: str) -> str fails { QueryError } {
+    try { raktar_messages.checked_id(raw)? } catch { _ => fail QueryError.InvalidCall }
+}
+
+priv fn project_entry(p: raktar_messages.ProjectRecord) -> ProjectEntry {
+    ProjectEntry {
+        project_id: p.project_id.clone(), title: p.title.clone(), workspace_root: p.workspace_root.clone(),
+        created_at: p.created_at, updated_at: p.updated_at,
+    }
+}
+
+priv fn find_project(view: Projections, id: str) -> ProjectEntry fails { QueryError } {
+    for p in view.projects {
+        if p.project_id == id && p.deleted_at.is_none() { return project_entry(p) }
+    }
+    fail .InvalidCall
+}
+
+pub fn show_project(view: Projections, caller: Caller, project_id: str) -> Committed<ProjectEntry>
+    fails { QueryError } {
+    let _ = active_thread(view, caller.thread_id)?
+    Committed { cursor: view.cursor, value: find_project(view, call_id(project_id)?)? }
+}
+
+pub fn list_projects(view: Projections, caller: Caller, options: PageOptions) -> Committed<ProjectPage>
+    fails { QueryError } {
+    if options.limit == 0 { fail .InvalidCall }
+    let _ = active_thread(view, caller.thread_id)?
+    let rows = active_projects(view)
+    let start = std.num.min(options.cursor, rows.len())
+    let end = start + std.num.min(rows.len() - start, std.num.min(options.limit, MAX_ROWS))
+    let projects: Vec<ProjectEntry> = []
+    for i in start..end { projects.push(project_entry(rows[i])) }
+    let next_cursor: Option<u64> = if end < rows.len() { .Some(end) } else { .None }
+    Committed { cursor: view.cursor, value: ProjectPage { projects, next_cursor } }
+}

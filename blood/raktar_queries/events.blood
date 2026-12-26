@@ -1,0 +1,140 @@
+namespace raktar_queries
+
+@derive(Copy, Eq)
+pub enum ReadMode { Client, Internal }
+
+pub struct EventFilter {
+    pub after_seq: i64 = 0,
+    pub end_seq: Option<i64> = .None,
+    pub stream: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+    pub event_type: Option<str> = .None,
+    pub command_id: Option<str> = .None,
+    pub limit: Option<i64> = .None,
+}
+
+pub struct SkippedEvent {
+    pub seq: i64,
+    pub event_type: str,
+}
+
+pub struct EventBatch {
+    pub events: Vec<raktar_messages.EventEnvelope> = [],
+    pub skipped: Vec<SkippedEvent> = [],
+    pub latest_sequence: i64,
+    pub replay_boundary: i64,
+    pub scanned_to: i64 = 0,
+}
+
+priv fn range(filter: EventFilter) -> raktar_store.EventRange fails { QueryError } {
+    if filter.after_seq < 0 || (filter.end_seq ?? 0) < 0 || (filter.limit ?? 0) < 0 {
+        fail .InvalidRequest(.InvalidField)
+    }
+    let stream = filter.stream.clone()
+    if stream is .Some(id) && raktar_messages.trim_text(id).is_empty() { fail .InvalidRequest(.InvalidField) }
+    if filter.thread_id is .Some(raw) {
+        let id = id_value(raw)?
+        if stream is .Some(other) && other != id { fail .InvalidRequest(.InvalidField) }
+        stream = .Some(move id)
+    }
+    if filter.event_type is .Some(kind) && raktar_messages.trim_text(kind).is_empty() {
+        fail .InvalidRequest(.InvalidField)
+    }
+    let command_id: Option<str> = .None
+    if filter.command_id is .Some(raw) { command_id = .Some(id_value(raw)?) }
+    raktar_store.EventRange {
+        start_seq: filter.after_seq, end_seq: filter.end_seq, stream,
+        event_type: filter.event_type.clone(), command_id, limit: filter.limit,
+    }
+}
+
+priv fn event_rows<S: ?Discard + StoreReader>(mut store: S, filter: EventFilter) -> raktar_store.EventPage
+    fails { QueryError } {
+    let selection = range(filter)?
+    let reply = request(mut store, .Events(selection.clone()))?
+    let .Events(page) = move reply else { fail .UnexpectedReply }
+    if selection.limit is .Some(limit) && page.events.len() > limit.to_u64() { fail .InvalidRecord }
+    for row in page.events {
+        if row.seq <= selection.start_seq || row.seq > (selection.end_seq ?? std.i64.MAX) { fail .InvalidRecord }
+        if selection.stream is .Some(stream) && row.stream != stream { fail .InvalidRecord }
+        if selection.event_type is .Some(kind) && row.event_type != kind { fail .InvalidRecord }
+        if selection.command_id.is_some() && row.command_id != selection.command_id { fail .InvalidRecord }
+    }
+    move page
+}
+
+// The store assigns both positions at commit and keeps the payload apart from the envelope.
+@derive(std.Json)
+priv struct EventColumns {
+    event_sequence: i64,
+    event_id: str,
+    command_id: Option<str>,
+    stream: str,
+    stream_position: i64,
+    event_type: str,
+    schema_version: i64,
+    occurred_at: i64,
+    run_id: Option<str>,
+    turn_step_id: Option<str>,
+    @std.Json(raw)
+    payload: str,
+}
+
+priv fn envelope_text(row: raktar_store.Event) -> str fails { QueryError } {
+    if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
+    // A raw payload must be exactly one object. It cannot add a field to the envelope.
+    let doc = try {
+        std.json.Doc.parse_with(row.payload, max_depth: std.json.MAX_DEPTH - 1, surrogates: .Reject)?
+    } catch {
+        _ => fail QueryError.Codec(.MalformedJson),
+    }
+    if !doc.root().is_object() { fail .Codec(.InvalidShape) }
+    std.json.encode(EventColumns {
+        event_sequence: row.seq, event_id: row.event_id.clone(), command_id: row.command_id.clone(),
+        stream: row.stream.clone(), stream_position: row.stream_position, event_type: row.event_type.clone(),
+        schema_version: row.schema_version, occurred_at: row.occurred_at, run_id: row.run_id.clone(),
+        turn_step_id: row.turn_step_id.clone(), payload: row.payload.clone(),
+    })
+}
+
+priv fn check_order(page: raktar_store.EventPage) fails { QueryError } {
+    if page.replay_boundary < 0 || page.replay_boundary > page.latest_sequence { fail .InvalidRecord }
+    let previous = 0i64
+    for row in page.events {
+        if row.seq <= previous || row.seq > page.latest_sequence { fail .InvalidRecord }
+        previous = row.seq
+    }
+}
+
+priv fn decode_into(mut batch: EventBatch, row: raktar_store.Event, text: str, mode: ReadMode)
+    fails { QueryError } {
+    let event = try {
+        raktar_messages.decode_event(text)?
+    } catch {
+        cause => fail QueryError.Codec(cause),
+    }
+    batch.scanned_to = row.seq
+    if event.payload.is_unknown() {
+        if mode == .Client {
+            batch.skipped.push(SkippedEvent { seq: row.seq, event_type: row.event_type.clone() })
+            return
+        }
+        if !event.is_setting() { fail .UnknownEvent { seq: row.seq, event_type: row.event_type.clone() } }
+    }
+    batch.events.push(move event)
+}
+
+pub fn decode_events(page: raktar_store.EventPage, mode: ReadMode) -> EventBatch fails { QueryError } {
+    check_order(page)?
+    let batch = EventBatch { latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary }
+    for row in page.events { decode_into(mut batch, row, envelope_text(row)?, mode)? }
+    move batch
+}
+
+pub fn read_events<S: ?Discard + StoreReader>(mut store: S, filter: EventFilter, mode: ReadMode)
+    -> EventBatch fails { QueryError } {
+    let page = event_rows(mut store, filter)?
+    let batch = decode_events(page, mode)?
+    if page.events.is_empty() { batch.scanned_to = filter.after_seq }
+    move batch
+}

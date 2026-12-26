@@ -1,0 +1,71 @@
+namespace raktar_queries
+
+pub const RETIRED_LIMIT: u64 = 25
+
+pub struct CatalogThread {
+    pub thread: raktar_messages.ThreadRecord,
+    pub latest_activity_at: i64,
+}
+
+pub struct CatalogSnapshot {
+    pub cursor: raktar_store.Cursor,
+    pub projects: Vec<raktar_messages.ProjectRecord>,
+    pub threads: Vec<CatalogThread>,
+    pub retired_threads: Vec<CatalogThread>,
+}
+
+priv fn activity_times(view: Projections) -> Map<str, i64> {
+    let times = Map.new<str, i64>()
+    for run in view.runs {
+        let last = std.num.max(run.requested_at, run.started_at ?? run.requested_at)
+        let end = std.num.max(last, run.completed_at ?? last)
+        if end >= (times.lookup(run.thread_id) ?? end) { times.insert(run.thread_id.clone(), end) }
+    }
+    for item in view.items {
+        if item.item_type != .Message || item.body.role != .Some(.User) { continue }
+        let .Some(at) = item.body.created_at else { continue }
+        if at >= (times.lookup(item.thread_id) ?? at) { times.insert(item.thread_id.clone(), at) }
+    }
+    move times
+}
+
+priv fn newest_retired(mut rows: Vec<CatalogThread>) {
+    rows.sort_by { a, b =>
+        let by_time = (b.thread.retired_at ?? 0).cmp(a.thread.retired_at ?? 0)
+        if by_time is .Equal { std.text.cmp(a.thread.thread_id, b.thread.thread_id) } else { by_time }
+    }
+    if rows.len() <= RETIRED_LIMIT { return }
+    let cutoff = rows[RETIRED_LIMIT - 1].thread.retired_at
+    let end = RETIRED_LIMIT
+    while end < rows.len() && rows[end].thread.retired_at == cutoff { end += 1 }
+    rows.truncate(end)
+}
+
+priv fn active_projects(view: Projections) -> Vec<raktar_messages.ProjectRecord> {
+    let projects = [p.clone() for p in view.projects if p.deleted_at.is_none()]
+    projects.sort_by { a, b =>
+        if a.created_at == b.created_at { std.text.cmp(a.project_id, b.project_id) }
+        else { a.created_at.cmp(b.created_at) }
+    }
+    move projects
+}
+
+pub fn read_catalog(view: Projections) -> CatalogSnapshot {
+    let times = activity_times(view)
+    let threads: Vec<CatalogThread> = []
+    let retired_threads: Vec<CatalogThread> = []
+    for thread in view.threads {
+        if thread.deleted_at.is_some() { continue }
+        let row = CatalogThread {
+            thread: thread.clone(),
+            latest_activity_at: times.lookup(thread.thread_id) ?? thread.updated_at,
+        }
+        if thread.retired { retired_threads.push(move row) } else { threads.push(move row) }
+    }
+    threads.sort_by { a, b =>
+        if a.thread.created_at == b.thread.created_at { std.text.cmp(a.thread.thread_id, b.thread.thread_id) }
+        else { b.thread.created_at.cmp(a.thread.created_at) }
+    }
+    newest_retired(mut retired_threads)
+    CatalogSnapshot { cursor: view.cursor, projects: active_projects(view), threads, retired_threads }
+}

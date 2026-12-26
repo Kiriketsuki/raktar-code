@@ -1,0 +1,120 @@
+namespace raktar_queries
+
+@derive(Copy, Eq)
+priv enum Start { None, Person, Other }
+
+@derive(Copy)
+priv struct Entry {
+    index: u64,
+    run: Option<u64>,
+    start: Start,
+}
+
+priv struct Timeline {
+    runs: Vec<raktar_messages.RunRecord>,
+    entries: Vec<Entry>,
+}
+
+priv fn find_thread(view: Projections, id: str) -> Option<raktar_messages.ThreadRecord> {
+    for t in view.threads {
+        if t.thread_id == id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+priv fn thread_record(view: Projections, raw: str) -> raktar_messages.ThreadRecord fails { QueryError } {
+    let thread = find_thread(view, id_value(raw)?) ?? fail QueryError.NotFound(.UnknownThread)
+    if thread.deleted_at.is_some() { fail .NotFound(.UnknownThread) }
+    move thread
+}
+
+priv fn thread_runs(view: Projections, id: str) -> Vec<raktar_messages.RunRecord> {
+    let runs = [r.clone() for r in view.runs if r.thread_id == id]
+    runs.sort_by { a, b =>
+        if a.ordinal == b.ordinal { std.text.cmp(a.run_id, b.run_id) } else { a.ordinal.cmp(b.ordinal) }
+    }
+    move runs
+}
+
+priv fn starts_run(item: raktar_messages.ActivityItemRecord, run: raktar_messages.RunRecord) -> Start {
+    if item.item_type != .Message || item.body.role != .Some(.User) { return .None }
+    let .Some(message_id) = item.body.message_id else { return .None }
+    if message_id != run.user_message_id { return .None }
+    if item.body.maker == .User { .Person } else { .Other }
+}
+
+priv fn visible_entry(item: raktar_messages.ActivityItemRecord, index: u64,
+    runs: Vec<raktar_messages.RunRecord>, by_id: Map<str, u64>) -> Option<Entry> {
+    if item.run_id is .Some(id) && by_id.lookup(id) is .Some(i) {
+        let run = runs[i]
+        if run.status == .Queued { return .None }
+        let start = starts_run(item, run)
+        if run.status == .Cancelled && run.started_at.is_none() && start != .None { return .None }
+        return .Some(Entry { index, run: .Some(i), start })
+    }
+    .Some(Entry { index, run: .None, start: .None })
+}
+
+// A late item stays in its run. Free-standing notices retain their timeline positions.
+priv fn order_entries(mut entries: Vec<Entry>, items: Vec<raktar_messages.ActivityItemRecord>) {
+    entries.sort_by { a, b =>
+        if items[a.index].ordinal == items[b.index].ordinal {
+            std.text.cmp(items[a.index].item_id, items[b.index].item_id)
+        } else {
+            items[a.index].ordinal.cmp(items[b.index].ordinal)
+        }
+    }
+    let grouped = [e for e in entries if e.run.is_some()]
+    grouped.sort_by { a, b => (a.run ?? 0).cmp(b.run ?? 0) }
+    let at = 0u64
+    for i in 0..entries.len() {
+        if entries[i].run.is_some() {
+            entries[i] = grouped[at]
+            at += 1
+        }
+    }
+}
+
+priv fn timeline(view: Projections, id: str) -> Timeline {
+    let runs = thread_runs(view, id)
+    let by_id = Map.new<str, u64>()
+    for i in 0..runs.len() { by_id.insert(runs[i].run_id.clone(), i) }
+    let entries: Vec<Entry> = []
+    for i in 0..view.items.len() {
+        if view.items[i].thread_id != id { continue }
+        if visible_entry(view.items[i], i, runs, by_id) is .Some(entry) { entries.push(entry) }
+    }
+    order_entries(mut entries, view.items)
+    Timeline { runs, entries }
+}
+
+pub struct ThreadSnapshot {
+    pub cursor: raktar_store.Cursor,
+    pub thread: raktar_messages.ThreadRecord,
+    pub runs: Vec<raktar_messages.RunRecord>,
+    pub attempts: Vec<raktar_messages.AttemptRecord>,
+    pub requests: Vec<raktar_messages.RequestRecord>,
+    pub plans: Vec<raktar_messages.ActivityItemRecord>,
+    pub items: Vec<raktar_messages.ActivityItemRecord>,
+    pub older_page_token: Option<str>,
+    pub has_older_items: bool,
+}
+
+pub fn read_thread_snapshot(view: Projections, thread_id: str) -> ThreadSnapshot fails { QueryError } {
+    let thread = thread_record(view, thread_id)?
+    let source = timeline(view, thread.thread_id)
+    let page = history_page(view, source.entries, source.entries.len(), FIRST_PAGE)
+    let ids = Set.new<str>()
+    for run in source.runs { let _ = ids.insert(run.run_id.clone()) }
+    let attempts = [a.clone() for a in view.attempts if ids.contains(a.run_id)]
+    attempts.sort_by { a, b =>
+        if a.run_id == b.run_id { a.ordinal.cmp(b.ordinal) } else { std.text.cmp(a.run_id, b.run_id) }
+    }
+    let requests = [q.clone() for q in view.requests if q.thread_id == thread.thread_id]
+    requests.sort_by { a, b => a.created_at.cmp(b.created_at) }
+    let plans = [view.items[e.index].clone() for e in source.entries if view.items[e.index].item_type == .Plan]
+    ThreadSnapshot {
+        cursor: view.cursor, thread, runs: source.runs, attempts, requests, plans,
+        items: page.items, older_page_token: page.next_cursor, has_older_items: page.has_older_items,
+    }
+}

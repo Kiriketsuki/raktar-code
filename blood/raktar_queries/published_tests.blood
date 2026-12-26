@@ -1,0 +1,100 @@
+namespace raktar_queries
+
+priv struct Published {
+    requests: Vec<raktar_store.Request>,
+    views: Vec<Projections> = [],
+    replies: Vec<raktar_store.Reply> = [],
+}
+
+impl raktar_store.Session for Published {
+    fn report(mut _s: Self, _step: raktar_store.MigrationReport) {}
+
+    fn action_error(_s: Self, _action: raktar_store.Action) -> Option<str> { .None }
+
+    fn publish(mut s: Self, snapshot: raktar_store.Snapshot) {
+        let held = snapshot.share()
+        defer raktar_store.Snapshot.release(move held)
+        let result = try read_snapshot(held)
+        let .Ok(view) = move result else {
+            assert false
+            return
+        }
+        assert view.cursor == held.cursor
+        if view.cursor.generation > 0 {
+            let scoped = try snapshot_thread(held, "t")
+            assert scoped is .Ok(one) && one.items == view.items && one.cursor == held.cursor
+        }
+        s.views.push(move view)
+    }
+
+    fn ready(mut _s: Self, _settings: raktar_store.Settings, _recovery: raktar_store.Recovery) {}
+
+    fn next(mut s: Self) -> Option<raktar_store.Request> {
+        s.requests.get_cloned(s.replies.len())
+    }
+
+    fn reply(mut s: Self, move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
+        let .Ok(reply) = move result else {
+            assert false
+            return
+        }
+        s.replies.push(move reply)
+    }
+}
+
+priv fn seed_thread() -> raktar_store.Request fails { raktar_messages.CodecError } {
+    let command = raktar_store.Command {
+        command_id: "first", target_kind: "thread", target: "t", command_name: "create", accepted_at: 1,
+    }
+    let created = raktar_store.NewEvent {
+        event_id: "thread", stream: "t", event_type: "thread_created",
+        schema_version: 2, occurred_at: 1, payload: std.json.encode(topic("t")),
+    }
+    .Commit(raktar_store.Commit {
+        command, events: [created], changes: [
+            .Upsert(stored(.Thread(topic("t")), "t", 0)?),
+            .Upsert(stored(.Run(run_row(1)), "r1", 1)?),
+            .Upsert(stored(.ActivityItem(message(1, 1)), "i1", 1)?),
+        ],
+    })
+}
+
+priv fn seed_project() -> raktar_store.Request fails { raktar_messages.CodecError } {
+    let command = raktar_store.Command {
+        command_id: "second", target_kind: "project", target: "p", command_name: "create", accepted_at: 2,
+    }
+    let created = raktar_store.NewEvent {
+        event_id: "project", stream: "p", event_type: "project_created",
+        schema_version: 2, occurred_at: 2, payload: std.json.encode(project("p")),
+    }
+    .Commit(raktar_store.Commit {
+        command, events: [created], changes: [.Upsert(stored(.Project(project("p")), "p", 0)?)],
+    })
+}
+
+test "published snapshots keep the committed positions through a project change and a reopen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-snapshot")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("fixture.db")?
+        let state = Published { requests: [
+            seed_thread()?, seed_project()?, .Events(raktar_store.EventRange {}),
+        ] }
+        raktar_store.open(path, 1, mut state)?
+        assert state.views.len() == 3 && state.replies.len() == 3
+        assert read_catalog(state.views[0]).cursor.latest_sequence == 0
+        assert state.views[1].projects.is_empty() && state.views[1].cursor.projection_position == 1
+        let catalog = read_catalog(state.views[2])
+        assert catalog.cursor.latest_sequence == 2 && catalog.cursor.projection_position == 1
+        assert catalog.projects == [project("p")] && catalog.threads[0].latest_activity_at == 7
+        let thread = read_thread_snapshot(state.views[2], "t")?
+        assert thread.cursor == catalog.cursor && thread.items == [message(1, 1)]
+        let .Events(page) = state.replies[2] else { fail QueryError.UnexpectedReply }
+        let events = decode_events(page, .Internal)?
+        assert events.events.len() == 2 && events.events[1].payload is .ProjectCreated(_)
+        let reopened = Published { requests: [] }
+        raktar_store.open(path, 2, mut reopened)?
+        assert reopened.views[0].cursor == catalog.cursor
+        assert read_thread_history(reopened.views[0], "t", .None)?.items == thread.items
+    }
+}

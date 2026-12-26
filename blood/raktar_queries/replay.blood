@@ -1,0 +1,62 @@
+namespace raktar_queries
+
+pub enum ReplayTarget { Catalog, Thread(str) }
+
+pub enum Replay {
+    FreshSnapshot,
+    Updates(EventBatch),
+}
+
+@derive(Copy)
+priv struct Window {
+    count: u64,
+    bytes: u64,
+}
+
+priv const CATALOG_WINDOW: Window = Window { count: 1_000, bytes: 8_388_608 }
+priv const THREAD_WINDOW: Window = Window { count: 128, bytes: 1_048_576 }
+
+priv fn window(target: ReplayTarget) -> Window {
+    if target is .Catalog { CATALOG_WINDOW } else { THREAD_WINDOW }
+}
+
+priv fn has_gap(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> bool {
+    // Thread sequences can skip changes on other streams. Their own positions are consecutive.
+    if target is .Catalog { return page.latest_sequence - after_seq != page.events.len().to_i64() }
+    for i in 1..page.events.len() {
+        let current = page.events[i].stream_position
+        if current <= 0 || current - 1 != page.events[i - 1].stream_position { return true }
+    }
+    false
+}
+
+priv fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> Replay
+    fails { QueryError } {
+    let cap = window(target)
+    if after_seq < page.replay_boundary || after_seq > page.latest_sequence || page.events.len() > cap.count {
+        return .FreshSnapshot
+    }
+    check_order(page)?
+    if has_gap(page, target, after_seq) { return .FreshSnapshot }
+    let batch = EventBatch {
+        latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary, scanned_to: after_seq,
+    }
+    let remaining = cap.bytes
+    for row in page.events {
+        if row.seq <= after_seq { fail .InvalidRecord }
+        if row.payload.len() > remaining { return .FreshSnapshot }
+        let text = envelope_text(row)?
+        if text.len() > remaining { return .FreshSnapshot }
+        remaining -= text.len()
+        decode_into(mut batch, row, text, .Client)?
+    }
+    .Updates(move batch)
+}
+
+pub fn read_replay<S: ?Discard + StoreReader>(mut store: S, target: ReplayTarget, after_seq: i64) -> Replay
+    fails { QueryError } {
+    if after_seq < 0 { fail .InvalidRequest(.InvalidCursor) }
+    let filter = EventFilter { after_seq, limit: .Some(window(target).count.to_i64() + 1) }
+    if target is .Thread(id) { filter.thread_id = .Some(id.clone()) }
+    replay_page(event_rows(mut store, filter)?, target, after_seq)?
+}

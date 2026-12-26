@@ -64,8 +64,10 @@ x11_wait_for_display() {
 
 x11_wait_for_wm() {
     local tries=0
+    local wm_check=''
     while [ "$tries" -lt 40 ]; do
-        if DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x'; then
+        wm_check="$(DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null || true)"
+        if [[ "$wm_check" == *'window id # 0x'* ]]; then
             return 0
         fi
         sleep "$POLL_INTERVAL"
@@ -181,7 +183,9 @@ x11_drag_pointer() {
 
 x11_window_is_maximized() {
     local win_id="$1"
-    x11_read_prop "$win_id" _NET_WM_STATE | grep -q '_NET_WM_STATE_MAXIMIZED'
+    local state=''
+    state="$(x11_read_prop "$win_id" _NET_WM_STATE)"
+    [[ "$state" == *'_NET_WM_STATE_MAXIMIZED'* ]]
 }
 
 x11_wait_for_welcome_view() {

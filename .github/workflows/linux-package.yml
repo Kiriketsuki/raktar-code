@@ -73,6 +73,58 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prove the shared ldd helper against early closed pipes
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source .github/scripts/linux-package-ldd.sh
+          padding=$'\tlibfake.so.1 => /usr/lib/x86_64-linux-gnu/libfake.so.1 (0x00007f0000000000)\n'
+          for ((i = 0; i < 11; i++)); do
+            padding="${padding}${padding}"
+          done
+          if [ "${#padding}" -lt 102400 ]; then
+            echo "Padding payload too small: ${#padding} bytes" >&2
+            exit 1
+          fi
+          fake_ldd_missing() {
+            printf '\tlibmissing.so.1 => not found\n%s' "$padding"
+          }
+          fake_ldd_clean() {
+            printf '%s' "$padding"
+          }
+          fake_ldd_fail() {
+            printf '\tnot a dynamic executable\n'
+            return 1
+          }
+          fake_ldd_version() {
+            printf 'ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35\n%s' "$padding"
+          }
+          rc=0
+          err=$(LDD_CMD=fake_ldd_missing ldd_check_binaries fake-bin 2>&1) || rc=$?
+          if [ "$rc" -eq 0 ] || [[ "$err" != *'Missing shared library'* ]]; then
+            echo "FAIL: missing library case returned rc=$rc: $err" >&2
+            exit 1
+          fi
+          echo "PASS: missing library reported with ${#padding} bytes of trailing output (rc=$rc)"
+          if ! LDD_CMD=fake_ldd_clean ldd_check_binaries fake-bin; then
+            echo "FAIL: clean ldd output (${#padding} bytes) failed" >&2
+            exit 1
+          fi
+          echo "PASS: clean ldd output (${#padding} bytes) passed"
+          rc=0
+          err=$(LDD_CMD=fake_ldd_fail ldd_check_binaries fake-bin 2>&1) || rc=$?
+          if [ "$rc" -eq 0 ] || [[ "$err" != *'ldd exited non-zero'* ]]; then
+            echo "FAIL: non-zero ldd case returned rc=$rc: $err" >&2
+            exit 1
+          fi
+          echo "PASS: non-zero ldd exit reported (rc=$rc)"
+          ver=$(LDD_CMD=fake_ldd_version ldd_print_version)
+          if [ "$ver" != "ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35" ]; then
+            echo "FAIL: unexpected ldd_print_version output: $ver" >&2
+            exit 1
+          fi
+          echo "PASS: ldd_print_version returned first line with ${#padding} bytes of trailing output: $ver"
       - name: Install Linux system libraries
         uses: ./.github/actions/linux-build-deps
       - name: Install the Rust toolchain
@@ -120,7 +172,8 @@ jobs:
           curl -fsSL --retry "$CURL_RETRIES" --retry-delay "$CURL_RETRY_DELAY" --proto '=https' -o "$path" "$url"
           printf '%s  %s\n' "$CARGO_ABOUT_SHA256" "$path" | sha256sum -c -
           tar -xzf "$path" -C "$folder"
-          exe=$(find "$folder" -type f -name 'cargo-about' | head -n 1)
+          matches=$(find "$folder" -type f -name 'cargo-about')
+          exe="${matches%%$'\n'*}"
           if [ -z "$exe" ]; then
             echo "cargo-about missing after unpack" >&2
             exit 1
@@ -201,7 +254,9 @@ jobs:
           fi
           cp target/release/examples/window_picture_check "${helpers_dir}/window_picture_check"
           cp target/release/examples/linux_package_proof "${helpers_dir}/linux_package_proof"
+          cp .github/scripts/linux-package-ldd.sh "${helpers_dir}/linux-package-ldd.sh"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          chmod 644 "${helpers_dir}/linux-package-ldd.sh"
       - name: Upload the package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -218,6 +273,7 @@ jobs:
           path: |
             ${{ runner.temp }}/package/dist/proof-helpers/window_picture_check
             ${{ runner.temp }}/package/dist/proof-helpers/linux_package_proof
+            ${{ runner.temp }}/package/dist/proof-helpers/linux-package-ldd.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -287,17 +343,19 @@ jobs:
           mkdir -p "$app_dir"
           tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          # shellcheck source=/dev/null
+          source "${helpers_dir}/linux-package-ldd.sh"
           echo "=== ldd raktar ==="
           ldd "${app_dir}/raktar"
           echo "=== ldd raktar-server ==="
           ldd "${app_dir}/raktar-server"
           echo "=== ldd proof helpers ==="
           ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
-            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
-            echo "Missing shared library after installing only the README runtime libraries" >&2
-            exit 1
-          fi
+          ldd_check_binaries \
+            "${app_dir}/raktar" \
+            "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" \
+            "${helpers_dir}/linux_package_proof"
           "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
       - name: Install Xvfb and screenshot capture tools
         shell: bash
@@ -350,7 +408,6 @@ jobs:
             echo "Rust toolchain must not be installed in the proof runner" >&2
             exit 1
           fi
-          ldd --version | head -n 1
           echo "Confirmed: no cargo or rustc on PATH"
       - name: Download the package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -362,6 +419,13 @@ jobs:
         with:
           name: linux-package-proof-helpers-${{ needs.package.outputs.version }}-linux-x64
           path: ${{ runner.temp }}/linux-proof/helpers
+      - name: Print the container glibc version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source "${RUNNER_TEMP}/linux-proof/helpers/linux-package-ldd.sh"
+          ldd_print_version
       - name: Install only the README runtime libraries
         shell: bash
         env:
@@ -397,17 +461,19 @@ jobs:
           mkdir -p "$app_dir"
           tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          # shellcheck source=/dev/null
+          source "${helpers_dir}/linux-package-ldd.sh"
           echo "=== ldd raktar ==="
           ldd "${app_dir}/raktar"
           echo "=== ldd raktar-server ==="
           ldd "${app_dir}/raktar-server"
           echo "=== ldd proof helpers ==="
           ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
-            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
-            echo "Missing shared library after installing only the README runtime libraries" >&2
-            exit 1
-          fi
+          ldd_check_binaries \
+            "${app_dir}/raktar" \
+            "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" \
+            "${helpers_dir}/linux_package_proof"
           "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
       - name: Install Xvfb and window tools
         shell: bash

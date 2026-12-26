@@ -27,6 +27,19 @@ failure_add() {
     printf '%s\n' "$1" >> "$FAILURES_PATH"
 }
 
+first_line_of_cmd() {
+    local output=''
+    if ! output="$("$@" 2>&1)"; then
+        printf 'unknown'
+        return 0
+    fi
+    if [ -z "$output" ]; then
+        printf 'unknown'
+        return 0
+    fi
+    printf '%s' "${output%%$'\n'*}"
+}
+
 wait_for_process_exit() {
     local pid="$1"
     local max_seconds="$2"

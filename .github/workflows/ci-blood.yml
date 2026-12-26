@@ -40,8 +40,10 @@ jobs:
       - name: Check the Clang version
         run: |
           set -euo pipefail
-          clang --version | head -n 1
-          major=$(clang -dumpversion | cut -d. -f1)
+          clang_version=$(clang --version)
+          printf '%s\n' "${clang_version%%$'\n'*}"
+          dump_version=$(clang -dumpversion)
+          major="${dump_version%%.*}"
           if [ "$major" -lt 16 ]; then
             echo "Blood needs Clang 16 or later" >&2
             exit 1

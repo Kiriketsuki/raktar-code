@@ -11,6 +11,7 @@ use raktar_wire::{
 use serde_json::{Map, Value};
 
 use crate::catalog_view::ProfileStamp;
+use crate::commands::SessionTarget;
 use crate::error::{ClientError, ClientErrorKind};
 use crate::failure::FailureReason;
 use crate::http::HttpClient;
@@ -57,7 +58,7 @@ pub(super) type AttemptResult = Result<ReadyConnection, ClientError>;
 
 pub(super) struct ReadyConnection {
     pub(super) socket: Socket,
-    pub(super) session: SessionToken,
+    pub(super) target: SessionTarget,
     pub(super) profile_stamp: Option<ProfileStamp>,
 }
 
@@ -65,7 +66,7 @@ pub(super) fn spawn_attempt(
     http: &HttpClient,
     base_url: &str,
     startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
+    session: Option<SessionTarget>,
     kept_identity: KeptIdentity,
     timing: AttemptTiming,
 ) -> tokio::task::JoinHandle<AttemptResult> {
@@ -83,7 +84,7 @@ async fn attempt_connection(
     http: HttpClient,
     base_url: String,
     startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
+    session: Option<SessionTarget>,
     kept_identity: KeptIdentity,
     timing: AttemptTiming,
 ) -> AttemptResult {
@@ -96,7 +97,7 @@ async fn attempt_connection(
         kept_identity,
         timing.session_start_retry_delay,
     );
-    let (mut socket, session, identity) = match limit.run(setup).await {
+    let (mut socket, target, identity) = match limit.run(setup).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return Err(error),
         Err(_) => {
@@ -111,7 +112,7 @@ async fn attempt_connection(
     match live_limit.run(snapshot).await {
         Ok(Ok(profile_stamp)) => Ok(ReadyConnection {
             socket,
-            session,
+            target,
             profile_stamp,
         }),
         Ok(Err(error)) => Err(error),
@@ -143,18 +144,27 @@ async fn setup_connection(
     http: HttpClient,
     base_url: String,
     startup_token_source: SharedTokenSource,
-    session: Option<SessionToken>,
+    session: Option<SessionTarget>,
     kept_identity: KeptIdentity,
     retry_delay: Duration,
-) -> Result<(Socket, SessionToken, String), ClientError> {
+) -> Result<(Socket, SessionTarget, String), ClientError> {
     let identity = read_card_identity(&http, &kept_identity).await?;
-    let session = match session {
-        Some(token) => token,
+    let reusable = session.filter(|target| target.http.base_url() == http.base_url());
+    let session = match reusable {
+        Some(target) => target.session,
         None => start_session_with_retry(&http, &startup_token_source, retry_delay).await?,
     };
     let pass = http.request_pass(&session).await?.pass;
     let socket = Socket::open(&base_url, &pass).await?;
-    Ok((socket, session, identity))
+    Ok((
+        socket,
+        SessionTarget {
+            http,
+            session,
+            identity: identity.clone(),
+        },
+        identity,
+    ))
 }
 
 async fn read_card_identity(

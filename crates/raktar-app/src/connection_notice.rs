@@ -112,6 +112,7 @@ mod tests {
             failure,
             retry_delay: None,
             identity: Some("env-a".to_string()),
+            address_generation: 0,
         })
     }
 

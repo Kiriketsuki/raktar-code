@@ -502,6 +502,7 @@ fn snapshot_without_identity() -> ShellEvent {
             "connection break",
         )),
         retry_delay: None,
+        address_generation: 0,
         identity: None,
     });
     ShellEvent::Snapshot(ShellSnapshot {

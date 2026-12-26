@@ -11,8 +11,8 @@ use crate::connection::ConnectionClient;
 use crate::error::ClientError;
 
 const REDACTED_DEBUG: &str = "[redacted]";
-const BAD_RENAME_REPLY: &str = "the rename thread reply is not valid";
-const BAD_DELETE_REPLY: &str = "the delete thread reply is not valid";
+pub(crate) const BAD_RENAME_REPLY: &str = "the rename thread reply is not valid";
+pub(crate) const BAD_DELETE_REPLY: &str = "the delete thread reply is not valid";
 
 /// Input of the rename thread command of spec 09 and spec 11.
 #[derive(Clone, PartialEq, Eq)]
@@ -75,14 +75,14 @@ impl ConnectionClient {
     }
 }
 
-fn rename_thread_payload(input: &RenameThreadInput) -> Value {
+pub(crate) fn rename_thread_payload(input: &RenameThreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     insert_text(&mut payload, PAYLOAD_FIELD_TITLE, &input.title);
     Value::Object(payload)
 }
 
-fn delete_thread_payload(input: &DeleteThreadInput) -> Value {
+pub(crate) fn delete_thread_payload(input: &DeleteThreadInput) -> Value {
     let mut payload = Map::new();
     insert_text(&mut payload, PAYLOAD_FIELD_THREAD_ID, &input.thread_id);
     Value::Object(payload)

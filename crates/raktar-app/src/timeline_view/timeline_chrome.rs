@@ -35,7 +35,7 @@ impl TimelineView {
     ) -> Subscription {
         cx.subscribe(
             source,
-            |_view, _source, event: &MessageTextEvent, cx| match event {
+            |view, source, event: &MessageTextEvent, cx| match event {
                 MessageTextEvent::OpenPath { path, line } => {
                     cx.emit(OpenPathReference {
                         path: path.clone(),
@@ -45,7 +45,18 @@ impl TimelineView {
                 MessageTextEvent::OpenUrlFailed { reason } => {
                     cx.emit(super::TimelineEvent::OpenUrlFailed(reason.clone()));
                 }
-                MessageTextEvent::HoverChanged => cx.notify(),
+                MessageTextEvent::HoverChanged => {
+                    let id = source.entity_id();
+                    let hovered = source.read(cx).has_hovered_link();
+                    view.chrome.hovered_link_sources.retain(|weak| {
+                        weak.upgrade()
+                            .is_some_and(|entity| entity.entity_id() != id)
+                    });
+                    if hovered {
+                        view.chrome.hovered_link_sources.push(source.downgrade());
+                    }
+                    cx.notify();
+                }
             },
         )
     }
@@ -119,7 +130,7 @@ impl TimelineView {
     }
 
     pub(super) fn add_note(&self, mut root: gpui::Div, theme: &Theme) -> gpui::Div {
-        if let Some(text) = self.note.map(note_text) {
+        if let Some(text) = self.chrome.note.map(note_text) {
             root = root.child(note_row(note_line(theme, "timeline-note", text)));
         }
         root
@@ -185,16 +196,53 @@ impl TimelineView {
     }
 
     fn active_link_hint(&self, window: &Window, cx: &App) -> Option<String> {
-        for state in self.text_sources.values() {
-            if let Some(hint) = state.source.read(cx).active_link_hint(window) {
+        for weak in &self.chrome.hovered_link_sources {
+            if let Some(source) = weak.upgrade() {
+                self.frame_work.add_link_sources_checked(1);
+                if let Some(hint) = source.read(cx).active_link_hint(window) {
+                    return Some(hint);
+                }
+            }
+        }
+        if !self.container_focus.contains_focused(window, cx)
+            || self.container_focus.is_focused(window)
+        {
+            return None;
+        }
+        self.focused_link_hint(window, cx)
+    }
+
+    fn focused_link_hint(&self, window: &Window, cx: &App) -> Option<String> {
+        let cached = self.chrome.focused_link_source.borrow().clone();
+        if let Some(weak) = cached
+            && let Some(source) = weak.upgrade()
+        {
+            self.frame_work.add_link_sources_checked(1);
+            if let Some(hint) = source.read(cx).active_link_hint(window) {
                 return Some(hint);
+            }
+        }
+        let rows = self.rows.borrow();
+        for row_idx in self.visible_row_indices() {
+            let Some(row) = rows.get(row_idx) else {
+                continue;
+            };
+            if let Some(state) = self.text_sources.get(row.item_id()) {
+                self.frame_work.add_link_sources_checked(1);
+                if let Some(hint) = state.source.read(cx).active_link_hint(window) {
+                    *self.chrome.focused_link_source.borrow_mut() = Some(state.source.downgrade());
+                    return Some(hint);
+                }
             }
         }
         for reasoning in self.tool_views.reasoning.values() {
+            self.frame_work.add_link_sources_checked(1);
             if let Some(hint) = reasoning.entity.read(cx).active_link_hint(window) {
+                *self.chrome.focused_link_source.borrow_mut() = Some(reasoning.entity.downgrade());
                 return Some(hint);
             }
         }
+        *self.chrome.focused_link_source.borrow_mut() = None;
         None
     }
 }

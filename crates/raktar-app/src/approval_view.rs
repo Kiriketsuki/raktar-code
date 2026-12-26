@@ -1,21 +1,23 @@
 //! Timeline view state and actions for approval cards of spec 12.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle};
 use raktar_client::ApprovalDecision;
 
 use crate::app_lifecycle::start_approval_answer;
 use crate::approval_card::{
-    ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort, ApprovalAnswers,
-    ApprovalPressOutcome, LOCAL_SESSION_CAN_OPERATE,
+    ApprovalAnswerCall, ApprovalAnswerError, ApprovalAnswerPort, ApprovalAnswers, ApprovalCard,
+    ApprovalKind, ApprovalPressOutcome, ApprovalRow, LOCAL_SESSION_CAN_OPERATE,
 };
 use crate::approval_card_view::ApprovalTextCache;
 use crate::approval_decline::PendingRequestSnapshot;
 use crate::approval_texts::APPROVAL_SHELL_UNAVAILABLE_REASON;
 use crate::client_ids::{new_command_id, random_id_source};
+use crate::control_look::ApprovalActionStamp;
 use crate::scroll_bar_view::ScrollBarView;
 use crate::timeline_model::TimelineModel;
 use crate::timeline_view::TimelineView;
@@ -31,11 +33,48 @@ pub(crate) struct ItemScrollHandles {
     pub done_bar: Option<Entity<ScrollBarView>>,
 }
 
+struct CachedActionStamp {
+    rows_generation: u64,
+    stamp: ApprovalActionStamp,
+}
+
+#[derive(Default)]
+pub(crate) struct ApprovalCopyCounter {
+    frame: Cell<usize>,
+    total: Cell<usize>,
+}
+
+impl ApprovalCopyCounter {
+    pub(crate) fn add(&self, bytes: usize) {
+        self.frame.set(self.frame.get().saturating_add(bytes));
+        self.total.set(self.total.get().saturating_add(bytes));
+    }
+
+    pub(crate) fn reset_frame(&self) {
+        self.frame.set(0);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.frame.set(0);
+        self.total.set(0);
+    }
+
+    pub(crate) fn frame(&self) -> usize {
+        self.frame.get()
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.total.get()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ApprovalRenderContext {
     pub answers: ApprovalAnswers,
     pub has_state_operate: bool,
     pub connection_ready: bool,
+    pub rows_generation: u64,
+    pub copied_bytes: Rc<ApprovalCopyCounter>,
     pub scroll: ApprovalScroll,
     pub texts: Rc<RefCell<ApprovalTextCache>>,
 }
@@ -43,6 +82,8 @@ pub(crate) struct ApprovalRenderContext {
 pub(crate) struct ApprovalViewState {
     scroll: ApprovalScroll,
     texts: Rc<RefCell<ApprovalTextCache>>,
+    action_stamps: RefCell<HashMap<String, CachedActionStamp>>,
+    copied_bytes: Rc<ApprovalCopyCounter>,
     port: Option<Box<dyn ApprovalAnswerPort>>,
 }
 
@@ -57,6 +98,8 @@ impl ApprovalViewState {
         Self {
             scroll: Rc::new(RefCell::new(HashMap::new())),
             texts: Rc::new(RefCell::new(ApprovalTextCache::new())),
+            action_stamps: RefCell::new(HashMap::new()),
+            copied_bytes: Rc::new(ApprovalCopyCounter::default()),
             port: None,
         }
     }
@@ -64,18 +107,101 @@ impl ApprovalViewState {
     pub(crate) fn clear(&mut self) {
         self.scroll.borrow_mut().clear();
         self.texts.borrow_mut().clear();
+        self.action_stamps.borrow_mut().clear();
+        self.copied_bytes.clear();
     }
 
     pub(crate) fn retain_ids(&mut self, keep: &HashSet<String>) {
         self.scroll.borrow_mut().retain(|id, _| keep.contains(id));
         self.texts.borrow_mut().retain_ids(keep);
+        self.action_stamps
+            .borrow_mut()
+            .retain(|id, _| keep.contains(id));
     }
 
-    pub(crate) fn render_context(&self, model: &TimelineModel) -> ApprovalRenderContext {
+    pub(crate) fn reset_frame_copied_bytes(&self) {
+        self.copied_bytes.reset_frame();
+    }
+
+    pub(crate) fn frame_copied_bytes(&self) -> usize {
+        self.copied_bytes.frame()
+    }
+
+    pub(crate) fn total_copied_bytes(&self) -> usize {
+        self.copied_bytes.total()
+    }
+
+    fn note_copied_bytes(&self, bytes: usize) {
+        self.copied_bytes.add(bytes);
+    }
+
+    pub(crate) fn action_stamp_for(
+        &self,
+        approval: &ApprovalRow,
+        rows_generation: u64,
+    ) -> ApprovalActionStamp {
+        let kind_word = ApprovalKind::from_wire(&approval.kind).kind_word();
+        if let Some(cached) = self.action_stamps.borrow().get(&approval.item_id)
+            && cached.rows_generation == rows_generation
+            && cached.stamp.request_id == approval.request_id
+            && cached.stamp.kind_word == kind_word
+        {
+            return cached.stamp.clone();
+        }
+        let stamp = self.rebuild_action_stamp(approval, kind_word);
+        self.action_stamps.borrow_mut().insert(
+            approval.item_id.clone(),
+            CachedActionStamp {
+                rows_generation,
+                stamp: stamp.clone(),
+            },
+        );
+        stamp
+    }
+
+    fn rebuild_action_stamp(
+        &self,
+        approval: &ApprovalRow,
+        kind_word: &'static str,
+    ) -> ApprovalActionStamp {
+        let detail_src = ApprovalCard::detail_source(approval);
+        let reason_src = ApprovalCard::reason_source(approval);
+        let cached = self.action_stamps.borrow();
+        let previous = cached.get(&approval.item_id).map(|entry| &entry.stamp);
+        let detail = match previous.filter(|stamp| stamp.detail.as_ref() == detail_src) {
+            Some(stamp) => stamp.detail.clone(),
+            None => {
+                self.note_copied_bytes(detail_src.len());
+                Arc::from(detail_src)
+            }
+        };
+        let reason = match previous.filter(|stamp| stamp.reason.as_deref() == reason_src) {
+            Some(stamp) => stamp.reason.clone(),
+            None => reason_src.map(|text| {
+                self.note_copied_bytes(text.len());
+                Arc::from(text)
+            }),
+        };
+        ApprovalActionStamp {
+            item_id: approval.item_id.clone(),
+            request_id: approval.request_id.clone(),
+            kind_word,
+            detail,
+            reason,
+        }
+    }
+
+    pub(crate) fn render_context(
+        &self,
+        model: &TimelineModel,
+        rows_generation: u64,
+    ) -> ApprovalRenderContext {
         ApprovalRenderContext {
             answers: model.approval_answers().clone(),
             has_state_operate: LOCAL_SESSION_CAN_OPERATE,
             connection_ready: model.connection_ready(),
+            rows_generation,
+            copied_bytes: self.copied_bytes.clone(),
             scroll: self.scroll.clone(),
             texts: self.texts.clone(),
         }

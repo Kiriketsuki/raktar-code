@@ -160,6 +160,7 @@ pub fn connected_snapshot() -> ShellEvent {
         failure: None,
         retry_delay: None,
         identity: Some(ENVIRONMENT_ID.to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,
@@ -176,6 +177,7 @@ pub fn reconnecting_snapshot() -> ShellEvent {
             "connection break",
         )),
         retry_delay: None,
+        address_generation: 0,
         identity: Some(ENVIRONMENT_ID.to_string()),
     });
     ShellEvent::Snapshot(ShellSnapshot {

@@ -497,6 +497,7 @@ fn a70_b185_b212_disconnected_providers_page_shows_only_connection_note(cx: &mut
         failure: None,
         retry_delay: Some(Duration::from_secs(2)),
         identity: Some("env-local".to_string()),
+        address_generation: 0,
     });
     with_main_view(&mut visual, window, |view, window, cx| {
         view.apply_shell_event(

@@ -20,6 +20,7 @@ mod file_content;
 mod file_diff;
 mod history_page;
 mod http;
+pub mod identity_client;
 mod queued_messages;
 mod read_call;
 mod settings;
@@ -45,6 +46,7 @@ pub use failure::FailureReason;
 pub use file_content::FileContentResult;
 pub use file_diff::{FileChange, FileChangeKind, FileDiffResult};
 pub use http::{ENVIRONMENT_CARD_TIME_LIMIT, HttpClient};
+pub use identity_client::IdentityClient;
 pub use queued_messages::{
     EditQueuedMessageInput, EditQueuedMessageReply, RemoveQueuedMessageInput,
     RemoveQueuedMessageReply,

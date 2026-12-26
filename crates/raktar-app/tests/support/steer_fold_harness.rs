@@ -96,6 +96,7 @@ impl SendMessageCall for SharedShell {
     fn start_send_message(&self, command_id: String, input: SendMessageInput) {
         self.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(command_id, input)
                 .expect("start send message");
         });
@@ -168,6 +169,7 @@ fn update_agent_settings(
     let finish_text = finish_path.to_string_lossy().into_owned();
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_local_agent_settings_update(
                 "cmd-settings".to_string(),
                 LocalAgentSettingsUpdate {
@@ -203,6 +205,7 @@ fn configure_agent(
     update_agent_settings(shell, events, log_path, finish_path);
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .request_check(
                 "cmd-check".to_string(),
                 CheckRequestInput {
@@ -236,6 +239,7 @@ fn configure_agent(
 fn create_project(shell: &SharedShell, events: &mut Vec<ShellEvent>, workspace: &Path) {
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_project_create(
                 "cmd-project".to_string(),
                 CreateProjectInput {
@@ -265,6 +269,7 @@ fn create_project_and_thread(
     create_project(shell, events, workspace);
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .start_create_thread(
                 "cmd-thread".to_string(),
                 CreateThreadInput {
@@ -289,6 +294,7 @@ fn create_project_and_thread(
     });
     shell.with(|handle| {
         handle
+            .for_identity(handle.live_connection().1)
             .set_thread(Some(THREAD_ID.to_string()))
             .expect("subscribe thread");
     });
@@ -451,6 +457,7 @@ impl Harness {
     pub(crate) fn send_start_message(&self) {
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(
                     "cmd-start".to_string(),
                     SendMessageInput {

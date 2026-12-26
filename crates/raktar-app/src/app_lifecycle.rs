@@ -5,20 +5,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, AppContext, Global, Window};
-use raktar_client::{
-    AnswerApprovalRequestInput, CheckRequestInput, CreateProjectInput, CreateThreadInput,
-    DeleteThreadInput, EditQueuedMessageInput, EmergencyStopInput, LocalAgentSettingsUpdate,
-    RemoveQueuedMessageInput, RenameThreadInput, SendMessageInput, SetThreadPermissionModeInput,
-    StopThreadInput, VisitThreadInput,
-};
 
+pub(crate) use crate::app_lifecycle_shell::*;
 use crate::control_look::remove_window_focus_state;
 use crate::environment_view::{AppliedShortcuts, default_shortcuts};
 use crate::local_state::{Draft, LocalState, SavedThreadTexts};
 use crate::model_choice::LastModelChoice;
 use crate::preferences::{DevicePreferences, DeviceSetting, PreferenceWriteOutcome};
 use crate::saved_text::{SaveBeforeSendError, SendSave};
-use crate::shell_runner::{ShellEvent, ShellHandle};
+use crate::shell_runner::ShellHandle;
 use crate::state_writer::{PreferenceReadOutcome, StateWriteRunner};
 use crate::storage::{FileStateStore, LocalStateStore, PREFERENCES_FILE, app_data_dir};
 use crate::welcome_gate_model::LocalSettingsState;
@@ -27,7 +22,7 @@ use crate::window_placement::{Placement, PlacementTracker, Rect, WindowBoundsKin
 
 /// App state that outlives the main window. The runtime stops the server on quit.
 pub struct AppRuntime {
-    shell: Option<ShellHandle>,
+    pub(crate) shell: Option<ShellHandle>,
     main_window: Option<AnyWindowHandle>,
     placement: PlacementTracker,
     store: Option<FileStateStore>,
@@ -37,8 +32,8 @@ pub struct AppRuntime {
     local_settings: LocalSettingsState,
     local_settings_path: Option<PathBuf>,
     shortcut_bindings: AppliedShortcuts,
-    last_environment_identity: Option<String>,
-    window_replacement_pending: bool,
+    pub(crate) last_environment_identity: Option<String>,
+    pub(crate) window_replacement_pending: bool,
 }
 
 impl Global for AppRuntime {}
@@ -196,172 +191,6 @@ pub(crate) fn saved_sidebar_open(cx: &App) -> bool {
         .is_none_or(|runtime| runtime.state_writer.state().sidebar.is_sidebar_open())
 }
 
-pub(crate) fn snapshot_error(cx: &App) -> Option<String> {
-    let runtime = cx.try_global::<AppRuntime>()?;
-    if runtime.window_replacement_pending {
-        return None;
-    }
-    let shell = runtime.shell.as_ref()?;
-    shell
-        .request_snapshot()
-        .err()
-        .map(|error| error.message().to_string())
-}
-
-pub(crate) fn drain_shell_events(cx: &App) -> Vec<ShellEvent> {
-    cx.try_global::<AppRuntime>()
-        .and_then(|runtime| runtime.shell.as_ref())
-        .map_or_else(Vec::new, ShellHandle::drain_events)
-}
-
-pub(crate) fn retry_shell(cx: &App) -> Option<String> {
-    let runtime = cx.try_global::<AppRuntime>()?;
-    if runtime.window_replacement_pending {
-        return None;
-    }
-    let shell = runtime.shell.as_ref()?;
-    shell
-        .request_retry()
-        .err()
-        .map(|error| error.message().to_string())
-}
-
-pub(crate) fn set_shell_thread(cx: &App, route: Option<String>) -> Option<String> {
-    let runtime = cx.try_global::<AppRuntime>()?;
-    if runtime.window_replacement_pending {
-        return None;
-    }
-    let shell = runtime.shell.as_ref()?;
-    shell
-        .set_thread(route)
-        .err()
-        .map(|error| error.message().to_string())
-}
-
-pub(crate) fn start_project_create(
-    cx: &App,
-    command_id: String,
-    input: CreateProjectInput,
-) -> bool {
-    with_shell(cx, |shell| shell.start_project_create(command_id, input))
-}
-
-pub(crate) fn start_file_content_read(
-    cx: &App,
-    read_id: u64,
-    folder: String,
-    file_path: String,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_file_content_read(read_id, folder, file_path)
-    })
-}
-
-pub(crate) fn start_file_diff_read(
-    cx: &App,
-    read_id: u64,
-    folder: String,
-    file_path: String,
-    previous_path: Option<String>,
-    ignore_white_space: bool,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_file_diff_read(
-            read_id,
-            folder,
-            file_path,
-            previous_path,
-            ignore_white_space,
-        )
-    })
-}
-
-pub(crate) fn start_history_page_read(
-    cx: &App,
-    request_id: u64,
-    thread_id: String,
-    token: String,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_history_page_read(request_id, thread_id, token)
-    })
-}
-
-pub(crate) fn start_send_message(cx: &App, command_id: String, input: SendMessageInput) -> bool {
-    with_shell(cx, |shell| shell.start_send_message(command_id, input))
-}
-
-pub(crate) fn start_set_thread_permission_mode(
-    cx: &App,
-    command_id: String,
-    input: SetThreadPermissionModeInput,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_set_thread_permission_mode(command_id, input)
-    })
-}
-
-pub(crate) fn start_edit_queued_message(
-    cx: &App,
-    command_id: String,
-    attempt_id: u64,
-    input: EditQueuedMessageInput,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_edit_queued_message(command_id, attempt_id, input)
-    })
-}
-
-pub(crate) fn start_remove_queued_message(
-    cx: &App,
-    command_id: String,
-    input: RemoveQueuedMessageInput,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_remove_queued_message(command_id, input)
-    })
-}
-
-pub(crate) fn start_create_thread(cx: &App, command_id: String, input: CreateThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_create_thread(command_id, input))
-}
-
-pub(crate) fn with_shell(
-    cx: &App,
-    run: impl FnOnce(
-        &crate::shell_runner::ShellHandle,
-    ) -> Result<(), crate::shell_runner::ShellWorkerError>,
-) -> bool {
-    cx.try_global::<AppRuntime>()
-        .filter(|runtime| !runtime.window_replacement_pending)
-        .and_then(|runtime| runtime.shell.as_ref())
-        .is_some_and(|shell| run(shell).is_ok())
-}
-
-pub(crate) fn start_thread_visit(cx: &App, command_id: String, input: VisitThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_thread_visit(command_id, input))
-}
-
-pub(crate) fn start_stop_thread(cx: &App, command_id: String, input: StopThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_stop_thread(command_id, input))
-}
-
-pub(crate) fn start_rename_thread(cx: &App, command_id: String, input: RenameThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_rename_thread(command_id, input))
-}
-
-pub(crate) fn start_delete_thread(cx: &App, command_id: String, input: DeleteThreadInput) -> bool {
-    with_shell(cx, |shell| shell.start_delete_thread(command_id, input))
-}
-
-pub(crate) fn start_emergency_stop(
-    cx: &App,
-    command_id: String,
-    input: EmergencyStopInput,
-) -> bool {
-    with_shell(cx, |shell| shell.start_emergency_stop(command_id, input))
-}
-
 pub(crate) fn link_draft_for_save(
     cx: &mut App,
     draft_id: &str,
@@ -374,40 +203,6 @@ pub(crate) fn link_draft_for_save(
     cx.global_mut::<AppRuntime>()
         .state_writer
         .link_draft_now(draft_id, target, message_id);
-}
-
-pub(crate) fn start_thread_lookup(
-    cx: &App,
-    thread_id: String,
-    first_message_id: Option<String>,
-) -> bool {
-    with_shell(cx, |shell| shell.lookup_thread(thread_id, first_message_id))
-}
-
-pub(crate) fn start_approval_answer(
-    cx: &App,
-    command_id: String,
-    input: AnswerApprovalRequestInput,
-) -> bool {
-    with_shell(cx, |shell| shell.start_approval_answer(command_id, input))
-}
-
-pub(crate) fn start_local_agent_settings_update(
-    cx: &App,
-    command_id: String,
-    input: LocalAgentSettingsUpdate,
-) -> bool {
-    with_shell(cx, |shell| {
-        shell.start_local_agent_settings_update(command_id, input)
-    })
-}
-
-pub(crate) fn start_server_settings_reset(cx: &App, command_id: String) -> bool {
-    with_shell(cx, |shell| shell.start_server_settings_reset(command_id))
-}
-
-pub(crate) fn request_check(cx: &App, command_id: String, input: CheckRequestInput) -> bool {
-    with_shell(cx, |shell| shell.request_check(command_id, input))
 }
 
 pub(crate) fn save_before_send(cx: &mut App, message_id: String, save: SendSave) {

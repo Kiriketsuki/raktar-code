@@ -1,8 +1,13 @@
 //! Unit tests for shell worker identity-change call clearing and Retry event ordering.
 
 use std::sync::mpsc;
+use std::time::Instant;
 
-use raktar_client::{ClientError, ConnectionState};
+use raktar_client::{
+    AnswerApprovalRequestInput, ApprovalDecision, ClientError, ConnectionState, ConnectionUpdate,
+    DeleteThreadInput, FailureReason, MessageDelivery, RenameThreadInput, SendMessageInput,
+    StopThreadInput,
+};
 
 use super::*;
 use crate::launcher::{LauncherConfig, LocalServerLauncher};
@@ -67,6 +72,7 @@ fn b161_retry_command_emits_snapshot_before_notices_and_retry_started() {
 
     let keep = handle_shell_command(
         &mut shell,
+        Instant::now(),
         ShellCommand::Retry,
         &mut last_snapshot,
         &mut calls,
@@ -92,4 +98,105 @@ fn b161_retry_command_emits_snapshot_before_notices_and_retry_started() {
         "snapshot must precede stream notices"
     );
     assert!(notice_pos < retry_pos, "notices must precede RetryStarted");
+}
+
+fn five_targeted_actions() -> Vec<TargetedShellCommand> {
+    let tid = || "t1".to_string();
+    vec![
+        TargetedShellCommand::SendMessage(
+            "c-send".into(),
+            SendMessageInput {
+                thread_id: tid(),
+                message_id: "m1".into(),
+                text: "leak".into(),
+                delivery: MessageDelivery::Automatic,
+            },
+        ),
+        TargetedShellCommand::RenameThread(
+            "c-rename".into(),
+            RenameThreadInput {
+                thread_id: tid(),
+                title: "Leak".into(),
+            },
+        ),
+        TargetedShellCommand::DeleteThread(
+            "c-delete".into(),
+            DeleteThreadInput { thread_id: tid() },
+        ),
+        TargetedShellCommand::StopThread("c-stop".into(), StopThreadInput { thread_id: tid() }),
+        TargetedShellCommand::AnswerApproval(
+            "c-answer".into(),
+            AnswerApprovalRequestInput {
+                thread_id: tid(),
+                request_id: "req-1".into(),
+                decision: ApprovalDecision::Approve,
+            },
+        ),
+    ]
+}
+
+fn mismatch_reason(event: &ShellEvent) -> Option<FailureReason> {
+    match event {
+        ShellEvent::SendMessage { result, .. } => result.as_ref().err().and_then(|e| e.reason()),
+        ShellEvent::RenameThread { result, .. } => result.as_ref().err().and_then(|e| e.reason()),
+        ShellEvent::DeleteThread { result, .. } => result.as_ref().err().and_then(|e| e.reason()),
+        ShellEvent::StopThread { result, .. } => result.as_ref().err().and_then(|e| e.reason()),
+        ShellEvent::ApprovalAnswer { result, .. } => result.as_ref().err().and_then(|e| e.reason()),
+        _ => None,
+    }
+}
+
+fn shell_with_env_b_update() -> (LocalConnectionShell, ShellSnapshot) {
+    let (update_tx, update_rx) = mpsc::channel();
+    let mut shell = test_shell();
+    shell.install_test_updates(update_rx, Some("env-a"));
+    update_tx
+        .send(ConnectionUpdate {
+            state: ConnectionState::Connected,
+            failure: None,
+            retry_delay: None,
+            identity: Some("env-b".to_string()),
+            address_generation: 0,
+        })
+        .expect("send env-b update");
+    let snap = snapshot(&shell);
+    (shell, snap)
+}
+
+#[test]
+fn case2_targeted_command_reads_updates_and_rejects_mismatched_identity() {
+    let (tx, rx) = mpsc::channel();
+    let (mut shell, mut last_snapshot) = shell_with_env_b_update();
+    let (mut calls, origin) = (ShellCalls::new(), Instant::now());
+    let mut actions = five_targeted_actions();
+    actions.push(TargetedShellCommand::SetThread(None));
+    for action in actions {
+        let cmd = ShellCommand::Targeted {
+            expected_identity: Some("env-a".to_string()),
+            action: Box::new(action),
+        };
+        assert!(handle_shell_command(
+            &mut shell,
+            origin,
+            cmd,
+            &mut last_snapshot,
+            &mut calls,
+            &tx,
+        ));
+    }
+    let events: Vec<ShellEvent> = rx.try_iter().collect();
+    let snap_pos = events
+        .iter()
+        .position(
+            |e| matches!(e, ShellEvent::Snapshot(s) if s.view.identity.as_deref() == Some("env-b")),
+        )
+        .expect("updated env-b snapshot emitted first");
+    let mismatches: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| mismatch_reason(e) == Some(FailureReason::EnvironmentMismatch))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(mismatches.len(), 5);
+    assert!(mismatches.iter().all(|&i| i > snap_pos));
 }

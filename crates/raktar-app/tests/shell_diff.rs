@@ -1,8 +1,14 @@
+#[allow(dead_code)]
+#[path = "support/identity_relay.rs"]
+mod identity_relay;
+
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,6 +16,7 @@ use raktar_app::launcher::{LauncherConfig, LocalServerLauncher};
 use raktar_app::server_binary::find_server_binary;
 use raktar_app::shell_connection::LocalConnectionShell;
 use raktar_app::shell_runner::{ShellEvent, ShellHandle};
+use raktar_app::startup_secret::StartupSecret;
 use raktar_client::{
     ClientError, ClientErrorKind, ConnectionState, CreateProjectInput, FileChangeKind,
     FileDiffResult,
@@ -29,6 +36,8 @@ const WINDOWS_HOME_VAR: &str = "USERPROFILE";
 const EXAMPLE_EXE_STEM: &str = "launcher_probe_server";
 const PENDING_DIFF_READ_ID: u64 = 42;
 const PENDING_SETTLE_WAIT: Duration = Duration::from_millis(120);
+const PROXY_BUF_LEN: usize = 4096;
+const PROXY_POLL_STEP: Duration = Duration::from_millis(10);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempHome {
@@ -74,24 +83,24 @@ fn start_worker(home: &TempHome) -> ShellHandle {
     ShellHandle::spawn(shell, Instant::now()).expect("spawn worker")
 }
 
-fn wait_connected(handle: &ShellHandle) {
+fn wait_connected(handle: &ShellHandle) -> String {
     let deadline = Instant::now() + TEST_TIMEOUT;
-    let mut connected = false;
-    while Instant::now() < deadline && !connected {
+    while Instant::now() < deadline {
         for event in handle.drain_events() {
-            if let ShellEvent::Snapshot(snapshot) = event {
-                connected =
-                    snapshot.server_ready && snapshot.view.state == ConnectionState::Connected;
+            if let ShellEvent::Snapshot(snapshot) = event
+                && snapshot.server_ready
+                && snapshot.view.state == ConnectionState::Connected
+                && let Some(identity) = snapshot.view.identity
+            {
+                return identity;
             }
         }
-        if !connected {
-            thread::sleep(POLL_INTERVAL);
-        }
+        thread::sleep(POLL_INTERVAL);
     }
-    assert!(connected, "worker did not reach a ready connection");
+    panic!("worker did not reach a ready connection");
 }
 
-fn register_project(handle: &ShellHandle, project_id: &str, folder: &Path) {
+fn register_project(handle: &ShellHandle, env_id: &str, project_id: &str, folder: &Path) {
     let input = CreateProjectInput {
         project_id: project_id.to_string(),
         title: project_id.to_string(),
@@ -99,6 +108,7 @@ fn register_project(handle: &ShellHandle, project_id: &str, folder: &Path) {
         create_folder: false,
     };
     handle
+        .for_identity(Some(env_id.to_string()))
         .start_project_create("cmd-project".to_string(), input)
         .expect("start project create");
     let deadline = Instant::now() + TEST_TIMEOUT;
@@ -176,9 +186,10 @@ fn b10_b14_b66_shell_worker_reads_real_file_diff_through_server() {
     let note = init_git_repo(&repo, "alpha\nbeta\n");
     fs::write(&note, "alpha\nbeta\ngamma\n").expect("edit note");
     let handle = start_worker(&home);
-    wait_connected(&handle);
-    register_project(&handle, "diff-read", &repo);
+    let env_id = wait_connected(&handle);
+    register_project(&handle, &env_id, "diff-read", &repo);
     handle
+        .for_identity(Some(env_id))
         .start_file_diff_read(
             1,
             repo.to_string_lossy().into_owned(),
@@ -203,17 +214,19 @@ fn b15_b36_shell_worker_diff_honors_ignore_white_space() {
     let note = init_git_repo(&repo, "alpha line\nbeta line\n");
     fs::write(&note, "alpha  line\nbeta line\n").expect("edit whitespace");
     let handle = start_worker(&home);
-    wait_connected(&handle);
-    register_project(&handle, "diff-ws", &repo);
+    let env_id = wait_connected(&handle);
+    register_project(&handle, &env_id, "diff-ws", &repo);
     let folder = repo.to_string_lossy().into_owned();
     let file_path = note.to_string_lossy().into_owned();
     handle
+        .for_identity(Some(env_id.clone()))
         .start_file_diff_read(1, folder.clone(), file_path.clone(), None, true)
         .expect("start ignored whitespace diff");
     let ignored = wait_for_diff(&handle, 1).expect("ignored whitespace diff reply");
     assert!(ignored.file_change.is_none());
     assert!(ignored.patch.is_empty());
     handle
+        .for_identity(Some(env_id))
         .start_file_diff_read(2, folder, file_path, None, false)
         .expect("start raw whitespace diff");
     let shown = wait_for_diff(&handle, 2).expect("raw whitespace diff reply");
@@ -230,9 +243,10 @@ fn e24_b48_shell_worker_diff_reports_path_outside_repository() {
     let outside = home.path.join("outside.txt");
     fs::write(&outside, "outside\n").expect("write outside file");
     let handle = start_worker(&home);
-    wait_connected(&handle);
-    register_project(&handle, "diff-outside", &repo);
+    let env_id = wait_connected(&handle);
+    register_project(&handle, &env_id, "diff-outside", &repo);
     handle
+        .for_identity(Some(env_id))
         .start_file_diff_read(
             1,
             repo.to_string_lossy().into_owned(),
@@ -252,8 +266,9 @@ fn e10_shell_worker_diff_reports_folder_not_allowed() {
     let unregistered = home.path.join("unregistered");
     fs::create_dir_all(&unregistered).expect("create unregistered folder");
     let handle = start_worker(&home);
-    wait_connected(&handle);
+    let env_id = wait_connected(&handle);
     handle
+        .for_identity(Some(env_id))
         .start_file_diff_read(
             1,
             unregistered.to_string_lossy().into_owned(),
@@ -282,34 +297,142 @@ fn helper_binary() -> PathBuf {
     helper
 }
 
-fn wait_server_ready(handle: &ShellHandle) {
-    let deadline = Instant::now() + TEST_TIMEOUT;
-    let mut ready = false;
-    while Instant::now() < deadline && !ready {
-        for event in handle.drain_events() {
-            if let ShellEvent::Snapshot(snapshot) = event {
-                ready = snapshot.server_ready;
-            }
-        }
-        if !ready {
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-    assert!(ready, "worker did not report server readiness");
+struct HoldProxy {
+    port: u16,
+    hold: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    sockets: Arc<Mutex<Vec<TcpStream>>>,
 }
 
-fn start_probe_worker(home: &TempHome, start_folder: &Path, port: u16) -> ShellHandle {
+impl HoldProxy {
+    fn start(target_port: u16) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind hold proxy");
+        let port = listener.local_addr().expect("hold proxy addr").port();
+        listener.set_nonblocking(true).expect("proxy nonblocking");
+        let hold = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let (h, s, sk) = (
+            Arc::clone(&hold),
+            Arc::clone(&stopped),
+            Arc::clone(&sockets),
+        );
+        thread::spawn(move || proxy_accept_loop(listener, target_port, h, s, sk));
+        Self {
+            port,
+            hold,
+            stopped,
+            sockets,
+        }
+    }
+
+    fn hold(&self) {
+        self.hold.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for HoldProxy {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let list = match self.sockets.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(poison) => std::mem::take(&mut *poison.into_inner()),
+        };
+        for stream in list {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn proxy_accept_loop(
+    listener: TcpListener,
+    target_port: u16,
+    hold: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    sockets: Arc<Mutex<Vec<TcpStream>>>,
+) {
+    while !stopped.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((client, _)) => spawn_hold_pair(client, target_port, &hold, &stopped, &sockets),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => thread::sleep(PROXY_POLL_STEP),
+            Err(_) => break,
+        }
+    }
+}
+
+fn spawn_hold_pair(
+    client: TcpStream,
+    target_port: u16,
+    hold: &Arc<AtomicBool>,
+    stopped: &Arc<AtomicBool>,
+    sockets: &Arc<Mutex<Vec<TcpStream>>>,
+) {
+    let _ = client.set_nonblocking(false);
+    record_proxy_socket(sockets, &client);
+    if hold.load(Ordering::SeqCst) {
+        return;
+    }
+    let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, target_port)) else {
+        let _ = client.shutdown(Shutdown::Both);
+        return;
+    };
+    record_proxy_socket(sockets, &server);
+    let (h, st) = (Arc::clone(hold), Arc::clone(stopped));
+    if let (Ok(c_in), Ok(s_out)) = (client.try_clone(), server.try_clone()) {
+        thread::spawn(move || forward_with_hold(c_in, s_out, h, st));
+    }
+    let (mut s_in, mut c_out) = (server, client);
+    thread::spawn(move || {
+        let _ = io::copy(&mut s_in, &mut c_out);
+        let _ = c_out.shutdown(Shutdown::Both);
+    });
+}
+
+fn record_proxy_socket(sockets: &Mutex<Vec<TcpStream>>, stream: &TcpStream) {
+    if let (Ok(copy), Ok(mut guard)) = (stream.try_clone(), sockets.lock()) {
+        guard.push(copy);
+    }
+}
+
+fn forward_with_hold(
+    mut client: TcpStream,
+    mut server: TcpStream,
+    hold: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+) {
+    let mut buf = [0u8; PROXY_BUF_LEN];
+    while let Ok(n) = client.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        while hold.load(Ordering::SeqCst) {
+            if stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            thread::sleep(PROXY_POLL_STEP);
+        }
+        if server.write_all(&buf[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = server.shutdown(Shutdown::Both);
+}
+
+fn create_probe_launcher(home: &TempHome, start_folder: &Path, port: u16) -> LocalServerLauncher {
     let mut config = LauncherConfig::new(home.path.clone());
     config.configured_port = Some(port);
     let working_folder = start_folder.as_os_str().to_os_string();
-    let launcher = LocalServerLauncher::with_binary_and_env(config, helper_binary(), move |name| {
+    LocalServerLauncher::with_binary_and_env(config, helper_binary(), move |name| {
         if name == UNIX_HOME_VAR || name == WINDOWS_HOME_VAR {
             Some(working_folder.clone())
         } else {
             None
         }
     })
-    .expect("create probe launcher");
+    .expect("create probe launcher")
+}
+
+fn start_probe_from_launcher(launcher: LocalServerLauncher) -> ShellHandle {
     let mut shell = LocalConnectionShell::new(launcher);
     shell.start(Duration::ZERO).expect("start probe shell");
     ShellHandle::spawn(shell, Instant::now()).expect("spawn probe worker")
@@ -318,13 +441,19 @@ fn start_probe_worker(home: &TempHome, start_folder: &Path, port: u16) -> ShellH
 #[test]
 fn f9_shell_worker_fails_pending_diff_read_on_exit() {
     let home = TempHome::new("pending-exit");
+    let real_home = TempHome::new("pending-real");
     let start_folder = home.path.join(START_FOLDER_NAME);
     fs::create_dir_all(&start_folder).expect("create start folder");
-    let _silent_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind silent listener");
-    let port = _silent_server.local_addr().expect("listener addr").port();
-    let handle = start_probe_worker(&home, &start_folder, port);
-    wait_server_ready(&handle);
+    let real_port = identity_relay::free_port();
+    let proxy = HoldProxy::start(real_port);
+    let launcher = create_probe_launcher(&home, &start_folder, proxy.port);
+    let secret: StartupSecret = launcher.startup_secret();
+    let _real_server = identity_relay::RealServer::start(&real_home.path, real_port, &secret);
+    let handle = start_probe_from_launcher(launcher);
+    let env_id = wait_connected(&handle);
+    proxy.hold();
     handle
+        .for_identity(Some(env_id))
         .start_file_diff_read(
             PENDING_DIFF_READ_ID,
             start_folder.to_string_lossy().into_owned(),

@@ -201,6 +201,7 @@ fn reconnecting_snapshot(identity: &str) -> ShellEvent {
         failure: None,
         retry_delay: None,
         identity: Some(identity.to_string()),
+        address_generation: 0,
     });
     ShellEvent::Snapshot(ShellSnapshot {
         view,
@@ -646,6 +647,7 @@ fn failed_connection_snapshot(identity: &str) -> ShellEvent {
             "environment mismatch",
         )),
         retry_delay: None,
+        address_generation: 0,
         identity: Some(identity.to_string()),
     });
     ShellEvent::Snapshot(ShellSnapshot {

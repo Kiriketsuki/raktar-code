@@ -282,6 +282,10 @@ impl MessageTextView {
         }
     }
 
+    pub(crate) fn has_hovered_link(&self) -> bool {
+        self.hovered_link.is_some()
+    }
+
     pub fn active_link_hint(&self, window: &Window) -> Option<String> {
         if let Some(link_id) = self.hovered_link
             && let Some(hint) = self.model.prepared().link_hint(link_id)

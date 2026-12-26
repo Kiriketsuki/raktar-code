@@ -116,6 +116,7 @@ impl Session {
         };
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_send_message(CMD_SEND.to_string(), input)
                 .expect("send start message");
         });
@@ -129,6 +130,7 @@ impl Session {
         };
         self.shell.with(|handle| {
             handle
+                .for_identity(handle.live_connection().1)
                 .start_approval_answer(CMD_DECLINE.to_string(), input)
                 .expect("decline request");
         });

@@ -26,6 +26,8 @@ use crate::logging::COMPONENT;
 use crate::value_records::VALUE_RECORDS_FOLDER;
 use crate::workspace_folders::{PathResolveError, resolve_path_links};
 
+#[cfg(test)]
+mod path_classifier_tests;
 mod rules;
 #[cfg(feature = "test-support")]
 mod test_hook;

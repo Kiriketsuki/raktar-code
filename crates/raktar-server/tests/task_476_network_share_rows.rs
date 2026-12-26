@@ -73,6 +73,31 @@ const SHARE_LARGE_CANONICAL: &str = r"\\?\unc\server-476\share-476\project\notes
 const SHARE_ESCAPE_FULL: &str =
     r"\\server-476\share-476\project\..\escape-476-dir\escape-secret-476.txt";
 #[cfg(windows)]
+const SHARE_ROOTED_INSIDE: &str = r"\project\notes\a.md";
+#[cfg(windows)]
+const SHARE_ROOTED_OUTSIDE_CASES: [&str; 3] = [
+    r"\other-742-dir\secret-742.txt",
+    "/other-742-dir/secret-742.txt",
+    r"\project\..\other-742-dir\secret-742.txt",
+];
+#[cfg(windows)]
+const DEGENERATED_WINDOWS_CASES: [(&str, &str); 3] = [
+    (r"\\", "///Windows/win.ini"),
+    ("//", "///Windows/win.ini"),
+    (r"\\..", r"\\\Windows\win.ini"),
+];
+#[cfg(windows)]
+const VERBATIM_UNC_FOLDER: &str = r"\\?\UNC\server-476\share-476\project";
+#[cfg(windows)]
+const VERBATIM_UNC_ESCAPE_CASES: [&str; 2] = [
+    r"\\?\UNC\server-476\share-476\project\..\other-742-dir\secret-742.txt",
+    r"\project\..\other-742-dir\secret-742.txt",
+];
+#[cfg(windows)]
+const SHARE_PROJECT_CANONICAL: &str = r"\\?\UNC\server-476\share-476\project";
+#[cfg(windows)]
+const SHARE_NON_CANONICAL_VERBATIM: &str = r"\\?\UNC\server-476\share-476\outside\..\project\a.md";
+#[cfg(windows)]
 const SHARE_DEVICE_ID: u64 = 7;
 #[cfg(windows)]
 const SHARE_NOTE_FILE_ID: u64 = 101;
@@ -262,6 +287,125 @@ async fn task_476_16_a21_02_a25_02_relative_link_to_network_path_fails_with_reso
     rig.shutdown().await;
 }
 
+struct ScriptedLinkBackend {
+    target: PathBuf,
+    resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
+}
+
+impl FileContentBackend for ScriptedLinkBackend {
+    fn resolve_links(&self, path: &Path) -> Result<PathBuf, PathResolveError> {
+        #[cfg(windows)]
+        let matched = windows_key(path) == windows_key(&self.target);
+        #[cfg(not(windows))]
+        let matched = path == self.target;
+        if matched {
+            return Ok(self.resolved.clone());
+        }
+        if let Some((folder_from, folder_to)) = &self.folder_override {
+            #[cfg(windows)]
+            let folder_matched = windows_key(path) == windows_key(folder_from);
+            #[cfg(not(windows))]
+            let folder_matched = path == folder_from;
+            if folder_matched {
+                return Ok(folder_to.clone());
+            }
+        }
+        resolve_path_links(path)
+    }
+
+    fn read_file(&self, _request: FileContentRequest) -> Option<ReadFileFuture> {
+        let content = FileContent {
+            size_in_bytes: RELATIVE_LINK_SECRET.len() as u64,
+            identity: FileIdentity {
+                device: RELATIVE_LINK_DEVICE,
+                file_id: RELATIVE_LINK_FILE_ID,
+            },
+            bytes: RELATIVE_LINK_SECRET.as_bytes().to_vec(),
+        };
+        Some(Box::pin(async move { Ok(content) }))
+    }
+}
+
+#[cfg(unix)]
+fn unix_invalid_link_cases(project_text: &str) -> Vec<(String, String, String)> {
+    let double_mid = project_text
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(head, tail)| format!("//{head}//{tail}/a.md"))
+        .expect("unix absolute project path");
+    vec![
+        (
+            project_text.to_string(),
+            format!("//.{project_text}/a.md"),
+            format!("//.{project_text}/a.md"),
+        ),
+        (project_text.to_string(), double_mid.clone(), double_mid),
+        (
+            "/".to_string(),
+            "//server".to_string(),
+            "//server".to_string(),
+        ),
+        (
+            "/".to_string(),
+            "//?/UNC/server/share/a.md".to_string(),
+            r"\\server/share/a.md".to_string(),
+        ),
+    ]
+}
+
+async fn assert_scripted_link_e7_refusal(
+    name: &str,
+    folder: &str,
+    resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
+    expected_display: Option<&str>,
+) {
+    let backend = ScriptedLinkBackend {
+        target: PathBuf::from(folder).join(RELATIVE_LINK_NAME),
+        resolved,
+        folder_override,
+    };
+    let hook = FileContentHook::counting().with_backend(Arc::new(backend));
+    let counters = hook.counters();
+    let rig = spawn_rig(name, hook).await;
+    let response = post_content(rig.port, SESSION_TOKEN, folder, RELATIVE_LINK_NAME);
+    let payload = assert_error_payload(
+        &response,
+        "path-resolves-outside-folder",
+        &[RELATIVE_LINK_SECRET],
+    );
+    if let Some(expected) = expected_display {
+        assert_eq!(payload["details"]["resolved_path"], expected);
+    }
+    assert!(counters.resolve_calls() > 0);
+    assert_eq!(counters.read_calls(), 0);
+    assert_eq!(counters.identity_calls(), 0);
+    rig.shutdown().await;
+}
+
+// Area 16, A20, A21, A25, B58, B60, E7 (recount row 16-A20-03).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b60_e7_16_a20_03_unix_relative_link_to_invalid_double_slash_fails() {
+    install_log_capture();
+    let probe_rig = spawn_rig("bug-742-r3-probe", FileContentHook::counting()).await;
+    let project = probe_rig.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    let cases = unix_invalid_link_cases(&path_text(&project));
+    for (index, (folder, resolved_text, expected_display)) in cases.into_iter().enumerate() {
+        assert_scripted_link_e7_refusal(
+            &format!("bug-742-r3-f1-{index}"),
+            &folder,
+            PathBuf::from(resolved_text),
+            None,
+            Some(&expected_display),
+        )
+        .await;
+    }
+    probe_rig.shutdown().await;
+}
+
 #[cfg(windows)]
 fn windows_key(path: &Path) -> String {
     path.to_string_lossy()
@@ -419,6 +563,142 @@ async fn task_476_16_a20_05_windows_network_share_project_reads_relative_and_ful
 
     assert_share_escape(rig.port, &counters);
     rig.shutdown().await;
+}
+
+#[cfg(windows)]
+fn assert_zero_calls(counters: &raktar_server::http::FileContentCounters) {
+    assert_eq!(counters.resolve_calls(), 0);
+    assert_eq!(counters.read_calls(), 0);
+    assert_eq!(counters.identity_calls(), 0);
+    assert_eq!(counters.total_calls(), 0);
+}
+
+#[cfg(windows)]
+fn assert_windows_zero_call_refusal(
+    port: u16,
+    folder: &str,
+    file_path: &str,
+    leaked: &[&str],
+    counters: &raktar_server::http::FileContentCounters,
+) {
+    let response = post_content(port, SESSION_TOKEN, folder, file_path);
+    let payload = assert_error_payload(&response, "path-outside-folder", leaked);
+    assert!(payload["details"].get("resolved_path").is_none());
+    assert_zero_calls(counters);
+}
+
+// Area 16, A20, B58, B59, B63, E6 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b58_b59_b63_e6_16_a20_03_windows_network_folder_refuses_escape_and_bare_roots() {
+    install_log_capture();
+    let hook = FileContentHook::counting().with_backend(Arc::new(WindowsShareBackend));
+    let counters = hook.counters();
+    let rig = spawn_rig("bug-742-f2-16-a20-03", hook).await;
+
+    for file_path in SHARE_ROOTED_OUTSIDE_CASES {
+        assert_windows_zero_call_refusal(
+            rig.port,
+            SHARE_PROJECT_FOLDER,
+            file_path,
+            &["other-742-dir", "secret-742.txt"],
+            &counters,
+        );
+    }
+    for (folder, file_path) in DEGENERATED_WINDOWS_CASES {
+        assert_windows_zero_call_refusal(
+            rig.port,
+            folder,
+            file_path,
+            &[file_path, "win.ini"],
+            &counters,
+        );
+    }
+    for file_path in VERBATIM_UNC_ESCAPE_CASES {
+        assert_windows_zero_call_refusal(
+            rig.port,
+            VERBATIM_UNC_FOLDER,
+            file_path,
+            &["other-742-dir", "secret-742.txt"],
+            &counters,
+        );
+    }
+    for file_path in [
+        SHARE_NOTE_FULL,
+        SHARE_NOTE_FORWARD_SLASH,
+        SHARE_ROOTED_INSIDE,
+    ] {
+        counters.reset();
+        let response = post_content(rig.port, SESSION_TOKEN, SHARE_PROJECT_FOLDER, file_path);
+        assert_share_note_reply(&response, file_path);
+        assert!(counters.resolve_calls() > 0);
+        assert_eq!(counters.read_calls(), 1);
+        assert_eq!(counters.identity_calls(), 1);
+    }
+    rig.shutdown().await;
+}
+
+#[cfg(windows)]
+struct VerbatimLinkCase {
+    folder: String,
+    resolved: PathBuf,
+    folder_override: Option<(PathBuf, PathBuf)>,
+}
+
+#[cfg(windows)]
+fn windows_non_canonical_verbatim_cases(project: &Path) -> Vec<VerbatimLinkCase> {
+    let project_text = path_text(project);
+    let drive = project_text.get(..2).unwrap_or("C:");
+    let share_override = Some((
+        PathBuf::from(SHARE_PROJECT_FOLDER),
+        PathBuf::from(SHARE_PROJECT_CANONICAL),
+    ));
+    vec![
+        VerbatimLinkCase {
+            folder: SHARE_PROJECT_FOLDER.to_string(),
+            resolved: PathBuf::from(SHARE_NON_CANONICAL_VERBATIM),
+            folder_override: share_override,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!(r"\\?\{project_text}\..\outside\a.md")),
+            folder_override: None,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!(r"\\?\{drive}")),
+            folder_override: None,
+        },
+        VerbatimLinkCase {
+            folder: project_text.clone(),
+            resolved: PathBuf::from(format!("//?/{}/a.md", project_text.replace('\\', "/"))),
+            folder_override: None,
+        },
+    ]
+}
+
+// Area 16, A20, A21, A25, B60, E7 (recount row 16-A20-03).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_16_b60_e7_16_a20_03_windows_non_canonical_verbatim_link_fails() {
+    install_log_capture();
+    let probe = spawn_rig("bug-742-r4-f2-probe", FileContentHook::counting()).await;
+    let project = probe.home.path.join("project");
+    fs::create_dir_all(&project).expect("create project folder");
+    for (index, case) in windows_non_canonical_verbatim_cases(&project)
+        .into_iter()
+        .enumerate()
+    {
+        assert_scripted_link_e7_refusal(
+            &format!("bug-742-r4-f2-run-{index}"),
+            &case.folder,
+            case.resolved,
+            case.folder_override,
+            None,
+        )
+        .await;
+    }
+    probe.shutdown().await;
 }
 
 #[cfg(windows)]

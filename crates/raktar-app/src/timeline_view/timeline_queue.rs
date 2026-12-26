@@ -40,6 +40,9 @@ impl TimelineView {
         if tail_grew && !change.first_load {
             self.model.note_tail_grew();
         }
+        if change.first_load {
+            self.clear_pending_anchor_gap();
+        }
         let (tail_changed, live_changed) = if change.rows_reset {
             let tail_changed = self.queue_tail.apply_update(tail);
             self.sync_rows_with_policy_and_place(false, previous, cx);
@@ -160,11 +163,7 @@ impl TimelineView {
             _ => {}
         }
         self.entry_count = new_entries;
-        if self.has_pending_anchor_gap() {
-            self.reanchor_pending_gap();
-        } else {
-            self.restore_or_follow(previous);
-        }
+        self.restore_place_or_reanchor_gap(previous);
         self.sync_bar_row_ids();
     }
 

@@ -43,8 +43,7 @@ priv fn usable_ipv4(value: Ipv4) -> Option<std.sys.Ipv4Addr> {
     if value.internal { return .None }
     let .Ok(ip) = try std.sys.Ipv4Addr.parse(value.address) else { return .None }
     let bits = ip.bits()
-    if (bits & MASK_8) == UNSPECIFIED || (bits & MASK_16) == LINK_LOCAL
-        || (bits & MASK_15) == BENCHMARK {
+    if (bits & MASK_16) == LINK_LOCAL || (bits & MASK_15) == BENCHMARK {
         return .None
     }
     if classify_v4(ip) is .LocalNetwork | .Vpn { return .Some(ip) }
@@ -73,8 +72,8 @@ pub fn shell_binding(saved: ExposureMode, interfaces: [Interface]) -> Binding {
 
 pub fn select_exposure(current: Binding, selected: ExposureMode, port: Port, interfaces: [Interface])
     -> ExposureChange fails { ExposureError } {
+    if selected == .Network && !has_network(interfaces) { fail .NoUsableAddress(port) }
     let relaunch = current.saved != selected || current.running != selected
     let enable = relaunch && selected == .Network
-    if enable && !has_network(interfaces) { fail .NoUsableAddress(port) }
     ExposureChange { saved: selected, relaunch, warn_plain_connection: enable }
 }

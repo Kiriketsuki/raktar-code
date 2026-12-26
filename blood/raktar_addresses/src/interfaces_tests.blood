@@ -103,7 +103,7 @@ test "18 B21 to B23 keep the first address class and preserve OS order" {
 test "18 B42 and B43 order loopback then one LAN then all tailnet addresses" {
     let named = adapter("Tailscale", ["100.64.0.9", "100.64.0.2"])
     let v6 = Interface { ipv6: ["fd7a:115c:a1e0::a"], ..adapter("eth0", ["100.70.0.9"]) }
-    let vpn = adapter("eth1", ["100.100.0.1", "169.254.3.3", "198.18.1.1", "0.0.0.1"])
+    let vpn = adapter("eth1", ["100.100.0.1", "169.254.3.3", "198.18.1.1"])
     let lan = adapter("eth2", ["192.168.7.4", "10.0.0.7"])
     let rows = reachable_addresses(.Network, 28173, [named, vpn, lan, v6])
     assert rows.len() == 5
@@ -117,6 +117,16 @@ test "18 B42 and B43 order loopback then one LAN then all tailnet addresses" {
     for i in 2..rows.len() {
         assert rows[i].class.label() == "tailnet"
     }
+}
+
+test "18 B43 selects 0.1.2.3 alone and before another usable address" {
+    let alone = reachable_addresses(.Network, 28173, [adapter("eth0", ["0.1.2.3"])])
+    assert alone.len() == 2
+    assert alone[1].class == .LocalNetwork
+    assert alone[1].address == "http://0.1.2.3:28173"
+    let ordered = reachable_addresses(.Network, 28173, [adapter("eth0", ["0.1.2.3", "10.0.0.8"])])
+    assert ordered.len() == 2
+    assert ordered[1].address == alone[1].address
 }
 
 test "18 B43 never offers a public or internal address" {

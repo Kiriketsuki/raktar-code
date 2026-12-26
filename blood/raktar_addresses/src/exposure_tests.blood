@@ -26,14 +26,26 @@ test "01 E15 and E16 only Slice 2 accepts the IPv4 wildcard" {
 }
 
 test "01 B41 and B53 distinguish usable addresses from reportable ones" {
-    for host in ["10.0.0.7", "172.16.0.1", "192.168.0.2", "100.64.0.9", "100.127.255.255"] {
+    for host in ["0.0.0.0", "0.1.2.3", "0.255.255.255", "10.0.0.7", "172.16.0.1", "192.168.0.2",
+                 "100.64.0.9", "100.127.255.255"] {
         assert usable_network_address(Ipv4 { address: host.clone() })
         assert !usable_network_address(Ipv4 { address: host.clone(), internal: true })
     }
-    for host in ["0.0.0.0", "0.1.2.3", "127.0.0.2", "169.254.3.3", "198.18.0.1", "198.19.255.255",
+    for host in ["1.0.0.0", "127.0.0.2", "169.254.3.3", "198.18.0.1", "198.19.255.255",
                  "198.51.100.20", "fd7a:115c:a1e0::1", "localhost", "192.168.0.256"] {
         assert !usable_network_address(Ipv4 { address: host.clone() })
     }
+}
+
+test "01 B36 and B40 allow Network mode with only a non-internal 0.1.2.3" {
+    let interfaces = [adapter("eth0", ["0.1.2.3"])]
+    let current = shell_binding(.Loopback, interfaces)
+    let change = select_exposure(current, .Network, 28173, interfaces)?
+    assert change.relaunch
+    assert change.saved == .Network
+    let next = shell_binding(change.saved, interfaces)
+    assert next.running == .Network
+    assert next.host == "0.0.0.0"
 }
 
 test "01 B36 to B42 preserve the saved mode on fallback until the next launch" {
@@ -78,4 +90,19 @@ test "01 E17 names the running port and preserves the current state" {
     assert change is .Err(.NoUsableAddress(28174))
     assert current.saved == .Loopback
     assert current.running == .Loopback
+}
+
+test "01 E17 and B45 check current addresses when selecting Network mode again" {
+    let interfaces = [adapter("eth0", ["192.168.0.9"])]
+    let current = shell_binding(.Network, interfaces)
+    let lost = try select_exposure(current, .Network, 28173, [])
+    assert lost is .Err(.NoUsableAddress(28173))
+    assert current.saved == .Network
+    assert current.running == .Network
+    assert current.host == "0.0.0.0"
+    let restored = select_exposure(current, .Network, 28173, interfaces)?
+    assert restored.saved == .Network
+    assert !restored.relaunch
+    assert !restored.warn_plain_connection
+    assert select_exposure(current, .Loopback, 28173, [])?.relaunch
 }

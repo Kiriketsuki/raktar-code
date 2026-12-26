@@ -1,0 +1,39 @@
+namespace raktar_sessions
+
+priv fn renew(
+    mut changes: Changes, now_seconds: i64, request: Credentials, scopes: Option<Vec<str>>, move fresh: FreshToken,
+) -> RemoteReply fails { raktar_wire.ErrorPayload } {
+    if scopes is .Some(_) {
+        fail raktar_wire.ErrorPayload {
+            tag: .InvalidRequest
+            message: "A renewal cannot change scopes."
+            details: raktar_wire.ErrorDetails { reason: .Some(raktar_wire.BAD_SCOPE) }
+        }
+    }
+    let .Some(compact) = request.proof else { fail unauthenticated(raktar_wire.INVALID_SESSION) }
+    let found = lookup_token(changes.state, now_seconds, request.session_token, true)?
+    let .Some(jkt) = changes.state.sessions[found.index].jkt else { fail unauthenticated(raktar_wire.INVALID_SESSION) }
+    let binding = raktar_crypto.ProofBinding.Renewal(jkt.clone())
+    let proof = verify(compact, "POST", request.url, .Some(.SessionRenewal), now_seconds, binding)?
+    spend_proof(mut changes.state, proof.jti, now_seconds)?
+    let end = deadline(now_seconds, SESSION_SECONDS)?
+    let token_end = deadline(now_seconds, REMOTE_TOKEN_SECONDS)?
+    let id = changes.state.sessions[found.index].access_session_id
+    let token = new_token(changes.state, id, fresh, token_end)?
+    reserve_updates(changes.state, 1)?
+    // Each earlier token keeps its own expiry and remains a renewal credential.
+    changes.state.tokens.push(move token)
+    changes.state.sessions[found.index].expires_at = end
+    let row = session_record(changes.state.sessions[found.index], "")
+    let reply = RemoteReply { session_token: fresh.value, scopes: row.scopes.clone(), token_expires_at: token_end }
+    emit(mut changes, .SessionChanged(row))
+    reply
+}
+
+pub fn session_renewal(
+    move state: AccessState, now_seconds: i64, request: Credentials, scopes: Option<Vec<str>>, move fresh: FreshToken,
+) -> Decision<RemoteReply> {
+    let changes = Changes { state }
+    let reply = try renew(mut changes, now_seconds, request, scopes, move fresh)
+    finish(move changes, move reply)
+}

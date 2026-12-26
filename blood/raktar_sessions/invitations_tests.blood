@@ -1,0 +1,103 @@
+namespace raktar_sessions
+
+test "an invitation uses the standard grant in order and stores only a digest" {
+    let local = desktop()?
+    let request = InvitationInput { label: .Some("  Test client  ") }
+    let offer = access_invitation_create(move local.state, NOW, desktop_call(), request, invitation_draw("offer", CODE))
+    let reply = offer.reply?
+    assert reply.invitation_id == "offer" && reply.invitation_code == CODE
+    assert reply.expires_at == NOW + 300 && reply.label == .Some("Test client")
+    assert offer.state.invitations.len() == 1 && offer.state.invitations[0].status is .Open
+    let saved = offer.state.invitations[0]
+    assert saved.digest == raktar_crypto.invitation_digest(CODE)?
+    assert saved.record.created_at == NOW && saved.record.expires_at == reply.expires_at
+    assert saved.record.scopes.len() == 7
+    for i in 0u64..7 { assert saved.record.scopes[i] == raktar_wire.STANDARD_GRANT_SCOPES[i] }
+    assert offer.updates.len() == 1 && offer.updates[0].change is .InvitationAdded(record) &&
+        record.label == reply.label && record.invitation_id == reply.invitation_id
+}
+
+test "invitation names take priority over the first missing grant" {
+    let start = remote()?
+    let token = start.reply?.session_token
+    start.state.sessions[1].scopes = [.StateRead, .SessionsManage]
+    let call = signed_request(token, 1, INVITE, "create")?
+    for names in [Vec.new<str>(), ["files-read", "files-read"], ["files-read", "bad"]] {
+        let input = InvitationInput { scopes: .Some(names.clone()) }
+        let result = access_invitation_create(start.state.clone(), NOW, call, input, invitation_draw("two", SECOND_CODE))
+        assert denied(result, .InvalidRequest, raktar_wire.BAD_SCOPE)
+        assert result.state.invitations.len() == 1 && result.updates.is_empty()
+    }
+    let draw = invitation_draw("two", SECOND_CODE)
+    let defaults = access_invitation_create(start.state.clone(), NOW, call, InvitationInput {}, draw.clone())
+    assert defaults.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.StateOperate)
+    let list = InvitationInput { scopes: .Some(["files-read", "sessions-read"]) }
+    let named = access_invitation_create(start.state.clone(), NOW, call, list, draw.clone())
+    assert named.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.FilesRead)
+    let allowed = InvitationInput { scopes: .Some(["state-read"]) }
+    let valid = access_invitation_create(move start.state, NOW, call, allowed, move draw)
+    assert valid.reply is .Ok(_) && valid.state.invitations[1].record.scopes.len() == 1
+}
+
+test "invitation creation spends the proof and requires manage scope before it checks the list" {
+    let started = remote()?
+    started.state.sessions[1].scopes = [.StateRead]
+    let request = signed_request(started.reply?.session_token, 1, INVITE, "create")?
+    let empty = InvitationInput { scopes: .Some([]) }
+    let draw = invitation_draw("two", SECOND_CODE)
+    let denied_create = access_invitation_create(move started.state, NOW, request, empty, draw.clone())
+    assert denied_create.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert denied_create.state.proofs.len() == 2 && denied_create.updates.is_empty()
+    let replay = access_invitation_create(move denied_create.state, NOW, request, empty, move draw)
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.invitations.len() == 1 && replay.updates.is_empty()
+}
+
+test "invalid invitation labels change no records" {
+    let local = desktop()?
+    for label in [" ", "a\u{200f}b", "a\nb", std.text.repeat("a", 257)] {
+        let input = InvitationInput { label: .Some(label.clone()) }
+        let result = access_invitation_create(local.state.clone(), NOW, desktop_call(), input, invitation_draw("offer", CODE))
+        assert result.reply is .Err(e) && e.tag is .InvalidRequest
+        assert result.state.invitations.is_empty() && result.updates.is_empty()
+    }
+}
+
+test "a revoke removes an open or expired invitation exactly once" {
+    let state = invited()?
+    for now in [NOW, NOW + 300] {
+        let unknown = access_invitation_revoke(state.clone(), now, desktop_call(), "unknown")
+        assert !unknown.reply?.revoked && unknown.updates.is_empty()
+        let revoked = access_invitation_revoke(move unknown.state, now, desktop_call(), "offer")
+        assert revoked.reply?.revoked && revoked.state.invitations[0].status is .Revoked
+        assert revoked.updates.len() == 1 && revoked.updates[0].change is .InvitationRemoved(id) && id == "offer"
+        let next = access_invitation_revoke(move revoked.state, now, desktop_call(), "offer")
+        assert !next.reply?.revoked && next.updates.is_empty()
+        let request = start_request(CODE, 1, "start")?
+        let refused = remote_session_start(move next.state, now, request, session_draw("remote"))
+        assert denied(refused, .Unauthenticated, raktar_wire.INVALID_INVITATION)
+        assert refused.state.proofs.is_empty()
+    }
+}
+
+test "revoking a spent code has no effect on its session" {
+    let started = remote()?
+    let result = access_invitation_revoke(move started.state, NOW, desktop_call(), "offer-remote")
+    assert !result.reply?.revoked && result.updates.is_empty() && result.close_sessions.is_empty()
+    assert result.state.sessions[1].status is .Active && result.state.invitations[0].status is .Spent
+}
+
+test "access management requires manage scope even for an unknown target" {
+    let state = invited()?
+    state.sessions[0].scopes = [.SessionsRead]
+    let call = desktop_call()
+    let create = invitation(state.clone(), "two", SECOND_CODE)
+    let invite = access_invitation_revoke(state.clone(), NOW, call, "unknown")
+    let session = access_session_revoke(state.clone(), NOW, call, "unknown")
+    let others = other_access_sessions_revoke(move state, NOW, call)
+    assert create.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert invite.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert session.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert others.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert others.state.invitations[0].status is .Open && others.updates.is_empty()
+}

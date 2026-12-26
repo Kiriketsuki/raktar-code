@@ -1,0 +1,82 @@
+namespace raktar_addresses
+
+test "14 B172 recognizes loopback before single names and local ranges" {
+    for host in ["localhost", "LocalHost...", "127.0.0.0", "127.255.255.255", "::1", "[::1]", "0:0:0:0:0:0:0:1"] {
+        assert classify_host(host) == .Loopback
+    }
+    assert classify_host("server.localhost") == .LocalNetwork
+    assert classify_host("localhost.example") == .Public
+}
+
+test "14 B172 gives the tailnet prefix priority over unique local IPv6" {
+    for host in ["a.TS.NET.", "b.a.ts.net", "fd7a:115c:a1e0::", "[FD7A:115C:A1E0:0:0:0:0:1]",
+                 "fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff"] {
+        assert classify_host(host) == .Tailnet
+    }
+    assert classify_host("fd7a:115c:a1df::1") == .LocalNetwork
+    assert classify_host("fd7a:115c:a1e1::1") == .LocalNetwork
+    assert classify_host("ts.net") == .Public
+    assert classify_host("host.ts.net.example") == .Public
+}
+
+test "14 B172 checks both boundaries of the VPN range" {
+    assert classify_host("100.63.255.255") == .Public
+    assert classify_host("100.64.0.0") == .Vpn
+    assert classify_host("100.127.255.255") == .Vpn
+    assert classify_host("100.128.0.0") == .Public
+}
+
+test "14 B172 recognizes each local IPv4 block" {
+    for host in ["0.0.0.0", "0.255.255.255", "10.0.0.0", "10.255.255.255", "169.254.0.0",
+                 "169.254.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255",
+                 "198.18.0.0", "198.19.255.255"] {
+        assert classify_host(host) == .LocalNetwork
+    }
+    for host in ["1.0.0.0", "11.0.0.0", "169.253.255.255", "169.255.0.0", "172.15.255.255",
+                 "172.32.0.0", "192.169.0.0", "198.17.255.255", "198.20.0.0", "198.51.100.20"] {
+        assert classify_host(host) == .Public
+    }
+}
+
+test "14 B172 checks local IPv6 prefix lengths and the unspecified address" {
+    for host in ["::", "[0:0:0:0:0:0:0:0]", "fc00::", "fdff::123", "fe80::", "febf:ffff::ffff"] {
+        assert classify_host(host) == .LocalNetwork
+    }
+    for host in ["::2", "fbff::1", "fe00::", "fe7f::1", "fec0::", "[2001:db8::1]", "::192.168.1.1"] {
+        assert classify_host(host) == .Public
+    }
+}
+
+test "14 B172 maps private IPv4 to local network even for loopback and VPN" {
+    for host in ["::ffff:127.0.0.1", "[::FFFF:7f00:1]", "::FFFF:100.64.0.9", "0:0:0:0:0:ffff:647f:ffff",
+                 "::ffff:0:0", "[::ffff:a00:1]", "::ffff:169.254.3.3", "::ffff:ac1f:ffff",
+                 "::ffff:192.168.1.1", "::ffff:c613:1"] {
+        assert classify_host(host) == .LocalNetwork
+    }
+    for host in ["::ffff:198.51.100.20", "::ffff:c633:6414", "::ffff:6480:0", "1::ffff:7f00:1"] {
+        assert classify_host(host) == .Public
+    }
+}
+
+test "14 B172 checks complete local name suffixes" {
+    for host in ["machine", "HOME.ARPA.", "a.home.arpa", "a.b.local", "a.LAN...", "a.localhost"] {
+        assert classify_host(host) == .LocalNetwork
+    }
+    for host in ["a.example", "a.local.example", "examplehome.arpa", "host.notlan", "host:port"] {
+        assert classify_host(host) == .Public
+    }
+}
+
+test "malformed numeric hosts and empty names fail closed" {
+    for host in ["", ".", "[]", "[localhost]", "[127.0.0.1]", "::1]", "[::1", ":::1", "1::2::3",
+                 "fd7a:115c:a1e0::xyz", "::ffff:127.0.0.256", "10.1.2.256", "127.0.01.1", "a b"] {
+        assert classify_host(host) == .Public
+    }
+}
+
+test "14 B172 only the tailnet report overrides the host" {
+    assert classify_reported_host("100.101.102.103", .Tailnet) == .Tailnet
+    assert classify_reported_host("100.101.102.103", .LocalNetwork) == .Vpn
+    assert classify_reported_host("host.ts.net", .LocalNetwork) == .Tailnet
+    assert classify_reported_host("198.51.100.20", .LocalNetwork) == .Public
+}

@@ -1,0 +1,204 @@
+namespace raktar_wire
+
+test "stream names determine scope and marker support" {
+    let streams = [StreamName.Catalog, .Thread, .Environment, .Access]
+    let names = ["catalog", "thread", "environment", "access"]
+    for i in 0u64..names.len() {
+        let stream = StreamName.parse(names[i])?
+        assert stream == streams[i]
+        assert std.json.encode(stream) == std.json.encode(names[i])
+        assert stream.supports_marker() == (i < 2)
+        if stream is .Access { assert stream.required_scope() is .SessionsRead }
+        else { assert stream.required_scope() is .StateRead }
+    }
+    assert (try StreamName.parse("future")) is .Err(e) && e.tag is .InvalidRequest
+}
+
+test "thread subscribe round trip validates ID and reads both flags" {
+    let wire = r#"{"thread_id":" t ","cursor":100,"stream_text":true,"wait_for_marker":true,"extra":{}}"#
+    let sub = SubscribePayload.decode(.Thread, wire)?
+    assert sub.thread_id == .Some("t") && sub.stream_text && sub.wait_for_marker
+    assert sub.cursor is .Some(cursor) && cursor.sequence == 100
+    let encoded = sub.encode(.Thread)?
+    assert !encoded.contains("extra") && encoded.contains(r#""cursor":100"#)
+    let again = SubscribePayload.decode(.Thread, encoded)?
+    assert again.thread_id == .Some("t") && again.stream_text && again.wait_for_marker
+}
+
+test "absent subscription flags default to false" {
+    for stream in [StreamName.Access, .Environment, .Catalog] {
+        let sub = SubscribePayload.decode(stream, "{}")?
+        assert sub.thread_id is .None && sub.cursor is .None
+        assert !sub.stream_text && !sub.wait_for_marker
+        assert sub.encode(stream)? == "{}"
+    }
+    let plain = SubscribePayload.decode(.Thread, r#"{"thread_id":"t"}"#)?
+    assert !plain.wait_for_marker && !plain.stream_text
+}
+
+test "thread subscription IDs cannot be absent blank or oversized" {
+    let long = std.json.encode("𐐷".repeat(129))
+    for bad in ["{}", r#"{"thread_id":" "}"#, r#"{"thread_id":null}"#, "{\"thread_id\":$long}"] {
+        assert (try SubscribePayload.decode(.Thread, bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+    let sub = SubscribePayload { thread_id: .Some(" ") }
+    assert (try sub.encode(.Thread)) is .Err(_)
+}
+
+test "subscription fields cannot change the stream contract" {
+    for stream in [StreamName.Environment, .Access] {
+        assert (try SubscribePayload.decode(stream, r#"{"cursor":0}"#)) is .Err(_)
+        assert (try SubscribePayload.decode(stream, r#"{"wait_for_marker":true}"#)) is .Err(_)
+    }
+    assert (try SubscribePayload.decode(.Catalog, r#"{"thread_id":"t"}"#)) is .Err(_)
+    assert (try SubscribePayload.decode(.Catalog, r#"{"stream_text":true}"#)) is .Err(_)
+    assert (try SubscribePayload.decode(.Catalog, r#"{"wait_for_marker":1}"#)) is .Err(_)
+    assert (try SubscribePayload.decode(.Catalog, r#"{"stream_text":null}"#)) is .Err(_)
+    let bad = SubscribePayload { cursor: .Some(Cursor { sequence: 0 }) }
+    assert (try bad.encode(.Access)) is .Err(_)
+}
+
+test "malformed resume cursors never become empty subscriptions" {
+    for value in ["-1", "0.1", "1e3", "18446744073709551616", "null", "true", r#""1""#] {
+        let text = "{\"cursor\":$value}"
+        assert (try SubscribePayload.decode(.Catalog, text)) is .Err(e) &&
+            e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+    }
+}
+
+test "only catalog replay markers have a cursor" {
+    let end = Cursor { sequence: 45 }
+    let marker = completion_marker(.Catalog, true, .Some(end)) ?? MarkerPayload {}
+    let wire = marker.encode(.Catalog)?
+    assert wire == r#"{"cursor":45}"#
+    assert MarkerPayload.decode(.Catalog, wire)?.cursor == .Some(end)
+    assert (try MarkerPayload.decode(.Thread, wire)) is .Err(_)
+    assert (try marker.encode(.Thread)) is .Err(_)
+    let bare = MarkerPayload {}
+    assert bare.encode(.Thread)? == "{}"
+    assert completion_marker(.Thread, true, .Some(end)) is .Some(m) && m.cursor is .None
+    assert completion_marker(.Catalog, true, .None) is .Some(m) && m.cursor is .None
+    assert completion_marker(.Thread, false, .None) is .None
+    for stream in [StreamName.Access, .Environment] {
+        assert completion_marker(stream, true, .Some(end)) is .None
+        assert (try MarkerPayload.decode(stream, "{}")) is .Err(_)
+        assert (try bare.encode(stream)) is .Err(_)
+    }
+}
+
+test "text chunk uses a UTF-16 offset and optional update fields" {
+    let chunk = TextChunk {
+        target_kind: .ActivityItem, target_id: "row", offset: utf16_units("a𐐷"),
+        chunk: "水", recorded_at: "2026-01-01T00:00:00Z", is_final: .Some(false),
+        updated_at: .Some("2026-01-01T00:01:00Z")
+    }
+    let update = TextUpdate { cursor: Cursor { sequence: 7 }, text_chunk: chunk }
+    let wire = update.encode()?
+    assert wire.contains(r#""target_kind":"activity_item""#)
+    assert wire.contains(r#""final":false"#) && !wire.contains("pair_updated_at")
+    let again = TextUpdate.decode(wire)?
+    assert again.cursor.sequence == 7 && again.text_chunk.offset == 3
+    assert again.text_chunk.chunk == "水" && again.text_chunk.target_id == "row"
+    assert again.text_chunk.is_final == .Some(false)
+    assert again.text_chunk.updated_at == .Some("2026-01-01T00:01:00Z")
+}
+
+test "text updates validate the target and offset" {
+    let wire = r#"{"cursor":7,"text_chunk":{"target_kind":"plan","target_id":"t","offset":0,"chunk":"x","recorded_at":"2026-01-01T00:00:00Z"}}"#
+    assert TextUpdate.decode(wire)?.text_chunk.target_kind is .Plan
+    assert (try TextUpdate.decode(wire.replace("plan", "unknown"))) is .Err(_)
+    assert (try TextUpdate.decode(wire.replace(r#""plan""#, r#"{"plan":{}}"#))) is .Err(_)
+    assert (try TextUpdate.decode(wire.replace(r#""t""#, r#"" ""#))) is .Err(_)
+    assert (try TextUpdate.decode(wire.replace("offset\":0", "offset\":-1"))) is .Err(_)
+}
+
+test "text updates trim target IDs before encoding" {
+    let chunk = TextChunk {
+        target_kind: .Message, target_id: " t ", offset: 0, chunk: "new",
+        recorded_at: "2026-01-01T00:00:00Z", pair_updated_at: .Some("2026-01-01T00:01:00Z")
+    }
+    let update = TextUpdate { cursor: Cursor { sequence: 1 }, text_chunk: chunk }
+    let wire = update.encode()?
+    assert wire.contains(r#""target_id":"t""#)
+    assert TextUpdate.decode(wire)?.text_chunk.pair_updated_at == .Some("2026-01-01T00:01:00Z")
+}
+
+priv const CHUNK_START: str = r#"{"cursor":8,"text_chunk":{"target_kind":"message","target_id":"t","offset":0,"chunk":"a""#
+priv const RECORD_TIME: str = "2026-01-01T00:00:00Z"
+
+test "text updates exclude events but allow extensions" {
+    let wire = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\",\"future\":true},\"extra\":{}}"
+    assert TextUpdate.decode(wire)?.text_chunk.chunk == "a"
+    for event in ["{}", "null", r#"{"type":"change"}"#] {
+        let mixed = wire.replace("\"extra\":{}", "\"event\":$event")
+        assert (try TextUpdate.decode(mixed)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "present text chunk extras require their declared types" {
+    let start = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\""
+    for field in ["final", "updated_at", "pair_updated_at"] {
+        for value in ["null", "0", "[]", "{}"] {
+            let wire = "$start,\"$field\":$value}}"
+            assert (try TextUpdate.decode(wire)) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+    assert (try TextUpdate.decode("$start,\"final\":\"false\"}}")) is .Err(_)
+    assert (try TextUpdate.decode("$start,\"updated_at\":false}}")) is .Err(_)
+    assert (try TextUpdate.decode("$start,\"pair_updated_at\":true}}")) is .Err(_)
+    assert TextUpdate.decode("$start,\"final\":true}}")?.text_chunk.is_final == .Some(true)
+}
+
+test "text update decoding rejects blank timestamps" {
+    for blank in [r#""""#, r#""   ""#, r#""\t\n\uFEFF""#] {
+        let empty_time = "$CHUNK_START,\"recorded_at\":$blank}}"
+        assert (try TextUpdate.decode(empty_time)) is .Err(e) && e.tag is .InvalidRequest
+        for field in ["updated_at", "pair_updated_at"] {
+            let wire = "$CHUNK_START,\"recorded_at\":\"$RECORD_TIME\",\"$field\":$blank}}"
+            assert (try TextUpdate.decode(wire)) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+}
+
+test "text update encoding rejects blank timestamps" {
+    let valid = TextChunk {
+        target_kind: .Plan, target_id: "t", offset: 0, chunk: "a", recorded_at: RECORD_TIME
+    }
+    for blank in ["", " \t", std.text.from_scalar(0xfeff)] {
+        for chunk in [
+            TextChunk { recorded_at: blank.clone(), ..valid.clone() },
+            TextChunk { updated_at: .Some(blank.clone()), ..valid.clone() },
+            TextChunk { pair_updated_at: .Some(blank.clone()), ..valid.clone() }
+        ] {
+            let update = TextUpdate { cursor: Cursor { sequence: 8 }, text_chunk: chunk.clone() }
+            assert (try update.encode()) is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+}
+
+test "catalog access and environment values have stable names" {
+    assert std.json.encode(CatalogLocation.Active) == r#""active""#
+    assert std.json.encode(CatalogLocation.Retired) == r#""retired""#
+    assert std.json.encode(CatalogLocation.Archived) == r#""archived""#
+    assert std.json.encode(AccessUpdateKind.Invitation) == r#""invitation""#
+    assert std.json.encode(AccessUpdateKind.Session) == r#""session""#
+    assert std.json.encode(AccessUpdateType.Added) == r#""added""#
+    assert std.json.encode(AccessUpdateType.Changed) == r#""changed""#
+    assert std.json.encode(AccessUpdateType.Removed) == r#""removed""#
+    let parts = [EnvironmentUpdatePart.EnvironmentProfile, .ServerSettings, .KeyboardBindings,
+                 .ProviderRecords, .LocalAgentSettings, .StartupReport, .ReportedAddresses]
+    let names = ["environment-profile", "server-settings", "keyboard-bindings", "provider-records",
+                 "local-agent-settings", "startup-report", "reported-addresses"]
+    for i in 0u64..parts.len() { assert std.json.encode(parts[i]) == std.json.encode(names[i]) }
+}
+
+test "device kind defaults only when omitted" {
+    assert DeviceKind.parse(.None)? is .Unknown
+    for name in ["desktop", "mobile", "tablet", "bot", "unknown"] {
+        let kind = DeviceKind.parse(.Some(name.clone()))?
+        assert std.json.encode(kind) == std.json.encode(name)
+    }
+    for bad in ["watch", "", "Desktop", " desktop "] {
+        assert (try DeviceKind.parse(.Some(bad.clone()))) is .Err(e) && e.tag is .InvalidRequest
+    }
+}

@@ -1,0 +1,33 @@
+namespace raktar_wire
+
+priv const STRICT_JSON: std.json.ParseOptions = std.json.ParseOptions { surrogates: .Reject }
+
+priv fn strict_document(bytes: [u8]) -> std.json.Doc fails { ErrorPayload } {
+    try { std.json.Doc.parse_bytes_with(bytes, STRICT_JSON)? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+}
+
+priv fn decode_document<T: std.Json>(doc: std.json.Doc) -> T fails { ErrorPayload } {
+    try { doc.decode<T>()? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+}
+
+priv fn decode_record<T: std.Json>(bytes: [u8]) -> T fails { ErrorPayload } {
+    // A large snapshot needs no node table for the domain records inside it.
+    let reader = std.json.Pull.with_surrogates(bytes, STRICT_JSON.surrogates)
+    let value = try { reader.decode<T>()? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+    if !reader.at_end() { fail invalid_request() }
+    value
+}
+
+priv fn check_encoded_json(bytes: [u8]) fails { ErrorPayload } {
+    let reader = std.json.Pull.with_surrogates(bytes, STRICT_JSON.surrogates)
+    try { reader.skip_value()? } catch {
+        std.json.Bad { .. } => fail invalid_request()
+    }
+    if !reader.at_end() { fail invalid_request() }
+}

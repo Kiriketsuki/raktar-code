@@ -61,7 +61,7 @@ jobs:
           sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
           base=https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION
           install_dir="$RUNNER_TEMP/blood"
-          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux"
+          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux" "$RUNNER_TEMP/blood-cache-linux"
           curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
           echo "$sha256  $install_dir/$archive" | sha256sum -c -
           tar -xzf "$install_dir/$archive" -C "$install_dir"
@@ -89,8 +89,8 @@ jobs:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests and 52 fake agent tests.
-          expected_tests=76
+          # Linux runs 22 capture tests, two group signal tests, 44 address tests, 80 wire tests and 52 fake agent tests.
+          expected_tests=200
           args=()
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             expected_tests=1
@@ -206,9 +206,10 @@ jobs:
             if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
           }
           $db = Join-Path $env:RUNNER_TEMP 'blood-db-windows'
-          New-Item -ItemType Directory -Path $db | Out-Null
+          $cache = Join-Path $env:RUNNER_TEMP 'blood-cache-windows'
+          New-Item -ItemType Directory -Path $db, $cache | Out-Null
           "BLOOD_DB=$db" >> $env:GITHUB_ENV
-          "BLOOD_CACHE_DIR=$env:RUNNER_TEMP\blood-cache-windows" >> $env:GITHUB_ENV
+          "BLOOD_CACHE_DIR=$cache" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
@@ -224,7 +225,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint
-      - name: Run Windows host and portable tests
+      - name: Run Windows package tests
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
@@ -241,6 +242,8 @@ jobs:
           }
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
+          Test-BloodPackage raktar_addresses 44
+          Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_fake_agent 52
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood

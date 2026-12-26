@@ -1,0 +1,48 @@
+namespace raktar_wire
+
+test "stream cursors preserve zero and the entire u64 range" {
+    for sequence in [0u64, 1, 9_007_199_254_740_993, 18_446_744_073_709_551_615] {
+        let cursor = Cursor { sequence }
+        assert cursor.encode() == "$sequence"
+        assert Cursor.decode(cursor.encode())? == cursor
+    }
+}
+
+test "stream cursor rejects signs padding rounding and overflow" {
+    for bad in ["", " 1", "1 ", "-0", "-2", "01", "+2", "1.0", "1e2", "1a", "1_2",
+                "18446744073709551616", "null", r#""42""#] {
+        assert (try Cursor.decode(bad)) is .Err(e) && e.tag is .InvalidRequest &&
+            e.details.reason == .Some(INVALID_CURSOR)
+    }
+}
+
+test "history cursor binds the position to the original thread" {
+    let cursor = HistoryCursor { thread_id: "a:b/水", before: 9_007_199_254_740_993 }
+    let text = cursor.encode()?
+    assert !text.contains("=") && !text.contains("/") && !text.contains("+")
+    assert !text.contains(cursor.thread_id)
+    let again = HistoryCursor.decode(text, cursor.thread_id)?
+    assert again.thread_id == cursor.thread_id && again.before == cursor.before
+    assert (try HistoryCursor.decode(text, "other")) is .Err(e) &&
+        e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+}
+
+test "history token has no ID length limit" {
+    let id = "水".repeat(256)
+    let token = HistoryCursor { thread_id: id.clone(), before: 0 }.encode()?
+    assert token.len() > MAX_ID_UTF16_UNITS
+    assert HistoryCursor.decode(token, id)?.before == 0
+    let bad = HistoryCursor { thread_id: " ", before: 7 }
+    assert (try bad.encode()) is .Err(e) && e.details.reason == .Some(INVALID_CURSOR)
+}
+
+test "reject malformed noncanonical and wrong version history tokens" {
+    let cursor = HistoryCursor { thread_id: "t", before: 7 }
+    let token = cursor.encode()?
+    let wrong = std.enc.base64_str(r#"{"version":2,"thread_id":"t","before":7}"#, .UrlNoPad)
+    let negative = std.enc.base64_str(r#"{"version":1,"thread_id":"t","before":-1}"#, .UrlNoPad)
+    for bad in ["", "7", "%%%", "A", "_w", "e30", "$token=", " $token", "$token!", wrong, negative] {
+        assert (try HistoryCursor.decode(bad, "t")) is .Err(e) &&
+            e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+    }
+}

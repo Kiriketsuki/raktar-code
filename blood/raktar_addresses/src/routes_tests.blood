@@ -1,0 +1,70 @@
+namespace raktar_addresses
+
+test "14 B96 to B101 check every origin and destination class" {
+    let classes = [RouteClass.Loopback, RouteClass.Tailnet, RouteClass.Vpn, RouteClass.LocalNetwork, RouteClass.Public]
+    for source in classes {
+        for target in classes {
+            let plain = Route { scheme: .Http, class: source }
+            let secure = Route { scheme: .Https, class: source }
+            let destination = Route { scheme: .Http, class: target }
+            let encrypted = Route { scheme: .Https, class: target }
+            assert route_may_carry_token(plain, destination, true)
+            assert route_may_carry_token(secure, destination, true)
+            assert route_may_carry_token(plain, encrypted, false)
+            assert route_may_carry_token(secure, encrypted, false)
+            let shareable = source == .LocalNetwork || source == .Public
+            let private = target == .Loopback || target == .LocalNetwork || target == .Vpn
+            let permitted = target == .Tailnet || (shareable && private)
+            assert route_may_carry_token(plain, destination, false) == permitted
+            assert route_may_carry_token(secure, destination, false) == (target == .Tailnet)
+        }
+    }
+}
+
+test "18 B32 to B38 warn for plain invitation addresses outside loopback and tailnet" {
+    for host in ["localhost", "[::1]", "127.0.0.1", "host.ts.net", "[fd7a:115c:a1e0::2]"] {
+        let address = parse_environment_address("http://$host")?
+        assert !needs_plain_connection_warning(address.route())
+    }
+    for host in ["host.lan", "192.168.7.4", "100.64.0.9", "198.51.100.20", "host.example"] {
+        let plain = parse_environment_address("http://$host")?
+        let secure = parse_environment_address("https://$host")?
+        assert needs_plain_connection_warning(plain.route())
+        assert !needs_plain_connection_warning(secure.route())
+    }
+    let vpn = parse_environment_address("http://100.64.0.9:80/")?
+    assert !needs_plain_connection_warning(vpn.reported_route(.Tailnet))
+    assert needs_plain_connection_warning(vpn.reported_route(.LocalNetwork))
+}
+
+test "18 B83 and B84 keep only scheme host and port" {
+    assert parse_environment_address("Host.Example:28173/path?x=1#abc")?.base() == "https://host.example:28173"
+    assert parse_environment_address("ws://host.lan/p")?.base() == "http://host.lan"
+    assert parse_environment_address("WSS://HOST.LAN:8443/?x")?.base() == "https://host.lan:8443"
+    assert parse_environment_address("Http://LOCALHOST:80/")?.base() == "http://localhost:80"
+    assert parse_environment_address("https://[FD7A:115C:A1E0::1]:443")?.base() == "https://[fd7a:115c:a1e0::1]:443"
+    assert parse_environment_address("[::1]:28173")?.base() == "https://[::1]:28173"
+    assert parse_environment_address("host.lan/path?next=http://other")?.base() == "https://host.lan"
+    assert parse_environment_address("  machine  ")?.base() == "https://machine"
+}
+
+test "18 E1 rejects invalid authorities schemes addresses and ports" {
+    for input in ["", "  ", "https://", "http:///path", "/join", "ws:/host", "ftp://host", "file:///a",
+                  "http://me@host", "a:b@host", "https://@host", "http://host:", "host:0", "host:65536",
+                  "host:abc", "a b", "host..lan", "http://.", "http://127.1", "https://10.0.0.256",
+                  "http://[127.0.0.1]", "http://[::1", "http://[::1]extra", "http://[::xyz]", "http://::1"] {
+        let invalid = try parse_environment_address(input)
+        assert invalid is .Err(.InvalidAddress)
+    }
+}
+
+test "18 B93 compares normalized routes with scheme and effective port" {
+    assert same_route("HTTP://Host.Local:80/", "http://host.local")?
+    assert same_route("wss://[::1]:443", "https://[::1]/")?
+    assert same_route("https://EXAMPLE.org:28173", "example.org:28173/")?
+    assert !same_route("http://host.local", "https://host.local")?
+    assert !same_route("https://host.local:80", "https://host.local")?
+    assert !same_route("https://a.lan", "https://b.lan")?
+    let invalid = try same_route("", "")
+    assert invalid is .Err(.InvalidAddress)
+}

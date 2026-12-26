@@ -1,0 +1,187 @@
+namespace raktar_wire
+
+priv const SMALL_FRAME_BYTES: u64 = 144
+
+priv fn sample_snapshot(text: str) -> Envelope {
+    let value = std.json.encode(text)
+    Envelope { kind: .Snapshot, id: .Some("s"), name: "catalog", payload: "{\"text\":$value}" }
+}
+
+priv fn sized_snapshot(size: u64) -> Envelope fails { ErrorPayload } {
+    let header = encode_envelope(sample_snapshot(""), .SocketFrame)?
+    assert size >= header.len()
+    sample_snapshot("x".repeat(size - header.len()))
+}
+
+test "an exact size snapshot stays one ordinary frame" {
+    let snapshot = sized_snapshot(SMALL_FRAME_BYTES)?
+    let frames = SnapshotFrames.with_limit(snapshot, "one", SMALL_FRAME_BYTES)?
+    assert frames.count() == 1
+    let text = frames.frame(0)?
+    assert text == encode_envelope(snapshot, .SocketFrame)?
+    assert text.len() == SMALL_FRAME_BYTES
+    let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert receiver.accept(text)? is .Some(whole) && whole.payload == snapshot.payload
+    receiver.check_complete()?
+    assert (try frames.frame(1)) is .Err(_)
+    assert (try receiver.accept(text)) is .Err(_)
+}
+
+test "split snapshots account for metadata escapes and UTF-8 boundaries" {
+    let id = "quoted\"水"
+    let snapshot_id = "part\"𐐷"
+    let source = sample_snapshot("水𐐷\"\n".repeat(200))
+    let snapshot = Envelope { id: .Some(id.clone()), ..source }
+    let frames = SnapshotFrames.with_limit(snapshot, snapshot_id, SMALL_FRAME_BYTES)?
+    assert frames.count() > 10
+    let receiver = SnapshotAssembler.with_limit(id, SMALL_FRAME_BYTES)?
+    for i in 0u64..frames.count() {
+        let text = frames.frame(i)?
+        assert text.len() <= SMALL_FRAME_BYTES
+        let part = std.json.Value.parse(text)?
+        assert part.get("index")?.as_u64() == .Some(i)
+        assert part.get("count")?.as_u64() == .Some(frames.count())
+        assert part.get("id")?.as_str() == .Some(id.clone())
+        assert part.get("snapshot_id")?.as_str() == .Some(snapshot_id.clone())
+        let result = receiver.accept(text)?
+        if i + 1 < frames.count() { assert result is .None }
+        else { assert result is .Some(whole) && whole.payload == snapshot.payload && whole.id == snapshot.id }
+    }
+    receiver.check_complete()?
+}
+
+test "a snapshot one byte over eight MiB round trips" {
+    let snapshot = sized_snapshot(MAX_SOCKET_FRAME_BYTES + 1)?
+    assert (try encode_envelope(snapshot, .SocketFrame)) is .Err(e) && e.tag is .PayloadTooLarge
+    let frames = SnapshotFrames.new(snapshot, "large")?
+    assert frames.count() == 2
+    let receiver = SnapshotAssembler.new("s")?
+    let first = frames.frame(0)?
+    assert first.len() <= MAX_SOCKET_FRAME_BYTES && receiver.accept(first)? is .None
+    let last = frames.frame(1)?
+    assert last.len() <= MAX_SOCKET_FRAME_BYTES
+    assert receiver.accept(last)? is .Some(whole) && whole.payload == snapshot.payload
+    receiver.check_complete()?
+}
+
+test "snapshot frames refuse a wrong kind empty ID or impossible limit" {
+    let snapshot = sample_snapshot("x".repeat(200))
+    let wrong = Envelope { kind: .Update, ..snapshot.clone() }
+    assert (try SnapshotFrames.new(wrong, "one")) is .Err(_)
+    let empty = Envelope { id: .None, ..snapshot.clone() }
+    assert (try SnapshotFrames.new(empty, "one")) is .Err(_)
+    assert (try SnapshotFrames.with_limit(snapshot, "one", 10)) is .Err(_)
+    assert (try SnapshotFrames.with_limit(snapshot, "one", MAX_SOCKET_FRAME_BYTES + 1)) is .Err(_)
+    assert (try SnapshotAssembler.with_limit("s", 0)) is .Err(_)
+    assert (try SnapshotAssembler.new(" ")) is .Err(_)
+}
+
+test "out of order missing and repeated snapshot parts fail" {
+    let frames = SnapshotFrames.with_limit(sample_snapshot("x".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert (try receiver.accept(frames.frame(1)?)) is .Err(_)
+    let another = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert another.accept(frames.frame(0)?)? is .None
+    assert (try another.check_complete()) is .Err(_)
+    assert (try another.accept(frames.frame(0)?)) is .Err(_)
+    let missing = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert missing.accept(frames.frame(0)?)? is .None
+    assert (try missing.accept(frames.frame(2)?)) is .Err(_)
+    assert (try frames.frame(frames.count())) is .Err(_)
+}
+
+test "reject bad part metadata and data" {
+    let frames = SnapshotFrames.with_limit(sample_snapshot("x".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let first = frames.frame(0)?
+    let part = std.json.decode<SnapshotPart>(first)?
+    let count = part.count
+    for bad in [
+        first.replace("\"count\":$count", "\"count\":0"),
+        first.replace("\"count\":$count", "\"count\":1"),
+        first.replace("\"index\":0", "\"index\":$count"),
+        first.replace("\"id\":\"s\"", "\"id\":\"a\""),
+        first.replace("\"version\":1", "\"version\":2"),
+        first.replace(part.data, "%"),
+        first.replace(part.data, "")
+    ] {
+        let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+        assert (try receiver.accept(bad)) is .Err(_)
+    }
+    let too_large = "x".repeat(SMALL_FRAME_BYTES + 1)
+    let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert (try receiver.accept(too_large)) is .Err(e) && e.tag is .PayloadTooLarge
+}
+
+test "part count and subscription cannot change in flight" {
+    let frames = SnapshotFrames.with_limit(sample_snapshot("x".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let count = frames.count()
+    let altered = count + 1
+    let second = frames.frame(1)?
+    for bad in [
+        second.replace("\"count\":$count", "\"count\":$altered"),
+        second.replace("\"id\":\"s\"", "\"id\":\"b\""),
+        encode_envelope(sample_snapshot(""), .SocketFrame)?
+    ] {
+        let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+        assert receiver.accept(frames.frame(0)?)? is .None
+        assert (try receiver.accept(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "the inner snapshot must match the ID on every part" {
+    let frames = SnapshotFrames.with_limit(sample_snapshot("x".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let receiver = SnapshotAssembler.with_limit("b", SMALL_FRAME_BYTES)?
+    for i in 0u64..frames.count() {
+        let text = frames.frame(i)?.replace("\"id\":\"s\"", "\"id\":\"b\"")
+        if i + 1 < frames.count() { assert receiver.accept(text)? is .None }
+        else { assert (try receiver.accept(text)) is .Err(e) && e.tag is .InvalidRequest }
+    }
+    assert (try receiver.check_complete()) is .Err(_)
+}
+
+test "two snapshots on one subscription cannot exchange parts" {
+    let a = SnapshotFrames.with_limit(sample_snapshot("a".repeat(400)), "first", SMALL_FRAME_BYTES)?
+    let b = SnapshotFrames.with_limit(sample_snapshot("b".repeat(400)), "other", SMALL_FRAME_BYTES)?
+    assert a.count() == b.count() && a.count() > 2
+    let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    assert receiver.accept(a.frame(0)?)? is .None
+    assert (try receiver.accept(b.frame(1)?)) is .Err(e) && e.tag is .InvalidRequest
+    assert (try receiver.accept(a.frame(1)?)) is .Err(_)
+    assert (try receiver.check_complete()) is .Err(_)
+}
+
+test "split frames require valid snapshot IDs" {
+    let snapshot = sample_snapshot("z".repeat(400))
+    for invalid in ["", " ", "a".repeat(MAX_ID_UTF16_UNITS + 1)] {
+        assert (try SnapshotFrames.with_limit(snapshot, invalid, SMALL_FRAME_BYTES)) is .Err(e) &&
+            e.tag is .InvalidRequest
+    }
+    let frames = SnapshotFrames.with_limit(snapshot, "one", SMALL_FRAME_BYTES)?
+    let first = frames.frame(0)?
+    let key = r#""snapshot_id":"one""#
+    assert first.contains(key)
+    for bad in [
+        first.replace("$key,", ""),
+        first.replace(key, r#""snapshot_id":null"#),
+        first.replace(key, r#""snapshot_id":"""#),
+        first.replace(key, r#""snapshot_id":" ""#)
+    ] {
+        let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+        assert (try receiver.accept(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "changing the snapshot ID on the last part invalidates the whole transfer" {
+    let frames = SnapshotFrames.with_limit(sample_snapshot("z".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+    for index in 0u64..frames.count() {
+        let frame = frames.frame(index)?
+        if index + 1 == frames.count() {
+            let other = frame.replace(r#""snapshot_id":"one""#, r#""snapshot_id":"two""#)
+            assert (try receiver.accept(other)) is .Err(e) && e.tag is .InvalidRequest
+        } else {
+            assert receiver.accept(frame)? is .None
+        }
+    }
+    assert (try receiver.check_complete()) is .Err(_)
+}

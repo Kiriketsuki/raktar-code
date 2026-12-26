@@ -1,0 +1,101 @@
+namespace raktar_wire
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Scope {
+    StateRead
+    StateOperate
+    SettingsUpdate
+    ProvidersConfigure
+    FilesRead
+    SessionsRead
+    SessionsManage
+}
+
+pub const SLICE1_SCOPES: [Scope; 5] = [
+    .StateRead, .StateOperate, .SettingsUpdate, .ProvidersConfigure, .FilesRead
+]
+
+pub const STANDARD_GRANT_SCOPES: [Scope; 7] = [
+    .StateRead, .StateOperate, .SettingsUpdate, .ProvidersConfigure, .FilesRead,
+    .SessionsRead, .SessionsManage
+]
+
+pub fn Scope.name(scope: Scope) -> str {
+    match scope {
+        .StateRead => "state-read"
+        .StateOperate => "state-operate"
+        .SettingsUpdate => "settings-update"
+        .ProvidersConfigure => "providers-configure"
+        .FilesRead => "files-read"
+        .SessionsRead => "sessions-read"
+        .SessionsManage => "sessions-manage"
+    }
+}
+
+pub fn Scope.parse(name: str) -> Option<Scope> {
+    for scope in STANDARD_GRANT_SCOPES {
+        if name == scope.name() { return .Some(scope) }
+    }
+    .None
+}
+
+pub fn has_scope(scopes: [Scope], required: Scope) -> bool {
+    for scope in scopes {
+        if scope == required { return true }
+    }
+    false
+}
+
+// Remote start can discard unknown names. Invitation creation must reject them.
+priv fn parse_scopes(names: [str], strict: bool) -> Vec<Scope> fails { ErrorPayload } {
+    let scopes: Vec<Scope> = []
+    for name in names {
+        if Scope.parse(name) is .Some(scope) && !scopes.contains(scope) {
+            scopes.push(scope)
+        } else if strict {
+            fail invalid_reason(BAD_SCOPE)
+        }
+    }
+    if scopes.is_empty() { fail invalid_reason(BAD_SCOPE) }
+    scopes
+}
+
+pub fn parse_requested_scopes(names: [str]) -> Vec<Scope> fails { ErrorPayload } {
+    parse_scopes(names, false)?
+}
+
+pub fn intersect_scopes(requested: [Scope], granted: [Scope]) -> Vec<Scope> fails { ErrorPayload } {
+    let overlap: Vec<Scope> = []
+    for scope in requested {
+        if has_scope(granted, scope) && !overlap.contains(scope) {
+            overlap.push(scope)
+        }
+    }
+    if overlap.is_empty() { fail invalid_reason(SCOPE_OUTSIDE_GRANT) }
+    overlap
+}
+
+pub fn remote_scopes(names: Option<Vec<str>>, granted: [Scope]) -> Vec<Scope> fails { ErrorPayload } {
+    match names {
+        .None => [scope for scope in granted]
+        .Some(list) => intersect_scopes(parse_requested_scopes(list)?, granted)?
+    }
+}
+
+pub fn invitation_scopes(names: Option<Vec<str>>, held: [Scope]) -> Vec<Scope> fails { ErrorPayload } {
+    let requested: Vec<Scope> = match names {
+        .Some(list) => parse_scopes(list, true)?
+        .None => [scope for scope in STANDARD_GRANT_SCOPES]
+    }
+    for scope in requested {
+        if !has_scope(held, scope) {
+            fail ErrorPayload {
+                tag: .ScopeDenied
+                message: "The session lacks a required scope."
+                details: ErrorDetails { required_scope: .Some(scope) }
+            }
+        }
+    }
+    requested
+}

@@ -5,9 +5,11 @@ X11_CSD_SIZE_TOLERANCE=2
 
 x11_csd_wait_for_wm() {
     local tries=0
+    local wm_check='' supported=''
     while [ "$tries" -lt 60 ]; do
-        if DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x' \
-            && DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTED 2>/dev/null | grep -q '_GTK_FRAME_EXTENTS'; then
+        wm_check="$(DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null || true)"
+        supported="$(DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTED 2>/dev/null || true)"
+        if [[ "$wm_check" == *'window id # 0x'* ]] && [[ "$supported" == *'_GTK_FRAME_EXTENTS'* ]]; then
             return 0
         fi
         sleep "$POLL_INTERVAL"
@@ -349,7 +351,7 @@ x11_csd_verify_and_close() {
     fi
 
     motif="$(x11_read_prop "$win_id" _MOTIF_WM_HINTS)"
-    if printf '%s\n' "$motif" | grep -Eq '=\s*(0x)?2,\s*(0x)?0,\s*(0x)?0'; then
+    if [[ "$motif" =~ =[[:space:]]*(0x)?2,[[:space:]]*(0x)?0,[[:space:]]*(0x)?0 ]]; then
         summary_add "- X11 CSD _MOTIF_WM_HINTS disables server frame ($motif)."
     else
         summary_add "- X11 CSD _MOTIF_WM_HINTS unexpected ($motif)."

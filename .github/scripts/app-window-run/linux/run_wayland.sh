@@ -58,7 +58,12 @@ wayland_wait_for_compositor() {
 wayland_find_window_node() {
     local ipc_sock="$1"
     local app_pid="$2"
-    SWAYSOCK="$ipc_sock" swaymsg -t get_tree 2>/dev/null | jq -r \
+    local tree='' matches=''
+    tree="$(SWAYSOCK="$ipc_sock" swaymsg -t get_tree 2>/dev/null || true)"
+    if [ -z "$tree" ]; then
+        return 0
+    fi
+    matches="$(jq -r \
         --argjson pid "$app_pid" \
         --arg title "$EXPECTED_TITLE" \
         --arg cls "$EXPECTED_CLASS" '
@@ -70,7 +75,10 @@ wayland_find_window_node() {
             and (.type? == "con" or .type? == "floating_con")
         )
         | "\(.id) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"
-    ' | head -n 1 || true
+    ' <<< "$tree" 2>/dev/null || true)"
+    if [ -n "$matches" ]; then
+        printf '%s\n' "${matches%%$'\n'*}"
+    fi
 }
 
 wayland_wait_for_window() {

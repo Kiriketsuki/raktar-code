@@ -1,0 +1,60 @@
+namespace raktar_streams
+
+priv fn drain_split(mut socket: SocketStreams, name: str, size: u64)
+    fails { raktar_wire.ErrorPayload, std.NotFound, std.json.Bad } {
+    let assembly = raktar_wire.SnapshotAssembler.new("s")?
+    let parts = 0u64
+    while true {
+        let state = socket.window("s") ?? fail std.NotFound {}
+        assert state.first_items == 1 && state.live_items == 1
+        assert state.first_bytes <= raktar_wire.MAX_SOCKET_FRAME_BYTES
+        assert socket.waiting_bytes() == state.first_bytes + state.live_bytes
+        let text = next_text(mut socket)?
+        assert text.len() == state.first_bytes && text.contains(r#""snapshot_id":"transfer""#)
+        parts += 1
+        if assembly.accept(text)? is .Some(snapshot) {
+            assert snapshot.kind == .Snapshot && snapshot.name == name
+            assert snapshot.payload.len() > size && snapshot.payload.contains("end-of-row")
+            break
+        }
+    }
+    assembly.check_complete()?
+    assert parts > 1 && socket.active("s")
+    let state = socket.window("s") ?? fail std.NotFound {}
+    assert state.first_items == 0 && state.first_bytes == 0 && socket.waiting_bytes() == state.live_bytes
+    expect_marker(mut socket, "s", .None)?
+    let _ = expect_update(mut socket, "s", 1)?
+    assert socket.waiting_bytes() == 0 && socket.take()? is .None
+}
+
+test "a catalog over the entire socket limit queues one part at a time before the marker and live data" {
+    let source = feed(0)
+    let size = raktar_wire.MAX_SOCKET_QUEUE_BYTES + 1
+    source.rows.projects[0].title = "x".repeat(size)
+    source.rows.projects[0].title.push("end-of-row")
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "catalog", WATCH), READ, "transfer", mut source)?
+    source.rows.projects.clear()
+    socket.catalog_update("s", 1, .Position)?
+    drain_split(mut socket, "catalog", size)?
+}
+
+test "a thread with a newest item above eight mebibytes drains before its first live event" {
+    let source = feed(0)
+    let size = raktar_wire.MAX_SOCKET_FRAME_BYTES + 1
+    source.rows.items.push(item(1, "x".repeat(size)))
+    source.rows.items[0].body.label = "end-of-row"
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "thread", THREAD), READ, "transfer", mut source)?
+    socket.thread_update("s", rename(1))?
+    drain_split(mut socket, "thread", size)?
+}
+
+test "unsubscribe stops a split transfer without queuing its next part" {
+    let source = feed(0)
+    source.rows.projects[0].title = "x".repeat(raktar_wire.MAX_SOCKET_FRAME_BYTES)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "catalog", WATCH), READ, "transfer", mut source)?
+    socket.unsubscribe("s")
+    assert socket.waiting_bytes() == 0 && socket.take()? is .None
+}

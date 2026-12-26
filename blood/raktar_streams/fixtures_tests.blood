@@ -1,0 +1,156 @@
+namespace raktar_streams
+
+priv const READ: [raktar_wire.Scope; 1] = [.StateRead]
+priv const MANAGE: [raktar_wire.Scope; 1] = [.SessionsRead]
+priv const WATCH: str = r#"{"wait_for_marker":true}"#
+priv const RESUME: str = r#"{"cursor":0,"wait_for_marker":true}"#
+priv const THREAD: str = r#"{"thread_id":"t","wait_for_marker":true}"#
+priv const CHUNKS: str = r#"{"thread_id":"t","stream_text":true}"#
+
+priv fn subscribe(id: str, name: str, payload: str) -> raktar_wire.Envelope {
+    raktar_wire.Envelope { kind: .Subscribe, id: .Some(id.clone()), name: name.clone(), payload: payload.clone() }
+}
+
+priv fn topic(id: str) -> raktar_messages.ThreadRecord {
+    raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: "p", title: "Topic $id", status: .Idle,
+        provider_id: "local", model: "default", permission_mode: .AskFirst, work_style: .NormalWork,
+        created_at: 3, updated_at: 5,
+    }
+}
+
+priv fn row(id: str) -> raktar_queries.CatalogThread {
+    raktar_queries.CatalogThread { thread: topic(id), latest_activity_at: 6 }
+}
+
+priv fn project(id: str) -> raktar_messages.ProjectRecord {
+    raktar_messages.ProjectRecord {
+        project_id: id.clone(), title: "Project $id", workspace_root: "/work/$id", created_at: 1, updated_at: 2,
+    }
+}
+
+priv fn item(n: u64, text: str) -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        item_id: "item$n", thread_id: "t", ordinal: n, item_type: .Reasoning, status: .Running, updated_at: 7,
+        body: raktar_messages.ActivityBody { label: "Note", text: .Some(text.clone()) },
+    }
+}
+
+priv fn event(seq: u64, move payload: raktar_messages.DomainEvent) -> raktar_messages.EventEnvelope {
+    raktar_messages.EventEnvelope {
+        event_sequence: seq, stream_position: seq, event_id: "event$seq", stream: "t", occurred_at: 8, payload,
+    }
+}
+
+priv fn rename(seq: u64) -> raktar_messages.EventEnvelope {
+    event(seq, .ThreadRenamed(.{ thread_id: "t", title: "Name $seq" }))
+}
+
+priv fn next_text(mut socket: SocketStreams) -> str fails { raktar_wire.ErrorPayload, std.NotFound } {
+    socket.take()? ?? fail std.NotFound {}
+}
+
+priv fn next_frame(mut socket: SocketStreams) -> raktar_wire.Envelope
+    fails { raktar_wire.ErrorPayload, std.NotFound } {
+    raktar_wire.decode_envelope(next_text(mut socket)?, .SocketFrame)?
+}
+
+priv fn expect_error(mut socket: SocketStreams, id: str, name: str, tag: raktar_wire.ErrorTag)
+    -> raktar_wire.ErrorDetails fails { raktar_wire.ErrorPayload, std.NotFound } {
+    let frame = next_frame(mut socket)?
+    assert frame.kind == .Error && frame.id == .Some(id.clone()) && frame.name == name
+    let error = raktar_wire.ErrorPayload.decode(frame.payload)?
+    assert error.tag == tag
+    error.details
+}
+
+priv fn expect_marker(mut socket: SocketStreams, id: str, cursor: Option<u64>)
+    fails { raktar_wire.ErrorPayload, std.NotFound } {
+    let frame = next_frame(mut socket)?
+    assert frame.id == .Some(id.clone()) && frame.kind == .Marker
+    if cursor is .Some(seq) { assert frame.payload == "{\"cursor\":$seq}" }
+    else { assert frame.payload == "{}" }
+}
+
+priv fn expect_update(mut socket: SocketStreams, id: str, cursor: u64) -> str
+    fails { raktar_wire.ErrorPayload, std.NotFound, std.json.Bad } {
+    let frame = next_frame(mut socket)?
+    assert frame.id == .Some(id.clone()) && frame.kind == .Update
+    assert std.json.Value.parse(frame.payload)?.get("cursor")?.as_u64() == .Some(cursor)
+    frame.payload
+}
+
+priv struct Feed {
+    rows: raktar_queries.Projections,
+    log: Vec<raktar_messages.EventEnvelope> = [],
+    reads: u64 = 0,
+    replay_reads: u64 = 0,
+    after: Option<i64> = .None,
+    force_snapshot: bool = false,
+    changed: bool = false,
+    busy: bool = false,
+}
+
+priv fn feed(count: u64) -> Feed {
+    let last = count.to_i64()
+    let rows = raktar_queries.Projections {
+        cursor: .{ generation: 1, latest_sequence: last, projection_position: last, replay_boundary: 0 },
+        threads: [topic("t")], projects: [project("p")],
+    }
+    let log: Vec<raktar_messages.EventEnvelope> = []
+    for seq in 1..=count { log.push(rename(seq)) }
+    Feed { rows, log }
+}
+
+priv fn batch(source: Feed, after: i64, thread: Option<str>) -> raktar_queries.EventBatch {
+    let cursor = source.rows.cursor
+    let result = raktar_queries.EventBatch {
+        latest_sequence: cursor.latest_sequence, replay_boundary: cursor.replay_boundary, scanned_to: after,
+    }
+    for entry in source.log {
+        if entry.event_sequence <= after.to_u64() { continue }
+        if thread is .Some(id) && id != entry.stream { continue }
+        result.events.push(entry.clone())
+        result.scanned_to = entry.event_sequence.to_i64()
+    }
+    move result
+}
+
+impl StateSource for Feed {
+    fn projections(mut s: Self, thread: Option<str>) -> raktar_queries.Projections fails { raktar_queries.QueryError } {
+        s.reads += 1
+        if s.busy { fail .ChangedGeneration }
+        if thread is .Some(id) && id != "t" { fail .NotFound(.UnknownThread) }
+        s.rows.clone()
+    }
+
+    fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {
+        s.rows.cursor == view.cursor
+    }
+
+    fn latest(mut s: Self, thread: str) -> i64 fails { raktar_queries.QueryError } {
+        let last = 0i64
+        for entry in s.log { if entry.stream == thread { last = entry.event_sequence.to_i64() } }
+        last
+    }
+
+    fn replay(mut s: Self, target: raktar_queries.ReplayTarget, after: i64)
+        -> raktar_queries.Replay fails { raktar_queries.QueryError } {
+        s.replay_reads += 1
+        if s.force_snapshot { return .FreshSnapshot }
+        if s.changed {
+            s.changed = false
+            s.rows.cursor.generation += 1
+            s.rows.threads[0].title = "After commit"
+        }
+        let thread: Option<str> = if target is .Thread(id) { .Some(id.clone()) } else { .None }
+        .Updates(batch(s, after, thread))
+    }
+
+    fn events(mut s: Self, filter: raktar_queries.EventFilter)
+        -> raktar_queries.EventBatch fails { raktar_queries.QueryError } {
+        s.after = .Some(filter.after_seq)
+        if s.busy { fail .InvalidRecord }
+        batch(s, filter.after_seq, filter.thread_id)
+    }
+}

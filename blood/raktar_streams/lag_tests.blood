@@ -1,0 +1,77 @@
+namespace raktar_streams
+
+test "catalog lag starts after the last queued cursor and drains after the first frames" {
+    let source = feed(1)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    socket.catalog_update("a", 2, .Position)?
+    let later = feed(5)
+    for i in 2..5 { later.log[i].payload = .ServerSettingsReset }
+    socket.recover("a", mut later)?
+    assert later.after == .Some(2)
+    socket.recover("a", mut later)?
+    assert later.after == .Some(5)
+    assert next_frame(mut socket)?.kind == .Snapshot
+    expect_marker(mut socket, "a", .None)?
+    for seq in 2..=5 { assert expect_update(mut socket, "a", seq)?.contains("cursor") }
+    assert socket.take()? is .None && socket.active("a")
+}
+
+test "thread lag beyond the replay cap stays live and never resends the snapshot" {
+    let source = feed(2)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "thread", THREAD), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    expect_marker(mut socket, "a", .None)?
+    let later = feed(133)
+    socket.recover("a", mut later)?
+    assert later.after == .Some(2) && later.replay_reads == 0
+    socket.thread_update("a", rename(133))?
+    socket.thread_update("a", rename(134))?
+    for seq in 3..=134 { assert expect_update(mut socket, "a", seq)?.contains("Name $seq") }
+    assert socket.take()? is .None && socket.waiting_bytes() == 0
+}
+
+test "a missing catalog sequence or thread position in recovery never yields a partial stream" {
+    for name in ["catalog", "thread"] {
+        let source = feed(1)
+        let socket = SocketStreams.new()
+        let sub = subscribe("a", name, if name == "thread" { THREAD } else { WATCH })
+        socket.subscribe_state(sub, READ, "one", mut source)?
+        let later = feed(4)
+        later.log = [rename(1), rename(2), rename(4)]
+        socket.recover("a", mut later)?
+        let error = expect_error(mut socket, "a", name, .InternalError)?
+        assert error.reason == .Some("window-full") && !socket.active("a")
+        assert socket.take()? is .None && socket.waiting_bytes() == 0
+    }
+}
+
+test "an expired recovery range ends the subscription without an extra snapshot" {
+    let socket = SocketStreams.new()
+    let source = feed(1)
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "one", mut source)?
+    let _ = next_frame(mut socket)?
+    let later = feed(5)
+    later.rows.cursor.replay_boundary = 3
+    socket.recover("a", mut later)?
+    assert expect_error(mut socket, "a", "catalog", .InternalError)?.reason == .Some("window-full")
+    assert socket.take()? is .None && !socket.active("a")
+}
+
+test "lag over the live count drops the waiting first frames and only the affected stream" {
+    for name in ["thread", "catalog"] {
+        let source = feed(0)
+        let socket = SocketStreams.new()
+        let sub = subscribe("a", name, if name == "thread" { THREAD } else { WATCH })
+        socket.subscribe_state(sub, READ, "one", mut source)?
+        socket.subscribe_state(subscribe("b", "catalog", "{}"), READ, "two", mut source)?
+        let other = socket.window("b") ?? fail std.NotFound {}
+        let later = feed(raktar_wire.MAX_SUB_QUEUE_ITEMS + 1)
+        if name == "catalog" { for entry in mut later.log { entry.payload = .ServerSettingsReset } }
+        socket.recover("a", mut later)?
+        assert expect_error(mut socket, "a", name, .InternalError)?.reason == .Some("window-full")
+        assert socket.waiting_bytes() == other.first_bytes && !socket.active("a") && socket.active("b")
+        assert next_frame(mut socket)?.id == .Some("b") && socket.take()? is .None
+    }
+}

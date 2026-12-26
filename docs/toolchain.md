@@ -146,6 +146,7 @@ It chooses one text family and one code family from two fixed lists.
 The Linux text system compares real family names only.
 Generic aliases such as `monospace` do not match.
 When no family from a list is installed, the app logs one line and keeps the default fallback.
+On X11 the window crate shows the window before its first paint, so an empty window can show for a moment.
 
 ## CI
 

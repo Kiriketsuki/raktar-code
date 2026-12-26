@@ -137,7 +137,9 @@ fn start_local_shell(cx: &mut App, state_home: PathBuf) -> Option<(ShellHandle, 
     }
 }
 
-/// Open the main window hidden. It shows after the first draw is ready. Spec 08 B2.
+/// Open the main window hidden so the first scene draws before reveal. Spec 08 B2.
+/// Reveal runs after open without a paint wait, because hidden windows on Windows get no paint.
+/// The window crate paints when the window shows on Windows and macOS, and hides until the first buffer on Wayland.
 pub fn open_main_window(cx: &mut App) {
     if let Err(message) = bind_sidebar_shortcut(cx) {
         open_error_window(cx, ErrorOrigin::Startup, message);
@@ -651,9 +653,13 @@ fn viewport_width(window: &Window) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use std::time::Instant;
 
-    use crate::window_frame::free_area_rect_from_bounds;
+    use gpui::{Bounds, TestAppContext, point, px, size};
+
+    use super::{AppRuntime, open_main_window};
+    use crate::window_frame::{free_area_rect_from_bounds, main_window_options};
+    use crate::window_placement::{Placement, PlacementTracker, initial_placement};
 
     #[test]
     fn b6_a3_free_area_rounding_never_grows_the_window_past_the_display() {
@@ -662,5 +668,35 @@ mod tests {
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (0, 0, 1092, 693));
         assert!(rect.right() as f32 <= 1092.8);
         assert!(rect.bottom() as f32 <= 693.3333);
+    }
+
+    #[test]
+    fn b2_main_window_options_start_hidden() {
+        let normal = initial_placement(None, None, None, &[]);
+        let maximized = Placement {
+            maximized: true,
+            ..normal
+        };
+        assert!(!main_window_options(normal, String::from("Raktar Code"), false).show);
+        assert!(!main_window_options(maximized, String::from("Raktar Code"), true).show);
+    }
+
+    #[gpui::test]
+    fn b2_a1_open_main_window_reveals_after_open_task(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            app.set_global(AppRuntime::new(
+                None,
+                PlacementTracker::new(initial_placement(None, None, None, &[])),
+                None,
+                Instant::now(),
+            ));
+        });
+        cx.update(open_main_window);
+        assert!(cx.windows().is_empty());
+        assert_eq!(cx.update(|app| app.active_window()), None);
+        cx.run_until_parked();
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(cx.update(|app| app.active_window()), Some(windows[0]));
     }
 }

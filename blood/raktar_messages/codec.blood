@@ -1,0 +1,78 @@
+namespace raktar_messages
+
+pub const SLICE_ONE_SCHEMA: u64 = 1
+pub const CURRENT_SCHEMA: u64 = 2
+
+@derive(Copy, std.Json)
+priv struct Version {
+    schema_version: u64,
+}
+
+@derive(Copy, std.Json)
+priv struct Frame<T: std.Json> {
+    schema_version: u64,
+    payload: T,
+}
+
+priv fn check_version(version: u64) -> () fails { CodecError } {
+    if version != SLICE_ONE_SCHEMA && version != CURRENT_SCHEMA {
+        fail .UnsupportedVersion(version)
+    }
+}
+
+priv fn strict_document(text: str, depth: u64) -> std.json.Doc fails { CodecError } {
+    try {
+        std.json.Doc.parse_with(text, max_depth: depth, surrogates: .Reject)?
+    } catch {
+        std.json.Bad { .. } => fail CodecError.MalformedJson,
+    }
+}
+
+priv fn read_json<T: std.Json>(doc: std.json.Doc) -> T fails { CodecError } {
+    try {
+        doc.decode<T>()?
+    } catch {
+        std.json.Bad { .. } => fail CodecError.InvalidShape,
+    }
+}
+
+// The enclosing document has already passed the strict surrogate check.
+priv fn read_payload<T: std.Json>(text: str) -> T fails { CodecError } {
+    try {
+        std.json.decode<T>(text)?
+    } catch {
+        std.json.Bad { .. } => fail CodecError.InvalidShape,
+    }
+}
+
+priv fn validate_object(text: str) -> () fails { CodecError } {
+    // The request or payload sits one level below the root of its envelope.
+    let doc = strict_document(text, std.json.MAX_DEPTH - 1)?
+    if !doc.root().is_object() { fail .InvalidShape }
+}
+
+// Read the version before the payload so future schemas have a distinct error.
+priv fn versioned_document(text: str) -> std.json.Doc fails { CodecError } {
+    let doc = strict_document(text, std.json.MAX_DEPTH)?
+    let header = read_json<Version>(doc)?
+    check_version(header.schema_version)?
+    doc
+}
+
+priv fn encode_frame<T: std.Json>(move payload: T) -> str {
+    std.json.encode(Frame<T> { schema_version: CURRENT_SCHEMA, payload })
+}
+
+priv fn decode_frame<T: std.Json>(text: str) -> T fails { CodecError } {
+    let doc = versioned_document(text)?
+    let frame = read_json<Frame<T>>(doc)?
+    frame.payload
+}
+
+pub fn encode_command(command: Command) -> str fails { CodecError } {
+    encode_frame(checked_command(command)?)
+}
+
+pub fn decode_command(text: str) -> Command fails { CodecError } {
+    checked_command(decode_frame<Command>(text)?)?
+}

@@ -16,7 +16,7 @@ priv fn check_native_records() needs { std.sys.Fs, std.sys.Env, std.sys.Random, 
     assert !std.text.from_utf8_lossy(raw.view_of()).contains("fixture")
     std.sys.write_text(path, "damage")?
     let recovery = state.load_environments()?
-    assert recovery.status is .Issue(.Unreadable)
+    assert recovery.status() is .Issue(.Unreadable)
     let restored = recovery.put_entry(entry("test")?)?
     assert file_equals(dir.join("environments.bin.bak.1")?, "damage")?
     state.cache().save("test", "kept")?

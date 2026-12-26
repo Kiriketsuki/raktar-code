@@ -52,6 +52,6 @@ test "a changed report class preserves its binding when the credential remains a
 test "duplicate entry fields are corrupt even when both values decode" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         damaged_json(r#"{"entries":[],"entries":[]}"#)?
-        assert device().load_environments()?.status is .Issue(.Corrupt)
+        assert device().load_environments()?.status() is .Issue(.Corrupt)
     }
 }

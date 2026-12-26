@@ -59,6 +59,47 @@ test "an ordinary empty save keeps the entry and its local records across restar
     }
 }
 
+test "a transient decryption error cannot authorize an empty save after recovery" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } { removal_fixture()? }
+        let before = std.sys.Fs.read(environment_path())?
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        assert failed.status() is .Issue(.Unreadable) && failed.entries.is_empty()
+        provide { SecureBackend.Memory } {
+            assert (try failed.save([])) is .Err(.Conflict)
+            assert file_equals(environment_path(), before.view_of())?
+            assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+            check_retry(saved)?
+        }
+    }
+}
+
+test "a new entry after a transient failure cannot orphan drafts or send copies" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } { removal_fixture()? }
+        device().prepare_send(thread("a"), "first")?
+        device().save_unsent(composer("a", "newer"))?
+        let drafts = device().load_drafts("a")
+        let before = std.sys.Fs.read(environment_path())?
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        assert failed.status() is .Issue(.Unreadable)
+        provide { SecureBackend.Memory } {
+            assert (try failed.put_entry(entry("new")?)) is .Err(.Conflict)
+            assert file_equals(environment_path(), before.view_of())?
+            assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+            let reopened = device().load_environments()?
+            assert reopened.entries == saved.entries
+            assert device().cache().load("a")? == .Some("view")
+            assert device().load_drafts("a") == drafts
+            assert drafts.find("draft") == .Some(draft("a"))
+            assert drafts.send_text("same", "first") == .Some("unsent")
+            assert drafts.composer_text("same") == .Some("newer")
+            let updated = reopened.put_entry(entry("new")?)?
+            assert updated.entries.len() == 2 && device().load_environments()?.entries == updated.entries
+        }
+    }
+}
+
 test "an ordinary save cannot omit or rename one persisted environment" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let saved = removal_fixture()?.put_entry(entry("b")?)?

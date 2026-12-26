@@ -11,25 +11,27 @@ pub enum StoreStatus { Empty, Ready, Issue(StoreLoadIssue) }
 
 pub struct EnvironmentStore {
     pub entries: Vec<EnvironmentEntry>,
-    pub status: StoreStatus,
+    priv load_status: StoreStatus,
     priv directory: str,
     priv revision: Option<str>,
     priv persisted_ids: Set<str>,
 }
 
+pub fn EnvironmentStore.status(store: EnvironmentStore) -> StoreStatus { store.load_status }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct StoredEnvironments { entries: Vec<EnvironmentEntry> }
 
-priv fn empty_store(directory: str, status: StoreStatus) -> EnvironmentStore {
+priv fn empty_store(directory: str, load_status: StoreStatus) -> EnvironmentStore {
     EnvironmentStore {
-        entries: [], status, directory: directory.clone(), revision: .None, persisted_ids: Set.new<str>(),
+        entries: [], load_status, directory: directory.clone(), revision: .None, persisted_ids: Set.new<str>(),
     }
 }
 
 priv fn damaged_store(directory: str, issue: StoreLoadIssue, data: [u8]) -> EnvironmentStore {
     EnvironmentStore {
-        entries: [], status: .Issue(issue), directory: directory.clone(),
+        entries: [], load_status: .Issue(issue), directory: directory.clone(),
         revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids: Set.new<str>(),
     }
 }
@@ -49,7 +51,7 @@ priv fn decode_store(directory: str, data: [u8]) -> EnvironmentStore
         return damaged_store(directory, .Corrupt, data)
     }
     EnvironmentStore {
-        entries: move value.entries, status: .Ready, directory: directory.clone(),
+        entries: move value.entries, load_status: .Ready, directory: directory.clone(),
         revision: .Some(raktar_crypto.sha256_hex(data)), persisted_ids,
     }
 }
@@ -79,19 +81,21 @@ priv fn backup_store(directory: str, data: [u8]) needs { std.sys.Fs } fails { De
     fail .BackupFailed
 }
 
-priv fn check_previous(store: EnvironmentStore) needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+priv fn check_previous(store: EnvironmentStore, next: Set<str>, removed: Option<str>)
+    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else { fail .BackupFailed }
     let .Some(data) = previous else {
-        if !(store.status is .Empty) { fail .Conflict }
+        if !(store.load_status is .Empty) { fail .Conflict }
         return
     }
-    if store.status is .Issue(_) {
-        if store.revision != .Some(raktar_crypto.sha256_hex(data.view_of())) { fail .Conflict }
+    // A temporary decryption error can clear while the file stays unchanged.
+    let current = decode_store(store.directory, data.view_of())?
+    if current.load_status is .Issue(_) {
+        if store.load_status is .Issue(_) && current.revision != store.revision { fail .Conflict }
         return backup_store(store.directory, data.view_of())?
     }
-    let current = decode_store(store.directory, data.view_of())?
-    if current.status is .Issue(_) { return backup_store(store.directory, data.view_of())? }
-    if current.revision != store.revision { fail .Conflict }
+    if !(store.load_status is .Ready) || current.revision != store.revision { fail .Conflict }
+    if !valid_removal(current.persisted_ids, next, removed) { fail .RemovalRequired }
 }
 
 priv fn encode_store(directory: str, entries: Vec<EnvironmentEntry>) -> std.bytes.Bytes
@@ -115,19 +119,19 @@ priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, re
     -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
     SecureBackend.probe(store.directory)?
     let .Some(ids) = validated_ids(entries) else { fail .InvalidRecord }
-    // The caller can edit the public list. Only the recorded revision identifies the saved rows.
+    // The saved IDs still protect local data when a later read fails.
     if !valid_removal(store.persisted_ids, ids, removed) { fail .RemovalRequired }
     let cipher = encode_store(store.directory, entries)?
     let lock = record_lock(store.directory, ENTRY_FILE)?
     defer std.sys.Fs.Lock.release(move lock)
-    check_previous(store)?
+    check_previous(store, ids, removed)?
     if removed is .Some(id) {
         commit_removal(store.directory, id, cipher.view_of())?
     } else {
         replace_record(store.directory, ENTRY_FILE, cipher.view_of())?
     }
     EnvironmentStore {
-        entries: entries.clone(), status: .Ready, directory: store.directory.clone(),
+        entries: entries.clone(), load_status: .Ready, directory: store.directory.clone(),
         revision: .Some(raktar_crypto.sha256_hex(cipher.view_of())), persisted_ids: ids,
     }
 }

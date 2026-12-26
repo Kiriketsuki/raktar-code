@@ -36,7 +36,7 @@ A record can hold up to 64 MiB.
 
 Use `WindowsStorage` on Windows or `LinuxStorage` on Linux.
 Call `check_secure_storage` before the first remote card request.
-Use `load_environments` and check its status.
+Call `load_environments` and read the result with `status()`.
 `Empty` means the file does not exist.
 An `Issue` returns no entries and leaves the file in place.
 Local work can continue without this store.
@@ -54,9 +54,10 @@ The previous owner keeps its place without a credential.
 Only reported routes that can use the new credential keep their binding.
 The remaining routes keep their order and last use.
 
-A save checks the current file and backs up damaged data as `environments.bin.bak.N` before replacement.
-A recovery save compares the digest of the damaged file under the store lock.
-If the file changed or disappeared, the save returns `Conflict` before it makes a backup.
+A save reads the current file under the store lock and checks its environment IDs.
+If the file becomes readable again, a recovery save returns `Conflict`.
+It also returns `Conflict` if the damaged file changed or disappeared.
+If the same file still contains damaged data, the store saves a copy as `environments.bin.bak.N` before replacement.
 A backup failure stops the save.
 
 Use `display_order` for rows without credentials.

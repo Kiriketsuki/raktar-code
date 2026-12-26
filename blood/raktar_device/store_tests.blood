@@ -15,7 +15,7 @@ priv fn damaged_json(text: str) needs { std.sys.Fs, SecureBackend } fails { Devi
 test "no environment file gives an empty store without a write" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let store = device().load_environments()?
-        assert store.status is .Empty && store.entries.is_empty()
+        assert store.status() is .Empty && store.entries.is_empty()
         assert !std.sys.Fs.exists(environment_path())?
     }
 }
@@ -41,7 +41,7 @@ test "protected entries survive restart without storing credentials in plain tex
         let first = entry("one")?
         let saved = device().load_environments()?.put_entry(first)?
         let more = saved.put_entry(entry("two")?)?
-        assert more.status is .Ready && more.entries.len() == 2
+        assert more.status() is .Ready && more.entries.len() == 2
         let restored = device().load_environments()?
         assert restored.entries == more.entries
         let data = std.sys.Fs.read(environment_path())?
@@ -57,10 +57,10 @@ test "decryption failure preserves the original and numbers backups before repla
         for version in ["first", "second"] {
             std.sys.write_text(environment_path(), version)?
             let failed = device().load_environments()?
-            assert failed.status is .Issue(.Unreadable) && failed.entries.is_empty()
+            assert failed.status() is .Issue(.Unreadable) && failed.entries.is_empty()
             assert file_equals(environment_path(), version)?
             let recovered = failed.put_entry(entry("replacement")?)?
-            assert recovered.status is .Ready
+            assert recovered.status() is .Ready
         }
         assert file_equals("/state/environments.bin.bak.1", "first")?
         assert file_equals("/state/environments.bin.bak.2", "second")?
@@ -73,13 +73,13 @@ test "bad JSON and damaged entry graphs are corrupt even when decryption succeed
         for json in ["{", "null", "{}", r#"{"entries":[{}]}"#, r#"{"entries":[],"extra":1}"#] {
             damaged_json(json)?
             let failed = device().load_environments()?
-            assert failed.status is .Issue(.Corrupt) && failed.entries.is_empty()
+            assert failed.status() is .Issue(.Corrupt) && failed.entries.is_empty()
         }
         let invalid = empty_entry("invalid")
         damaged_json(std.json.encode(StoredEnvironments { entries: [invalid] }))?
         let bytes = std.sys.Fs.read(environment_path())?
         let failed = device().load_environments()?
-        assert failed.status is .Issue(.Corrupt)
+        assert failed.status() is .Issue(.Corrupt)
         let _ = failed.put_entry(entry("fresh")?)?
         assert file_equals("/state/environments.bin.bak.1", bytes.view_of())?
     }
@@ -96,18 +96,54 @@ test "a new failure between load and save also requires a backup" {
     }
 }
 
-test "a transient decryption failure still requires a backup after recovery" {
+test "a repair backs up corrupt JSON even if decryption also failed during load" {
     provide { std.sys.MemFs } {
-        provide { SecureBackend.Memory } {
-            let _ = device().load_environments()?.put_entry(entry("one")?)?
-        }
+        provide { SecureBackend.Memory } { damaged_json("{")? }
         let before = std.sys.Fs.read(environment_path())?
         let failed = provide { SecureBackend.Failing } { device().load_environments()? }
-        assert failed.status is .Issue(.Unreadable)
+        assert failed.status() is .Issue(.Unreadable)
         provide { SecureBackend.Memory } {
-            let _ = failed.put_entry(entry("new")?)?
+            assert device().load_environments()?.status() is .Issue(.Corrupt)
+            let restored = failed.put_entry(entry("new")?)?
+            assert restored.status() is .Ready && device().load_environments()?.entries == restored.entries
         }
         assert file_equals("/state/environments.bin.bak.1", before.view_of())?
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.2")?
+    }
+}
+
+test "a recovery handle must reload even when the replacement keeps every live ID" {
+    provide { std.sys.MemFs } {
+        let saved = provide { SecureBackend.Memory } {
+            device().load_environments()?.put_entry(entry("one")?)?
+        }
+        let failed = provide { SecureBackend.Failing } { device().load_environments()? }
+        let changed = EnvironmentEntry { pinned: true, ..entry("one")? }
+        provide { SecureBackend.Memory } {
+            assert (try failed.save([changed])) is .Err(.Conflict)
+            assert device().load_environments()?.entries == saved.entries
+            assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+        }
+    }
+}
+
+priv layer EmptyEntryView: SecureBackend needs { SecureBackend } {
+    fn unprotect(_directory: str, _purpose: ProtectedRecord, _sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        let plain = std.bytes.Bytes.new()
+        plain.push_bytes(r#"{"entries":[]}"#)
+        plain
+    }
+    ..
+}
+
+test "a ready handle cannot omit IDs that the current backend reads under the lock" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let saved = removal_fixture()?
+        let empty = provide { EmptyEntryView } { device().load_environments()? }
+        assert empty.status() is .Ready && empty.entries.is_empty()
+        assert (try empty.save([])) is .Err(.RemovalRequired)
+        assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
+        check_retry(saved)?
     }
 }
 
@@ -115,7 +151,7 @@ test "an unreadable file fails closed when no backup can be made" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         std.sys.Fs.make_dir_all(environment_path())?
         let failed = device().load_environments()?
-        assert failed.status is .Issue(.Unreadable) && failed.entries.is_empty()
+        assert failed.status() is .Issue(.Unreadable) && failed.entries.is_empty()
         assert (try failed.put_entry(entry("one")?)) is .Err(.BackupFailed)
         assert std.sys.Fs.list(environment_path())?.is_empty()
     }
@@ -163,7 +199,7 @@ test "two recovery handles cannot replace the first repair or back it up again" 
         let damaged = std.sys.Fs.read(environment_path())?
         let first = device().load_environments()?
         let second = device().load_environments()?
-        assert first.status is .Issue(.Corrupt) && second.status is .Issue(.Corrupt)
+        assert first.status() is .Issue(.Corrupt) && second.status() is .Issue(.Corrupt)
         let repaired = first.put_entry(entry("first")?)?
         assert (try second.put_entry(entry("second")?)) is .Err(.Conflict)
         assert device().load_environments()?.entries == repaired.entries
@@ -177,7 +213,7 @@ test "a recovery handle refuses changed or missing damaged bytes" {
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text(environment_path(), "bad")?
         let original = device().load_environments()?
-        assert original.status is .Issue(.Unreadable)
+        assert original.status() is .Issue(.Unreadable)
         std.sys.write_text(environment_path(), "new")?
         assert (try original.put_entry(entry("a")?)) is .Err(.Conflict)
         assert file_equals(environment_path(), "new")?

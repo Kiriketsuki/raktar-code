@@ -1,0 +1,167 @@
+namespace raktar_checks
+
+test "grouping cannot hide a standard module or a package" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let calls: Vec<str> = [
+            "(std).perf.now_ns()", "(std.perf).now_ns()", "((std).perf).now_ns()",
+            "(std.perf.now_ns)()", "(((std))).perf.now_ns()", "r#std.r#perf.r#now_ns()",
+        ]
+        for call in calls {
+            source("raktar_core", "pub fn tick() -> u64 { $call }")?
+            assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.perf", .. })
+        }
+        source("raktar_core", "pub fn call() -> u64 { ((raktar_wire)).sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_wire", .. })
+        source("raktar_core", "pub fn call() -> u64 { (capture).sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Trial { target: "capture", .. })
+        source("raktar_core", "pub fn call() -> u64 { (raktar_fake_agent).sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { target: "raktar_fake_agent", .. })
+    }
+}
+
+test "grouped calls still have effects inside and outside strings" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        for call in ["(dbg)(x)", "((dbg))(x)", "((((dbg))))(x)", "((r#dbg))(x)"] {
+            source("raktar_messages", "pub fn trace(x: u64) -> u64 { $call }")?
+            assert (try inspect(FIXTURE)) is .Err(.Effect { word: "dbg", .. })
+        }
+        source("raktar_messages", r#"pub fn trace() -> str { "${(std).perf.now_ns()}" }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.perf", .. })
+        source("raktar_messages", r#"pub fn trace(x: u64) -> str { "${((dbg))(x)}" }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.Effect { word: "dbg", .. })
+    }
+}
+
+test "raw keyword identifiers are data and raw modules still resolve" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", r#"
+            pub fn size(r#needs: str, r#provide: str, r#extern: str) -> u64 {
+                r#needs.len() + r#provide.len() + r#extern.len()
+            }
+        "#)?
+        inspect(FIXTURE)?
+        source("raktar_core", "pub fn tick() -> u64 { r#std.r#perf.r#now_ns() }")?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.perf", .. })
+    }
+}
+
+test "parameters and block locals can share names with packages" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", r#"
+            pub fn size(capture: str) -> u64 { capture.len() }
+            pub fn check(raktar_host: str) -> u64 { raktar_host.len() }
+            pub fn lengths() -> u64 {
+                let capture: str = "abc"
+                let (raktar_host, windows_host) = ("def", "g")
+                (capture).len() + raktar_host.len() + windows_host.len()
+            }
+            pub fn render() -> str {
+                let raktar_host = "abc"
+                "length ${raktar_host.len()}"
+            }
+            pub fn sizes(items: Vec<str>) -> Vec<u64> {
+                items.map { capture: str => capture.len() }
+            }
+        "#)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "loop and pattern names only shadow packages within their scope" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", r#"
+            pub fn lengths(items: Vec<str>, item: Option<str>) -> u64 {
+                let n: u64 = 0
+                for capture in items { n += capture.len() }
+                if item is .Some(raktar_host) { n += raktar_host.len() }
+                let extra = match item {
+                    .Some(group_signal) if group_signal.len() > 0 => group_signal.len(),
+                    _ => 0u64,
+                }
+                n + extra
+            }
+        "#)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "destructuring and guards introduce local names" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", r#"
+            pub fn length(item: Option<str>) -> u64 {
+                let .Some(capture) = item else { return 0 }
+                capture.len()
+            }
+            pub fn conditional(item: Option<str>) -> u64 {
+                if item is .Some { value: raktar_host } && raktar_host.len() > 0 {
+                    return raktar_host.len()
+                }
+                0
+            }
+            pub fn length_while(item: Option<str>) -> u64 {
+                let n = 0u64
+                while item is .Some(windows_host) {
+                    n += windows_host.len()
+                    break
+                }
+                n
+            }
+        "#)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "a local name cannot hide a package call in a different scope" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let cases: Vec<str> = [
+            "pub fn f(capture: str) -> u64 { capture.len() }\npub fn g() -> u64 { capture.sample() }",
+            "pub fn f() -> u64 { let capture = capture.sample()\ncapture }",
+            "pub fn f() -> u64 { let capture = 2u64 +\n capture.sample()\ncapture }",
+            r#"pub fn render() -> str {
+                let capture = "label ${1u64} ${capture.sample()}"
+                capture
+            }"#,
+            "pub fn f() { for capture in 0..capture.sample() { let _ = capture } }",
+            "pub fn f(xs: Vec<str>) -> u64 { for capture in xs { let _ = capture.len() }\ncapture.sample() }",
+            "pub fn f(x: Option<str>) -> u64 { match x { .Some(capture) => capture.len(), .None => capture.sample() } }",
+            "pub fn f(x: Option<str>) -> u64 { if x is .Some(capture) { return capture.len() }\ncapture.sample() }",
+            "pub fn f(x: str) -> u64 { if x.is_empty() { let capture = x.clone()\nreturn capture.len() }\ncapture.sample() }",
+        ]
+        for body in cases {
+            source("raktar_core", body)?
+            std.r#test.assert_msg((try inspect(FIXTURE)) is .Err(.Trial { target: "capture", .. }), body)
+        }
+    }
+}
+
+test "a regular dependency declared only for tests cannot enter a function" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        with_import("raktar_core", "test_deps", "raktar_messages")?
+        source("raktar_core", r#"test "call" { assert raktar_messages.sample() == 1 }"#)?
+        inspect(FIXTURE)?
+        source("raktar_core", "pub fn call() -> u64 { raktar_messages.sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Import { target: "raktar_messages", .. })
+    }
+}
+
+test "a test dependency only applies inside the test body" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host", "raktar_fake_agent"])?
+        with_import("raktar_host", "test_deps", "raktar_fake_agent")?
+        let test_body = r#"test "uses peer" { if true { assert raktar_fake_agent.sample() == 1 } }"#
+        source("raktar_host", test_body)?
+        inspect(FIXTURE)?
+        source("raktar_host", "$test_body\npub fn run() -> u64 { raktar_fake_agent.sample() }")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { target: "raktar_fake_agent", .. })
+        source("raktar_host", "pub fn run() -> u64 { (raktar_fake_agent).sample() }\n$test_body")?
+        assert (try inspect(FIXTURE)) is .Err(.TestOnly { target: "raktar_fake_agent", .. })
+    }
+}

@@ -1,0 +1,108 @@
+namespace raktar_checks
+
+const PURE_NAMES: str = r#"
+    pub struct Config { pub needs: bool, pub capture: str, pub provide: bool, pub extern: bool }
+    pub struct Shared { pub value: u64 }
+    pub struct Channel { pub id: u64 }
+    pub fn Channel.scope(c: Channel) -> u64 { c.id }
+    pub fn Shared.read_at(s: Shared) -> u64 { s.value }
+    pub fn size(p: Config) -> u64 {
+        if p.needs && p.provide && p.extern { p.capture.len() } else { 0 }
+    }
+    pub fn all_positive(xs: Vec<u64>) -> bool { xs.all { x => x > 0 } }
+    pub fn measure(c: Channel, s: Shared) -> u64 { c.scope() + s.read_at() }
+    pub fn dbg(x: u64) -> u64 { x }
+    pub fn run() -> u64 { dbg(1u64) }
+"#
+
+test "fields and local definitions can share names with packages and services" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", PURE_NAMES)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "enum variants and bindings do not call the synchronization prelude" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_messages"])?
+        source("raktar_messages", r#"
+            pub enum Kind { Shared, Atomic, Mutex }
+            pub struct Flags { pub dbg: bool, pub Atomic: bool, pub Shared: bool, pub Mutex: bool }
+            pub fn safe(flags: Flags) -> bool { flags.dbg && flags.Atomic && flags.Shared && flags.Mutex }
+            pub fn local(dbg: str, Atomic: str) -> u64 {
+                let Shared = "shared"
+                let Mutex = "mutex"
+                dbg.len() + Atomic.len() + Shared.len() + Mutex.len()
+            }
+        "#)?
+        inspect(FIXTURE)?
+    }
+}
+
+test "only declarations in the package namespace are valid" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core", "raktar_messages"])?
+        with_import("raktar_core", "deps", "raktar_messages")?
+        let file = "$FIXTURE/raktar_core/part.blood"
+        std.sys.write_text(file, "namespace raktar_core.logic\npub fn id() -> u64 { 1 }")?
+        inspect(FIXTURE)?
+        for name in ["std", "raktar_messages", "raktar_corex", "capture"] {
+            std.sys.write_text(file, "namespace $name\npub fn tick() -> u64 { perf.now_ns() }")?
+            assert (try inspect(FIXTURE)) is .Err(.Namespace { name: "raktar_core", .. })
+        }
+    }
+}
+
+test "control bytes cannot hide effects in a source file" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        source("raktar_core", "pub fn tick() -> u64 { std\x0b.perf.now_ns() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        source("raktar_core", "// note\rpriv extern service Host { fn tick() -> i32 = \"clock\"; }")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        for text in ["// comment\x00", "// note\x0c", "// note\x7f", "const S: str = \"\x1f\""] {
+            source("raktar_core", text)?
+            assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        }
+        source("raktar_core", "// allowed\r\n\tpub fn id() -> u64 { 1 }\r\n")?
+        inspect(FIXTURE)?
+    }
+}
+
+test "a control byte cannot hide a foreign block in a manifest" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        write_package("raktar_core", "$EMPTY_CAPS // note\rffi: Ffi { symbols: [\"kill\"] }")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+        write_package("raktar_core", "$EMPTY_CAPS\x0b")?
+        assert (try inspect(FIXTURE)) is .Err(.Syntax { .. })
+    }
+}
+
+test "the root cannot contain a link to a product package" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        std.sys.Fs.symlink("$FIXTURE/raktar_core", "$FIXTURE/raktar_host")?
+        assert (try inspect(FIXTURE)) is .Err(.Link { .. })
+    }
+}
+
+test "a nested source file cannot be a link" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        std.sys.Fs.make_dir_all("$FIXTURE/raktar_core/nested")?
+        std.sys.Fs.symlink("$FIXTURE/raktar_core/sample.blood", "$FIXTURE/raktar_core/nested/copy.blood")?
+        assert (try inspect(FIXTURE)) is .Err(.Link { .. })
+    }
+}
+
+test "workspace discovery walks from a nested directory to the nearest manifest" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_core"])?
+        let leaf = "$FIXTURE/raktar_core/nested/deeper"
+        std.sys.Fs.make_dir_all(leaf)?
+        assert workspace_root(leaf)? == FIXTURE
+        assert workspace_root(FIXTURE)? == FIXTURE
+    }
+}

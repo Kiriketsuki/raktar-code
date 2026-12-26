@@ -1,0 +1,97 @@
+namespace raktar_addresses
+
+@derive(Copy, Eq, Show)
+pub enum Scheme { Http, Https }
+
+@derive(Copy, Eq, Show)
+pub struct Route {
+    pub scheme: Scheme,
+    pub class: RouteClass,
+}
+
+pub fn route_may_carry_token(origin: Route, destination: Route, owns_entry: bool) -> bool {
+    if owns_entry || destination.scheme == .Https || destination.class == .Tailnet { return true }
+    if destination.class == .Public || origin.scheme != .Http { return false }
+    origin.class is .LocalNetwork | .Public
+}
+
+pub fn needs_plain_connection_warning(route: Route) -> bool {
+    route.scheme == .Http && route.class != .Loopback && route.class != .Tailnet
+}
+
+@derive(Copy, Eq, Show)
+pub enum AddressError { InvalidAddress, MissingCode, InvalidCode }
+
+pub struct EnvironmentAddress {
+    pub scheme: Scheme,
+    pub host: str,
+    pub port: Option<u16>,
+}
+
+pub fn EnvironmentAddress.base(address: EnvironmentAddress) -> str {
+    let scheme = if address.scheme == .Http { "http" } else { "https" }
+    let origin = "$scheme://${address.host}"
+    if address.port is .Some(port) { return "$origin:$port" }
+    origin
+}
+
+pub fn EnvironmentAddress.route(address: EnvironmentAddress) -> Route {
+    Route { scheme: address.scheme, class: classify_host(address.host) }
+}
+
+pub fn EnvironmentAddress.reported_route(address: EnvironmentAddress, reported: ReportedClass) -> Route {
+    Route { scheme: address.scheme, class: classify_reported_host(address.host, reported) }
+}
+
+priv const HTTP_PORT: u16 = 80
+priv const HTTPS_PORT: u16 = 443
+
+priv fn effective_port(address: EnvironmentAddress) -> u16 {
+    if address.port is .Some(port) { return port }
+    if address.scheme == .Http { HTTP_PORT } else { HTTPS_PORT }
+}
+
+pub fn same_route(left: str, right: str) -> bool fails { AddressError } {
+    let a = parse_environment_address(left)?
+    let b = parse_environment_address(right)?
+    a.scheme == b.scheme && a.host == b.host && effective_port(a) == effective_port(b)
+}
+
+priv fn absolute_input(input: str) -> str {
+    let value = input.trim()
+    let colon = value.find(":") ?? value.len()
+    if colon < value.len() && value[colon..value.len()].starts_with("://") {
+        let prefix = value[0..colon]
+        if !prefix.contains("/") && !prefix.contains("?") && !prefix.contains("#") { return value }
+    }
+    "https://$value"
+}
+
+priv fn validate_host(host: str) -> bool {
+    if host.starts_with("[") { return parse_ip(host).is_some() }
+    let bare = without_trailing_dots(host)
+    valid_name(bare) || (try std.sys.Ipv4Addr.parse(bare)).is_ok()
+}
+
+priv fn read_address(input: std.url.View) -> EnvironmentAddress fails { AddressError } {
+    let scheme: Scheme = match std.text.ascii_lower_str(input.scheme.to_owned()) {
+        "http" | "ws" => .Http,
+        "https" | "wss" => .Https,
+        _ => fail .InvalidAddress,
+    }
+    if !input.userinfo.is_empty() || !validate_host(input.host) || input.port == .Some(0) {
+        fail .InvalidAddress
+    }
+    // The URL parser accepts an empty user name and an empty port delimiter.
+    let start = input.scheme.len() + "://".len()
+    let end = start + input.host.len()
+    if end > input.text.len() || input.text.byte(start) == '@' { fail .InvalidAddress }
+    if input.port.is_none() && end < input.text.len() && input.text.byte(end) == ':' { fail .InvalidAddress }
+    EnvironmentAddress { scheme, host: std.text.ascii_lower_str(input.host.to_owned()), port: input.port }
+}
+
+pub fn parse_environment_address(input: str) -> EnvironmentAddress fails { AddressError } {
+    let absolute = absolute_input(input)
+    let .Ok(url) = try std.url.parse_view(absolute) else { fail .InvalidAddress }
+    read_address(url)?
+}

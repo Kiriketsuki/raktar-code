@@ -1,0 +1,43 @@
+namespace raktar_addresses
+
+priv const CODE_LENGTH: u64 = 12
+priv const JOIN_PATH: str = "/join"
+priv const CODE_KEY: str = "code="
+
+pub fn normalize_invitation_code(input: str) -> str fails { AddressError } {
+    let result = ""
+    for scalar in input.chars() {
+        if std.text.is_whitespace(scalar) || scalar == '-' { continue }
+        if scalar > 'z' { fail .InvalidCode }
+        let c = std.text.upper_char(scalar)
+        let letter = c >= 'A' && c <= 'Z' && c != 'I' && c != 'O'
+        if !letter && (c < '2' || c > '9') { fail .InvalidCode }
+        if result.len() == CODE_LENGTH { fail .InvalidCode }
+        result.push_char(c)
+    }
+    if result.len() != CODE_LENGTH { fail .InvalidCode }
+    result
+}
+
+pub struct InvitationLink {
+    pub address: EnvironmentAddress,
+    pub code: str,
+}
+
+pub fn parse_invitation_link(input: str) -> InvitationLink fails { AddressError } {
+    let absolute = absolute_input(input)
+    let .Ok(url) = try std.url.parse_view(absolute) else { fail .InvalidAddress }
+    let address = read_address(url)?
+    if url.path != JOIN_PATH { fail .MissingCode }
+    let .Some(fragment) = url.fragment else { fail .MissingCode }
+    if !fragment.starts_with(CODE_KEY) || fragment.len() == CODE_KEY.len() { fail .MissingCode }
+    let code = normalize_invitation_code(fragment[CODE_KEY.len()..fragment.len()])?
+    InvitationLink { address, code }
+}
+
+pub fn invitation_link(mode: ExposureMode, local: bool, base: str, code: str) -> Option<str> fails { AddressError } {
+    if !local || mode == .Loopback { return .None }
+    let origin = parse_environment_address(base)?.base()
+    let normalized = normalize_invitation_code(code)?
+    .Some("$origin$JOIN_PATH#$CODE_KEY$normalized")
+}

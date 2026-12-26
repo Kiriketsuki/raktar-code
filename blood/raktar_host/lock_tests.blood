@@ -1,0 +1,83 @@
+namespace raktar_host
+
+priv fn competing_code(home: str) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, HostError } {
+    try {
+        let lock = acquire_home(home)?
+        lock.release()?
+        0u8
+    } catch {
+        HostError.LiveOwner => startup_exit(.LiveOwner),
+        e => fail e,
+    }
+}
+
+priv fn hold_while_contended(home: str) needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    let first = acquire_home(home)?
+    defer first.release()?
+    assert first.status()? is .Held
+    assert competing_code(home)? == 10
+    assert first.status()? is .Held
+}
+
+test "only a live lock refuses startup with ten" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("home")?
+        defer home.close_quiet()
+        hold_while_contended(home.path())?
+        assert competing_code(home.path())? == 0
+        assert startup_exit(.LockChanged) == 1
+    }
+}
+
+test "a stale sentinel and a dead owner record do not block startup" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("stale")?
+        defer home.close_quiet()
+        std.sys.write_text(home.join(LOCK_NAME)?, "stale")?
+        std.sys.write_text(home.join("owner.json")?, r#"{"pid":0,"port":1}"#)?
+        assert !owner_alive(0)?
+        assert owner_alive(std.sys.Process.pid().to_u64())?
+        assert competing_code(home.path())? == 0
+    }
+}
+
+test "a missing lock path cannot remain held" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("missing")?
+        defer home.close_quiet()
+        let lock = acquire_home(home.path())?
+        defer lock.release()?
+        std.sys.Fs.remove(home.join(LOCK_NAME)?)?
+        assert lock.status()? is .Missing
+    }
+}
+
+test "replacing the lock file changes identity even with identical bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("replace")?
+        defer home.close_quiet()
+        let lock = acquire_home(home.path())?
+        defer lock.release()?
+        let path = home.join(LOCK_NAME)?
+        std.sys.Fs.rename(path, home.join("previous")?)?
+        std.sys.write_text(path, "")?
+        assert lock.status()? is .Replaced
+        assert competing_code(home.path())? == 0
+    }
+}
+
+test "an invalid state home is not contention" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("invalid")?
+        defer home.close_quiet()
+        let bad = home.join("absent")?
+        let failed = try {
+            let _ = competing_code(bad)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .NotFound,
+            e => fail e,
+        }
+        assert failed
+    }
+}

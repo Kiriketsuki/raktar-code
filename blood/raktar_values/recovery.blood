@@ -2,37 +2,21 @@ namespace raktar_values
 
 const TEMP_PREFIX: str = ".raktar-value.blood-tmp-"
 
-// Directory listings preserve spelling on Windows even when a lookup ignores case.
-priv fn comparison_name(leaf: str) -> str {
-    if std.os.target() is .Windows { return std.text.ascii_lower_str(leaf) }
-    leaf.clone()
-}
-
-priv fn is_record(leaf: str) -> bool {
-    let parts = leaf.split(".")
-    if parts.len() != 4 || parts[0] != RECORD_TAG { return false }
-    if !valid_name(parts[1], true) || !valid_name(parts[2], false) { return false }
-    let width = (parts[1].len + parts[2].len + BITS_PER_DIGIT - 1) / BITS_PER_DIGIT
-    if parts[3].len != width { return false }
-    for i in 0..width {
-        if !std.text.is_ascii_hexdigit(parts[3].byte(i)) { return false }
+priv fn decimal(text: str, pid: bool) -> bool {
+    if text.is_empty() || text.starts_with("+") || (text.len > 1 && text.starts_with("0")) { return false }
+    if pid {
+        let number: Option<i32> = try std.num.parse_i32(text)
+        return number.is_some()
     }
-    true
-}
-
-priv fn decimal(text: str) -> bool {
-    if text.is_empty() { return false }
-    for i in 0..text.len {
-        if !std.text.is_ascii_digit(text.byte(i)) { return false }
-    }
-    true
+    let number: Option<u64> = try std.text.parse_u64(text)
+    number.is_some()
 }
 
 priv fn is_partial(leaf: str) -> bool {
     if !leaf.starts_with(TEMP_PREFIX) { return false }
     let suffix = leaf[TEMP_PREFIX.len..leaf.len].clone()
     let parts = suffix.split("-")
-    parts.len() == 2 && decimal(parts[0]) && decimal(parts[1])
+    parts.len() == 2 && decimal(parts[0], true) && decimal(parts[1], false)
 }
 
 priv fn names(keys: [Key]) -> std.Set<str> {
@@ -46,8 +30,7 @@ priv fn obsolete_files(directory: str, keys: [Key]) -> Vec<str>
     let active = names(keys)
     let obsolete: Vec<str> = []
     for entry in entries(directory)? {
-        let name = comparison_name(entry.name)
-        if is_record(name) && !active.contains(name) {
+        if is_record(entry.name) && !active.contains(entry.name) {
             obsolete.push(entry.name.clone())
         }
     }
@@ -79,10 +62,9 @@ priv fn clean_directory(directory: str, active: std.Set<str>) -> Vec<Warning> ne
     match try dir.list_dir() {
         .Err(_) => warnings.push(.Directory),
         .Ok(files) => for file in files {
-            let name = comparison_name(file.name)
-            if active.contains(name) {
+            if active.contains(file.name) {
                 if (try protect_active(dir, directory, file.name)).is_err() { warnings.push(.Protection) }
-            } else if is_record(name) || is_partial(name) {
+            } else if is_record(file.name) || is_partial(file.name) {
                 if (try delete_at(dir, file.name)).is_err() { warnings.push(.Delete) }
             }
         },

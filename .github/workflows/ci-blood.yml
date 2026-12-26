@@ -102,13 +102,13 @@ jobs:
           # The transport package adds 42 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
-          # The values package adds 30 tests.
+          # The values package adds 37 tests.
           store_tests=58
           tool_key_tests=43
           launch_tests=44
           core_tests=132
           query_tests=77
-          value_tests=30
+          value_tests=37
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + value_tests))
           run_tests() {
             local expected=$1
@@ -287,7 +287,7 @@ jobs:
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
-          Test-BloodPackage raktar_values 30
+          Test-BloodPackage raktar_values 37
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

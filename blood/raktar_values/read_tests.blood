@@ -7,7 +7,7 @@ test "a_missing_record_is_an_empty_provider_value" {
         let root = dir.path()
         let key = value_key("local", "OPTIONAL")?
         assert read_value(root, key) is .Missing
-        let plan = prepare_save(root, [kept("local", "OPTIONAL", "ignored")?])?
+        let plan = prepare_save(root, [], [kept("local", "OPTIONAL", "ignored")?])?
         assert plan.active_keys().len() == 1
         let values = read_provider(root, "local", plan.active_keys())?
         assert values.len() == 1 && values[0].name == "OPTIONAL" && values[0].value == ""
@@ -56,11 +56,11 @@ test "corrupt_bytes_name_the_variable_and_never_reach_a_diagnostic" {
         assert (try read_provider(root, "local", keys)) is .Err(.Unreadable { variable: "BROKEN" })
         let other = read_provider(root, "other", keys)?
         assert other.len() == 1 && other[0].value == "usable"
-        let plan = prepare_save(root, [changed("local", "BROKEN", "new")?])?
+        let plan = prepare_save(root, keys, [changed("local", "BROKEN", "new")?])?
         assert read_value(root, key) is .Present("new")
         rollback_save(move plan)?
         assert std.sys.Fs.read(path)? == bytes.view_of()
-        let repair = prepare_save(root, [changed("local", "BROKEN", "repaired")?])?
+        let repair = prepare_save(root, keys, [changed("local", "BROKEN", "repaired")?])?
         assert finish_save(move repair).is_empty()
         assert read_value(root, key) is .Present("repaired")
     }
@@ -84,7 +84,9 @@ test "wrong_identity_and_non_files_are_unreadable" {
         write_migrated_value(root, key, "original")?
         provide { WrongIdentity } {
             assert read_value(root, key) is .Unreadable(.Unreadable { variable: "PRIVATE" })
+            assert (try prepare_save(root, [key.clone()], [changed("local", "PRIVATE", "deny")?])).is_err()
         }
+        assert read_value(root, key) is .Present("original")
         let path = record_path(root, key)?
         std.sys.Fs.remove(path)?
         std.sys.Fs.create_dir(path)?
@@ -134,13 +136,11 @@ test "a_short_read_or_access_failure_cannot_become_a_partial_value" {
                     return
                 }
                 assert error.message() == "Cannot read the value of REQUIRED."
-                let result = try prepare_save(root, [changed("local", "NEW", "other")?,
-                    changed("local", "REQUIRED", "replacement")?])
-                assert result is .Err(.Unreadable { variable: "REQUIRED" })
+                let plan = prepare_save(root, [key.clone()], [changed("local", "REQUIRED", "replacement")?])?
+                assert finish_save(move plan).is_empty()
             }
+            assert read_value(root, key) is .Present("replacement")
         }
-        assert read_value(root, key) is .Present("private-fragment")
-        assert read_value(root, value_key("local", "NEW")?) is .Missing
     }
 }
 
@@ -154,11 +154,11 @@ test "an_empty_file_is_corrupt_and_a_redacted_save_keeps_it_for_repair" {
         let path = record_path(root, key)?
         raktar_paths.atomic_write_bytes(path, "")?
         let original = raktar_paths.file_identity_of_path(path)?
-        let plan = prepare_save(root, [kept("local", "EMPTY", "ignore")?])?
+        let plan = prepare_save(root, [key.clone()], [kept("local", "EMPTY", "ignore")?])?
         assert finish_save(move plan).is_empty()
         assert read_value(root, key) is .Unreadable(_)
         assert raktar_paths.file_identity_of_path(path)? == original
-        let repair = prepare_save(root, [changed("local", "EMPTY", "repaired")?])?
+        let repair = prepare_save(root, [key.clone()], [changed("local", "EMPTY", "repaired")?])?
         assert finish_save(move repair).is_empty()
         assert read_value(root, key) is .Present("repaired")
     }

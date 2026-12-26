@@ -5,6 +5,7 @@ const VARIABLE_LIMIT: u64 = 128
 const VALUES_FOLDER: str = "values"
 const RECORD_TAG: str = "v1"
 const BITS_PER_DIGIT: u64 = 4
+const MASK_DIGITS: str = "0123456789abcdef"
 const SETTINGS_SPACE: str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}"
 
 pub struct Key {
@@ -53,6 +54,32 @@ priv fn record_name(provider: str, variable: str) -> str {
         }
     }
     name
+}
+
+// Each digit can set only the bits for letters present in this group.
+priv fn valid_mask(pair: str, mask: str) -> bool {
+    if mask.len != (pair.len + BITS_PER_DIGIT - 1) / BITS_PER_DIGIT { return false }
+    let allowed: u64 = 0
+    for i in 0..pair.len {
+        let letter = pair.byte(i)
+        if std.text.is_ascii_upper(letter) { return false }
+        allowed = allowed << 1
+        if std.text.is_ascii_lower(letter) { allowed += 1 }
+        if (i + 1) % BITS_PER_DIGIT == 0 || i + 1 == pair.len {
+            let digit = mask.byte(i / BITS_PER_DIGIT)
+            let bits = std.text.find_byte_in(MASK_DIGITS, 0, MASK_DIGITS.len, digit)
+            if bits == MASK_DIGITS.len || (bits & allowed) != bits { return false }
+            allowed = 0
+        }
+    }
+    true
+}
+
+priv fn is_record(leaf: str) -> bool {
+    let parts = leaf.split(".")
+    if parts.len() != 4 || parts[0] != RECORD_TAG { return false }
+    if !valid_name(parts[1], true) || !valid_name(parts[2], false) { return false }
+    valid_mask(parts[1].concat(parts[2]), parts[3])
 }
 
 pub fn value_key(provider_id: str, variable_name: str) -> Key fails { ValueError } {

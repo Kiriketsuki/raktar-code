@@ -1,0 +1,153 @@
+namespace raktar_values
+
+test "replace_a_read_denied_regular_record_and_use_the_new_value" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "REQUIRED")?
+        write_migrated_value(root, key, "before")?
+        let old = raktar_paths.file_identity_of_path(record_path(root, key)?)?
+        provide { ReadFault(true) } {
+            assert read_value(root, key) is .Unreadable(.Unreadable { variable: "REQUIRED" })
+            let plan = prepare_save(root, [key.clone()], [changed("local", "REQUIRED", "repaired")?])?
+            assert finish_save(move plan).is_empty()
+        }
+        assert raktar_paths.file_identity_of_path(record_path(root, key)?)? != old
+        assert read_value(root, key) is .Present("repaired")
+        let values = read_provider(root, "local", [key])?
+        assert values.len() == 1 && values[0].value == "repaired"
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "a_redacted_readd_cannot_revive_a_record_left_by_a_blocked_delete" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "REMOVED")?
+        let initial = prepare_save(root, [], [changed("local", "REMOVED", "obsolete")?])?
+        assert finish_save(move initial).is_empty()
+        let path = record_path(root, key)?
+        let block = dir.join("held")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(block))?
+        let removal = prepare_save(root, [key.clone()], [])?
+        assert removal.active_keys().is_empty()
+        assert finish_save(move removal).len() == 1
+        let attempted = try prepare_save(root, [], [changed("local", "NEW", "new")?, kept("local", "REMOVED", "")?])
+        assert attempted is .Err(.Write { variable: "REMOVED" })
+        assert read_value(root, value_key("local", "NEW")?) is .Missing
+        std.sys.Fs.remove(block)?
+        assert std.sys.Fs.read_text(path)? == "obsolete"
+        let readd = prepare_save(root, [], [kept("local", "REMOVED", "ignored")?])?
+        let values = read_provider(root, "local", readd.active_keys())?
+        assert values.len() == 1 && values[0].name == "REMOVED" && values[0].value == ""
+        assert finish_save(move readd).is_empty()
+        assert read_value(root, key) is .Missing
+        assert sweep(root, [key.clone()], false).is_empty()
+        assert read_value(root, key) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.is_empty()
+    }
+}
+
+test "sweep_does_not_delete_names_with_impossible_case_masks" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let directory = values_directory(root)?
+        raktar_paths.create_owner_directory(directory)?
+        let unrelated = ["v1.a.b.f", "v1.a.b.4", "v1.a.b.00", "v1.a._.1", "v1.a1.bc.4",
+            "v1.a-b.c.4", "v1.ab.cd.A", "v1.Ab.cd.0", "v1.a.bcde.02", "v1.a.b.g", "v1.a.1.0"]
+        for leaf in unrelated { std.sys.write_text(std.path.join(directory, leaf), "unrelated")? }
+        let valid = value_key("A", "B")?
+        write_migrated_value(root, valid, "remove")?
+        assert sweep(root, [], false).is_empty()
+        assert read_value(root, valid) is .Missing
+        for leaf in unrelated { assert std.sys.Fs.read_text(std.path.join(directory, leaf))? == "unrelated" }
+        let plan = prepare_save(root, [], [])?
+        assert finish_save(move plan).is_empty()
+        assert delete_all_for_reset(root).is_empty()
+        assert std.sys.Fs.list(directory)?.len() == unrelated.len()
+    }
+}
+
+test "rollback_removes_a_repair_without_a_complete_backup_and_keeps_the_other_records" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "UNREADABLE")?
+        let other = value_key("local", "OTHER")?
+        write_migrated_value(root, key, "inaccessible")?
+        write_migrated_value(root, other, "original")?
+        let proposed = [changed("local", "UNREADABLE", "repair")?, changed("local", "NEW", "pending")?,
+            kept("local", "OTHER", "ignored")?]
+        provide { ReadFault(true) } {
+            let plan = prepare_save(root, [key.clone(), other.clone()], proposed)?
+            rollback_save(move plan)?
+        }
+        assert read_value(root, key) is .Missing
+        assert read_value(root, value_key("local", "NEW")?) is .Missing
+        assert read_value(root, other) is .Present("original")
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "a_failed_repair_keeps_the_original_unreadable_record" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "UNREADABLE")?
+        write_migrated_value(root, key, "inaccessible")?
+        let path = record_path(root, key)?
+        let original = raktar_paths.file_identity_of_path(path)?
+        provide { ReadFault(true) } {
+            provide { DenyOneWrite } {
+                let result = try prepare_save(root, [key.clone()], [changed("local", "UNREADABLE", "refuse-this")?])
+                assert result is .Err(.Write { variable: "UNREADABLE" })
+            }
+        }
+        assert read_value(root, key) is .Present("inaccessible")
+        assert raktar_paths.file_identity_of_path(path)? == original
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "a_redacted_readd_with_no_prior_key_stays_empty_after_a_stop_before_finish" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let key = value_key("local", "REUSED")?
+        let other = value_key("other", "REUSED")?
+        write_migrated_value(root, key, "stale")?
+        write_migrated_value(root, other, "current")?
+        let proposed = [kept("local", "REUSED", "ignored")?, kept("other", "REUSED", "")?]
+        let plan = prepare_save(root, [other.clone()], proposed)?
+        assert plan.active_keys().len() == 2
+        assert sweep(root, plan.active_keys(), false).is_empty()
+        assert read_value(root, key) is .Missing
+        assert read_value(root, other) is .Present("current")
+        assert read_provider(root, "local", plan.active_keys())?[0].value == ""
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "case_masks_have_one_bit_per_letter_and_no_other_bits" {
+    for id in ["a", "A", "a_2", "Z_b-9", repeat_letter(64)] {
+        for name in ["a", "A", "_", "a0_", "Ab_C", "xTY_05", repeat_letter(128)] {
+            assert is_record(value_key(id, name)?.leaf)
+        }
+    }
+    for digit in 0..16 {
+        let two = "v1.a.b."
+        let four = "v1.a1._b."
+        std.text.push_hex_u64(mut two, digit, 1)
+        std.text.push_hex_u64(mut four, digit, 1)
+        assert is_record(two) == (digit < 4)
+        assert is_record(four) == ((digit & 9) == digit)
+    }
+}

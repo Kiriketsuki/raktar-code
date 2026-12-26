@@ -53,8 +53,24 @@ pub fn write_migrated_value(root: str, key: Key, value: str) needs { Storage } f
     write_record(private_directory(root)?, key, value)?
 }
 
-priv fn stage(mut plan: SavePlan, item: Variable) needs { Storage } fails { ValueError } {
-    if !item.sensitive || item.redacted || item.value.is_empty() { return }
+priv fn delete_record(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
+    let dir = open_directory(directory)?
+    defer close_directory(move dir)?
+    delete_at(dir, leaf)?
+}
+
+priv fn stage(mut plan: SavePlan, prior: std.Set<str>, item: Variable) needs { Storage } fails { ValueError } {
+    if !item.sensitive { return }
+    if item.redacted {
+        // Retry a prior removal before this key can become active again, even across a hard stop.
+        if !prior.contains(item.key.leaf) {
+            try { delete_record(plan.directory, item.key.leaf)? } catch {
+                _ => fail ValueError.Write { variable: item.key.variable.clone() },
+            }
+        }
+        return
+    }
+    if item.value.is_empty() { return }
     let previous = try { snapshot(plan.directory, item.key)? } catch {
         _ => fail ValueError.Unreadable { variable: item.key.variable.clone() },
     }
@@ -62,20 +78,23 @@ priv fn stage(mut plan: SavePlan, item: Variable) needs { Storage } fails { Valu
     // A failed close can follow publication. Skip recovery only if the old file still has its name.
     if result.is_err() && previous is .Some(old) {
         let path = std.path.join(plan.directory, item.key.leaf)
-        if (try raktar_paths.file_identity_of_path(path)) is .Ok(id) && id == old.identity { return result? }
+        let .Ok(id) = try raktar_paths.file_identity_of_path(path) else { fail ValueError.Rollback }
+        if id == old.identity { return result? }
     }
     plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
     result?
 }
 
-/// Pass all variables from the proposed settings, across all providers.
-pub fn prepare_save(root: str, variables: [Variable]) -> SavePlan needs { Storage } fails { ValueError } {
+/// Pass the committed redacted keys and all proposed variables across all providers.
+pub fn prepare_save(root: str, prior_committed_keys: [Key], variables: [Variable])
+    -> SavePlan needs { Storage } fails { ValueError } {
     let active = checked_active(variables)?
+    let prior = names(prior_committed_keys)
     let directory = private_directory(root)?
     let obsolete = obsolete_files(directory, active)?
     let plan = SavePlan { directory, active, obsolete, backups: [] }
     for item in variables {
-        try { stage(mut plan, item)? } catch {
+        try { stage(mut plan, prior, item)? } catch {
             error => {
                 rollback_save(move plan)?
                 fail error
@@ -86,14 +105,11 @@ pub fn prepare_save(root: str, variables: [Variable]) -> SavePlan needs { Storag
 }
 
 priv fn restore(directory: str, backup: Backup) needs { Storage } fails { ValueError } {
-    match backup.previous {
-        .Some(old) => replace_bytes(directory, backup.leaf, old.bytes)?,
-        .None => {
-            let dir = open_directory(directory)?
-            defer close_directory(move dir)?
-            delete_at(dir, backup.leaf)?
-        },
+    if backup.previous is .Some(Snapshot { bytes: .Some(bytes), .. }) {
+        return replace_bytes(directory, backup.leaf, bytes)?
     }
+    // No complete backup exists for a new record or an unreadable original.
+    delete_record(directory, backup.leaf)?
 }
 
 pub fn rollback_save(move plan: SavePlan) needs { Storage } fails { ValueError } {

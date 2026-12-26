@@ -41,7 +41,7 @@ test "a_linked_parent_cannot_redirect_a_read_write_or_sweep" {
         make_alias(dir.path())?
         assert read_value(alias, key) is .Unreadable(_)
         assert (try write_migrated_value(alias, key, "replace")).is_err()
-        assert (try prepare_save(alias, [changed("local", "ONE", "replace")?])).is_err()
+        assert (try prepare_save(alias, [key.clone()], [changed("local", "ONE", "replace")?])).is_err()
         assert sweep(alias, [], false).len() == 1
         assert delete_all_for_reset(alias).len() == 1
         assert read_value(root, key) is .Present("keep")
@@ -67,8 +67,15 @@ test "unix_owner_only_modes_cover_migration_replacement_and_existing_files" {
         } catch { e => fail e }
         assert read_value(root, key) is .Present("before")
         assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
-        let plan = prepare_save(root, [changed("local", "ONE", "after")?])?
+        let _ = try {
+            let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0)?
+        } catch { e => fail e }
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0
+        let plan = prepare_save(root, [key.clone()], [changed("local", "ONE", "after")?])?
         assert finish_save(move plan).is_empty()
+        assert read_value(root, key) is .Present("after")
         assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
     }
 }
@@ -85,7 +92,7 @@ test "a_link_in_place_of_a_value_cannot_reach_its_target" {
         raktar_paths.create_owner_directory(values_directory(root)?)?
         std.sys.Fs.symlink(target, record_path(root, key)?)?
         assert read_value(root, key) is .Unreadable(_)
-        assert (try prepare_save(root, [changed("local", "ONE", "deny")?])).is_err()
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
         assert (try write_migrated_value(root, key, "deny")).is_err()
         assert sweep(root, [], false).len() == 1
         assert std.sys.Fs.read_text(target)? == "keep"
@@ -117,7 +124,7 @@ test "windows_only_the_server_account_can_read_the_directory_and_value" {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
         let root = dir.path()
-        let plan = prepare_save(root, [changed("local", "ONE", "private")?])?
+        let plan = prepare_save(root, [], [changed("local", "ONE", "private")?])?
         assert finish_save(move plan).is_empty()
         let cmd = std.sys.command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
         for arg in ["-NoProfile", "-NonInteractive", "-Command", VERIFY_PRIVATE] { std.sys.arg(mut cmd, arg) }
@@ -147,7 +154,7 @@ test "a_junction_in_place_of_a_value_cannot_redirect_cleanup" {
         std.sys.in_dir(mut cmd, directory)
         let _ = std.sys.Process.run(cmd)?
         assert read_value(root, key) is .Unreadable(_)
-        assert (try prepare_save(root, [changed("local", "ONE", "deny")?])).is_err()
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
         assert (try write_migrated_value(root, key, "deny")).is_err()
         assert sweep(root, [], false).len() == 1
         assert std.sys.Fs.read_text(target)? == "keep"
@@ -167,7 +174,7 @@ test "a_hard_link_cannot_make_an_unrelated_file_private" {
         let before = std.sys.Fs.lstat(outside)?.mode
         std.sys.Fs.link_os(std.path.OsPath.from_str(outside), std.path.OsPath.from_str(path))?
         assert read_value(root, key) is .Unreadable(_)
-        assert (try prepare_save(root, [changed("local", "ONE", "deny")?])).is_err()
+        assert (try prepare_save(root, [], [changed("local", "ONE", "deny")?])).is_err()
         assert (try write_migrated_value(root, key, "deny")).is_err()
         assert sweep(root, [key], false).len() == 1
         assert std.sys.Fs.lstat(outside)?.mode == before

@@ -40,6 +40,7 @@ use crate::tool_row_view::{ToolRenderState, render_tool_row};
 #[derive(Clone)]
 pub(crate) struct RenderContext {
     pub theme: Theme,
+    pub code_font: Font,
     pub focus_origin: FocusOrigin,
     pub column_width: f32,
     pub clock: Rc<ClockConfig>,

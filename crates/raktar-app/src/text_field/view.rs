@@ -170,10 +170,10 @@ pub(super) struct ViewMetrics {
 }
 
 impl ViewMetrics {
-    fn new(text_system: Rc<WindowTextSystem>, palette: theme::Palette) -> Self {
+    fn new(text_system: Rc<WindowTextSystem>, font: Font, palette: theme::Palette) -> Self {
         Self {
             text_system,
-            font: Font::default(),
+            font,
             font_size: px(theme::TEXT_FIELD_FONT_SIZE),
             color: Hsla::from(gpui::rgb(palette.foreground)),
             widths: RefCell::new(HashMap::new()),
@@ -260,7 +260,11 @@ impl TextFieldView {
         props: TextFieldProps,
     ) -> Self {
         let focus_handle = control_focus_handle(cx);
-        let metrics = ViewMetrics::new(Rc::clone(window.text_system()), theme::palette_for(cx));
+        let metrics = ViewMetrics::new(
+            Rc::clone(window.text_system()),
+            theme::text_font(cx),
+            theme::palette_for(cx),
+        );
         let config = layout_config(&model, &props);
         let mut layout = FieldLayout::new(config);
         layout.update(&model, config, &metrics);

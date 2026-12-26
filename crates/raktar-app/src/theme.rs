@@ -1,7 +1,12 @@
-use gpui::{App, Font, Global, Hsla, font, rgb};
+use gpui::{App, Font, Global, Hsla, SharedString, font, rgb};
 
 use crate::code_tokenizer::TokenKind;
+use crate::font_choice::{ChosenFonts, choose_linux_fonts};
 use crate::preferences::AppearanceMode;
+
+const LOG_EVENT_LINUX_FONTS: &str = "linux_fonts";
+const LOG_VALUE_DEFAULT: &str = "default";
+const LOG_VALUE_NONE: &str = "none";
 
 const LIGHT_BACKGROUND: u32 = 0xF7F7F8;
 const LIGHT_PANEL: u32 = 0xFFFFFF;
@@ -386,8 +391,86 @@ pub fn palette_for(cx: &App) -> Palette {
     }
 }
 
-pub fn code_font() -> Font {
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppFonts {
+    text_family: Option<SharedString>,
+    code_family: Option<SharedString>,
+}
+
+impl Global for AppFonts {}
+
+impl AppFonts {
+    pub fn from_chosen(chosen: ChosenFonts) -> Self {
+        Self {
+            text_family: chosen.text.map(SharedString::from),
+            code_family: chosen.code.map(SharedString::from),
+        }
+    }
+}
+
+pub fn ensure_app_fonts(cx: &mut App) {
+    if !cx.has_global::<AppFonts>() {
+        let fonts = detect_app_fonts(cx);
+        cx.set_global(fonts);
+    }
+}
+
+pub fn set_app_fonts(cx: &mut App, chosen: ChosenFonts) {
+    cx.set_global(AppFonts::from_chosen(chosen));
+}
+
+pub fn text_font_family(cx: &App) -> Option<SharedString> {
+    cx.try_global::<AppFonts>()
+        .and_then(|fonts| fonts.text_family.clone())
+}
+
+pub fn text_font(cx: &App) -> Font {
+    match text_font_family(cx) {
+        Some(family) => font(family),
+        None => Font::default(),
+    }
+}
+
+pub fn code_font(cx: &App) -> Font {
+    match cx
+        .try_global::<AppFonts>()
+        .and_then(|fonts| fonts.code_family.clone())
+    {
+        Some(family) => font(family),
+        None => default_code_font(),
+    }
+}
+
+pub fn default_code_font() -> Font {
     font(CODE_FONT_FAMILY)
+}
+
+pub fn resolve_linux_app_fonts(installed: &[String], elapsed_us: u128) -> AppFonts {
+    let chosen = choose_linux_fonts(installed);
+    let elapsed_us_str = elapsed_us.to_string();
+    crate::app_log_writer::log_event(
+        LOG_EVENT_LINUX_FONTS,
+        &[
+            ("text", chosen.text_canonical.unwrap_or(LOG_VALUE_DEFAULT)),
+            ("code", chosen.code_canonical.unwrap_or(LOG_VALUE_DEFAULT)),
+            ("fallback", chosen.fallback_slot().unwrap_or(LOG_VALUE_NONE)),
+            ("elapsed_us", &elapsed_us_str),
+        ],
+    );
+    AppFonts::from_chosen(chosen)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_app_fonts(cx: &App) -> AppFonts {
+    let start = std::time::Instant::now();
+    let installed = cx.text_system().all_font_names();
+    let elapsed_us = start.elapsed().as_micros();
+    resolve_linux_app_fonts(&installed, elapsed_us)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_app_fonts(_cx: &App) -> AppFonts {
+    AppFonts::default()
 }
 
 pub fn selected_text_background(palette: Palette) -> Hsla {
@@ -440,5 +523,73 @@ fn resolved_from_system(system: SystemAppearance) -> ResolvedAppearance {
     match system {
         SystemAppearance::Light => ResolvedAppearance::Light,
         SystemAppearance::Dark => ResolvedAppearance::Dark,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppFonts, resolve_linux_app_fonts};
+    use crate::font_choice::ChosenFonts;
+    use gpui::SharedString;
+
+    fn names(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    #[test]
+    fn app_fonts_from_chosen_maps_both_families() {
+        let chosen = ChosenFonts {
+            text: Some("dejavu sans".to_string()),
+            code: Some("JetBrains Mono".to_string()),
+            text_canonical: Some("DejaVu Sans"),
+            code_canonical: Some("JetBrains Mono"),
+        };
+        assert_eq!(
+            AppFonts::from_chosen(chosen),
+            AppFonts {
+                text_family: Some(SharedString::from("dejavu sans")),
+                code_family: Some(SharedString::from("JetBrains Mono")),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_linux_app_fonts_handles_full_match() {
+        let installed = names(&["Inter", "Ubuntu Mono", "DejaVu Sans"]);
+        assert_eq!(
+            resolve_linux_app_fonts(&installed, 42),
+            AppFonts {
+                text_family: Some(SharedString::from("Inter")),
+                code_family: Some(SharedString::from("Ubuntu Mono")),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_linux_app_fonts_handles_partial_fallback() {
+        let text_only = names(&["Noto Sans"]);
+        assert_eq!(
+            resolve_linux_app_fonts(&text_only, 15),
+            AppFonts {
+                text_family: Some(SharedString::from("Noto Sans")),
+                code_family: None,
+            }
+        );
+
+        let code_only = names(&["DEJAVU SANS MONO"]);
+        assert_eq!(
+            resolve_linux_app_fonts(&code_only, 16),
+            AppFonts {
+                text_family: None,
+                code_family: Some(SharedString::from("DEJAVU SANS MONO")),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_linux_app_fonts_handles_full_fallback() {
+        assert_eq!(resolve_linux_app_fonts(&[], 0), AppFonts::default());
+        let unrelated = names(&["Unknown Family"]);
+        assert_eq!(resolve_linux_app_fonts(&unrelated, 7), AppFonts::default());
     }
 }

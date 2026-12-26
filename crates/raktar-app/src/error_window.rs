@@ -191,14 +191,15 @@ impl Render for ErrorDialog {
             .child(self.message_box(&theme))
             .child(self.log_folder_box(&theme))
             .child(quit);
-        with_window_focus_watcher(
-            div()
-                .id("error-dialog-root")
-                .size_full()
-                .track_focus(&self.root_focus)
-                .on_key_down(cx.listener(ErrorDialog::on_key_down)),
-        )
-        .child(body)
+        let mut root = div()
+            .id("error-dialog-root")
+            .size_full()
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(ErrorDialog::on_key_down));
+        if let Some(family) = crate::theme::text_font_family(cx) {
+            root = root.font_family(family);
+        }
+        with_window_focus_watcher(root).child(body)
     }
 }
 
@@ -217,6 +218,7 @@ pub fn open_error_window_with_quit(
     if !claim_fatal_error(cx) {
         return;
     }
+    crate::theme::ensure_app_fonts(cx);
     let bounds = Bounds::centered(
         None,
         size(px(ERROR_DIALOG_WIDTH), px(ERROR_DIALOG_HEIGHT)),

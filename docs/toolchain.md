@@ -255,19 +255,21 @@ A manual run and a tag run always build.
 The `changed` job runs only for the daily run.
 It has `actions: read` and compares the `main` SHA with the last successful daily run.
 The `package` job runs on `ubuntu-22.04` with `contents: read` only.
-That runner is the oldest Ubuntu runner that GitHub provides, so the binaries need glibc 2.35 or newer.
 It builds `raktar`, `raktar-server`, `window_picture_check` and `linux_package_proof` in the release profile with `--locked`.
-It checks the lowest required glibc version of `raktar` and `raktar-server` with `readelf` and fails above `GLIBC_2.35`.
+The build checks each release program with `packaging/check-linux-elf.sh`.
+It rejects missing or invalid version information and any requirement above `GLIBC_2.35`.
 
 The build makes the third-party licence file with `cargo-about` 0.9.3, `about-linux.toml` and `about-linux.hbs`.
 The build stops when a library has an unknown or unaccepted licence.
 The archive holds `raktar`, `raktar-server`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `raktar-code.desktop` and `raktar-code.png`.
 The archive has no top folder.
 The file name is `raktar-<version>-linux-x64.tar.gz`, and its `.sha256` file stands beside it.
-The workflow uploads `window_picture_check` and `linux_package_proof` in a separate artifact and never puts them in the archive.
+The workflow keeps the proof helpers in a separate artifact.
 
 Two clean proof jobs run in parallel after `package`, each with no Rust toolchain.
-Each job downloads the archive and helpers, installs only the runtime libraries in `README.md`, checks `ldd`, checks SHA-256 and unpacks.
+Each job downloads the archive and helpers, installs only the runtime libraries in `README.md`, checks SHA-256 and unpacks the archive.
+Each job reads the full `ldd` output for each program and both helper programs.
+A failed command, empty output, missing library or shared crypto library stops the proof.
 Each job runs `linux_package_proof verify-package` to check the exact six archive entries, file permissions and desktop keys.
 
 The `prove` job runs in `ubuntu:26.04` and runs `linux_package_proof run --mode picture`.
@@ -277,7 +279,7 @@ It starts `raktar` under Xvfb, waits for the local server ready line, checks a c
 
 The artifact names are:
 - `raktar-<version>-linux-x64` holds the `tar.gz` archive and its `.sha256` file.
-- `linux-package-proof-helpers-<version>-linux-x64` holds `window_picture_check` and `linux_package_proof`.
+- `linux-package-proof-helpers-<version>-linux-x64` holds `window_picture_check`, `linux_package_proof` and `linux-package-ldd.sh`.
 - `linux-package-proof` holds the picture and logs of the `ubuntu:26.04` proof job.
 - `linux-package-proof-glibc-235` holds the summary and logs of the `ubuntu:22.04` proof job.
 
@@ -285,7 +287,7 @@ The artifact names are:
 
 The `App window run` workflow starts the real app in a window on a `windows-latest` or `ubuntu-latest` runner.
 It runs on each push to `main` that changes `crates/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml`.
-It also runs on changes to `.github/workflows/app-window-run.yml`, `.github/scripts/app-window-run.ps1` or `.github/scripts/app-window-run/**`.
+It also runs on changes to `.github/workflows/app-window-run.yml`, `.github/scripts/app-window-run.ps1`, `.github/scripts/app-window-run/**` or `packaging/linux-package-ldd.sh`.
 A push to `main` runs both Windows and Linux with the full check.
 A new push to `main` cancels an older run of the same workflow for that ref.
 It does not run on each pull request.

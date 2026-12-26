@@ -27,6 +27,15 @@ failure_add() {
     printf '%s\n' "$1" >> "$FAILURES_PATH"
 }
 
+first_line_of_cmd() {
+    local output=''
+    if ! output="$("$@" 2>&1)" || [ -z "$output" ]; then
+        printf 'unknown'
+    else
+        printf '%s' "${output%%$'\n'*}"
+    fi
+}
+
 wait_for_process_exit() {
     local pid="$1"
     local max_seconds="$2"
@@ -160,10 +169,10 @@ cleanup_all() {
 
 collect_system_info() {
     local app_bin="$1"
-    {
-        printf '=== ldd raktar ===\n'
-        ldd "$app_bin" || true
-    } > "$LOG_DIR/ldd.txt" 2>&1
+    if ! ldd_check_binaries ldd "$app_bin" > "$LOG_DIR/ldd.txt" 2>&1; then
+        cat "$LOG_DIR/ldd.txt" >&2
+        return 1
+    fi
 
     {
         printf '=== font requests ===\n'

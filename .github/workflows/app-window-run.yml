@@ -12,6 +12,7 @@ on:
       - ".github/workflows/app-window-run.yml"
       - ".github/scripts/app-window-run.ps1"
       - ".github/scripts/app-window-run/**"
+      - "packaging/linux-package-ldd.sh"
   workflow_dispatch:
     inputs:
       short_run:

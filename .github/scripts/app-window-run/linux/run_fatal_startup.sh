@@ -3,11 +3,12 @@ set -euo pipefail
 
 x11_count_visible_windows() {
     local app_pid="$1"
-    local count=0 dec_id=''
+    local count=0 dec_id='' ids
+    ids=$(x11_visible_windows "$app_pid") || ids=''
     while IFS= read -r dec_id; do
         [ -n "$dec_id" ] || continue
         count=$((count + 1))
-    done < <(DISPLAY="$X11_DISPLAY" xdotool search --onlyvisible --pid "$app_pid" 2>/dev/null || true)
+    done <<< "$ids"
     printf '%s' "$count"
 }
 

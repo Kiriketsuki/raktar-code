@@ -19,8 +19,9 @@ use crate::store_probe::{
     check_pending_approval, check_permission_mode, check_project_added, check_run_stopped,
     check_run_waiting, check_url_opener_capture,
 };
-use crate::walk_lifecycle::{GAP_750_CLOSED_MSG, SecondStartVerdict, evaluate_second_start};
+use crate::walk_lifecycle::{SecondStartVerdict, evaluate_second_start};
 use crate::walk_scale::{capture_rect_for_scale, click_point_for_scale, expected_window_size};
+use crate::walk_second_start_trial::{LaunchProbe, build_token_probe_script, parse_launch_probe};
 use crate::window_checks::LIGHT_PANEL;
 
 pub(crate) const DARK_INK: Rgb = Rgb {
@@ -394,20 +395,20 @@ fn second_start_verdict_x11_strict() {
 }
 
 #[test]
-fn second_start_verdict_wayland_gap_750() {
+fn second_start_verdict_wayland_strict() {
     let front = make_win(true, false);
     let minimized = make_win(false, true);
     let unfocused = make_win(false, false);
     let focused_min = make_win(true, true);
 
-    match evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)) {
-        SecondStartVerdict::KnownGap750(msg) => assert!(msg.contains("#750")),
-        other => panic!("expected KnownGap750, got {other:?}"),
-    }
-    assert_eq!(
+    assert!(matches!(
         evaluate_second_start(BackendKind::Wayland, true, true, Some(&front)),
-        SecondStartVerdict::Failed(GAP_750_CLOSED_MSG.to_string())
-    );
+        SecondStartVerdict::Passed(_)
+    ));
+    assert!(matches!(
+        evaluate_second_start(BackendKind::Wayland, true, true, Some(&minimized)),
+        SecondStartVerdict::Failed(_)
+    ));
     assert!(matches!(
         evaluate_second_start(BackendKind::Wayland, true, true, Some(&unfocused)),
         SecondStartVerdict::Failed(_)
@@ -421,11 +422,45 @@ fn second_start_verdict_wayland_gap_750() {
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, false, true, Some(&minimized)),
+        evaluate_second_start(BackendKind::Wayland, false, true, Some(&front)),
         SecondStartVerdict::Failed(_)
     ));
     assert!(matches!(
-        evaluate_second_start(BackendKind::Wayland, true, false, Some(&minimized)),
+        evaluate_second_start(BackendKind::Wayland, true, false, Some(&front)),
         SecondStartVerdict::Failed(_)
     ));
+}
+
+#[test]
+fn token_probe_parser_and_script_never_print_the_token_value() {
+    assert_eq!(
+        parse_launch_probe("token_present=true\n", "exit_code=0\n"),
+        Ok(LaunchProbe {
+            token_present: true,
+            exit_code: 0,
+        })
+    );
+    assert_eq!(
+        parse_launch_probe("token_present=false\n", "exit_code=1\n"),
+        Ok(LaunchProbe {
+            token_present: false,
+            exit_code: 1,
+        })
+    );
+    assert!(parse_launch_probe("bad", "exit_code=0").is_err());
+    assert!(parse_launch_probe("token_present=true", "bad").is_err());
+
+    let script = build_token_probe_script(
+        std::path::Path::new("/tmp/raktar"),
+        std::path::Path::new("/tmp/data"),
+        "wayland-0",
+        std::path::Path::new("/tmp/rt"),
+        None,
+        std::path::Path::new("/tmp/token.txt"),
+        std::path::Path::new("/tmp/exit.txt"),
+    );
+    assert!(script.contains("token_present=true"));
+    assert!(script.contains("token_present=false"));
+    assert!(!script.contains("echo \"$XDG_ACTIVATION_TOKEN\""));
+    assert!(!script.contains("printf '%s' \"$XDG_ACTIVATION_TOKEN\""));
 }

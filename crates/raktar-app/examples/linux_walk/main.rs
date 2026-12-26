@@ -19,6 +19,7 @@ mod tests_extra;
 mod walk_lifecycle;
 mod walk_open_points;
 mod walk_scale;
+mod walk_second_start_trial;
 mod walk_steps;
 
 use std::fs::{self, File};
@@ -29,6 +30,7 @@ use std::process::ExitCode;
 use crate::backend::{BackendConfig, BackendKind, DisplayBackend};
 use crate::image::RgbImage;
 use crate::walk_scale::{ScaleConfig, run_scale_check};
+use crate::walk_second_start_trial::{SwayTrialConfig, run_sway_second_start_trial};
 use crate::walk_steps::{WalkConfig, run_walk};
 
 const EXIT_OK: u8 = 0;
@@ -48,6 +50,7 @@ fn run_cli(args: &[String]) -> u8 {
     match sub.as_str() {
         "walk" => run_walk_cli(rest),
         "scale" => run_scale_cli(rest),
+        "sway-second-start" => run_sway_second_start_cli(rest),
         other => {
             eprintln!("unknown subcommand: {other}");
             print_usage();
@@ -215,6 +218,38 @@ fn run_scale_cli(args: &[String]) -> u8 {
     finalize_cli_output(
         &outcome.summary,
         &outcome.failures,
+        flags.summary_file.as_deref(),
+        flags.failures_file.as_deref(),
+    )
+}
+
+fn run_sway_second_start_cli(args: &[String]) -> u8 {
+    let flags = match parse_flags(args) {
+        Ok(f) => f,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return EXIT_USAGE;
+        }
+    };
+    let (Some(app_bin), Some(server_bin), Some(out_dir), Some(work_dir)) = (
+        flags.app_bin.clone(),
+        flags.server_bin.clone(),
+        flags.out_dir.clone(),
+        flags.work_dir.clone(),
+    ) else {
+        eprintln!("missing required sway-second-start arguments");
+        return EXIT_USAGE;
+    };
+    let report = run_sway_second_start_trial(&SwayTrialConfig {
+        backend: backend_from_flags(BackendKind::Wayland, &flags),
+        app_bin,
+        server_bin,
+        out_dir,
+        work_dir,
+    });
+    finalize_cli_output(
+        &report.summary,
+        &report.failures,
         flags.summary_file.as_deref(),
         flags.failures_file.as_deref(),
     )

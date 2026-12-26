@@ -5,8 +5,10 @@ set -euo pipefail
 
 write_labwc_config() {
     local cfg_dir="$1"
+    local exec_cmd="${2:-}"
     mkdir -p "$cfg_dir"
-    cat > "$cfg_dir/rc.xml" <<'EOF'
+    {
+        cat <<'EOF'
 <?xml version="1.0"?>
 <labwc_config>
   <core>
@@ -18,8 +20,20 @@ write_labwc_config() {
   <windowRules>
     <windowRule identifier="raktar-code" serverDecoration="no" />
   </windowRules>
-</labwc_config>
 EOF
+        if [ -n "$exec_cmd" ]; then
+            cat <<EOF
+  <keyboard>
+    <keybind key="C-A-F9">
+      <action name="Execute">
+        <command>${exec_cmd}</command>
+      </action>
+    </keybind>
+  </keyboard>
+EOF
+        fi
+        printf '</labwc_config>\n'
+    } > "$cfg_dir/rc.xml"
 }
 
 run_x11_walk_session() {
@@ -65,12 +79,14 @@ run_wayland_walk_session() {
     local app_bin="$1"
     local wl_runtime="$WORK_ROOT/wayland-walk-runtime"
     local wl_cfg="$WORK_ROOT/labwc-walk-config"
+    local exec_cmd="$WORK_ROOT/wayland-walk/labwc-second-start.sh"
     local comp_rc=0 rc=0
 
     WAYLAND_MAX_SOCK=''
     mkdir -p "$wl_runtime"
     chmod 700 "$wl_runtime"
-    write_labwc_config "$wl_cfg"
+    write_labwc_config "$wl_cfg" "$exec_cmd"
+    summary_add "- labwc version: $(labwc --version 2>&1 | head -n 1 || printf 'unknown')"
 
     (
         unset DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -100,6 +116,49 @@ run_wayland_walk_session() {
         --app-bin "$app_bin" \
         --server-bin "$SERVER_BIN" \
         --fake-agent-bin "$FAKE_AGENT_BIN" \
+        --out-dir "$OUT_DIR" \
+        --work-dir "$WORK_ROOT" \
+        --summary-file "$SUMMARY_PATH" \
+        --failures-file "$FAILURES_PATH" || rc=$?
+
+    cleanup_all
+    return "$rc"
+}
+
+run_sway_second_start_trial_session() {
+    local app_bin="$1"
+    local wl_runtime="$WORK_ROOT/sway-trial-runtime"
+    local sway_conf="$WORK_ROOT/sway-trial.conf"
+    local comp_rc=0 rc=0
+
+    WAYLAND_SOCKET_NAME=''
+    WAYLAND_SWAY_SOCK=''
+    mkdir -p "$wl_runtime"
+    chmod 700 "$wl_runtime"
+    printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\nfor_window [app_id="raktar-code"] floating enable\n' > "$sway_conf"
+    summary_add "- sway version: $(sway --version 2>&1 | head -n 1 || printf 'unknown')"
+
+    (
+        unset DISPLAY DBUS_SESSION_BUS_ADDRESS
+        export XDG_RUNTIME_DIR="$wl_runtime" XDG_SESSION_TYPE='wayland'
+        export WLR_BACKENDS='headless' WLR_LIBINPUT_NO_DEVICES='1' WLR_RENDERER='pixman'
+        exec sway -c "$sway_conf" -d
+    ) >"$LOG_DIR/sway-trial-compositor.log" 2>&1 &
+    ACTIVE_SWAY_PID=$!
+
+    wayland_wait_for_compositor "$wl_runtime" "$ACTIVE_SWAY_PID" || comp_rc=$?
+    if [ "$comp_rc" -ne 0 ]; then
+        failure_add "Sway second-start trial: headless sway did not start (rc=$comp_rc)."
+        cleanup_all
+        return 1
+    fi
+
+    "$LINUX_WALK_BIN" sway-second-start \
+        --wayland-display "$WAYLAND_SOCKET_NAME" \
+        --sway-sock "$WAYLAND_SWAY_SOCK" \
+        --runtime-dir "$wl_runtime" \
+        --app-bin "$app_bin" \
+        --server-bin "$SERVER_BIN" \
         --out-dir "$OUT_DIR" \
         --work-dir "$WORK_ROOT" \
         --summary-file "$SUMMARY_PATH" \

@@ -1,0 +1,127 @@
+namespace raktar_paths
+
+priv layer ReplaceBeforeOwner(move replacement: str): WindowsHandles needs { WindowsHandles, std.sys.Fs } {
+    fn open(path: str, access: u32, share: u32) -> u64 fails { PathError } {
+        if (access & WRITE_DAC) != 0 {
+            try { std.sys.Fs.rename(replacement, path)? } catch { e => fail io_error(e) }
+        }
+        WindowsHandles.open(path, access, share)?
+    }
+    fn sid_text(sid: u64, mut pointer: u64) -> i32 {
+        // A changed file must fail before the service builds its access list.
+        assert false
+        0
+    }
+    ..
+}
+
+@target(os: "windows")
+test "refuse_owner_change_after_a_regular_file_swap" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("old")?
+        let replacement = dir.join("other")?
+        std.sys.write_text(path, "old")?
+        std.sys.write_text(replacement, "new")?
+        let original = file_identity_of_path(path)?
+        let changed = file_identity_of_path(replacement)?
+        assert original != changed
+        provide { ReplaceBeforeOwner(replacement.clone()) } {
+            assert (try enforce_owner_file(path)) is .Err(.FileChanged)
+        }
+        assert file_identity_of_path(path)? == changed
+        assert std.sys.Fs.read_text(path)? == "new"
+        std.sys.Fs.remove(path)?
+    }
+}
+
+@target(os: "windows")
+test "reject_an_owner_change_for_the_wrong_handle_type" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.join("file")?
+        std.sys.write_text(path, "data")?
+        let identity = file_identity_of_path(path)?
+        assert (try set_windows_owner(dir.path(), .Some(identity))) is .Err(.FileChanged)
+        assert (try set_windows_owner(path, .None)) is .Err(.FileChanged)
+    }
+}
+
+priv layer FailClose: WindowsHandles needs { WindowsHandles } {
+    fn close(handle: u64) -> i32 {
+        assert WindowsHandles.close(handle) != 0
+        0
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a_failed_close_still_releases_every_parent_handle" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let first = dir.join("first")?
+        let next = dir.join("first/next")?
+        std.sys.Fs.create_dir(first)?
+        std.sys.Fs.create_dir(next)?
+        provide { FailClose } {
+            assert (try resolve_path(first, next)) is .Err(.CleanupFailed)
+        }
+        std.sys.Fs.rename(next, dir.join("first/moved")?)?
+        std.sys.Fs.rename(first, dir.join("moved")?)?
+    }
+}
+
+priv layer FailSidText: WindowsHandles needs { WindowsHandles } {
+    fn sid_text(sid: u64, mut pointer: u64) -> i32 {
+        assert sid != 0 && pointer == 0
+        0
+    }
+    fn last_error() -> u32 { 5 }
+    fn free(address: u64) -> u64 {
+        // No string was allocated on a failed conversion.
+        assert false
+        address
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a_failed_sid_conversion_leaves_no_private_sibling" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("value")?
+        std.sys.write_text(file, "before")?
+        provide { FailSidText } {
+            assert (try atomic_write_bytes(file, "after")) is .Err(.Io { kind: .Denied })
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+        assert std.sys.Fs.read_text(file)? == "before"
+    }
+}
+
+priv layer FailFree: WindowsHandles needs { WindowsHandles } {
+    fn free(address: u64) -> u64 {
+        assert address != 0
+        assert WindowsHandles.free(address) == 0
+        address
+    }
+    ..
+}
+
+@target(os: "windows")
+test "a_failed_local_free_reports_cleanup_failure_and_closes_the_file" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let file = dir.join("value")?
+        std.sys.write_text(file, "data")?
+        provide { FailFree } {
+            assert (try enforce_owner_file(file)) is .Err(.CleanupFailed)
+        }
+        std.sys.Fs.rename(file, dir.join("moved")?)?
+    }
+}

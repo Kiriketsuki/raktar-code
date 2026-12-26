@@ -1,0 +1,91 @@
+namespace raktar_paths
+
+test "diff_paths_start_at_the_repository_after_authorizing_the_folder" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let repo = dir.path()
+        let project = dir.join("project")?
+        std.sys.Fs.create_dir(project)?
+        let doc = dir.join("project/doc")?
+        std.sys.write_text(doc, "change")?
+        let roots = [project.clone()]
+        let expected = resolve_path(project, doc)?.path
+        let current = resolve_confined(project, repo, "project/doc", roots)?
+        assert current.entry.is_some()
+        assert current.path == expected
+        let previous = resolve_confined(project, repo, "old/../project/old", roots)?
+        assert previous.entry.is_none()
+        assert previous.path == std.path.join_in(std.path.host_flavor(), resolve_path(repo, project)?.path, "old")
+        assert (try resolve_confined(project, repo, "doc", roots)) is .Err(.PathOutsideFolder)
+        assert (try resolve_confined(repo, repo, "project/doc", roots)) is .Err(.FolderNotAllowed)
+    }
+}
+
+test "diff_names_keep_the_home_marker_literal" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let repo = dir.path()
+        std.sys.Fs.create_dir(dir.join("~")?)?
+        std.sys.write_text(dir.join("~/doc")?, "literal")?
+        std.sys.write_text(dir.join("doc")?, "expanded")?
+        let result = resolve_confined(repo, repo, "~/doc", [repo.clone()])?
+        assert result.entry.is_some()
+        assert result.path == resolve_path(repo, dir.join("~/doc")?)?.path
+        assert file_path_in(std.os.target(), repo, repo, "~/doc")? != result.path
+    }
+}
+
+test "a_missing_diff_tail_can_exceed_the_preview_limit" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let repo = dir.path()
+        let path: str = "new/"
+        for _ in 0..2048 { path.push("a/") }
+        path.push("xy")
+        assert path.len == 4102
+        assert (try file_path_in(std.os.target(), repo, repo, path)) is .Err(.InvalidPath)
+        let result = resolve_confined(repo, repo, path, [repo.clone()])?
+        let expected = std.path.join_in(std.path.host_flavor(), resolve_path(repo, repo)?.path, path)
+        assert same_path_in(std.os.target(), result.path, expected)
+        assert result.entry.is_none()
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "unix_diff_names_preserve_literal_metacharacters" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let repo = dir.path()
+        for name in [":(glob)name", "file*[ab]?", "C:notes", "  "] {
+            let literal = dir.join(name)?
+            std.sys.write_text(literal, "data")?
+            let result = resolve_confined(repo, repo, name, [repo.clone()])?
+            assert result.path == resolve_path(repo, literal)?.path
+            assert result.entry.is_some()
+        }
+    }
+}
+
+test "diff_checks_workspace_before_repository_for_absolute_files" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let repo = dir.join("repo")?
+        let other = dir.join("other")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(other)?
+        let file = dir.join("other/doc")?
+        let denied = try resolve_confined(repo, repo, file, [repo.clone()])
+        assert denied is .Err(.PathOutsideFolder)
+        let outside = try resolve_confined(repo, repo, file, [repo.clone(), other.clone()])
+        assert outside is .Err(.PathOutsideRepository)
+        let roots = [repo.clone()]
+        assert (try resolve_confined(repo, repo, "", roots)) is .Err(.InvalidPath)
+        assert (try resolve_confined(repo, repo, "dir\0doc", roots)) is .Err(.InvalidPath)
+        assert (try resolve_confined(repo, repo, "//host.invalid/share/doc", roots)) is .Err(.PathOutsideFolder)
+    }
+}

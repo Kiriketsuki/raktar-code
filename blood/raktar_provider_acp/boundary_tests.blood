@@ -174,7 +174,7 @@ test "an absent path stays absent and a colon after the address stays visible" {
 
 priv fn no_private_parts(input: str) fails { ProtocolError } {
     let seen = boundary_message(input, "")?
-    for marker in ["private", "hidden", "demo", "second"] {
+    for marker in ["private", "hidden", "demo", "second", "Brien", "emo@"] {
         assert !seen.contains(marker)
     }
 }
@@ -262,4 +262,33 @@ test "a field after a URL keeps its complete quoted or structured value private"
     }
     no_private_parts("See $base?secret=[\"private\", \"hidden\"]#hidden now")?
     no_private_parts("See $base?secret={\"a\": \"private second\"} now")?
+}
+
+test "a quote before punctuation cannot expose the rest of a user name" {
+    for mark in [".", ",", "!", "\u{003b}", ":", "_", "~", "*", ")", "]", ">"] {
+        no_private_parts("See \"https://O\"${mark}Brien:demo@example.net/p?q=private#hidden\" now")?
+        no_private_parts("See \"read https://u:d\"${mark}emo@example.net/p?q=private#hidden\" now")?
+    }
+}
+
+test "a quote before punctuation keeps a private query hidden" {
+    for mark in [".", ",", "!", "\u{003b}", ":", "_", "~", "*", ")", "]", ">"] {
+        for part in ["?q=a", "#name", "?filter=contains(\"first\","] {
+            no_private_parts("See \"https://example.net/p$part\"${mark}private#hidden\" now")?
+        }
+    }
+}
+
+test "the end of a JSON string keeps the next public value visible" {
+    let url = "https://u:demo@example.net/p?q=private#hidden"
+    for input in [
+        "{\"url\":\"$url\",\"mail\":\"someone@example.net\"}",
+        "{\"url\":\"$url\", \"mail\":\"someone@example.net\"}",
+        "[\"$url\",\"$url\"]", "[\"$url\"]", "[\"$url\", \"more\"]",
+        "[\"$url\",123,null,false]", "[\"$url\",true,{}]", "\"$url\": more",
+        "Read \"$url\". Next", "Read \"$url\", then more", "(\"$url\").", "[\"$url\"],", "\"$url\",secret=[redacted]",
+    ] {
+        let expected = input.replace(url, "https://example.net/p")
+        expect_boundary(input, expected)?
+    }
 }

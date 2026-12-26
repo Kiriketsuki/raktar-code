@@ -39,6 +39,20 @@ test "invitation names take priority over the first missing grant" {
     assert valid.reply is .Ok(_) && valid.state.invitations[1].record.scopes.len() == 1
 }
 
+test "invitation creation spends the proof and requires manage scope before it checks the list" {
+    let started = remote()?
+    started.state.sessions[1].scopes = [.StateRead]
+    let request = signed_request(started.reply?.session_token, 1, INVITE, "create")?
+    let empty = InvitationInput { scopes: .Some([]) }
+    let draw = invitation_draw("two", SECOND_CODE)
+    let denied_create = access_invitation_create(move started.state, NOW, request, empty, draw.clone())
+    assert denied_create.reply is .Err(e) && e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsManage)
+    assert denied_create.state.proofs.len() == 2 && denied_create.updates.is_empty()
+    let replay = access_invitation_create(move denied_create.state, NOW, request, empty, move draw)
+    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    assert replay.state.invitations.len() == 1 && replay.updates.is_empty()
+}
+
 test "invalid invitation labels change no records" {
     let local = desktop()?
     for label in [" ", "a\u{200f}b", "a\nb", std.text.repeat("a", 257)] {

@@ -2,6 +2,7 @@ namespace raktar_sessions
 
 priv const LOCAL_KIND: str = "local desktop session"
 priv const REMOTE_KIND: str = "remote session"
+priv const SNAPSHOT_REVISION: u64 = 1
 
 @derive(std.Json)
 pub struct InvitationRecord {
@@ -49,8 +50,14 @@ pub enum AccessChange {
 }
 
 pub struct AccessUpdate {
-    pub revision: u64
+    pub sequence: u64
     pub change: AccessChange
+}
+
+pub struct AccessSubscription {
+    priv caller_id: str
+    priv last_sequence: u64
+    priv revision: u64
 }
 
 pub fn AccessUpdate.kind(update: AccessUpdate) -> raktar_wire.AccessUpdateKind {
@@ -68,11 +75,25 @@ pub fn AccessUpdate.update_type(update: AccessUpdate) -> raktar_wire.AccessUpdat
     }
 }
 
-// Each subscriber sees its own current flag on the same committed change.
-pub fn AccessUpdate.encode(update: AccessUpdate, caller_id: str) -> str {
+// The writer orders changes globally. Each subscriber numbers only the changes after its snapshot.
+pub fn AccessSubscription.encode(
+    mut stream: AccessSubscription, update: AccessUpdate,
+) -> str fails { raktar_wire.ErrorPayload } {
+    let .Ok(next) = try std.u64.checked_add(stream.last_sequence, 1) else { fail internal_error() }
+    if update.sequence != next {
+        fail raktar_wire.ErrorPayload { tag: .InternalError, message: "Access changes arrived out of order." }
+    }
+    let .Ok(revision) = try std.u64.checked_add(stream.revision, 1) else { fail internal_error() }
+    let frame = encode_update(update, stream.caller_id, revision)
+    stream.last_sequence = next
+    stream.revision = revision
+    frame
+}
+
+priv fn encode_update(update: AccessUpdate, caller_id: str, revision: u64) -> str {
     let json = std.json.Writer.new()
     json.begin_object()
-    json.field_u64("revision", update.revision)
+    json.field_u64("revision", revision)
     json.field("kind", update.kind())
     json.field("type", update.update_type())
     match update.change {
@@ -126,7 +147,19 @@ pub fn access_snapshot(
     for session in state.sessions {
         if visible(session, now_seconds) { sessions.push(session_record(session, caller_id)) }
     }
-    AccessSnapshot { revision: state.revision, invitations, sessions }
+    AccessSnapshot { revision: SNAPSHOT_REVISION, invitations, sessions }
+}
+
+pub fn subscribe_access(
+    state: AccessState, now_seconds: i64, caller_id: str,
+) -> (AccessSnapshot, AccessSubscription) fails { raktar_wire.ErrorPayload } {
+    let snapshot = access_snapshot(state, now_seconds, caller_id)?
+    let stream = AccessSubscription {
+        caller_id: caller_id.clone()
+        last_sequence: state.revision
+        revision: snapshot.revision
+    }
+    (snapshot, stream)
 }
 
 // Reserve the full batch before changing a row so a revision overflow cannot split a revoke.
@@ -136,5 +169,5 @@ priv fn reserve_updates(state: AccessState, count: u64) fails { raktar_wire.Erro
 
 priv fn emit(mut changes: Changes, move change: AccessChange) {
     changes.state.revision += 1
-    changes.updates.push(AccessUpdate { revision: changes.state.revision, change })
+    changes.updates.push(AccessUpdate { sequence: changes.state.revision, change })
 }

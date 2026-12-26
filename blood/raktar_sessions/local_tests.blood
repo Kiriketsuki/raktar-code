@@ -22,7 +22,7 @@ test "each accepted startup window gives the desktop all scopes and one 30 day c
         assert local.jkt is .None && local.status is .Active
         assert local.expires_at == reply.expires_at && local.issued_at == NOW
         assert start.state.tokens[0].digest == raktar_crypto.sha256(reply.session_token)
-        assert start.updates.len() == 1 && start.updates[0].revision == 2
+        assert start.updates.len() == 1 && start.updates[0].sequence == 2
         assert start.updates[0].kind() is .Session && start.updates[0].update_type() is .Added
     }
 }

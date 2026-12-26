@@ -101,7 +101,8 @@ priv fn proof_retained(used_at: i64, now_seconds: i64) -> bool {
     std.i64.saturating_sub(now_seconds, used_at) < PROOF_RETENTION_SECONDS
 }
 
-// Expired tokens still identify a renewable session. Expired invitations can still be revoked.
+// Expired tokens still identify a renewable session.
+// A caller can still revoke expired invitations.
 pub fn prune(move state: AccessState, now_seconds: i64) -> AccessState {
     state.proofs.retain { _, used_at => proof_retained(used_at, now_seconds) }
     state.passes.retain { pass => pass.expires_at > now_seconds }

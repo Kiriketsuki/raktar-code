@@ -13,7 +13,7 @@ priv fn group() -> AccessState fails {
     third.state
 }
 
-test "own target conflicts and unknown or already revoked targets return false" {
+test "own target conflicts and unknown or fully revoked groups return false" {
     let state = invited()?
     let own = access_session_revoke(move state, NOW, desktop_call(), "desktop")
     assert denied(own, .Conflict, raktar_wire.OWN_SESSION) && own.state.sessions[0].status is .Active
@@ -23,6 +23,37 @@ test "own target conflicts and unknown or already revoked targets return false" 
     let ended = access_session_revoke(move started.state, NOW, desktop_call(), "remote")
     assert ended.reply?.revoked
     let repeat = access_session_revoke(move ended.state, NOW, desktop_call(), "remote")
+    assert !repeat.reply?.revoked && repeat.updates.is_empty() && repeat.close_sessions.is_empty()
+}
+
+test "a manager can revoke a live sibling through an already revoked target" {
+    let state = group()?
+    state.sessions[1].open_socket_count = 1
+    let token = token_draw("remote").value
+    let sibling = signed_request(token, 1, REVOKE, "same-key")?
+    let first = access_session_revoke(move state, NOW, sibling, "second")
+    assert first.reply?.revoked && first.updates.len() == 1
+    assert first.state.sessions[1].status is .Active && first.state.sessions[2].status is .Revoked
+    let still_live = signed_request(token, 1, OWN, "before")?
+    let before = own_session_read(move first.state, NOW, still_live)
+    assert before.reply?.authenticated
+    let retry = signed_request(token, 1, REVOKE, "same-key-again")?
+    let same = access_session_revoke(move before.state, NOW, retry, "second")
+    assert !same.reply?.revoked && same.updates.is_empty() && same.state.sessions[1].status is .Active
+    let manager = signed_request(token_draw("third").value, 2, REVOKE, "other-key")?
+    let second = access_session_revoke(move same.state, NOW, manager, "second")
+    assert second.reply?.revoked && second.updates.len() == 1
+    assert second.updates[0].change is .SessionRemoved(id) && id == "remote"
+    assert second.close_sessions.len() == 1 && second.close_sessions[0] == "remote"
+    assert second.state.sessions[1].status is .Revoked && second.state.sessions[3].status is .Active
+    let read = signed_request(token, 1, OWN, "after")?
+    let after = own_session_read(move second.state, NOW, read)
+    assert !after.reply?.authenticated
+    let call = signed_request(token, 1, COMMANDS, "protected")?
+    let denied_call = authenticate(move after.state, NOW, call, "POST", .Some(.StateRead))
+    assert denied(denied_call, .Unauthenticated, raktar_wire.REVOKED_ACCESS)
+    let again = signed_request(token_draw("third").value, 2, REVOKE, "again")?
+    let repeat = access_session_revoke(move denied_call.state, NOW, again, "second")
     assert !repeat.reply?.revoked && repeat.updates.is_empty() && repeat.close_sessions.is_empty()
 }
 
@@ -36,7 +67,7 @@ test "another possession key revokes its entire group including expired siblings
     assert result.close_sessions.contains("second")
     assert result.updates[0].change is .SessionRemoved(a) && a == "remote"
     assert result.updates[1].change is .SessionRemoved(b) && b == "second"
-    assert result.updates[1].revision == result.updates[0].revision + 1
+    assert result.updates[1].sequence == result.updates[0].sequence + 1
     let late_close = socket_close(move result.state, NOW, "second")
     assert late_close.updates.is_empty()
     for id in ["remote", "second"] {

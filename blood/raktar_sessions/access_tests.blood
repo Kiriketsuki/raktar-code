@@ -1,15 +1,64 @@
 namespace raktar_sessions
 
+priv fn frame_revision(frame: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(frame).field("revision")?.as_u64()?
+}
+
+test "subscribers that join at different times number shared changes independently" {
+    let start = remote()?
+    let (first, desktop_stream) = subscribe_access(start.state, NOW, "desktop")?
+    assert first.revision == 1 && frame_revision(std.json.encode(first))? == 1
+    let added = invitation(move start.state, "second", SECOND_CODE)
+    assert frame_revision(desktop_stream.encode(added.updates[0])?)? == 2
+    let (second, remote_stream) = subscribe_access(added.state, NOW, "remote")?
+    assert second.revision == 1 && second.invitations.len() == 1
+    let removed = access_invitation_revoke(move added.state, NOW, desktop_call(), "second")
+    assert frame_revision(desktop_stream.encode(removed.updates[0])?)? == 3
+    assert frame_revision(remote_stream.encode(removed.updates[0])?)? == 2
+    let next = invitation(move removed.state, "third", THIRD_CODE)
+    assert frame_revision(remote_stream.encode(next.updates[0])?)? == 3
+    assert frame_revision(desktop_stream.encode(next.updates[0])?)? == 4
+}
+
+test "a new subscription for the same caller restarts after a batch of changes" {
+    let state = invited()?
+    let (snapshot, first) = subscribe_access(state, NOW, "desktop")?
+    assert snapshot.revision == 1 && snapshot.invitations.len() == 1
+    let start = remote_session_start(move state, NOW, start_request(CODE, 1, "join")?, session_draw("remote"))
+    assert start.updates.len() == 2
+    assert frame_revision(first.encode(start.updates[0])?)? == 2
+    assert frame_revision(first.encode(start.updates[1])?)? == 3
+    let (again, second) = subscribe_access(start.state, NOW, "desktop")?
+    assert again.revision == 1 && again.invitations.is_empty() && again.sessions.len() == 2
+    let end = access_session_revoke(move start.state, NOW, desktop_call(), "remote")
+    assert frame_revision(second.encode(end.updates[0])?)? == 2
+    assert frame_revision(first.encode(end.updates[0])?)? == 4
+}
+
+test "old duplicate and out of order changes cannot advance a subscription" {
+    let local = desktop()?
+    let (_, stream) = subscribe_access(local.state, NOW, "desktop")?
+    assert (try stream.encode(local.updates[0])) is .Err(e) && e.tag is .InternalError
+    let added = invitation(move local.state, "offer", CODE)
+    let removed = access_invitation_revoke(move added.state, NOW, desktop_call(), "offer")
+    assert (try stream.encode(removed.updates[0])) is .Err(e) && e.tag is .InternalError
+    assert frame_revision(stream.encode(added.updates[0])?)? == 2
+    assert (try stream.encode(added.updates[0])) is .Err(e) && e.tag is .InternalError
+    assert frame_revision(stream.encode(removed.updates[0])?)? == 3
+}
+
 test "an access snapshot needs read scope and marks only the viewer as current" {
     let started = remote()?
     let first = access_snapshot(started.state, NOW, "desktop")?
-    assert first.revision == 5 && first.sessions.len() == 2 && first.invitations.is_empty()
+    assert first.revision == 1 && first.sessions.len() == 2 && first.invitations.is_empty()
     assert first.sessions[0].current && first.sessions[0].kind == "local desktop session"
     assert !first.sessions[1].current && first.sessions[1].last_connected_at is .None
     let other = access_snapshot(started.state, NOW, "remote")?
     assert !other.sessions[0].current && other.sessions[1].current
     started.state.sessions[1].scopes = [.SessionsManage]
     assert (try access_snapshot(started.state, NOW, "remote")) is .Err(e) &&
+        e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsRead)
+    assert (try subscribe_access(started.state, NOW, "remote")) is .Err(e) &&
         e.tag is .ScopeDenied && e.details.required_scope == .Some(.SessionsRead)
     assert (try access_snapshot(started.state, NOW, "unknown")) is .Err(e) && e.tag is .Unauthenticated
 }
@@ -21,14 +70,16 @@ test "a snapshot and its updates never expose credentials proof details or diges
     let issued = connection_pass(move started.state, NOW, call, token_draw("pass"))
     let pass = issued.reply?.pass
     let socket = signed_socket(pass, "open")?
+    let (_, viewer) = subscribe_access(issued.state, NOW, "remote")?
+    let (_, desktop_stream) = subscribe_access(issued.state, NOW, "desktop")?
     let open = socket_open(move issued.state, NOW, socket)
     let _ = open.reply?
     let offered = invitation(move open.state, "other", SECOND_CODE)
     let snapshot = access_snapshot(offered.state, NOW, "remote")?
-    let session = open.updates[0].encode("remote")
+    let session = viewer.encode(open.updates[0])?
     assert session.contains(r#""current":true"#)
-    assert open.updates[0].encode("desktop").contains(r#""current":false"#)
-    let added = offered.updates[0].encode("remote")
+    assert desktop_stream.encode(open.updates[0])?.contains(r#""current":false"#)
+    let added = viewer.encode(offered.updates[0])?
     assert added.contains(r#""kind":"invitation""#) && added.contains(r#""type":"added""#)
     assert added.contains(r#""record":{"#) && added.contains(r#""invitation_id":"other""#)
     let jkt = offered.state.sessions[1].jkt ?? ""
@@ -45,12 +96,12 @@ test "a snapshot and its updates never expose credentials proof details or diges
 
 test "removed updates identify only the record and each change advances the revision" {
     let state = invited()?
-    let snapshot = access_snapshot(state, NOW, "desktop")?
-    assert snapshot.revision == 3 && snapshot.invitations.len() == 1
+    let (snapshot, stream) = subscribe_access(state, NOW, "desktop")?
+    assert snapshot.revision == 1 && snapshot.invitations.len() == 1
     let revoke = access_invitation_revoke(move state, NOW, desktop_call(), "offer")
     assert revoke.updates.len() == 1 && revoke.state.revision == 4
-    let update = revoke.updates[0].encode("desktop")
-    assert update.contains(r#""revision":4"#) && update.contains(r#""id":"offer""#)
+    let update = stream.encode(revoke.updates[0])?
+    assert frame_revision(update)? == 2 && update.contains(r#""id":"offer""#)
     assert update.contains(r#""type":"removed""#) && !update.contains("record")
     assert access_snapshot(revoke.state, NOW, "desktop")?.invitations.is_empty()
 }
@@ -63,7 +114,7 @@ test "expiry alone changes no revision and the last expired socket removes the s
     let revision = offer.state.revision
     let silent = access_snapshot(offer.state, after, "desktop")?
     assert silent.sessions.len() == 1 && silent.invitations.is_empty()
-    assert silent.revision == revision && expired_sockets(offer.state, after).is_empty()
+    assert silent.revision == 1 && offer.state.revision == revision && expired_sockets(offer.state, after).is_empty()
     offer.state.sessions[1].open_socket_count = 2
     let pending = access_snapshot(offer.state, after, "desktop")?
     assert pending.sessions.len() == 2 && pending.sessions[1].connected

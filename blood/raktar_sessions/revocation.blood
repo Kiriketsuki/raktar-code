@@ -56,7 +56,7 @@ priv fn revoke_session(
     let .Some(index) = session_index(changes.state, id) else { return RevokeReply { revoked: false } }
     if index == viewer { fail conflict(raktar_wire.OWN_SESSION) }
     let session = changes.state.sessions[index]
-    if session.status is .Revoked | .Replaced { return RevokeReply { revoked: false } }
+    // A revoked target can still identify a key with active or expired siblings.
     let targets = if session.jkt is .Some(key) && session.jkt != changes.state.sessions[viewer].jkt {
         Targets.Key(key.clone())
     } else {

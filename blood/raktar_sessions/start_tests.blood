@@ -78,7 +78,7 @@ test "remote start accepts a typed code and grants only the distinct overlap" {
     assert started.state.sessions[1].jkt is .Some(_) && started.close_sessions.is_empty()
     assert started.state.invitations[0].status is .Spent && started.state.proofs.len() == 1
     assert started.state.tokens[1].digest == raktar_crypto.sha256(reply.session_token)
-    assert started.updates.len() == 2 && started.updates[0].revision == 4 && started.updates[1].revision == 5
+    assert started.updates.len() == 2 && started.updates[0].sequence == 4 && started.updates[1].sequence == 5
     assert started.updates[0].change is .InvitationRemoved(id) && id == "offer"
     assert started.updates[1].change is .SessionAdded(row) && row.device_kind is .Unknown
 }

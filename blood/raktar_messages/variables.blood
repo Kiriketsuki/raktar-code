@@ -1,0 +1,75 @@
+namespace raktar_messages
+
+// A sensitive value has no slot in an event, projection or stored reply.
+@derive(Eq)
+pub enum ProviderVariable {
+    Plain { name: str, value: str },
+    Sensitive { name: str, redacted: bool },
+}
+
+@derive(std.Json)
+priv struct StoredVariable {
+    name: str,
+    sensitive: bool = false,
+    redacted: bool = false,
+    @std.Json(omit_empty)
+    value: Option<str> = .None,
+}
+
+priv fn stored_variable(variable: ProviderVariable) -> StoredVariable {
+    match variable {
+        .Plain { name, value } => StoredVariable { name: trim_text(name), value: .Some(value.clone()) },
+        .Sensitive { name, redacted } => StoredVariable { name: trim_text(name), sensitive: true, redacted },
+    }
+}
+
+impl std.Json for ProviderVariable {
+    fn to_json(variable: ProviderVariable, mut out: [u8], mut at: u64) {
+        std.Json.to_json(stored_variable(variable), mut out, mut at)
+    }
+
+    fn absent() -> ProviderVariable fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "variable", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ProviderVariable fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ProviderVariable fails { std.json.Bad } {
+        let input: StoredVariable = std.Json.from_json_at(bytes, mut at, depth)?
+        if input.sensitive {
+            if input.value is .Some(_) {
+                fail std.json.Bad { at, expected: "no sensitive value", found: .Str }
+            }
+            return .Sensitive { name: trim_text(input.name), redacted: input.redacted }
+        }
+        if input.redacted { fail std.json.Bad { at, expected: "plain value", found: .True } }
+        .Plain { name: trim_text(input.name), value: input.value ?? "" }
+    }
+}
+
+priv fn public_variable(input: VariableInput) -> ProviderVariable {
+    if !input.sensitive {
+        return .Plain { name: input.name.clone(), value: input.value.clone() ?? "" }
+    }
+    let present = match input.value {
+        .Some(value) => !value.is_empty(),
+        .None => input.redacted,
+    }
+    .Sensitive { name: input.name.clone(), redacted: present }
+}
+
+pub fn ProviderConfigInput.redacted(input: ProviderConfigInput) -> ProviderConfig fails { CodecError } {
+    let config = checked_config(input)?
+    let variables: Vec<ProviderVariable> = []
+    for entry in config.variables {
+        variables.push(public_variable(entry))
+    }
+    ProviderConfig {
+        provider_id: config.provider_id, driver: config.driver, enabled: config.enabled,
+        display_name: config.display_name, accent_color: config.accent_color,
+        driver_config: config.driver_config, executable: config.executable,
+        arguments: config.arguments, variables,
+    }
+}

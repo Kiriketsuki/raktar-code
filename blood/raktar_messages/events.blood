@@ -1,0 +1,110 @@
+namespace raktar_messages
+
+pub const SETTING_EVENT_PREFIX: str = "settings."
+
+@derive(Eq)
+pub struct EventEnvelope {
+    pub event_sequence: u64,
+    pub event_id: str,
+    pub command_id: Option<str> = .None,
+    pub stream: str,
+    pub stream_position: u64,
+    pub schema_version: u64 = CURRENT_SCHEMA,
+    pub occurred_at: i64,
+    pub run_id: Option<str> = .None,
+    pub turn_step_id: Option<str> = .None,
+    pub payload: DomainEvent,
+}
+
+@derive(Eq)
+pub enum DomainEvent {
+    ProjectCreated(ProjectRecord),
+    ThreadCreated(ThreadRecord),
+    ThreadRenamed(TitleChange),
+    ThreadPermissionModeSet(PermissionChange),
+    ThreadStatusChanged(ThreadState),
+    ThreadVisitRecorded(ThreadVisit),
+    ThreadRetired(ThreadRef),
+    ThreadReactivated(ThreadRef),
+    ThreadDeleted(ThreadRef),
+    RunCreated(RunRecord),
+    RunStatusChanged(RunRecord),
+    AttemptCreated(AttemptRecord),
+    AttemptStatusChanged(AttemptRecord),
+    TurnChanged(TurnState),
+    MessageQueued(RunRecord),
+    QueuedMessageEdited(QueueEdit),
+    QueuedMessageRemoved(QueueRemoval),
+    QueueHoldChanged(QueueHold),
+    MessageSteered(QueuedMessage),
+    RunRecovered(RunRecord),
+    ActivityItemUpdated(ActivityItemRecord),
+    ActivityTextAppended(ActivityText),
+    RequestOpened(RequestRecord),
+    RequestResolved(RequestRecord),
+    RequestExpired(RequestRecord),
+    RequestCancelled(RequestRecord),
+    StopRequested(StopNotice),
+    StopUnanswered(StopNotice),
+    EmergencyStopped(StopNotice),
+    ServerSettingsSaved(ServerSettings),
+    ServerSettingsReset,
+    KeyboardBindingsSaved(SavedBindings),
+    KeyboardBindingReset(SavedBindings),
+    ProviderConfigSaved(ProviderConfig),
+    Unknown { event_type: str, payload: str },
+}
+
+// Derive the type from the payload so an envelope cannot claim a different type.
+pub fn EventEnvelope.event_type(event: EventEnvelope) -> str {
+    match event.payload {
+        .ProjectCreated(_) => "project_created",
+        .ThreadCreated(_) => "thread_created",
+        .ThreadRenamed(_) => "thread_renamed",
+        .ThreadPermissionModeSet(_) => "thread_permission_mode_set",
+        .ThreadStatusChanged(_) => "thread_status_changed",
+        .ThreadVisitRecorded(_) => "thread_visit_recorded",
+        .ThreadRetired(_) => "thread_retired",
+        .ThreadReactivated(_) => "thread_reactivated",
+        .ThreadDeleted(_) => "thread_deleted",
+        .RunCreated(_) => "run_created",
+        .RunStatusChanged(_) => "run_status_changed",
+        .AttemptCreated(_) => "attempt_created",
+        .AttemptStatusChanged(_) => "attempt_status_changed",
+        .TurnChanged(_) => "turn_changed",
+        .MessageQueued(_) => "message_queued",
+        .QueuedMessageEdited(_) => "queued_message_edited",
+        .QueuedMessageRemoved(_) => "queued_message_removed",
+        .QueueHoldChanged(_) => "queue_hold_changed",
+        .MessageSteered(_) => "message_steered",
+        .RunRecovered(_) => "run_recovered",
+        .ActivityItemUpdated(_) => "activity_item_updated",
+        .ActivityTextAppended(_) => "activity_text_appended",
+        .RequestOpened(_) => "request_opened",
+        .RequestResolved(_) => "request_resolved",
+        .RequestExpired(_) => "request_expired",
+        .RequestCancelled(_) => "request_cancelled",
+        .StopRequested(_) => "stop_requested",
+        .StopUnanswered(_) => "stop_unanswered",
+        .EmergencyStopped(_) => "emergency_stopped",
+        .ServerSettingsSaved(_) => "settings.server",
+        .ServerSettingsReset => "settings.reset",
+        .KeyboardBindingsSaved(_) => "settings.keyboard_bindings",
+        .KeyboardBindingReset(_) => "settings.keyboard_reset",
+        .ProviderConfigSaved(_) => "settings.provider_config",
+        .Unknown { event_type, .. } => event_type.clone(),
+    }
+}
+
+pub fn DomainEvent.is_unknown(payload: DomainEvent) -> bool {
+    payload is .Unknown { .. }
+}
+
+// A reader can recognize a future setting without decoding its payload.
+pub fn is_setting_event(event_type: str) -> bool {
+    event_type.starts_with(SETTING_EVENT_PREFIX)
+}
+
+pub fn EventEnvelope.is_setting(event: EventEnvelope) -> bool {
+    is_setting_event(event.event_type())
+}

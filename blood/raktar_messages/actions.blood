@@ -1,0 +1,101 @@
+namespace raktar_messages
+
+@derive(Eq, std.Json)
+pub struct StartTurn {
+    pub run_id: str,
+    pub attempt_id: str,
+    pub conversation_id: str,
+    pub message: QueuedMessage,
+    pub provider_id: str,
+    pub model: str,
+    pub permission_mode: PermissionMode,
+    pub work_style: WorkStyle,
+    pub workspace_root: str,
+    pub reason: AttemptReason = .Initial,
+}
+
+@derive(Eq, std.Json)
+pub struct SteerTurn {
+    pub run_id: str,
+    pub attempt_id: str,
+    pub turn_id: str,
+    pub message: QueuedMessage,
+}
+
+@derive(Eq, std.Json)
+pub struct StopTurn {
+    pub run_id: str,
+    pub conversation_id: str,
+    pub turn_id: str,
+}
+
+@derive(Eq, std.Json)
+pub struct AnswerRequest {
+    pub request_id: str,
+    pub decision: ApprovalDecision,
+}
+
+@derive(Eq, std.Json)
+pub struct ReleaseWorker {
+    pub provider_id: str,
+    pub worker_id: Option<str> = .None,
+}
+
+@derive(Eq)
+pub enum ActionRequest {
+    StartTurn(StartTurn),
+    SteerTurn(SteerTurn),
+    StopTurn(StopTurn),
+    AnswerRequest(AnswerRequest),
+    ReleaseWorker(ReleaseWorker),
+    Unknown { kind: str, body: str },
+}
+
+@derive(Eq)
+pub struct FollowUpAction {
+    pub action_id: str,
+    pub command_id: str,
+    pub thread_id: str,
+    pub request: ActionRequest,
+    pub status: ActionStatus,
+    pub attempt_count: u64,
+    pub available_at: i64,
+    pub owner: Option<str> = .None,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub completed_at: Option<i64> = .None,
+    pub last_error: Option<str> = .None,
+}
+
+pub fn FollowUpAction.kind(action: FollowUpAction) -> ActionKind {
+    match action.request {
+        .StartTurn(_) => .StartTurn,
+        .SteerTurn(_) => .SteerTurn,
+        .StopTurn(_) => .StopTurn,
+        .AnswerRequest(_) => .AnswerRequest,
+        .ReleaseWorker(_) => .ReleaseWorker,
+        .Unknown { kind, .. } => .Unknown(kind.clone()),
+    }
+}
+
+pub fn ActionKind.name(kind: ActionKind) -> str {
+    match kind {
+        .StartTurn => "start_turn",
+        .SteerTurn => "steer_turn",
+        .StopTurn => "stop_turn",
+        .AnswerRequest => "answer_request",
+        .ReleaseWorker => "release_worker",
+        .Unknown(name) => name.clone(),
+    }
+}
+
+pub fn ActionKind.from_name(name: str) -> ActionKind {
+    match name {
+        "start_turn" => .StartTurn,
+        "steer_turn" => .SteerTurn,
+        "stop_turn" => .StopTurn,
+        "answer_request" => .AnswerRequest,
+        "release_worker" => .ReleaseWorker,
+        _ => .Unknown(name.clone()),
+    }
+}

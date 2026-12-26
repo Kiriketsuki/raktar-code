@@ -1,0 +1,86 @@
+namespace raktar_messages
+
+@derive(Eq, std.Json)
+pub struct KeyboardBindingRule {
+    pub action: str,
+    pub chord: str,
+    pub condition: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct VariableInput {
+    pub name: str,
+    pub sensitive: bool,
+    pub value: Option<str> = .None,
+    pub redacted: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub struct ProviderConfigInput {
+    pub provider_id: str,
+    pub driver: str = ACP_DRIVER,
+    pub enabled: bool = true,
+    pub display_name: Option<str> = .None,
+    pub accent_color: Option<str> = .None,
+    pub executable: str = "",
+    pub arguments: Vec<str> = [],
+    pub driver_config: Option<DriverConfig> = .None,
+    pub variables: Vec<VariableInput> = [],
+}
+
+pub fn known_keyboard_action(action: str) -> bool {
+    action == "sidebar_show_hide" || action == "work_panel_show_hide" ||
+        action == "close_panel_tab" || action == "stop_work" || action == "new_thread"
+}
+
+pub fn checked_binding(rule: KeyboardBindingRule) -> KeyboardBindingRule fails { CodecError } {
+    let chord = checked_chord(rule.chord)?
+    let condition: Option<str> = match rule.condition {
+        .Some(text) => Option.Some(checked_condition(text)?),
+        .None => .None,
+    }
+    if !known_keyboard_action(rule.action) { fail .InvalidField("action") }
+    KeyboardBindingRule { action: rule.action.clone(), chord, condition }
+}
+
+priv fn checked_replacement(rule: Option<KeyboardBindingRule>) -> Option<KeyboardBindingRule> fails { CodecError } {
+    match rule {
+        .Some(value) => .Some(checked_binding(value)?),
+        .None => .None,
+    }
+}
+
+pub fn checked_variable_name(text: str) -> str fails { CodecError } {
+    let name = bounded(text, MAX_VARIABLE_NAME_UNITS, "variable_name")?
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' || std.text.is_ascii_alpha(c) { continue }
+        if i == 0 || !std.text.is_ascii_digit(c) { fail .InvalidField("variable_name") }
+    }
+    name
+}
+
+priv fn checked_variable(input: VariableInput) -> VariableInput fails { CodecError } {
+    let name = checked_variable_name(input.name)?
+    if input.redacted && !input.sensitive { fail .InvalidField("redacted") }
+    if !input.redacted && input.value is .None { fail .InvalidField("value") }
+    VariableInput {
+        name, sensitive: input.sensitive, redacted: input.redacted,
+        value: if input.redacted { .None } else { input.value.clone() },
+    }
+}
+
+priv fn checked_config(input: ProviderConfigInput) -> ProviderConfigInput fails { CodecError } {
+    validate_provider_labels(input.display_name, input.accent_color)?
+    validate_driver_choices(input.driver_config)?
+    let variables: Vec<VariableInput> = []
+    for item in input.variables {
+        variables.push(checked_variable(item)?)
+    }
+    ProviderConfigInput {
+        provider_id: checked_provider_id(input.provider_id)?, enabled: input.enabled,
+        driver: provider_key(input.driver, "driver")?, driver_config: trim_driver(input.driver_config),
+        display_name: trim_optional(input.display_name), accent_color: trim_optional(input.accent_color),
+        executable: trim_text(input.executable), arguments: input.arguments.clone(), variables,
+    }
+}

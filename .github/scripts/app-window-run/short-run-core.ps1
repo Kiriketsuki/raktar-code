@@ -188,26 +188,6 @@ function New-ShortcutRunRecord {
     }
 }
 
-function Test-ProcessHasConhostChild {
-    param([int]$ParentPid)
-    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $ParentPid" -ErrorAction SilentlyContinue)
-    foreach ($child in $children) {
-        if ($child.Name -ieq 'conhost.exe' -or $child.Name -ieq 'OpenConsole.exe') { return $true }
-    }
-    return $false
-}
-
-function Test-ServerHasConhostChild {
-    param([int]$AppProcessId)
-    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $AppProcessId" -ErrorAction SilentlyContinue)
-    foreach ($child in $children) {
-        if ($child.Name -ieq $ServerName -and (Test-ProcessHasConhostChild -ParentPid ([int]$child.ProcessId))) {
-            return $true
-        }
-    }
-    return $false
-}
-
 function Test-ConsoleOwnedByDebugApp {
     param($Entry, [int]$AppProcessId)
     if ($Entry.Pid -eq $AppProcessId) { return $true }
@@ -216,7 +196,6 @@ function Test-ConsoleOwnedByDebugApp {
         return $true
     }
     if ($Entry.Class -ne 'CASCADIA_HOSTING_WINDOW_CLASS') { return $false }
-    if (Test-ServerHasConhostChild -AppProcessId $AppProcessId) { return $false }
     $title = [string]$Entry.Title
     if ($title -match 'raktar-server|raktar-fake-agent|git\.exe|taskkill') { return $false }
     $shortcutTitle = [System.IO.Path]::GetFileNameWithoutExtension($ShortRunShortcutName)

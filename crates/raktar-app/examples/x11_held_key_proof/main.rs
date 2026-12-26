@@ -1,9 +1,12 @@
 //! Real X11 held-key check runner for issue #624.
 //! Verifies in a real Xvfb window with a real server and fake agent:
 //! 1. Held letter and Space still repeat in the composer.
-//! 2. Held Return across a Mode popup focus change to composer does nothing.
-//! 3. 1.2 s held Return in the composer gives ONE send.
-//! 4. 1.2 s held Space on Approve gives ONE approval.
+//!    Control: held letter 'a' across Tab with Tab repeat off proves X11 repeat survives Tab.
+//! 2. Held Return across a Mode popup focus change to composer does not send.
+//! 3. Store check: held Return on a waiting approval gives one decline and one send
+//!    (widget test x11_held_return_in_composer_sends_once_with_no_repeat_notices proves B36 notices).
+//! 4. Held Space moved onto Approve via Tab with Tab repeat off gives zero approvals,
+//!    and a fresh Space press then approves once.
 
 mod cases;
 mod driver;
@@ -19,6 +22,7 @@ use std::time::{Duration, Instant};
 use cases::{
     ProofReport, check_held_after_focus_change, check_held_letter_and_space_repeat,
     check_held_return_on_waiting_approval, check_held_space_moved_to_approve,
+    check_tab_repeat_control,
 };
 use driver::{StoreCounts, X11Driver, seed_state_home};
 
@@ -100,11 +104,14 @@ fn drive_checks(
     x11.activate_window(&win_id)?;
     thread::sleep(Duration::from_millis(INITIAL_SETTLE_MS));
     let store = StoreCounts::new(state_home.join("state.db"));
+    let tab_keycode = x11.tab_keycode()?;
+    report.note(format!("Detected X11 Tab keycode: {tab_keycode}."));
 
     check_held_letter_and_space_repeat(x11, &win_id, state_home, report)?;
+    check_tab_repeat_control(x11, &win_id, state_home, tab_keycode, report)?;
     check_held_after_focus_change(x11, &win_id, state_home, &store, report)?;
     check_held_return_on_waiting_approval(x11, &win_id, &store, report)?;
-    check_held_space_moved_to_approve(x11, &win_id, &store, report)?;
+    check_held_space_moved_to_approve(x11, &win_id, &store, tab_keycode, report)?;
     Ok(())
 }
 

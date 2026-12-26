@@ -70,6 +70,33 @@ pub(crate) fn check_held_letter_and_space_repeat(
     clear_composer(x11)
 }
 
+pub(crate) fn check_tab_repeat_control(
+    x11: &X11Driver,
+    win_id: &str,
+    state_home: &Path,
+    tab_keycode: u32,
+    report: &mut ProofReport,
+) -> Result<(), String> {
+    with_tab_repeat_disabled(x11, tab_keycode, || {
+        x11.activate_window(win_id)?;
+        // Shift+Tab x1 moves focus from empty draft composer to the control before it.
+        hold_key_across_tab(x11, 1, "a", FOCUS_HOLD_PART_MS, HOLD_MS)?;
+        let a_text = wait_draft_text(state_home, |t| {
+            t.len() >= MIN_REPEATED_CHARS && t.chars().all(|c| c == 'a')
+        })
+        .map_err(|err| {
+            format!(
+                "Control FAIL: held 'a' across Tab (xset -r {tab_keycode}) did not deliver at least {MIN_REPEATED_CHARS} letters, so Check 4 proves nothing ({err})"
+            )
+        })?;
+        report.note(format!(
+            "Control PASS: held 'a' across Tab (xset -r {tab_keycode}) delivered {} letters in composer.",
+            a_text.len()
+        ));
+        clear_composer(x11)
+    })
+}
+
 pub(crate) fn check_held_after_focus_change(
     x11: &X11Driver,
     win_id: &str,
@@ -122,7 +149,6 @@ pub(crate) fn check_held_return_on_waiting_approval(
     report: &mut ProofReport,
 ) -> Result<(), String> {
     x11.activate_window(win_id)?;
-    // Send the draft once to create a thread with one waiting approval.
     x11.key("Return")?;
     let first = wait_store(store, APPROVAL_WAIT_SECONDS, |s| s.approvals_pending >= 1)?;
     if first.runs_created != 1 || first.approvals_pending != 1 {
@@ -133,7 +159,6 @@ pub(crate) fn check_held_return_on_waiting_approval(
     }
     thread::sleep(Duration::from_millis(APPROVAL_HOLDBACK_CLEAR_MS));
 
-    // On a thread with a waiting approval, type a message and hold Return 1.2 s.
     x11.type_text(SECOND_MESSAGE)?;
     thread::sleep(Duration::from_millis(KEY_STEP_MS));
     hold_key(x11, "Return", HOLD_MS)?;
@@ -151,7 +176,7 @@ pub(crate) fn check_held_return_on_waiting_approval(
         ));
     }
     report.note(format!(
-        "Check 3 PASS: 1.2 s held Return on waiting approval gave 1 decline and 1 send (runs={}, pending={}).",
+        "Check 3 PASS (store check only): 1.2 s held Return on waiting approval gave 1 decline and 1 send (runs={}, pending={}). Widget test x11_held_return_in_composer_sends_once_with_no_repeat_notices proves B36 notices.",
         after.runs_created, after.approvals_pending
     ));
     Ok(())
@@ -161,24 +186,19 @@ pub(crate) fn check_held_space_moved_to_approve(
     x11: &X11Driver,
     win_id: &str,
     store: &StoreCounts,
+    tab_keycode: u32,
     report: &mut ProofReport,
 ) -> Result<(), String> {
-    // Wait for B28 holdback so approval card #2 and its Approve button are visible.
     thread::sleep(Duration::from_millis(APPROVAL_HOLDBACK_CLEAR_MS));
     x11.activate_window(win_id)?;
     let before = store.snapshot()?;
 
-    // From Composer: Shift+Tab x3 reaches the control right before Approve.
-    for _ in 0..3 {
-        x11.key("shift+Tab")?;
-        thread::sleep(Duration::from_millis(KEY_STEP_MS));
-    }
-    x11.keydown("space")?;
-    thread::sleep(Duration::from_millis(FOCUS_HOLD_PART_MS));
-    x11.key("Tab")?;
-    thread::sleep(Duration::from_millis(FOCUS_HOLD_PART_MS));
-    x11.keyup("space")?;
-    thread::sleep(Duration::from_millis(POST_RELEASE_SETTLE_MS));
+    with_tab_repeat_disabled(x11, tab_keycode, || {
+        // From Composer: Shift+Tab x3 reaches the control right before Approve.
+        hold_key_across_tab(x11, 3, "space", FOCUS_HOLD_PART_MS, FOCUS_HOLD_PART_MS)?;
+        thread::sleep(Duration::from_millis(POST_RELEASE_SETTLE_MS));
+        Ok(())
+    })?;
 
     let after_hold = store.snapshot()?;
     if after_hold.approvals_ended != before.approvals_ended {
@@ -187,8 +207,6 @@ pub(crate) fn check_held_space_moved_to_approve(
             before.approvals_ended, after_hold.approvals_ended
         ));
     }
-
-    // One fresh Space press on Approve confirms focus really landed on Approve.
     x11.key("space")?;
     let after_press = wait_store(store, APPROVAL_END_WAIT_SECONDS, |s| {
         s.approvals_ended > before.approvals_ended
@@ -199,10 +217,41 @@ pub(crate) fn check_held_space_moved_to_approve(
             after_press.ended_payloads
         ));
     }
-    report.note(
-        "Check 4 PASS: held Space moved onto Approve gave 0 approvals, and a fresh Space approved once.",
-    );
+    report.note(format!(
+        "Check 4 PASS: held Space moved onto Approve with Tab repeat off (xset -r {tab_keycode}) gave 0 approvals, and a fresh Space approved once."
+    ));
     Ok(())
+}
+
+fn hold_key_across_tab(
+    x11: &X11Driver,
+    shift_tabs: usize,
+    key: &str,
+    before_ms: u64,
+    after_ms: u64,
+) -> Result<(), String> {
+    for _ in 0..shift_tabs {
+        x11.key("shift+Tab")?;
+        thread::sleep(Duration::from_millis(KEY_STEP_MS));
+    }
+    x11.keydown(key)?;
+    thread::sleep(Duration::from_millis(before_ms));
+    x11.key("Tab")?;
+    thread::sleep(Duration::from_millis(after_ms));
+    x11.keyup(key)?;
+    thread::sleep(Duration::from_millis(KEY_STEP_MS));
+    Ok(())
+}
+
+fn with_tab_repeat_disabled<F>(x11: &X11Driver, tab_keycode: u32, body: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    x11.set_key_repeat(tab_keycode, false)?;
+    let body_res = body();
+    let restore_res = x11.set_key_repeat(tab_keycode, true);
+    body_res?;
+    restore_res
 }
 
 fn hold_key(x11: &X11Driver, key: &str, duration_ms: u64) -> Result<(), String> {

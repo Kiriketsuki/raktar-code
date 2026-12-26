@@ -25,6 +25,7 @@ const APPROVAL_PENDING_EVENT: &str = "approval_request.pending";
 const APPROVAL_ENDED_EVENT: &str = "approval_request.ended";
 const RUN_CREATED_EVENT: &str = "run.created";
 const ACTIVITY_ITEM_EVENT: &str = "activity_item.changed";
+const DEFAULT_TAB_KEYCODE: u32 = 23;
 
 pub(crate) fn seed_state_home(
     server_bin: &Path,
@@ -167,6 +168,34 @@ impl X11Driver {
 
     pub(crate) fn query_xset(&self) -> Result<String, String> {
         self.run_cmd("xset", &["q"])
+    }
+
+    pub(crate) fn tab_keycode(&self) -> Result<u32, String> {
+        let output = self.run_cmd("xmodmap", &["-pke"])?;
+        for line in output.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() != Some("keycode") {
+                continue;
+            }
+            let Some(code_text) = parts.next() else {
+                continue;
+            };
+            if parts.next() != Some("=") {
+                continue;
+            }
+            if parts.any(|sym| sym == "Tab") {
+                return code_text
+                    .parse::<u32>()
+                    .map_err(|err| format!("parse Tab keycode {code_text:?}: {err}"));
+            }
+        }
+        Ok(DEFAULT_TAB_KEYCODE)
+    }
+
+    pub(crate) fn set_key_repeat(&self, keycode: u32, enabled: bool) -> Result<(), String> {
+        let flag = if enabled { "r" } else { "-r" };
+        let code = keycode.to_string();
+        self.run_cmd("xset", &[flag, &code]).map(|_| ())
     }
 
     pub(crate) fn find_window_for_pid(&self, pid: u32) -> Result<Option<String>, String> {

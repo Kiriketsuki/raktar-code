@@ -19,9 +19,9 @@ pub fn resolve_confined(folder: str, repository: str, path: str, roots: [str]) -
     let allowed = workspace_roots(folder, roots)
     let base = checked_folder(folder, roots, allowed)?
     let full = diff_name(folder, repository, path)?
-    let .Ok(result) = try resolve_checked(base, full, allowed) else { fail .PathOutsideFolder }
+    let .Ok(result) = try resolve_checked(base, full, allowed, .Entry) else { fail .PathOutsideFolder }
     if !under_any(result.path, allowed) { fail .PathOutsideFolder }
-    let .Ok(repo) = try resolve_path(base, repository) else { fail .PathOutsideFolder }
+    let .Ok(repo) = try resolve_checked(base, repository, [], .Repository) else { fail .PathOutsideFolder }
     if !is_directory(repo) || !contains_path_in(host, repo.path, base) { fail .PathOutsideRepository }
     if host_absolute(host, path) && !contains_path_in(host, repo.path, result.path) {
         fail .PathOutsideRepository

@@ -254,7 +254,7 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_paths 58
+          Test-BloodPackage raktar_paths 62
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

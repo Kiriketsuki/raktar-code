@@ -108,16 +108,22 @@ priv fn walk_path(folder: str, mut walk: std.path.ResolveWalk, mut pins: Vec<u64
     }
 }
 
+@derive(Copy)
+priv enum Lookup { Entry, Repository }
+
 /// The caller supplies absolute names. Missing descendants keep their spelling.
 pub fn resolve_path(folder: str, path: str) -> ResolvedPath needs { std.sys.Fs, WindowsPaths } fails { PathError } {
-    resolve_checked(folder, path, [])?
+    resolve_checked(folder, path, [], .Entry)?
 }
 
-priv fn resolve_checked(folder: str, path: str, allowed: [str]) -> ResolvedPath
+priv fn resolve_checked(folder: str, path: str, allowed: [str], lookup: Lookup) -> ResolvedPath
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let host = std.os.target()
     check_absolute(host, folder)?
-    if is_network_path(path) && !contains_path_in(host, folder, path) { fail .PathOutsideFolder }
+    if is_network_path(path) && !contains_path_in(host, folder, path) {
+        // Only the repository lookup can inspect an ancestor. Links stay scoped to the folder.
+        if !(lookup is .Repository) || !contains_path_in(host, path, folder) { fail .PathOutsideFolder }
+    }
     check_absolute(host, path)?
     let pins: Vec<u64> = []
     let walk = std.path.resolve_start_in(std.path.host_flavor(), "", normalized(host, path))
@@ -171,7 +177,7 @@ priv fn confined_preview(folder: str, home: str, path: str, roots: [str]) -> Res
     let full = file_path_in(std.os.target(), folder, home, path)?
     let written_inside = under_any(full, roots) || under_any(full, allowed)
         || contains_path_in(std.os.target(), folder, full)
-    let check = try resolve_checked(resolved_folder, full, allowed)
+    let check = try resolve_checked(resolved_folder, full, allowed, .Entry)
     match check {
         .Ok(result) => {
             let file = result.entry is .Some(st) && st.kind is .File

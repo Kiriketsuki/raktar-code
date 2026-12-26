@@ -23,6 +23,8 @@ The lexical functions need no services.
   The function checks the request folder first.
   Relative Git names start at the repository root.
   They keep a literal `~` and have no preview length limit.
+  A repository on a Windows share can contain the request folder.
+  Network file paths and link targets must still stay inside the request folder.
   The workspace check precedes the repository check for absolute names under 19 E13 and E14.
 - Use `inspect_file` for a read.
   Pass the state home, database suffix, lock file name and secrets folder in `ServerFiles`.

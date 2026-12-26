@@ -198,7 +198,7 @@ fn s1d_zero_button_welcome_fails() {
     let report = check_welcome(&solid_with_wm_bar(), X11_RECT).expect("crop");
     assert!(!report.ok);
     assert_eq!(report.button_count, 0);
-    assert_eq!(report.second_button_center, None);
+    assert_eq!(report.button_centers.get(1).copied(), None);
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn s1d_one_button_welcome_fails() {
     let report = check_welcome(&one_button_welcome(), X11_RECT).expect("crop");
     assert!(!report.ok);
     assert_eq!(report.button_count, 1);
-    assert_eq!(report.second_button_center, None);
+    assert_eq!(report.button_centers.get(1).copied(), None);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn s1d_two_button_welcome_passes() {
     let report = check_welcome(&two_button_welcome(), X11_RECT).expect("crop");
     assert!(report.ok);
     assert_eq!(report.button_count, 2);
-    assert_eq!(report.second_button_center, Some((551, 323)));
+    assert_eq!(report.button_centers.get(1).copied(), Some((551, 323)));
 }
 
 #[test]

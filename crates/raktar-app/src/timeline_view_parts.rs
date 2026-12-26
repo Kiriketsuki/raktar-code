@@ -25,6 +25,8 @@ use crate::timeline_row_view::TimelineEntry;
 use crate::timeline_rows::{TimelineRow, TimelineRow::Assistant, TimelineRow::User};
 use crate::timeline_view::TimelineView;
 use crate::tool_rows::ToolDetail;
+use crate::window_frame::window_system_for_app;
+use crate::window_frame_rule::WindowSystem;
 
 pub(crate) type FocusMap = Rc<RefCell<HashMap<String, FocusHandle>>>;
 pub(crate) type TextBlocks = Rc<RefCell<HashMap<String, Vec<Entity<MessageTextBlockView>>>>>;
@@ -391,14 +393,35 @@ pub(crate) struct GpuiClipboard<'a> {
     pub(crate) app: &'a App,
 }
 
+pub(crate) fn verify_clipboard_write(
+    expected: &str,
+    read_back: Option<&str>,
+    async_wayland: bool,
+) -> Result<(), String> {
+    if read_back == Some(expected) {
+        return Ok(());
+    }
+    // Wayland delivers selection offers asynchronously on a later compositor round trip.
+    if async_wayland {
+        return Ok(());
+    }
+    Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string())
+}
+
+pub(crate) fn is_async_wayland_clipboard(system: Option<WindowSystem>) -> bool {
+    system == Some(WindowSystem::Wayland)
+}
+
 impl ClipboardPort for GpuiClipboard<'_> {
     fn write(&mut self, text: &str) -> Result<(), String> {
         self.app
             .write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        match self.app.read_from_clipboard().and_then(|item| item.text()) {
-            Some(copied) if copied == text => Ok(()),
-            _ => Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string()),
-        }
+        let read_back = self.app.read_from_clipboard().and_then(|item| item.text());
+        verify_clipboard_write(
+            text,
+            read_back.as_deref(),
+            is_async_wayland_clipboard(window_system_for_app(self.app)),
+        )
     }
 }
 
@@ -531,5 +554,36 @@ mod tests {
             offset_in_item: px(0.0),
         });
         assert!(distance_from_top(&list, 5).is_infinite());
+    }
+
+    #[test]
+    fn e19_clipboard_write_accepts_match_and_rejects_refusal_off_wayland() {
+        assert_eq!(
+            verify_clipboard_write("hello", Some("hello"), false),
+            Ok(())
+        );
+        assert_eq!(
+            verify_clipboard_write("hello", None, false),
+            Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string())
+        );
+        assert_eq!(
+            verify_clipboard_write("hello", Some("stale"), false),
+            Err(texts::TIMELINE_COPY_REFUSED_REASON.to_string())
+        );
+    }
+
+    #[test]
+    fn e19_clipboard_write_accepts_async_wayland_before_selection_echo() {
+        assert_eq!(verify_clipboard_write("hello", None, true), Ok(()));
+        assert_eq!(
+            verify_clipboard_write("hello", Some("previous"), true),
+            Ok(())
+        );
+        assert_eq!(verify_clipboard_write("hello", Some("hello"), true), Ok(()));
+        assert!(is_async_wayland_clipboard(Some(WindowSystem::Wayland)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::X11)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::Windows)));
+        assert!(!is_async_wayland_clipboard(Some(WindowSystem::MacOs)));
+        assert!(!is_async_wayland_clipboard(None));
     }
 }

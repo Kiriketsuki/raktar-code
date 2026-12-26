@@ -42,6 +42,9 @@ impl TimelineView {
                         line: *line,
                     });
                 }
+                MessageTextEvent::OpenUrlFailed { reason } => {
+                    cx.emit(super::TimelineEvent::OpenUrlFailed(reason.clone()));
+                }
                 MessageTextEvent::HoverChanged => {
                     let id = source.entity_id();
                     let hovered = source.read(cx).has_hovered_link();

@@ -29,6 +29,7 @@ type ElapsedClock = Box<dyn Fn(&BackgroundExecutor) -> Duration>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageTextEvent {
     OpenPath { path: String, line: Option<u32> },
+    OpenUrlFailed { reason: String },
     HoverChanged,
 }
 
@@ -267,7 +268,9 @@ impl MessageTextView {
     ) {
         match target {
             PreparedLinkTarget::Web { url } => {
-                let _ = open_web_url(url, cx);
+                if let Err(reason) = open_web_url(url, cx) {
+                    cx.emit(MessageTextEvent::OpenUrlFailed { reason });
+                }
             }
             PreparedLinkTarget::Inert { .. } => {}
             PreparedLinkTarget::Path { path, line, .. } => {

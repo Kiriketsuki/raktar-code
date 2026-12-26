@@ -1,6 +1,7 @@
 //! Checks Linux window screenshots, window sizes and logs from the command line.
 
 mod checks;
+mod checks_shared;
 mod error_dialog_check;
 #[cfg(test)]
 mod error_dialog_check_tests;
@@ -10,6 +11,7 @@ mod fatal_and_drag_checks_tests;
 mod image;
 #[cfg(test)]
 mod tests;
+mod walk_shared;
 mod window_checks;
 mod window_checks_cli;
 #[cfg(test)]
@@ -168,7 +170,7 @@ fn run_welcome(args: &[String]) -> u8 {
     match check_welcome(&image, rect) {
         Ok(report) => {
             eprintln!("{}", report.format_status_line());
-            if let Some((bx, by)) = report.second_button_center {
+            if let Some(&(bx, by)) = report.button_centers.get(1) {
                 println!("{bx} {by}");
                 EXIT_OK
             } else {

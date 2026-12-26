@@ -9,6 +9,8 @@ use gpui::{App, Global};
 
 use crate::app_log_writer::log_event;
 use crate::message_text_link_lists::is_unsafe_link_char;
+use crate::notices::{Notice, NoticeKind};
+use crate::texts;
 
 const HTTP_PREFIX: &str = "http:";
 const HTTPS_PREFIX: &str = "https:";
@@ -16,6 +18,16 @@ const ENCODED_DOUBLE_QUOTE: &str = "%22";
 const INVALID_URL_REASON: &str = "the address is not an allowed web link";
 const SPAWN_FAILED_REASON: &str = "could not start the system browser";
 const URL_OPEN_FAILED_EVENT: &str = "url_open_failed";
+pub const URL_OPEN_FAILED_NOTICE_ID: &str = "url-open-failed";
+
+pub fn url_open_failed_notice(reason: &str) -> Notice {
+    Notice::timed(
+        URL_OPEN_FAILED_NOTICE_ID,
+        NoticeKind::Error,
+        texts::timeline_url_open_error(reason),
+    )
+    .with_reason(reason)
+}
 
 #[cfg(target_os = "windows")]
 const WINDOWS_OPENER_BIN: &str = "rundll32.exe";

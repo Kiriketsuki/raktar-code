@@ -1,0 +1,112 @@
+namespace raktar_view
+
+@derive(Eq)
+pub struct TimelineInput {
+    pub key: ThreadKey,
+    pub runs: Vec<raktar_messages.RunRecord> = [],
+    pub attempts: Vec<raktar_messages.AttemptRecord> = [],
+    pub items: Vec<raktar_messages.ActivityItemRecord> = [],
+    pub requests: Vec<raktar_messages.RequestRecord> = [],
+    pub catalogs: Vec<Catalog> = [],
+    pub hidden_runs: Vec<str> = [],
+    pub declined: Vec<str> = [],
+    pub optimistic: Option<raktar_messages.QueuedMessage> = .None,
+    pub turn_ended: bool = false,
+    pub agent_running: bool = false,
+    pub now: i64,
+}
+
+@derive(Eq)
+pub struct MessageRow {
+    pub message_id: str,
+    pub role: raktar_messages.MessageRole,
+    pub text: str,
+    pub agent: Option<AgentMessage> = .None,
+    pub streaming: bool = false,
+    pub empty_response: bool = false,
+    pub can_copy: bool = false,
+    pub optimistic: bool = false,
+}
+
+@derive(Eq)
+pub struct ToolRow {
+    pub kind: raktar_messages.ActivityItemType,
+    pub state: ToolState,
+    pub label: str,
+    pub thought: str = "",
+    pub active: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum ActivityNote { Starting, Working }
+
+@derive(Eq)
+pub struct ToolGroup {
+    pub count: u64 = 0,
+    pub commands: u64 = 0,
+    pub changes: u64 = 0,
+    pub searches: u64 = 0,
+    pub other: u64 = 0,
+    pub requests: u64 = 0,
+    pub thoughts: u64 = 0,
+    pub trailing: ToolState = .Completed,
+    pub active_item: Option<str> = .None,
+    pub thought: str = "",
+    pub activity: Option<ActivityNote> = .None,
+}
+
+@derive(Copy, Eq)
+pub struct RunFold {
+    pub duration_ms: i64,
+    pub interrupted: bool,
+}
+
+@derive(Eq)
+pub enum TimelineKind {
+    Message(MessageRow),
+    Tool(ToolRow),
+    Group(ToolGroup),
+    WorkTime(i64),
+    Activity(ActivityNote),
+    RunFold(RunFold),
+    AttemptFold(str),
+    Waiting(str),
+    Plan(PlanSummary),
+    Error { label: str, reason: str },
+    Notice(str),
+    Interrupted { maker: raktar_messages.StopMaker, reason: Option<str> },
+}
+
+@derive(Eq)
+pub struct TimelineRow {
+    pub item_id: str = "",
+    pub ordinal: Option<u64> = .None,
+    pub run_id: str = "",
+    pub attempt_id: str = "",
+    pub at: i64 = 0,
+    pub status: raktar_messages.ActivityItemStatus = .Completed,
+    pub kind: TimelineKind,
+    pub parents: Vec<FoldKey> = [],
+    pub toggle: Option<FoldKey> = .None,
+    priv separate: bool = false,
+}
+
+pub fn TimelineRow.shows(row: TimelineRow, opened: Vec<FoldKey>) -> bool {
+    for key in row.parents {
+        if !opened.contains(key) { return false }
+    }
+    true
+}
+
+@derive(Eq)
+pub struct Timeline {
+    pub rows: Vec<TimelineRow> = [],
+}
+
+pub fn Timeline.visible(view: Timeline, opened: Vec<FoldKey>) -> Vec<TimelineRow> {
+    let rows: Vec<TimelineRow> = []
+    for row in view.rows {
+        if row.shows(opened) { rows.push(row.clone()) }
+    }
+    rows
+}

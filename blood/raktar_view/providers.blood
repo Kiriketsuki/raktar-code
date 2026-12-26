@@ -1,0 +1,92 @@
+namespace raktar_view
+
+@derive(Copy, Eq)
+pub struct ProviderControls {
+    pub form: bool,
+    pub edit: bool,
+    pub check: bool,
+    pub affected_runs: u64,
+}
+
+pub fn provider_controls(catalog: Catalog, provider_id: str, checking: bool) -> ProviderControls {
+    let machine = catalog.environment
+    let form = machine.connection == .Connected
+    let count: u64 = 0
+    for row in catalog.threads {
+        if row.available() && row.in_flight_provider is .Some(id) && id == provider_id { count += 1 }
+    }
+    ProviderControls {
+        form, edit: form && machine.has_scope(PROVIDERS_CONFIGURE),
+        check: !checking && machine.can_operate(), affected_runs: count,
+    }
+}
+
+@derive(Eq)
+pub struct VariableField {
+    pub name: str = "",
+    pub value: str = "",
+    pub sensitive: bool = true,
+    pub redacted: bool = false,
+}
+
+pub fn variable_field(item: raktar_messages.ProviderVariable) -> VariableField {
+    match item {
+        .Plain { name, value } => VariableField { name: name.clone(), value: value.clone(), sensitive: false },
+        .Sensitive { name, redacted } => VariableField { name: name.clone(), redacted },
+    }
+}
+
+pub fn VariableField.can_relabel(field: VariableField) -> bool {
+    !field.redacted
+}
+
+pub fn VariableField.replace_value(field: VariableField, value: str) -> VariableField {
+    if field.redacted && value.is_empty() { return field.clone() }
+    VariableField { name: field.name.clone(), value: value.clone(), sensitive: field.sensitive }
+}
+
+pub fn VariableField.to_input(field: VariableField) -> Option<raktar_messages.VariableInput> {
+    if field == (VariableField {}) { return .None }
+    .Some(raktar_messages.VariableInput {
+        name: raktar_messages.trim_text(field.name), sensitive: field.sensitive, redacted: field.redacted,
+        value: if field.redacted { .None } else { .Some(field.value.clone()) },
+    })
+}
+
+@derive(Copy, Eq)
+pub enum ProviderList { Variables, Arguments }
+
+@derive(Eq)
+pub struct ProviderLists {
+    pub variables: Vec<VariableField> = [],
+    pub arguments: Vec<str> = [],
+    pub variable_failure: Option<str> = .None,
+    pub argument_failure: Option<str> = .None,
+}
+
+pub fn ProviderLists.invalid_names(edit: ProviderLists) -> Vec<u64> {
+    let invalid: Vec<u64> = []
+    for i in 0..edit.variables.len() {
+        let .Some(input) = edit.variables[i].to_input() else { continue }
+        if (try raktar_messages.checked_variable_name(input.name)) is .Err(_) { invalid.push(i) }
+    }
+    invalid
+}
+
+pub fn ProviderLists.inputs(edit: ProviderLists) -> Option<Vec<raktar_messages.VariableInput>> {
+    if !edit.invalid_names().is_empty() { return .None }
+    let values: Vec<raktar_messages.VariableInput> = []
+    for field in edit.variables {
+        if field.to_input() is .Some(input) { values.push(input.clone()) }
+    }
+    .Some(values)
+}
+
+pub fn ProviderLists.saved(edit: ProviderLists, list: ProviderList, error: Option<str>) -> ProviderLists {
+    let next = edit.clone()
+    match list {
+        .Variables => next.variable_failure = error.clone(),
+        .Arguments => next.argument_failure = error.clone(),
+    }
+    next
+}

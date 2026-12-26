@@ -1,0 +1,53 @@
+namespace raktar_view
+
+test "plan_summaries_prefer_a_running_step_and_do_not_expand_an_empty_plan" {
+    let steps: Vec<raktar_messages.PlanStep> = [
+        raktar_messages.PlanStep { text: "one", status: .Completed },
+        raktar_messages.PlanStep { text: "two", status: .Pending },
+        raktar_messages.PlanStep { text: "three", status: .Running },
+    ]
+    let summary = plan_summary(steps)
+    assert summary.done == 1 && summary.total == 3 && summary.current == .Some("three")
+    steps[2].status = .Completed
+    assert plan_summary(steps).current == .Some("two")
+    steps[1].status = .Completed
+    assert plan_summary(steps).current is .None
+    assert !plan_summary([]).expandable
+}
+
+test "agent_rows_start_closed_and_keep_a_link_to_a_deleted_sender" {
+    let item = test_message(1, .User, "  \n first line\nsecond")
+    item.body.sending_thread_id = .Some("a")
+    item.body.maker = .Agent
+    let catalog = test_catalog("local")
+    let row = agent_message(item.body, "local", [catalog.clone()])
+    assert row.sender == "Thread a" && row.summary == "first line"
+    assert row.open_target() is .None
+    assert row.toggle().open_target() == .Some(test_key("a"))
+    catalog.threads[0].record.deleted_at = .Some(20)
+    let missing = agent_message(item.body, "local", [catalog])
+    assert missing.sender == "Agent" && missing.toggle().open_target() == .Some(test_key("a"))
+    item.body.sending_thread_id = .None
+    assert agent_message(item.body, "local", []).toggle().open_target() is .None
+}
+
+test "command_text_replaces_ascii_controls_except_tabs_line_feeds_and_returns" {
+    let text = std.text.from_scalar(0)
+    text.push("\t\n\r")
+    text.push(std.text.from_scalar(27))
+    text.push(std.text.from_scalar(127))
+    text.push(std.text.from_scalar(0x202e))
+    assert command_text(text) == "␀\t\n\r␛␡${std.text.from_scalar(0x202e)}"
+}
+
+test "a_reported_result_error_takes_precedence_over_a_completed_tool_status" {
+    let item = test_item(1, .OtherToolCall, .Completed, "read")
+    item.body.output = std.json.decode<std.json.Value>(r#"{"isError":true}"#)?
+    assert tool_state(item, false) is .Failed
+    item.body.output = std.json.decode<std.json.Value>(r#"{"error":{}}"#)?
+    assert tool_state(item, false) is .Failed
+    assert tool_state(item, true) is .Declined
+    item.status = .Interrupted
+    item.body.output = .Null
+    assert tool_state(item, false) is .Stopped
+}

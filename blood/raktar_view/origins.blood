@@ -1,0 +1,111 @@
+namespace raktar_view
+
+priv const INVITATION_FRAGMENT: str = "#code="
+priv const MAX_PORT: u64 = 65_535
+priv const HTTP_PORT: u64 = 80
+priv const HTTPS_PORT: u64 = 443
+
+@derive(Eq)
+pub struct InvitationLink {
+    pub origin: str,
+    pub code: str,
+}
+
+priv fn scheme_name(input: str) -> Option<str> {
+    let lower = std.text.lower(input)
+    if lower == "https" || lower == "wss" { return .Some("https") }
+    if lower == "http" || lower == "ws" { return .Some("http") }
+    .None
+}
+
+priv fn valid_host(name: str) -> bool {
+    if name.is_empty() { return false }
+    if name.starts_with("[") && name.ends_with("]") {
+        return (try std.sys.Ipv6Addr.parse(name[1..name.len() - 1])) is .Ok(_)
+    }
+    let labels = name.split(".")
+    let numeric = labels.len() == 4
+    for part in labels {
+        if !decimal(part) { numeric = false }
+        if part.is_empty() || part.starts_with("-") || part.ends_with("-") { return false }
+        for c in part.chars() {
+            if !std.text.is_alphanumeric(c) && c != '-' && c != '_' { return false }
+        }
+    }
+    !numeric || (try std.sys.Ipv4Addr.parse(name)) is .Ok(_)
+}
+
+priv fn host_end(authority: str) -> u64 {
+    let bracket = authority.starts_with("[")
+    for i in 0..authority.len() {
+        if authority.byte(i) == ']' { bracket = false }
+        if !bracket && authority.byte(i) == ':' { return i }
+    }
+    authority.len()
+}
+
+priv fn host_port(authority: str, scheme: str) -> Option<str> {
+    if authority.is_empty() { return .None }
+    let split = host_end(authority)
+    let host = std.text.lower(authority[0..split])
+    if !valid_host(host) { return .None }
+    if split == authority.len() { return .Some(host) }
+    let .Some(port) = positive_number(authority[split + 1..authority.len()]) else { return .None }
+    if port > MAX_PORT { return .None }
+    if (scheme == "https" && port == HTTPS_PORT) || (scheme == "http" && port == HTTP_PORT) {
+        return .Some(host)
+    }
+    .Some("$host:$port")
+}
+
+pub fn environment_origin(input: str) -> Option<str> {
+    let text = raktar_messages.trim_text(input)
+    if text.is_empty() { return .None }
+    let scheme = "https"
+    let start: u64 = 0
+    let colon = text.find("://") ?? text.len()
+    let prefix = text[0..colon].clone()
+    if colon < text.len() && !prefix.contains("/") && !prefix.contains("?") && !prefix.contains("#") {
+        let .Some(parsed) = scheme_name(prefix) else { return .None }
+        scheme = parsed.clone()
+        start = colon + 3
+    }
+    let end = for i in start..text.len() {
+        let b = text.byte(i)
+        if b == '/' || b == '?' || b == '#' { break i }
+    } else { text.len() }
+    let .Some(authority) = host_port(text[start..end], scheme) else { return .None }
+    .Some("$scheme://$authority")
+}
+
+priv fn link_code(code: str) -> bool {
+    if code.is_empty() { return false }
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+    }
+    true
+}
+
+pub fn invitation_link(address: str, code: str) -> Option<str> {
+    let .Some(origin) = environment_origin(address) else { return .None }
+    if !link_code(code) { return .None }
+    .Some("$origin/join$INVITATION_FRAGMENT$code")
+}
+
+priv fn fragment_code(address: str) -> Option<str> {
+    let fragment = address.find("#") ?? address.len()
+    if fragment == address.len() || !address[fragment..address.len()].starts_with(INVITATION_FRAGMENT) {
+        return .None
+    }
+    let code = address[fragment + INVITATION_FRAGMENT.len()..address.len()].clone()
+    if !link_code(code) { return .None }
+    .Some(code)
+}
+
+pub fn parse_invitation(value: str) -> Option<InvitationLink> {
+    let address = raktar_messages.trim_text(value)
+    let .Some(code) = fragment_code(address) else { return .None }
+    let .Some(origin) = environment_origin(address) else { return .None }
+    .Some(InvitationLink { origin: origin.clone(), code: code.clone() })
+}

@@ -1,0 +1,36 @@
+namespace raktar_values
+
+// Only a checked variable name may cross the boundary with an error.
+@derive(Show)
+pub enum ValueError {
+    InvalidProvider,
+    InvalidVariable,
+    Duplicate { variable: str },
+    Directory,
+    Unreadable { variable: str },
+    Write { variable: str },
+    Rollback,
+}
+
+pub fn ValueError.message(error: ValueError) -> str {
+    match error {
+        .InvalidProvider => "Invalid provider ID.",
+        .InvalidVariable => "Invalid variable name.",
+        .Duplicate { variable } => "Duplicate variable $variable.",
+        .Directory => "Cannot open the private values directory.",
+        .Unreadable { variable } => "Cannot read the value of $variable.",
+        .Write { variable } => "Cannot write the value of $variable.",
+        .Rollback => "Cannot restore all private value files.",
+    }
+}
+
+@derive(Copy, Show)
+pub enum Warning { Delete, Directory, Protection }
+
+pub fn Warning.message(warning: Warning) -> str {
+    match warning {
+        .Delete => "Cannot delete a private value file.",
+        .Directory => "Cannot check the private values directory.",
+        .Protection => "Cannot protect a private value file.",
+    }
+}

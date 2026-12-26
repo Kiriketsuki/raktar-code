@@ -1,0 +1,74 @@
+namespace raktar_values
+
+priv bundle TestFiles = { raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv }
+
+priv fn repeat_letter(count: u64) -> str {
+    let name = ""
+    for _ in 0..count { name.push("A") }
+    name
+}
+
+test "validate_both_parts_before_building_a_file_name" {
+    for id in ["", "  ", "9abc", "_first", "-first", ".", "..", "../p", "a\\b", "a b", "A:b", "p\0q"] {
+        assert (try value_key(id, "OK")) is .Err(.InvalidProvider)
+    }
+    for name in ["", "\t", "0X", "A-B", "A B", "\\", "../X", "..", "X/Y", "X:Y", "X=Y", "a\0b"] {
+        assert (try value_key("local", name)) is .Err(.InvalidVariable)
+    }
+    assert (try value_key(repeat_letter(65), "OK")) is .Err(.InvalidProvider)
+    assert (try value_key("local", repeat_letter(129))) is .Err(.InvalidVariable)
+    let key = value_key(" \tMy-id_1\r", "  _VALUE9 \n")?
+    assert key.provider_id() == "My-id_1"
+    assert key.variable_name() == "_VALUE9"
+    let trimmed = value_key("\u{feff}local\u{3000}", "\u{a0}A\u{2029}")?
+    assert trimmed.provider_id() == "local" && trimmed.variable_name() == "A"
+    assert (try value_key("local", "A\u{85}")) is .Err(.InvalidVariable)
+}
+
+test "case_and_component_boundaries_survive_a_case_insensitive_file_system" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let keys = [value_key("Ab", "C")?, value_key("aB", "C")?, value_key("Ab", "c")?,
+            value_key("A", "bC")?, value_key("CON", "NUL")?, value_key("a_b", "c")?, value_key("a", "b_c")?]
+        for i in 0..keys.len() {
+            write_migrated_value(root, keys[i], "item$i")?
+        }
+        assert sweep(root, keys, false).is_empty()
+        for i in 0..keys.len() {
+            let .Present(value) = read_value(root, keys[i]) else {
+                assert false
+                return
+            }
+            assert value == "item$i"
+        }
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == keys.len()
+    }
+}
+
+test "the_longest_legal_key_fits_one_private_file" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let key = value_key(repeat_letter(64), repeat_letter(128))?
+        write_migrated_value(dir.path(), key, "long")?
+        assert read_value(dir.path(), key) is .Present("long")
+        let entries = std.sys.Fs.list(values_directory(dir.path())?)?
+        assert entries.len() == 1 && entries[0].kind is .File
+        assert entries[0].name.len <= 255
+    }
+}
+
+test "invalid_roots_cannot_select_another_directory" {
+    provide { TestFiles } {
+        let key = value_key("local", "ONE")?
+        for root in ["", ".", "..", "relative", "x\0y", "//remote.invalid/share"] {
+            assert (try values_directory(root)).is_err()
+            assert (try write_migrated_value(root, key, "test")).is_err()
+            assert read_value(root, key) is .Unreadable(_)
+            assert sweep(root, [], false).len() == 1
+            assert sweep(root, [], true).is_empty()
+        }
+    }
+}

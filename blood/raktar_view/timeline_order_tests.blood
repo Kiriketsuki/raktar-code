@@ -1,0 +1,151 @@
+namespace raktar_view
+
+test "standalone_rows_stay_outside_the_work_time_and_attempt_headers" {
+    let input = test_timeline(.Running)
+    input.items = [test_item(4, .Command, .Completed, "next"), standalone_notice(1),
+        test_item(2, .Command, .Completed, "first"), standalone_notice(3)]
+    let rows = timeline(input).visible([])
+    assert rows.len() == 5 && rows[0].item_id == "i1" && rows[1].kind is .WorkTime(_)
+    assert rows[2].item_id == "i2" && rows[3].item_id == "i3" && rows[4].item_id == "i4"
+}
+
+test "a_partial_page_orders_rows_that_have_no_loaded_run" {
+    let input = test_timeline(.Completed)
+    let missing = test_item(2, .Notice, .Completed, "Earlier")
+    missing.run_id = .Some("absent")
+    input.items.push(standalone_notice(4))
+    input.items.push(missing)
+    input.items.push(standalone_notice(3))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 4 && rows[0].ordinal == .Some(1)
+    assert rows[1].item_id == "i2" && rows[2].item_id == "i3" && rows[3].item_id == "i4"
+    input.hidden_runs = ["absent"]
+    let shown = timeline(input).visible([])
+    assert shown.len() == 3 && shown[1].item_id == "i3"
+}
+
+test "a_blank_thought_does_not_displace_a_running_call_or_an_earlier_heading" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Completed, "Plan. More"))
+    input.items.push(test_item(3, .Command, .Running, "call"))
+    input.items.push(test_item(4, .Reasoning, .Running, "  "))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 3 && rows[2].kind is .Group(ToolGroup {
+        active_item: .Some("i3"), thought: "Plan.", ..
+    })
+}
+
+test "a_removed_queue_entry_also_suppresses_a_pending_local_copy_on_a_partial_page" {
+    let input = TimelineInput { key: test_key("a"), runs: [test_run(1, .Cancelled)], now: 200 }
+    input.runs[0].completed_at = .Some(100)
+    input.optimistic = .Some(raktar_messages.QueuedMessage { message_id: "u1", text: "first", created_at: 1 })
+    assert timeline(input).rows.is_empty()
+    input.optimistic = .Some(raktar_messages.QueuedMessage { message_id: "u2", text: "other", created_at: 2 })
+    assert timeline(input).rows.len() == 1
+}
+
+test "a_recovered_queued_message_stays_hidden_after_removal_and_reload" {
+    let input = test_timeline(.Starting)
+    assert timeline(input).rows[0].item_id == "i1"
+    input.runs[0].status = .Queued
+    input.runs[0].started_at = .None
+    input.runs[0].on_hold = true
+    input.runs[0].queued_message = .Some(raktar_messages.QueuedMessage {
+        message_id: "u1", text: "begin", created_at: 100,
+    })
+    assert timeline(input).rows.is_empty()
+    input.runs[0].status = .Cancelled
+    input.runs[0].completed_at = .Some(200)
+    input.runs[0].queued_message = .None
+    input.runs[0].on_hold = false
+    input.items[0].body.created_at = .Some(100)
+    let run_record = raktar_messages.encode_record(.Run(input.runs[0].clone()))?
+    let activity_record = raktar_messages.encode_record(.ActivityItem(input.items[0].clone()))?
+    let .Run(run) = raktar_messages.decode_record(run_record)? else { fail raktar_messages.CodecError.InvalidShape }
+    let .ActivityItem(item) = raktar_messages.decode_record(activity_record)? else {
+        fail raktar_messages.CodecError.InvalidShape
+    }
+    assert run.queued_message is .None && run.user_message_id == "u1"
+    let reload = TimelineInput { key: test_key("a"), runs: [run], items: [item], now: 300 }
+    assert timeline(reload).rows.is_empty()
+    reload.items.push(test_message(2, .User, "other"))
+    let rows = timeline(reload).visible([])
+    assert rows.len() == 1 && rows[0].item_id == "i2"
+}
+
+test "a_restart_notice_keeps_the_message_of_a_run_that_did_start" {
+    let input = test_timeline(.Cancelled)
+    input.items.push(test_item(2, .Notice, .Completed, "Restart"))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 2 && rows[0].item_id == "i1" && rows[1].item_id == "i2"
+}
+
+priv fn standalone_notice(ordinal: u64) -> raktar_messages.ActivityItemRecord {
+    let item = test_item(ordinal, .Notice, .Completed, "Notice")
+    item.run_id = .None
+    item.attempt_id = .None
+    item
+}
+
+test "standalone_notices_follow_the_committed_order_between_and_after_runs" {
+    let input = test_timeline(.Completed)
+    let later = test_message(4, .User, "second")
+    later.run_id = .Some("r2")
+    input.runs.push(test_run(2, .Completed))
+    input.items = [standalone_notice(5), later, standalone_notice(3), test_message(2, .User, "first"),
+        standalone_notice(1)]
+    let rows = timeline(input).visible([])
+    assert rows.len() == 5
+    for i in 0..rows.len() {
+        let ordinal = i + 1
+        assert rows[i].item_id == "i$ordinal"
+    }
+}
+
+test "a_standalone_notice_separates_commands_inside_an_ended_run" {
+    let input = test_timeline(.Completed)
+    input.items.push(test_item(4, .Command, .Completed, "next"))
+    input.items.push(standalone_notice(3))
+    input.items.push(test_item(2, .Command, .Completed, "first"))
+    let view = timeline(input)
+    let closed = view.visible([])
+    assert closed.len() == 3 && closed[0].item_id == "i1" && closed[2].item_id == "i3"
+    let open = view.visible([.Run("r1")])
+    assert open.len() == 5 && open[2].item_id == "i2" && open[3].item_id == "i3" && open[4].item_id == "i4"
+}
+
+test "late_items_of_an_earlier_run_precede_the_next_run" {
+    let input = test_timeline(.Completed)
+    let later = test_message(2, .User, "second")
+    later.run_id = .Some("r2")
+    input.runs.push(test_run(2, .Completed))
+    input.items.push(later)
+    input.items.push(test_message(3, .Assistant, "late"))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 3 && rows[1].item_id == "i3" && rows[2].item_id == "i2"
+}
+
+test "a_blank_running_thought_keeps_the_activity_note_until_text_arrives" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Command, .Completed, "done"))
+    input.items.push(test_item(3, .Reasoning, .Running, ""))
+    for blank in ["", " \t\n "] {
+        input.items[2].body.text = .Some(blank.clone())
+        let rows = timeline(input).visible([])
+        assert rows.len() == 4 && rows[2].kind is .Group(ToolGroup { active_item: .None, .. })
+        assert rows[3].kind is .Activity(.Working)
+    }
+    input.items[2].body.text = .Some("Next step. Details")
+    let live = timeline(input).visible([])
+    assert live.len() == 3 && live[2].kind is .Group(ToolGroup {
+        thought: "Next step.", active_item: .Some("i3"), ..
+    })
+}
+
+test "a_first_thought_with_no_text_has_no_active_mark" {
+    let input = test_timeline(.Running)
+    input.items.push(test_item(2, .Reasoning, .Running, "  "))
+    let rows = timeline(input).visible([])
+    assert rows.len() == 4 && rows[2].kind is .Tool(ToolRow { active: false, .. })
+    assert rows[3].kind is .Activity(.Working)
+}

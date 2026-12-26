@@ -1,0 +1,176 @@
+namespace raktar_provider_acp
+
+pub const AUTH_REQUIRED: i32 = -32000
+
+@derive(Copy, Eq)
+pub enum ErrorKind { AuthRequired, InjectionRefused, Other }
+
+pub struct AgentError {
+    pub code: str,
+    pub message: str,
+    pub kind: ErrorKind,
+}
+
+pub fn agent_error(error: jsonrpc.RpcError, credential: str) -> AgentError {
+    let code = error.code
+    diagnostic("$code", error.message, credential, classify_error(code, error.message))
+}
+
+priv fn diagnostic(move code: str, message: str, credential: str, kind: ErrorKind) -> AgentError {
+    AgentError { code: move code, message: clean_message(message, credential), kind }
+}
+
+pub fn classify_error(code: i32, message: str) -> ErrorKind {
+    if code == AUTH_REQUIRED { return .AuthRequired }
+    classify_message(message)
+}
+
+priv fn classify_message(message: str) -> ErrorKind {
+    let text = message.ascii_lower_str().replace("_", " ")
+    if rejects_entry(text) { return .InjectionRefused }
+    let lower = text.replace("-", " ")
+    for indicator in [
+        "auth required", "authentication required", "authentication is required",
+        "unauthenticated", "not authenticated", "please authenticate", "please sign in",
+        "please log in", "sign in to continue", "sign in required", "login required",
+        "not signed in", "not logged in", "requires authentication",
+    ] {
+        if lower.contains(indicator) { return .AuthRequired }
+    }
+    .Other
+}
+
+priv fn sentence_break(message: str, at: u64) -> bool {
+    let b = message.byte(at)
+    if b != '.' { return b == '\u{003b}' || b == '\n' || b == '\r' || b == '!' || b == '?' }
+    // A dot in a field path is part of the same clause.
+    if at == 0 || at + 1 == message.len() { return true }
+    let prev = message.byte(at - 1)
+    (prev != ']' && !std.text.is_ascii_alnum(prev)) || !std.text.is_ascii_alnum(message.byte(at + 1))
+}
+
+priv fn contrast(message: str, at: u64, end: u64) -> bool {
+    if at > 0 && message.byte(at - 1) == '.' { return false }
+    if end < message.len() && message.byte(end) == '.' { return false }
+    let word: view str = message[at..end]
+    word == "but" || word == "however" || word == "although" || word == "though" ||
+        word == "while" || word == "whereas" || word == "yet"
+}
+
+@derive(Copy)
+priv enum EntryClause { Other, Endpoint, Refused }
+
+priv fn rejects_entry(message: str) -> bool {
+    // A comma can set off a qualifier between an endpoint and its constraint.
+    let start: u64 = 0
+    let at: u64 = 0
+    let inherited = false
+    while at < message.len() {
+        let b = message.byte(at)
+        let next = at + std.text.scalar_len(b)
+        let boundary = sentence_break(message, at)
+        if word_byte(b) {
+            next = message.skip_bytes(at) { ch => word_byte(ch) }
+            boundary = contrast(message, at, next)
+        }
+        if boundary {
+            let clause = entry_clause(message[start..at], inherited)
+            if clause is .Refused { return true }
+            let link: view str = message[at..next]
+            inherited = clause is .Endpoint && (link == "but" || link == "yet" || link == "however")
+            start = next
+        }
+        at = next
+    }
+    entry_clause(message[start..], inherited) is .Refused
+}
+
+// A contrast can omit the subject. A new subject or a sentence boundary ends the connection.
+priv fn subjectless_predicate(clause: str) -> bool {
+    let start = clause.skip_bytes(0) { b => b == ',' || std.text.is_ascii_space(b) }
+    let end = clause.skip_bytes(start) { b => word_byte(b) }
+    let verb: view str = clause[start..end]
+    if verb == "must" { return true }
+    let next = clause.skip_bytes(end) { b => std.text.is_ascii_space(b) }
+    let stop = clause.skip_bytes(next) { b => word_byte(b) }
+    let action: view str = clause[next..stop]
+    // A load or resume failure concerns the session even if the message omits its name.
+    if verb == "cannot" { return action != "resume" && action != "load" }
+    if action != "not" { return false }
+    verb == "may" || verb == "should" || verb == "is" || verb == "are" ||
+        verb == "does" || verb == "do" || verb == "will"
+}
+
+priv fn support_gap(b: u8) -> bool {
+    std.text.is_ascii_space(b) || b == '"' || b == '\'' || b == '\u{0060}' || b == ':'
+}
+
+priv fn supported_entry(message: str, start: u64, end: u64) -> bool {
+    let before = message.rskip_bytes(start) { b => support_gap(b) }
+    let begin = message.rskip_bytes(before) { b => std.text.is_ascii_alnum(b) }
+    let active: view str = message[begin..before]
+    if active == "supports" || active == "accepts" || active == "allows" || active == "permits" { return true }
+    let at = message.skip_bytes(end) { b => support_gap(b) }
+    let stop = message.skip_bytes(at) { b => std.text.is_ascii_alnum(b) }
+    let verb: view str = message[at..stop]
+    if verb == "is" || verb == "are" || verb == "was" || verb == "were" {
+        at = message.skip_bytes(stop) { b => support_gap(b) }
+        stop = message.skip_bytes(at) { b => std.text.is_ascii_alnum(b) }
+    }
+    let result: view str = message[at..stop]
+    result == "supported" || result == "accepted" || result == "allowed" ||
+        result == "enabled" || result == "available" || result == "permitted" || result == "works"
+}
+
+priv fn session_lookup(message: str) -> bool {
+    message.contains("cannot find session") || message.contains("session not found") ||
+        message.contains("unknown session") || message.contains("invalid sessionid") ||
+        message.contains("invalid session id")
+}
+
+priv fn entry_clause(clause: str, inherited: bool) -> EntryClause {
+    let continued = inherited && subjectless_predicate(clause)
+    if !continued && !clause.contains("mcp") && !clause.contains("tool") && !clause.contains("raktar-code") {
+        return .Other
+    }
+    let message = clause.replace("raktar-code", "mcpservers").replace("-", " ")
+    let lookup = session_lookup(message)
+    let refused = refusal_reason(message)
+    let result = EntryClause.Other
+    for name in ["mcpservers", "mcp server", "mcp servers", "mcp injection", "mcp transport", "tool endpoint"] {
+        let cursor: u64 = 0
+        while message.find_sub_in(cursor, message.len(), name) is .Some(start) {
+            cursor = start + name.len()
+            if start > 0 && std.text.is_ascii_alnum(message.byte(start - 1)) { continue }
+            if cursor < message.len() && std.text.is_ascii_alnum(message.byte(cursor)) { continue }
+            // A failed session lookup can name setup only to say when the lookup failed.
+            if lookup && (message[..start].ends_with("before ") || message[cursor..].starts_with(" setup")) {
+                continue
+            }
+            // An explicit statement of support leaves the failure with the other subject.
+            if refused && !supported_entry(message, start, cursor) { return .Refused }
+            result = .Endpoint
+        }
+    }
+    if continued && !lookup && result is .Other {
+        return if refused { .Refused } else { .Endpoint }
+    }
+    result
+}
+
+priv fn refusal_reason(message: str) -> bool {
+    // A bad session id permits a new session even when the message also names the endpoint.
+    let reason = message.replace("invalid sessionid", "sessionid").replace("invalid session id", "session id")
+        .replace("cannot find session", "session")
+    for word in [
+        "refus", "reject", "invalid", "unsupported", "not support", "disabled", "denied",
+        "not allowed", "disallowed", "forbidden", "not permitted", "cannot", "not accept",
+        "must be empty", "must be omitted", "must not be",
+        "not be accepted", "not be allowed", "not be permitted", "not be supported",
+        "not be set", "not be supplied", "not be provided", "not be included", "not be used",
+        "unexpected field", "unknown field", "unknown property", "unrecognized field",
+    ] {
+        if reason.contains(word) { return true }
+    }
+    false
+}

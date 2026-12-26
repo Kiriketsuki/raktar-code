@@ -1,0 +1,82 @@
+namespace raktar_provider_acp
+
+@derive(Copy, Eq)
+pub enum ProtocolError {
+    IdExhausted,
+    VersionTwo,
+    InvalidInitialize,
+    InvalidEndpoint,
+    InvalidReply,
+    InvalidPermission,
+    OtherMethod,
+}
+
+// Protocol text follows the space rules of the settings. Blood trims ASCII only.
+priv fn protocol_space(ch: std.text.Char) -> bool {
+    ch == 0xfeff || (ch != 0x85 && std.text.is_whitespace(ch))
+}
+
+priv fn trimmed(text: str) -> view str from { text } {
+    let left: u64 = 0
+    let right = text.len()
+    while left < right {
+        let scalar = text.decode_char(left)
+        if !protocol_space(scalar.c) { break }
+        left += scalar.len
+    }
+    while right > left {
+        let before = text.char_start_before(right)
+        if !protocol_space(text.decode_char(before).c) { break }
+        right = before
+    }
+    text[left..right]
+}
+
+priv fn document(raw: str) -> std.json.Doc fails { ProtocolError } {
+    let strict = std.json.ParseOptions { surrogates: .Reject }
+    try { std.json.Doc.parse_with(raw, strict)? } catch {
+        std.json.Bad { .. } => fail ProtocolError.InvalidReply
+    }
+}
+
+priv fn field(node: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { node } {
+    let .Some(value) = node.get(key) else { return .None }
+    if value.is_null() { .None } else { .Some(value) }
+}
+
+priv fn text_field(node: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = node.get(key) else { return .None }
+    value.as_str()
+}
+
+priv fn bad_text(node: std.json.DocNode, key: str) -> bool {
+    let .Some(item) = field(node, key) else { return false }
+    !item.is_str()
+}
+
+priv fn require_text(node: std.json.DocNode, key: str) -> str fails { ProtocolError } {
+    let .Some(text) = text_field(node, key) else { fail ProtocolError.InvalidReply }
+    text
+}
+
+priv fn optional_text(node: std.json.DocNode, key: str) -> Option<str> fails { ProtocolError } {
+    let .Some(value) = field(node, key) else { return .None }
+    let .Some(text) = value.as_str() else { fail ProtocolError.InvalidReply }
+    .Some(move text)
+}
+
+priv fn optional_array(node: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { node } fails { ProtocolError } {
+    let .Some(value) = field(node, key) else { return .None }
+    if !value.is_array() { fail ProtocolError.InvalidReply }
+    .Some(value)
+}
+
+priv fn raw_field(node: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = field(node, key) else { return .None }
+    .Some(value.encode())
+}
+
+priv fn valid_meta(node: std.json.DocNode) -> bool {
+    let .Some(value) = field(node, "_meta") else { return true }
+    value.is_object()
+}

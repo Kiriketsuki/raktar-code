@@ -1,0 +1,120 @@
+namespace raktar_provider_acp
+
+priv const OPTIONS: str = """
+    [
+        {"optionId":"permanent","name":"Always","kind":"allow_always"},
+        {"optionId":"never","name":"Never","kind":"reject_always"},
+        {"optionId":"once","name":"Once","kind":"allow_once"},
+        {"optionId":"no","name":"No","kind":"reject_once"}
+    ]
+    """
+
+priv fn ask(raw: str) -> PermissionRequest fails { ProtocolError } {
+    decode_permission(jsonrpc.Request {
+        id: jsonrpc.Id.str("peer"),
+        method: "session/request_permission",
+        params: .Some(raw.clone()),
+    })?
+}
+
+test "permission requests preserve the incoming id session and agent option order" {
+    let tool = r#"{"toolCallId":"t","title":"Run","kind":"execute","rawInput":{"command":["a","b"]}}"#
+    let permission = ask("{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$OPTIONS}")?
+    assert permission.id == jsonrpc.Id.str("peer") && permission.session_id == "s"
+    assert permission.tool_call.id == "t" && permission.tool_call.kind is .Set { value: "execute" }
+    assert permission.tool_call.raw_input == .Some(r#"{"command":["a","b"]}"#)
+    assert permission.options.len() == 4
+    assert permission.options[0].kind is .AllowAlways && permission.options[1].kind is .RejectAlways
+    assert permission.options[2].name == "Once" && permission.options[3].id == "no"
+    assert select_option(permission.options, .Approve) is .Selected { option_id: "once" }
+    assert select_option(permission.options, .Decline) is .Selected { option_id: "no" }
+    assert select_option(permission.options, .AutoApprove) is .Selected { option_id: "once" }
+    assert select_option(permission.options, .PolicyDeny) is .Selected { option_id: "no" }
+}
+
+test "only automatic approval can select allow always" {
+    let permission = ask("{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t\"},\"options\":$OPTIONS}")?
+    let standing = permission.options[..2]
+    assert select_option(standing, .AutoApprove) is .Selected { option_id: "permanent" }
+    for answer in [Answer.Approve, .Decline, .PolicyDeny] {
+        assert select_option(standing, answer) is .Cancelled
+    }
+    assert select_option([], .AutoApprove) is .Cancelled
+    assert select_option([], .Decline) is .Cancelled
+}
+
+test "bad permission identifiers and missing option lists need an error reply" {
+    for params in [
+        "null", "[]", "{", r#"{"toolCall":{"toolCallId":"1"},"options":[]}"#,
+        r#"{"sessionId":7,"toolCall":{"toolCallId":"1"},"options":[]}"#,
+        r#"{"sessionId":"s","toolCall":{},"options":[]}"#,
+        r#"{"sessionId":"s","toolCall":{"toolCallId":1},"options":[]}"#,
+        r#"{"sessionId":"s","toolCall":{"toolCallId":"1"}}"#,
+        r#"{"sessionId":"s","toolCall":{"toolCallId":"1"},"options":1}"#,
+    ] {
+        assert (try ask(params)) is .Err(ProtocolError.InvalidPermission)
+    }
+    let absent = jsonrpc.Request.new(jsonrpc.Id.null(), "session/request_permission")
+    assert (try decode_permission(absent)) is .Err(ProtocolError.InvalidPermission)
+    let other = jsonrpc.Request.new(jsonrpc.Id.int(1), "other")
+    assert (try decode_permission(other)) is .Err(ProtocolError.OtherMethod)
+}
+
+test "unreadable details make paths unknown but keep a readable permission request" {
+    for part in [
+        r#""title":7"#, r#""name":[] "#, r#""locations":false"#, r#""locations":[{"path":"x","_meta":1}]"#,
+        r#""content":[null]"#, r#""content":[{"type":"diff","oldText":false,"newText":"x","path":"a"}]"#,
+        r#""content":[{"type":"content","content":{"type":"text","text":5}}]"#, r#""_meta":"no""#,
+    ] {
+        let tool = "{\"toolCallId\":\"1\",\"kind\":\"edit\",\"rawInput\":{\"path\":\"a\"},$part}"
+        let request = ask("{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":[]}")?
+        assert request.tool_call.paths_unknown && request.tool_call.kind is .Set { value: "edit" }
+        assert request.tool_call.raw_input == .Some(r#"{"path":"a"}"#)
+    }
+    let invalid = ask(r#"{"sessionId":"s","toolCall":{"toolCallId":"1","kind":7},"options":[]}"#)?
+    assert invalid.tool_call.invalid_kind && invalid.tool_call.paths_unknown
+}
+
+test "damaged resources and annotations keep permission details with unknown paths" {
+    for block in [
+        r#"{"type":"resource","resource":{"text":"file"}}"#,
+        r#"{"type":"resource","resource":{"uri":null,"text":"file"}}"#,
+        r#"{"type":"resource","resource":{"blob":"data"}}"#,
+        r#"{"type":"text","text":"x","annotations":false}"#,
+        r#"{"type":"resource_link","name":"a","uri":"file:///a","annotations":[]}"#,
+    ] {
+        let entry = "{\"type\":\"content\",\"content\":$block}"
+        let tool = "{\"toolCallId\":\"t\",\"kind\":\"edit\",\"content\":[$entry],\"rawInput\":{\"path\":\"a\"}}"
+        let request = ask("{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$OPTIONS}")?
+        assert request.tool_call.paths_unknown && request.tool_call.kind is .Set { value: "edit" }
+        assert request.tool_call.id == "t" && request.tool_call.raw_input == .Some(r#"{"path":"a"}"#)
+        assert request.options.len() == 4 && request.session_id == "s"
+    }
+}
+
+test "unknown and damaged options never authorize a tool call" {
+    let request = ask("""
+        {"sessionId":"s","toolCall":{"toolCallId":"1"},
+         "options":[{"optionId":"x","name":"Yes","kind":"future"},
+                    {"name":"Yes","kind":"allow_once"},null]}
+        """)?
+    assert request.invalid_options
+    assert select_option(request.options, .AutoApprove) is .Cancelled
+}
+
+test "permission results preserve every form of request id" {
+    for id in [jsonrpc.Id.int(3), jsonrpc.Id.str("3"), jsonrpc.Id.null()] {
+        let selected = permission_reply(id, .Selected { option_id: "one\nline" })?
+        assert selected.ends_with("\n")
+        let ok = jsonrpc.parse_response(selected)?
+        assert ok.id == id
+        assert ok.outcome is .Result { raw: r#"{"outcome":{"outcome":"selected","optionId":"one\nline"}}"# }
+        let cancelled = jsonrpc.parse_response(permission_reply(id, .Cancelled)?)?
+        assert cancelled.id == id
+        assert cancelled.outcome is .Result { raw: r#"{"outcome":{"outcome":"cancelled"}}"# }
+        let invalid = jsonrpc.parse_response(error_reply(id, .InvalidPermission)?)?
+        assert invalid.id == id && invalid.error() is .Some(jsonrpc.RpcError { code: -32602, data: .None, .. })
+        let other = jsonrpc.parse_response(error_reply(id, .OtherMethod)?)?
+        assert other.id == id && other.error() is .Some(jsonrpc.RpcError { code: -32601, .. })
+    }
+}

@@ -1,0 +1,187 @@
+namespace raktar_provider_acp
+
+test "a test session has no tools or extra folders" {
+    let wire = new_session(jsonrpc.Id.int(7), r"C:\work", [], [])?
+    let body = check_request(wire, "session/new")?
+    let params = std.json.Cursor.new(body)
+    assert params.field("cwd")?.as_str()? == r"C:\work"
+    assert params.get_field("additionalDirectories")? is .None
+    assert params.get_field("sessionId")? is .None
+    assert params.field("mcpServers")?.kind()? is .Array
+    let servers = params.field("mcpServers")?
+    assert servers.next_elem()? is .None
+}
+
+test "new session escapes extra folders without adding lines" {
+    let wire = new_session(jsonrpc.Id.int(7), "/p", ["/two\nlines", "/a\"b"], [])?
+    let body = check_request(wire, "session/new")?
+    let folders = std.json.Cursor.new(body).field("additionalDirectories")?
+    assert folders.index(0)?.as_str()? == "/two\nlines"
+    assert folders.index(1)?.as_str()? == "/a\"b"
+}
+
+test "close and delete name only the session" {
+    let close = close_session(jsonrpc.Id.int(7), "abc")?
+    let remove = delete_session(jsonrpc.Id.int(7), "abc")?
+    assert check_request(close, "session/close")? == r#"{"sessionId":"abc"}"#
+    assert check_request(remove, "session/delete")? == r#"{"sessionId":"abc"}"#
+}
+
+test "option and mode changes use distinct parameter names" {
+    let config = set_config_option(jsonrpc.Id.int(7), "abc", "tier", " x ")?
+    let mode = set_mode(jsonrpc.Id.int(7), "abc", "ns#plan")?
+    let body = check_request(config, "session/set_config_option")?
+    let params = std.json.Cursor.new(body)
+    assert params.field("sessionId")?.as_str()? == "abc"
+    assert params.field("configId")?.as_str()? == "tier"
+    assert params.field("value")?.as_str()? == " x "
+    let second = check_request(mode, "session/set_mode")?
+    assert second == r#"{"sessionId":"abc","modeId":"ns#plan"}"#
+}
+
+test "session setup reads models modes and the current values" {
+    let raw = """
+        {
+          "sessionId":"s",
+          "models":{"currentModelId":"a","availableModels":[
+            {"modelId":"b","name":"Second"},{"modelId":"a","name":"First","description":"Fast"}
+          ]},
+          "modes":{"currentModeId":" normal ","availableModes":[
+            {"id":" normal ","name":" Normal "},{"id":"p#plan","name":"Plan"},{"id":" ","name":"Bad"}
+          ]}
+        }
+        """
+    let setup = decode_session(.New, raw)?
+    assert setup.session_id == .Some("s")
+    assert setup.models is .Some(_) && setup.modes is .Some(_)
+    if setup.models is .Some(models) {
+        assert models.current_id == "a" && models.available.len() == 2
+        assert models.available[0].id == "b" && models.available[1].description == .Some("Fast")
+    }
+    if setup.modes is .Some(modes) {
+        assert modes.current_id == "normal" && modes.available.len() == 2
+        assert modes.available[0].id == "normal" && modes.available[0].name == "Normal"
+    }
+}
+
+test "only a new session requires an id in the result" {
+    for raw in ["{}", r#"{"sessionId":1}"#, "null", "[]", "{"] {
+        assert (try decode_session(.New, raw)) is .Err(ProtocolError.InvalidReply)
+    }
+    for method in [SessionMethod.Load, .Resume, .Close, .Delete, .SetMode, .SetConfigOption] {
+        assert decode_session(method, "{}")?.session_id is .None
+        assert decode_session(method, r#"{"sessionId":"s"}"#)?.session_id == .Some("s")
+        assert (try decode_session(method, "false")) is .Err(ProtocolError.InvalidReply)
+    }
+}
+
+priv const MODEL_OPTIONS: str = """
+    [
+      {"id":"ignored","category":"model","type":"boolean","currentValue":true},
+      {"id":"  ","category":"model","type":"select","options":[]},
+      {"id":"choice","name":"Model","category":"model","type":"select","currentValue":" b ",
+       "options":[
+         {"group":"g1","name":"First","options":[{"value":"a","name":"Alpha"},{"value":" b ","name":" B "}]},
+         {"group":"g2","name":"Last","options":[{"value":"a","name":"Again"}]}
+       ]},
+      {"id":"later","category":"model","type":"select","options":[{"value":"d","name":"Other"}]},
+      {"id":"style","category":"mode","type":"select","options":[{"value":"plan","name":"Plan"}]}
+    ]
+    """
+
+test "grouped model choices keep order duplicates and outer spaces" {
+    let raw = "{\"configOptions\":$MODEL_OPTIONS}"
+    for method in [SessionMethod.Load, .Resume, .SetConfigOption] {
+        let setup = decode_session(method, raw)?
+        assert setup.config_options.len() == 5
+        let found = model_option(setup.config_options)
+        assert found is .Some(_)
+        if found is .Some(model) {
+            assert model.id == "choice" && model.current_value == .Some(" b ")
+            assert model.choices.len() == 3
+            assert model.choices[0].id == "a" && model.choices[1].id == " b "
+            assert model.choices[1].name == " B " && model.choices[2].name == "Again"
+        }
+        assert setup.config_options[4].choices[0].id == "plan"
+    }
+}
+
+test "an empty choice list counts and absent config differs from an empty update" {
+    let raw = r#"{"configOptions":[{"id":"m","type":"select","category":"model","options":[]}]}"#
+    let setup = decode_session(.Load, raw)?
+    assert model_option(setup.config_options) is .Some(_)
+    assert !decode_session(.Load, "{}")?.has_config_options
+    assert decode_session(.Load, r#"{"configOptions":[]}"#)?.has_config_options
+    assert model_option([]) is .None
+    let bad = r#"{"configOptions":[{"id":"m","type":"select","options":{}}]}"#
+    assert (try decode_session(.Load, bad)) is .Err(ProtocolError.InvalidReply)
+}
+
+test "only the final case sensitive mode component selects a plan" {
+    for id in ["plan", "architect", "p#nested#architect", "#plan"] { assert is_plan_mode(id) }
+    for id in ["Plan", "ARCHITECT", "plan#", "n#plan#edit", " plan", "replan", ""] { assert !is_plan_mode(id) }
+}
+
+test "Unicode spaces count for blank options but do not change model ids" {
+    let setup = decode_session(.Load, """
+        {
+          "configOptions":[
+            {"id":"\\u00a0\\ufeff\\u2028","type":"select","category":"model","options":[]},
+            {"id":"kept","type":"select","category":"model","options":[{"value":"\\u3000x","name":"X"}]}
+          ],
+          "modes":{"currentModeId":"\\u00a0plan\\u3000","availableModes":[{"id":"plan","name":"\\ufeffPlan"}]}
+        }
+        """)?
+    assert model_option(setup.config_options) is .Some(_)
+    if model_option(setup.config_options) is .Some(model) {
+        assert model.id == "kept"
+        assert model.choices[0].id == std.json.decode<str>(r#""\u3000x""#)?
+    }
+    assert setup.modes is .Some(ChoiceList { current_id: "plan", .. })
+    if setup.modes is .Some(modes) { assert modes.available[0].name == "Plan" }
+}
+
+test "prompt sends ordered content with escaped text and media" {
+    let blocks: Vec<PromptBlock> = [
+        .Text { text: "one\n\"two\"" },
+        .Image { mime_type: "image/png", data: "AA==" },
+        .Audio { mime_type: "audio/wav", data: "AQ==" },
+        .Resource { uri: "file:///a", text: "body" },
+        .ResourceLink { uri: "file:///b", name: "B" },
+    ]
+    let wire = prompt(jsonrpc.Id.int(7), "s", blocks)?
+    let body = check_request(wire, "session/prompt")?
+    let params = std.json.Cursor.new(body)
+    assert params.field("sessionId")?.as_str()? == "s"
+    let parts = params.field("prompt")?
+    assert parts.index(0)?.field("type")?.as_str()? == "text"
+    assert parts.index(0)?.field("text")?.as_str()? == "one\n\"two\""
+    assert parts.index(1)?.field("mimeType")?.as_str()? == "image/png"
+    assert parts.index(2)?.field("data")?.as_str()? == "AQ=="
+    assert parts.index(3)?.field("resource")?.field("text")?.as_str()? == "body"
+    assert parts.index(4)?.field("type")?.as_str()? == "resource_link"
+}
+
+test "cancel sends a notification without an id" {
+    let wire = cancel("abc")?
+    assert wire.ends_with("\n")
+    let frame = jsonrpc.parse_message(wire)?
+    assert frame is .Notification { .. }
+    if frame is .Notification { notification } {
+        assert notification.method == "session/cancel"
+        assert notification.params == .Some(r#"{"sessionId":"abc"}"#)
+    }
+}
+
+test "prompt results distinguish all stop reasons and future values" {
+    assert decode_prompt(r#"{"stopReason":"end_turn"}"#)? is .EndTurn
+    assert decode_prompt(r#"{"stopReason":"cancelled"}"#)? is .Cancelled
+    assert decode_prompt(r#"{"stopReason":"max_tokens"}"#)? is .MaxTokens
+    assert decode_prompt(r#"{"stopReason":"max_turn_requests"}"#)? is .MaxTurnRequests
+    assert decode_prompt(r#"{"stopReason":"refusal"}"#)? is .Refusal
+    assert decode_prompt(r#"{"stopReason":"error"}"#)? is .Error
+    assert decode_prompt(r#"{"stopReason":"later"}"#)? is .Unknown { reason: "later" }
+    for bad in ["{}", "[]", r#"{"stopReason":7}"#] {
+        assert (try decode_prompt(bad)) is .Err(ProtocolError.InvalidReply)
+    }
+}

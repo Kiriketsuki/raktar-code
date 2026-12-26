@@ -1,0 +1,105 @@
+namespace raktar_provider_acp
+
+pub struct PlanEntry {
+    pub content: str,
+    pub status: str,
+    pub priority: str,
+}
+
+pub struct Plan {
+    pub id: Option<str>,
+    pub entries: Vec<PlanEntry>,
+    pub markdown: Option<str>,
+    pub file: Option<str>,
+}
+
+pub enum SessionUpdate {
+    Message { session_id: str, block: ContentBlock },
+    Thought { session_id: str, block: ContentBlock },
+    ToolCall { session_id: str, call: ToolCall },
+    ToolCallUpdate { session_id: str, call: ToolCall },
+    Plan { session_id: str, plan: Plan },
+    CurrentMode { session_id: str, mode_id: str },
+    ConfigOptions { session_id: str, options: Vec<ConfigOption> },
+    UnreadableTool { session_id: Option<str>, call_id: Option<str>, invalid_kind: bool },
+    Ignored,
+}
+
+pub fn decode_update(note: jsonrpc.Notification) -> SessionUpdate {
+    if note.method != "session/update" { return .Ignored }
+    let .Some(raw) = note.params else { return .Ignored }
+    let .Ok(doc) = try document(raw) else { return .Ignored }
+    let root = doc.root()
+    let .Some(update) = field(root, "update") else { return .Ignored }
+    if !update.is_object() { return .Ignored }
+    let tag = text_field(update, "sessionUpdate")
+    let session_id = text_field(root, "sessionId")
+    if tag is .None | .Some("tool_call") | .Some("tool_call_update") | .Some("tool_call_content_chunk") {
+        return tool_event(update, move tag, move session_id)
+    }
+    let .Some(method) = tag else { return .Ignored }
+    let .Some(id) = session_id else { return .Ignored }
+    let .Ok(event) = try session_event(update, method, move id) else { return .Ignored }
+    event
+}
+
+priv fn tool_event(node: std.json.DocNode, move tag: Option<str>, move session_id: Option<str>) -> SessionUpdate {
+    let call_id = text_field(node, "toolCallId")
+    if tag is .Some("tool_call") | .Some("tool_call_update") {
+        if call_id is .Some(id) && trimmed(id).is_empty() { return .Ignored }
+        if session_id is .Some(session) && call_id is .Some(id) {
+            let call = read_tool(node, id.clone(), false)
+            if !call.malformed {
+                if tag is .Some("tool_call") { return .ToolCall { session_id: session.clone(), call: move call } }
+                return .ToolCallUpdate { session_id: session.clone(), call: move call }
+            }
+        }
+    }
+    // The provider must retain this mark even though the update adds no activity.
+    .UnreadableTool { session_id: move session_id, call_id: move call_id, invalid_kind: bad_text(node, "kind") }
+}
+
+priv fn session_event(node: std.json.DocNode, method: str, move id: str) -> SessionUpdate fails { ProtocolError } {
+    match method {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let .Some(content) = field(node, "content") else { return .Ignored }
+            let message = method == "agent_message_chunk"
+            let block = content_block(content, message)?
+            if block.text.is_empty() { return .Ignored }
+            if message { .Message { session_id: move id, block: move block } }
+            else { .Thought { session_id: move id, block: move block } }
+        },
+        "plan" => .Plan { session_id: move id, plan: read_plan(node)? },
+        "current_mode_update" => {
+            let mode = trimmed(require_text(node, "currentModeId")?).to_owned()
+            if mode.is_empty() { return .Ignored }
+            .CurrentMode { session_id: move id, mode_id: move mode }
+        },
+        "config_option_update" => {
+            let .Some(list) = field(node, "configOptions") else { return .Ignored }
+            .ConfigOptions { session_id: move id, options: config_options(list)? }
+        },
+        _ => .Ignored,
+    }
+}
+
+priv fn read_plan(node: std.json.DocNode) -> Plan fails { ProtocolError } {
+    let id = optional_text(node, "planId")?
+    if id is .Some(value) && trimmed(value).is_empty() { fail ProtocolError.InvalidReply }
+    let markdown = optional_text(node, "markdown")?
+    let file = optional_text(node, "file")?
+    let entries: Vec<PlanEntry> = []
+    if optional_array(node, "entries")? is .Some(list) {
+        let it = list.elems()
+        while it.next(list) is .Some(entry) {
+            entries.push(PlanEntry {
+                content: require_text(entry, "content")?,
+                status: require_text(entry, "status")?,
+                priority: require_text(entry, "priority")?,
+            })
+        }
+    } else if markdown is .None && file is .None {
+        fail ProtocolError.InvalidReply
+    }
+    Plan { id: move id, entries: move entries, markdown: move markdown, file: move file }
+}

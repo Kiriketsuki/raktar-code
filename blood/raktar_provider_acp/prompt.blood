@@ -1,0 +1,81 @@
+namespace raktar_provider_acp
+
+pub enum PromptBlock {
+    Text { text: str },
+    Image { mime_type: str, data: str },
+    Audio { mime_type: str, data: str },
+    Resource { uri: str, text: str },
+    ResourceLink { uri: str, name: str },
+}
+
+pub enum StopReason {
+    EndTurn,
+    Cancelled,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Error,
+    Unknown { reason: str },
+}
+
+pub fn prompt(id: jsonrpc.Id, session_id: str, blocks: [PromptBlock]) -> str fails { jsonrpc.Error } {
+    let writer = session_params(session_id)
+    writer.key("prompt")
+    writer.begin_array()
+    for block in blocks { write_prompt_block(mut writer, block) }
+    writer.end_array()
+    writer.end_object()
+    request_line(id, "session/prompt", writer.finish())?
+}
+
+priv fn write_prompt_block(mut writer: std.json.Writer, block: PromptBlock) {
+    writer.begin_object()
+    match block {
+        .Text { text } => {
+            writer.field_str("type", "text")
+            writer.field_str("text", text)
+        },
+        .Image { mime_type, data } | .Audio { mime_type, data } => {
+            writer.field_str("type", if block is .Image { .. } { "image" } else { "audio" })
+            writer.field_str("mimeType", mime_type)
+            writer.field_str("data", data)
+        },
+        .Resource { uri, text } => {
+            writer.field_str("type", "resource")
+            writer.key("resource")
+            writer.begin_object()
+            writer.field_str("uri", uri)
+            writer.field_str("text", text)
+            writer.end_object()
+        },
+        .ResourceLink { uri, name } => {
+            writer.field_str("type", "resource_link")
+            writer.field_str("uri", uri)
+            writer.field_str("name", name)
+        },
+    }
+    writer.end_object()
+}
+
+pub fn cancel(session_id: str) -> str fails { jsonrpc.Error } {
+    let writer = session_params(session_id)
+    writer.end_object()
+    let note = jsonrpc.Notification.with_params_raw("session/cancel", writer.finish())?
+    let line = jsonrpc.encode_notification(note)?
+    line.push("\n")
+    line
+}
+
+pub fn decode_prompt(raw: str) -> StopReason fails { ProtocolError } {
+    let doc = document(raw)?
+    let reason = require_text(doc.root(), "stopReason")?
+    match reason {
+        "end_turn" => .EndTurn,
+        "cancelled" => .Cancelled,
+        "max_tokens" => .MaxTokens,
+        "max_turn_requests" => .MaxTurnRequests,
+        "refusal" => .Refusal,
+        "error" => .Error,
+        _ => .Unknown { reason: move reason },
+    }
+}

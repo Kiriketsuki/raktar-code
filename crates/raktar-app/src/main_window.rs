@@ -100,6 +100,7 @@ fn prepare_state(cx: &mut App) -> Option<(PathBuf, FileStateStore, Placement, Pl
     cx.set_global(preferences);
     cx.set_global(SystemClockFormat::load());
     apply_theme(cx, &preferences);
+    crate::theme::ensure_app_fonts(cx);
     let state_home = match state_home {
         Ok(folder) => folder,
         Err(error) => {
@@ -152,6 +153,7 @@ pub fn open_main_window(cx: &mut App) {
     set_pending_initial_maximize(cx, defer_x11_maximize);
     let title = window_title(None, None);
     let options = main_window_options(placement, title, defer_x11_maximize);
+    crate::theme::ensure_app_fonts(cx);
     let opened = cx.open_window(options, |window, cx| {
         install_appearance_observer(window, cx);
         window.on_window_should_close(cx, |window, cx| {
@@ -568,30 +570,32 @@ impl MainWindow {
         top_bar: Div,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        with_window_focus_watcher(
-            div()
-                .id("main-window-root")
-                .debug_selector(|| "main-window-root".to_string())
-                .relative()
-                .flex()
-                .flex_col()
-                .size_full()
-                .track_focus(&self.root_focus)
-                .bg(rgb(theme.palette.background)),
-        )
-        .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
-        .on_action(cx.listener(MainWindow::on_new_thread_action))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
-                this.on_overlay_outside_press(window, cx)
-            }),
-        )
-        .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
-        .on_key_down(cx.listener(MainWindow::on_root_key_down))
-        .child(self.recording_mouse_watcher(cx))
-        .child(self.top_bar_drag_watcher(cx))
-        .child(top_bar)
+        let mut root = div()
+            .id("main-window-root")
+            .debug_selector(|| "main-window-root".to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.root_focus)
+            .bg(rgb(theme.palette.background));
+        if let Some(family) = crate::theme::text_font_family(cx) {
+            root = root.font_family(family);
+        }
+        with_window_focus_watcher(root)
+            .on_action(cx.listener(MainWindow::on_toggle_sidebar_action))
+            .on_action(cx.listener(MainWindow::on_new_thread_action))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut MainWindow, _: &MouseDownEvent, window, cx| {
+                    this.on_overlay_outside_press(window, cx)
+                }),
+            )
+            .capture_key_down(cx.listener(MainWindow::on_root_capture_key_down))
+            .on_key_down(cx.listener(MainWindow::on_root_key_down))
+            .child(self.recording_mouse_watcher(cx))
+            .child(self.top_bar_drag_watcher(cx))
+            .child(top_bar)
     }
 
     pub(crate) fn thread_ready(&self) -> bool {

@@ -58,6 +58,11 @@ name = "linux_walk"
 path = "examples/linux_walk/main.rs"
 test = true
 
+[[example]]
+name = "x11_held_key_proof"
+path = "examples/x11_held_key_proof/main.rs"
+test = false
+
 [[test]]
 name = "app_log_crash"
 path = "tests/app_log_crash.rs"

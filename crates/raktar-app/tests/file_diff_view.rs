@@ -663,7 +663,7 @@ fn b33_b34_b35_a7_four_hundred_lines_scroll_in_both_layouts_wrap_on_and_off(
 
 #[gpui::test]
 fn b34_b35_wrap_off_long_line_after_short_first_line_uses_widest_columns(cx: &mut TestAppContext) {
-    assert_eq!(diff_line_font(), theme::code_font());
+    cx.update(|cx| assert_eq!(diff_line_font(cx), theme::code_font(cx)));
     assert!(
         column_width(&"a".repeat(PLAIN_WIDER_LENGTH)) > column_width(&"中".repeat(MULTIBYTE_WIDTH))
     );

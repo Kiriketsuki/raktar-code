@@ -1,7 +1,7 @@
 //! Extra turn scripts and version 2 handshake helper for tests.
 
 use agent_client_protocol::v1::schema::{
-    Content, ContentBlock, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanUpdate,
+    Content, ContentBlock, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanMarkdown, PlanUpdate,
     PlanUpdateContent, PromptResponse, SessionUpdate, StopReason, TextContent, ToolCall,
     ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
@@ -17,9 +17,12 @@ use crate::updates::{message_chunk, send_updates, thought_chunk};
 const VERSION_TWO_NUMBER: u64 = 2;
 const INITIALIZE_METHOD: &str = "initialize";
 const AGENT_NAME: &str = "raktar-fake-agent";
-const HELD_PARTIAL_TEXT: &str = "Partial text without block end";
+const HELD_FIRST_BLOCK: &str = "First block.\n\n";
+const HELD_PARTIAL_TAIL: &str = "Partial text without block end";
 const HELD_PLAN_ID: &str = "held-plan";
 const HELD_PLAN_STEP: &str = "Step while text is held";
+const HELD_PROPOSED_PLAN_ID: &str = "held-proposed-plan";
+const HELD_PROPOSED_PLAN_TEXT: &str = "Proposed plan text without block end";
 const HELD_TOOL_ID: &str = "held-tool";
 const HELD_TOOL_TITLE: &str = "Tool while text is held";
 const HELD_TOOL_OUTPUT: &str = "Tool output while text is held.";
@@ -62,7 +65,6 @@ pub(crate) fn handle_hold_text_with_plan_and_tool(
     options: &ScriptOptions,
 ) -> Result<()> {
     let updates = [
-        message_chunk(HELD_PARTIAL_TEXT),
         SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::items(
             HELD_PLAN_ID,
             vec![PlanEntry::new(
@@ -70,6 +72,9 @@ pub(crate) fn handle_hold_text_with_plan_and_tool(
                 PlanEntryPriority::High,
                 PlanEntryStatus::InProgress,
             )],
+        ))),
+        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::Markdown(
+            PlanMarkdown::new(HELD_PROPOSED_PLAN_ID, HELD_PROPOSED_PLAN_TEXT),
         ))),
         SessionUpdate::ToolCall(
             ToolCall::new(HELD_TOOL_ID, HELD_TOOL_TITLE)
@@ -82,6 +87,8 @@ pub(crate) fn handle_hold_text_with_plan_and_tool(
                 ContentBlock::Text(TextContent::new(HELD_TOOL_OUTPUT)),
             ))]),
         )),
+        message_chunk(HELD_FIRST_BLOCK),
+        message_chunk(HELD_PARTIAL_TAIL),
     ];
     send_updates(&cx, &updates)?;
     let end_wait = options.stream_end_wait_for.clone();

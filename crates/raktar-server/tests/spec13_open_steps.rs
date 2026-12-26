@@ -257,25 +257,39 @@ async fn start_stuck_turn(rig: &RouteRig) -> (String, u32) {
     (run_id, agent_pid)
 }
 
-async fn assert_interrupted_turn_event(
+async fn assert_interrupted_turn_events(
     provider_events: &mut tokio::sync::broadcast::Receiver<ProviderEvent>,
 ) -> String {
-    let ended = next_event(provider_events, |event| {
-        matches!(event, ProviderEvent::TurnEnded { thread_id, .. } if thread_id == THREAD_ID)
-    })
-    .await;
-    match ended {
-        ProviderEvent::TurnEnded {
-            turn_id,
-            status,
-            error,
-            ..
-        } => {
-            assert_eq!(status, ProviderTurnStatus::Interrupted);
-            assert_eq!(error, None);
-            turn_id
+    let mut changed_record = None;
+    loop {
+        let event = next_event(provider_events, |event| match event {
+            ProviderEvent::TurnChanged(_) => true,
+            ProviderEvent::TurnEnded { thread_id, .. } => thread_id == THREAD_ID,
+            _ => false,
+        })
+        .await;
+        match event {
+            ProviderEvent::TurnChanged(record)
+                if record.status == ProviderTurnStatus::Interrupted =>
+            {
+                assert!(record.completed_at.is_some());
+                changed_record = Some(record);
+            }
+            ProviderEvent::TurnChanged(_) => {}
+            ProviderEvent::TurnEnded {
+                turn_id,
+                status,
+                error,
+                ..
+            } => {
+                assert_eq!(status, ProviderTurnStatus::Interrupted);
+                assert_eq!(error, None);
+                let record = changed_record.expect("interrupted TurnChanged record");
+                assert_eq!(record.id, turn_id);
+                return turn_id;
+            }
+            other => panic!("unexpected provider event: {other:?}"),
         }
-        other => panic!("expected TurnEnded event, got {other:?}"),
     }
 }
 
@@ -320,15 +334,12 @@ async fn spec13_a6_a18_emergency_stop_ends_provider_turn_interrupted() {
     assert_eq!(emergency.status, 200);
     assert_eq!(emergency.json()["payload"]["outcome"], "released");
 
-    let turn_id = assert_interrupted_turn_event(&mut provider_events).await;
+    let turn_id = assert_interrupted_turn_events(&mut provider_events).await;
     let snapshot = rig.workers.workers.snapshot();
-    let turn = snapshot
-        .turns
-        .iter()
-        .find(|turn| turn.id == turn_id)
-        .expect("provider turn record");
-    assert_eq!(turn.status, ProviderTurnStatus::Interrupted);
-    assert!(turn.completed_at.is_some());
+    assert!(
+        snapshot.turns.iter().all(|turn| turn.id != turn_id),
+        "finished turn must leave the active turn snapshot"
+    );
 
     assert_interrupted_projection(&rig.workers, &run_id).await;
     wait_process_ended(agent_pid).await;

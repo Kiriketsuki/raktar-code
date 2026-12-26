@@ -3,9 +3,9 @@ use raktar_core::{
     PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RemoveQueuedMessage,
     SendMessage, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
     THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, TurnEndState, TurnEnded,
-    TurnStarted, WORK_STYLE_NORMAL, WorkspaceReady, apply, decide, decide_remove_queued_message,
-    decide_send_message, decide_turn_ended, decide_turn_started, decide_workspace_ready,
-    presented_run, record_provider_check, thread_status_from_runs,
+    TurnStarted, WORK_STYLE_NORMAL, apply, decide, decide_remove_queued_message,
+    decide_send_message, decide_turn_ended, decide_turn_started, presented_run,
+    record_provider_check, thread_status_from_runs,
 };
 use raktar_messages::{Event, RunRecord};
 
@@ -131,14 +131,6 @@ fn running_thread_state() -> DecisionState {
         DeliveryChoice::Automatic,
         TIME_1,
     );
-    let ready = WorkspaceReady {
-        command_id: "cmd-ready".to_string(),
-        event_id: "evt-ready".to_string(),
-        occurred_at: TIME_1.to_string(),
-        run_id: RUN_ONE.to_string(),
-    };
-    let ready_decision = decide_workspace_ready(&state, &ready).expect("workspace ready");
-    let state = apply_all(state, &ready_decision.events);
     let started = TurnStarted {
         command_id: "cmd-start".to_string(),
         event_id: "evt-start".to_string(),

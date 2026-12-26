@@ -49,6 +49,7 @@ const TITLE_FIELD: &str = "title";
 const OUTPUT_FIELD: &str = "output";
 const STEPS_FIELD: &str = "steps";
 const ITEM_TYPE_PLAN: &str = "plan";
+const ITEM_TYPE_PROPOSED_PLAN: &str = "proposed_plan";
 const ITEM_TYPE_COMMAND: &str = "command";
 const SECOND_FLAG_FILE: &str = "send-second.flag";
 const END_FLAG_FILE: &str = "send-end.flag";
@@ -61,8 +62,11 @@ const MONO_AFTER_STEP_MS: u64 = MONO_START_MS + TEXT_STEP_INTERVAL_MS;
 const STREAM_FIRST_BLOCK: &str = "First block.\n\n";
 const STREAM_SECOND_BLOCK: &str = "Second block.\n\n";
 const STREAM_TWO_COMMITTED: &str = "First block.\n\nSecond block.\n\n";
-const HELD_PARTIAL_TEXT: &str = "Partial text without block end";
+const HELD_FIRST_BLOCK: &str = "First block.\n\n";
+const HELD_PARTIAL_TAIL: &str = "Partial text without block end";
+const HELD_FULL_TEXT: &str = "First block.\n\nPartial text without block end";
 const HELD_PLAN_STEP: &str = "Step while text is held";
+const HELD_PROPOSED_PLAN_TEXT: &str = "Proposed plan text without block end";
 const HELD_TOOL_TITLE: &str = "Tool while text is held";
 const HELD_TOOL_OUTPUT: &str = "Tool output while text is held.";
 const THOUGHT_FIRST_BLOCK: &str = "First thought.\n\n";
@@ -447,6 +451,26 @@ fn assistant_messages<'a>(
         .collect()
 }
 
+fn has_plan_tool_and_first_block(projection: &ThreadProjection, run_id: &str) -> bool {
+    let has_plan = projection
+        .items
+        .iter()
+        .any(|item| item.item_type == ITEM_TYPE_PLAN && plan_has_step(item, HELD_PLAN_STEP));
+    let has_proposed_plan = projection.items.iter().any(|item| {
+        item.item_type == ITEM_TYPE_PROPOSED_PLAN
+            && field_text(item, TEXT_FIELD) == Some(HELD_PROPOSED_PLAN_TEXT)
+    });
+    let has_tool = projection.items.iter().any(|item| {
+        item.item_type == ITEM_TYPE_COMMAND
+            && field_text(item, TITLE_FIELD) == Some(HELD_TOOL_TITLE)
+            && field_text(item, OUTPUT_FIELD) == Some(HELD_TOOL_OUTPUT)
+    });
+    let has_first_block = assistant_messages(projection, run_id)
+        .iter()
+        .any(|item| field_text(item, TEXT_FIELD) == Some(HELD_FIRST_BLOCK));
+    has_plan && has_proposed_plan && has_tool && has_first_block
+}
+
 // Spec 05 A42 and B133 (row A23-3): partial text stays held while plan and tool updates commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spec05_a42_b133_held_partial_text_waits_behind_plan_and_tool() {
@@ -469,27 +493,22 @@ async fn spec05_a42_b133_held_partial_text_waits_behind_plan_and_tool() {
     )
     .await;
     let held = stream_rig
-        .wait_projection(|projection| {
-            let has_plan = projection.items.iter().any(|item| {
-                item.item_type == ITEM_TYPE_PLAN && plan_has_step(item, HELD_PLAN_STEP)
-            });
-            let has_tool = projection.items.iter().any(|item| {
-                item.item_type == ITEM_TYPE_COMMAND
-                    && field_text(item, TITLE_FIELD) == Some(HELD_TOOL_TITLE)
-                    && field_text(item, OUTPUT_FIELD) == Some(HELD_TOOL_OUTPUT)
-            });
-            has_plan && has_tool
-        })
+        .wait_projection(|projection| has_plan_tool_and_first_block(projection, &run_id))
         .await;
+    let running = assistant_messages(&held, &run_id);
+    assert_eq!(running.len(), FIRST_EVENT_COUNT);
+    assert_eq!(field_text(running[0], TEXT_FIELD), Some(HELD_FIRST_BLOCK));
     assert!(
-        assistant_messages(&held, &run_id).is_empty(),
+        !field_text(running[0], TEXT_FIELD)
+            .unwrap_or_default()
+            .contains(HELD_PARTIAL_TAIL),
         "partial text leaked before block end"
     );
     write_flag(&end_flag);
     let done = stream_rig.wait_completed(&run_id).await;
     let messages = assistant_messages(&done, &run_id);
     assert_eq!(messages.len(), FIRST_EVENT_COUNT);
-    assert_eq!(field_text(messages[0], TEXT_FIELD), Some(HELD_PARTIAL_TEXT));
+    assert_eq!(field_text(messages[0], TEXT_FIELD), Some(HELD_FULL_TEXT));
     stream_rig.shutdown().await;
 }
 

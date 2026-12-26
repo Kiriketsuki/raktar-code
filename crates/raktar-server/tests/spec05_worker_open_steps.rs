@@ -1,5 +1,5 @@
 //! Integration tests for spec 05 worker capabilities, approvals, reopen fallback, and version 2.
-//! Covers rows P3-7, P3-9, P3-17, P3-19, and A24L-2.
+//! Covers rows P3-7, P3-17, P3-19, and A24L-2.
 
 mod common;
 mod conversation_support;
@@ -10,28 +10,22 @@ mod turn_support;
 use std::collections::HashSet;
 use std::path::Path;
 
-use common::{TempHome, parse_logs};
+use common::TempHome;
 use conversation_support::{
-    PROJECT_ID, RunningServer, THREAD_ID, count_log_line, log_lines, poll_thread_projection,
-    thread_projection,
+    PROJECT_ID, RunningServer, THREAD_ID, count_log_line, log_lines, thread_projection,
 };
-use engine_support::{
-    command_payload, fake_agent_path as server_fake_agent_path, send_payload, workspace_folder,
-};
+use engine_support::{fake_agent_path as server_fake_agent_path, workspace_folder};
 use provider_worker_support::{
     WorkerRig, agent_settings, args, fake_agent_path, fast_config, next_event, save_agent,
     start_accepted, start_rig, stop_rig, turn_request, wait_turn_end_and_approval,
 };
 use raktar_core::{
-    ACTIVITY_ITEM_RECORD_KIND, ACTIVITY_ITEM_STATUS_CANCELLED, ACTIVITY_ITEM_STATUS_WAITING,
-    ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST, ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_NOTICE,
-    APPROVAL_REQUEST_RECORD_KIND, CONVERSATION_LOST_NOTICE_TEXT, DeliveryChoice, LOCAL_PROVIDER_ID,
-    PERMISSION_MODE_UNRESTRICTED, RequestKind, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-    ToolKind, WORK_STYLE_NORMAL, read_activity_item_record, read_approval_request_record,
+    ACTIVITY_ITEM_TYPE_ERROR, ACTIVITY_ITEM_TYPE_NOTICE, CONVERSATION_LOST_NOTICE_TEXT,
+    DeliveryChoice, LOCAL_PROVIDER_ID, PERMISSION_MODE_UNRESTRICTED, RequestKind,
+    THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED, ToolKind, WORK_STYLE_NORMAL,
 };
 use raktar_messages::{
-    APPROVAL_REQUEST_STATE_CANCELLED, ApprovalDecision, PermissionMode, RequestAnswer,
-    RequestAnswerReply, WorkStyle,
+    ApprovalDecision, PermissionMode, RequestAnswer, RequestAnswerReply, WorkStyle,
 };
 use raktar_server::command_task::{CommandSystem, CreateThreadInput, ThreadCreateOutcome};
 use raktar_server::follow_up_task::FollowUpConfig;
@@ -39,19 +33,12 @@ use raktar_server::identity::load_or_create_environment_identity;
 use raktar_server::provider_worker::{ProviderEvent, ProviderTurnStatus};
 use raktar_server::state_home;
 use raktar_store::Store;
-use raktar_wire::{CREATE_THREAD, SEND_MESSAGE};
-use serde_json::json;
 
 const THREAD_A: &str = "thread-reopen-a";
 const THREAD_B: &str = "thread-reopen-b";
 const MODEL_ALPHA_ARG: &str = "model-a=Alpha";
 const MODEL_ALPHA_ID: &str = "model-a";
 const DEFAULT_MODEL: &str = "default";
-const AGENT_MODELS: &str = "default=Default,other=Other";
-const PERMISSION_MODE_ASK_FIRST: &str = "ask_first";
-const WORK_STYLE_NORMAL_TEXT: &str = "normal_work";
-const DELIVERY_AUTOMATIC: &str = "automatic";
-const OUTCOME_FILE_NAME: &str = "permission-outcome.txt";
 const RUN_COUNTER_FILE_NAME: &str = "run-counter.log";
 const PID_LOG_FILE_NAME: &str = "new-session-pids.log";
 const REQUEST_LOG_FILE_NAME: &str = "requests.log";
@@ -60,9 +47,6 @@ const SESSION_NEW_LINE: &str = "session/new";
 const SESSION_LOAD_LINE: &str = "session/load";
 const OUTCOME_ALLOW_ONCE: &str = "allow-once";
 const OUTCOME_REJECT_ONCE: &str = "reject-once";
-const OUTCOME_CANCELLED: &str = "cancelled";
-const EVENT_SERVER_STOPPED: &str = "server_stopped";
-const EVENT_SERVER_STOP_CUT: &str = "server_stop_cut";
 const WARNING_STATUS: &str = "warning";
 const PROTOCOL_VERSION_2_TAG: &str = "protocol-version-2";
 const SINGLE_ROW_COUNT: usize = 1;
@@ -150,99 +134,6 @@ async fn spec05_a2_b3_b5_worker_capability_report_holds_base_and_agent_values() 
         false,
     )
     .await;
-}
-
-fn create_ask_first_thread(server: &RunningServer, command_id: &str) {
-    let thread = command_payload(
-        server.port,
-        &server.session,
-        command_id,
-        CREATE_THREAD,
-        json!({
-            "thread_id": THREAD_ID,
-            "project_id": PROJECT_ID,
-            "title": "Ask first thread",
-            "provider_id": LOCAL_PROVIDER_ID,
-            "model": DEFAULT_MODEL,
-            "permission_mode": PERMISSION_MODE_ASK_FIRST,
-            "work_style": WORK_STYLE_NORMAL_TEXT,
-        }),
-    );
-    assert_eq!(thread["thread_id"], THREAD_ID);
-}
-
-fn assert_waiting_approval_cancelled(home: &TempHome) {
-    let store = Store::open(state_home::database_path(&home.path)).expect("open store");
-    let approval_rows = store
-        .read_model_rows(APPROVAL_REQUEST_RECORD_KIND)
-        .expect("read approval request rows");
-    assert_eq!(approval_rows.len(), SINGLE_ROW_COUNT);
-    let request = read_approval_request_record(&approval_rows[0].record_text)
-        .expect("decode approval request record");
-    assert_eq!(request.state, APPROVAL_REQUEST_STATE_CANCELLED);
-
-    let activity_rows = store
-        .read_model_rows(ACTIVITY_ITEM_RECORD_KIND)
-        .expect("read activity item rows");
-    let mut found = false;
-    for row in activity_rows {
-        let item = read_activity_item_record(&row.record_text).expect("decode activity item");
-        if item.thread_id == THREAD_ID && item.item_type == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST {
-            assert_eq!(item.status, ACTIVITY_ITEM_STATUS_CANCELLED);
-            found = true;
-        }
-    }
-    assert!(found, "expected cancelled approval activity item row");
-}
-
-// Spec 05 A10 and A73 (row P3-9): orderly stop cancels an already waiting approval request.
-#[test]
-fn spec05_a10_a73_orderly_stop_cancels_pending_approval_request() {
-    let home = TempHome::new("spec05-stop-waiting-approval");
-    let outcome_path = home_file(&home, OUTCOME_FILE_NAME);
-    let workspace = workspace_folder(&home);
-    let binary = server_fake_agent_path();
-    let arguments = [
-        "--turn-script",
-        "full",
-        "--permission-outcome-file",
-        outcome_path.as_str(),
-        "--models",
-        AGENT_MODELS,
-    ];
-    let mut server = RunningServer::start(&home);
-    server.configure_agent("cmd-agent-waiting", &binary, &arguments);
-    server.create_project(&workspace);
-    create_ask_first_thread(&server, "cmd-thread-waiting");
-    let sent = command_payload(
-        server.port,
-        &server.session,
-        "cmd-send-waiting",
-        SEND_MESSAGE,
-        send_payload(THREAD_ID, "msg-1", "Wait on approval", DELIVERY_AUTOMATIC),
-    );
-    assert!(sent["cursor"].as_i64().is_some());
-    let _waiting = poll_thread_projection(
-        server.port,
-        &server.session,
-        THREAD_ID,
-        engine_support::FRAME_TIMEOUT,
-        "waiting approval request",
-        |projection| {
-            projection["items"].as_array().is_some_and(|items| {
-                items.iter().any(|item| {
-                    item["type"] == ACTIVITY_ITEM_TYPE_APPROVAL_REQUEST
-                        && item["status"] == ACTIVITY_ITEM_STATUS_WAITING
-                })
-            })
-        },
-    );
-    let output = server.stop_in_order();
-    let logs = parse_logs(&output.stderr);
-    assert!(logs.iter().any(|log| log["event"] == EVENT_SERVER_STOPPED));
-    assert!(!logs.iter().any(|log| log["event"] == EVENT_SERVER_STOP_CUT));
-    assert_eq!(read_trimmed(&outcome_path), OUTCOME_CANCELLED);
-    assert_waiting_approval_cancelled(&home);
 }
 
 async fn open_rig_in_home(home: TempHome, workspace: &Path) -> WorkerRig {

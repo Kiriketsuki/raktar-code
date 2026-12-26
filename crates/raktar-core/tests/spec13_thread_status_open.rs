@@ -1,11 +1,11 @@
 use raktar_core::{
     Command, CreateProject, CreateThread, DecisionState, DeliveryChoice, LOCAL_PROVIDER_ID,
     PERMISSION_MODE_UNRESTRICTED, ProviderCheckResult, RecordProviderCheck, RemoveQueuedMessage,
-    SendMessage, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED, THREAD_STATUS_FAILED,
-    THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING, TurnEndState, TurnEnded,
-    TurnStarted, WORK_STYLE_NORMAL, apply, decide, decide_remove_queued_message,
-    decide_send_message, decide_turn_ended, decide_turn_started, presented_run,
-    record_provider_check, thread_status_from_runs,
+    SendMessage, StopThread, THREAD_STATUS_CANCELLED, THREAD_STATUS_COMPLETED,
+    THREAD_STATUS_FAILED, THREAD_STATUS_PREPARING, THREAD_STATUS_QUEUED, THREAD_STATUS_RUNNING,
+    TurnEndState, TurnEnded, TurnStarted, WORK_STYLE_NORMAL, apply, decide,
+    decide_remove_queued_message, decide_send_message, decide_stop_thread, decide_turn_ended,
+    decide_turn_started, presented_run, record_provider_check, thread_status_from_runs,
 };
 use raktar_messages::{Event, RunRecord};
 
@@ -244,6 +244,27 @@ fn spec13_a3_removed_queued_run_keeps_earlier_run_ended_later() {
     }
 }
 
+fn stop_and_interrupt_run_one(state: DecisionState) -> DecisionState {
+    let stop = StopThread {
+        command_id: "cmd-stop-1".to_string(),
+        event_id: "evt-stop-1".to_string(),
+        occurred_at: TIME_1.to_string(),
+        thread_id: THREAD_ID.to_string(),
+    };
+    let stop_decision = decide_stop_thread(&state, &stop).expect("stop thread");
+    let stopped = apply_all(state, &stop_decision.events);
+    let ended = TurnEnded {
+        command_id: "cmd-end-1".to_string(),
+        event_id: "evt-end-1".to_string(),
+        occurred_at: TIME_1.to_string(),
+        run_id: RUN_ONE.to_string(),
+        attempt_id: ATTEMPT_ONE.to_string(),
+        state: TurnEndState::Interrupted,
+    };
+    let end_decision = decide_turn_ended(&stopped, &ended).expect("end run one");
+    apply_all(stopped, &end_decision.events)
+}
+
 #[test]
 // Spec 13 A3, B2, B3: removing a queued run after an earlier end shows cancelled.
 fn spec13_a3_removed_queued_run_becomes_cancelled_when_earlier_ended_before() {
@@ -255,16 +276,7 @@ fn spec13_a3_removed_queued_run_becomes_cancelled_when_earlier_ended_before() {
         DeliveryChoice::Queue,
         TIME_1,
     );
-    let ended = TurnEnded {
-        command_id: "cmd-end-1".to_string(),
-        event_id: "evt-end-1".to_string(),
-        occurred_at: TIME_1.to_string(),
-        run_id: RUN_ONE.to_string(),
-        attempt_id: ATTEMPT_ONE.to_string(),
-        state: TurnEndState::Failed,
-    };
-    let end_decision = decide_turn_ended(&queued, &ended).expect("end run one");
-    let finished = apply_all(queued, &end_decision.events);
+    let finished = stop_and_interrupt_run_one(queued);
     let after_remove = remove_queued_run(finished, RUN_TWO, TIME_2);
     assert_eq!(
         after_remove.thread(THREAD_ID).expect("thread").status,

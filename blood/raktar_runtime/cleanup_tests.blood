@@ -1,0 +1,133 @@
+namespace raktar_runtime
+
+test "a replacement lock with no successor permits cleanup of the original owner record" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "localhost", 31000)?
+        provide { Scripted(frame, .SwapOnly, files.clone()) } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert !report.forced && Evidence.trace().warnings == 1
+        }
+        assert !std.sys.Fs.exists(files.owner)?
+        assert std.sys.Fs.read_text(files.lock)? == "other"
+        check_released(files)?
+    }
+}
+
+test "a live successor can keep the old owner file while it prepares its replacement" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let original = acquire(files)?
+        defer original.release()?
+        let owner = sample_owner(std.sys.Process.pid().to_u64())
+        write_owner(files, owner)?
+        let id = raktar_paths.file_identity_of_path(files.owner)?
+        std.sys.Fs.remove(files.lock)?
+        let successor = raktar_host.acquire_home(files.home)?
+        defer successor.release()?
+        remove_owner(files, OwnerReceipt { id, text: std.json.encode(owner) }, original)?
+        assert live_owner(files) == .Some(owner)
+        assert successor.status()? is .Held
+    }
+}
+
+priv layer RefuseLockRemoval: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.ends_with("server.lock") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+priv layer RefuseOwnerRemoval: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.ends_with("owner.json") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a sentinel cleanup failure retains all blocked paths and reports the extra error" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let blocked = [files.database.clone(), files.wal.clone(), files.shm.clone()]
+        for path in blocked {
+            std.sys.write_text(path, "keep")?
+            set_mode(path, 0o400)?
+        }
+        let result = provide { RefuseLockRemoval, std.sys.Stdio.Capture, Scripted(.Closed, .Manual, files.clone()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("lock")
+            result
+        }
+        for path in blocked { set_mode(path, 0o600)? }
+        assert result is .Err(.UnwritablePaths(paths)) && paths == blocked
+        assert !is_locked(files.home)
+    }
+}
+
+test "owner removal failure preserves the incompatible database refusal and exit eleven" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "localhost", 31000)?
+        provide { Scripted(frame.clone(), .Stop, files.clone()) } {
+            let _ = run(options_for(files.home), KnownActions {})?
+        }
+        let data = std.sys.Fs.read(files.database)?
+        let at = std.bytes.find(data, 0, data.len(), "pending redaction cleanup")
+        assert at < data.len()
+        data[at] = 'x'
+        std.sys.Fs.write(files.database, data)?
+        provide { RefuseOwnerRemoval, std.sys.Stdio.Capture, Scripted(frame, .Stop, files.clone()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            assert result is .Err(.IncompatibleDatabase)
+            let t = Evidence.trace()
+            assert t.phases[t.phases.len() - 1] == .Failed(11) && !t.accepted
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("owner")
+        }
+        assert !is_locked(files.home)
+    }
+}
+
+priv layer DenyOwnerRead: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with("owner.json") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "cleanup reports a failed owner verification and leaves the record intact" {
+    provide { HomeTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let lock = acquire(files)?
+        defer lock.release()?
+        let owner = sample_owner(std.sys.Process.pid().to_u64())
+        write_owner(files, owner)?
+        let id = raktar_paths.file_identity_of_path(files.owner)?
+        let saved = OwnerReceipt { id, text: std.json.encode(owner) }
+        provide { DenyOwnerRead } {
+            assert (try remove_owner(files, saved, lock)) is .Err(.Shutdown)
+        }
+        assert live_owner(files) == .Some(owner)
+        {
+            let fd = std.sys.Fs.open(files.owner, .WriteOnlyNoFollow)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.truncate(fd, 0)?
+            std.sys.Fs.write_all(fd, "successor")?
+        }
+        assert raktar_paths.file_identity_of_path(files.owner)? == id
+        remove_owner(files, saved, lock)?
+        assert std.sys.Fs.read_text(files.owner)? == "successor"
+    }
+}

@@ -1,0 +1,53 @@
+namespace raktar_runtime
+
+pub const MIGRATION_HEAD: i64 = 3
+// Step three can compact the entire database to remove old settings.
+priv const LONG_STEPS: [i64; 1] = [3]
+
+@derive(Copy)
+priv struct Progress {
+    fresh: bool,
+    first: i64 = 0,
+    last: i64 = 0,
+    started: bool = false,
+    finished: bool = false,
+}
+
+priv fn is_long_step(version: i64) -> bool {
+    for entry in LONG_STEPS {
+        if version == entry { return true }
+    }
+    false
+}
+
+priv fn progress_step(mut progress: Progress, version: i64) -> Option<raktar_launch.ControlReport>
+    fails { Failure } {
+    if version <= 0 || version > MIGRATION_HEAD { fail .IncompatibleDatabase }
+    if progress.first == 0 {
+        progress.first = version
+    } else if version != progress.last + 1 {
+        fail .IncompatibleDatabase
+    }
+    progress.last = version
+    if progress.fresh { return .None }
+    .Some(.MigrationStepReport {
+        step_number: (version - progress.first + 1).to_u64(),
+        step_count: (MIGRATION_HEAD - progress.first + 1).to_u64(),
+        is_long_step: is_long_step(version),
+    })
+}
+
+priv fn translate(mut progress: Progress, report: raktar_store.MigrationReport)
+    -> Option<raktar_launch.ControlReport> fails { Failure } {
+    if progress.finished { fail .Database }
+    if report is .Started {
+        if progress.started { fail .Database }
+        progress.started = true
+        return .Some(.MigrationStartReport)
+    }
+    if !progress.started { fail .Database }
+    if report is .Step(step) { return progress_step(mut progress, step.version)? }
+    if progress.last != 0 && progress.last != MIGRATION_HEAD { fail .IncompatibleDatabase }
+    progress.finished = true
+    .Some(.MigrationFinishReport)
+}

@@ -1,0 +1,42 @@
+namespace raktar_crypto
+
+test "the startup HMAC binds the domain and the twelve hour window" {
+    assert WINDOW_SECONDS == 43_200
+    let first = startup_token("fixture", 86_400)?
+    assert first.len() == 43
+    assert sha256_hex(first) == "8bac45acfeb5fab280c7674eeb5862f38c80433a21dd230fbd26c1144c0467d4"
+    assert ct_eq(first, startup_token("fixture", 129_599)?)
+    assert !ct_eq(first, startup_token("fixture", 129_600)?)
+}
+
+test "startup accepts both adjacent windows and rejects both distant windows" {
+    let now = 2 * WINDOW_SECONDS
+    let secret = "fixture"
+    for delta in [-1i64, 0, 1] {
+        let candidate = startup_token(secret, now + delta * WINDOW_SECONDS)?
+        assert verify_startup_token(secret, candidate, now)
+    }
+    for delta in [-2i64, 2] {
+        let candidate = startup_token(secret, now + delta * WINDOW_SECONDS)?
+        assert !verify_startup_token(secret, candidate, now)
+    }
+}
+
+test "startup rejects a wrong secret and malformed tokens" {
+    let candidate = startup_token("fixture", 0)?
+    assert !verify_startup_token("other", candidate, 0)
+    assert !verify_startup_token("", candidate, 0)
+    assert (try startup_token("", 0)) is .Err(_)
+    assert !verify_startup_token("fixture", "", 0)
+    assert !verify_startup_token("fixture", "${candidate}=", 0)
+    assert !verify_startup_token("fixture", "...........................................", 0)
+    assert !verify_startup_token("fixture", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 0)
+}
+
+test "startup handles the epoch and extreme timestamps" {
+    for seconds in [std.i64.MIN, -1i64, 0, std.i64.MAX] {
+        let candidate = startup_token("fixture", seconds)?
+        assert verify_startup_token("fixture", candidate, seconds)
+    }
+    assert !ct_eq(startup_token("fixture", -1)?, startup_token("fixture", 0)?)
+}

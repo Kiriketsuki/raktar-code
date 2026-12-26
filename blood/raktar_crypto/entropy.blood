@@ -1,0 +1,35 @@
+namespace raktar_crypto
+
+priv const TOKEN_BYTES: u64 = 32
+priv const UUID_VERSION: u8 = 4
+priv const UUID_VARIANT_MASK: u64 = 0xc000000000000000
+
+pub fn entropy(count: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    if count == 0 { fail std.os.Errno { code: std.os.EINVAL } }
+    let draw = std.sys.Random.bytes(count)?
+    let size = draw.len()
+    if size != count {
+        std.mem.volatile_zero(mut draw[0..size])
+        fail std.os.Errno { code: std.os.EIO }
+    }
+    draw
+}
+
+pub fn random_token(count: u64 = TOKEN_BYTES) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let draw = entropy(count)?
+    defer std.mem.volatile_zero(mut draw[0..count])
+    base64url(draw.view_of())
+}
+
+pub fn uuid_v4() -> std.Uuid needs { std.sys.Random } fails { std.os.Errno } {
+    std.Uuid.v4()?
+}
+
+pub fn parse_uuid(text: str) -> std.Uuid fails { std.Malformed } {
+    std.Uuid.parse(text)?
+}
+
+pub fn valid_uuid_v4(text: str) -> bool {
+    let .Ok(id) = try parse_uuid(text) else { return false }
+    id.version() == UUID_VERSION && (id.lo & UUID_VARIANT_MASK) == std.uuid.VARIANT
+}

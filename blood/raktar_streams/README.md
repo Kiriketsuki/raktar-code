@@ -21,6 +21,11 @@ Call `recover` if the feed reports a loss.
 It reads events after the last queued cursor and applies the live limits.
 Keep the feed active during recovery.
 
+Thread updates can skip global sequences from other streams.
+The event at the cursor gives the prior thread position.
+If the server cannot verify a nonempty replay, it sends a fresh snapshot.
+If it cannot verify a gap during recovery, it ends that subscription with `window-full`.
+
 Pass all visible environment parts to `subscribe_environment`.
 Use `update_environment` for a change.
 Supply every provider record together.

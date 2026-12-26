@@ -51,9 +51,11 @@ priv fn replay_catalog(mut sub: Subscription, cut: Cut, batch: raktar_queries.Ev
 priv fn replay_thread(mut sub: Subscription, cut: Cut, batch: raktar_queries.EventBatch, after: u64)
     -> bool fails { raktar_wire.ErrorPayload } {
     if batch.events.len() > raktar_wire.THREAD_REPLAY_MAX_EVENTS || !batch.skipped.is_empty() { return false }
+    if batch.events.is_empty() { return after == cut.head }
+    if cut.prior_position.is_none() { return false }
     let .Some(id) = sub.input.thread_id else { fail invalid() }
     let last = after
-    let position: Option<u64> = if after == 0 { .Some(0) } else { .None }
+    let position = cut.prior_position
     for event in batch.events {
         if event.stream != id || event.event_sequence <= last || !follows(position, event.stream_position) {
             return false
@@ -63,7 +65,7 @@ priv fn replay_thread(mut sub: Subscription, cut: Cut, batch: raktar_queries.Eve
         last = event.event_sequence
         position = .Some(event.stream_position)
     }
-    last == cut.head && (batch.events.is_empty() || position == cut.position)
+    last == cut.head && position == cut.position
 }
 
 priv fn first_frames(mut sub: Subscription, cut: Cut, snapshot_id: str) fails { raktar_wire.ErrorPayload } {

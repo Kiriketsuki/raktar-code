@@ -1,0 +1,43 @@
+namespace raktar_sessions
+
+test "fresh credentials come from the caller and only the issuing reply holds each secret" {
+    provide { std.sys.Random.Live } {
+        let fresh = FreshSession.generate()?
+        let startup = raktar_crypto.startup_token(SECRET, NOW)?
+        let local = session_start(AccessState {}, NOW, SECRET, startup, move fresh)
+        let token = local.reply?.session_token
+        assert raktar_crypto.valid_uuid_v4(local.state.sessions[0].access_session_id)
+        assert token.len() == 43 && local.state.tokens[0].digest == raktar_crypto.sha256(token)
+        let request = credentials(token)
+        let code = FreshInvitation.generate()?
+        let invite = access_invitation_create(move local.state, NOW, request, InvitationInput {}, move code)
+        let reply = invite.reply?
+        assert raktar_crypto.valid_uuid_v4(reply.invitation_id) && reply.invitation_code.len() == 12
+        assert raktar_crypto.verify_invitation(reply.invitation_code, invite.state.invitations[0].digest)
+        let issue = connection_pass(move invite.state, NOW, request, FreshToken.generate()?)
+        let pass = issue.reply?.pass
+        assert pass.len() == 43 && pass != token && issue.state.passes[0].digest == raktar_crypto.sha256(pass)
+    }
+}
+
+test "duplicate draws cannot replace active credentials or restore a spent invitation" {
+    let start = remote()?
+    let repeated = invitation(move start.state, "another", CODE)
+    assert repeated.reply is .Err(e) && e.tag is .InternalError && repeated.updates.is_empty()
+    assert repeated.state.invitations.len() == 1 && repeated.state.invitations[0].status is .Spent
+    let startup = raktar_crypto.startup_token(SECRET, NOW)?
+    let duplicate = session_start(move repeated.state, NOW, SECRET, startup, session_draw("desktop"))
+    assert duplicate.reply is .Err(e) && e.tag is .InternalError
+    assert duplicate.state.sessions[0].status is .Active && duplicate.close_sessions.is_empty()
+    let call = connection_pass(move duplicate.state, NOW, desktop_call(), token_draw("remote"))
+    assert call.reply is .Err(e) && e.tag is .InternalError && call.state.passes.is_empty()
+}
+
+test "a time that cannot hold the full session lifetime fails without replacing a session" {
+    let local = desktop()?
+    let startup = raktar_crypto.startup_token(SECRET, std.i64.MAX)?
+    let result = session_start(move local.state, std.i64.MAX, SECRET, startup, session_draw("later"))
+    assert result.reply is .Err(e) && e.tag is .InternalError
+    assert result.state.sessions.len() == 1 && result.state.tokens.len() == 1
+    assert result.updates.is_empty() && result.close_sessions.is_empty()
+}

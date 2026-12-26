@@ -1,0 +1,52 @@
+namespace raktar_sessions
+
+@derive(std.Json)
+pub struct PassReply {
+    pub pass: str
+    pub expires_at: i64
+}
+
+priv fn check_capacity(state: AccessState, now_seconds: i64, id: str) fails { raktar_wire.ErrorPayload } {
+    let count = 0u64
+    for entry in state.passes {
+        if entry.access_session_id != id || entry.expires_at <= now_seconds { continue }
+        count += 1
+        if count >= raktar_wire.MAX_LIVE_PASSES_PER_SESSION { fail conflict(raktar_wire.TOO_MANY_PASSES) }
+    }
+}
+
+priv fn issue_pass(
+    mut state: AccessState, now_seconds: i64, request: Credentials, move fresh: FreshToken,
+) -> PassReply fails { raktar_wire.ErrorPayload } {
+    let found = authorize(mut state, now_seconds, request, "POST", .Some(.ConnectionPass), .None)?
+    let session = state.sessions[found.index]
+    check_capacity(state, now_seconds, session.access_session_id)?
+    let end = deadline(now_seconds, PASS_SECONDS)?
+    let entry = ConnectionPass {
+        digest: fresh_digest(state, fresh)?
+        access_session_id: session.access_session_id.clone()
+        scopes: session.scopes.clone()
+        jkt: session.jkt.clone()
+        expires_at: end
+    }
+    state.passes.push(move entry)
+    PassReply { pass: fresh.value, expires_at: end }
+}
+
+pub fn connection_pass(
+    move state: AccessState, now_seconds: i64, request: Credentials, move fresh: FreshToken,
+) -> Decision<PassReply> {
+    let reply = try issue_pass(mut state, now_seconds, request, move fresh)
+    finish(Changes { state }, move reply)
+}
+
+priv fn pass_index(state: AccessState, now_seconds: i64, pass: str) -> u64 fails { raktar_wire.ErrorPayload } {
+    if !pass.is_empty() {
+        let digest = raktar_crypto.sha256(pass)
+        for i in 0u64..state.passes.len() {
+            let entry = state.passes[i]
+            if entry.expires_at > now_seconds && raktar_crypto.ct_eq_fixed(entry.digest, digest) { return i }
+        }
+    }
+    fail raktar_wire.ErrorPayload { tag: .Unauthenticated, message: "The connection pass is invalid." }
+}

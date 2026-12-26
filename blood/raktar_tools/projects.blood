@@ -1,0 +1,44 @@
+namespace raktar_tools
+
+priv fn project_row(project: raktar_messages.ProjectRecord) -> std.json.Value {
+    let object = std.json.object()
+    object.push("project_id", .Str(project.project_id.clone()))
+    object.push("title", .Str(project.title.clone()))
+    object.push("workspace_root", .Str(project.workspace_root.clone()))
+    object.push("created_at", std.json.Value.from_i64(project.created_at))
+    object.push("updated_at", std.json.Value.from_i64(project.updated_at))
+    object.finish()
+}
+
+priv fn next_cursor(end: u64, total: u64) -> std.json.Value {
+    if end < total { std.json.Value.from_u64(end) } else { .Null }
+}
+
+priv fn show_projects(data: Snapshot, page: Page) -> std.json.Value {
+    let indices = Vec.new<u64>()
+    for i in 0..data.projects.len() {
+        if data.projects[i].deleted_at is .None { indices.push(i) }
+    }
+    indices.sort_by { a, b =>
+        let left = data.projects[a]
+        let right = data.projects[b]
+        if left.created_at == right.created_at {
+            std.text.cmp(left.project_id, right.project_id)
+        } else {
+            left.created_at.cmp(right.created_at)
+        }
+    }
+    let rows = Vec.new<std.json.Value>()
+    let first = std.num.min(page.cursor, indices.len())
+    let end = std.num.min(first + std.num.min(page.limit, MAX_PAGE), indices.len())
+    for i in first..end { rows.push(project_row(data.projects[indices[i]])) }
+    let reply = std.json.object()
+    reply.push("projects", json_array(move rows))
+    reply.push("next_cursor", next_cursor(end, indices.len()))
+    reply.finish()
+}
+
+priv fn show_project(data: Snapshot, id: str) -> std.json.Value fails { Failure } {
+    let .Some(row) = data.find_project(id) else { fail missing_project() }
+    project_row(row)
+}

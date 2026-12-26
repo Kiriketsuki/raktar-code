@@ -1,0 +1,59 @@
+namespace raktar_tools
+
+test "22 B148 whole decimal counts clamp before conversion to integer" {
+    for number in ["12", "12.0", "12.000000000000000", "1200e-2", "1.2e1", "0.012e+3"] {
+        let .Projects(page) = arguments(.ShowProjects, "{\"limit\":$number}")? else { fail FixtureError.Shape }
+        assert page.limit == 12
+    }
+    for number in ["18446744073709551616", "1e99999", "0.12345e100", "123456789012345678901.00"] {
+        let body = "{\"thread_id\":\"t\",\"limit\":$number,\"run_cap\":$number,\"char_limit\":$number}"
+        let .Thread(q) = arguments(.ShowThread, body)? else { fail FixtureError.Shape }
+        assert q.limit == MAX_PAGE && q.run_cap == .Some(MAX_RUNS) && q.char_limit == MAX_TEXT
+    }
+}
+
+test "22 E13 negative and fractional counts fail before any clamping" {
+    for number in ["1.00000000000000001", "100.1", "0.1e-9999", "18446744073709551616.01", "-1e500", "-0.0"] {
+        bad_input(.ShowProjects, "{\"limit\":$number}", "limit")?
+    }
+    let fields_text = r#"{"thread_id":"t","before":1e999,"after":-1.000,"text_from":-0e90}"#
+    let .Thread(q) = arguments(.ShowThread, fields_text)? else { fail FixtureError.Shape }
+    assert q.before == .Some(std.u64.MAX) && q.after == .Some(-1)
+    let .Projects(page) = arguments(.ShowProjects, r#"{"cursor":99999999999999999999999}"#)? else { fail FixtureError.Shape }
+    assert page.cursor == std.u64.MAX
+}
+
+test "22 B106 compare decimal wait bounds before rounding and after checking the target" {
+    for value in ["1e999", "-1e999", "45000.000000000001", "0.99999999999999999999", "45000000000000001e-12", "1e-999"] {
+        let body = "{\"thread_id\":\"target\",\"wait_limit_ms\":$value}"
+        let .Wait(request) = arguments(.WaitOnThread, body)? else { fail FixtureError.Shape }
+        assert (try wait_for(request, snapshot())) is .Err(e) && e.code == .InvalidCall
+        request.thread_id = "elsewhere"
+        assert (try wait_for(request, snapshot())) is .Err(e) && e.code == .AbsentThread
+    }
+    for value in ["1.0000000000000001", "1.5", "4.5e4", "4500000e-2", "44999.99999999999999999"] {
+        let body = "{\"thread_id\":\"target\",\"wait_limit_ms\":$value}"
+        let .Wait(request) = arguments(.WaitOnThread, body)? else { fail FixtureError.Shape }
+        assert wait_for(request, snapshot())? is .Answer(_)
+    }
+}
+
+test "22 B142 an out of range wait passes JSON RPC and returns a tool failure" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        for value in ["1e999", "45000.000000000001", "0.99999999999999999999"] {
+            let req = call_request("wait_on_thread", "{\"thread_id\":\"target\",\"wait_limit_ms\":$value}")
+            let call = dispatch(sample(mut endpoint, mut keys, auth, move req))?
+            let .Err(reason) = try call.plan(snapshot()) else { fail FixtureError.Shape }
+            assert reason.code == .InvalidCall
+            let done = endpoint.complete(move call, .Err(reason))
+            let block = result(done.response)?
+            assert block.get("isError")?.as_bool() == .Some(true) && block.get_view("structuredContent") is .None
+        }
+    }
+}

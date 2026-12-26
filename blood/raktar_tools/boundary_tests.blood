@@ -1,0 +1,142 @@
+namespace raktar_tools
+
+test "22 A4 and A5 expiry revocation and a different environment give identical replies" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let endpoint = Endpoint.new()?
+        let missing = Request { peer_is_loopback: true }
+        auth_failure(reply(endpoint.handle(mut keys, missing, TEST_ENV, sample_time(0)))?, true)
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let request = Request { peer_is_loopback: true, headers: [header("Authorization", auth)] }
+        defer std.text.zeroize(mut request.headers[0].value)
+        let foreign = reply(endpoint.handle(mut keys, request, "elsewhere", sample_time(11)))?
+        auth_failure(foreign, false)
+        let deadline = sample_time(raktar_tool_keys.IDLE_WINDOW_MS.to_u64())
+        let expired = reply(endpoint.handle(mut keys, request, TEST_ENV, deadline))?
+        auth_failure(expired, false)
+        assert keys.revoke_credential(id) is .Some(_)
+        let revoked = reply(endpoint.handle(mut keys, request, TEST_ENV, deadline))?
+        auth_failure(revoked, false)
+        assert foreign.body == expired.body && expired.body == revoked.body
+    }
+}
+
+test "22 A26 malformed UTF16 arguments fail at the schema even when the caller no longer exists" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let endpoint = Endpoint.new()?
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let lone = call_request("halt_thread", r#"{"thread_id":"a","repeat_id":"\uD800"}"#)
+        auth_failure(reply(sample(mut endpoint, mut keys, "Bearer refused", lone.clone()))?, false)
+        let malformed = reply(sample(mut endpoint, mut keys, auth, move lone))?
+        let packet = jsonrpc.parse_response(malformed.body)?
+        assert packet.id == jsonrpc.Id.int(42)
+        rpc_failure(malformed, 200, -32602)?
+        let bad = call_request("show_threads", r#"{"titleHas":"private"}"#)
+        let message = reply(sample(mut endpoint, mut keys, auth, move bad))?
+        rpc_failure(message, 200, -32602)?
+        assert message.body.contains("title_has") && !message.body.contains("private")
+        let valid = call_request("show_project", r#"{"project_id":"p"}"#)
+        let call = dispatch(sample(mut endpoint, mut keys, auth, move valid))?
+        let empty = Snapshot { environment_id: TEST_ENV }
+        assert (try call.plan(empty)) is .Err(e) && e.code == .AbsentThread
+        assert endpoint.abandon(move call) is .None
+    }
+}
+
+test "22 B21 prevent a client from reflecting the bearer secret in an id or argument" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let endpoint = Endpoint.new()?
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let .Presented(secret) = raktar_tool_keys.parse_bearer_header(auth) else { fail FixtureError.Secret }
+        let from_id = stateless("tools/list", "{\"_meta\":$META}")
+        from_id.body = from_id.body.replace("\"id\":42", "\"id\":\"$secret\"")
+        let id_error = reply(sample(mut endpoint, mut keys, auth, move from_id))?
+        assert !id_error.body.contains(secret)
+        rpc_failure(id_error, 200, -32600)?
+        let echoed = call_request("halt_thread", "{\"thread_id\":\"a\",\"reason\":\"$secret\"}")
+        let invalid = reply(sample(mut endpoint, mut keys, auth, move echoed))?
+        assert !invalid.body.contains(secret)
+        rpc_failure(invalid, 200, -32602)?
+    }
+}
+
+test "22 B1 B6 B10 duplicate headers and requests outside the route fail closed" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let endpoint = Endpoint.new()?
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let outside = Request { peer_is_loopback: true, path: "/v1/mcp" }
+        assert reply(sample(mut endpoint, mut keys, auth, move outside))?.status == 404
+        let duplicate = Request { peer_is_loopback: true, headers: [header("Authorization", "Bearer unrelated")] }
+        auth_failure(reply(sample(mut endpoint, mut keys, auth, move duplicate))?, true)
+        assert keys.record(id, sample_time(25)) is .Some(record) && record.last_live == sample_time(0)
+        let zero = stateless("tools/list", "{\"_meta\":$META}")
+        zero.headers[1].value = "application/json, text/event-stream; q=0"
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move zero))?, 406, -32600)?
+        let dup = stateless("tools/list", "{\"_meta\":$META}")
+        dup.headers.push(header("MCP-METHOD", "tools/list"))
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move dup))?, 400, -32020)?
+        let wrong = call_request("show_projects", "{}")
+        let _ = wrong.headers.pop()?
+        rpc_failure(reply(sample(mut endpoint, mut keys, auth, move wrong))?, 400, -32020)?
+    }
+}
+
+test "22 B7 late replies cannot release work in a replacement session" {
+    let book = Sessions.new()
+    assert book.open("one", "owner")
+    let .Some(old) = book.start("one", "owner") else { fail FixtureError.Shape }
+    assert book.end("one", "owner")
+    assert book.open("one", "owner")
+    assert book.start("one", "owner") is .Some(_)
+    book.finish(old)
+    for i in 0..10_000 { assert book.open("s$i", "other") }
+    assert book.touch("one", "owner") && !book.touch("s0", "other")
+}
+
+test "22 A15 resolved defaults retain the distinction between named and inherited choices" {
+    let data = snapshot()
+    data.threads[0].record.permission_mode = .Unrestricted
+    let inherited = planned(begin(), data)?
+    assert inherited.choices is .Some(c) && !c.named_model && !c.named_permission && !c.named_style
+    let named = Intent.Begin(Begin {
+        title: "Named", provider: .Some("local"), model: .Some("m"),
+        permission_mode: .Some(.AskFirst), work_style: .Some(.PlanOnly),
+    })
+    let command = planned(named, data)?
+    assert command.choices is .Some(c) && c.named_model && c.named_permission && c.named_style
+    assert command.continue_after_disconnect(false)
+    assert planned(halt(), data)?.choices is .None
+}
+
+test "22 A23 a failed stop exposes a typed internal category only to the server" {
+    provide { std.sys.Random.Live } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let id = issue_key(mut keys)?
+        let auth = bearer(mut keys, id)?
+        defer std.text.zeroize(mut auth)
+        let endpoint = Endpoint.new()?
+        let req = call_request("halt_thread", r#"{"thread_id":"target","reason":"rareword"}"#)
+        let call = dispatch(sample(mut endpoint, mut keys, auth, move req))?
+        let .Some(warn) = call.stop_warning(.InternalError) else { fail FixtureError.Shape }
+        assert warn.thread_id == "target" && warn.cause == .InternalError
+        let failed = endpoint.complete(move call, .Err(endpoint_fault()))
+        assert !failed.response.body.contains("rareword") && !failed.response.body.contains("target")
+        assert failed.response.body.contains("endpoint-fault")
+    }
+}

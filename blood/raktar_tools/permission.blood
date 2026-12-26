@@ -1,0 +1,87 @@
+namespace raktar_tools
+
+@derive(Copy, Eq)
+pub struct Modes {
+    permission: raktar_messages.PermissionMode,
+    style: raktar_messages.WorkStyle,
+}
+
+priv fn stored_modes(thread: ThreadState) -> Modes {
+    Modes { permission: thread.record.permission_mode, style: thread.record.work_style }
+}
+
+pub fn permission_limit(thread: ThreadState, data: Snapshot) -> Modes {
+    let limit = stored_modes(thread)
+    if data.find_provider(thread.record.provider_id) is .Some(provider) && !provider.supports(limit.permission) {
+        limit.permission = .AskFirst
+    }
+    limit
+}
+
+priv fn check_limit(target: str, modes: Modes, limit: Modes) fails { Failure } {
+    let code: FailureCode = if modes.permission.wider_than(limit.permission) {
+        .PermissionAboveLimit
+    } else if modes.style.wider_than(limit.style) {
+        .WorkStyleAboveLimit
+    } else {
+        return
+    }
+    let chosen = "${std.Name.name(modes.permission)} and ${std.Name.name(modes.style)}"
+    let allowed = "${std.Name.name(limit.permission)} and ${std.Name.name(limit.style)}"
+    let reason = "$target has $chosen. These modes are above the tool caller limit of $allowed."
+    fail failure(code, "$reason Use a thread with equal or narrower modes.")
+}
+
+priv fn check_target(target: ThreadState, sender_id: str, limit: Modes) fails { Failure } {
+    if target.record.thread_id == sender_id { return }
+    check_limit("Thread ${target.record.thread_id}", stored_modes(target), limit)?
+}
+
+priv fn active_caller(data: Snapshot, caller: raktar_tool_keys.AuthenticatedCredential) -> view ThreadState
+    from { data } fails { Failure }
+{
+    if data.environment_id != caller.environment_id { fail absent_thread() }
+    let sender = live_thread(data, caller.thread_id)?
+    if sender.in_flight() is .Some(run) && run.provider_id == caller.provider_id { return sender }
+    fail failure(.CallerInactive, "The tool caller has no active run on its configured provider.")
+}
+
+priv fn model_error(provider: Provider) -> Failure {
+    let offered = Vec.new<str>()
+    for model in provider.models {
+        if offered.len() == MODEL_LIMIT { break }
+        offered.push(model.id.clone())
+    }
+    let list = if offered.is_empty() { "none" } else { std.text.join(offered, ", ") }
+    failure(.ModelNotOffered, "Provider ${provider.provider} does not offer this model. Available models include $list.")
+}
+
+priv fn offers(provider: Provider, id: str) -> bool {
+    for model in provider.models {
+        if model.id == id { return true }
+    }
+    false
+}
+
+priv fn check_provider(data: Snapshot, input: Begin, provider_id: str) fails { Failure } {
+    let .Some(provider) = data.find_provider(provider_id) else {
+        fail failure(.ProviderNotUsable, "Provider $provider_id was not found.")
+    }
+    if input.model is .Some(model) && !offers(provider, model) { fail model_error(provider) }
+    if !provider.enabled || provider.status == .Disabled {
+        fail failure(.ProviderNotUsable, "Provider $provider_id is disabled.")
+    }
+    if input.permission_mode is .Some(mode) && !provider.supports(mode) {
+        let names = Vec.new<str>()
+        for allowed in provider.modes { names.push(std.Name.name(allowed).clone()) }
+        let list = std.text.join(names, ", ")
+        fail failure(.InvalidCall, "Provider $provider_id does not support this permission_mode. Use one of $list.")
+    }
+}
+
+priv fn check_steer(thread: ThreadState) fails { Failure } {
+    if thread.turn_running && !thread.stop_requested && thread.in_flight() is .Some(run) && run.status == .Running {
+        return
+    }
+    fail failure(.CannotSteer, "This thread has no running turn that can accept steering. Use automatic or queue.")
+}

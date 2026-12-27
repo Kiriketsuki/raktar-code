@@ -112,9 +112,18 @@ pub struct Turn {
     pub completed_at: Option<i64> = .None,
 }
 
+/// Send this change to the core while the attempt is starting. The core places the notice before the user message.
+pub struct ConversationReplacement {
+    pub run_id: str,
+    pub attempt_id: str,
+    pub previous_id: str,
+    pub conversation_id: str,
+}
+
 pub enum Observation {
     Worker(WorkerRecord),
     Conversation(Conversation),
+    ConversationReplaced(ConversationReplacement),
     Turn(Turn),
     Activity(raktar_messages.ActivityItemRecord),
     Request(raktar_messages.RequestRecord),

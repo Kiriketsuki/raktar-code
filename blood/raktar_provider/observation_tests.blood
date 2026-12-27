@@ -50,7 +50,8 @@ test "each request and card observation encodes before and after its answer path
             if status == .Resolved {
                 worker.answer(raktar_messages.AnswerRequest { request_id: live.request_id.clone(), decision: .Approve }, at(20))?
             } else {
-                worker_cancel_requests(mut worker, status == .Expired, false, at(20))?
+                let end: RequestEnd = if status == .Expired { .ConnectionFailed } else { .Closed }
+                worker_cancel_requests(mut worker, end, false, at(20))?
             }
             let events = worker.take_observations()
             verify_records(events)?

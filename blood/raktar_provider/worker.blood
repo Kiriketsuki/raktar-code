@@ -119,7 +119,8 @@ priv fn Worker.reset_attempt(mut worker: Worker, provider: Provider, input: rakt
     worker.stop_at = .None
     worker.stop_timeout = false
     worker.fallback = false
-    worker.retryable = worker.turn_count == 0
+    // A rejected input creates a turn record without opening the worker.
+    worker.retryable = !worker.attempted
     worker.starts = 0
 }
 

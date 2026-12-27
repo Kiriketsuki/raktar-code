@@ -81,21 +81,31 @@ priv fn worker_incoming<P: ?Discard + Ports>(mut worker: Worker, call: jsonrpc.R
     worker_permission(mut worker, request, now, ports)?
 }
 
-priv fn Worker.resolve(mut worker: Worker, move pending: Pending, status: raktar_messages.RequestStatus,
-    decision: Option<raktar_messages.ApprovalDecision>, now: Time)
-{
-    pending.record.status = status
-    pending.record.decision = decision
+@derive(Copy)
+priv enum RequestEnd { Answered(raktar_messages.ApprovalDecision), Closed, Stopped, ConnectionFailed }
+
+priv fn Worker.resolve(mut worker: Worker, move pending: Pending, cause: RequestEnd, now: Time) {
+    pending.record.status = match cause {
+        .Answered(_) => .Resolved,
+        .Closed | .Stopped => .Cancelled,
+        .ConnectionFailed => .Expired,
+    }
+    if cause is .Answered(decision) { pending.record.decision = .Some(decision) }
     pending.record.resolved_at = .Some(now.wall)
     pending.record.answer_state = .Unavailable
-    pending.record.unavailable_reason = .Some(match status {
-        .Resolved => "The request was answered.",
-        .Cancelled => "The request was cancelled.",
-        .Expired => "The request expired.",
-        .Pending => "The answer path closed.",
+    pending.record.unavailable_reason = .Some(match cause {
+        .Answered(_) => "The request was answered.",
+        .Closed => "The request was cancelled.",
+        .Stopped => "The turn stopped.",
+        .ConnectionFailed => "The agent connection failed.",
     })
     worker.observations.push(.Request(move pending.record))
-    worker.items[pending.item].status = if status == .Resolved { .Completed } else { .Cancelled }
+    worker.items[pending.item].status = match cause {
+        .Answered(.Approve) => .Completed,
+        .Answered(.Decline) | .Closed => .Cancelled,
+        .Stopped => .Interrupted,
+        .ConnectionFailed => .Failed,
+    }
     worker_publish_item(mut worker, pending.item, now)
 }
 
@@ -107,16 +117,16 @@ pub fn Worker.answer(mut worker: Worker, input: raktar_messages.AnswerRequest, n
         let selection = raktar_provider_acp.select_option(pending.options, answer)
         worker.reply(pending.peer_id, selection)?
         let done = worker.pending.remove(i) catch { _ => fail ProviderError.StaleAnswer }
-        worker.resolve(move done, .Resolved, .Some(input.decision), now)
+        worker.resolve(move done, .Answered(input.decision), now)
         return
     }
     fail .StaleAnswer
 }
 
-priv fn worker_cancel_requests(mut worker: Worker, expired: bool, send: bool, now: Time) fails { ProviderError } {
+priv fn worker_cancel_requests(mut worker: Worker, cause: RequestEnd, send: bool, now: Time) fails { ProviderError } {
     let requests = std.mem.take(mut worker.pending)
     for pending in move requests {
         if send { worker.reply(pending.peer_id, .Cancelled)? }
-        worker.resolve(move pending, if expired { .Expired } else { .Cancelled }, .None, now)
+        worker.resolve(move pending, cause, now)
     }
 }

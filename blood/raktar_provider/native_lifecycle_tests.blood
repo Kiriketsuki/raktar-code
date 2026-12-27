@@ -31,12 +31,15 @@ test "reactivation prefers load and drops history or falls back with one safe no
             let agent = Agent.new("w", "thread", .Some("previous"))
             defer agent.dispose(mut ports)?
             for i in 1..3 {
-                agent.start(provider, "thread", turn_input(dir.path(), i), mut ports)?
+                let input = turn_input(dir.path(), i)
+                if i > 1 { input.conversation_id = agent.worker.conversation.id.clone() }
+                agent.start(provider, "thread", input, mut ports)?
                 finish_turn(mut agent, mut ports)?
                 let fallback = scenario is "reactivation-error" | "minimal"
                 assert agent.worker.outcome() == .Some(.Completed)
-                let notice = agent.worker.items.any({ item => item.item_type == .Notice })
-                assert notice == (fallback && i == 1)
+                let events = agent.worker.take_observations()
+                assert replacement_count(events) == (if fallback && i == 1 { 1 } else { 0 })
+                assert !agent.worker.items.any({ item => item.item_type == .Notice })
                 assert !agent.worker.items.any({ item => (item.body.text ?? "").contains("old") })
                 assert !agent.worker.items.any({ item => (item.body.text ?? "").contains("Session not found") })
                 if fallback { assert agent.worker.conversation.native_id == .Some("s") }

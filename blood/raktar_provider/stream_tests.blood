@@ -45,6 +45,16 @@ test "a step needs new input after four hundred milliseconds" {
     assert stream.append(" line", 1700).is_none()
 }
 
+test "an idle release starts a new four hundred millisecond wait for the next step" {
+    let stream = TextStream {}
+    assert stream.append("Red\n\nBlue", 0) == .Some("Red\n\n")
+    assert stream.idle(800) == .Some("Red\n\nBlue")
+    assert stream.append("\n\nGreen", 801).is_none()
+    assert stream.append("\n\nYel", 1199).is_none()
+    assert stream.append("low", 1200) == .Some("Red\n\nBlue\n\nGreen\n\n")
+    assert stream.finish() == "Red\n\nBlue\n\nGreen\n\nYellow"
+}
+
 test "list starts and column zero headings end a block" {
     assert block_end("Tasks:\n- wash\n  - buy") == "Tasks:\n- wash\n".len()
     assert block_end("Intro\n## Plan\nStep") == "Intro\n".len()

@@ -71,7 +71,7 @@ priv fn worker_setup_result(mut worker: Worker, raw: str, now: Time) fails { Pro
         } else { session_set_mode(mut worker.session, worker.target) }
     } else if !worker.options_changed {
         let .Ok(reply) = try raktar_provider_acp.decode_session(.SetConfigOption, raw) else {
-            worker_setup_failure(mut worker, now, .None)?
+            worker_setup_failure(mut worker, now, .InvalidReply)?
             return
         }
         worker.session.options = reply.config_options.clone()

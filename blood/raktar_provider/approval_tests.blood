@@ -15,7 +15,9 @@ test "an exit cancels pending requests and a failed connection expires them" {
             assert worker.pending.is_empty() && worker.outcome() == .Some(.Failed)
             let last: raktar_messages.RequestStatus = if failed { .Expired } else { .Cancelled }
             assert worker.observations.any({ event => event is .Request(record) && record.status == last })
-            assert worker.items[0].status == .Cancelled
+            if failed { assert worker.items[0].status == .Failed }
+            else { assert worker.items[0].status == .Cancelled }
+            verify_records(worker.observations)?
         }
     }
 }

@@ -15,7 +15,7 @@ priv fn worker_set_turn(mut worker: Worker, status: raktar_messages.TurnStatus, 
 }
 
 priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, now: Time) fails { ProviderError } {
-    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    worker_cancel_requests(mut worker, .Closed, worker.connected, now)?
     worker_end_text(mut worker, now)
     let result: raktar_messages.ActivityItemStatus = match status {
         .Completed => raktar_messages.ActivityItemStatus.Completed,
@@ -35,7 +35,7 @@ priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, no
 }
 
 priv fn worker_fail_turn(mut worker: Worker, message: str, move code: Option<str>, now: Time) fails { ProviderError } {
-    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    worker_cancel_requests(mut worker, .Closed, worker.connected, now)?
     worker_end_text(mut worker, now)
     let safe = worker_visible(worker, message)
     worker.record.last_error = .Some(safe.clone())
@@ -47,7 +47,7 @@ priv fn worker_fail_turn(mut worker: Worker, message: str, move code: Option<str
 priv fn worker_prompt_result(mut worker: Worker, reason: raktar_provider_acp.StopReason, now: Time)
     fails { ProviderError }
 {
-    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    worker_cancel_requests(mut worker, .Closed, worker.connected, now)?
     if worker.stop_at.is_some() { return worker_finish(mut worker, .Interrupted, now)? }
     match reason {
         .EndTurn => worker_finish(mut worker, .Completed, now)?,
@@ -63,12 +63,29 @@ priv fn worker_prompt_result(mut worker: Worker, reason: raktar_provider_acp.Sto
     }
 }
 
+priv fn worker_stop_setup(mut worker: Worker) {
+    worker.last_setup = .None
+    if !(worker.phase is .SetModel | .SetMode) { return }
+    let queued = std.mem.take(mut worker.outbound)
+    let unsent = false
+    for frame in move queued {
+        if frame.call && frame.sent == 0 {
+            unsent = true
+            continue
+        }
+        // A partial line must finish on the pipe without arming a timer for a later call.
+        frame.call = false
+        worker.outbound.push(move frame)
+    }
+    if !unsent { session_forget_selection(mut worker.session, worker.phase == .SetModel) }
+}
+
 pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
     if !worker.busy() { fail .InvalidTurn }
     if worker.stop_at.is_some() { return }
-    worker_cancel_requests(mut worker, false, true, now)?
+    worker_cancel_requests(mut worker, .Stopped, true, now)?
     if worker.phase != .Prompt {
-        worker.last_setup = .None
+        worker_stop_setup(mut worker)
         if !worker.opened {
             worker.connected = false
             worker.outbound = []

@@ -18,6 +18,21 @@ test "a generic diff keeps its kind path and details up to the full display limi
     assert cut.len() == DISPLAY_BYTES && cut.starts_with("diff main.txt\n") && cut.ends_with(LATER)
 }
 
+test "a deletion keeps the old text with its path under the generic output byte limit" {
+    for size in [9000u64, 300000u64] {
+        let old = repeated("d", size)
+        let entry: raktar_provider_acp.ToolContent = .Diff {
+            path: "gone.txt", old_text: .Some(old.clone()), new_text: "", meta: .None,
+        }
+        let facts = ToolFacts { entries: [move entry] }
+        let text = tool_facts_output(facts, false)
+        assert text.starts_with("diff gone.txt\nddd") && !text.contains(EARLIER)
+        if size < DISPLAY_BYTES { assert text == "diff gone.txt\n$old" }
+        else { assert text.len() == DISPLAY_BYTES && text.ends_with(LATER) }
+        assert tool_facts_output(facts, true).is_empty()
+    }
+}
+
 test "text blocks share a single tail across generic diff details" {
     let before = repeated("a", 5000)
     let after = repeated("b", 5000)

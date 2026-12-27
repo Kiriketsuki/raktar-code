@@ -42,3 +42,30 @@ test "tool names use the full server name and prefer explicit names over metadat
     assert tool_label("show_thread") == "Read thread"
     assert tool_label("open__other---thing") == "open other thing"
 }
+
+test "a foreign tool name cannot borrow the local label or icon from a bare title" {
+    for raw in [
+        r#"{"toolCallId":"t","title":"show_thread","name":"mcp__my-raktar-code__show_thread"}"#,
+        r#"{"toolCallId":"t","title":"show_thread","_meta":{"toolName":"mcp__my-raktar-code__show_thread"}}"#,
+        r#"{"toolCallId":"t","title":"show_thread","name":"show_thread","_meta":{"toolName":"other.show_thread"}}"#,
+        r#"{"toolCallId":"t","title":"show_thread","_meta":{"serverName":"my-raktar-code"}}"#,
+    ] {
+        let worker = mock_worker()
+        let request = permission(raw)?
+        worker_tool(mut worker, request.tool_call, at(1))
+        let item = worker.items[0]
+        assert item.body.label == "show_thread" && item.body.detail is .Null
+        verify_records(worker.observations)?
+    }
+}
+
+test "foreign server qualifiers block both name and metadata fallbacks" {
+    for name in ["mcp__other__show_thread", "my-raktar-code__show_thread", "other:show_thread",
+        "my-raktar-code.show_thread", "my-raktar-code/show_thread"] {
+        assert endpoint_tool(name, r#"{"toolName":"show_thread"}"#, "show_thread").is_empty()
+        let meta = "{\"toolName\":\"$name\"}"
+        assert endpoint_tool("", meta, "show_thread").is_empty()
+    }
+    assert endpoint_tool("unrelated", "", "show_thread") == "show_thread"
+    assert endpoint_tool("", r#"{"toolName":"mcp__raktar-code__show_thread"}"#, "halt_thread") == "show_thread"
+}

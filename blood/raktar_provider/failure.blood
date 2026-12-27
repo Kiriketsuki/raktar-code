@@ -32,13 +32,22 @@ priv fn worker_model_failure(mut worker: Worker, now: Time) fails { ProviderErro
     worker_fail_turn(mut worker, text, .Some("model-unavailable"), now)?
 }
 
-priv fn worker_setup_failure(mut worker: Worker, now: Time, exit: Option<raktar_host.ExitStatus>) fails { ProviderError } {
-    if worker.retryable && worker.starts < MAX_STARTS {
-        worker_restart(mut worker)
-        return
+priv fn worker_retry_setup(mut worker: Worker) -> bool {
+    if !worker.retryable || worker.starts >= MAX_STARTS { return false }
+    worker_restart(mut worker)
+    true
+}
+
+@derive(Copy)
+priv enum SetupError { Refused, InvalidReply }
+
+priv fn worker_setup_failure(mut worker: Worker, now: Time, cause: SetupError) fails { ProviderError } {
+    if worker_retry_setup(mut worker) { return }
+    if worker.phase == .SetModel && cause is .Refused { return worker_model_failure(mut worker, now)? }
+    let detail = match cause {
+        .Refused => "The agent refused the setup.",
+        .InvalidReply => "The agent sent an invalid setup reply.",
     }
-    if worker.phase == .SetModel && exit.is_none() { return worker_model_failure(mut worker, now)? }
-    let detail = if exit is .Some(status) { exit_text(status) } else { "The agent refused the setup." }
     let text = worker.start_message(detail)
     worker.last_setup = .None
     worker_fail_turn(mut worker, text, .None, now)?
@@ -57,7 +66,7 @@ priv fn worker_disconnect(mut worker: Worker) {
 priv fn worker_connection_error(mut worker: Worker, detail: str, now: Time) fails { ProviderError } {
     worker_disconnect(mut worker)
     worker.record.status = .Error
-    worker_cancel_requests(mut worker, true, false, now)?
+    worker_cancel_requests(mut worker, .ConnectionFailed, false, now)?
     if worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
     let message = worker.start_message(detail)
     worker_fail_turn(mut worker, message, .None, now)?
@@ -87,10 +96,12 @@ priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: T
         worker_publish(mut worker, now)
         return
     }
-    worker_cancel_requests(mut worker, cause is .Disconnect, false, now)?
-    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, exit)? }
+    let end: RequestEnd = if cause is .Disconnect { .ConnectionFailed } else { .Closed }
+    worker_cancel_requests(mut worker, end, false, now)?
+    let setup = worker.phase is .SetModel | .SetMode
+    if setup && worker_retry_setup(mut worker) { return }
     if preparing && worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
-    let text = if preparing { worker.start_message(detail) } else { "Agent transport error. $detail" }
+    let text = if preparing || setup { worker.start_message(detail) } else { "Agent transport error. $detail" }
     worker_fail_turn(mut worker, text, .Some("transport"), now)?
     if cause is .Launch && !worker.attempted { worker_release(mut worker, .Abandoned, mut ports) }
 }
@@ -100,7 +111,7 @@ priv fn worker_agent_error<P: ?Discard + Ports>(mut worker: Worker, error: rakta
 {
     if worker.phase == .Closing { return worker_disconnect(mut worker) }
     if worker.phase == .Prompt { return worker_fail_turn(mut worker, error.message, .Some(error.code.clone()), now)? }
-    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, .None)? }
+    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, .Refused)? }
     if worker.phase is .New | .Load | .Resume && worker.lease.is_some() && error.kind == .InjectionRefused {
         worker_release(mut worker, .Refused, mut ports)
         worker.conversation.status = .Error

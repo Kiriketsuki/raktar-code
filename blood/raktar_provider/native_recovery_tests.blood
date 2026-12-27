@@ -98,6 +98,7 @@ test "a failed fallback preserves history and the next turn loads the original c
         finish_turn(mut agent, mut ports)?
         assert agent.worker.outcome() == .Some(.Failed)
         assert agent.worker.conversation.native_id == .Some("old")
+        assert agent.worker.conversation.id == "conversation" && replacement_count(agent.worker.observations) == 0
         assert !agent.worker.items.any({ item => item.item_type == .Notice })
         assert !agent.worker.logs.any({ line => line.contains("private history") })
         agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?

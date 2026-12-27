@@ -1,7 +1,5 @@
 namespace raktar_provider
 
-priv const REACTIVATION_NOTICE: str = "The agent could not open its earlier conversation. The agent does not know the earlier messages of this thread."
-
 priv fn worker_next_id(mut worker: Worker) -> jsonrpc.Id fails { ProviderError } {
     worker.ids.next() catch { _ => fail ProviderError.Encoding }
 }
@@ -95,6 +93,32 @@ priv fn Phase.session_method(phase: Phase) -> raktar_provider_acp.SessionMethod 
     }
 }
 
+// A new process can reuse the native session ID. Use the attempt and launch for the logical ID.
+priv fn replacement_id(previous: str, attempt: str, launch: u64) -> str {
+    let serial = launch
+    loop {
+        let suffix = ":conversation:$serial"
+        let base = prefix_units(attempt, raktar_messages.MAX_ID_UNITS - suffix.len())
+        let id = "$base$suffix"
+        if id != previous { return id }
+        serial += 1
+    }
+}
+
+priv fn worker_replace_conversation(mut worker: Worker) fails { ProviderError } {
+    let .Some(input) = move worker.input.take() else { fail ProviderError.InvalidTurn }
+    let previous = worker.conversation.id.clone()
+    let id = replacement_id(previous, input.attempt_id, worker.starts)
+    worker.observations.push(.ConversationReplaced(ConversationReplacement {
+        run_id: input.run_id.clone(), attempt_id: input.attempt_id.clone(),
+        previous_id: move previous, conversation_id: id.clone(),
+    }))
+    worker.conversation.id = id.clone()
+    input.conversation_id = move id
+    worker.input = .Some(move input)
+    worker.fallback = false
+}
+
 priv fn worker_session_result<P: ?Discard + Ports>(mut worker: Worker, raw: str, now: Time, mut ports: P) fails { ProviderError } {
     let method = worker.phase.session_method()
     let .Ok(reply) = try raktar_provider_acp.decode_session(method, raw) else {
@@ -120,14 +144,8 @@ priv fn worker_session_result<P: ?Discard + Ports>(mut worker: Worker, raw: str,
     worker.conversation.status = .Idle
     worker.opened = true
     worker.last_setup = .None
+    if worker.fallback { worker_replace_conversation(mut worker)? }
     worker_update_report(mut worker)
     worker_publish(mut worker, now)
-    if worker.fallback {
-        let notice = raktar_messages.ActivityBody {
-            label: "New conversation", maker: .System, text: .Some(REACTIVATION_NOTICE),
-        }
-        let _ = worker_item(mut worker, .None, .Notice, .Completed, move notice, now)
-        worker.fallback = false
-    }
     worker_setup(mut worker, now)?
 }

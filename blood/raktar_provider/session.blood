@@ -72,6 +72,25 @@ priv fn session_set_mode(mut session: Session, id: str) {
     }
 }
 
+priv fn clear_selection(move list: Option<raktar_provider_acp.ChoiceList>) -> Option<raktar_provider_acp.ChoiceList> {
+    let .Some(choices) = move list else { return .None }
+    choices.current_id = ""
+    .Some(move choices)
+}
+
+// A late reply cannot confirm the selection for the next turn. Keep the choices and the saved normal mode.
+priv fn session_forget_selection(mut session: Session, model: bool) {
+    let category = if model { "model" } else { "mode" }
+    for option in mut session.options {
+        if option.category is .Some(kind) && kind == category && option.option_type == "select" && !trimmed(option.id).is_empty() {
+            option.current_value = .None
+            break
+        }
+    }
+    if model { session.models = clear_selection(session.models.take()) }
+    else { session.modes = clear_selection(session.modes.take()) }
+}
+
 priv fn plan_choice(choices: [raktar_provider_acp.Choice]) -> Option<str> {
     for choice in choices {
         if raktar_provider_acp.is_plan_mode(choice.id) { return .Some(choice.id.clone()) }

@@ -13,6 +13,13 @@ This package runs one ACP process for one thread. It keeps the native conversati
 
 Use `shutdown_all` to close workers under one server deadline. Stop each ready check with `stop_ready_check` before the wait.
 
+## Replace a conversation
+
+Process observations in order. When reactivation fails, the worker reports `ConversationReplaced` after the new session opens.
+Pass its run, attempt and new conversation IDs to `conversation_replaced` in the core before you report the turn start.
+The core places one notice before the user message. Use the new conversation ID on later turns.
+Save the native ID from the next `Conversation` observation for future sessions.
+
 ## Connect the tool endpoint
 
 Supply the bound host, port and helper path in `Provider.endpoint`. The server implements `Ports` for policy and credential storage.

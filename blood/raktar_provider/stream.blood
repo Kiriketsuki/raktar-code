@@ -120,6 +120,7 @@ pub fn TextStream.replace(mut stream: TextStream, text: str, now_ms: u64) -> Opt
 pub fn TextStream.idle(mut stream: TextStream, now_ms: u64) -> Option<str> {
     if now_ms.saturating_sub(stream.last_input) < IDLE_MS || stream.full == stream.shown { return .None }
     stream.shown = stream.full.clone()
+    stream.last_step = .Some(now_ms)
     .Some(stream.shown.clone())
 }
 

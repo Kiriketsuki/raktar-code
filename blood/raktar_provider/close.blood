@@ -1,7 +1,7 @@
 namespace raktar_provider
 
 priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time) fails { ProviderError } {
-    worker_cancel_requests(mut worker, false, false, now)?
+    worker_cancel_requests(mut worker, .Closed, false, now)?
     if worker.busy() { worker_finish(mut worker, .Interrupted, now)? }
     let writing = worker.outbound.any({ frame => frame.answer || frame.sent != 0 })
     worker.phase = .Closing
@@ -92,13 +92,12 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
             let thread = agent.worker.conversation.thread_id.clone()
             worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
             agent.worker.starts = count
-            agent.worker.retryable = true
         }
         return
     }
     if agent.worker.busy() {
         worker_close_tools(mut agent.worker, .Interrupted, now)
-        worker_cancel_requests(mut agent.worker, false, false, now)?
+        worker_cancel_requests(mut agent.worker, .Closed, false, now)?
         worker_fail_turn(mut agent.worker, "Provider settings changed. Start the turn again.", .None, now)?
     }
     agent.close(mut ports)?

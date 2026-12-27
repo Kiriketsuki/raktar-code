@@ -53,24 +53,31 @@ priv fn tool_label(tool: str) -> str {
     std.text.join(parts, " ")
 }
 
-priv fn tool_part(raw: str) -> str {
+priv enum ToolHint { Unknown, OtherServer, Local(str) }
+
+priv fn tool_hint(raw: str) -> ToolHint {
     let name = trimmed(raw)
-    if !listed_label(name).is_empty() { return name }
+    if !listed_label(name).is_empty() { return .Local(name) }
     for prefix in ["mcp__raktar-code__", "raktar-code__", "raktar-code.", "raktar-code:", "raktar-code/"] {
         if !name.starts_with(prefix) { continue }
         let tool = name[prefix.len()..].clone()
-        if tool.is_empty() { return "" }
+        if tool.is_empty() { return .Unknown }
         for i in 0..tool.len() {
             let b = tool.byte(i)
-            if !std.text.is_ascii_alnum(b) && !(b is '-' | '_') { return "" }
+            if !std.text.is_ascii_alnum(b) && !(b is '-' | '_') { return .Unknown }
         }
-        return tool
+        return .Local(move tool)
     }
-    ""
+    for separator in ["__", ".", ":", "/"] {
+        if name.contains(separator) { return .OtherServer }
+    }
+    .Unknown
 }
 
 priv fn endpoint_tool(name: str, meta: str, title: str) -> str {
-    let hint = ""
+    let direct = tool_hint(name)
+    if direct is .OtherServer { return "" }
+    let hint = ToolHint.Unknown
     if !meta.is_empty() && (try std.json.Doc.parse(meta)) is .Ok(doc) {
         let root = doc.root()
         for key in ["serverName", "server_name", "mcpServer", "mcpServerName", "server"] {
@@ -78,13 +85,13 @@ priv fn endpoint_tool(name: str, meta: str, title: str) -> str {
             if !server.is_empty() && server != raktar_provider_acp.TOOL_NAME { return "" }
         }
         for key in ["toolName", "tool_name", "mcpToolName", "tool"] {
-            hint = node_text(root, key)
-            if !hint.is_empty() { break }
+            let value = tool_hint(node_text(root, key))
+            if value is .OtherServer { return "" }
+            if hint is .Unknown { hint = move value }
         }
     }
-    for source in [name.clone(), hint, title.clone()] {
-        let tool = tool_part(source)
-        if !tool.is_empty() { return tool }
-    }
+    if direct is .Local(tool) { return tool.clone() }
+    if hint is .Local(tool) { return tool.clone() }
+    if tool_hint(title) is .Local(tool) { return tool.clone() }
     ""
 }

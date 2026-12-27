@@ -48,7 +48,10 @@ priv fn content_text(entries: [raktar_provider_acp.ToolContent], command: bool) 
                 if block.kind == .Text { output.text(block.text) }
                 else { output.detail(block.text.clone()) }
             },
-            .Diff { path, new_text, .. } => if !command { output.detail("diff $path\n$new_text") },
+            .Diff { path, old_text, new_text, .. } => if !command {
+                if new_text.is_empty() && old_text is .Some(deleted) { output.detail("diff $path\n$deleted") }
+                else { output.detail("diff $path\n$new_text") }
+            },
             .Terminal { id, .. } => if !command { output.detail("terminal $id") },
             .Unknown { raw, .. } => if !command { output.detail(raw.clone()) },
         }

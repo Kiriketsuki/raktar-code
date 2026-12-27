@@ -1,0 +1,34 @@
+namespace raktar_provider
+
+priv fn worker_plan(mut worker: Worker, plan: raktar_provider_acp.Plan, now: Time) {
+    worker_end_text(mut worker, now)
+    let id = plan.id.clone() ?? ""
+    let steps: Vec<raktar_messages.PlanStep> = []
+    let complete = !plan.entries.is_empty()
+    for entry in plan.entries {
+        if entry.status == "cancelled" { continue }
+        let status: raktar_messages.PlanStepStatus = match entry.status {
+            "completed" => raktar_messages.PlanStepStatus.Completed,
+            "in_progress" => .Running,
+            _ => .Pending,
+        }
+        if status != .Completed { complete = false }
+        let value = trimmed(entry.content)
+        let text = if value.is_empty() { "Step ${steps.len() + 1}" } else { worker_visible(worker, value) }
+        steps.push(raktar_messages.PlanStep { text, status })
+    }
+    let body = raktar_messages.ActivityBody { label: "Plan", maker: .Agent, steps: move steps }
+    if plan.markdown is .Some(value) { body.text = .Some(worker_visible(worker, value)) }
+    if plan.file is .Some(path) { body.detail = .Str(worker_visible(worker, path)) }
+    if plan.markdown.is_some() || plan.file.is_some() { body.label = "Proposed plan" }
+    let previous: Option<u64> = try worker.plans.get(id)
+    let status: raktar_messages.ActivityItemStatus = if complete { .Completed } else { .Running }
+    let index = worker_item(mut worker, previous, .Plan, status, move body, now)
+    let _ = worker.plans.insert(id, index)
+}
+
+pub fn Worker.supersede_plan(mut worker: Worker, id: str, now: Time) {
+    let .Ok(index) = try worker.plans.get(id) else { return }
+    worker.items[index].status = .Completed
+    worker_publish_item(mut worker, index, now)
+}

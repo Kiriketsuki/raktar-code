@@ -1,0 +1,158 @@
+namespace raktar_provider
+
+priv const CASES_PATH: str = "docs/specs/cases/approval-cases.json"
+priv const WINDOWS_CASES: u64 = 496
+priv const UNIX_CASES: u64 = 480
+priv const ALL_CASES: u64 = 502
+priv const WINDOWS_REQUESTS: u64 = 502
+priv const UNIX_REQUESTS: u64 = 486
+
+priv fn approval_table() -> str needs { std.sys.Fs } fails { NotFound, std.sys.IoError, Malformed } {
+    let dir = std.sys.Fs.resolve(".")?.replace("\\", "/")
+    loop {
+        let path = std.path.join(dir, CASES_PATH)
+        if std.sys.Fs.exists(path)? { return std.sys.Fs.read_text(path)? }
+        let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(), dir) else { fail NotFound {} }
+        if dir == parent || parent.is_empty() { fail NotFound {} }
+        dir = parent.to_owned()
+    }
+}
+
+priv fn case_mode(name: str) -> raktar_messages.PermissionMode fails { NotFound } {
+    match name {
+        "ask-first" => .AskFirst,
+        "accept-edits" => .AcceptEdits,
+        "routine-actions" => .RoutineActions,
+        "unrestricted" => .Unrestricted,
+        _ => fail NotFound {},
+    }
+}
+
+priv fn approve_card(mut worker: Worker, name: str, checks: [Expected], mut cards: Set<str>)
+    needs { std.r#test.Asserts, std.sys.Clock } fails { ProviderError, NotFound }
+{
+    let pending = worker.pending[0]
+    for i in 0..checks.len() {
+        let id = "permission-${i + 1}"
+        if pending.peer_id != jsonrpc.Id.str(id.clone()) { continue }
+        std.r#test.assert_msg(cards.insert(id), "Duplicate card in $name.")
+        check_card(name, checks[i], pending.card)
+        let request = raktar_messages.AnswerRequest { request_id: pending.record.request_id.clone(), decision: .Approve }
+        worker.answer(request, Time.now())?
+        return
+    }
+    fail NotFound {}
+}
+
+priv fn run_case_turn(mut agent: Agent, mut ports: TestPorts, name: str, checks: [Expected], mut cards: Set<str>, after: u64)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, ProviderError, NotFound }
+{
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while agent.worker.busy() {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        agent.poll(READ_NS, mut ports)?
+        if !agent.worker.pending.is_empty() { approve_card(mut agent.worker, name, checks, mut cards)? }
+    }
+    std.r#test.assert_msg(agent.worker.outcome() == .Some(.Completed), "The peer did not finish $name.")
+    let target = agent.received + after
+    while agent.received < target || !agent.worker.outbound.is_empty() {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        agent.poll(READ_NS, mut ports)?
+        std.r#test.assert_msg(agent.worker.pending.is_empty(), "Late card in $name.")
+    }
+}
+
+priv fn run_case(item: std.json.DocNode, folder: CaseFolder, name: str) -> u64
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, std.sys.IoError, std.json.Bad, Malformed, ProviderError }
+{
+    std.sys.write_text(folder.script, item.encode())?
+    let provider = fixture_provider("basic")?
+    provider.config.arguments = [
+        "--script", folder.script.clone(), "--log", folder.log.clone(), "--outside", folder.outside.clone(),
+    ]
+    let mode = case_mode(case_text(item, "mode")?)?
+    let ports = TestPorts {}
+    let agent = Agent.new("case", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let turns = case_field(item, "turns")?
+    let it = turns.elems()
+    let checks: Vec<Expected> = []
+    let cards: Set<str> = Set.new()
+    let index: u64 = 0
+    while it.next(turns) is .Some(turn) {
+        index += 1
+        let input = turn_input(folder.project, index)
+        input.permission_mode = mode
+        let _ = expected_messages(turn, "messages", mut checks)?
+        let after = expected_messages(turn, "after", mut checks)?
+        agent.start(provider, "thread", input, mut ports)?
+        run_case_turn(mut agent, mut ports, name, checks, mut cards, after)?
+    }
+    agent.close(mut ports)?
+    verify_records(agent.worker.observations) catch { _ => fail ProviderError.Encoding }
+    check_wire(name, folder.log, checks, cards)?
+    checks.len()
+}
+
+priv fn replay_case(item: std.json.DocNode, name: str) -> Option<u64>
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let folder = case_folder(dir.path())?
+    let staged = make_case(folder, item) catch {
+        _ => {
+            std.r#test.fail_msg("Could not prepare the workspace for $name.")
+            fail NotFound {}
+        },
+    }
+    if !staged { return .None }
+    let count = run_case(item, folder, name) catch {
+        _ => {
+            std.r#test.fail_msg("Approval case failed in $name.")
+            fail NotFound {}
+        },
+    }
+    .Some(count)
+}
+
+@timeout(secs: 600)
+test "the compiled peer and provider run every applicable approval case over standard streams" {
+    provide { ProviderHost } {
+        let source = approval_table() catch {
+            _ => {
+                std.r#test.fail_msg("Could not read the approval table.")
+                return
+            },
+        }
+        let doc = std.json.Doc.parse(source)?
+        let cases = case_field(doc.root(), "cases")?
+        assert case_field(doc.root(), "form")?.as_u64() == .Some(1) && cases.len() == ALL_CASES
+        let expected = if std.os.target() is .Windows { WINDOWS_CASES } else { UNIX_CASES }
+        let host = if std.os.target() is .Windows { "windows" } else { "unix" }
+        let it = cases.elems()
+        let ran: u64 = 0
+        let requests: u64 = 0
+        let skipped: Vec<str> = []
+        while it.next(cases) is .Some(item) {
+            if item.get("system") is .Some(system) && system.as_str() != .Some(host.clone()) { continue }
+            let name = case_text(item, "name")?
+            let .Some(count) = replay_case(item, name)? else {
+                skipped.push("Link permission denied for $name.")
+                continue
+            }
+            requests += count
+            ran += 1
+        }
+        assert ran + skipped.len() == expected && skipped.len() <= 11
+        if std.sys.Env.var("RAKTAR_PROVIDER_REPORT") is .Some(path) {
+            let summary = "Passed $ran of $expected approval cases.\n"
+            summary.push(std.text.join(skipped, "\n"))
+            std.sys.write_text(path, summary)?
+        }
+        if !skipped.is_empty() { std.r#test.skip(std.text.join(skipped, "\n")) }
+        assert ran == expected
+        assert requests == (if std.os.target() is .Windows { WINDOWS_REQUESTS } else { UNIX_REQUESTS })
+    }
+}

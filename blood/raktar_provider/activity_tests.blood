@@ -1,0 +1,62 @@
+namespace raktar_provider
+
+test "file activity includes prior edits and approval paths but excludes checked fields" {
+    provide { ProviderHost } {
+        let worker = mock_worker()
+        worker.phase = .Prompt
+        worker.session.id = "s"
+        worker.permission = .Unrestricted
+        let first = permission(r#"{"toolCallId":"e","kind":"edit","locations":[{"path":"a"}],"rawInput":{"filePath":"b"}}"#)?
+        worker_tool(mut worker, first.tool_call, at(0))
+        let second = permission(r#"{"toolCallId":"e","rawInput":{"file_path":"c","filename":"extra"}}"#)?
+        worker_permission(mut worker, second, at(1), TestPorts {})?
+        let last = permission(r#"{"toolCallId":"e","status":"completed"}"#)?
+        worker_tool(mut worker, last.tool_call, at(2))
+        assert worker.pending.is_empty() && worker.items.len() == 1
+        assert worker.items[0].status == .Completed && worker.items[0].body.changed_files == ["a", "b", "c"]
+    }
+}
+
+priv fn plan_of(statuses: [str]) -> raktar_provider_acp.Plan {
+    let entries: Vec<raktar_provider_acp.PlanEntry> = []
+    for status in statuses {
+        entries.push(raktar_provider_acp.PlanEntry { content: "  ", priority: "normal", status: status.clone() })
+    }
+    raktar_provider_acp.Plan { id: .None, entries: move entries, file: .None, markdown: .None }
+}
+
+test "plans replace all steps and track completion independently of the turn" {
+    let worker = mock_worker()
+    worker_plan(mut worker, plan_of([]), at(0))
+    assert worker.items.len() == 1 && worker.items[0].status == .Running && worker.items[0].body.steps.is_empty()
+    worker_plan(mut worker, plan_of(["in_progress", "pending"]), at(1))
+    assert worker.items[0].body.steps.len() == 2 && !worker.items[0].body.steps[0].text.is_empty()
+    worker_plan(mut worker, plan_of(["completed", "cancelled"]), at(2))
+    assert worker.items.len() == 1 && worker.items[0].status == .Completed && worker.items[0].body.steps.len() == 1
+    worker_plan(mut worker, plan_of(["cancelled"]), at(3))
+    assert worker.items[0].status == .Completed && worker.items[0].body.steps.is_empty()
+    worker_plan(mut worker, plan_of(["pending"]), at(4))
+    worker_finish(mut worker, .Completed, at(5))?
+    assert worker.items[0].status == .Running
+}
+
+test "command outputs remember raw values and change only when a replacement arrives" {
+    let start = permission(r#"{"toolCallId":"c","kind":"execute","rawOutput":"first"}"#)?
+    let next = permission(r#"{"toolCallId":"c","content":[{"type":"content","content":{"type":"text","text":"later"}}]}"#)?
+    let last = permission(r#"{"toolCallId":"c","rawOutput":{"exitCode":1}}"#)?
+    let facts = ToolFacts {}
+    tool_facts_apply(mut facts, start.tool_call)
+    tool_facts_apply(mut facts, next.tool_call)
+    assert tool_facts_output(facts, true) == "first"
+    tool_facts_apply(mut facts, last.tool_call)
+    assert tool_facts_output(facts, true) == "later"
+    assert tool_facts_output(facts, false) == r#"{"exitCode":1}"#
+}
+
+test "diffs and terminal entries describe generic output but add no command output" {
+    let request = permission(r#"{"toolCallId":"c","content":[{"type":"diff","path":"a","newText":"new"},{"type":"terminal","terminalId":"b"}]}"#)?
+    let facts = ToolFacts {}
+    tool_facts_apply(mut facts, request.tool_call)
+    assert tool_facts_output(facts, true).is_empty()
+    assert tool_facts_output(facts, false).contains("diff") && tool_facts_output(facts, false).contains("terminal")
+}

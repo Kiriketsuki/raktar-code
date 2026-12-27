@@ -1,0 +1,114 @@
+namespace raktar_provider
+
+priv fn node_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(field) = node.get(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn named_tail(key: str) -> bool { key is "stdout" | "stderr" | "output" | "content" }
+
+priv fn line_join(first: str, next: str) -> str {
+    if first.is_empty() { return next.clone() }
+    if next.is_empty() { return first.clone() }
+    "$first\n$next"
+}
+
+priv fn command_field(root: std.json.DocNode, key: str, outer: bool) -> str {
+    let .Some(value) = root.get(key) else { return "" }
+    if value.as_str() is .Some(text) {
+        if outer && named_tail(key) { return output_tail(text) }
+        return text.clone()
+    }
+    if value.is_array() { return command_output(value, false) }
+    ""
+}
+
+priv fn command_output(value: std.json.DocNode, outer: bool) -> str {
+    if value.as_str() is .Some(text) { return text.clone() }
+    if value.is_array() {
+        let lines: Vec<str> = []
+        let it = value.elems()
+        while it.next(value) is .Some(entry) {
+            let part = command_output(entry, false)
+            if !part.is_empty() { lines.push(move part) }
+        }
+        return std.text.join(lines, "\n")
+    }
+    if !value.is_object() { return "" }
+    let combined = line_join(command_field(value, "stdout", outer), command_field(value, "stderr", outer))
+    if !combined.is_empty() { return combined }
+    for key in ["output", "content", "text", "message"] {
+        let text = command_field(value, key, outer)
+        if !text.is_empty() { return text }
+    }
+    if value.get("result") is .Some(result) && result.is_object() { return command_output(result, false) }
+    ""
+}
+
+priv fn output_list(value: std.json.DocNode, strict: bool) -> Option<str> {
+    let lines: Vec<str> = []
+    let it = value.elems()
+    while it.next(value) is .Some(entry) {
+        if entry.as_str() is .Some(text) {
+            if !text.is_empty() { lines.push(text.clone()) }
+        } else if entry.is_object() && node_text(entry, "type") == "text" &&
+            entry.get("text") is .Some(field) && field.as_str() is .Some(text) {
+            if !text.is_empty() { lines.push(text.clone()) }
+        } else if strict { return .None }
+    }
+    .Some(std.text.join(lines, "\n"))
+}
+
+priv fn structured_output(root: std.json.DocNode) -> str {
+    let .Some(data) = root.get("structuredContent") else { return "" }
+    if data.is_null() || ((data.is_object() || data.is_array()) && data.len() == 0) { return "" }
+    if data.as_str() is .Some(text) && trimmed(text).is_empty() { return "" }
+    data.encode()
+}
+
+priv fn mcp_result(root: std.json.DocNode, outer: bool) -> Option<str> {
+    if !root.is_object() { return .None }
+    let .Some(content) = root.get("content") else { return .None }
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if !(field.key_str() is "content" | "structuredContent" | "isError" | "_meta") { return .None }
+    }
+    let structured = structured_output(root)
+    if !outer && !structured.is_empty() { return .Some(move structured) }
+    let text = if content.is_array() { output_list(content, false) ?? "" } else { content.as_str() ?? "" }
+    if trimmed(text).is_empty() { return .Some(move structured) }
+    if outer && !content.is_array() { return .Some(output_tail(text)) }
+    .Some(move text)
+}
+
+priv fn output_record(root: std.json.DocNode) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        if named_tail(key) && field.value.as_str() is .Some(text) {
+            writer.field_str(key, output_tail(text))
+        } else {
+            // Parsed JSON has already passed the line and syntax checks.
+            if (try writer.field_raw(key, field.value.encode())).is_err() { return "" }
+        }
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn generic_output(root: std.json.DocNode) -> str {
+    if root.as_str() is .Some(text) { return argument(text, false) }
+    if root.is_null() || ((root.is_array() || root.is_object()) && root.len() == 0) { return "" }
+    if root.is_array() && output_list(root, true) is .Some(list) { return list.clone() }
+    if !root.is_object() { return root.encode() }
+    if root.get("content").is_some() { return mcp_result(root, true) ?? output_record(root) }
+    if root.get("result") is .Some(result) && mcp_result(result, false) is .Some(text) { return text.clone() }
+    output_record(root)
+}
+
+priv fn raw_text(raw: str, command: bool) -> str {
+    let .Ok(doc) = try std.json.Doc.parse(raw) else { return "" }
+    if command { command_output(doc.root(), true) } else { generic_output(doc.root()) }
+}

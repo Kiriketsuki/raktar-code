@@ -1,0 +1,157 @@
+namespace raktar_provider
+
+priv const IO_QUANTUM_NS: u64 = 10_000_000
+priv const EXIT_RACE_NS: u64 = 30_000_000
+
+/// Each agent owns at most one child. Poll keeps both pipes moving during writes.
+pub linear struct Agent {
+    pub worker: Worker,
+    priv children: Vec<raktar_host.Child>,
+    priv received: u64 = 0,
+    priv write_failed: bool = false,
+}
+
+pub fn Agent.new(id: str, thread_id: str, move native_id: Option<str>) -> Agent {
+    Agent { worker: Worker.new(id, thread_id, move native_id), children: Vec.new() }
+}
+
+pub fn Agent.pid(agent: Agent) -> Option<u64> {
+    if agent.children.is_empty() { .None } else { .Some(agent.children[0].pid()) }
+}
+
+pub fn Agent.start_from<P: ?Discard + Ports>(mut agent: Agent, providers: [Provider], thread: str,
+    input: raktar_messages.StartTurn, mut ports: P) needs { ProviderHost } fails { ProviderError }
+{
+    if provider_by_id(providers, input.provider_id) is .Some(provider) {
+        return agent.start(provider, thread, input, mut ports)?
+    }
+    let unavailable = Provider {
+        config: raktar_messages.ProviderConfig { provider_id: input.provider_id.clone(), driver: "acp", enabled: false },
+    }
+    worker_start(mut agent.worker, unavailable, thread, input, Time.now(), mut ports)?
+}
+
+pub fn Agent.start<P: ?Discard + Ports>(mut agent: Agent, provider: Provider, thread: str, input: raktar_messages.StartTurn,
+    mut ports: P) needs { ProviderHost } fails { ProviderError }
+{
+    if !agent.worker.busy() {
+        worker_verify_start(agent.worker, thread, input)?
+        agent.drain_exit(mut ports)?
+    }
+    if agent.worker.connected && !agent.worker.busy() && agent.worker.provider.changed(provider) {
+        agent.settings(provider, mut ports)?
+        fail .Closed
+    }
+    worker_start(mut agent.worker, provider, thread, input, Time.now(), mut ports)?
+}
+
+// The prompt reply and the exit can arrive on the same host read.
+priv fn Agent.drain_exit<P: ?Discard + Ports>(mut agent: Agent, mut ports: P) needs { ProviderHost } fails { ProviderError } {
+    if !agent.worker.connected || agent.children.is_empty() { return }
+    let exited = try agent.children[0].try_wait()
+    if exited is .Ok(.None) { return }
+    if exited is .Err(_) { worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)? }
+    while agent.worker.connected {
+        agent_read(mut agent, IO_QUANTUM_NS, mut ports) catch { _ => fail ProviderError.Cleanup }
+    }
+    agent_reap(mut agent) catch { _ => fail ProviderError.Cleanup }
+}
+
+priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoError } {
+    let failure: Option<std.sys.IoError> = .None
+    let children = std.mem.take(mut agent.children)
+    children.drain_with({ move child =>
+        if (try child.dispose()) is .Err(error) { failure = .Some(error.clone()) }
+    })
+    agent.write_failed = false
+    if failure is .Some(error) { fail error }
+}
+
+priv fn Agent.launch<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    agent_reap(mut agent)?
+    agent.worker.starts += 1
+    let .Ok(command) = try provider_command(agent.worker.provider, agent.worker.record.folder) else {
+        return worker_lost(mut agent.worker, .Launch, Time.now(), mut ports)?
+    }
+    let child = raktar_host.spawn(command) catch {
+        _ => return worker_lost(mut agent.worker, .Launch, Time.now(), mut ports)?,
+    }
+    agent.children.push(move child)
+    worker_initialize(mut agent.worker)?
+}
+
+priv fn send_bytes(mut child: raktar_host.Child, bytes: [u8], start: u64) -> u64
+    needs { ProviderHost } fails { std.sys.IoError }
+{
+    child.write(bytes[start..bytes.len()])?
+}
+
+priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
+    if agent.worker.outbound.is_empty() || agent.write_failed { return }
+    let line = agent.worker.outbound[0]
+    let .Ok(written) = try send_bytes(mut agent.children[0], line.line, line.sent) else {
+        agent.write_failed = true
+        return
+    }
+    if written + line.sent < line.line.len() {
+        agent.worker.outbound[0].sent += written
+        return
+    }
+    let .Ok(done) = try agent.worker.outbound.remove(0) else {
+        agent.write_failed = true
+        return
+    }
+    if done.call { worker_sent(mut agent.worker, Time.now()) }
+}
+
+priv fn Agent.end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError }
+{
+    let exit: Option<raktar_host.ExitStatus> = try agent.children[0].wait_until(raktar_host.Deadline.after(EXIT_RACE_NS))
+    let cause = if exit is .Some(status) { Loss.Exit(status) } else { Loss.Disconnect }
+    worker_lost(mut agent.worker, cause, Time.now(), mut ports)?
+}
+
+priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    let frame = agent.children[0].read_stdout_within(ns) catch {
+        raktar_host.HostError.LineTooLong => return worker_lost(mut agent.worker, .LineLimit, Time.now(), mut ports)?,
+        _ => return worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?,
+    }
+    match move frame {
+        .Message { text } => {
+            agent.received += 1
+            worker_line(mut agent.worker, move text, Time.now(), mut ports) catch {
+                ProviderError.InvalidEntry => {
+                    worker_connection_error(mut agent.worker, "Check the tool endpoint settings.", Time.now())?
+                },
+                other => fail other,
+            }
+        },
+        .Closed => agent.end_of_pipe(mut ports)?,
+        .Timeout => {
+            if agent.write_failed && agent.children[0].try_wait()?.is_none() {
+                agent.end_of_pipe(mut ports)?
+            }
+        },
+    }
+}
+
+pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    if agent.worker.phase == .Launch { agent.launch(mut ports)? }
+    if agent.worker.connected {
+        agent_flush(mut agent)
+        let ns = if agent.worker.outbound.is_empty() { std.num.min(wait_ns, IO_QUANTUM_NS) } else { 0u64 }
+        agent_read(mut agent, ns, mut ports)?
+    }
+    worker_tick(mut agent.worker, Time.now(), mut ports)?
+    if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {
+        worker_release(mut agent.worker, .Abandoned, mut ports)
+    }
+    if !agent.worker.connected && !agent.children.is_empty() { agent_reap(mut agent)? }
+}

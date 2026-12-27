@@ -1,0 +1,136 @@
+namespace raktar_provider
+
+test "a stopped native mode change keeps the saved mode until the agent confirms it" {
+    let worker = mock_worker()
+    worker.connected = true
+    worker.opened = true
+    worker.session = with_mode_list(3)
+    worker.session.previous = .Some("v1")
+    worker_setup(mut worker, at(1))?
+    assert worker.phase == .SetMode && worker.native_set && worker.target == "v1"
+    worker.stop(at(2))?
+    assert worker.session.previous == .Some("v1")
+    worker.input = .Some(turn_input("/project", 2))
+    worker_setup(mut worker, at(3))?
+    assert worker.phase == .SetMode && worker.target == "v1"
+    worker_setup_result(mut worker, "{}", at(4))?
+    assert worker.session.previous.is_none() && worker.session.current_mode() == "v1"
+    assert worker.phase == .Prompt
+}
+
+test "stopping a mode restoration retries it before the next normal prompt" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("restore")?
+        let script = r#"{"calls":{"session/set_config_option:mode":[{},{"silent":true},{}]}}"#
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let plan = turn_input(dir.path(), 1)
+        plan.work_style = .PlanOnly
+        agent.start(provider, "thread", plan, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.session.current_mode() == "plan"
+        agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+        drive(mut agent, mut ports, { worker => worker.phase == .SetMode && worker.outbound.is_empty() })?
+        assert agent.worker.turn.is_none()
+        agent.worker.stop(Time.now())?
+        assert agent.worker.outcome() == .Some(.Interrupted)
+        agent.start(provider, "thread", turn_input(dir.path(), 3), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.session.current_mode() == "ask" && agent.worker.session.previous.is_none()
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/set_config_option") == 3
+        assert count_lines(wire, r#""value":"ask""#) == 2 && count_lines(wire, "session/prompt") == 2
+        let restored = wire.split(r#""value":"ask""#)
+        assert !restored[1].contains("session/prompt") && restored[2].contains("session/prompt")
+        verify_records(agent.worker.observations)?
+    }
+}
+
+priv fn blocked_setup(dir: str, trace: str) -> Provider needs { ProviderHost } fails { std.sys.IoError, NotFound } {
+    let script = """
+    {
+      "calls":{"session/set_config_option:model":{"silent":true}},
+      "turns":[{"messages":[{"update":{"sessionUpdate":"tool_call","toolCallId":"old","kind":7}}]}]
+    }
+    """
+    scripted_peer(script, dir, trace)?
+}
+
+priv fn replacement_peer(dir: str, trace: str) -> Provider needs { ProviderHost } fails { std.sys.IoError, NotFound } {
+    let script = """
+    {
+      "calls":{"session/load":{"result":{
+        "modes":{"currentModeId":"code","availableModes":[{"id":"code","name":"Code"},{"id":"ask","name":"Ask"}]},
+        "models":{"currentModelId":"large","availableModels":[{"modelId":"large","name":"Large"}]}
+      }}}
+    }
+    """
+    scripted_peer(script, dir, trace)?
+}
+
+test "a settings restart forgets earlier modes and unreadable marks but keeps the native id and retry count" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = blocked_setup(dir.path(), dir.join("first")?)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let plan = turn_input(dir.path(), 1)
+        plan.work_style = .PlanOnly
+        agent.start(provider, "thread", plan, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.session.previous == .Some("ask") && marks_has(agent.worker.marks, "old")
+        let next = turn_input(dir.path(), 2)
+        next.model = "large"
+        agent.start(provider, "thread", next, mut ports)?
+        drive(mut agent, mut ports, { worker => worker.phase == .SetModel && worker.outbound.is_empty() })?
+        let starts = agent.worker.starts
+        let log = dir.join("second")?
+        let replacement = replacement_peer(dir.path(), log)?
+        agent.settings(replacement, mut ports)?
+        assert agent.worker.session.previous.is_none() && !marks_has(agent.worker.marks, "old")
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.starts == starts + 1 && agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.conversation.native_id == .Some("s")
+        assert agent.worker.session.current_mode() == "code" && !marks_has(agent.worker.marks, "old")
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/load") == 1 && count_lines(wire, "session/prompt") == 1
+        assert !wire.contains("session/set_mode") && !wire.contains("session/new")
+        verify_records(agent.worker.observations)?
+    }
+}
+
+test "a replacement after the first launch can only spend the remaining setup attempts" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = blocked_setup(dir.path(), dir.join("first")?)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        input.model = "large"
+        agent.start(provider, "thread", input, mut ports)?
+        drive(mut agent, mut ports, { worker => worker.phase == .SetModel && worker.outbound.is_empty() })?
+        assert agent.worker.starts == 1 && agent.worker.conversation.native_id == .Some("s")
+        let log = dir.join("replacement")?
+        let changed = fixture_provider("model-error")?
+        changed.config.arguments.push("--log")
+        changed.config.arguments.push(log.clone())
+        agent.settings(changed, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.starts == 5 && agent.worker.outcome() == .Some(.Failed)
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "initialize") == 4 && count_lines(wire, "session/load") == 4
+        assert !wire.contains("session/new") && !wire.contains("session/prompt")
+    }
+}

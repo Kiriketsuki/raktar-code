@@ -1,0 +1,97 @@
+namespace raktar_provider
+
+priv const HOUR_MS: u64 = 3_600_000
+
+pub struct Owner {
+    pub worker_id: str,
+    pub thread_id: str,
+    pub provider_id: str,
+}
+
+pub struct Lease {
+    pub id: str,
+    pub secret: str,
+}
+
+impl std.Show for Lease {
+    fn show(lease: Lease, mut out: str) { out.push("Private tool credential") }
+}
+
+@derive(Copy, Eq)
+pub enum Release { Closed, Expired, Refused, Abandoned }
+
+/// Acquire returns a claim on a live credential for this thread and provider.
+/// Attach must promote that same claim or reject a stale start.
+/// Release removes this holder. Other workers and claims keep their own rights.
+pub trait Ports {
+    fn acquire(mut p: Self, owner: Owner, now: Time) -> Option<Lease>
+    fn attach(mut p: Self, owner: Owner, id: str, now: Time) -> bool
+    fn refresh(mut p: Self, owner: Owner, id: str, now: Time) -> bool
+    fn release(mut p: Self, owner: Owner, id: str, reason: Release)
+    fn deny(p: Self, owner: Owner, request: Card) -> bool
+}
+
+priv fn worker_owner(worker: Worker) -> Owner {
+    Owner {
+        worker_id: worker.record.id.clone(), thread_id: worker.conversation.thread_id.clone(),
+        provider_id: worker.provider.config.provider_id.clone(),
+    }
+}
+
+priv fn worker_release<P: ?Discard + Ports>(mut worker: Worker, reason: Release, mut ports: P) {
+    if worker.lease.take() is .Some(key) { ports.release(worker_owner(worker), key.id, reason) }
+    worker.attached = false
+    worker.refresh_at = .None
+}
+
+priv fn attach_claim<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) -> bool {
+    if worker.attached { return true }
+    let .Some(lease) = worker.lease else { return true }
+    if !ports.attach(worker_owner(worker), lease.id, now) {
+        worker_release(mut worker, .Abandoned, mut ports)
+        return false
+    }
+    worker.attached = true
+    true
+}
+
+priv fn worker_ensure_lease<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) fails { ProviderError } {
+    if worker.provider.endpoint.is_none() || worker.conversation.thread_id.is_empty() { return }
+    let owner = worker_owner(worker)
+    if worker.lease is .Some(old) {
+        if ports.refresh(owner, old.id, now) {
+            worker.refresh_at = .Some(now.ms.saturating_add(HOUR_MS))
+            return
+        }
+        worker.refresh_at = .None
+        if worker.connected && worker.caps.reactivation() == .New && worker.opened { return }
+        worker_release(mut worker, .Expired, mut ports)
+        if worker.connected { worker_restart(mut worker) }
+    }
+    let .Some(lease) = ports.acquire(owner, now) else { fail ProviderError.Unavailable }
+    if lease.id.is_empty() || lease.secret.is_empty() {
+        ports.release(owner, lease.id, .Abandoned)
+        fail .InvalidEntry
+    }
+    worker.lease = .Some(move lease)
+    worker.refresh_at = .Some(now.ms.saturating_add(HOUR_MS))
+}
+
+priv fn worker_refresh_lease<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) {
+    let .Some(at) = worker.refresh_at else { return }
+    if !worker.busy() || now.ms < at { return }
+    let .Some(lease) = worker.lease else { return }
+    let live = ports.refresh(worker_owner(worker), lease.id, now)
+    worker.refresh_at = if live { .Some(now.ms.saturating_add(HOUR_MS)) } else { .None }
+}
+
+priv fn worker_servers(worker: Worker) -> Vec<raktar_provider_acp.McpServerEntry> fails { ProviderError } {
+    if worker.conversation.thread_id.is_empty() { return [] }
+    let .Some(endpoint) = worker.provider.endpoint else { return [] }
+    let .Some(lease) = worker.lease else { fail ProviderError.InvalidEntry }
+    let agent = worker.provider
+    let entry = endpoint_entry(endpoint, provider_program(agent), provider_arguments(agent), worker.caps.mcp.http, lease.secret) catch {
+        _ => fail ProviderError.InvalidEntry,
+    }
+    [move entry]
+}

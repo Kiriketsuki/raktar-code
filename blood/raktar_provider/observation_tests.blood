@@ -1,0 +1,148 @@
+namespace raktar_provider
+
+priv fn verify_records(events: [Observation]) fails { raktar_messages.CodecError } {
+    for event in events {
+        match event {
+            .Activity(item) => { let _ = raktar_messages.encode_record(.ActivityItem(item.clone()))? },
+            .Request(record) => { let _ = raktar_messages.encode_record(.Request(record.clone()))? },
+            _ => (),
+        }
+    }
+}
+
+test "assistant observations encode with one identity and creation time per message" {
+    let worker = mock_worker()
+    worker_chunk(mut worker, false, "First\n\nMore", at(5))
+    worker_chunk(mut worker, false, " here\n\nLast", at(405))
+    worker_idle_text(mut worker, at(1205))
+    worker_end_text(mut worker, at(1300))
+    worker_chunk(mut worker, true, "Reasoning", at(1400))
+    worker_chunk(mut worker, false, "Next", at(1500))
+    worker_end_text(mut worker, at(1600))
+    let events = worker.take_observations()
+    verify_records(events)?
+    assert events.len() == 6
+    let first = worker.items[0].body.message_id.clone()
+    assert first.is_some()
+    for i in 0..4 {
+        let .Activity(item) = events[i] else { fail NotFound {} }
+        assert item.body.message_id == first && item.body.created_at == .Some(5)
+        assert item.body.streaming == .Some(i < 3)
+    }
+    assert worker.items[2].body.message_id.is_some() && worker.items[2].body.message_id != first
+    assert worker.items[2].body.created_at == .Some(1600)
+}
+
+test "each request and card observation encodes before and after its answer path closes" {
+    provide { ProviderHost } {
+        for status in [raktar_messages.RequestStatus.Resolved, .Cancelled, .Expired] {
+            let worker = mock_worker()
+            worker.phase = .Prompt
+            worker.session.id = "s"
+            let request = permission(r#"{"toolCallId":"cmd","kind":"execute","title":"Run"}"#)?
+            worker_permission(mut worker, request, at(10), TestPorts {})?
+            let live = worker.pending[0].record.clone()
+            assert live.status == .Pending && live.answer_state == .Live && live.unavailable_reason.is_none()
+            let offline = live.clone()
+            offline.answer_state = .Unavailable
+            offline.unavailable_reason = .Some("The connection closed.")
+            let _ = raktar_messages.encode_record(.Request(move offline))?
+            if status == .Resolved {
+                worker.answer(raktar_messages.AnswerRequest { request_id: live.request_id.clone(), decision: .Approve }, at(20))?
+            } else {
+                let end: RequestEnd = if status == .Expired { .ConnectionFailed } else { .Closed }
+                worker_cancel_requests(mut worker, end, false, at(20))?
+            }
+            let events = worker.take_observations()
+            verify_records(events)?
+            assert events.len() == 4
+            let .Request(ended) = events[2] else { fail NotFound {} }
+            assert ended.status == status && ended.resolved_at == .Some(20)
+            assert ended.answer_state == .Unavailable && ended.unavailable_reason is .Some(reason) && !reason.is_empty()
+            assert ended.decision.is_some() == (status == .Resolved)
+        }
+    }
+}
+
+test "an idle disconnect publishes a safe worker error without failing the finished turn" {
+    let worker = mock_worker()
+    let ports = TestPorts {}
+    worker.record.status = .Ready
+    worker.connected = true
+    worker.phase = .Prompt
+    worker_finish(mut worker, .Completed, at(10))?
+    let _ = worker.take_observations()
+    worker_lost(mut worker, .Disconnect, at(20), mut ports)?
+    assert worker.outcome() == .Some(.Completed) && worker.items.is_empty()
+    let observations = worker.take_observations()
+    let .Worker(record) = observations[0] else { fail NotFound {} }
+    assert record.status == .Error && record.last_error == .Some("The agent connection failed.")
+}
+
+test "a late startup reply cannot start a prompt or change the saved conversation" {
+    provide { ProviderHost } {
+        for phase in [Phase.New, .Initialize, .Load, .Resume] {
+            let worker = mock_worker()
+            let ports = TestPorts {}
+            if phase is .Load | .Resume { worker.conversation.native_id = .Some("prior") }
+            let before = worker.conversation.native_id.clone()
+            worker.connected = true
+            worker.phase = phase
+            worker.waiting = .Some(jsonrpc.Id.int(1))
+            worker_sent(mut worker, at(0))
+            let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"sessionId":"late"}}"#
+            worker_line(mut worker, reply, at(90_001), mut ports)?
+            assert worker.outcome() == .Some(.Failed) && !worker.connected && worker.outbound.is_empty()
+            assert worker.record.last_error is .Some(text) && text.contains("90 seconds")
+            assert worker.conversation.native_id == before && !worker.opened
+            verify_records(worker.observations)?
+        }
+    }
+}
+
+test "a reply after a stop deadline reports the timeout before the real outcome" {
+    provide { ProviderHost } {
+        for arrival in [10_001u64, 9_999u64] {
+            let worker = mock_worker()
+            let ports = TestPorts {}
+            worker.phase = .Prompt
+            worker.connected = true
+            worker.session.id = "s"
+            worker.waiting = .Some(jsonrpc.Id.int(2))
+            worker_set_turn(mut worker, .Running, at(0))
+            worker.stop(at(0))?
+            let _ = worker.take_observations()
+            let reply = r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#
+            worker_line(mut worker, reply, at(arrival), mut ports)?
+            worker_tick(mut worker, at(arrival), mut ports)?
+            let events = worker.take_observations()
+            if arrival > 10_000 {
+                assert worker.stop_timeout && events[0] is .StopTimeout
+                assert events[1] is .Turn(turn) && turn.status == .Completed
+                assert worker.outcome() == .Some(.Completed)
+            } else {
+                assert !worker.stop_timeout && worker.outcome() == .Some(.Interrupted)
+                assert !events.any({ event => event is .StopTimeout })
+            }
+            assert worker.connected
+        }
+    }
+}
+
+test "a late load error cannot replace the native conversation with a new one" {
+    provide { ProviderHost } {
+        let worker = mock_worker()
+        let ports = TestPorts {}
+        worker.connected = true
+        worker.conversation.native_id = .Some("preserved")
+        worker.caps.load_session = true
+        worker_open_session(mut worker, at(0))?
+        worker.waiting = .Some(jsonrpc.Id.int(4))
+        worker_sent(mut worker, at(1000))
+        let reply = r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"No history"}}"#
+        worker_line(mut worker, reply, at(91_001), mut ports)?
+        assert worker.outcome() == .Some(.Failed) && worker.outbound.is_empty()
+        assert worker.conversation.native_id == .Some("preserved") && worker.logs.is_empty()
+        assert worker.record.last_error is .Some(text) && text.contains("90 seconds")
+    }
+}

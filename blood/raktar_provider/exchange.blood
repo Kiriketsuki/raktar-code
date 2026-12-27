@@ -1,0 +1,96 @@
+namespace raktar_provider
+
+priv fn worker_receive_options(mut worker: Worker, id: str, move options: Vec<raktar_provider_acp.ConfigOption>, now: Time) {
+    if worker.phase is .Load | .Resume | .New {
+        early_options(mut worker.early, id, move options)
+        return
+    }
+    if !worker.opened || worker.session.id != id { return }
+    worker.session.options = move options
+    if worker.phase is .SetModel | .SetMode { worker.options_changed = true }
+    worker_update_report(mut worker)
+    worker_publish(mut worker, now)
+}
+
+priv fn worker_receive_mode(mut worker: Worker, id: str, mode: str) {
+    if worker.phase is .Load | .Resume | .New {
+        early_mode(mut worker.early, id, mode)
+        return
+    }
+    if worker.opened && worker.session.id == id { session_set_mode(mut worker.session, mode) }
+}
+
+priv fn Worker.notice(mut worker: Worker, note: jsonrpc.Notification, now: Time) {
+    let update = raktar_provider_acp.decode_update(note)
+    match move update {
+        .ConfigOptions { session_id, options } => worker_receive_options(mut worker, session_id, move options, now),
+        .CurrentMode { session_id, mode_id } => worker_receive_mode(mut worker, session_id, mode_id),
+        .UnreadableTool { session_id, call_id, invalid_kind } => {
+            if !worker.opened || worker.phase == .Closing { return }
+            if session_id is .Some(id) && id != worker.session.id { return }
+            worker_unreadable(mut worker, call_id, invalid_kind)
+        },
+        .Message { session_id, block } => {
+            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, false, block.text, now) }
+        },
+        .Thought { session_id, block } => {
+            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, true, block.text, now) }
+        },
+        .ToolCall { session_id, call } | .ToolCallUpdate { session_id, call } => {
+            if worker.phase == .Prompt && session_id == worker.session.id { worker_tool(mut worker, call, now) }
+        },
+        .Plan { session_id, plan } => {
+            if worker.phase == .Prompt && session_id == worker.session.id { worker_plan(mut worker, plan, now) }
+        },
+        .Ignored => (),
+    }
+}
+
+priv fn Worker.result<P: ?Discard + Ports>(mut worker: Worker, raw: str, now: Time, mut ports: P) fails { ProviderError } {
+    match worker.phase {
+        .Initialize => worker_handshake(mut worker, raw, now)?,
+        .Authenticate => worker_open_session(mut worker, now)?,
+        .New | .Load | .Resume => worker_session_result(mut worker, raw, now, mut ports)?,
+        .SetModel | .SetMode => worker_setup_result(mut worker, raw, now)?,
+        .Prompt => {
+            let .Ok(reason) = try raktar_provider_acp.decode_prompt(raw) else {
+                return worker_fail_turn(mut worker, "The prompt reply was invalid.", .None, now)?
+            }
+            worker_prompt_result(mut worker, reason, now)?
+        },
+        .Closing => worker_disconnect(mut worker),
+        _ => (),
+    }
+}
+
+priv fn Worker.take_reply(mut worker: Worker, id: jsonrpc.Id) -> bool {
+    if !(worker.waiting is .Some(expected) && expected == id) { return false }
+    worker.waiting = .None
+    worker.deadline = .None
+    true
+}
+
+priv fn Worker.frame<P: ?Discard + Ports>(mut worker: Worker, move frame: raktar_provider_acp.Frame, now: Time, mut ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    if !worker_check_deadlines(mut worker, now, mut ports)? { return }
+    match move frame {
+        .Request { request } => worker_incoming(mut worker, request, now, ports)?,
+        .Notification { notification } => worker.notice(notification, now),
+        .Result { id, raw } => if worker.take_reply(id) { worker.result(raw, now, mut ports)? },
+        .Error { id, error } => if worker.take_reply(id) { worker_agent_error(mut worker, error, now, mut ports)? },
+        .LineLimit => worker_lost(mut worker, .LineLimit, now, mut ports)?,
+        .Closed => worker_lost(mut worker, .Disconnect, now, mut ports)?,
+        .Malformed { .. } => (),
+    }
+}
+
+priv fn worker_line<P: ?Discard + Ports>(mut worker: Worker, move text: str, now: Time, mut ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    let decoder = raktar_provider_acp.FrameDecoder.new()
+    text.push("\n")
+    let frames = if worker.lease is .Some(lease) { decoder.feed_with_credential(text, lease.secret) }
+        else { decoder.feed(text) }
+    for frame in frames { worker.frame(frame.clone(), now, mut ports)? }
+}

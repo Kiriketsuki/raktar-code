@@ -1,0 +1,163 @@
+namespace raktar_provider
+
+test "a stale claim fails the session before a prompt and releases the original claim" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("basic")?
+        provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "raktar-tool-helper" })
+        let ports = TestPorts { stale: true }
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.worker.conversation.native_id.is_none()
+        assert agent.worker.items.len() == 1 && agent.worker.items[0].item_type == .Error
+        assert agent.pid().is_none() && ports.acquired == 1 && ports.attached == 0 && ports.released == 1
+    }
+}
+
+test "authentication and separate model and mode lists use their ACP methods" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("trace")?
+        let provider = fixture_provider("legacy")?
+        provider.config.driver_config = .Some(raktar_messages.DriverConfig { auth_method_id: .Some(" local ") })
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        input.model = "large"
+        input.work_style = .PlanOnly
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        agent.close(mut ports)?
+        let log_text = std.sys.Fs.read_text(log)?
+        assert log_text.contains(r#""methodId":"local""#)
+        assert count_lines(log_text, "authenticate") == 1
+        assert count_lines(log_text, "session/set_model") == 1
+        assert count_lines(log_text, r#""session/set_mode""#) == 1
+        assert !log_text.contains("session/set_config_option")
+    }
+}
+
+test "a second start drains an exit that follows the final prompt reply" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let provider = fixture_provider("final-reply")?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        if agent.pid().is_some() {
+            let _ = agent.children[0].wait_until(raktar_host.Deadline.after(EXCHANGE_NS))?
+        }
+        agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.turn is .Some(turn) && turn.ordinal == 2
+    }
+}
+
+priv fn scripted_peer(script: str, folder: str, trace: str) -> Provider
+    needs { ProviderHost } fails { std.sys.IoError, NotFound }
+{
+    let path = std.path.join(folder, "script.json")
+    std.sys.write_text(path, script)?
+    let provider = fixture_provider("basic")?
+    provider.config.arguments = ["--script", path, "--log", trace.clone()]
+    provider
+}
+
+test "a failed fallback preserves history and the next turn loads the original conversation" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("trace")?
+        let script = """
+        {
+            "calls":{
+                "session/load":[{"error":{"code":-32000,"message":"private history"}},{"result":{}}],
+                "session/new":{"error":{"code":-32001,"message":"sign in"}}
+            },
+            "turns":[{"messages":[{"text":"Resumed"}]}]
+        }
+        """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .Some("old"))
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed)
+        assert agent.worker.conversation.native_id == .Some("old")
+        assert agent.worker.conversation.id == "conversation" && replacement_count(agent.worker.observations) == 0
+        assert !agent.worker.items.any({ item => item.item_type == .Notice })
+        assert !agent.worker.logs.any({ line => line.contains("private history") })
+        agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.conversation.native_id == .Some("old")
+        assert agent.worker.items.len() == 1 && agent.worker.items[0].body.text == .Some("Resumed")
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/load") == 2 && count_lines(wire, "session/new") == 1
+        assert count_lines(wire, "session/prompt") == 1
+    }
+}
+
+test "the program reads the configured variable in the working folder" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("trace")?
+        let key = "RAKTAR_FAKE_AGENT_TEST_COLOR"
+        let script = r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR"]}"#
+        let provider = scripted_peer(script, dir.path(), log)?
+        provider.config.variables = [.Plain { name: key.clone(), value: "indigo" }]
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        agent.close(mut ports)?
+        let trace = std.sys.Fs.read_text(log)?
+        let doc = std.json.Doc.parse(trace.split("\n")[0])?
+        let work = case_text(doc.root(), "cwd")?
+        assert raktar_paths.same_path_in(std.os.target(), work, dir.path())
+        assert case_text(case_field(doc.root(), "env")?, key)? == "indigo"
+    }
+}
+
+test "each new process under one worker receives its live credential again" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("final-reply")?
+        provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "raktar-tool-helper" })
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        for turn in 1..3 {
+            let input = turn_input(dir.path(), turn)
+            if turn == 1 { input.work_style = .PlanOnly }
+            agent.start(provider, "thread", input, mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed)
+            drive(mut agent, mut ports, { worker => !worker.connected })?
+            assert agent.worker.record.status == .Ready && agent.pid().is_none()
+            assert agent.worker.lease is .Some(lease) && lease.id == "lease-1"
+        }
+        assert ports.acquired == 1 && ports.attached == 1 && ports.released == 0 && ports.refreshes > 0
+        agent.close(mut ports)?
+        assert ports.released == 1
+    }
+}

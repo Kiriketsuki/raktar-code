@@ -1,0 +1,52 @@
+namespace raktar_ui_settings
+
+priv struct Scroll {
+    nav: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    page: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    dialog: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    request: Option<raktar_ui_base.ScrollRequest> = .None,
+}
+
+pub fn Settings.scroll_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    if s.scroll.request is .Some(request) {
+        s.scroll.request = .None
+        return request.input(scene)
+    }
+    s.alerts.selection.scroll_input(scene)
+}
+
+priv fn Settings.resize(mut s: Settings, compact: bool) -> bool {
+    if s.compact == compact { return false }
+    s.compact = compact
+    s.revision += 1
+    if !compact {
+        s.modal.search_overlay = false
+    } else if !s.modal.query.is_empty() {
+        s.modal.search_overlay = true
+        s.request_focus("search")
+    }
+    true
+}
+
+pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let changed = s.resize(scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32())
+    if s.question.action is .Restore(before) && !s.question.busy && before != s.preferences {
+        dismiss_question(mut s)
+        changed = true
+    }
+    let banner = s.alerts.selection.sync_scroll(mut scene, notice_area(root), s.alerts.queue)
+    if s.modal.open {
+        let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
+        let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
+        changed = changed || nav != s.scroll.nav || page != s.scroll.page
+        s.scroll.nav = nav
+        s.scroll.page = page
+    }
+    if s.confirming() {
+        let dialog = raktar_ui_base.measure_scroll(scene, list_area(dialog_id(root)))
+        changed = changed || dialog != s.scroll.dialog
+        s.scroll.dialog = dialog
+    }
+    if changed { scene.invalidate() }
+    changed || banner
+}

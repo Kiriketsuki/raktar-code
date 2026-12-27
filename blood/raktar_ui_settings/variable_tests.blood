@@ -1,0 +1,140 @@
+namespace raktar_ui_settings
+
+priv const SAMPLE: str = "private-input-example"
+
+priv fn stored_agent() -> Server {
+    let local = server()
+    local.agent.lists.variables = [.{ name: "API_KEY", sensitive: true, redacted: true, value: SAMPLE }]
+    local
+}
+
+test "a stored sensitive value never reaches the field or another settings change" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    assert speaks(scene, app, "name-0", "dimmed") && speaks(scene, app, "sensitive-0", "dimmed")
+    click(mut scene, mut app, "enabled")
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 1 && config.variables[0].redacted && config.variables[0].value is .None
+}
+
+test "a new sensitive value goes only to the outgoing save and the stored mark returns" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    assert !speaks(scene, app, "value-0", SAMPLE)
+    assert !speaks(scene, app, "name-0", "dimmed") && !speaks(scene, app, "sensitive-0", "dimmed")
+    press(mut scene, mut app, .Enter)
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    assert config.variables[0].sensitive && !config.variables[0].redacted
+    assert config.variables[0].value == .Some(SAMPLE)
+    finish(mut scene, mut app, 0, .Saved)
+    assert !speaks(scene, app, "value-0", SAMPLE) && speaks(scene, app, "value-0", "Stored")
+    assert speaks(scene, app, "sensitive-0", "dimmed")
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config: next } && next.variables[0].value is .None
+}
+
+test "a fresh variable starts sensitive and a pristine row contributes no empty variable" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    assert app.sent.is_empty() && app.screen.variable_sensitive(0)
+    edit(mut scene, mut app, "name-0", "NEW_KEY")
+    press(mut scene, mut app, .Enter)
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 1 && config.variables[0].name == "NEW_KEY" && config.variables[0].sensitive
+}
+
+test "invalid variable names block the entire list until corrected or removed" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "REGION", value: "east", sensitive: false }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "value-1", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "west")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-1", "name")
+    for bad in ["9NAME", "A=B", "x".repeat(129)] {
+        edit(mut scene, mut app, "name-1", bad)
+        press(mut scene, mut app, .Enter)
+        assert speaks(scene, app, "invalid-1", "name") && app.sent.is_empty()
+    }
+    focus(mut scene, mut app, "remove-var-1")
+    press(mut scene, mut app, .Enter)
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 1 && config.variables[0].value == .Some("west")
+}
+
+test "a failed sensitive save cannot echo its input into a note or a notice" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Rejected $SAMPLE"))
+    assert !app.screen.notices()[0].message.contains(SAMPLE)
+    assert !speaks(scene, app, "variable-error", SAMPLE) && !speaks(scene, app, "value-0", SAMPLE)
+    assert app.screen.notices()[0].copy is .None
+}
+
+test "a changed variable flag saves at once and a failure keeps the flag only on this visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "PLACE", value: SAMPLE, sensitive: false }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "sensitive-0")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 1 && app.screen.variable_sensitive(0)
+    finish(mut scene, mut app, 0, .Failed("No space."))
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", SAMPLE)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert !app.screen.variable_sensitive(0)
+}
+
+test "a scope change during an edit disables the field and prevents submission" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = stored_agent()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    local.catalog.environment.scopes = .Some(["state-read", "state-operate"])
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert !scene.focused().is_none() && scene.focused() != id_of(app, "value-0")
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+}

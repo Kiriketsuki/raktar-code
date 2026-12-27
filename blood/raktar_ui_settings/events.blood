@@ -1,0 +1,97 @@
+namespace raktar_ui_settings
+
+priv fn Settings.escape(mut s: Settings, mut out: Vec<Request>) {
+    if s.confirming() {
+        dismiss_question(mut s)
+    } else if s.recording() {
+        capture_key(mut s, "Escape")
+    } else if s.choosing {
+        s.choosing = false
+        s.revision += 1
+        s.request_focus("environment")
+    } else if !s.modal.query.is_empty() {
+        s.modal.query = ""
+        s.search = ui.TextField {}
+        s.request_focus("search")
+        s.revision += 1
+    } else if s.modal.search_overlay {
+        clear_search(mut s)
+        s.request_focus("find")
+    } else {
+        close_modal(mut s, mut out)
+    }
+}
+
+priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
+    if key == "reset-notice" && !s.confirming() {
+        for row in s.notices() {
+            if row.id == REJECTION_ID {
+                let target = s.alerts.rejected.clone()
+                ask_confirmation(mut s, key, .Reset(move target))
+                return
+            }
+        }
+    }
+    let .Some(row) = active_row(s, key) else { return }
+    if row.kind is .Field(_) { return }
+    save_field(mut s, mut out)
+    match row.action {
+        .Close => close_modal(mut s, mut out),
+        .OpenSearch => find_settings(mut s),
+        .Page(page) => show_page(mut s, page, .None),
+        .Result(item) => show_page(mut s, item.page, .Some(item.clone())),
+        .Change(value) => change_preference(mut s, mut out, value),
+        .Restore => ask_confirmation(mut s, key, .Restore(s.preferences)),
+        .Menu => {
+            s.choosing = !s.choosing
+            s.revision += 1
+            s.request_focus("environment")
+        },
+        .Choose(target) => select_environment(mut s, target),
+        .Record(index) => begin_record(mut s, index),
+        .SaveBinding => save_binding(mut s, mut out, .None),
+        .DefaultBinding(index) => save_binding(mut s, mut out, .Some(index)),
+        .Check => check_agent(mut s, mut out),
+        .Provider(action) => form_action(mut s, mut out, action),
+        .Reset => ask_confirmation(mut s, key, .Reset(local_id(s))),
+        .Cancel => dismiss_question(mut s),
+        .Confirm => confirm_action(mut s, mut out),
+        .None => {},
+    }
+}
+
+pub fn Settings.handle(mut s: Settings, root: ui.Id, move event: SettingsEvent) -> Vec<Request> {
+    let out: Vec<Request> = []
+    if event is .Notice(input) {
+        notice_event(mut s, mut out, input.clone())
+        return out
+    }
+    if event is .Press { key, revision } {
+        if !s.pointer.suppress && s.revision == revision { s.activate(key, mut out) }
+        return out
+    }
+    if !s.blocks_background() { return out }
+    match move event {
+        .Tab(reverse) => {
+            save_field(mut s, mut out)
+            cycle_focus(mut s, reverse)
+        },
+        .Escape => s.escape(mut out),
+        .Scroll(request) => { s.scroll.request = .Some(request) },
+        .Find if !s.confirming() => find_settings(mut s),
+        .Close => close_modal(mut s, mut out),
+        .Sidebar if !s.confirming() => { s.sidebar = !s.sidebar },
+        .Submit if !s.confirming() => save_field(mut s, mut out),
+        .Blur { key, revision } if !s.confirming() && revision == s.revision => {
+            if active_row(s, key) is .Some(row) && row.kind is .Field(field) && s.form.editing == .Some(field) {
+                save_field(mut s, mut out)
+            }
+        },
+        .Capture(chord) if !s.confirming() => capture_key(mut s, chord),
+        .Change { key, revision, change } if !s.confirming() && revision == s.revision => {
+            edit_field(mut s, key, change, mut out)
+        },
+        _ => {},
+    }
+    out
+}

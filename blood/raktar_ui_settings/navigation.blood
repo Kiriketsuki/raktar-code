@@ -1,0 +1,126 @@
+namespace raktar_ui_settings
+
+priv fn page_key(page: raktar_view.SettingsPage) -> str {
+    match page {
+        .Basic => "basic",
+        .Look => "look",
+        .Composer => "composer",
+        .KeyboardBindings => "keyboard",
+        .Providers => "providers",
+        .Environments => "environments",
+        .Access => "access",
+    }
+}
+
+priv fn glyph(page: raktar_view.SettingsPage) -> str {
+    match page {
+        .Basic => "≡",
+        .Look => "◐",
+        .Composer => "✎",
+        .KeyboardBindings => "⌨",
+        .Providers => "◇",
+        .Environments => "▣",
+        .Access => "◎",
+    }
+}
+
+priv fn results(s: Settings) -> Vec<Row> {
+    let hits = raktar_view.settings_search(raktar_view.settings_index(s.remote), s.modal.query)
+    let rows: Vec<Row> = []
+    if s.modal.search_overlay { rows.push(field_row("search", "Search settings", .Search, true)) }
+    for i in 0..hits.len() {
+        let item = hits[i]
+        rows.push(button("result-$i", item.name, .Result(item.clone())))
+    }
+    if hits.is_empty() && !s.modal.query.is_empty() {
+        rows.push(note("no-match", "No settings match this search."))
+    }
+    rows
+}
+
+priv fn navigation(s: Settings) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if s.compact {
+        rows.push(Row { key: "find", label: "Search settings", kind: .Icon("⌕"), action: .OpenSearch })
+    } else {
+        rows.push(field_row("search", "Search settings", .Search, true))
+        if !s.modal.query.is_empty() {
+            for row in results(s) { rows.push(row.clone()) }
+            return rows
+        }
+    }
+    for group in raktar_view.settings_navigation(s.remote) {
+        if group.heading_visible && !s.compact {
+            let key = if group.pages.contains(.Providers) { "agents" } else { "connections" }
+            rows.push(heading(key, group.heading))
+        }
+        for page in group.pages {
+            let row = choice(page_key(page), page.name(), s.modal.page == page, .Page(page))
+            if s.compact { row.kind = .Icon(glyph(page)) }
+            rows.push(move row)
+        }
+    }
+    rows
+}
+
+priv fn first_control(page: raktar_view.SettingsPage, entry: str) -> str {
+    match page {
+        .Basic if entry.contains("lock") => "clock-system",
+        .Basic if entry.contains("estore") => "restore",
+        .Basic => "language-system",
+        .Look => "system",
+        .Composer => "enter",
+        .KeyboardBindings => "binding-0",
+        .Providers if entry.contains("heck") => "check",
+        .Providers if entry.contains("xecutable") => "executable",
+        .Providers if entry.contains("rgument") => "add-argument",
+        .Providers if entry.contains("ariable") => "add-variable",
+        .Providers => "enabled",
+        .Environments | .Access => page_key(page),
+    }
+}
+
+priv fn show_page(mut s: Settings, page: raktar_view.SettingsPage, hit: Option<raktar_view.SettingEntry>) {
+    if !s.remote && page is .Environments | .Access { return }
+    if s.modal.page != page {
+        s.modal.page = page
+        new_visit(mut s)
+    }
+    s.choosing = false
+    s.modal.anchor = ""
+    if hit is .Some(item) {
+        s.modal = s.modal.select(item)
+        if !s.modal.search_overlay && s.compact { clear_search(mut s) }
+        s.request_focus(first_control(page, item.name))
+    } else {
+        clear_search(mut s)
+        s.request_focus(page_key(page))
+    }
+    s.revision += 1
+}
+
+priv fn clear_search(mut s: Settings) {
+    s.modal.search_overlay = false
+    s.modal.query = ""
+    s.search = ui.TextField {}
+    s.revision += 1
+}
+
+priv fn find_settings(mut s: Settings) {
+    if s.confirming() || !s.modal.open { return }
+    s.choosing = false
+    s.modal.search_overlay = s.compact
+    s.request_focus("search")
+    s.revision += 1
+}
+
+priv fn select_environment(mut s: Settings, target: raktar_view.SettingsTarget) {
+    if !s.choosing || !s.remote || !server_page(s) { return }
+    for item in raktar_view.settings_environments(s.modal.page, machines(s)) {
+        if item.target != target { continue }
+        s.modal.selected = .Some(target.clone())
+        new_visit(mut s)
+        s.request_focus("environment")
+        return
+    }
+}

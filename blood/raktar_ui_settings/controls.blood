@@ -1,0 +1,82 @@
+namespace raktar_ui_settings
+
+priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const PAD: f32 = raktar_ui_base.SPACE_LARGE
+priv const SMALL: f32 = raktar_ui_base.SPACE_SMALL
+priv const HEIGHT: f32 = raktar_ui_base.CONTROL_HEIGHT
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ink: u32, size: raktar_ui_base.TypeSize = .Body) {
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(ink)), font: raktar_ui_base.font(size) })
+    v.text_box(key, text, .Fill, .Hug, style)
+    if size is .Heading | .Title { v.describe_heading() }
+}
+
+priv fn surface<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.raised)), radius: raktar_ui_base.RADIUS_PANEL,
+        border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0, overlay: true, blocks_input: true })
+}
+
+priv fn field_event(key: str, revision: u64, move event: raktar_ui_base.RenameEvent) -> SettingsEvent {
+    match move event {
+        .Edit(change) => .Change { key: key.clone(), revision, change: move change },
+        .Blur => .Blur { key: key.clone(), revision },
+        .Cancel => .Escape,
+        .Accept => .Submit,
+    }
+}
+
+priv fn draw_field<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, field: Field, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let key = row.key
+    let text = display_field(s, field)
+    let state = raktar_ui_base.FieldState { disabled: !row.enabled, composing: !text.marked_line.is_empty() }
+    if field != .Search { label(mut v, "label-$key", row.label, p.muted, .Caption) }
+    let editor = raktar_ui_base.RenameEditor { field: move text }
+    raktar_ui_base.inline_rename(mut v, key, row.label, editor, p, state,
+        |move event| send(field_event(row.key.clone(), s.revision, move event)))
+}
+
+priv fn draw_control<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let key = row.key
+    let msg = send(.Press { key: key.clone(), revision: s.revision })
+    match row.kind {
+        .Icon(glyph) => raktar_ui_base.icon_button(mut v, key, row.label, glyph, p, move msg, !row.enabled),
+        .Choice(selected) => {
+            let state = raktar_ui_base.RowState { selected, disabled: !row.enabled }
+            raktar_ui_base.list_row(mut v, key, row.label, state, p, move msg)
+        },
+        .Toggle(value) => {
+            let state: raktar_ui_base.Availability = if row.enabled { .Enabled } else { .Disabled }
+            raktar_ui_base.toggle(mut v, key, row.label, value, p, move msg, state)
+        },
+        .Button | .Primary | .Danger => {
+            let spec = raktar_ui_base.Button { disabled: !row.enabled, fill: true }
+            if row.kind is .Primary { spec.kind = .Primary }
+            if row.kind is .Danger { spec.kind = .Danger }
+            raktar_ui_base.button(mut v, key, row.label, p, move msg, spec)
+        },
+        .Heading => label(mut v, key, row.label, p.text, .Heading),
+        .Text(tone) => label(mut v, key, row.label, p.ink(tone)),
+        .Field(field) => draw_field(mut v, s, row, field, p, send),
+    }
+}
+
+priv fn draw_rows<Msg>(mut v: ui.View<Msg>, s: Settings, rows: Vec<Row>, p: raktar_ui_base.Palette,
+    metrics: raktar_ui_base.ScrollMetrics, title: str, rail: bool, send: |move SettingsEvent| -> Msg from {}) {
+    let area = v.scope_id().child("list")
+    let inset = if rail { SMALL } else { GAP }
+    let box = ui.Box { gap: GAP, pad: ui.Insets.all(inset) }
+    if rail { box.align = .Center }
+    raktar_ui_base.scrollable(mut v, "list", title, metrics, p, |r| send(.Scroll(r)),
+        |mut v| {
+            v.col("items", box) { mut v =>
+                for row in rows {
+                    draw_control(mut v, s, row, p, send)
+                    if tab_stop(row) && !(row.kind is .Field(_)) {
+                        raktar_ui_base.scroll_keys(mut v, area, |r| send(.Scroll(r)))
+                    }
+                }
+            }
+        })
+}

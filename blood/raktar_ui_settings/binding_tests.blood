@@ -1,0 +1,219 @@
+namespace raktar_ui_settings
+
+priv fn bindings(mut app: Fixture, mut scene: ui.Scene<SettingsEvent>) {
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "keyboard")
+    assert app.screen.modal.page == .KeyboardBindings
+}
+
+priv fn chord(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, ch: u32) {
+    activate(mut scene, mut app, "binding-0")
+    press(mut scene, mut app, .Char { ch }, ui.Mods { ctrl: true })
+}
+
+priv fn choose(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    activate(mut scene, mut app, "environment")
+    activate(mut scene, mut app, key)
+}
+
+test "the keyboard page edits only the two new thread defaults" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    assert speaks(scene, app, "binding-0", "New thread")
+    assert speaks(scene, app, "binding-1", "New thread")
+    assert scene.rect_of(id_of(app, "binding-2")) is .None
+    assert scene.rect_of(id_of(app, "save-binding")) is .None
+    assert scene.rect_of(id_of(app, "environment")) is .None
+}
+
+test "modifier keys keep recording and unmodified Escape cancels the recording alone" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    let original = scene.a11y.speak(id_of(app, "binding-0"))
+    click(mut scene, mut app, "binding-0")
+    assert app.screen.recording()
+    dispatch(mut app, .Capture("Shift"))
+    assert app.screen.recording()
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && !app.screen.recording()
+    assert scene.a11y.speak(id_of(app, "binding-0")) == original
+    assert scene.rect_of(id_of(app, "save-binding")) is .None
+}
+
+test "a conflict names the active action and permits a save with the original condition" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'b')
+    assert !app.screen.recording() && speaks(scene, app, "conflict", "sidebar")
+    assert !app.screen.take_sidebar_toggle() && app.sent.is_empty()
+    click(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 1
+    let .Dispatch(command) = app.sent[0].intent else {
+        assert false
+        return
+    }
+    assert command.environment_id == "local"
+    let .SaveKeyboardBinding { rule, replaces: .Some(old) } = command.body else {
+        assert false
+        return
+    }
+    assert old.action == "new_thread" && rule.action == old.action
+    assert rule.condition == old.condition && old.condition is .Some(_)
+    assert raktar_view.parse_chord(rule.chord, .Linux) is .Some(c) && c.control && c.key == "b"
+}
+
+test "invalid and empty chords cannot issue a save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    for bad in ["", "a+b", "x".repeat(65)] {
+        activate(mut scene, mut app, "binding-0")
+        dispatch(mut app, .Capture(bad.clone()))
+        redraw(mut scene, mut app)
+        assert speaks(scene, app, "save-binding", "dimmed")
+        deliver(mut scene, mut app, .Activate { id: id_of(app, "save-binding") })
+        assert app.sent.is_empty()
+    }
+}
+
+test "a refused binding save restores the old chord and reports the cause once" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    let original = scene.a11y.speak(id_of(app, "binding-0"))
+    chord(mut scene, mut app, 'j')
+    click(mut scene, mut app, "save-binding")
+    finish(mut scene, mut app, 0, .Failed("The list is full."))
+    assert scene.a11y.speak(id_of(app, "binding-0")) == original
+    assert app.screen.notices()[0].message.contains("list is full")
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.a11y.speak(id_of(app, "binding-0")) == original
+}
+
+test "a successful edit preserves the other default and reset chooses the missing default" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    let second = scene.a11y.speak(id_of(app, "binding-1"))
+    chord(mut scene, mut app, 'j')
+    click(mut scene, mut app, "save-binding")
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.a11y.speak(id_of(app, "binding-1")) == second
+    click(mut scene, mut app, "reset-0")
+    assert app.sent.len() == 2
+    let .Dispatch(command) = app.sent[1].intent else {
+        assert false
+        return
+    }
+    let .ResetKeyboardBinding { rule, replaces } = command.body else {
+        assert false
+        return
+    }
+    assert raktar_view.parse_chord(rule.chord, .Linux) is .Some(old) && old.key == "n"
+    assert raktar_view.parse_chord(replaces.chord, .Linux) is .Some(edit) && edit.key == "j"
+}
+
+test "closing the screen discards an unsaved binding" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    let original = scene.a11y.speak(id_of(app, "binding-0"))
+    chord(mut scene, mut app, 'j')
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+    app.screen.open(opener(), composer())
+    bindings(mut app, mut scene)
+    assert scene.a11y.speak(id_of(app, "binding-0")) == original
+}
+
+test "all connected targets need write access and a single target can still save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let other = server("second")
+    other.catalog.environment.scopes = .Some(["state-read"])
+    app.screen.observe([server(), other])
+    bindings(mut app, mut scene)
+    assert speaks(scene, app, "environment", "All")
+    assert speaks(scene, app, "binding-0", "dimmed")
+    assert speaks(scene, app, "read-only", "cannot change")
+    choose(mut scene, mut app, "target-local")
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 1 && app.sent[0].intent is .Dispatch(c) && c.environment_id == "local"
+}
+
+test "all environments includes each connected server once and skips an offline server" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let offline = server("away")
+    offline.catalog.environment.connection = .Off
+    app.screen.observe([server(), server("second"), offline])
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'k')
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 2
+    assert app.sent[0].intent is .Dispatch(a) && a.environment_id == "local"
+    assert app.sent[1].intent is .Dispatch(b) && b.environment_id == "second"
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Failed("Server busy."))
+    assert app.screen.notices()[0].message.contains("Server busy")
+    assert speaks(scene, app, "binding-0", "k")
+}
+
+test "conflicts follow the selected target and disappear after a switch" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let other = server("second")
+    for binding in mut other.bindings {
+        if binding.rule.action == "sidebar_show_hide" { binding.rule.chord = "ctrl+j" }
+    }
+    app.screen.observe([server(), other])
+    bindings(mut app, mut scene)
+    choose(mut scene, mut app, "target-second")
+    chord(mut scene, mut app, 'j')
+    assert speaks(scene, app, "conflict", "sidebar")
+    choose(mut scene, mut app, "target-local")
+    assert scene.rect_of(id_of(app, "save-binding")) is .None
+    chord(mut scene, mut app, 'j')
+    assert scene.rect_of(id_of(app, "conflict")) is .None
+    click(mut scene, mut app, "providers")
+    assert speaks(scene, app, "environment", "Machine local")
+}
+
+test "a held Save cannot change the new set of destinations" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'j')
+    let (x, y) = center(scene, id_of(app, "save-binding"))
+    deliver(mut scene, mut app, .Down { x, y })
+    app.screen.observe([server(), server("second")])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+}
+
+test "the environment menu takes Escape before settings" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    bindings(mut app, mut scene)
+    activate(mut scene, mut app, "environment")
+    assert scene.control(id_of(app, "target-all")) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && scene.focused() == id_of(app, "environment")
+}

@@ -1,0 +1,194 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum Field { Search, DisplayName, Executable, Argument(u64), Name(u64), Value(u64) }
+
+@derive(Copy)
+priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, RemoveVariable(u64), Sensitive(u64) }
+
+priv struct ProviderForm {
+    target: str = "",
+    name: str = "",
+    executable: str = "",
+    enabled: bool = false,
+    lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    editing: Option<Field> = .None,
+    before: str = "",
+    text: ui.TextField = ui.TextField {},
+    pristine: Option<u64> = .None,
+}
+
+priv fn load_agent(mut s: Settings) {
+    let .Some(i) = selected_server(s) else { return }
+    let server = s.servers[i]
+    if !connected(server) { return }
+    let agent = server.agent
+    s.form = ProviderForm { target: server_id(server), enabled: agent.enabled,
+        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+}
+
+priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {
+    let result = raktar_view.ProviderLists { arguments: lists.arguments.clone() }
+    for item in lists.variables {
+        let value = item.clone()
+        if item.sensitive || item.redacted {
+            value.sensitive = true
+            value.redacted = item.redacted || !item.value.is_empty()
+            value.value = ""
+        }
+        result.variables.push(move value)
+    }
+    result
+}
+
+pub fn Settings.variable_sensitive(s: Settings, i: u64) -> bool {
+    i < s.form.lists.variables.len() && s.form.lists.variables[i].sensitive
+}
+
+priv fn ProviderForm.field_value(form: ProviderForm, field: Field) -> str {
+    match field {
+        .DisplayName => form.name.clone(),
+        .Executable => form.executable.clone(),
+        .Argument(i) => form.lists.arguments[i].clone(),
+        .Name(i) => form.lists.variables[i].name.clone(),
+        .Value(i) => form.lists.variables[i].value.clone(),
+        .Search => "",
+    }
+}
+
+priv fn display_field(s: Settings, field: Field) -> ui.TextField {
+    if field == .Search { return s.search.clone() }
+    if field is .Value(i) && s.variable_sensitive(i) {
+        let item = s.form.lists.variables[i]
+        let mask = if item.redacted || !item.value.is_empty() { "••••••" } else { "" }
+        let display = ui.TextField { value: mask.clone() }
+        if s.form.editing == .Some(field) {
+            display.rev = s.form.text.rev
+            if !s.form.text.selection.empty() { display.select_all() }
+            else { display.select(mask.len(), mask.len()) }
+        }
+        return display
+    }
+    if s.form.editing == .Some(field) { return s.form.text.clone() }
+    ui.TextField { value: s.form.field_value(field) }
+}
+
+priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
+    match field {
+        .DisplayName => { form.name = text.clone() },
+        .Executable => { form.executable = text.clone() },
+        .Argument(i) => { form.lists.arguments[i] = text.clone() },
+        .Name(i) => {
+            form.lists.variables[i].name = text.clone()
+            if form.pristine == .Some(i) { form.pristine = .None }
+        },
+        .Value(i) => {
+            let item = form.lists.variables[i]
+            if item.redacted && text.is_empty() { return }
+            form.lists.variables[i] = item.replace_value(text)
+            if form.pristine == .Some(i) { form.pristine = .None }
+        },
+        .Search => {},
+    }
+}
+
+priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {
+    let .Some(row) = active_row(s, key) else { return }
+    let .Field(field) = row.kind else { return }
+    if field == .Search {
+        let _ = s.search.apply_change(change)
+        if s.modal.query != s.search.value {
+            s.modal.query = s.search.value.clone()
+            s.revision += 1
+        }
+        return
+    }
+    if s.form.editing != .Some(field) {
+        save_field(mut s, mut out)
+        s.form.before = s.form.field_value(field)
+        s.form.text = ui.TextField { value: s.form.before.clone() }
+        s.form.editing = .Some(field)
+    }
+    let input = change.clone()
+    // A fixed mask has no byte offsets in common with the private edit buffer.
+    if field is .Value(i) && s.variable_sensitive(i) {
+        let end = s.form.text.value.len()
+        let start = if input.selection.empty() { end } else { 0u64 }
+        input.selection = .{ anchor: start, caret: end }
+    }
+    if s.form.text.apply_change(input) is .Pass { return }
+    let text = s.form.text.value.clone()
+    if text != s.form.field_value(field) { s.form.apply_value(field, text) }
+}
+
+priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
+    let .Some(field) = s.form.editing else { return }
+    if !s.form.text.marked_line.is_empty() { return }
+    let changed = s.form.before != s.form.field_value(field)
+    s.form.editing = .None
+    s.form.text = ui.TextField {}
+    s.form.before = ""
+    if !changed { return }
+    match field {
+        .DisplayName => write_agent(mut s, mut out, .DisplayName(s.form.name.clone())),
+        .Executable => write_agent(mut s, mut out, .Executable(s.form.executable.clone())),
+        .Argument(_) => write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone())),
+        .Name(_) | .Value(_) => write_variables(mut s, mut out),
+        .Search => {},
+    }
+}
+
+priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) {
+    let .Some(i) = selected_server(s) else { return }
+    if !can_edit(s, s.servers[i]) || server_id(s.servers[i]) != s.form.target { return }
+    s.revision += 1
+    match action {
+        .Switch => {
+            s.form.enabled = !s.form.enabled
+            write_agent(mut s, mut out, .Enabled(s.form.enabled))
+        },
+        .AddArgument => {
+            let index = s.form.lists.arguments.len()
+            s.form.lists.arguments.push("")
+            write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone()))
+            s.request_focus("arg-$index")
+        },
+        .RemoveArgument(index) => {
+            if take_at(mut s.form.lists.arguments, index) is .None { return }
+            write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone()))
+        },
+        .AddVariable => s.add_variable(),
+        .RemoveVariable(index) => s.remove_variable(mut out, index),
+        .Sensitive(index) => s.toggle_variable(mut out, index),
+    }
+}
+
+priv fn Settings.add_variable(mut s: Settings) {
+    let index = s.form.lists.variables.len()
+    if s.form.pristine is .Some(blank) {
+        s.request_focus("name-$blank")
+        return
+    }
+    s.form.pristine = .Some(index)
+    s.form.lists.variables.push(raktar_view.VariableField {})
+    s.request_focus("name-$index")
+}
+
+priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
+    if take_at(mut s.form.lists.variables, index) is .None { return }
+    if s.form.pristine == .Some(index) {
+        s.form.pristine = .None
+        return
+    }
+    if s.form.pristine is .Some(blank) && index < blank { s.form.pristine = .Some(blank - 1) }
+    write_variables(mut s, mut out)
+}
+
+priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
+    if index >= s.form.lists.variables.len() { return }
+    let variable = s.form.lists.variables[index].clone()
+    if !variable.can_relabel() { return }
+    if s.form.pristine == .Some(index) { s.form.pristine = .None }
+    s.form.lists.variables[index].sensitive = !variable.sensitive
+    write_variables(mut s, mut out)
+}

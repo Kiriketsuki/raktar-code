@@ -1,0 +1,270 @@
+namespace raktar_ui_settings
+
+priv fn providers(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "providers")
+    assert app.screen.modal.page == .Providers
+}
+
+priv fn running_thread(id: str, agent: str) -> raktar_view.CatalogThread {
+    raktar_view.CatalogThread {
+        record: .{ thread_id: id.clone(), project_id: "p", title: "Title", status: .Running,
+            provider_id: agent.clone(), model: "model", permission_mode: .AskFirst, work_style: .NormalWork,
+            created_at: 1, updated_at: 1 },
+        in_flight_provider: .Some(agent.clone()), run_started: .Some(1),
+    }
+}
+
+priv fn provider_config(app: Fixture, index: u64) -> raktar_view.ServerCommand {
+    if app.sent[index].intent is .Dispatch(command) {
+        assert command.body is .SaveProviderConfig { .. }
+        return command.clone()
+    }
+    assert false
+    raktar_view.ServerCommand { environment_id: "", body: .ResetServerSettings }
+}
+
+test "the provider page shows the live record without a model picker" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.record = .Some(.{ provider_id: "acp", name: "Local tool", status: .Ready,
+        message: "Check complete.", sign_in: .Authenticated })
+    local.agent.version = "3.4"
+    local.agent.checked_at = .Some(1_000)
+    app.screen.now = 13_000
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "status", "Ready") && speaks(scene, app, "agent-name", "Local tool")
+    assert speaks(scene, app, "message", "Check complete") && speaks(scene, app, "version", "3.4")
+    assert speaks(scene, app, "sign-in", "Signed in") && speaks(scene, app, "check", "12 s")
+    assert scene.rect_of(id_of(app, "runs")) is .None
+    assert scene.rect_of(id_of(app, "models")) is .None
+}
+
+test "the run note counts the local agent in the selected catalog only" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let local = server()
+    local.catalog.threads = [running_thread("one", "acp"), running_thread("two", "acp"), running_thread("x", "other")]
+    app.screen.observe([local, server("second")])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "runs", "2 runs") && speaks(scene, app, "runs", "display name")
+    choose(mut scene, mut app, "target-second")
+    assert scene.rect_of(id_of(app, "runs")) is .None
+    assert app.sent.is_empty()
+}
+
+test "a check can start only once and focus returns after the reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "check")
+    let old = scene.focused()
+    press(mut scene, mut app, .Enter)
+    assert speaks(scene, app, "check", "Checking") && speaks(scene, app, "check", "dimmed")
+    assert scene.control(scene.focused()) is .Some(_) && scene.focused() != old
+    deliver(mut scene, mut app, .Activate { id: old })
+    assert app.sent.len() == 1
+    assert app.sent[0].intent is .Dispatch(c) && c.body is .RequestProviderCheck { provider_id: .Some("acp") }
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.focused() == id_of(app, "check")
+}
+
+test "focus chosen during a check wins over automatic restoration" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "check")
+    focus(mut scene, mut app, "executable")
+    finish(mut scene, mut app, 0, .Failed("Check unavailable."))
+    assert scene.focused() == id_of(app, "executable")
+    assert app.screen.notices().len() == 1
+}
+
+test "a session with state read alone can inspect the form but cannot save or check" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.environment.scopes = .Some(["state-read"])
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "read-only", "cannot change")
+    for key in ["enabled", "check", "display-name", "executable", "add-argument", "add-variable"] {
+        assert speaks(scene, app, key, "dimmed")
+        let id = id_of(app, key)
+        deliver(mut scene, mut app, .Activate { id })
+    }
+    assert app.sent.is_empty()
+}
+
+test "check and configure scopes are independent" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.environment.scopes = .Some(["state-read", "state-operate"])
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "enabled", "dimmed")
+    click(mut scene, mut app, "check")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    local.catalog.environment.scopes = .Some(["state-read", "providers-configure"])
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "check", "dimmed")
+    click(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+}
+
+test "offline and missing state read replace both server pages without blocking device changes" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let other = server("second")
+    other.catalog.environment.scopes = .Some(["providers-configure", "state-operate"])
+    app.screen.observe([server(), other])
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "environment")
+    assert speaks(scene, app, "target-second", "offline")
+    assert scene.rect_of(id_of(app, "target-all")) is .None
+    activate(mut scene, mut app, "target-second")
+    assert speaks(scene, app, "offline", "Machine second")
+    assert scene.rect_of(id_of(app, "check")) is .None
+    click(mut scene, mut app, "keyboard")
+    assert speaks(scene, app, "offline", "Reconnect")
+    click(mut scene, mut app, "basic")
+    assert scene.rect_of(id_of(app, "environment")) is .None
+    click(mut scene, mut app, "time-12")
+    assert app.sent.len() == 1 && app.sent[0].intent is .Persist(_)
+}
+
+test "a provider deep link and a menu selection have one shared environment per opening" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([server(), server("second")])
+    app.screen.open(opener(), composer(), .Some("second"))
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "environment", "Machine second")
+    click(mut scene, mut app, "enabled")
+    assert provider_config(app, 0).environment_id == "second"
+    click(mut scene, mut app, "keyboard")
+    assert speaks(scene, app, "environment", "Machine second")
+    click(mut scene, mut app, "close")
+    app.screen.open(opener(), composer())
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "environment", "Machine local")
+}
+
+test "Enter and blur save changed text once and leave unchanged fields alone" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "new-agent")
+    assert app.sent.is_empty()
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "new-agent"
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    edit(mut scene, mut app, "display-name", "My agent")
+    press(mut scene, mut app, .Tab)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.display_name == .Some("My agent")
+    finish(mut scene, mut app, 1, .Failed("Name refused."))
+    assert !speaks(scene, app, "display-name", "My agent")
+    assert app.screen.notices()[0].message.contains("Name refused")
+}
+
+test "Escape submits the edited executable before close and a later refusal survives the modal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "bad-agent")
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 2
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "bad-agent"
+    assert app.sent[1].intent == .CloseSettings
+    finish(mut scene, mut app, 0, .Failed("Path refused."))
+    assert app.screen.notices()[0].message.contains("Path refused")
+    assert scene.rect_of(panel_id(root())) is .None
+    app.screen.open(opener(), composer(), .Some("local"))
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "executable", "agent") && !speaks(scene, app, "executable", "bad-agent")
+}
+
+test "arguments keep launch order and each add or remove saves immediately" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.arguments == [""]
+    finish(mut scene, mut app, 0, .Saved)
+    edit(mut scene, mut app, "arg-0", "--first")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "add-argument")
+    finish(mut scene, mut app, 2, .Saved)
+    edit(mut scene, mut app, "arg-1", "--next")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.arguments == ["--first", "--next"]
+    finish(mut scene, mut app, 3, .Saved)
+    activate(mut scene, mut app, "remove-arg-0")
+    assert provider_config(app, 4).body is .SaveProviderConfig { config } && config.arguments == ["--next"]
+}
+
+test "two refused lists keep independent notes and leave stored data intact on return" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    local.agent.lists.variables = [.{ name: "REGION", sensitive: false, value: "east" }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "new")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Argument refused."))
+    assert speaks(scene, app, "arg-0", "new") && speaks(scene, app, "argument-error", "Argument refused")
+    edit(mut scene, mut app, "value-0", "west")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 1, .Failed("Variable refused."))
+    assert speaks(scene, app, "value-0", "west") && speaks(scene, app, "variable-error", "Variable refused")
+    edit(mut scene, mut app, "value-0", "north")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 2, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None && speaks(scene, app, "argument-error", "refused")
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "providers")
+    assert speaks(scene, app, "arg-0", "old") && speaks(scene, app, "value-0", "north")
+    assert scene.rect_of(id_of(app, "argument-error")) is .None
+}
+
+test "a held remove action does not follow a replacement at the same position" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old", "next"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "remove-arg-0")
+    let (x, y) = center(scene, id_of(app, "remove-arg-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    local.agent.lists.arguments = ["next"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty() && scene.control(scene.focused()) is .Some(_)
+    activate(mut scene, mut app, "remove-arg-0")
+    assert app.sent.len() == 1
+}

@@ -1,0 +1,126 @@
+namespace raktar_ui_settings
+
+priv struct Pointer {
+    down: bool = false,
+    outside: bool = false,
+    revision: u64 = 0,
+    suppress: bool = false,
+}
+
+priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.right() && y < rect.bottom()
+}
+
+priv fn Settings.outside<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
+    if y < WINDOW_STRIP || !s.modal.open { return false }
+    let .Some(panel) = scene.rect_of(panel_id(root)) else { return false }
+    if contains_point(panel, x, y) { return false }
+    for notice in s.notices() {
+        if scene.rect_of(notice_area(root).child(notice.id)) is .Some(rect) && contains_point(rect, x, y) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn key_name(key: ui.KeyIn) -> str {
+    match key {
+        .Char { ch } if ch > 0 && ch <= 0x10FFFF && !(ch >= 0xD800 && ch <= 0xDFFF) => std.text.from_scalar(ch),
+        .Escape => "Escape",
+        .Enter => "Enter",
+        .Tab => "Tab",
+        .Space => "Space",
+        .Delete => "Delete",
+        .Backspace => "Backspace",
+        .Insert => "Insert",
+        .Home => "Home",
+        .End => "End",
+        .PageUp => "PageUp",
+        .PageDown => "PageDown",
+        .Left => "Left",
+        .Right => "Right",
+        .Up => "Up",
+        .Down => "Down",
+        .F { n } => "F$n",
+        _ => "",
+    }
+}
+
+priv fn Settings.native_chord(s: Settings, key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name = key_name(key)
+    if name.is_empty() { return "" }
+    let ctrl = if mods.ctrl || (mods.cmd && s.platform != .Mac) { "ctrl+" } else { "" }
+    let command = if mods.cmd && s.platform == .Mac { "cmd+" } else { "" }
+    let alt = if mods.opt { "alt+" } else { "" }
+    let shift = if mods.shift { "shift+" } else { "" }
+    "$ctrl$command$alt$shift$name"
+}
+
+priv fn Settings.key_event(s: Settings, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<SettingsEvent> {
+    if repeat && (key == .Escape || s.recording()) { return .Some(.Ignore) }
+    if !s.search.marked_line.is_empty() || !s.form.text.marked_line.is_empty() { return .None }
+    if !s.confirming() && s.recording() {
+        let chord = s.native_chord(key, mods)
+        if chord.is_empty() { return .Some(.Ignore) }
+        return .Some(.Capture(move chord))
+    }
+    if key == .Escape && (mods == ui.Mods {}) { return .Some(.Escape) }
+    if key == .Tab && !mods.ctrl && !mods.cmd && !mods.opt { return .Some(.Tab(mods.shift)) }
+    if s.confirming() { return .None }
+    let primary = mods.cmd || (mods.ctrl && s.platform != .Mac)
+    let symbol = if key is .Char { ch } { ch } else { 0u32 }
+    if primary && !mods.shift && !mods.opt {
+        if symbol == 'b' && !repeat { return .Some(.Sidebar) }
+        if symbol == 'f' { return .Some(.Find) }
+        if symbol == 'n' || symbol == 'w' { return .Some(.Ignore) }
+    }
+    if primary && mods.opt && symbol == 'b' { return .Some(.Ignore) }
+    if primary && mods.shift && symbol == 'o' { return .Some(.Ignore) }
+    .None
+}
+
+priv fn Settings.composition<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input) -> bool {
+    if input is .Preedit { text, .. } {
+        s.composing = if text.is_empty() { ui.Id.none() } else { scene.focused() }
+        for i in 0..s.form.lists.variables.len() {
+            if s.variable_sensitive(i) && scene.focused() == control_id(s, root, "value-$i") { return true }
+        }
+    }
+    if input is .Cancel | .Commit { .. } || scene.focused() != s.composing { s.composing = ui.Id.none() }
+    if s.composing.is_none() { return false }
+    if input is .Key { key: .Escape, .. } {
+        s.composing = ui.Id.none()
+        return true
+    }
+    input is .Key { key: .Enter, .. }
+}
+
+// The curtain owns no node in the focus order. Pair its two pointer edges before scene dispatch.
+pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input,
+    repeat: bool = false) -> Option<SettingsEvent> {
+    s.pointer.suppress = false
+    if input is .Cancel { s.pointer = Pointer {} }
+    if !s.blocks_background() { return .None }
+    if s.composition(scene, root, input) { return .Some(.Ignore) }
+    if input is .Key { key, mods } { return s.key_event(key, mods, repeat) }
+    if input is .Commit { text, .. } && s.recording() && !s.confirming() {
+        return .Some(.Capture(text.clone()))
+    }
+    if input is .Down { x, y } {
+        let outside = s.outside(scene, root, x, y)
+        s.pointer = Pointer { down: true, outside, revision: s.revision }
+        if outside { return .Some(.Ignore) }
+    }
+    if input is .Up { x, y } && s.pointer.down {
+        let held = s.pointer
+        s.pointer = Pointer { suppress: held.revision != s.revision }
+        if held.outside {
+            if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {
+                if s.choosing || s.modal.search_overlay { return .Some(.Escape) }
+                return .Some(.Close)
+            }
+            return .Some(.Ignore)
+        }
+    }
+    .None
+}

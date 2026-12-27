@@ -1,0 +1,154 @@
+namespace raktar_ui_settings
+
+@derive(Eq)
+pub struct Agent {
+    pub provider_id: str,
+    pub enabled: bool = true,
+    pub display_name: str = "",
+    pub executable: str = "",
+    pub lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    pub record: Option<raktar_view.ProviderOption> = .None,
+    pub version: str = "",
+    pub checking: bool = false,
+    pub checked_at: Option<i64> = .None,
+}
+
+@derive(Eq)
+pub struct Server {
+    pub catalog: raktar_view.Catalog,
+    pub agent: Agent,
+    pub bindings: Vec<raktar_view.ShortcutEdit> = default_rules(),
+    pub binding_problems: Vec<str> = [],
+    pub rejected: bool = false,
+}
+
+pub fn default_rules() -> Vec<raktar_view.ShortcutEdit> {
+    let rows: Vec<raktar_view.ShortcutEdit> = []
+    for rule in raktar_view.default_bindings() { rows.push(raktar_view.ShortcutEdit.begin(rule)) }
+    rows
+}
+
+priv fn server_id(server: Server) -> str { server.catalog.environment.environment_id.clone() }
+
+priv fn connected(server: Server) -> bool {
+    let machine = server.catalog.environment
+    machine.connection == .Connected && machine.has_scope(raktar_view.STATE_READ)
+}
+
+priv fn Server.cleaned(server: Server) -> Server {
+    let copy = server.clone()
+    if !connected(server) { copy.catalog.environment.connection = .Off }
+    copy.agent.lists = stored_lists(server.agent.lists)
+    for i in 0..copy.bindings.len() {
+        copy.bindings[i] = raktar_view.ShortcutEdit.begin(server.bindings[i].rule)
+    }
+    copy
+}
+
+priv fn index_of(s: Settings, target: str) -> Option<u64> {
+    for i in 0..s.servers.len() {
+        if server_id(s.servers[i]) == target { return .Some(i) }
+    }
+    .None
+}
+
+priv fn local_id(s: Settings) -> str {
+    for server in s.servers {
+        if server.catalog.environment.local { return server_id(server) }
+    }
+    ""
+}
+
+priv fn machines(s: Settings) -> Vec<raktar_view.Environment> {
+    let result: Vec<raktar_view.Environment> = []
+    for server in s.servers { result.push(server.catalog.environment.clone()) }
+    result
+}
+
+priv fn current_target(s: Settings) -> raktar_view.SettingsTarget {
+    if !s.remote { return .One(local_id(s)) }
+    s.modal.target(s.modal.page, local_id(s))
+}
+
+priv fn binding_targets(s: Settings) -> raktar_view.BindingTargets {
+    raktar_view.binding_targets(current_target(s), machines(s))
+}
+
+priv fn selected_server(s: Settings) -> Option<u64> {
+    if current_target(s) is .One(id) { return index_of(s, id) }
+    index_of(s, binding_targets(s).display?)
+}
+
+priv fn server_page(s: Settings) -> bool {
+    s.modal.page is .Providers | .KeyboardBindings
+}
+
+priv fn can_edit(s: Settings, server: Server) -> bool {
+    if !connected(server) || server.agent.provider_id.is_empty() { return false }
+    if s.modal.page != .Providers || current_target(s) != .One(server_id(server)) { return false }
+    raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking).edit
+}
+
+priv fn check_pending(s: Settings, server: Server) -> bool {
+    for call in s.pending {
+        if call.kind is .Check && call.target == server_id(server) { return true }
+    }
+    server.agent.checking
+}
+
+priv fn can_check(s: Settings, server: Server) -> bool {
+    if !connected(server) || server.agent.provider_id.is_empty() || check_pending(s, server) { return false }
+    raktar_view.provider_controls(server.catalog, server.agent.provider_id, false).check
+}
+
+priv fn check_agent(mut s: Settings, mut out: Vec<Request>) {
+    let .Some(i) = selected_server(s) else { return }
+    let server = s.servers[i]
+    if s.modal.page != .Providers || !can_check(s, server) { return }
+    let call = raktar_view.ServerCommand {
+        environment_id: server_id(server), body: .RequestProviderCheck { provider_id: .Some(server.agent.provider_id.clone()) },
+    }
+    if call.intent(server.catalog.environment) is .Some(intent) {
+        issue_request(mut s, mut out, call.environment_id, .Check, move intent)
+        s.revision += 1
+    }
+}
+
+priv fn clean_servers(incoming: Vec<Server>) -> Vec<Server> {
+    let seen: Vec<str> = []
+    let result: Vec<Server> = []
+    let local = false
+    for server in incoming {
+        let id = server_id(server)
+        if id.is_empty() || seen.contains(id) || (local && server.catalog.environment.local) { continue }
+        local = local || server.catalog.environment.local
+        seen.push(id.clone())
+        result.push(server.cleaned())
+    }
+    result
+}
+
+pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
+    let next = clean_servers(incoming)
+    if next == s.servers { return }
+    let before = binding_targets(s)
+    let editing = selected_server(s)
+    let previous = s.servers.clone()
+    s.servers = move next
+    s.revision += 1
+    observe_problems(mut s)
+    if !s.modal.open || !server_page(s) { return }
+    let current = selected_server(s)
+    if editing is .Some(old) && current is .Some(now) && server_id(previous[old]) == server_id(s.servers[now]) {
+        let server = s.servers[now]
+        if s.modal.page == .KeyboardBindings {
+            if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
+        } else if connected(server) && can_edit(s, server) &&
+            previous[old].agent.provider_id == server.agent.provider_id {
+            if previous[old].agent.lists == server.agent.lists && previous[old].agent.enabled == server.agent.enabled &&
+                previous[old].agent.display_name == server.agent.display_name &&
+                previous[old].agent.executable == server.agent.executable { return }
+        }
+    }
+    new_visit(mut s)
+}

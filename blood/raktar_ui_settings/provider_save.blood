@@ -1,0 +1,116 @@
+namespace raktar_ui_settings
+
+// A pending write keeps the public projection only. The submitted request owns the replacement value.
+priv enum ProviderWrite {
+    Enabled(bool),
+    DisplayName(str),
+    Executable(str),
+    Arguments(Vec<str>),
+    Variables { fields: Vec<raktar_view.VariableField>, private_value: bool },
+}
+
+priv fn Agent.patch(mut agent: Agent, write: ProviderWrite) {
+    match write {
+        .Enabled(value) => { agent.enabled = value },
+        .DisplayName(text) => { agent.display_name = text.clone() },
+        .Executable(text) => { agent.executable = text.clone() },
+        .Arguments(items) => { agent.lists.arguments = items.clone() },
+        .Variables { fields, .. } => { agent.lists.variables = fields.clone() },
+    }
+}
+
+priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
+    let lists = raktar_view.ProviderLists {}
+    for i in 0..form.lists.variables.len() {
+        if form.pristine != .Some(i) { lists.variables.push(form.lists.variables[i].clone()) }
+    }
+    lists
+}
+
+priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
+    let lists = submitted_variables(s.form)
+    if !lists.invalid_names().is_empty() { return }
+    let private_value = false
+    for item in lists.variables {
+        if item.sensitive && !item.redacted && !item.value.is_empty() { private_value = true }
+    }
+    let clean = stored_lists(lists)
+    write_agent(mut s, mut out, .Variables { fields: clean.variables.clone(), private_value })
+}
+
+priv fn write_agent(mut s: Settings, mut out: Vec<Request>, move write: ProviderWrite) {
+    let .Some(i) = selected_server(s) else { return }
+    let server = s.servers[i]
+    if !can_edit(s, server) || s.form.target != server_id(server) { return }
+    let agent = server.agent.clone()
+    // A save carries the whole configuration. Never include a refused edit from another list.
+    for call in s.pending {
+        if call.target == s.form.target && call.kind is .Provider(change) { agent.patch(change) }
+    }
+    agent.patch(write)
+    if write is .Variables { .. } { agent.lists.variables = submitted_variables(s.form).variables.clone() }
+    let .Some(variables) = agent.lists.inputs() else {
+        show_error(mut s, "Check the environment variable names.")
+        return
+    }
+    let name: Option<str> = if agent.display_name.is_empty() { .None } else { .Some(agent.display_name.clone()) }
+    let command = raktar_view.ServerCommand {
+        environment_id: server_id(server),
+        body: .SaveProviderConfig { config: .{
+            provider_id: agent.provider_id.clone(), enabled: agent.enabled, display_name: move name,
+            executable: agent.executable.clone(), arguments: agent.lists.arguments.clone(), variables: move variables,
+        } },
+    }
+    if command.intent(server.catalog.environment) is .Some(intent) {
+        issue_request(mut s, mut out, command.environment_id, .Provider(move write), move intent)
+    } else {
+        show_error(mut s, "This connection cannot change the local agent.")
+    }
+}
+
+priv fn provider_error(write: ProviderWrite, reason: str) -> str {
+    if write is .Variables { private_value: true, .. } {
+        return "The server refused the sensitive variable change."
+    }
+    if reason.is_empty() { return "The server did not save the local agent settings." }
+    reason.clone()
+}
+
+priv fn refused(mut form: ProviderForm, stored: Agent, write: ProviderWrite, reason: str) {
+    match write {
+        .Enabled(_) => { form.enabled = stored.enabled },
+        .DisplayName(_) => { form.name = stored.display_name.clone() },
+        .Executable(_) => { form.executable = stored.executable.clone() },
+        .Arguments(_) => { form.lists = form.lists.saved(.Arguments, .Some(reason.clone())) },
+        .Variables { .. } => { form.lists = form.lists.saved(.Variables, .Some(reason.clone())) },
+    }
+}
+
+priv fn accepted(mut form: ProviderForm, write: ProviderWrite) {
+    if write is .Arguments(_) {
+        form.lists = form.lists.saved(.Arguments, .None)
+    } else if write is .Variables { fields, .. } {
+        form.lists = form.lists.saved(.Variables, .None)
+        let submitted = stored_lists(submitted_variables(form))
+        if submitted.variables == fields && form.editing is .None {
+            form.lists.variables = fields.clone()
+            if form.pristine is .Some(_) { form.lists.variables.push(raktar_view.VariableField {}) }
+        }
+    }
+}
+
+priv fn provider_reply(mut s: Settings, target: str, visit: u64, write: ProviderWrite, result: Outcome) {
+    let index = index_of(s, target)
+    let same = s.modal.open && s.modal.page == .Providers && s.form.target == target && s.visit == visit
+    if result is .Failed(reason) {
+        let text = provider_error(write, reason)
+        if write is .Variables { private_value: true, .. } { post_notice(mut s, text, .Danger) }
+        else { show_error(mut s, text) }
+        if same && index is .Some(i) { refused(mut s.form, s.servers[i].agent, write, text) }
+        return
+    }
+    if index is .Some(i) {
+        s.servers[i].agent.patch(write)
+        if same { accepted(mut s.form, write) }
+    }
+}

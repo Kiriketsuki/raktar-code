@@ -1,0 +1,122 @@
+namespace raktar_ui_settings
+
+priv const REJECTION_TEXT: str = "The server rejected the stored settings. The default settings apply."
+priv const REJECTION_ID: str = "rejection"
+
+priv enum Confirmation { None, Restore(raktar_view.Preferences), Reset(str) }
+
+priv struct Question {
+    action: Confirmation = .None,
+    opener: str = "",
+    busy: bool = false,
+}
+
+pub fn Settings.confirming(s: Settings) -> bool { !(s.question.action is .None) }
+
+priv fn can_reset(server: Server) -> bool {
+    let machine = server.catalog.environment
+    server.rejected && machine.local && connected(server) && machine.can_reset_settings() &&
+        machine.has_scope(raktar_view.SETTINGS_UPDATE) && machine.has_scope(raktar_view.PROVIDERS_CONFIGURE)
+}
+
+priv fn reset_allowed(s: Settings, target: str) -> bool {
+    let .Some(i) = index_of(s, target) else { return false }
+    can_reset(s.servers[i])
+}
+
+priv fn ask_confirmation(mut s: Settings, key: str, move action: Confirmation) {
+    if s.confirming() { return }
+    if action is .Reset(id) && !reset_allowed(s, id) { return }
+    if action is .Restore(value) && value.changed().is_empty() { return }
+    s.question = Question { action: move action, opener: key.clone() }
+    s.revision += 1
+    s.request_focus("cancel")
+}
+
+priv fn dismiss_question(mut s: Settings) {
+    if !s.confirming() || s.question.busy { return }
+    let key = s.question.opener.clone()
+    s.question = Question {}
+    s.revision += 1
+    s.request_focus(key)
+    if !s.modal.open { s.focus.returning = true }
+}
+
+priv fn confirm_rows(s: Settings) -> Vec<Row> {
+    let restore = s.question.action is .Restore(_)
+    let detail = if s.question.action is .Restore(value) { restore_detail(value) }
+        else { raktar_view.RESET_SETTINGS_WARNING }
+    let title = if restore { "Restore device defaults" } else { "Reset settings file" }
+    let label = if s.question.busy { "Resetting" } else if restore { "Restore defaults" } else { "Reset settings" }
+    let ready = match s.question.action {
+        .Reset(target) => reset_allowed(s, target),
+        .Restore(value) => value == s.preferences,
+        .None => false,
+    }
+    [heading("question", title), note("detail", detail), button("cancel", "Cancel", .Cancel, !s.question.busy),
+        Row { key: "confirm", label, action: .Confirm, enabled: ready && !s.question.busy, kind: .Danger }]
+}
+
+priv fn confirm_action(mut s: Settings, mut out: Vec<Request>) {
+    if s.question.busy { return }
+    if s.question.action is .Restore(value) {
+        if s.preferences != value { return }
+        dismiss_question(mut s)
+        persist(mut s, mut out, raktar_view.Preferences {}, true)
+        return
+    }
+    let .Reset(target) = s.question.action else { return }
+    if !reset_allowed(s, target) { return }
+    let .Some(i) = index_of(s, target) else { return }
+    let .Some(intent) = s.servers[i].catalog.environment.reset_settings(true) else { return }
+    let id = target.clone()
+    s.question.busy = true
+    s.revision += 1
+    issue_request(mut s, mut out, id, .Reset, move intent)
+}
+
+priv fn reset_reply(mut s: Settings, target: str, result: Outcome) {
+    if !(s.question.action is .Reset(id) && id == target) || !s.question.busy { return }
+    s.question.busy = false
+    if result is .Failed(reason) {
+        show_error(mut s, reason)
+        s.request_focus("cancel")
+        if index_of(s, target) is .Some(i) && connected(s.servers[i]) && !s.servers[i].rejected { dismiss_question(mut s) }
+        return
+    }
+    if index_of(s, target) is .Some(i) { s.servers[i].rejected = false }
+    dismiss_question(mut s)
+    s.clear_rejection()
+    if result is .NoLongerRejected { post_notice(mut s, "The server no longer rejects the settings.", .Info) }
+    else { post_notice(mut s, "The default settings apply. You can save settings again.", .Success) }
+}
+
+priv fn Settings.clear_rejection(mut s: Settings) {
+    s.alerts.rejected = ""
+    s.alerts.queue = s.alerts.queue.close(REJECTION_ID)
+}
+
+priv fn observe_problems(mut s: Settings) {
+    let local = local_id(s)
+    if local != s.alerts.rejected && !s.alerts.rejected.is_empty() && !local.is_empty() {
+        s.clear_rejection()
+        s.dismiss_reset()
+    }
+    let .Some(i) = index_of(s, local) else { return }
+    let server = s.servers[i]
+    if !connected(server) { return }
+    let warning = s.alerts.bindings.observe(server.catalog.environment, server.binding_problems)
+    s.alerts.bindings = warning.state.clone()
+    if warning.message is .Some(text) { post_notice(mut s, text, .Warning) }
+    if !server.rejected {
+        s.clear_rejection()
+        s.dismiss_reset()
+    } else if s.alerts.rejected != local {
+        s.alerts.rejected = local.clone()
+        publish(mut s, raktar_view.Notice { id: REJECTION_ID, message: REJECTION_TEXT, persistent: true }, .Warning)
+    }
+}
+
+priv fn Settings.dismiss_reset(mut s: Settings) {
+    if s.question.action is .Reset(_) && !s.question.busy { dismiss_question(mut s) }
+}

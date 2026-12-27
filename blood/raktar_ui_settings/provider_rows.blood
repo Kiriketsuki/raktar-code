@@ -1,0 +1,104 @@
+namespace raktar_ui_settings
+
+priv const SECOND_MS: i64 = 1_000
+priv const MINUTE_SECONDS: i64 = 60
+
+priv fn Settings.check_title(s: Settings, server: Server) -> str {
+    if check_pending(s, server) { return "Checking the local agent" }
+    let .Some(time) = server.agent.checked_at else { return "Check again" }
+    if time > s.now { return "Check again" }
+    let seconds = s.now.saturating_sub(time) / SECOND_MS
+    if seconds < MINUTE_SECONDS { return "Check again · $seconds s ago" }
+    let minutes = seconds / MINUTE_SECONDS
+    "Check again · $minutes min ago"
+}
+
+priv fn record_rows(mut rows: Vec<Row>, agent: Agent) {
+    let .Some(record) = agent.record else {
+        let name = if agent.display_name.is_empty() { "Local agent" } else { agent.display_name.clone() }
+        rows.push(heading("agent-name", name))
+        let state = if !agent.enabled { "Disabled" } else if agent.checking { "Checking" } else { "No check result" }
+        rows.push(note("status", state))
+        return
+    }
+    let name = if record.name.is_empty() { "Local agent" } else { record.name.clone() }
+    rows.push(heading("agent-name", name))
+    let (status, tone): (str, raktar_ui_base.Tone) = match record.status {
+        .Disabled => ("Disabled", .Neutral),
+        .Ready => ("Ready", .Success),
+        .Error => ("Unavailable", .Danger),
+        .Warning => ("Warning", .Warning),
+    }
+    rows.push(note("status", status, tone))
+    if !record.message.is_empty() { rows.push(note("message", record.message)) }
+    let version = agent.version
+    if !version.is_empty() { rows.push(note("version", "Version $version")) }
+    let sign_in = match record.sign_in {
+        .Unknown => "Sign-in status unknown",
+        .Authenticated => "Signed in",
+        .Unauthenticated => "Sign in required",
+    }
+    rows.push(note("sign-in", sign_in))
+}
+
+priv fn provider_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
+    let edit = can_edit(s, server)
+    let controls = raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking)
+    rows.push(button("check", s.check_title(server), .Check, can_check(s, server)))
+    if server.rejected {
+        rows.push(note("rejection", REJECTION_TEXT, .Warning))
+        if server.catalog.environment.local {
+            rows.push(button("reset-file", "Reset settings file", .Reset, can_reset(server)))
+        }
+    }
+    if !edit { rows.push(note("read-only", "This connection cannot change the local agent.", .Warning)) }
+    record_rows(mut rows, server.agent)
+    let count = controls.affected_runs
+    if count > 0 {
+        let runs = if count == 1 { "1 run" } else { "$count runs" }
+        rows.push(note("runs", "Changes here end $runs. A display name change does not end a run.", .Warning))
+    }
+    rows.push(Row { key: "enabled", label: "Enable local agent", kind: .Toggle(s.form.enabled),
+        action: .Provider(.Switch), enabled: edit })
+    rows.push(field_row("display-name", "Display name", .DisplayName, edit))
+    rows.push(field_row("executable", "Executable", .Executable, edit))
+    argument_rows(s.form, mut rows, edit)
+    variable_rows(s.form, mut rows, edit)
+}
+
+priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
+    rows.push(heading("arguments", "Arguments"))
+    if form.lists.argument_failure is .Some(reason) {
+        rows.push(note("argument-error", "The app could not save the arguments. $reason", .Danger))
+    }
+    for i in 0..form.lists.arguments.len() {
+        let n = i + 1
+        rows.push(field_row("arg-$i", "Argument $n", .Argument(i), edit))
+        rows.push(button("remove-arg-$i", "Remove argument $n", .Provider(.RemoveArgument(i)), edit))
+    }
+    rows.push(button("add-argument", "Add argument", .Provider(.AddArgument), edit))
+}
+
+priv fn variable_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
+    rows.push(heading("variables", "Environment variables"))
+    if form.lists.variable_failure is .Some(reason) {
+        rows.push(note("variable-error", "The app could not save the variables. $reason", .Danger))
+    }
+    let invalid = form.lists.invalid_names()
+    for i in 0..form.lists.variables.len() {
+        let item = form.lists.variables[i]
+        let n = i + 1
+        let relabel = edit && item.can_relabel()
+        rows.push(field_row("name-$i", "Variable $n name", .Name(i), relabel))
+        if form.pristine != .Some(i) && invalid.contains(i) {
+            rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))
+        }
+        let label = if item.redacted { "Stored value · Type a replacement" }
+            else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
+        rows.push(field_row("value-$i", label, .Value(i), edit))
+        rows.push(Row { key: "sensitive-$i", label: "Sensitive", kind: .Toggle(item.sensitive),
+            action: .Provider(.Sensitive(i)), enabled: relabel })
+        rows.push(button("remove-var-$i", "Remove variable $n", .Provider(.RemoveVariable(i)), edit))
+    }
+    rows.push(button("add-variable", "Add variable", .Provider(.AddVariable), edit))
+}

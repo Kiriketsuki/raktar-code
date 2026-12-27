@@ -1,0 +1,142 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum DeviceValue {
+    Language(raktar_view.InterfaceLanguage),
+    Clock(raktar_view.ClockFormat),
+    Appearance(raktar_view.Appearance),
+    Shortcut(raktar_view.SendShortcut),
+}
+
+priv enum Action {
+    None,
+    Close,
+    OpenSearch,
+    Page(raktar_view.SettingsPage),
+    Result(raktar_view.SettingEntry),
+    Change(DeviceValue),
+    Restore,
+    Menu,
+    Choose(raktar_view.SettingsTarget),
+    Record(u64),
+    SaveBinding,
+    DefaultBinding(u64),
+    Check,
+    Provider(FormAction),
+    Reset,
+    Cancel,
+    Confirm,
+}
+
+priv enum Kind {
+    Text(raktar_ui_base.Tone),
+    Heading,
+    Button,
+    Primary,
+    Danger,
+    Choice(bool),
+    Toggle(bool),
+    Icon(str),
+    Field(Field),
+}
+
+priv struct Row {
+    key: str,
+    label: str,
+    kind: Kind = .Button,
+    action: Action = .None,
+    enabled: bool = true,
+}
+
+priv fn tab_stop(row: Row) -> bool {
+    row.enabled && !(row.kind is .Text(_) | .Heading)
+}
+
+priv fn heading(key: str, label: str) -> Row {
+    Row { key: key.clone(), label: label.clone(), kind: .Heading }
+}
+
+priv fn note(key: str, label: str, tone: raktar_ui_base.Tone = .Neutral) -> Row {
+    Row { key: key.clone(), label: label.clone(), kind: .Text(tone) }
+}
+
+priv fn button(key: str, label: str, move action: Action, enabled: bool = true) -> Row {
+    Row { key: key.clone(), label: label.clone(), action: move action, enabled }
+}
+
+priv fn choice(key: str, label: str, selected: bool, move action: Action) -> Row {
+    Row { key: key.clone(), label: label.clone(), kind: .Choice(selected), action: move action }
+}
+
+priv fn value_row(key: str, label: str, selected: bool, value: DeviceValue) -> Row {
+    choice(key, label, selected, .Change(value))
+}
+
+priv fn field_row(key: str, label: str, field: Field, enabled: bool) -> Row {
+    Row { key: key.clone(), label: label.clone(), kind: .Field(field), enabled }
+}
+
+priv fn page_rows(s: Settings) -> Vec<Row> {
+    if s.modal.search_overlay { return results(s) }
+    let rows: Vec<Row> = []
+    match s.modal.page {
+        .Basic => basic_rows(s, mut rows),
+        .Look => appearance_rows(s, mut rows),
+        .Composer => composer_rows(s, mut rows),
+        .KeyboardBindings | .Providers => s.server_rows(mut rows),
+        .Environments | .Access => {},
+    }
+    rows
+}
+
+priv fn Settings.server_rows(s: Settings, mut rows: Vec<Row>) {
+    if s.remote {
+        let targets = raktar_view.settings_environments(s.modal.page, machines(s))
+        let selection = current_target(s)
+        let title = if selection == .AllEnvironments { "All environments" } else { "Choose an environment" }
+        for item in targets {
+            if selection == item.target { title = item.name.clone() }
+        }
+        rows.push(button("environment", "Environment · $title", .Menu))
+        if s.choosing {
+            for item in targets {
+                let key = match item.target { .AllEnvironments => "target-all", .One(id) => "target-$id" }
+                let name = item.name
+                let text = if item.offline { "$name (offline)" } else { name.clone() }
+                rows.push(choice(key, text, selection == item.target, .Choose(item.target.clone())))
+            }
+            return
+        }
+    }
+    let .Some(index) = selected_server(s) else {
+        rows.push(note("offline", "Connect an environment to change these settings.", .Warning))
+        return
+    }
+    let server = s.servers[index]
+    if !connected(server) {
+        let name = server.catalog.environment.display_name
+        rows.push(note("offline", "Reconnect $name to change these settings.", .Warning))
+    } else if s.modal.page == .KeyboardBindings {
+        keyboard_rows(s, mut rows, server)
+    } else {
+        provider_rows(s, mut rows, server)
+    }
+}
+
+priv fn active_row(s: Settings, key: str) -> Option<Row> {
+    if s.confirming() {
+        for row in confirm_rows(s) {
+            if row.key == key && tab_stop(row) { return .Some(row.clone()) }
+        }
+        return .None
+    }
+    if !s.modal.open { return .None }
+    if key == "close" { return .Some(button(key, "Close settings", .Close)) }
+    for row in navigation(s) {
+        if row.key == key && tab_stop(row) { return .Some(row.clone()) }
+    }
+    for row in page_rows(s) {
+        if row.key == key && tab_stop(row) { return .Some(row.clone()) }
+    }
+    .None
+}

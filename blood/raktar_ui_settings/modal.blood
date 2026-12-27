@@ -1,0 +1,91 @@
+namespace raktar_ui_settings
+
+priv const QUESTION_WIDTH: f32 = 432.0
+priv const QUESTION_HEIGHT: f32 = 336.0
+priv const HALF: f32 = 0.5
+
+priv fn scrim<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette) -> ui.StyleId {
+    let shade = if p.theme() is .Dark { 0.58 } else { 0.36 }
+    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, shade)) })
+}
+
+priv fn keys<Msg>(mut v: ui.View<Msg>, send: |move SettingsEvent| -> Msg from {}) {
+    v.key(.Tab, ui.Mods {}, send(.Tab(false)))
+    v.key(.Tab, ui.Mods { shift: true }, send(.Tab(true)))
+    v.key(.Escape, ui.Mods {}, send(.Escape))
+}
+
+priv fn panel_body<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette, nav: f32,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let pane = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)) })
+    v.row("body", ui.Box { h: .Fill }) { mut v =>
+        v.col("nav", ui.Box { style: pane, w: .Fixed(nav), h: .Fill }) { mut v =>
+            let groups = raktar_view.settings_navigation(s.remote)
+            if !groups.is_empty() { v.describe(0u8, groups[0].heading) }
+            draw_rows(mut v, s, navigation(s), p, s.scroll.nav, "Settings navigation", s.compact, send)
+        }
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(SMALL) }) { mut v =>
+            draw_rows(mut v, s, page_rows(s), p, s.scroll.page, s.modal.page.name(), false, send)
+        }
+    }
+}
+
+priv fn panel_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let w = ui.nonneg_f32(v.width())
+    let h = ui.nonneg_f32(v.height())
+    let layout = raktar_view.settings_layout(w.to_u64(), h.to_u64(), WINDOW_STRIP.to_u64())
+    let width = if layout.full { w } else { layout.width.to_f32() }
+    let height = if layout.full { ui.nonneg_f32(h - WINDOW_STRIP) }
+        else { std.f32.min(layout.height.to_f32(), ui.nonneg_f32(h - WINDOW_STRIP * 2.0)) }
+    let top = if layout.full { WINDOW_STRIP } else { std.f32.max(WINDOW_STRIP, (h - height) * HALF) }
+    let border = surface(mut v, p)
+    let frame = ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top } }
+    v.col("frame", frame) { mut v =>
+        v.col("panel", ui.Box { style: border, w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+            v.describe_dialog()
+            if !s.confirming() { keys(mut v, send) }
+            let header = ui.Box { h: .Fixed(HEIGHT + PAD), align: .Center, gap: GAP, pad: ui.Insets.all(GAP) }
+            v.row("header", header) { mut v =>
+                let title = if s.modal.search_overlay { "Search settings" } else { s.modal.page.name() }
+                label(mut v, "title", title, p.text, .Title)
+                let close = send(.Press { key: "close", revision: s.revision })
+                raktar_ui_base.icon_button(mut v, "close", "Close settings", "×", p, move close)
+            }
+            panel_body(mut v, s, p, layout.navigation.to_f32(), send)
+        }
+    }
+}
+
+priv fn question_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let width = std.f32.min(QUESTION_WIDTH, ui.nonneg_f32(v.width() - PAD * 2.0))
+    let height = std.f32.min(QUESTION_HEIGHT, ui.nonneg_f32(v.height() - WINDOW_STRIP - PAD))
+    let frame = ui.Box { style: scrim(mut v, p), h: .Fill, align: .Center, justify: .Center,
+        pad: ui.Insets { top: WINDOW_STRIP } }
+    let panel = ui.Box { style: surface(mut v, p), w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.all(GAP) }
+    v.col("question", frame) { mut v =>
+        keys(mut v, send)
+        v.col("dialog", panel) { mut v =>
+            v.describe_dialog()
+            draw_rows(mut v, s, confirm_rows(s), p, s.scroll.dialog, "Confirmation", false, send)
+        }
+    }
+}
+
+pub fn settings<Msg>(mut v: ui.View<Msg>, key: str, s: Settings, send: |move SettingsEvent| -> Msg from {}) {
+    if !s.blocks_background() && s.alerts.queue.notices.is_empty() { return }
+    let p = s.palette()
+    v.stack(key, ui.Box.fill()) { mut v =>
+        if s.modal.open {
+            let shade = scrim(mut v, p)
+            v.rect("dim", ui.Box { h: .Fill, style: shade })
+            v.decorative()
+            raktar_ui_base.modal_background(mut v, "screen", s.confirming(), |mut v| {
+                panel_view(mut v, s, p, send)
+            })
+        }
+        if s.confirming() { question_view(mut v, s, p, send) }
+        notices_view(mut v, s, p, send)
+    }
+}

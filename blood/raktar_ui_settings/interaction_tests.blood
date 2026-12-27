@@ -1,0 +1,177 @@
+namespace raktar_ui_settings
+
+test "an old search press cannot select a new result in the same position" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "appearance")
+    let (x, y) = center(scene, id_of(app, "result-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    edit(mut scene, mut app, "search", "shortcut")
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.screen.modal.page == .Basic && app.screen.modal.anchor.is_empty()
+    assert !scene.focused().is_none()
+}
+
+test "a search by description opens the setting even when the title does not match" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    let matches = raktar_view.settings_index(false)
+    for entry in matches {
+        if entry.page != .Look || entry.description.is_empty() { continue }
+        edit(mut scene, mut app, "search", entry.description)
+        activate(mut scene, mut app, "result-0")
+        assert app.screen.modal.page == .Look && app.screen.modal.anchor == entry.anchor
+        assert app.screen.modal.query == entry.description
+        return
+    }
+    assert false
+}
+
+test "a compact resize preserves the live search and a wider layout restores the left field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "clock")
+    deliver(mut scene, mut app, .Resize { width: PHONE, height: SHORT })
+    assert app.screen.modal.search_overlay && scene.focused() == id_of(app, "search")
+    deliver(mut scene, mut app, .Resize { width: WIDE, height: TALL })
+    assert !app.screen.modal.search_overlay && app.screen.modal.query == "clock"
+    assert scene.focused() == id_of(app, "search")
+}
+
+test "Tab reveals a field below the viewport and reaches the last action on a narrow page" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["first", "second", "third", "fourth"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "arg-3")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "remove-arg-3")
+    let box = scene.rect_of(scene.focused()).unwrap_or(ui.Rect.zero())
+    let view = scene.rect_of(viewport(page_area(root()))).unwrap_or(ui.Rect.zero())
+    assert box.y >= view.y && box.bottom() <= view.bottom()
+    focus(mut scene, mut app, "add-variable")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "close")
+}
+
+test "a lost connection during a held check prevents the release after reconnect" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let (x, y) = center(scene, id_of(app, "check"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = server()
+    local.catalog.environment.connection = .Reconnecting
+    app.screen.observe([local])
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, "check")
+    assert app.sent.len() == 1
+}
+
+test "a failed provider switch restores the server value and does not change the new target" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([server(), server("second")])
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "enabled")
+    choose(mut scene, mut app, "target-second")
+    finish(mut scene, mut app, 0, .Failed("The server refused the change."))
+    assert speaks(scene, app, "environment", "Machine second")
+    click(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).environment_id == "second"
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+    choose(mut scene, mut app, "target-local")
+    click(mut scene, mut app, "enabled")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } && !config.enabled
+}
+
+test "a sensitive field accepts successive commits without disclosing the input length" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "value-0")
+    deliver(mut scene, mut app, .Commit { text: "ab" })
+    let mark = scene.a11y.speak(id_of(app, "value-0"))
+    deliver(mut scene, mut app, .Commit { text: "cdef" })
+    assert scene.a11y.speak(id_of(app, "value-0")) == mark
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("abcdef")
+}
+
+test "only the latest three notices appear and the newest one comes first" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    for message in ["first", "second", "third", "fourth"] { show_error(mut app.screen, message) }
+    redraw(mut scene, mut app)
+    let notices = app.screen.notices()
+    assert notices.len() == 3 && notices[0].message == "fourth" && notices[2].message == "second"
+    let area = notice_area(root())
+    let first = scene.rect_of(area.child(notices[0].id)).unwrap_or(ui.Rect.zero())
+    let second = scene.rect_of(area.child(notices[1].id)).unwrap_or(ui.Rect.zero())
+    assert first.h > 0.0 && second.y >= first.bottom()
+}
+
+test "an unreadable local binding warns once across a reconnect" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.binding_problems = ["This shortcut is invalid.", "Another shortcut is invalid."]
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    assert app.screen.announcements().len() == 1
+    local.catalog.environment.connection = .Reconnecting
+    app.screen.observe([local.clone()])
+    local.catalog.environment.connection = .Connected
+    app.screen.observe([local])
+    assert app.screen.announcements().is_empty() && app.screen.notices().len() == 1
+}
+
+test "an input method can cancel composition without closing the modal or saving the draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "executable")
+    deliver(mut scene, mut app, .Preedit { text: "partial" })
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && app.sent.is_empty()
+    deliver(mut scene, mut app, .Preedit { text: "" })
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 1
+}
+
+test "a sensitive composition stays private until the input method commits the replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "value-0")
+    deliver(mut scene, mut app, .Preedit { text: SAMPLE })
+    assert !speaks(scene, app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    deliver(mut scene, mut app, .Commit { text: SAMPLE, composed: true })
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some(SAMPLE)
+}

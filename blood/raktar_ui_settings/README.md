@@ -1,0 +1,72 @@
+# Settings screen
+
+`raktar_ui_settings` draws the settings modal and returns requests for the window to dispatch.
+The package and its tests need no capabilities.
+They use Blood 0.0.23, `ui`, `raktar_view` and `raktar_ui_base`.
+
+## Open settings
+
+Keep one `Settings` value per window.
+Pass the device preferences, platform and current server snapshots to `Settings.new`.
+Give it the ID of the opener and a fallback ID for the composer or main area.
+For the next visit, call `open` with the current IDs.
+To open Providers directly, also pass the environment ID.
+
+Supply the resolved system appearance and clock format.
+On Linux, the shell reads the desktop or locale clock preference.
+Update `system_clock`, `system_appearance` and `now` when the observations change.
+Use milliseconds for `now` and `checked_at`.
+
+## Connect the scene
+
+1. Draw the main view inside `raktar_ui_base.modal_background` with `blocks_background()`.
+2. Draw `settings` above it with a stable key. Keep the window buttons above the modal.
+3. Before each native input, call `intercept` with the scene, root ID, input and key repeat flag.
+4. If it returns an event, send that event to `handle`. Otherwise, pass the input to the scene.
+5. Send each settings message from the scene to `handle`. Dispatch the returned requests in order.
+6. If `take_sidebar_toggle()` returns true, toggle the sidebar behind the modal.
+7. Apply any `scroll_input` to the scene.
+8. After layout, call `sync_scroll`. If it returns true, repeat the layout.
+9. Apply each `focus_input` to the scene and repeat step 8 until it returns `None`.
+
+Use the same root ID for input and layout.
+The headless fixture in [fixture_tests.blood](fixture_tests.blood) shows this loop.
+The dim region has no focus target.
+The input handler checks both ends of a press and drops stale releases.
+
+## Apply changes
+
+A request carries a `raktar_view.ViewIntent` and a ticket.
+For each nonzero ticket, return the outcome to `complete` once.
+Use `Saved`, `Failed` with a safe reason, or `NoLongerRejected` for a competing file reset.
+After close, keep the screen state. A late refusal can still show a notice.
+Never log a provider request. It can contain a replacement for a sensitive value.
+
+When the catalog or profile changes, call `observe` with a complete list of server snapshots.
+Include offline environments and the scopes of each session.
+Supply the local agent configuration, its check result and the catalog with in-flight runs.
+For a stored sensitive value, supply the redacted flag and an empty value.
+Wrap each effective keyboard rule with `raktar_view.ShortcutEdit.begin`.
+The keyboard page uses the target server rules to check conflicts.
+
+Set `remote` for the environment picker and the Environments and Access pages.
+Read `slot()` to select the corresponding view from the access package.
+That package owns both page bodies.
+
+## Notices
+
+Pass elapsed milliseconds, window activity and the pointer position to `tick_notices`.
+Read `announcements()` once per update and send the returned messages to the screen reader.
+After a successful copy, call `copied` with the notice ID.
+
+## Native tests
+
+From `blood/`, fetch the locked packages and run the staged native tests.
+
+```powershell
+blood pkg fetch
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 75 }
+```
+
+The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.
+They open no windows.

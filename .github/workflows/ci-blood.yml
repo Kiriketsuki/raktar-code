@@ -216,7 +216,7 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 97 }'
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114 }'
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -399,7 +399,7 @@ jobs:
         working-directory: blood
         env:
           BLOOD_UI_FORCE_WARP: "1"
-        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 97 }
+        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114 }
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

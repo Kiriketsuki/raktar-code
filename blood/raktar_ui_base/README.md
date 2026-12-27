@@ -79,6 +79,14 @@ At equal distances, the next field gets focus.
 If the original field returns before focus moves, it keeps focus and its caret.
 With no enabled fields, focus moves to the form thumb or the first available action if the form fits.
 
+The dialog remembers the last enabled control while it is busy.
+When the dialog becomes ready, that control gets focus again if available.
+The form thumb also keeps its place in the Tab order across this change.
+
+If a button or scrollbar disappears or becomes disabled, focus moves to the preceding control in the Tab order.
+If that control is unavailable, the first enabled control gets focus.
+For example, if validation disables the focused Save button, focus moves to Cancel. Enter then activates Cancel.
+
 ## Present notices and deliver intents
 
 Use `notice_stack` for timed notifications and `notice_banner` for an inline notice.
@@ -110,7 +118,7 @@ Dispatch a bounded batch and close the endpoint when the window closes.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) and Blood 0.0.23.
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
 Set `BLOOD_PKG_CACHE` to a fresh package cache before running `blood pkg fetch` in `blood/`.
-Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 97 }` in PowerShell 7.2 or later.
+Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 114 }` in PowerShell 7.2 or later.
 
 The script checks the source digest, stages the pinned UI packages, runs native tests and removes its temporary workspace.
 For another native target, use `./prepare-ui.ps1 -Destination <new-directory>` after the fetch.

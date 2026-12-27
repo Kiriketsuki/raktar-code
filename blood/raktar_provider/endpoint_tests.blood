@@ -1,0 +1,44 @@
+namespace raktar_provider
+
+test "the HTTP transport requires an advertised and recognised executable or argument" {
+    let endpoint = Endpoint { host: "0.0.0.0", port: 28173, helper: "raktar-tool-helper" }
+    for exe in ["Copilot", "COPILOT.exe", "copilot.CMD", "/usr/bin/cmdc", "cmdc.exe",
+        "command-code", "COMMAND-CODE.exe", "commandcode", "COMMANDCODE.EXE"] {
+        assert endpoint_entry(endpoint, exe, [], true, "sample")? is .Http {
+            name: "raktar-code", url: "http://127.0.0.1:28173/mcp", authorization_header: "Bearer sample",
+        }
+        assert endpoint_entry(endpoint, exe, [], false, "sample")? is .Stdio { .. }
+    }
+    for arg in [r"C:\Node_Modules\Command-Code\bin", "command-code/dist/index.mjs", "a/command-code/dist/cli.mjs"] {
+        assert endpoint_entry(endpoint, "node", [arg.clone()], true, "sample")? is .Http { .. }
+    }
+    for exe in ["copilot.bat", "my-copilot", "cmdc.cmd", "other"] {
+        assert endpoint_entry(endpoint, exe, ["my-command-code/dist/cli.mjs"], true, "sample")? is .Stdio { .. }
+    }
+}
+
+test "the helper receives the loopback address and credential only in its environment" {
+    let endpoint = Endpoint { host: "::", port: 1234, helper: "/bin/raktar-tool-helper" }
+    let entry = endpoint_entry(endpoint, "other", [], true, "sample")?
+    let .Stdio { name, command, args, env } = entry else { fail NotFound {} }
+    assert name == "raktar-code" && command == endpoint.helper && args.is_empty()
+    assert env.len() == 2 && env[0].name == "RAKTAR_TOOL_ENDPOINT_URL"
+    assert env[0].value == "http://127.0.0.1:1234/mcp"
+    assert env[1].name == "RAKTAR_TOOL_CREDENTIAL" && env[1].value == "sample"
+    endpoint.host = "::1"
+    assert endpoint_entry(endpoint, "cmdc", [], true, "sample")? is .Http { url: "http://[::1]:1234/mcp", .. }
+}
+
+test "tool names use the full server name and prefer explicit names over metadata and titles" {
+    let hints = r#"{"toolName":"show_thread","serverName":"raktar-code"}"#
+    assert endpoint_tool("show_projects", hints, "halt_thread") == "show_projects"
+    assert endpoint_tool("", hints, "halt_thread") == "show_thread"
+    assert endpoint_tool("", "", "mcp__raktar-code__show_thread") == "show_thread"
+    assert endpoint_tool("raktar-code.show_thread", "", "") == "show_thread"
+    for name in ["my-raktar-code.show_thread", "mcp__my-raktar-code__show_thread", "other.show_thread"] {
+        assert endpoint_tool(name, "", "").is_empty()
+    }
+    assert endpoint_tool("show_thread", r#"{"serverName":"other"}"#, "show_thread").is_empty()
+    assert tool_label("show_thread") == "Read thread"
+    assert tool_label("open__other---thing") == "open other thing"
+}

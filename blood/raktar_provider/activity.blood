@@ -1,0 +1,139 @@
+namespace raktar_provider
+
+priv struct LiveText {
+    reasoning: bool,
+    item: Option<u64> = .None,
+    stream: TextStream = TextStream {},
+}
+
+priv struct Call {
+    id: str,
+    facts: ToolFacts = ToolFacts {},
+    files: Vec<str> = [],
+    item: Option<u64> = .None,
+}
+
+priv fn worker_visible(worker: Worker, text: str) -> str {
+    if worker.lease is .Some(lease) && !lease.secret.is_empty() && text.contains(lease.secret) {
+        return text.replace(lease.secret, "[hidden]")
+    }
+    text.clone()
+}
+
+priv fn worker_publish_item(mut worker: Worker, index: u64, now: Time) {
+    worker.items[index].updated_at = now.wall
+    worker.observations.push(.Activity(worker.items[index].clone()))
+}
+
+priv fn worker_item(mut worker: Worker, index: Option<u64>, kind: raktar_messages.ActivityItemType,
+    status: raktar_messages.ActivityItemStatus, move body: raktar_messages.ActivityBody, now: Time) -> u64
+{
+    let at = index ?? worker.items.len()
+    if at < worker.items.len() {
+        worker.items[at].body = move body
+        worker.items[at].status = status
+        worker.items[at].item_type = kind
+    } else {
+        worker.item_count += 1
+        let item = raktar_messages.ActivityItemRecord {
+            item_id: "${worker.record.id}:item:${worker.item_count}", thread_id: worker.conversation.thread_id.clone(),
+            ordinal: worker.item_count, item_type: kind, status, body: move body, updated_at: now.wall,
+        }
+        if worker.input is .Some(input) {
+            item.run_id = .Some(input.run_id.clone())
+            item.attempt_id = .Some(input.attempt_id.clone())
+        }
+        worker.items.push(move item)
+    }
+    worker_publish_item(mut worker, at, now)
+    at
+}
+
+priv fn Worker.show_text(mut worker: Worker, live: LiveText, text: str, done: bool, now: Time) -> u64 {
+    let kind: raktar_messages.ActivityItemType = if live.reasoning { raktar_messages.ActivityItemType.Reasoning } else { .Message }
+    let body = raktar_messages.ActivityBody {
+        label: if live.reasoning { "Reasoning" } else { "Assistant" }, text: .Some(worker_visible(worker, text)),
+        maker: .Agent, role: .Some(.Assistant), streaming: .Some(!done),
+    }
+    worker_item(mut worker, live.item, kind, if done { .Completed } else { .Running }, move body, now)
+}
+
+priv fn worker_end_text(mut worker: Worker, now: Time) {
+    let .Some(live) = worker.text.take() else { return }
+    let _ = worker.show_text(live, live.stream.full, true, now)
+}
+
+priv fn worker_chunk(mut worker: Worker, reasoning: bool, text: str, now: Time) {
+    if text.is_empty() { return }
+    if worker.text is .Some(old) && old.reasoning != reasoning { worker_end_text(mut worker, now) }
+    let live = worker.text.take() ?? LiveText { reasoning }
+    if live.stream.append(text, now.ms) is .Some(shown) {
+        live.item = .Some(worker.show_text(live, shown, false, now))
+    }
+    worker.text = .Some(move live)
+}
+
+priv fn worker_idle_text(mut worker: Worker, now: Time) {
+    let .Some(live) = move worker.text.take() else { return }
+    if live.stream.idle(now.ms) is .Some(shown) {
+        live.item = .Some(worker.show_text(live, shown, false, now))
+    }
+    worker.text = .Some(move live)
+}
+
+priv fn worker_call_index(mut worker: Worker, id: str) -> u64 {
+    for i in 0..worker.calls.len() { if worker.calls[i].id == id { return i } }
+    worker.calls.push(Call { id: id.clone() })
+    worker.calls.len() - 1
+}
+
+priv fn call_include(mut call: Call, added: [str]) {
+    for file in added {
+        if call.files.len() == PATH_LIMIT { break }
+        if !call.files.contains(file) { call.files.push(file.clone()) }
+    }
+}
+
+priv fn worker_show_tool(mut worker: Worker, index: u64, now: Time) {
+    let call = worker.calls[index]
+    let facts = call.facts
+    let endpoint = endpoint_tool(facts.name, facts.meta, facts.title)
+    let kind = tool_facts_item_type(facts, endpoint)
+    let body = tool_facts_item_body(facts, endpoint, call.files)
+    body.label = worker_visible(worker, body.label)
+    if body.input is .Str(input) { body.input = .Str(worker_visible(worker, input)) }
+    if body.output is .Str(output) { body.output = .Str(worker_visible(worker, output)) }
+    for i in 0..body.changed_files.len() { body.changed_files[i] = worker_visible(worker, body.changed_files[i]) }
+    let at = worker_item(mut worker, call.item, kind, facts.status, move body, now)
+    worker.calls[index].item = .Some(at)
+}
+
+priv fn worker_tool(mut worker: Worker, call: raktar_provider_acp.ToolCall, now: Time) {
+    worker_end_text(mut worker, now)
+    let i = worker_call_index(mut worker, call.id)
+    tool_facts_apply(mut worker.calls[i].facts, call)
+    if marks_has(worker.marks, call.id) { worker.calls[i].facts.paths.unknown = true }
+    let paths = worker.calls[i].facts.paths.changed.clone()
+    call_include(mut worker.calls[i], paths)
+    worker_show_tool(mut worker, i, now)
+}
+
+priv fn worker_close_tools(mut worker: Worker, status: raktar_messages.ActivityItemStatus, now: Time) {
+    for i in 0..worker.calls.len() {
+        let .Some(index) = worker.calls[i].item else { continue }
+        if !(worker.items[index].status is .Running | .Pending | .Waiting) { continue }
+        worker.items[index].status = status
+        worker_publish_item(mut worker, index, now)
+    }
+}
+
+priv fn worker_unreadable(mut worker: Worker, id: Option<str>, invalid_kind: bool) {
+    if id is .Some(name) { marks_add(mut worker.marks, name) }
+    if !worker.busy() { return }
+    for i in 0..worker.calls.len() {
+        if id is .Some(name) && name != worker.calls[i].id { continue }
+        marks_add(mut worker.marks, worker.calls[i].id)
+        worker.calls[i].facts.paths.unknown = true
+        if invalid_kind { worker.calls[i].facts.kind = "" }
+    }
+}

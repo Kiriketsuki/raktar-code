@@ -1,0 +1,203 @@
+namespace raktar_provider
+
+priv const STARTUP_MS: u64 = 90_000
+priv const STOP_MS: u64 = 10_000
+priv const CLOSE_MS: u64 = 10_000
+priv const CANCEL_GRACE_MS: u64 = 3_000
+priv const MAX_STARTS: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Dormant, Launch, Initialize, Authenticate, New, Load, Resume, SetModel, SetMode, Idle, Prompt, Grace, Closing, Closed,
+}
+
+priv struct Outbound {
+    line: str,
+    sent: u64 = 0,
+    call: bool = false,
+    answer: bool = false,
+}
+
+pub struct Worker {
+    pub record: WorkerRecord,
+    pub conversation: Conversation,
+    pub turn: Option<Turn> = .None,
+    pub session: Session = Session {},
+    pub phase: Phase = .Dormant,
+    pub items: Vec<raktar_messages.ActivityItemRecord> = [],
+    pub pending: Vec<Pending> = [],
+    pub logs: Vec<str> = [],
+    pub stop_timeout: bool = false,
+    priv observations: Vec<Observation> = [],
+    priv provider: Provider,
+    priv input: Option<raktar_messages.StartTurn> = .None,
+    priv permission: raktar_messages.PermissionMode = .AskFirst,
+    priv caps: raktar_provider_acp.AgentCapabilities = raktar_provider_acp.AgentCapabilities {},
+    priv initialized: Option<raktar_provider_acp.InitializeReply> = .None,
+    priv lease: Option<Lease> = .None,
+    priv attached: bool = false,
+    priv refresh_at: Option<u64> = .None,
+    priv ids: raktar_provider_acp.RequestIds,
+    priv waiting: Option<jsonrpc.Id> = .None,
+    priv outbound: Vec<Outbound> = [],
+    priv deadline: Option<u64> = .None,
+    priv stop_at: Option<u64> = .None,
+    priv connected: bool = false,
+    priv opened: bool = false,
+    priv attempted: bool = false,
+    priv first: bool = false,
+    priv retryable: bool = false,
+    priv starts: u64 = 0,
+    priv fallback: bool = false,
+    priv early_failure: bool = true,
+    priv early: Early = Early {},
+    priv last_setup: Option<Setup> = .None,
+    priv options_changed: bool = false,
+    priv native_set: bool = false,
+    priv target: str = "",
+    priv marks: Marks = Marks {},
+    priv calls: Vec<Call> = [],
+    priv text: Option<LiveText> = .None,
+    priv plans: Map<str, u64> = Map.new<str, u64>(),
+    priv item_count: u64 = 0,
+    priv request_count: u64 = 0,
+    priv turn_count: u64 = 0,
+}
+
+pub fn Worker.new(id: str, thread_id: str, move native_id: Option<str>) -> Worker {
+    let conversation = Conversation {
+        thread_id: thread_id.clone(), status: if native_id.is_some() { .Idle } else { .Reserved },
+        native_id: move native_id,
+    }
+    Worker {
+        record: WorkerRecord { id: id.clone() }, conversation: move conversation,
+        provider: Provider { config: raktar_messages.ProviderConfig { provider_id: "", driver: raktar_messages.ACP_DRIVER } },
+        ids: raktar_provider_acp.RequestIds.new(),
+    }
+}
+
+pub fn Worker.busy(worker: Worker) -> bool { worker.input.is_some() }
+
+pub fn Worker.outcome(worker: Worker) -> Option<raktar_messages.TurnStatus> {
+    if worker.turn is .Some(turn) { .Some(turn.status) } else { .None }
+}
+
+pub fn Worker.take_observations(mut worker: Worker) -> Vec<Observation> {
+    std.mem.take(mut worker.observations)
+}
+
+priv fn worker_publish(mut worker: Worker, now: Time) {
+    worker.record.updated_at = now.wall
+    worker.observations.push(.Worker(worker.record.clone()))
+    worker.observations.push(.Conversation(worker.conversation.clone()))
+}
+
+priv fn worker_update_report(mut worker: Worker) {
+    let load = worker.caps.reactivation() == .Load
+    worker.record.report = Report {
+        snapshot_read: load, reads_snapshot: load, fork: worker.caps.session.fork,
+        model_switch: worker.opened && session_can_switch(worker.session), mcp_tools: worker.opened,
+    }
+}
+
+priv fn Worker.reset_attempt(mut worker: Worker, provider: Provider, input: raktar_messages.StartTurn, now: Time) {
+    worker.provider = provider.clone()
+    worker.input = .Some(input.clone())
+    worker.permission = effective_mode(input.permission_mode, provider.modes)
+    worker.record.provider_id = input.provider_id.clone()
+    worker.record.folder = input.workspace_root.clone()
+    worker.record.model = .Some(input.model.clone())
+    worker.record.last_error = .None
+    if worker.record.created_at == 0 { worker.record.created_at = now.wall }
+    worker.conversation.id = input.conversation_id.clone()
+    worker.conversation.provider_id = input.provider_id.clone()
+    worker.turn = .None
+    worker.items = []
+    worker.calls = []
+    worker.plans = Map.new()
+    worker.text = .None
+    worker.stop_at = .None
+    worker.stop_timeout = false
+    worker.fallback = false
+    worker.retryable = worker.turn_count == 0
+    worker.starts = 0
+}
+
+priv fn worker_verify_start(worker: Worker, thread: str, input: raktar_messages.StartTurn) fails { ProviderError } {
+    if thread != worker.conversation.thread_id { fail .AnotherThread }
+    if !worker.conversation.id.is_empty() && worker.conversation.id != input.conversation_id { fail .AnotherConversation }
+    if worker.busy() { fail .Busy }
+    if worker.phase is .Closing | .Closed { fail .Closed }
+    if worker.connected && worker.record.folder != input.workspace_root { fail .AnotherConversation }
+}
+
+priv fn worker_start<P: ?Discard + Ports>(mut worker: Worker, provider: Provider, thread: str, input: raktar_messages.StartTurn,
+    now: Time, mut ports: P) needs { std.sys.Fs } fails { ProviderError }
+{
+    worker_verify_start(worker, thread, input) catch {
+        ProviderError.Busy => {
+            let current = worker.input.take()
+            worker.input = .Some(input.clone())
+            let body = raktar_messages.ActivityBody {
+                label: "Error", maker: .System, text: .Some("A turn is active. Wait for it to end and try again."),
+            }
+            let _ = worker_item(mut worker, .None, .Error, .Failed, move body, now)
+            worker.input = move current
+            fail ProviderError.Busy
+        },
+        other => fail other,
+    }
+    worker.reset_attempt(provider, input, now)
+    if provider.config.driver_state() is .Invalid(_) {
+        let text = "Could not open the conversation. Check the invalid driver configuration."
+        return worker_fail_turn(mut worker, text, .None, now)?
+    }
+    if input.provider_id != provider.config.provider_id || !provider_valid(provider) {
+        worker_fail_turn(mut worker, "The configured provider is unavailable. Check the provider settings.", .None, now)?
+        return
+    }
+    if !folder_exists(input.workspace_root) {
+        worker_fail_turn(mut worker, "Could not open the conversation. Check the project folder.", .None, now)?
+        return
+    }
+    if (try worker_ensure_lease(mut worker, now, mut ports)).is_err() {
+        worker_fail_turn(mut worker, "Could not open the conversation. Check the tool endpoint.", .None, now)?
+        return
+    }
+    if !worker.connected { worker_restart(mut worker) }
+    else if !worker.opened { worker_open_session(mut worker, now)? }
+    else { worker_setup(mut worker, now)? }
+}
+
+priv fn folder_exists(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
+    stat.kind is .Dir
+}
+
+priv fn worker_restart(mut worker: Worker) {
+    worker.phase = .Launch
+    worker.connected = false
+    worker.opened = false
+    worker.early_failure = true
+    worker.fallback = false
+    worker.early = Early {}
+    worker.last_setup = .None
+    worker.initialized = .None
+    worker.caps = raktar_provider_acp.AgentCapabilities {}
+    worker.outbound = []
+    worker.waiting = .None
+    worker.deadline = .None
+    worker.ids = raktar_provider_acp.RequestIds.new()
+}
+
+priv fn worker_sent(mut worker: Worker, now: Time) {
+    worker.deadline = match worker.phase {
+        .Initialize | .New | .Load | .Resume => .Some(now.ms.saturating_add(STARTUP_MS)),
+        .Closing => .Some(now.ms.saturating_add(CLOSE_MS)),
+        _ => .None,
+    }
+}
+
+priv fn worker_expired(worker: Worker, now: Time) -> bool {
+    worker.deadline is .Some(at) && now.ms >= at
+}

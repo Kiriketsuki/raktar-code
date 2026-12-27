@@ -1,0 +1,82 @@
+namespace raktar_provider
+
+priv const PATH_LIMIT: u64 = raktar_provider_acp.MAX_TOOL_PATHS
+priv const MARK_LIMIT: u64 = 4_096
+
+priv struct Paths {
+    changed: Vec<str> = [],
+    checked: Vec<str> = [],
+    count: u64 = 0,
+    unknown: bool = false,
+}
+
+priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
+    paths.count += 1
+    if paths.count > PATH_LIMIT { paths.unknown = true }
+    if !known_path(name, std.os.target() is .Windows) {
+        paths.unknown = true
+        return
+    }
+    if changed {
+        if paths.changed.len() < PATH_LIMIT && !paths.changed.contains(name) { paths.changed.push(name.clone()) }
+    } else if paths.checked.len() < PATH_LIMIT && !paths.checked.contains(name) {
+        paths.checked.push(name.clone())
+    }
+}
+
+priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool) {
+    if node.is_array() {
+        let it = node.elems()
+        while it.next(node) is .Some(value) { paths.inspect(value, false) }
+    } else if node.is_object() {
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            let key = field.key_str()
+            let direct = key is "path" | "filePath" | "file_path"
+            if direct || key is "relativePath" | "filename" | "fileName" | "newPath" | "oldPath" {
+                if field.value.as_str() is .Some(name) { paths_add(mut paths, name, top && direct) }
+                else if !field.value.is_null() { paths.unknown = true }
+            }
+            paths.inspect(field.value, false)
+        }
+    }
+}
+
+priv fn paths_include(mut paths: Paths, call: raktar_provider_acp.ToolCall) {
+    if call.paths_unknown { paths.unknown = true }
+    if call.locations is .Some(locations) {
+        for location in locations { paths_add(mut paths, location.path, true) }
+    }
+    if call.content is .Some(entries) {
+        for entry in entries { if entry is .Diff { path, .. } { paths_add(mut paths, path, true) } }
+    }
+    if call.raw_input is .Some(input) {
+        let .Ok(doc) = try std.json.Doc.parse(input) else {
+            paths.unknown = true
+            return
+        }
+        paths.inspect(doc.root(), true)
+    }
+}
+
+priv fn paths_confined(paths: Paths, root: str) -> bool needs { std.sys.Fs, raktar_paths.NativePaths } {
+    if paths.unknown || paths.changed.is_empty() { return false }
+    for name in paths.changed { if !inside_workspace(root, name) { return false } }
+    for name in paths.checked { if !inside_workspace(root, name) { return false } }
+    true
+}
+
+priv struct Marks {
+    ids: Set<str> = Set.new<str>(),
+    all: bool = false,
+}
+
+priv fn marks_add(mut marks: Marks, id: str) {
+    if marks.all { return }
+    if marks.ids.insert(id.clone()) && marks.ids.len() > MARK_LIMIT {
+        marks.ids = Set.new()
+        marks.all = true
+    }
+}
+
+priv fn marks_has(marks: Marks, id: str) -> bool { marks.all || marks.ids.contains(id) }

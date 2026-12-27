@@ -1,0 +1,164 @@
+namespace raktar_provider
+
+test "an invalid entry or an early exit releases a pending credential claim" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        for scenario in ["basic", "early-exit"] {
+            let provider = fixture_provider(scenario)?
+            provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "" })
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Failed) && agent.pid().is_none()
+            assert ports.attached == 0 && ports.released == 1 && agent.worker.lease.is_none()
+        }
+    }
+}
+
+test "reactivation prefers load and drops history or falls back with one safe notice" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        for scenario in ["replay", "resume-only", "reactivation-error", "minimal"] {
+            let log = dir.join(scenario)?
+            let provider = fixture_provider(scenario)?
+            provider.config.arguments.push("--log")
+            provider.config.arguments.push(log.clone())
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .Some("previous"))
+            defer agent.dispose(mut ports)?
+            for i in 1..3 {
+                agent.start(provider, "thread", turn_input(dir.path(), i), mut ports)?
+                finish_turn(mut agent, mut ports)?
+                let fallback = scenario is "reactivation-error" | "minimal"
+                assert agent.worker.outcome() == .Some(.Completed)
+                let notice = agent.worker.items.any({ item => item.item_type == .Notice })
+                assert notice == (fallback && i == 1)
+                assert !agent.worker.items.any({ item => (item.body.text ?? "").contains("old") })
+                assert !agent.worker.items.any({ item => (item.body.text ?? "").contains("Session not found") })
+                if fallback { assert agent.worker.conversation.native_id == .Some("s") }
+                else { assert agent.worker.conversation.native_id == .Some("previous") }
+            }
+            agent.close(mut ports)?
+            let wire = std.sys.Fs.read_text(log)?
+            assert wire.contains("session/resume") == (scenario == "resume-only")
+            assert wire.contains("session/load") == (scenario is "replay" | "reactivation-error")
+            assert wire.contains("session/new") == (scenario is "minimal" | "reactivation-error")
+        }
+    }
+}
+
+test "injection refusal revokes the attempt and never opens without the entry" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("refuse-mcp")?
+        provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "raktar-tool-helper" })
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .Some("history"))
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed)
+        assert agent.worker.conversation.native_id == .Some("history") && agent.worker.conversation.status == .Error
+        assert ports.acquired == 1 && ports.refused == 1 && ports.released == 1
+        assert agent.worker.record.last_error.is_some()
+        assert !(agent.worker.record.last_error ?? "").contains("sample-1")
+        assert agent.worker.lease.is_none()
+    }
+}
+
+test "expired credentials restart only agents that can recover the session" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        for scenario in ["minimal", "basic", "resume-only"] {
+            let provider = fixture_provider(scenario)?
+            provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "raktar-tool-helper" })
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+            finish_turn(mut agent, mut ports)?
+            let prior = agent.pid()
+            assert prior.is_some() && ports.acquired == 1
+            ports.expired = true
+            agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed)
+            assert (prior == agent.pid()) == (scenario == "minimal")
+            assert ports.acquired == (if scenario == "minimal" { 1 } else { 2 })
+            agent.close(mut ports)?
+            assert ports.released == ports.acquired && agent.worker.lease.is_none()
+        }
+    }
+}
+
+test "a user answer resolves exactly one request and does not grant an always option" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        for scenario in ["approval", "partial-options", "empty-options"] {
+            let provider = fixture_provider(scenario)?
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+            drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+            let id = agent.worker.pending[0].record.request_id.clone()
+            let request = raktar_messages.AnswerRequest { request_id: id, decision: .Decline }
+            agent.worker.answer(request, Time.now())?
+            assert (try agent.worker.answer(request, Time.now())) is .Err(.StaleAnswer)
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed)
+            if scenario == "approval" {
+                assert agent.worker.items.any({ item => item.body.text == .Some("rejected") })
+            }
+        }
+    }
+}
+
+test "pending requests cancel before the turn ends and policy denials create no card" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        for scenario in ["pending-approval", "wrong-session", "approval"] {
+            let ports = TestPorts { denied: scenario == "approval" }
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            start_scenario(scenario, dir.path(), mut agent, mut ports)?
+            assert agent.worker.pending.is_empty()
+            let cancelled = agent.worker.items.any({ item => item.item_type == .Request && item.status == .Cancelled })
+            assert cancelled == (scenario == "pending-approval")
+            if scenario == "approval" {
+                assert agent.worker.items.any({ item => item.body.text == .Some("rejected") })
+            }
+        }
+    }
+}
+
+test "a settings edit interrupts live tools and cancels cards while a label edit preserves the worker" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("approval")?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+        let pid = agent.pid()
+        provider.config.display_name = .Some("Other")
+        provider.config.accent_color = .Some("blue")
+        agent.settings(provider, mut ports)?
+        assert agent.pid() == pid && agent.worker.pending.len() == 1
+        provider.config.enabled = false
+        agent.settings(provider, mut ports)?
+        assert agent.pid().is_none() && agent.worker.pending.is_empty()
+        assert agent.worker.outcome() == .Some(.Failed)
+        assert agent.worker.items.any({ i => i.item_type == .Request && i.status == .Cancelled })
+    }
+}

@@ -1,0 +1,98 @@
+namespace raktar_provider
+
+@derive(Eq)
+priv struct Setup {
+    model: str,
+    permission: raktar_messages.PermissionMode,
+    style: raktar_messages.WorkStyle,
+}
+
+pub struct Session {
+    pub id: str = "",
+    pub models: Option<raktar_provider_acp.ChoiceList> = .None,
+    pub modes: Option<raktar_provider_acp.ChoiceList> = .None,
+    pub options: Vec<raktar_provider_acp.ConfigOption> = [],
+    priv previous: Option<str> = .None,
+}
+
+priv enum ModelChange { Keep, Missing, Set { id: str, value: str }, Native { value: str } }
+priv enum ModeChange { Keep, Config { id: str, value: str }, Native { value: str } }
+
+priv fn listed(choices: [raktar_provider_acp.Choice], id: str) -> bool {
+    for choice in choices { if choice.id == id { return true } }
+    false
+}
+
+priv fn session_can_switch(session: Session) -> bool {
+    if raktar_provider_acp.model_option(session.options) is .Some(option) { return !option.choices.is_empty() }
+    session.models is .Some(list) && !list.available.is_empty()
+}
+
+priv fn session_model(session: Session, id: str, resend: bool) -> ModelChange {
+    if raktar_provider_acp.model_option(session.options) is .Some(option) {
+        if listed(option.choices, id) {
+            if !resend && option.current_value is .Some(value) && value == id { return .Keep }
+            return .Set { id: option.id.clone(), value: id.clone() }
+        }
+    } else if session.models is .Some(models) && listed(models.available, id) {
+        if !resend && models.current_id == id { return .Keep }
+        return .Native { value: id.clone() }
+    }
+    if id is "default" | "auto" { .Keep } else { .Missing }
+}
+
+priv fn Session.mode_index(session: Session) -> Option<u64> {
+    for i in 0..session.options.len() {
+        let option = session.options[i]
+        if option.category is .Some("mode") && option.option_type == "select" && !trimmed(option.id).is_empty() {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Session.current_mode(session: Session) -> str {
+    if session.mode_index() is .Some(i) { return session.options[i].current_value.clone() ?? "" }
+    if session.modes is .Some(modes) { return modes.current_id.clone() }
+    ""
+}
+
+priv fn Session.offers(session: Session, id: str) -> bool {
+    if session.mode_index() is .Some(i) { return listed(session.options[i].choices, id) }
+    session.modes is .Some(modes) && listed(modes.available, id)
+}
+
+priv fn session_set_mode(mut session: Session, id: str) {
+    if !session.offers(id) { return }
+    if session.mode_index() is .Some(i) { session.options[i].current_value = .Some(id.clone()) }
+    if session.modes.take() is .Some(modes) {
+        let updated = modes.clone()
+        if listed(updated.available, id) { updated.current_id = id.clone() }
+        session.modes = .Some(move updated)
+    }
+}
+
+priv fn plan_choice(choices: [raktar_provider_acp.Choice]) -> Option<str> {
+    for choice in choices {
+        if raktar_provider_acp.is_plan_mode(choice.id) { return .Some(choice.id.clone()) }
+    }
+    .None
+}
+
+priv fn Session.plan_mode(session: Session) -> Option<str> {
+    if session.mode_index() is .Some(i) { return plan_choice(session.options[i].choices) }
+    if session.modes is .Some(modes) { return plan_choice(modes.available) }
+    .None
+}
+
+priv fn session_mode(mut session: Session, style: raktar_messages.WorkStyle) -> ModeChange {
+    let current = session.current_mode()
+    let desired = if style == .PlanOnly { session.plan_mode() } else { session.previous.take() }
+    let .Some(target) = desired else { return .Keep }
+    if current == target || !session.offers(target) { return .Keep }
+    if style == .PlanOnly && session.previous.is_none() && !current.is_empty() { session.previous = .Some(current) }
+    if session.mode_index() is .Some(i) {
+        return .Config { id: session.options[i].id.clone(), value: target.clone() }
+    }
+    .Native { value: target.clone() }
+}

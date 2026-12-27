@@ -1,0 +1,93 @@
+namespace raktar_provider
+
+priv const EXCHANGE_NS: u64 = 30_000_000_000
+priv const READ_NS: u64 = 10_000_000
+
+priv struct TestPorts {
+    denied: bool = false,
+    acquired: u64 = 0,
+    attached: u64 = 0,
+    stale: bool = false,
+    released: u64 = 0,
+    refused: u64 = 0,
+    refreshes: u64 = 0,
+    expired: bool = false,
+}
+
+impl Ports for TestPorts {
+    fn acquire(mut p: TestPorts, owner: Owner, now: Time) -> Option<Lease> {
+        p.acquired += 1
+        p.expired = false
+        .Some(Lease { id: "lease-${p.acquired}", secret: "sample-${p.acquired}" })
+    }
+
+    fn attach(mut p: TestPorts, owner: Owner, id: str, now: Time) -> bool {
+        if p.stale { return false }
+        p.attached += 1
+        true
+    }
+
+    fn refresh(mut p: TestPorts, owner: Owner, id: str, now: Time) -> bool {
+        p.refreshes += 1
+        !p.expired
+    }
+
+    fn release(mut p: TestPorts, owner: Owner, id: str, reason: Release) {
+        p.released += 1
+        if reason == .Refused { p.refused += 1 }
+    }
+
+    fn deny(p: TestPorts, owner: Owner, request: Card) -> bool { p.denied }
+}
+
+priv fn peer_path() -> str needs { std.sys.Env } fails { NotFound } {
+    let .Some(path) = std.sys.Env.var("RAKTAR_PROVIDER_PEER") else { fail NotFound {} }
+    path
+}
+
+priv fn peer_dir() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let base = std.sys.Env.var("RAKTAR_PROVIDER_TEST_DIR") ?? std.sys.temp_dir_for(std.path.host_flavor())
+    std.r#test.TempDir.new_in(base, "provider")?
+}
+
+priv fn fixture_provider(scenario: str) -> Provider needs { std.sys.Env } fails { NotFound } {
+    Provider {
+        config: raktar_messages.ProviderConfig {
+            provider_id: "local", driver: "acp", executable: peer_path()?,
+            arguments: ["--scenario", scenario.clone()],
+        },
+    }
+}
+
+priv fn turn_input(folder: str, index: u64) -> raktar_messages.StartTurn {
+    raktar_messages.StartTurn {
+        run_id: "run-$index", attempt_id: "attempt-$index", conversation_id: "conversation",
+        message: raktar_messages.QueuedMessage { message_id: "message-$index", text: "Hello", created_at: 0 },
+        provider_id: "local", model: "default", permission_mode: .AskFirst, work_style: .NormalWork,
+        workspace_root: folder.clone(),
+    }
+}
+
+priv fn drive(mut agent: Agent, mut ports: TestPorts, until: Worker -> bool)
+    needs { ProviderHost } fails { std.sys.IoError, ProviderError }
+{
+    let deadline = raktar_host.Deadline.after(EXCHANGE_NS)
+    while !until(agent.worker) {
+        if deadline.is_expired() { fail ProviderError.Timeout }
+        agent.poll(READ_NS, mut ports)?
+    }
+}
+
+priv fn finish_turn(mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost } fails { std.sys.IoError, ProviderError }
+{
+    drive(mut agent, mut ports, { worker => !worker.busy() })?
+}
+
+priv fn start_scenario(scenario: str, folder: str, mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost } fails { std.sys.IoError, ProviderError, NotFound }
+{
+    let provider = fixture_provider(scenario)?
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+}

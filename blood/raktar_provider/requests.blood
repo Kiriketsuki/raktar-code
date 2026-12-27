@@ -1,0 +1,116 @@
+namespace raktar_provider
+
+pub struct Pending {
+    pub record: raktar_messages.RequestRecord,
+    pub card: Card,
+    priv item: u64,
+    priv peer_id: jsonrpc.Id,
+    priv options: Vec<raktar_provider_acp.PermissionOption>,
+}
+
+priv fn Worker.reply(mut worker: Worker, id: jsonrpc.Id, outcome: raktar_provider_acp.PermissionOutcome)
+    fails { ProviderError }
+{
+    let line = raktar_provider_acp.permission_reply(id, outcome) catch { _ => fail ProviderError.Encoding }
+    worker.outbound.push(Outbound { line, answer: true })
+}
+
+priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, move card: Card, now: Time) {
+    worker_end_text(mut worker, now)
+    worker.request_count += 1
+    let id = "${worker.record.id}:request:${worker.request_count}"
+    let body = raktar_messages.ActivityBody {
+        label: "Approval", maker: .Agent, text: .Some(card.prompt()), request_id: .Some(id.clone()),
+        request_kind: .Some(card.kind), changed_files: card.files.clone(), paths_unknown: card.unknown,
+    }
+    let item = worker_item(mut worker, .None, .Request, .Waiting, move body, now)
+    let record = raktar_messages.RequestRecord {
+        request_id: id, thread_id: worker.conversation.thread_id.clone(), turn_step_id: worker.items[item].item_id.clone(),
+        provider_turn_id: if worker.turn is .Some(turn) { .Some(turn.id.clone()) } else { .None },
+        kind: card.kind, status: .Pending, answer_state: .Live, created_at: now.wall,
+    }
+    worker.observations.push(.Request(record.clone()))
+    worker.pending.push(Pending {
+        record: move record, card: move card, item, peer_id: request.id.clone(), options: request.options.clone(),
+    })
+}
+
+priv fn Worker.card_view(worker: Worker, move card: Card) -> Card {
+    card.command = worker_visible(worker, card.command)
+    card.title = worker_visible(worker, card.title)
+    for i in 0..card.files.len() { card.files[i] = worker_visible(worker, card.files[i]) }
+    for i in 0..card.checked.len() { card.checked[i] = worker_visible(worker, card.checked[i]) }
+    card
+}
+
+priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, now: Time, ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    if worker.phase != .Prompt || worker.stop_at.is_some() || request.session_id != worker.session.id {
+        return worker.reply(request.id, .Cancelled)?
+    }
+    let call = request.tool_call
+    let i = worker_call_index(mut worker, call.id)
+    let facts = worker.calls[i].facts.clone()
+    tool_facts_apply(mut facts, call)
+    if call.malformed { marks_add(mut worker.marks, call.id) }
+    if marks_has(worker.marks, call.id) { facts.paths.unknown = true }
+    call_include(mut worker.calls[i], facts.paths.changed)
+    if worker.calls[i].item.is_some() { worker_show_tool(mut worker, i, now) }
+    let card = tool_facts_card(facts)
+    let denied = ports.deny(worker_owner(worker), card)
+    let decision = decide(facts, worker.record.folder, worker.permission, denied)
+    if decision == .Ask {
+        worker.card_item(request, worker.card_view(move card), now)
+        return
+    }
+    let answer: raktar_provider_acp.Answer = if decision == .Allow { .AutoApprove } else { .PolicyDeny }
+    worker.reply(request.id, raktar_provider_acp.select_option(request.options, answer))?
+}
+
+priv fn worker_incoming<P: ?Discard + Ports>(mut worker: Worker, call: jsonrpc.Request, now: Time, ports: P)
+    needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
+{
+    let request = raktar_provider_acp.decode_permission(call) catch {
+        error => {
+            let line = raktar_provider_acp.error_reply(call.id, error) catch { _ => fail ProviderError.Encoding }
+            worker.outbound.push(Outbound { line, answer: true })
+            return
+        },
+    }
+    worker_permission(mut worker, request, now, ports)?
+}
+
+priv fn Worker.resolve(mut worker: Worker, move pending: Pending, status: raktar_messages.RequestStatus,
+    decision: Option<raktar_messages.ApprovalDecision>, now: Time)
+{
+    pending.record.status = status
+    pending.record.decision = decision
+    pending.record.resolved_at = .Some(now.wall)
+    pending.record.answer_state = .Unavailable
+    worker.observations.push(.Request(move pending.record))
+    worker.items[pending.item].status = if status == .Resolved { .Completed } else { .Cancelled }
+    worker_publish_item(mut worker, pending.item, now)
+}
+
+pub fn Worker.answer(mut worker: Worker, input: raktar_messages.AnswerRequest, now: Time) fails { ProviderError } {
+    for i in 0..worker.pending.len() {
+        let pending = worker.pending[i]
+        if pending.record.request_id != input.request_id { continue }
+        let answer: raktar_provider_acp.Answer = if input.decision == .Approve { .Approve } else { .Decline }
+        let selection = raktar_provider_acp.select_option(pending.options, answer)
+        worker.reply(pending.peer_id, selection)?
+        let done = worker.pending.remove(i) catch { _ => fail ProviderError.StaleAnswer }
+        worker.resolve(move done, .Resolved, .Some(input.decision), now)
+        return
+    }
+    fail .StaleAnswer
+}
+
+priv fn worker_cancel_requests(mut worker: Worker, expired: bool, send: bool, now: Time) fails { ProviderError } {
+    while !worker.pending.is_empty() {
+        let pending = worker.pending.remove(0) catch { _ => fail ProviderError.StaleAnswer }
+        if send { worker.reply(pending.peer_id, .Cancelled)? }
+        worker.resolve(move pending, if expired { .Expired } else { .Cancelled }, .None, now)
+    }
+}

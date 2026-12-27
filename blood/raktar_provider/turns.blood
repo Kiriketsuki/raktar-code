@@ -1,0 +1,98 @@
+namespace raktar_provider
+
+priv fn worker_set_turn(mut worker: Worker, status: raktar_messages.TurnStatus, now: Time) {
+    let turn = if worker.turn is .Some(current) { current.clone() } else {
+        worker.turn_count += 1
+        Turn {
+            id: "${worker.record.id}:turn:${worker.turn_count}", conversation_id: worker.conversation.id.clone(),
+            ordinal: worker.turn_count, status, started_at: now.wall,
+        }
+    }
+    turn.status = status
+    if status != .Running { turn.completed_at = .Some(now.wall) }
+    worker.observations.push(.Turn(turn.clone()))
+    worker.turn = .Some(move turn)
+}
+
+priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, now: Time) fails { ProviderError } {
+    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    worker_end_text(mut worker, now)
+    let result: raktar_messages.ActivityItemStatus = match status {
+        .Completed => raktar_messages.ActivityItemStatus.Completed,
+        .Failed => .Failed,
+        _ => .Interrupted,
+    }
+    worker_close_tools(mut worker, result, now)
+    worker_set_turn(mut worker, status, now)
+    worker.input = .None
+    worker.stop_at = .None
+    worker.deadline = .None
+    worker.waiting = .None
+    worker.phase = if worker.connected { .Idle } else { .Dormant }
+    if worker.conversation.status == .Active { worker.conversation.status = .Idle }
+    worker.calls = []
+    worker_publish(mut worker, now)
+}
+
+priv fn worker_fail_turn(mut worker: Worker, message: str, move code: Option<str>, now: Time) fails { ProviderError } {
+    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    worker_end_text(mut worker, now)
+    let safe = worker_visible(worker, message)
+    worker.record.last_error = .Some(safe.clone())
+    let body = raktar_messages.ActivityBody { label: "Error", maker: .System, text: .Some(safe), error_code: move code }
+    let _ = worker_item(mut worker, .None, .Error, .Failed, move body, now)
+    worker_finish(mut worker, .Failed, now)?
+}
+
+priv fn worker_prompt_result(mut worker: Worker, reason: raktar_provider_acp.StopReason, now: Time)
+    fails { ProviderError }
+{
+    worker_cancel_requests(mut worker, false, worker.connected, now)?
+    if worker.stop_at.is_some() { return worker_finish(mut worker, .Interrupted, now)? }
+    match reason {
+        .EndTurn => worker_finish(mut worker, .Completed, now)?,
+        .Cancelled => {
+            worker.phase = .Grace
+            worker.deadline = .Some(now.ms.saturating_add(CANCEL_GRACE_MS))
+        },
+        .Refusal => worker_fail_turn(mut worker, "The agent refused the message. The next turn excludes this message and reply.",
+            .Some("refusal"), now)?,
+        .MaxTokens => worker_fail_turn(mut worker, "The agent reached the token limit.", .Some("max_tokens"), now)?,
+        .MaxTurnRequests => worker_fail_turn(mut worker, "The agent reached the turn request limit.", .Some("max_turn_requests"), now)?,
+        .Error | .Unknown { .. } => worker_fail_turn(mut worker, "The agent could not complete the turn.", .None, now)?,
+    }
+}
+
+pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
+    if !worker.busy() { fail .InvalidTurn }
+    if worker.stop_at.is_some() { return }
+    worker_cancel_requests(mut worker, false, true, now)?
+    if worker.phase != .Prompt {
+        worker.last_setup = .None
+        if !worker.opened {
+            worker.connected = false
+            worker.outbound = []
+        }
+        return worker_finish(mut worker, .Interrupted, now)?
+    }
+    let line = raktar_provider_acp.cancel(worker.session.id) catch { _ => fail ProviderError.Encoding }
+    worker.outbound.push(Outbound { line })
+    worker.stop_timeout = false
+    worker.stop_at = .Some(now.ms.saturating_add(STOP_MS))
+}
+
+priv fn worker_tick<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) fails { ProviderError } {
+    worker_refresh_lease(mut worker, now, mut ports)
+    worker_idle_text(mut worker, now)
+    if worker.stop_at is .Some(deadline) && deadline <= now.ms {
+        worker.stop_timeout = true
+        worker.stop_at = .None
+        worker.observations.push(.StopTimeout)
+    }
+    if !worker_expired(worker, now) { return }
+    match worker.phase {
+        .Grace => worker_finish(mut worker, .Cancelled, now)?,
+        .Closing => worker_disconnect(mut worker),
+        _ => worker_lost(mut worker, .Timeout, now, mut ports)?,
+    }
+}

@@ -1,0 +1,120 @@
+namespace raktar_provider
+
+@derive(Copy)
+priv enum Loss {
+    Exit(raktar_host.ExitStatus),
+    Disconnect,
+    LineLimit,
+    Launch,
+    Timeout,
+}
+
+priv fn exit_text(status: raktar_host.ExitStatus) -> str {
+    match status {
+        .Code { value } => "Exit code $value.",
+        .Signal { number } => "Signal $number.",
+    }
+}
+
+priv fn Worker.step_name(worker: Worker) -> str {
+    if worker.phase is .SetMode | .SetModel { return "start the turn" }
+    if worker.phase is .Load | .Resume && !worker.first { return "resume the conversation" }
+    "open the conversation"
+}
+
+priv fn Worker.start_message(worker: Worker, detail: str) -> str {
+    "Could not ${worker.step_name()}. $detail Check the installation and sign-in, then try again."
+}
+
+priv fn worker_model_failure(mut worker: Worker, now: Time) fails { ProviderError } {
+    let model = worker.record.model.clone() ?? ""
+    let text = "The agent did not accept model $model. Start a new thread with another model or use an agent that offers this model."
+    worker_fail_turn(mut worker, text, .Some("model-unavailable"), now)?
+}
+
+priv fn worker_setup_failure(mut worker: Worker, now: Time, exit: Option<raktar_host.ExitStatus>) fails { ProviderError } {
+    if worker.retryable && worker.starts < MAX_STARTS {
+        worker_restart(mut worker)
+        return
+    }
+    if worker.phase == .SetModel && exit.is_none() { return worker_model_failure(mut worker, now)? }
+    let detail = if exit is .Some(status) { exit_text(status) } else { "The agent refused the setup." }
+    let text = worker.start_message(detail)
+    worker.last_setup = .None
+    worker_fail_turn(mut worker, text, .None, now)?
+}
+
+priv fn worker_disconnect(mut worker: Worker) {
+    worker.connected = false
+    worker.opened = false
+    worker.outbound = []
+    worker.waiting = .None
+    worker.deadline = .None
+    worker.last_setup = .None
+    worker.early = Early {}
+}
+
+priv fn worker_connection_error(mut worker: Worker, detail: str, now: Time) fails { ProviderError } {
+    worker_disconnect(mut worker)
+    worker.record.status = .Error
+    worker_cancel_requests(mut worker, true, false, now)?
+    if worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
+    let message = worker.start_message(detail)
+    worker_fail_turn(mut worker, message, .None, now)?
+}
+
+priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: Time, mut ports: P) fails { ProviderError } {
+    let closing = worker.phase == .Closing
+    let preparing = worker.phase is .Initialize | .Launch | .Authenticate | .New | .Load | .Resume
+    let exit: Option<raktar_host.ExitStatus> = if cause is .Exit(status) { .Some(status) } else { .None }
+    if worker.early_failure && exit is .Some(status) && !closing {
+        worker.logs.push("${worker.record.provider_id} could not ${worker.step_name()}. ${exit_text(status)}")
+    }
+    worker_disconnect(mut worker)
+    if closing { return }
+    let ready = cause is .Exit(_) | .LineLimit && worker.initialized.is_some()
+    worker.record.status = if ready { .Ready } else { .Error }
+    if !worker.busy() {
+        worker.phase = .Dormant
+        worker_publish(mut worker, now)
+        return
+    }
+    worker_cancel_requests(mut worker, cause is .Disconnect, false, now)?
+    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, exit)? }
+    if preparing && worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
+    let detail = match cause {
+        .Exit(status) => exit_text(status),
+        .Launch => "The agent did not start.",
+        .Timeout => "The agent did not answer in 90 seconds.",
+        .LineLimit => "The agent sent a line larger than 16 MiB.",
+        .Disconnect => "The agent connection failed.",
+    }
+    let text = if preparing { worker.start_message(detail) } else { "Agent transport error. $detail" }
+    worker_fail_turn(mut worker, text, .Some("transport"), now)?
+    if cause is .Launch && !worker.attempted { worker_release(mut worker, .Abandoned, mut ports) }
+}
+
+priv fn worker_agent_error<P: ?Discard + Ports>(mut worker: Worker, error: raktar_provider_acp.AgentError, now: Time,
+    mut ports: P) fails { ProviderError }
+{
+    if worker.phase == .Closing { return worker_disconnect(mut worker) }
+    if worker.phase == .Prompt { return worker_fail_turn(mut worker, error.message, .Some(error.code.clone()), now)? }
+    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, .None)? }
+    if worker.phase is .New | .Load | .Resume && worker.lease.is_some() && error.kind == .InjectionRefused {
+        worker_release(mut worker, .Refused, mut ports)
+        worker.conversation.status = .Error
+        return worker_connection_error(mut worker, "The agent refused the tool endpoint.", now)?
+    }
+    if worker.phase is .Load | .Resume {
+        worker.logs.push("The agent refused conversation reactivation.")
+        worker.fallback = true
+        return worker_open_new(mut worker)?
+    }
+    if worker.fallback { worker.conversation.status = .Error }
+    let text = worker.start_message("The agent refused the request.")
+    if worker.phase is .Initialize | .Authenticate {
+        worker_disconnect(mut worker)
+        worker.record.status = .Error
+    }
+    worker_fail_turn(mut worker, text, .None, now)?
+}

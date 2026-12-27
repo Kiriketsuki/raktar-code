@@ -1,0 +1,87 @@
+namespace raktar_provider
+
+priv const OPTION_LIMIT: u64 = 16
+priv const CHOICE_LIMIT: u64 = 64
+priv const OPTION_UNITS: u64 = 256
+priv const DESCRIPTION_UNITS: u64 = 1_024
+priv const EMPTY_LABEL: str = "Empty value"
+
+priv fn valid_id(id: str, choice: bool) -> bool {
+    (choice || !id.is_empty()) && raktar_messages.utf16_length(id) <= OPTION_UNITS && trimmed(id) == id
+}
+
+priv fn label(raw: str, id: str) -> str {
+    let name = prefix_units(trimmed(raw), OPTION_UNITS)
+    if !name.is_empty() { return name }
+    if id.is_empty() { EMPTY_LABEL } else { id.clone() }
+}
+
+priv fn description(raw: Option<str>) -> Option<str> {
+    let .Some(text) = raw else { return .None }
+    .Some(prefix_units(trimmed(text), DESCRIPTION_UNITS))
+}
+
+priv fn client_option(option: raktar_provider_acp.ConfigOption) -> raktar_provider_acp.ConfigOption {
+    let result = raktar_provider_acp.ConfigOption {
+        id: option.id.clone(), name: label(option.name, option.id), description: description(option.description),
+        category: option.category.clone(), option_type: option.option_type.clone(), choices: [], current_value: .None,
+    }
+    if option.option_type != "select" {
+        result.current_value = option.current_value.clone()
+        return result
+    }
+    let seen: Set<str> = Set.new()
+    for entry in option.choices {
+        let current = option.current_value is .Some(value) && value == entry.id
+        if result.choices.len() >= CHOICE_LIMIT && !current { continue }
+        if !valid_id(entry.id, true) || !seen.insert(entry.id.clone()) { continue }
+        result.choices.push(raktar_provider_acp.Choice {
+            id: entry.id.clone(), name: label(entry.name, entry.id), description: description(entry.description),
+        })
+        if current { result.current_value = .Some(entry.id.clone()) }
+        if result.choices.len() >= CHOICE_LIMIT && result.current_value.is_some() { break }
+    }
+    result
+}
+
+priv fn same_choices(a: [raktar_provider_acp.Choice], b: [raktar_provider_acp.Choice]) -> bool {
+    let length = std.num.min(a.len(), CHOICE_LIMIT)
+    if length != std.num.min(b.len(), CHOICE_LIMIT) { return false }
+    for i in 0..length { if a[i].id != b[i].id { return false } }
+    true
+}
+
+priv fn mode_option(list: raktar_provider_acp.ChoiceList, options: [raktar_provider_acp.ConfigOption])
+    -> Option<raktar_provider_acp.ConfigOption>
+{
+    let modes = client_option(raktar_provider_acp.ConfigOption {
+        id: "mode", name: "Mode", option_type: "select", description: .None, category: .Some("mode"),
+        current_value: .Some(list.current_id.clone()), choices: list.available.clone(),
+    })
+    if modes.choices.len() < 2 { return .None }
+    for option in options {
+        if option.category is .Some("mode") || option.id == modes.id { return .None }
+        if option.category is .Some("thinking") | .Some("thought_level") {
+            if same_choices(option.choices, modes.choices) { return .None }
+        }
+    }
+    .Some(move modes)
+}
+
+pub fn Session.client_options(session: Session) -> Vec<raktar_provider_acp.ConfigOption> {
+    let result: Vec<raktar_provider_acp.ConfigOption> = []
+    let ids: Set<str> = Set.new()
+    for option in session.options {
+        if option.category is .Some("model") | .Some("collaboration_mode") { continue }
+        if !valid_id(option.id, false) || ids.contains(option.id) { continue }
+        let kept = client_option(option)
+        if kept.option_type == "select" && kept.choices.is_empty() { continue }
+        let _ = ids.insert(option.id.clone())
+        result.push(move kept)
+        if result.len() == OPTION_LIMIT { return result }
+    }
+    if session.modes is .Some(list) && mode_option(list, result) is .Some(value) {
+        result.push(value.clone())
+    }
+    result
+}

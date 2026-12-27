@@ -1,0 +1,108 @@
+namespace raktar_provider
+
+test "tool items bound both fields but the approval request keeps the complete command" {
+    for size in [262144u64, 262145u64, 300000u64] {
+        let line = std.text.repeat("a", size)
+        let input = "{\"command\":\"$line\"}"
+        let facts = ToolFacts { kind: "execute", input, command: line.clone(), raw: .Some(std.json.encode(line)) }
+        let command = tool_facts_item_body(facts, "", [])
+        let expected = display_text(line)
+        assert command.input is .Str(text) && text == expected
+        assert command.output is .Str(text) && text == expected
+        assert tool_facts_card(facts).command == line
+        facts.kind = "other"
+        facts.input = std.json.encode(line)
+        let other = tool_facts_item_body(facts, "", [])
+        assert other.input is .Str(text) && text == expected
+        assert other.output is .Str(text) && text == expected
+        facts.input = "{\"value\":\"$line\"}"
+        let record = tool_facts_item_body(facts, "", [])
+        assert record.input is .Str(text) && text.len() == 262144 && text.ends_with(LATER)
+    }
+}
+
+priv fn repeated(text: str, count: u64) -> str {
+    let value = ""
+    for _ in 0..count { value.push(text) }
+    value
+}
+
+test "command output prefers raw text and joins stdout and stderr" {
+    assert raw_text(r#"{"stdout":"out","stderr":"err","output":"unused"}"#, true) == "out\nerr"
+    assert raw_text(r#"{"stderr":"err","output":"unused"}"#, true) == "err"
+    assert raw_text(r#"{"output":"yes","content":"no"}"#, true) == "yes"
+    assert raw_text(r#"{"content":"yes","text":"no"}"#, true) == "yes"
+    assert raw_text(r#"{"text":"yes","message":"no"}"#, true) == "yes"
+    assert raw_text(r#"{"result":{"message":"bad"}}"#, true) == "bad"
+    assert raw_text(r#"["one","","two",{"text":"three"}]"#, true) == "one\ntwo\nthree"
+    assert raw_text(r#"{"exitCode":7}"#, true).is_empty()
+}
+
+test "generic output distinguishes plain lists from structured values" {
+    assert raw_text(r#""words""#, false) == "words"
+    assert raw_text(r#"["first","next"]"#, false) == "first\nnext"
+    assert raw_text(r#"[{"type":"text","text":"one"},{"type":"text","text":"two"}]"#, false) == "one\ntwo"
+    assert raw_text(r#"["one",2]"#, false) == r#"["one",2]"#
+    assert raw_text(r#"{"content":"yes","foo":4}"#, false) == r#"{"content":"yes","foo":4}"#
+    for raw in [r#""  ""#, "[]", "{}"] { assert raw_text(raw, false).is_empty() }
+}
+
+test "direct and nested MCP results have different precedence" {
+    let output = r#"{"content":[{"type":"text","text":"story"}],"structuredContent":{"n":4},"isError":false,"_meta":{}}"#
+    assert raw_text(output, false) == "story"
+    assert raw_text("{\"result\":$output}", false) == r#"{"n":4}"#
+    assert raw_text(r#"{"content":[],"structuredContent":[1]}"#, false) == "[1]"
+    assert raw_text(r#"{"result":{"content":"yes","structuredContent":{}}}"#, false) == "yes"
+}
+
+test "only named outer fields lose early output" {
+    let long = repeated("ab", 4500)
+    let tail = "${EARLIER}${repeated("ab", 4000)}"
+    let nested = "{\"result\":{\"stdout\":\"$long\"}}"
+    assert raw_text(nested, false) == nested
+    assert raw_text(nested, true) == long
+    assert raw_text(std.json.encode(long), false) == long
+    assert raw_text("{\"content\":\"$long\"}", false) == tail
+    assert raw_text("{\"content\":[{\"type\":\"text\",\"text\":\"$long\"}]}", false) == long
+    for field in ["content", "stdout", "stderr", "output"] {
+        let raw = "{\"$field\":\"$long\",\"foo\":2}"
+        assert raw_text(raw, true) == tail
+        assert raw_text(raw, false) == "{\"$field\":${std.json.encode(tail)},\"foo\":2}"
+    }
+}
+
+test "content tails use trimmed UTF-16 lengths and keep small blocks unchanged" {
+    assert joined_content([" first ", "   ", " second "]) == " first \n second "
+    let a = repeated("a", 5000)
+    let b = repeated("𐐀", 2500)
+    assert joined_content([a.clone(), b.clone()]) == "${EARLIER}${repeated("a", 2999)}\n$b"
+    let middle = repeated("x", 7990)
+    assert joined_content(["          $middle          "]) == middle
+    let last = "${repeated("z", 7999)} "
+    assert raw_text("{\"stdout\":\"x$last\"}", true) == "$EARLIER$last"
+}
+
+test "a display cut keeps whole scalars and counts the final marker" {
+    let at = repeated("a", 262144)
+    assert display_text(at) == at
+    let over = display_text("${at}b")
+    assert over.len() == 262144 && over.ends_with(LATER)
+    let many = repeated("界", 100000)
+    let result = display_text(many)
+    assert result.len() <= 262144 && result.len() >= 262142
+    assert result.ends_with(LATER)
+    assert display_text(repeated("x", 300000)).len() == 262144
+}
+
+test "command cards preserve input whitespace and items trim each argument" {
+    let raw = r#"{"command":[" run ","","  one ",7,"two  "],"executable":"ignore"}"#
+    assert command_text(raw, "execute", "other", false) == " run    one  two  "
+    assert command_text(raw, "execute", "other", true) == "run one two"
+    let program = r#"{"executable":" cli ","args":" a "}"#
+    assert command_text(program, "other", "run", false) == "cli  a "
+    assert command_text(program, "execute", "run", true) == "cli a"
+    assert command_text("{}", "execute", "Use `abc` now", false) == "abc"
+    assert command_text("{}", "other", "Use `abc` now", false) == ""
+    let long = repeated("q", 300000)
+    assert command_text("{\"command\":\"$long\"}", "execute", "", false) == long
+}

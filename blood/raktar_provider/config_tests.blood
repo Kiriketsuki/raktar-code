@@ -1,0 +1,163 @@
+namespace raktar_provider
+
+priv fn choice(id: str) -> raktar_provider_acp.Choice {
+    raktar_provider_acp.Choice { id: id.clone(), name: "Name $id", description: .None }
+}
+
+priv fn selection(id: str, category: str, count: u64) -> raktar_provider_acp.ConfigOption {
+    let choices: Vec<raktar_provider_acp.Choice> = []
+    for n in 0..count { choices.push(choice("v$n")) }
+    raktar_provider_acp.ConfigOption {
+        id: id.clone(), category: .Some(category.clone()), name: "  ", option_type: "select",
+        current_value: .Some("v0"), description: .None, choices: move choices,
+    }
+}
+
+priv fn with_mode_list(count: u64) -> Session {
+    let list = selection("m", "mode", count)
+    let modes = raktar_provider_acp.ChoiceList { current_id: "v69", available: move list.choices }
+    Session { id: "s", modes: .Some(move modes) }
+}
+
+test "the first named model option stays unbounded and private" {
+    let session = Session { id: "s" }
+    session.options = [
+        selection(" ", "model", 3), selection("models", "model", 300),
+        selection("more", "model", 400), selection("hidden", "collaboration_mode", 4),
+    ]
+    assert session_model(session, "v299", false) is .Set { id: "models", value: "v299" }
+    assert session_model(session, "v300", false) is .Missing
+    assert session_model(session, " v0", false) is .Missing
+    assert session_model(session, "v0", false) is .Keep
+    assert session_model(session, "v0", true) is .Set { .. }
+    assert session_model(session, "default", true) is .Keep
+    assert session_model(session, "auto", true) is .Keep
+    assert session.client_options().is_empty()
+}
+
+test "invalid and duplicate options do not consume the sixteen slots" {
+    let session = Session { id: "s" }
+    session.options = [
+        selection("a ", "general", 1), selection("", "general", 1), selection(repeated("a", 257), "other", 1),
+        selection("good", "general", 0), selection("good", "general", 1), selection("good", "general", 2),
+    ]
+    for n in 0..17 { session.options.push(selection("id$n", "general", 1)) }
+    let kept = session.client_options()
+    assert kept.len() == 16 && kept[0].id == "good" && kept[0].name == "good"
+    assert kept[0].choices.len() == 1 && kept[15].id == "id14"
+}
+
+test "keep an extra current choice only if its value is valid and offered" {
+    let option = selection("x", "general", 70)
+    option.choices.push(choice("v0"))
+    option.choices.push(choice("bad "))
+    option.current_value = .Some("v69")
+    let kept = client_option(option)
+    assert kept.choices.len() == 65 && kept.choices[64].name == "Name v69"
+    assert kept.current_value == .Some("v69")
+    for value in ["v70", "bad ", repeated("x", 257)] {
+        option.current_value = .Some(value.clone())
+        let changed = client_option(option)
+        assert changed.current_value.is_none() && changed.choices.len() == 64
+    }
+    option.current_value = .Some("v4")
+    assert client_option(option).choices.len() == 64
+}
+
+test "labels and descriptions count UTF-16 units after the trim" {
+    let option = selection("a", "general", 0)
+    option.name = " ${repeated("𐐀", 129)} "
+    option.description = .Some(" ${repeated("x", 1025)} ")
+    option.choices = [choice("bad "), choice("bad "), choice(""), choice(""), choice("ok")]
+    option.choices[2].name = " "
+    let kept = client_option(option)
+    assert raktar_messages.utf16_length(kept.name) == 256
+    assert kept.description == .Some(repeated("x", 1024))
+    assert kept.choices.len() == 2 && !kept.choices[0].name.is_empty()
+    assert kept.choices[0].id == "" && kept.choices[1].id == "ok"
+}
+
+test "a thinking option hides only a mode list with matching ids in the first 64 rows" {
+    let session = with_mode_list(80)
+    let client = session.client_options()
+    assert client.len() == 1 && client[0].choices.len() == 65
+    assert client[0].current_value == .Some("v69")
+    for category in ["thinking", "thought_level"] {
+        session.options = [selection("level", category, 70)]
+        assert session.client_options().len() == 1
+        session.options[0].choices[0].id = "different"
+        assert session.client_options().len() == 2
+    }
+    session.options = [selection("other", "mode", 3)]
+    assert session.client_options().len() == 1
+    assert with_mode_list(1).client_options().is_empty()
+}
+
+test "mode selection keeps normal mode once and prefers the option over a mode list" {
+    let session = with_mode_list(80)
+    let mode = selection("style", "mode", 2)
+    mode.choices.push(choice("mode#Plan"))
+    mode.choices.push(choice("x#y#architect"))
+    session.options = [move mode]
+    assert session_mode(mut session, .PlanOnly) is .Config { id: "style", value: "x#y#architect" }
+    session.options[0].current_value = .Some("x#y#architect")
+    assert session_mode(mut session, .PlanOnly) is .Keep
+    assert session_mode(mut session, .NormalWork) is .Config { id: "style", value: "v0" }
+    assert session_mode(mut session, .NormalWork) is .Keep
+}
+
+test "a plan at the end of a long mode list stays available to setup" {
+    let session = with_mode_list(80)
+    if session.modes is .Some(list) {
+        let changed = list.clone()
+        changed.available.push(choice("latest#plan"))
+        session.modes = .Some(move changed)
+    }
+    assert session_mode(mut session, .PlanOnly) is .Native { value: "latest#plan" }
+    session_set_mode(mut session, "latest#plan")
+    assert session_mode(mut session, .NormalWork) is .Native { value: "v69" }
+}
+
+test "a new worker buffers only the last 32 distinct session and update pairs" {
+    for others in [31u64, 32u64] {
+        let early = Early {}
+        early_options(mut early, "s", [selection("model", "model", 3)])
+        for i in 0..others { early_mode(mut early, "s$i", "unused") }
+        let session = Session { id: "s" }
+        early_apply(early, mut session, .New, true, false)
+        assert (session_model(session, "v1", false) is .Set { .. }) == (others == 31)
+    }
+}
+
+test "a live worker accepts early options only for a load without reply options" {
+    for method in [raktar_provider_acp.SessionMethod.Load, .Resume] {
+        for first in [false, true] {
+            for supplied in [false, true] {
+                let early = Early {}
+                early_mode(mut early, "s", "v2")
+                early_options(mut early, "s", [selection("model", "model", 4)])
+                early_mode(mut early, "s", "v1")
+                early_options(mut early, "other", [])
+                let session = with_mode_list(3)
+                early_apply(early, mut session, method, first, supplied)
+                let applied = first || (method == .Load && !supplied)
+                assert (session_model(session, "v3", false) is .Set { .. }) == applied
+                assert (session.current_mode() == "v1") == first
+            }
+        }
+    }
+}
+
+test "early updates apply in order and a late empty option list replaces the reply" {
+    let early = Early {}
+    early_mode(mut early, "s", "v1")
+    early_options(mut early, "s", [selection("style", "mode", 2)])
+    let session = with_mode_list(3)
+    early_apply(early, mut session, .New, true, false)
+    assert session.current_mode() == "v0"
+    let next = Early {}
+    early_options(mut next, "s", [])
+    early_mode(mut next, "s", "unavailable")
+    early_apply(next, mut session, .Resume, true, true)
+    assert session.options.is_empty() && session.current_mode() != "unavailable"
+}

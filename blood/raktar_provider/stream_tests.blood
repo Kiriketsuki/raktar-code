@@ -1,0 +1,71 @@
+namespace raktar_provider
+
+test "the full step and its client chunk agree on the UTF-16 offset" {
+    let worker = mock_worker()
+    worker_chunk(mut worker, false, "Red fox.\n\nBlue", at(0))
+    let first = worker.items[0].body.text.clone() ?? ""
+    assert first == "Red fox.\n\n"
+    worker_idle_text(mut worker, at(800))
+    let next = worker.items[0].body.text.clone() ?? ""
+    assert next == "Red fox.\n\nBlue"
+    assert text_chunk("item", first, next, false) is .Some(raktar_messages.ActivityText { offset: 10, text: "Blue", .. })
+    let other = TextStream {}
+    let start = other.append("First answer.\n\nMore", 0) ?? ""
+    let changed = other.replace("Second answer.\n\nMore", 500) ?? ""
+    assert changed == "Second answer.\n\n" && text_chunk("item", start, changed, false).is_none()
+}
+
+test "server shutdown leaves held text out of the activity record and observations" {
+    let worker = mock_worker()
+    worker_chunk(mut worker, false, "Released\n\nHeld", at(0))
+    worker_discard_held(mut worker)
+    worker_begin_close(mut worker, false, at(10))?
+    assert worker.items.len() == 1 && worker.items[0].body.text == .Some("Released\n\n")
+    for update in worker.take_observations() {
+        if update is .Activity(item) { assert item.body.text == .Some("Released\n\n") }
+    }
+}
+
+test "a closing fence releases the block and open fences hide blank lines" {
+    let stream = TextStream {}
+    assert stream.append("See this:\n\n~~~\nline 1\n", 0) == .Some("See this:\n\n")
+    assert stream.append("\nline 2\n", 500).is_none()
+    assert stream.append("~~~\nDone", 900) == .Some("See this:\n\n~~~\nline 1\n\nline 2\n~~~\n")
+    assert stream.finish() == "See this:\n\n~~~\nline 1\n\nline 2\n~~~\nDone"
+}
+
+test "a step needs new input after four hundred milliseconds" {
+    let stream = TextStream {}
+    assert stream.append("First\n\nSe", 0) == .Some("First\n\n")
+    assert stream.append("cond\n\nTh", 399).is_none()
+    assert stream.idle(400).is_none()
+    assert stream.append("ird", 400) == .Some("First\n\nSecond\n\n")
+    assert stream.idle(1199).is_none()
+    assert stream.idle(1200) == .Some("First\n\nSecond\n\nThird")
+    assert stream.append(" line", 1700).is_none()
+}
+
+test "list starts and column zero headings end a block" {
+    assert block_end("Tasks:\n- wash\n  - buy") == "Tasks:\n- wash\n".len()
+    assert block_end("Intro\n## Plan\nStep") == "Intro\n".len()
+    assert block_end("Intro\n  ## Plan\nStep") == 0
+    assert block_end("Intro\n  1. Read") == "Intro\n".len()
+    assert block_end("## Plan\n\n- Work") == 0
+    assert block_end("**Plan**:\n\n- Work") == 0
+    assert block_end("Intro\n\n**Plan**\n\n# More\nSteps") == "Intro\n\n".len()
+}
+
+test "replacement waits on a shorter prefix and emits a new block after a rewrite" {
+    let stream = TextStream {}
+    assert stream.append("A\n\nB\n\nC", 0) == .Some("A\n\nB\n\n")
+    assert stream.replace("A\n\nNew", 500).is_none()
+    assert stream.replace("Red\n\nNew", 900) == .Some("Red\n\n")
+    assert stream.idle(1700) == .Some("Red\n\nNew")
+}
+
+test "chunks count supplementary characters in UTF-16 and restart on a rewrite" {
+    let .Some(chunk) = text_chunk("item", "ab𐐀", "ab𐐀xyz", false) else { fail NotFound {} }
+    assert chunk.item_id == "item" && chunk.offset == 4 && chunk.text == "xyz" && !chunk.complete
+    assert text_chunk("item", "abcd", "ab12", true).is_none()
+    assert text_chunk("item", "", "first", false).is_none()
+}

@@ -1,0 +1,113 @@
+namespace raktar_provider
+
+priv const DISPLAY_BYTES: u64 = 262_144
+priv const TAIL_UNITS: u64 = 8_000
+priv const EARLIER: str = "[Earlier output is missing.]\n"
+priv const LATER: str = "\n[The rest is missing.]"
+
+priv fn trimmed(text: str) -> str { raktar_messages.trim_text(text) }
+
+priv fn prefix_units(value: str, bound: u64) -> str {
+    if value.len() <= bound { return value.clone() }
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < value.len() {
+        let size = std.text.scalar_len(value.byte(at))
+        units += if size == 4 { 2 } else { 1 }
+        if units > bound { break }
+        at += size
+    }
+    value[..at].clone()
+}
+
+priv fn display_text(value: str) -> str {
+    if value.len() <= DISPLAY_BYTES { return value.clone() }
+    let end = DISPLAY_BYTES - LATER.len()
+    while (value.byte(end) & 0xc0) == 0x80 { end -= 1 }
+    let text = value[..end].clone()
+    text.push(LATER)
+    text
+}
+
+priv fn output_tail(value: str) -> str {
+    if value.len() <= TAIL_UNITS { return value.clone() }
+    let at = value.len()
+    let units: u64 = 0
+    while at > 0 {
+        let before = value.char_start_before(at)
+        units += if at - before == 4 { 2 } else { 1 }
+        if units > TAIL_UNITS { break }
+        at = before
+    }
+    if at == 0 { return value.clone() }
+    let text = EARLIER.clone()
+    text.push(value[at..])
+    text
+}
+
+priv fn joined_content(blocks: [str]) -> str {
+    let original: Vec<str> = []
+    let reduced: Vec<str> = []
+    for block in blocks {
+        let clean = trimmed(block)
+        if clean.is_empty() { continue }
+        if raktar_messages.utf16_length(block) > TAIL_UNITS { original.push(clean.clone()) }
+        else { original.push(block.clone()) }
+        reduced.push(move clean)
+    }
+    let joined = std.text.join(reduced, "\n")
+    if raktar_messages.utf16_length(joined) > TAIL_UNITS { return output_tail(joined) }
+    std.text.join(original, "\n")
+}
+
+priv fn argument(text: str, item: bool) -> str {
+    let clean = trimmed(text)
+    if item || clean.is_empty() { return clean }
+    text.clone()
+}
+
+priv fn words(root: std.json.DocNode, key: str, item: bool) -> str {
+    let .Some(value) = root.get(key) else { return "" }
+    if value.as_str() is .Some(text) { return argument(text, item) }
+    if !value.is_array() { return "" }
+    let parts: Vec<str> = []
+    let it = value.elems()
+    while it.next(value) is .Some(entry) {
+        let .Some(word) = entry.as_str() else { continue }
+        let part = argument(word, item)
+        if !part.is_empty() { parts.push(move part) }
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn input_command(root: std.json.DocNode, item: bool) -> str {
+    let command = words(root, "command", item)
+    if !command.is_empty() { return command }
+    let .Some(program) = root.get("executable") else { return "" }
+    let .Some(name) = program.as_str() else { return "" }
+    let executable = trimmed(name)
+    if executable.is_empty() { return "" }
+    let args = words(root, "args", item)
+    if args.is_empty() { executable } else { "$executable $args" }
+}
+
+priv fn command_text(raw: str, kind: str, title: str, item: bool) -> str {
+    if !raw.is_empty() && (try std.json.Doc.parse(raw)) is .Ok(doc) {
+        let value = input_command(doc.root(), item)
+        if !value.is_empty() { return value }
+    }
+    if kind != "execute" { return "" }
+    let start = std.text.find_byte_in(title, 0, title.len(), '`')
+    if start == title.len() { return "" }
+    let end = std.text.find_byte_in(title, start + 1, title.len(), '`')
+    if end == title.len() { return "" }
+    argument(title[start + 1..end].clone(), item)
+}
+
+priv fn input_text(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    if (try std.json.Doc.parse(raw)) is .Ok(doc) && doc.root().as_str() is .Some(value) {
+        return display_text(value)
+    }
+    display_text(raw)
+}

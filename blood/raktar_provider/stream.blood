@@ -1,0 +1,136 @@
+namespace raktar_provider
+
+priv const STEP_MS: u64 = 400
+priv const IDLE_MS: u64 = 800
+
+@derive(Copy)
+priv struct Blocks {
+    start: u64 = 0,
+    boundary: u64 = 0,
+    hold: bool = false,
+    fence: u8 = 0,
+    width: u64 = 0,
+}
+
+priv fn marker_end(text: str, at: u64) -> bool {
+    at == text.len() || text.byte(at) is ' ' | '\t'
+}
+
+priv fn heading(line: str) -> bool {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == '#' { n += 1 }
+    n > 0 && n <= 6 && marker_end(line, n)
+}
+
+priv fn list_start(line: str) -> bool {
+    if line.is_empty() { return false }
+    if line.byte(0) is '-' | '+' | '*' { return marker_end(line, 1) }
+    let n: u64 = 0
+    while n < line.len() && std.text.is_ascii_digit(line.byte(n)) { n += 1 }
+    n > 0 && n < line.len() && (line.byte(n) is '.' | ')') && marker_end(line, n + 1)
+}
+
+priv fn bold_only(line: str) -> bool {
+    let n = if line.ends_with(":") { line.len() - 1 } else { line.len() }
+    if n <= 4 { return false }
+    let text = line[..n].clone()
+    for marker in ["**", "__"] {
+        if text.starts_with(marker) && text.ends_with(marker) &&
+            !text[2..n - 2].contains(marker) && !text[2..n - 2].trim().is_empty() { return true }
+    }
+    false
+}
+
+priv fn Blocks.consume(mut state: Blocks, raw: str, end: u64, complete: bool) {
+    let visible = raw.trim()
+    let width: u64 = 0
+    if !visible.is_empty() && visible.byte(0) is '`' | '~' {
+        while width < visible.len() && visible.byte(width) == visible.byte(0) { width += 1 }
+    }
+    if state.fence != 0 {
+        if complete && width >= state.width && width == visible.len() && visible.byte(0) == state.fence {
+            state.fence = 0
+            state.hold = false
+            state.boundary = end
+        }
+    } else if width >= 3 {
+        state.fence = visible.byte(0)
+        state.width = width
+    } else if visible.is_empty() {
+        if complete && !state.hold && state.start != 0 { state.boundary = end }
+    } else {
+        let title = heading(raw)
+        if (title || list_start(visible)) && !state.hold { state.boundary = state.start }
+        state.hold = title || bold_only(visible)
+    }
+    state.start = end
+}
+
+// Retain the state at the last line end. A later chunk may still change the final line.
+priv fn Blocks.scan(mut state: Blocks, text: str) -> u64 {
+    while state.start < text.len() {
+        let at = std.text.find_byte_in(text, state.start, text.len(), '\n')
+        let line = text[state.start..at].clone()
+        if at == text.len() {
+            let partial = state
+            partial.consume(line, at, false)
+            return partial.boundary
+        }
+        state.consume(line, at + 1, true)
+    }
+    state.boundary
+}
+
+pub fn block_end(text: str) -> u64 {
+    let blocks = Blocks {}
+    blocks.scan(text)
+}
+
+pub struct TextStream {
+    priv full: str = "",
+    priv shown: str = "",
+    priv blocks: Blocks = Blocks {},
+    priv last_input: u64 = 0,
+    priv last_step: Option<u64> = .None,
+}
+
+priv fn TextStream.step(mut stream: TextStream, now_ms: u64) -> Option<str> {
+    stream.last_input = now_ms
+    if stream.last_step is .Some(time) && now_ms.saturating_sub(time) < STEP_MS { return .None }
+    let end = stream.blocks.scan(stream.full)
+    if end == 0 || stream.shown.starts_with(stream.full[..end]) { return .None }
+    stream.shown = stream.full[..end].clone()
+    stream.last_step = .Some(now_ms)
+    .Some(stream.shown.clone())
+}
+
+pub fn TextStream.append(mut stream: TextStream, chunk: str, now_ms: u64) -> Option<str> {
+    if chunk.is_empty() { return .None }
+    stream.full.push(chunk)
+    stream.step(now_ms)
+}
+
+pub fn TextStream.replace(mut stream: TextStream, text: str, now_ms: u64) -> Option<str> {
+    if text == stream.full { return .None }
+    if !text.starts_with(stream.full) { stream.blocks = Blocks {} }
+    stream.full = text.clone()
+    stream.step(now_ms)
+}
+
+pub fn TextStream.idle(mut stream: TextStream, now_ms: u64) -> Option<str> {
+    if now_ms.saturating_sub(stream.last_input) < IDLE_MS || stream.full == stream.shown { return .None }
+    stream.shown = stream.full.clone()
+    stream.last_step = .Some(now_ms)
+    .Some(stream.shown.clone())
+}
+
+pub fn TextStream.finish(move stream: TextStream) -> str { stream.full }
+
+/// A first item or a replacement needs the whole activity record.
+pub fn text_chunk(item_id: str, previous: str, current: str, complete: bool) -> Option<raktar_messages.ActivityText> {
+    if previous.is_empty() || !current.starts_with(previous) { return .None }
+    .Some(raktar_messages.ActivityText {
+        item_id: item_id.clone(), offset: raktar_messages.utf16_length(previous),
+        text: current[previous.len()..].clone(), complete,
+    })
+}

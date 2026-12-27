@@ -1,0 +1,78 @@
+namespace raktar_provider
+
+priv fn waiting_card() -> Worker needs { std.sys.Fs, raktar_paths.NativePaths }
+    fails { raktar_provider_acp.ProtocolError, ProviderError }
+{
+    let worker = mock_worker()
+    worker.phase = .Prompt
+    worker.connected = true
+    worker.session.id = "s"
+    let request = permission(r#"{"toolCallId":"cmd","kind":"execute","title":"Run"}"#)?
+    worker_permission(mut worker, request, at(10), TestPorts {})?
+    worker
+}
+
+test "approval completes the card and decline cancels it while both requests resolve" {
+    provide { ProviderHost } {
+        for decision in [raktar_messages.ApprovalDecision.Approve, .Decline] {
+            let worker = waiting_card()?
+            let id = worker.pending[0].record.request_id.clone()
+            worker.answer(raktar_messages.AnswerRequest { request_id: id.clone(), decision }, at(20))?
+            let events = worker.take_observations()
+            verify_records(events)?
+            let .Request(record) = events[2] else { fail NotFound {} }
+            let .Activity(item) = events[3] else { fail NotFound {} }
+            assert record.status == .Resolved && record.decision == .Some(decision)
+            assert record.answer_state == .Unavailable && record.unavailable_reason.is_some()
+            assert item.body.request_id == .Some(id) && worker.pending.is_empty()
+            if decision == .Approve { assert item.status == .Completed }
+            else { assert item.status == .Cancelled }
+        }
+    }
+}
+
+test "a user stop cancels the pending request and interrupts its card before the prompt ends" {
+    provide { ProviderHost } {
+        let worker = waiting_card()?
+        worker.stop(at(20))?
+        assert worker.pending.is_empty() && worker.busy()
+        assert worker.outbound.len() == 2 && worker.outbound[0].line.contains("cancelled")
+        assert worker.outbound[1].line.contains("session/cancel")
+        worker_prompt_result(mut worker, .Cancelled, at(21))?
+        let events = worker.take_observations()
+        verify_records(events)?
+        assert events[2] is .Request(r) && r.status == .Cancelled && r.decision.is_none()
+        assert events[3] is .Activity(item) && item.status == .Interrupted
+        assert events[4] is .Turn(turn) && turn.status == .Interrupted
+        assert worker.items[0].status == .Interrupted
+    }
+}
+
+test "a failed connection expires the request and fails its card before the error item" {
+    provide { ProviderHost } {
+        let worker = waiting_card()?
+        let ports = TestPorts {}
+        worker_lost(mut worker, .Disconnect, at(20), mut ports)?
+        let events = worker.take_observations()
+        verify_records(events)?
+        assert events[2] is .Request(r) && r.status == .Expired && r.decision.is_none()
+        assert events[3] is .Activity(item) && item.item_type == .Request && item.status == .Failed
+        assert events[4] is .Activity(error) && error.item_type == .Error
+        assert worker.pending.is_empty() && worker.outbound.is_empty()
+    }
+}
+
+test "a close or a line over the bound cancels both the pending request and the card" {
+    provide { ProviderHost } {
+        for closing in [true, false] {
+            let worker = waiting_card()?
+            let ports = TestPorts {}
+            if closing { worker_begin_close(mut worker, false, at(20))? }
+            else { worker_lost(mut worker, .LineLimit, at(20), mut ports)? }
+            let events = worker.take_observations()
+            verify_records(events)?
+            assert events[2] is .Request(r) && r.status == .Cancelled
+            assert events[3] is .Activity(item) && item.status == .Cancelled
+        }
+    }
+}

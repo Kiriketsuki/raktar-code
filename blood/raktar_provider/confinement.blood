@@ -1,0 +1,107 @@
+namespace raktar_provider
+
+priv const READ_BITS: u16 = 0o444
+
+priv fn has_drive_letter(path: str) -> bool {
+    path.len() >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':'
+}
+
+priv fn scheme(path: str) -> bool {
+    if path.is_empty() || !std.text.is_ascii_alpha(path.byte(0)) { return false }
+    for i in 1..path.len() {
+        let c = path.byte(i)
+        if c == ':' { return true }
+        if !std.text.is_ascii_alnum(c) && !(c is '+' | '-' | '.') { break }
+    }
+    false
+}
+
+priv fn known_path(path: str, windows: bool) -> bool {
+    if trimmed(path).is_empty() || path.contains("\0") { return false }
+    if !windows {
+        return path.starts_with("/") || (!path.contains("\\") && !path.starts_with("~") && !scheme(path))
+    }
+    let rooted = has_drive_letter(path) && path.len() >= 3 && (path.byte(2) is '/' | '\\')
+    if !rooted && (scheme(path) || path.starts_with("~")) { return false }
+    let start: u64 = if rooted { 2 } else { 0 }
+    let tail = path[start..].clone()
+    if tail.contains(":") { return false }
+    for part in tail.replace("\\", "/").split("/") {
+        if part is "." | ".." { continue }
+        if part.ends_with(".") || part.ends_with(" ") { return false }
+    }
+    true
+}
+
+priv fn protected_part(name: str) -> bool {
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) is '.' | ' ' { end -= 1 }
+    name[..end].clone().ascii_lower_str() is ".git" | "git~1"
+}
+
+priv fn components(path: str) -> Vec<str> {
+    if std.os.target() is .Windows { path.replace("\\", "/").split("/") } else { path.split("/") }
+}
+
+priv fn has_git_part(root: str, path: str) -> bool {
+    let tail = if raktar_paths.contains_path_in(std.os.target(), root, path) {
+        std.path.relative_in(std.path.host_flavor(), root, path)
+    } else { path.clone() }
+    for name in components(tail) { if protected_part(name) { return true } }
+    false
+}
+
+priv fn full_name(root: str, path: str) -> str {
+    if std.os.target() is .Windows {
+        if std.path.is_fully_qualified_win(path) { return path.clone() }
+        if path.starts_with("/") || path.starts_with("\\") {
+            let prefix = std.path.parse_win_prefix(root)
+            let base = root[..prefix.prefix_end].clone()
+            base.push(path)
+            return base
+        }
+    } else if path.starts_with("/") { return path.clone() }
+    std.path.join(root, path)
+}
+
+priv fn directory_readable(st: std.sys.Stat) -> bool {
+    st.kind is .Dir && (std.os.target() is .Windows || (st.mode & READ_BITS) != 0)
+}
+
+// A missing leaf is valid. A missing target of an existing link is not.
+priv fn real_parent(root: str, path: str) -> bool needs { std.sys.Fs, raktar_paths.NativePaths } {
+    let name = path.clone()
+    loop {
+        let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(), name) else { return false }
+        if parent == name { return false }
+        name = parent.to_owned()
+        let stat = try std.sys.Fs.lstat(name)
+        if stat is .Err(error) {
+            if error.kind is .NotFound { continue }
+            return false
+        }
+        let .Ok(resolved) = try raktar_paths.resolve_path(root, name) else { return false }
+        let .Some(entry) = resolved.entry else { return false }
+        return directory_readable(entry)
+    }
+}
+
+priv fn inside_workspace(root: str, path: str) -> bool needs { std.sys.Fs, raktar_paths.NativePaths } {
+    let host = std.os.target()
+    if !known_path(path, host is .Windows) || components(path).contains("..") { return false }
+    let name = full_name(root, path)
+    if has_git_part(root, name) { return false }
+    let .Ok(folder) = try raktar_paths.resolve_path(root, root) else { return false }
+    let .Some(directory) = folder.entry else { return false }
+    if !directory_readable(directory) { return false }
+    let .Ok(target) = try raktar_paths.resolve_path(root, name) else { return false }
+    if !raktar_paths.contains_path_in(host, folder.path, target.path) ||
+        raktar_paths.same_path_in(host, folder.path, target.path) || has_git_part(folder.path, target.path) {
+        return false
+    }
+    if target.entry is .None {
+        let leaf = try std.sys.Fs.lstat(name)
+        if !(leaf is .Err(std.sys.IoError { kind: .NotFound, .. })) { return false }
+    }
+    real_parent(root, name)
+}

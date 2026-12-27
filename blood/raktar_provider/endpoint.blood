@@ -1,0 +1,97 @@
+namespace raktar_provider
+
+priv const TOOL_PATH: str = "/mcp"
+priv const TOOL_URL: str = "RAKTAR_TOOL_ENDPOINT_URL"
+priv const TOOL_CREDENTIAL: str = "RAKTAR_TOOL_CREDENTIAL"
+priv const TOOL_ICON: str = "tool-endpoint"
+
+@derive(Eq)
+pub struct Endpoint {
+    pub host: str,
+    pub port: u16,
+    pub helper: str,
+}
+
+priv fn endpoint_entry(endpoint: Endpoint, program: str, args: [str], advertised: bool, secret: str)
+    -> raktar_provider_acp.McpServerEntry fails { raktar_provider_acp.ProtocolError }
+{
+    let url = raktar_provider_acp.tool_endpoint(endpoint.host, endpoint.port, TOOL_PATH)?
+    if secret.is_empty() { fail raktar_provider_acp.ProtocolError.InvalidEndpoint }
+    if raktar_provider_acp.use_http(advertised, program, args) {
+        return raktar_provider_acp.McpServerEntry.http(move url, secret)
+    }
+    if trimmed(endpoint.helper).is_empty() { fail raktar_provider_acp.ProtocolError.InvalidEndpoint }
+    let env: Vec<raktar_provider_acp.EnvironmentEntry> = [
+        raktar_provider_acp.EnvironmentEntry { name: TOOL_URL, value: move url },
+        raktar_provider_acp.EnvironmentEntry { name: TOOL_CREDENTIAL, value: secret.clone() },
+    ]
+    raktar_provider_acp.McpServerEntry.stdio(endpoint.helper.clone(), [], move env)
+}
+
+priv fn listed_label(tool: str) -> str {
+    match tool {
+        "show_projects" => "List projects",
+        "show_project" => "Read project",
+        "show_models" => "List providers and models",
+        "show_threads" => "List threads",
+        "show_thread" => "Read thread",
+        "begin_thread" => "Create thread",
+        "write_to_thread" => "Send to thread",
+        "wait_on_thread" => "Wait for thread",
+        "halt_thread" => "Stop thread",
+        _ => "",
+    }
+}
+
+priv fn tool_label(tool: str) -> str {
+    let known = listed_label(tool)
+    if !known.is_empty() { return known }
+    let parts: Vec<str> = []
+    for part in tool.replace("-", "_").split("_") {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    std.text.join(parts, " ")
+}
+
+priv enum ToolHint { Unknown, OtherServer, Local(str) }
+
+priv fn tool_hint(raw: str) -> ToolHint {
+    let name = trimmed(raw)
+    if !listed_label(name).is_empty() { return .Local(name) }
+    for prefix in ["mcp__raktar-code__", "raktar-code__", "raktar-code.", "raktar-code:", "raktar-code/"] {
+        if !name.starts_with(prefix) { continue }
+        let tool = name[prefix.len()..].clone()
+        if tool.is_empty() { return .Unknown }
+        for i in 0..tool.len() {
+            let b = tool.byte(i)
+            if !std.text.is_ascii_alnum(b) && !(b is '-' | '_') { return .Unknown }
+        }
+        return .Local(move tool)
+    }
+    for separator in ["__", ".", ":", "/"] {
+        if name.contains(separator) { return .OtherServer }
+    }
+    .Unknown
+}
+
+priv fn endpoint_tool(name: str, meta: str, title: str) -> str {
+    let direct = tool_hint(name)
+    if direct is .OtherServer { return "" }
+    let hint = ToolHint.Unknown
+    if !meta.is_empty() && (try std.json.Doc.parse(meta)) is .Ok(doc) {
+        let root = doc.root()
+        for key in ["serverName", "server_name", "mcpServer", "mcpServerName", "server"] {
+            let server = trimmed(node_text(root, key))
+            if !server.is_empty() && server != raktar_provider_acp.TOOL_NAME { return "" }
+        }
+        for key in ["toolName", "tool_name", "mcpToolName", "tool"] {
+            let value = tool_hint(node_text(root, key))
+            if value is .OtherServer { return "" }
+            if hint is .Unknown { hint = move value }
+        }
+    }
+    if direct is .Local(tool) { return tool.clone() }
+    if hint is .Local(tool) { return tool.clone() }
+    if tool_hint(title) is .Local(tool) { return tool.clone() }
+    ""
+}

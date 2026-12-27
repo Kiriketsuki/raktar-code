@@ -1,0 +1,55 @@
+namespace raktar_provider
+
+test "an orderly close waits ten seconds only on an eligible live connection" {
+    let ports = TestPorts {}
+    for missing in ["none", "closed", "unavailable", "answer", "setup"] {
+        let worker = mock_worker()
+        worker.session.id = "s"
+        worker.connected = true
+        worker.opened = missing != "setup"
+        worker.caps.session.close = missing != "unavailable"
+        if missing == "answer" { worker.outbound.push(Outbound { line: "reply", answer: true }) }
+        worker_begin_close(mut worker, missing != "closed", at(0))?
+        if missing != "none" {
+            assert !worker.connected && worker.outbound.is_empty()
+            continue
+        }
+        assert worker.outbound.len() == 1 && worker.outbound[0].line.contains("session/close")
+        worker_tick(mut worker, at(9999), mut ports)?
+        assert worker.connected
+        worker_tick(mut worker, at(10000), mut ports)?
+        assert !worker.connected
+    }
+}
+
+priv fn dispose_group(move group: Vec<Agent>, mut ports: TestPorts)
+    needs { ProviderHost } fails { ProviderError }
+{
+    let failed = false
+    group.drain_with({ move agent =>
+        if (try agent.dispose(mut ports)).is_err() { failed = true }
+    })
+    if failed { fail .Cleanup }
+}
+
+@timeout(secs: 45)
+test "server shutdown shares a single budget across silent peers" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let ports = TestPorts {}
+        let group: Vec<Agent> = Vec.new()
+        defer dispose_group(move group, mut ports)?
+        for i in 0..3 {
+            group.push(Agent.new("w-$i", "thread", .None))
+            start_scenario("silent-close", dir.path(), mut group[i], mut ports)?
+            assert group[i].worker.outcome() == .Some(.Completed)
+        }
+        let start = raktar_host.now_ns()
+        shutdown_all(mut group, mut ports, raktar_host.Shutdown.at(start))?
+        assert raktar_host.now_ns() - start < 5_000_000_000
+        for i in 0..group.len() {
+            assert group[i].worker.record.status == .Stopped && group[i].pid().is_none()
+        }
+    }
+}

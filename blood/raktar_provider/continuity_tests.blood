@@ -1,0 +1,69 @@
+namespace raktar_provider
+
+test "a worker keeps its provider identity after the process exits" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let ports = TestPorts {}
+        let provider = fixture_provider("final-reply")?
+        provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "helper" })
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        drive(mut agent, mut ports, { worker => !worker.connected })?
+        assert agent.worker.record.status == .Ready && ports.acquired == 1 && ports.released == 0
+        let changed = provider.clone()
+        changed.config.provider_id = "another"
+        let next = turn_input(dir.path(), 2)
+        next.provider_id = "another"
+        assert (try agent.start(changed, "thread", next, mut ports)) is .Err(.AnotherConversation)
+        assert agent.worker.record.provider_id == "local" && ports.refreshes == 0
+        agent.close(mut ports)?
+        assert ports.released == 1
+    }
+}
+
+test "a tool name that repeats a private value cannot put it into item details" {
+    let worker = mock_worker()
+    worker.lease = .Some(Lease { id: "lease", secret: "sample" })
+    let request = permission(r#"{"toolCallId":"x","name":"raktar-code.sample","title":"sample","rawOutput":"sample"}"#)?
+    worker_tool(mut worker, request.tool_call, at(1))
+    assert worker.items.len() == 1
+    assert !std.json.encode(worker.items[0].body).contains("sample")
+}
+
+test "a stop during a text step closes the visible item without publishing the rest" {
+    let worker = mock_worker()
+    worker_chunk(mut worker, true, "Public\n\nHeld", at(0))
+    worker_discard_held(mut worker)
+    worker_begin_close(mut worker, false, at(10))?
+    assert worker.items.len() == 1 && worker.items[0].body.text == .Some("Public\n\n")
+    assert worker.items[0].body.streaming == .Some(false)
+    assert worker.items[0].status == .Completed
+    let hidden = mock_worker()
+    worker_chunk(mut hidden, true, "Held", at(0))
+    worker_discard_held(mut hidden)
+    worker_begin_close(mut hidden, false, at(10))?
+    assert hidden.items.is_empty()
+}
+
+test "a stop ends a silent ready check without waiting for the startup deadline" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("silent-initialize")?
+        let child = raktar_host.spawn(provider_command(provider, dir.path())?)?
+        defer child.dispose()?
+        let info = raktar_provider_acp.PeerInfo { name: "raktar-code", version: "0.2.0" }
+        let line = raktar_provider_acp.initialize(jsonrpc.Id.int(1), info)?
+        assert child.write(line)? == line.len()
+        assert child.read_stdout_within(READ_NS)? is .Timeout
+        assert child.try_wait()?.is_none()
+        let start = raktar_host.now_ns()
+        stop_ready_check(mut child)?
+        assert child.try_wait()?.is_some()
+        assert raktar_host.now_ns() - start < 5_000_000_000
+    }
+}

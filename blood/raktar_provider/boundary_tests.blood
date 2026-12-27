@@ -1,0 +1,135 @@
+namespace raktar_provider
+
+test "an invalid driver configuration reports the setting before launch" {
+    provide { ProviderHost } {
+        let provider = fixture_provider("basic")?
+        provider.config.driver_config = .Some(raktar_messages.DriverConfig { source: .Some("unsupported") })
+        let worker = Worker.new("w", "thread", .None)
+        let ports = TestPorts {}
+        worker_start(mut worker, provider, "thread", turn_input("/missing", 1), at(0), mut ports)?
+        assert worker.starts == 0 && worker.outcome() == .Some(.Failed)
+        assert worker.record.last_error is .Some(text) && text.contains("configuration")
+    }
+}
+
+test "a private value from a session reply cannot become a visible conversation id" {
+    let worker = mock_worker()
+    worker.lease = .Some(Lease { id: "id", secret: "sample" })
+    worker.phase = .New
+    let ports = TestPorts {}
+    worker_session_result(mut worker, r#"{"sessionId":"sample"}"#, at(1), mut ports)?
+    assert worker.outcome() == .Some(.Failed) && worker.conversation.native_id.is_none()
+    assert !(worker.record.last_error ?? "").contains("sample")
+}
+
+test "prompt errors keep the code and drop private text and error data" {
+    provide { ProviderHost } {
+        let worker = mock_worker()
+        let ports = TestPorts {}
+        worker.phase = .Prompt
+        worker.waiting = .Some(jsonrpc.Id.int(5))
+        worker.lease = .Some(Lease { id: "id", secret: "sample" })
+        let line = r#"{"jsonrpc":"2.0","id":5,"error":{"code":-32003,"message":"Stop sample","data":"private"}}"#
+        worker_line(mut worker, move line, at(1), mut ports)?
+        assert worker.outcome() == .Some(.Failed)
+        assert worker.items.len() == 1 && worker.items[0].body.error_code == .Some("-32003")
+        let note = worker.items[0].body.text ?? ""
+        assert note.contains("Stop") && !note.contains("sample") && !note.contains("private")
+        assert worker.record.last_error == .Some(note.clone())
+    }
+}
+
+test "a failed program start releases the claim and clears the worker" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let provider = fixture_provider("basic")?
+        provider.config.executable = dir.join("missing.exe")?
+        provider.endpoint = .Some(Endpoint { host: "127.0.0.1", port: 28173, helper: "helper" })
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.worker.record.status == .Error
+        assert agent.worker.items[0].item_type == .Error && agent.pid().is_none()
+        assert ports.acquired == 1 && ports.released == 1
+    }
+}
+
+test "an unknown provider and a missing folder fail before an agent starts" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        agent.start_from([], "thread", input, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.pid().is_none()
+        assert agent.worker.items.len() == 1 && agent.worker.items[0].item_type == .Error
+        let provider = fixture_provider("basic")?
+        input.workspace_root = dir.join("missing")?
+        agent.start_from([provider], "thread", input, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.worker.starts == 0
+        assert agent.worker.record.last_error is .Some(text) && text.contains("folder")
+    }
+}
+
+test "a second start reports the rejected attempt and leaves the live turn intact" {
+    provide { ProviderHost } {
+        let worker = mock_worker()
+        let ports = TestPorts {}
+        worker.phase = .Prompt
+        worker_set_turn(mut worker, .Running, at(0))
+        let next = turn_input("/project", 2)
+        let provider = worker.provider.clone()
+        assert (try worker_start(mut worker, provider, "thread", next, at(100), mut ports)) is .Err(.Busy)
+        assert worker.busy() && worker.outcome() == .Some(.Running)
+        assert worker.items.len() == 1 && worker.items[0].item_type == .Error
+        assert worker.items[0].attempt_id == .Some("attempt-2")
+        assert worker.input is .Some(current) && current.attempt_id == "attempt-1"
+    }
+}
+
+test "startup timeout on a live load leaves the native id and sends no new call" {
+    let worker = mock_worker()
+    let ports = TestPorts {}
+    worker.connected = true
+    worker.conversation.native_id = .Some("prior")
+    worker.caps.load_session = true
+    worker.attempted = true
+    worker_open_session(mut worker, at(0))?
+    worker_sent(mut worker, at(70_000))
+    assert worker.phase == .Load
+    worker_tick(mut worker, at(160_000), mut ports)?
+    assert worker.outcome() == .Some(.Failed) && !worker.connected
+    assert worker.conversation.native_id == .Some("prior") && worker.outbound.is_empty()
+    assert worker.record.last_error is .Some(text) && text.contains("resume")
+    assert !worker.items.any({ item => item.item_type == .Notice })
+}
+
+test "a config update overrides an option reply but not a native mode reply" {
+    for changed in [true, false] {
+        let worker = mock_worker()
+        worker.session = with_mode_list(3)
+        worker.session.options = [selection("opt", "general", 3)]
+        worker.opened = true
+        worker.phase = .SetMode
+        if changed { worker_receive_options(mut worker, "s", [selection("latest", "general", 1)], at(1)) }
+        worker_receive_mode(mut worker, "s", "v0")
+        worker_setup_result(mut worker, "{}", at(2))?
+        assert worker.phase == .Prompt
+        assert worker.session.options.len() == (if changed { 1 } else { 0 })
+        if changed { assert worker.session.options[0].id == "latest" }
+    }
+    let worker = mock_worker()
+    worker.opened = true
+    worker.session = with_mode_list(3)
+    worker.phase = .SetMode
+    worker.target = "v1"
+    worker.native_set = true
+    worker_receive_mode(mut worker, "s", "v2")
+    worker_setup_result(mut worker, "{}", at(1))?
+    assert worker.session.current_mode() == "v1"
+}

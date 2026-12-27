@@ -11,6 +11,7 @@ Workspace {
         "raktar_ui_sidebar",
         "raktar_streams", "raktar_values", "raktar_engine",
         "raktar_git",
+        "raktar_provider",
     ]
     toolchain: "0.0.23"
     grants: [

@@ -6,7 +6,7 @@ priv fn projections(service: Service) -> raktar_queries.Projections fails { rakt
     try { raktar_queries.read_snapshot(generation.snapshot)? } catch { _ => fail internal() }
 }
 
-priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> raktar_runtime.EnvironmentProfile
+priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> raktar_streams.EnvironmentProfile
     needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
     let os = if std.os.target() is .Windows { "windows" } else { "linux" }
     let caps = Map.new<str, std.json.Value>()
@@ -21,7 +21,16 @@ priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> rakt
         os: std.os.target(), hostname: .Some(service.machine.clone()), start_folder: service.folder.clone(),
     }
     let name = if settings.display_name.is_empty() { service.machine.clone() } else { settings.display_name.clone() }
-    try { raktar_runtime.profile(source, .Some(name), machine, { _, _ => .None })? } catch { _ => fail internal() }
+    let profile = try { raktar_runtime.profile(source, .Some(name), machine, { _, _ => .None })? }
+        catch { _ => fail internal() }
+    let platform = raktar_streams.Platform {
+        os: profile.platform.os, architecture: profile.platform.arch, machine_kind: profile.platform.machine_kind,
+    }
+    raktar_streams.EnvironmentProfile {
+        environment_id: profile.environment_id, display_name: profile.display_name, platform,
+        server_version: profile.server_version, protocol_version: profile.protocol_version,
+        migration_head: profile.migration_head, capabilities: profile.capabilities,
+    }
 }
 
 priv fn environment_card(service: Service) -> str needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {

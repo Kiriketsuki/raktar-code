@@ -3,7 +3,8 @@ namespace raktar_server
 priv struct CheckRequest {
     ticket: u64,
     caller: raktar_sessions.Principal,
-    frame: raktar_wire.Envelope,
+    name: str,
+    command: raktar_messages.Command,
 }
 
 priv linear struct PendingCheck {
@@ -18,11 +19,11 @@ priv fn close_checks(move pending: Vec<PendingCheck>) {
     }
 }
 
-priv fn start_check(mut service: Service, caller: raktar_sessions.Principal, input: raktar_wire.Envelope,
-    target: Option<str>) -> Reply fails { raktar_wire.ErrorPayload } {
+priv fn start_check(mut service: Service, caller: raktar_sessions.Principal, name: str,
+    command: raktar_messages.Command, target: Option<str>) -> Reply fails { raktar_wire.ErrorPayload } {
     let scopes = ["state-read", "state-operate"]
     let ticket = try { service.monitor.request(scopes, target)? } catch { _ => fail invalid() }
-    let wait = CheckRequest { ticket, caller: caller.clone(), frame: input.clone() }
+    let wait = CheckRequest { ticket, caller: caller.clone(), name: name.clone(), command: command.clone() }
     Reply { check: .Some(move wait) }
 }
 
@@ -34,8 +35,8 @@ priv fn finish_checks(mut service: Service, ticket: u64) needs { Workers } {
             continue
         }
         let PendingCheck { call, request } = move item
-        let reply = try { commit_input(mut service, request.caller, request.frame)? } catch {
-            error => failure(request.frame.name, request.frame.id, error),
+        let reply = try { commit_input(mut service, request.caller, request.name, request.command)? } catch {
+            error => failure(request.name, .Some(request.command.command_id.clone()), error),
         }
         answer(move call, move reply)
     }

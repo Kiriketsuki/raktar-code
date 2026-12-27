@@ -15,16 +15,8 @@ priv fn environment_data(service: Service) -> raktar_streams.Environment
     let settings = view_.settings.clone() ?? raktar_messages.ServerSettings {}
     settings.problem = view_.settings_problem.clone()
     let profile = card(service, settings)?
-    let platform = raktar_streams.Platform {
-        os: profile.platform.os, architecture: profile.platform.arch, machine_kind: profile.platform.machine_kind,
-    }
-    let public_profile = raktar_streams.EnvironmentProfile {
-        environment_id: profile.environment_id, display_name: profile.display_name, platform,
-        server_version: profile.server_version, protocol_version: profile.protocol_version,
-        migration_head: profile.migration_head, capabilities: profile.capabilities,
-    }
     raktar_streams.Environment {
-        environment_profile: public_profile, server_settings: settings, provider_records: service.records.clone(),
+        environment_profile: profile, server_settings: settings, provider_records: service.records.clone(),
         local_agent_settings: local_config(view_), keyboard_bindings: view_.bindings, startup_report: service.startup.clone(),
     }
 }

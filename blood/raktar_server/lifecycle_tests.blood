@@ -142,7 +142,8 @@ test "01 B7 the server reports readiness after recovery and releases the home wi
             let body = http.body_text(response)?
             let envelope = raktar_wire.decode_envelope(body, .HttpReply)?
             assert envelope.kind == .Reply && envelope.name == "environment-card-request"
-            let card = std.json.decode<raktar_runtime.EnvironmentProfile>(envelope.payload)?
+            let card = std.json.decode<raktar_streams.EnvironmentProfile>(envelope.payload)?
+            assert !card.platform.architecture.is_empty() && !card.platform.os.is_empty()
             if fresh { id = card.environment_id.clone() }
             assert card.protocol_version == raktar_wire.PROTOCOL_VERSION && card.server_version == VERSION
             if std.os.target() is .Windows && (try std.sys.Env.hostname()) is .Ok(machine) && !machine.is_empty() {

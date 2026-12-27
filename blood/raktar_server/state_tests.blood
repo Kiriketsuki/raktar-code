@@ -1,5 +1,8 @@
 namespace raktar_server
 
+@derive(std.Json)
+priv struct SnapshotProfile { environment_profile: raktar_streams.EnvironmentProfile }
+
 priv fn command(port: u16, token: str, name: str, payload: str, id: str, status: u16 = 200) -> str
     needs { ClientHost } fails { std.Malformed, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let input = body(name, payload, id)?
@@ -83,6 +86,11 @@ test "02 B28 B165 catalog and environment send snapshots before committed change
         subscribe(mut socket, "environment", "e")?
         let profile = receive(mut socket, .Snapshot, "environment", "e")?
         assert profile.contains("environment_id") && !profile.contains(TEST_SECRET)
+        let card = reply(get(port, "/v1/environment/card")?)?
+        let current = std.json.decode<raktar_streams.EnvironmentProfile>(card.payload)?
+        let streamed = std.json.decode<SnapshotProfile>(profile)?.environment_profile
+        assert streamed.environment_id == current.environment_id
+        assert streamed.platform.architecture == current.platform.architecture
         assert profile.contains("\"reported_addresses\":[]")
         let name = "server-settings-save"
         let settings = r#"{"display_name":"New display"}"#

@@ -2,7 +2,9 @@ namespace raktar_server
 
 priv fn command_kind(name: str) -> str fails { raktar_wire.ErrorPayload } {
     match name {
-        "project-create" => "create_project",
+        "project-create" | "create-project" => "create_project",
+        "visit-thread" => "record_thread_visit",
+        "answer-approval-request" => "answer_request",
         "server-settings-save" => "save_server_settings",
         "server-settings-reset" => "reset_server_settings",
         "keyboard-binding-save" => "save_keyboard_binding",
@@ -34,19 +36,17 @@ priv fn authorize_command(scopes: [raktar_wire.Scope], kind: str) fails { raktar
     }
 }
 
-priv fn command_data(kind: str, payload: str) -> raktar_messages.CommandBody fails { raktar_wire.ErrorPayload } {
-    let .Ok(doc) = try std.json.Doc.parse(payload) else { fail invalid() }
-    let root = doc.root()
-    if !root.is_object() || root.get("kind").is_some() { fail invalid() }
+priv fn command_data(kind: str, payload: str, empty: bool)
+    -> raktar_messages.CommandBody fails { raktar_wire.ErrorPayload } {
     if kind == "reset_server_settings" {
-        if root.len() != 0 { fail invalid() }
+        if !empty { fail invalid() }
         return .ResetServerSettings
     }
     if kind == "save_provider_config" {
         return .SaveProviderConfig { config: decode<raktar_messages.ProviderConfigInput>(payload)? }
     }
     let trimmed = payload.trim()
-    let tail = if root.len() == 0 { "}" } else { ",${trimmed[1..]}" }
+    let tail = if empty { "}" } else { ",${trimmed[1..]}" }
     decode<raktar_messages.CommandBody>("{\"kind\":\"$kind\"$tail")?
 }
 
@@ -55,7 +55,16 @@ priv fn checked_input(scopes: [raktar_wire.Scope], input: raktar_wire.Envelope)
     let kind = command_kind(input.name)?
     authorize_command(scopes, kind)?
     let .Some(id) = input.id else { fail invalid() }
-    let raw = raktar_messages.Command { command_id: id.clone(), body: command_data(kind, input.payload)? }
+    let .Ok(doc) = try std.json.Doc.parse(input.payload) else { fail invalid() }
+    let root = doc.root()
+    if !root.is_object() || root.get("kind").is_some() { fail invalid() }
+    if root.get("schema_version").is_some() || root.get("payload").is_some() {
+        let .Ok(cmd) = try raktar_messages.decode_command(input.payload) else { fail invalid() }
+        if cmd.command_id != id || raktar_engine.command_name(cmd.body) != kind { fail invalid() }
+        return cmd
+    }
+    let body = command_data(kind, input.payload, root.len() == 0)?
+    let raw = raktar_messages.Command { command_id: id.clone(), body }
     try { raktar_messages.checked_command(raw)? } catch { _ => fail invalid() }
 }
 
@@ -110,14 +119,13 @@ priv fn perform_command(mut service: Service, caller: raktar_sessions.Principal,
     let cmd = checked_input(caller.scopes, input)?
     if cmd.body is .RequestProviderCheck(target) {
         let prior = try { service.engine.record(cmd.command_id)? } catch { error => fail engine_error(error) }
-        if prior.is_none() { return start_check(mut service, caller, input, target)? }
+        if prior.is_none() { return start_check(mut service, caller, input.name, cmd, target)? }
     }
-    commit_input(mut service, caller, input)?
+    commit_input(mut service, caller, input.name, cmd)?
 }
 
-priv fn commit_input(mut service: Service, caller: raktar_sessions.Principal, input: raktar_wire.Envelope)
+priv fn commit_input(mut service: Service, caller: raktar_sessions.Principal, name: str, cmd: raktar_messages.Command)
     -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
-    let cmd = checked_input(caller.scopes, input)?
     let path = project_path(mut service, cmd)?
     let request = Decision.User(caller.access_session_id.clone(), cmd.clone(), move path)
     let .Command(outcome) = decide(mut service, move request)? else { fail internal() }
@@ -126,5 +134,5 @@ priv fn commit_input(mut service: Service, caller: raktar_sessions.Principal, in
         if cmd.body is .SaveProviderConfig(_) | .ResetServerSettings { configure(mut service)? }
         settings_changed(mut service, cmd.body)?
     }
-    success(input.name, input.id, committed(outcome))
+    success(name, .Some(cmd.command_id.clone()), committed(outcome))
 }

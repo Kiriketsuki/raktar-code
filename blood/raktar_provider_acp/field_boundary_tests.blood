@@ -608,3 +608,46 @@ test "a gap after an opening mark preserves the matching closing mark" {
         check_next_span(span, "https://u:p@x/p?q=1", "https://x/p")?
     }
 }
+
+test "a scheme can have its own marks before the credential" {
+    for pattern in ["*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]", "'#'", "\"#\""] {
+        for word in ["Basic", "bEaReR"] {
+            let scheme = pattern.replace("#", word)
+            for gap in [" ", "\\t", ": ", "="] {
+                let input = "$scheme${gap}private"
+                let safe = "$scheme$gap[redacted]"
+                check_delimiters("Authorization: $input now", "Authorization: [redacted] now")?
+                check_delimiters("$input now", "$safe now")?
+                check_next_span("#", input, safe)?
+            }
+        }
+    }
+}
+
+test "formatting can end between a sensitive key and its separator" {
+    for pattern in ["*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]", "'#'", "\"#\""] {
+        for name in ["password", "token", "API key", "access_token"] {
+            let key = pattern.replace("#", name)
+            check_delimiters("$key: private now", "$key: [redacted] now")?
+            check_next_span("#", "$key=private", "$key=[redacted]")?
+        }
+    }
+}
+
+test "a formatted label needs the complete scheme or a sensitive field" {
+    for text in ["*BasicExtra* public", "_BearerExtra_ public", "(*kind*): public", "**status**=ok", "[group] public"] {
+        check_delimiters(text, text)?
+    }
+    check_delimiters(r#"{"method":"Basic","next":"keep"}"#, r#"{"method":"Basic","next":"keep"}"#)?
+    check_delimiters(r#""Basic" private "token": "other""#, r#""Basic" [redacted] "token": [redacted]"#)?
+}
+
+test "a formatted field name can include subscripts and scheme words" {
+    for span in ["*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]", "'#'", "\"#\""] {
+        for name in ["token[0]", "token[]", "auth[secret]", "Bearer_token", "basic.password", "api_key[prod].value"] {
+            let key = span.replace("#", name)
+            check_delimiters("See $key: private now", "See $key: [redacted] now")?
+            check_next_span("#", "$key: private now", "$key: [redacted] now")?
+        }
+    }
+}

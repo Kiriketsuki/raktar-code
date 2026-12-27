@@ -13,6 +13,7 @@ pub fn clean_message(message: str, credential: str) -> str {
     let out = ""
     let quotes: Vec<u64> = []
     let checked = JsonRun {}
+    let labels: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let b = text.byte(at)
@@ -25,6 +26,10 @@ pub fn clean_message(message: str, credential: str) -> str {
         } else if gap > at {
             out.push(text[at..gap])
             at = gap
+        } else if label_value(text, at, mut labels) is .Some(value) {
+            out.push(text[at..value])
+            out.push(REDACTED)
+            at = marked_value_end(text, at, value, enclosing)
         } else if (b == ':' || b == '=') && secret_field(text, at) {
             let value = whitespace_end(text, at + 1)
             out.push(text[at..value])
@@ -269,10 +274,13 @@ priv fn field_absent(text: str, start: u64, enclosing: Option<u64>) -> bool {
     text.skip_bytes(end + 1) { b => b == '\\' || b == '"' } == text.len()
 }
 
+priv fn credential_name(word: str) -> bool {
+    word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
+}
+
 // A field can contain a scheme followed by literal or escaped whitespace.
 priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
-    let word: view str = text[start..end]
-    if !word.eq_ignore_ascii_case("bearer") && !word.eq_ignore_ascii_case("basic") { return start }
+    if !credential_name(text[start..end]) { return start }
     let value = whitespace_end(text, end)
     if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {
         return whitespace_end(text, value + 1)

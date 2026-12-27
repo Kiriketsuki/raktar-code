@@ -48,6 +48,10 @@ priv fn label_limit(text: str, first: u64, value: u64) -> u64 {
     text.len()
 }
 
+priv fn span_mark(b: u8) -> bool {
+    emphasis(b) || b == '<' || b == '(' || b == '[' || b == '"' || b == '\'' || b == '\\'
+}
+
 // Look through formatting without committing to a new field or discarding a JSON container.
 priv fn span_start(text: str, start: u64) -> u64 {
     let at = start
@@ -57,8 +61,7 @@ priv fn span_start(text: str, start: u64) -> u64 {
             at = gap
             continue
         }
-        let b = text.byte(at)
-        if !emphasis(b) && b != '<' && b != '(' && b != '[' && b != '"' && b != '\'' && b != '\\' { break }
+        if !span_mark(text.byte(at)) { break }
         at += 1
     }
     at
@@ -91,18 +94,89 @@ priv fn scheme_payload(text: str, start: u64, scheme: u64, value: u64) -> u64 {
     group
 }
 
-priv fn wrapped_end(text: str, start: u64, inner: u64, end: u64) -> u64 {
+@derive(Copy)
+priv struct MarkedSpan {
+    open: u64,
+    end: u64,
+}
+
+priv fn match_marks(text: str, start: u64, inner: u64, end: u64) -> MarkedSpan {
     let open = inner
     let at = end
     while open > start && at < text.len() {
         let before = whitespace_start(text, open)
         if before <= start { break }
         let next = if before == open { at } else { whitespace_end(text, at) }
-        if next == text.len() || text.byte(next) != closing_mark(text.byte(before - 1)) { break }
+        let mark = text.byte(before - 1)
+        if mark == '"' || mark == '\'' {
+            next = text.skip_bytes(next) { b => b == '\\' }
+            if next == text.len() || text.byte(next) != mark { break }
+            if quote_level(text, next) != quote_level(text, before - 1) { break }
+            open = preceding_quote(text, before)
+        } else {
+            if next == text.len() || text.byte(next) != closing_mark(mark) { break }
+            open = before - 1
+        }
         at = next + 1
-        open = before - 1
     }
-    at
+    MarkedSpan { open, end: at }
+}
+
+priv fn marked_key_end(text: str, word: u64) -> u64 {
+    let end = word
+    while end < text.len() {
+        end = text.skip_bytes(end) { b => key_byte(b) }
+        if end == text.len() { break }
+        if text.byte(end) == '[' {
+            let next = bracket_end(text, end)
+            if next == end { break }
+            end = next
+            continue
+        }
+        let next = text.skip_bytes(end) { b => b == ' ' || b == '\t' }
+        if next == end || next == text.len() || !std.text.is_ascii_alnum(text.byte(next)) { break }
+        end = next
+    }
+    text.rskip_bytes(end) { b => b == '_' }
+}
+
+// Formatting can end after the label alone. A marked field name still needs an assignment.
+priv fn label_span(text: str, start: u64, word: u64, end: u64, scheme: bool) -> Option<MarkedSpan> {
+    if end <= word { return .None }
+    let span = match_marks(text, start, word, end)
+    if span.end == end { return .None }
+    if !scheme && !sensitive_name(text[word..end]) { return .None }
+    let value = whitespace_end(text, span.end)
+    if value == text.len() { return .None }
+    if text.byte(value) == ':' || text.byte(value) == '=' {
+        value = whitespace_end(text, value + 1)
+    } else if !scheme || value == span.end { return .None }
+    if value == text.len() { return .None }
+    .Some(MarkedSpan { open: span.open, end: value })
+}
+
+priv fn marked_label(text: str, start: u64, word: u64, schemes_only: bool) -> Option<MarkedSpan> {
+    if word <= start || word == text.len() { return .None }
+    let end = text.skip_bytes(word) { b => std.text.is_ascii_alnum(b) }
+    if credential_name(text[word..end]) && label_span(text, start, word, end, true) is .Some(label) {
+        return .Some(label)
+    }
+    // The ordinary key parser handles subscripts and internal underscores without rescanning each component.
+    if schemes_only || text.byte(start) == '[' { return .None }
+    if text.byte(start) == '_' && start > 0 && key_byte(text.byte(start - 1)) { return .None }
+    label_span(text, start, word, marked_key_end(text, word), false)
+}
+
+// Inspect a run of nested markers once. Leave any outer marks for the full assignment.
+priv fn label_value(text: str, start: u64, mut checked: u64) -> Option<u64> {
+    if start < checked || !span_mark(text.byte(start)) { return .None }
+    checked = span_start(text, start)
+    let span = marked_label(text, start, checked, false)?
+    if span.open > start {
+        checked = span.open
+        return .None
+    }
+    .Some(span.end)
 }
 
 priv fn value_end(text: str, start: u64, context: FieldContext) -> u64 {
@@ -110,10 +184,14 @@ priv fn value_end(text: str, start: u64, context: FieldContext) -> u64 {
     let word = text.skip_bytes(scheme) { b => word_byte(b) }
     let value = credential_start(text, scheme, word)
     if scheme == start { return literal_end(text, value, context) }
-    if value == scheme { return literal_end(text, start, context) }
+    if value == scheme {
+        let .Some(label) = marked_label(text, start, scheme, true) else { return literal_end(text, start, context) }
+        scheme = label.open
+        value = label.end
+    }
     let payload = scheme_payload(text, start, scheme, value)
     let end = literal_end(text, payload, context)
-    end = wrapped_end(text, start, if payload < scheme { payload } else { scheme }, end)
+    end = match_marks(text, start, if payload < scheme { payload } else { scheme }, end).end
     let stop = text.rskip_bytes(end) { b => sentence_mark(b) }
     if stop > value && text.byte(stop - 1) == closing_mark(text.byte(start)) { return stop }
     if payload == value && web_address(text, value) { return wrapped_field_end(text, start, end, .None, context) }
@@ -178,7 +256,7 @@ priv fn address_part(text: str, start: u64, context: FieldContext) -> Option<u64
     let checked = JsonRun {}
     let end = url_end(text, inner, context.enclosing, mut checked)
     if inner == start { return .Some(field_edge(text, start, end)) }
-    end = wrapped_end(text, start, inner, end)
+    end = match_marks(text, start, inner, end).end
     .Some(wrapped_field_end(text, start, end, .None, context))
 }
 
@@ -269,6 +347,7 @@ priv fn separate_credential(text: str, at: u64) -> bool {
     if next == text.len() || whitespace_end(text, next) > next { return true }
     if following_secret(text, next) is .Some(_) { return true }
     let inner = span_start(text, next)
+    if marked_label(text, next, inner, false) is .Some(_) { return true }
     let quoted = preceding_quote(text, inner)
     if quoted > next && quoted < inner && following_secret(text, quoted) is .Some(_) { return true }
     if web_address(text, inner) || (inner > next && following_secret(text, inner) is .Some(_)) { return true }

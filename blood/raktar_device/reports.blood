@@ -7,7 +7,8 @@ priv fn reported_addresses(items: [ReportedAddress]) -> Map<str, RouteClass> {
     for item in items {
         let .Ok(address) = try parse_address(item.address) else { continue }
         if address.route_class == .Loopback || classes.contains(address.canonical) { continue }
-        let kind = if item.route_class == .Tailnet { RouteClass.Tailnet } else { address.route_class }
+        let tailnet = item.route_class == .Tailnet && address.route_class != .Public
+        let kind = if tailnet { RouteClass.Tailnet } else { address.route_class }
         classes.insert(move address.canonical, kind)
     }
     classes

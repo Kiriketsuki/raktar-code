@@ -42,8 +42,8 @@ priv fn snapshot_catalog(mut book: Streams, i: u64, text: str, now: u64) fails {
     book.catalog = .Some(state)
 }
 
-priv fn thread_cursor(mut feed: Feed, cursor: raktar_wire.Cursor) {
-    if feed.state.cursor != .Some(cursor) { feed.history_checks.clear() }
+priv fn thread_cursor(mut feed: Feed, cursor: raktar_wire.Cursor, same_order: bool = false) {
+    if !same_order && feed.state.cursor != .Some(cursor) { feed.history_checks.clear() }
     feed.state.cursor = .Some(cursor)
 }
 
@@ -104,7 +104,9 @@ priv fn update_access(mut book: Streams, text: str) -> Applied fails { Failure }
 priv fn update_thread(mut book: Streams, i: u64, id: str, text: str) -> Applied fails { Failure } {
     let .Some(p) = page_index(book, id) else { fail .InvalidReply }
     let change = thread_change(mut book.pages[p], text)?
-    thread_cursor(mut book.feeds[i], book.pages[p].cursor)
+    // Text can advance the cursor between two checks of the same history page.
+    let same_order = change == .Applied && !book.pages[p].live_run_change
+    thread_cursor(mut book.feeds[i], book.pages[p].cursor, same_order)
     if change == .Deleted {
         remove_at(mut book.pages, p)
         unsubscribe(mut book, i)?

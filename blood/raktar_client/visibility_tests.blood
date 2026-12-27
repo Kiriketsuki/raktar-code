@@ -106,15 +106,16 @@ test "loading two older pages remembers both sources until a new snapshot" {
     }
 }
 
-test "a delta for an answer first seen in history cannot prove its original position" {
+test "a delta extends a visible answer from history without changing its position" {
     let first = user_starts(2)
     let notice = free_notice()
     notice.ordinal = 3
     first.projection.items = [notice]
     let page = read_thread("t", std.json.encode(first))?
     assert prepend(mut page, "previous", final_history([answered(2, "run-2")]))?
-    assert thread_change(mut page, delta(101, 5, "answer-2"))? == .Refresh
-    assert page.cursor.sequence == 100 && page.projection.items[0].body.text == .Some("Reply")
+    assert thread_change(mut page, delta(101, 5, "answer-2"))? == .Applied
+    assert page.cursor.sequence == 101 && page.projection.items[0].body.text == .Some("Replyb")
+    assert positions(page) == [2u64, 3u64]
 }
 
 test "an answer from history and a new reply can update in place without standalone rows" {
@@ -326,5 +327,32 @@ test "a stopped blank stays visible beside a real answer unless the blank comple
         stopped.status = status
         assert thread_change(mut page, event_text(101, .ActivityItemUpdated(stopped.clone()))?)? == .Applied
         assert positions(page) == [0u64, 2u64, 3u64] && page.projection.items[2] == stopped
+    }
+}
+
+test "a repeated row from history can be the first socket event for that reply" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    let before = std.json.encode(page)
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "growth on a history row cannot hide a move or a change in blank visibility" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    assert thread_change(mut page, grow_reply(mut row, .Chunk, 101)?)? == .Applied
+    let before = std.json.encode(page)
+    let moved = row.clone()
+    moved.ordinal = 45
+    let regrouped = row.clone()
+    regrouped.run_id = .Some("run-40")
+    for changed in [moved, regrouped, empty_answer(42, "run-41")] {
+        assert thread_change(mut page, event_text(102, .ActivityItemUpdated(changed.clone()))?)? == .Refresh
+        assert std.json.encode(page) == before && page.older_page_token == .Some("first")
     }
 }

@@ -27,20 +27,27 @@ priv fn has_grouped(page: ThreadPage) -> bool {
     page.projection.items.any({ item => item.run_id.is_some() })
 }
 
-// History can contain a row before its socket event. Its presence cannot prove the original run positions.
+// History can include a reply and its next edit before the socket delivers the insertion.
+priv fn edits_history_text(old: raktar_messages.ActivityItemRecord, row: raktar_messages.ActivityItemRecord) -> bool {
+    if old.item_type != row.item_type || old.body.role != row.body.role ||
+        old.body.message_id != row.body.message_id || row.updated_at < old.updated_at { return false }
+    let .Some(before) = old.body.text else { return false }
+    let .Some(after) = row.body.text else { return false }
+    // At the same timestamp an earlier stream update may repeat a prefix of the text we already have.
+    before != after && (row.updated_at > old.updated_at || !before.starts_with(after))
+}
+
 priv fn needs_server_order(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) -> bool {
     if row.run_id.is_none() {
         if !has_grouped(page) { return false }
-        let .Some(i) = visible else { return true }
-        let old = page.projection.items[i]
-        return old.run_id.is_some() || old.ordinal != row.ordinal || page.older_loaded.contains(row.item_id)
-    }
-    if !has_standalone(page) { return false }
-    if page.older_loaded.contains(row.item_id) { return true }
+    } else if !has_standalone(page) { return false }
     if visible is .Some(i) {
         let old = page.projection.items[i]
-        return old.ordinal != row.ordinal || old.run_id != row.run_id || response_kind(old) != response_kind(row)
+        if old.ordinal != row.ordinal || old.run_id != row.run_id { return true }
+        if row.run_id.is_some() && response_kind(old) != response_kind(row) { return true }
+        return page.older_loaded.contains(row.item_id) && !edits_history_text(old, row)
     }
+    if row.run_id.is_none() || page.older_loaded.contains(row.item_id) { return true }
     // A snapshot also includes plans outside its first page.
     if row.item_type == .Plan {
         for plan in page.projection.plans {

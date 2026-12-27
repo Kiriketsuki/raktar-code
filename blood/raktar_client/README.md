@@ -63,7 +63,14 @@ An update can change row order or hide a reply. If history then reveals a notice
 
 An answer with text or an active stream hides completed blank replies in the same run.
 If the stream ends with only white space, a fresh snapshot can reveal those replies.
-Ordinary text updates to visible answers keep the current snapshot and any pending history request.
+When a visible answer grows, the client keeps the current snapshot and any pending history request.
+This rule also applies to answers on earlier pages.
+History can include an edit before the socket delivers the original reply.
+If the event repeats earlier text, the client checks the position with a fresh snapshot.
+
+A hidden blank can leave a gap beside a notice. The client requests a fresh snapshot to check that gap.
+If the next history response matches, the client can accept the page while a visible reply grows.
+A change in row order or visibility requires another check.
 
 Read a queued message from its run record. The queue hides all rows for the run.
 After removal, a fresh snapshot restores conversation notices and keeps the start hidden.

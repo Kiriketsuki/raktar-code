@@ -377,3 +377,92 @@ test "ordinary text growth cannot erase a previous change in position or blank v
         assert page.has_older_items && page.older_page_token == .Some("previous")
     }
 }
+
+priv fn middle_reply(notice: bool) -> (ThreadPage, HistoryPage, HistoryPage) {
+    let first = user_starts(41)
+    let starts = move first.projection.items
+    let large = plan_row("large", 44, "x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    large.item_type = .Reasoning
+    large.run_id = .Some("run-41")
+    large.status = .Completed
+    first.projection.items = [large]
+    let middle = HistoryPage { items: [], next_cursor: .Some("first"), has_older_items: true }
+    for i in 1..41 {
+        starts[i].ordinal = i + 1
+        middle.items.push(starts[i].clone())
+    }
+    let row = crossing_reply(42)
+    row.run_id = .Some("run-41")
+    middle.items.push(row)
+    if notice { middle.items.push(notice_at(43)) }
+    (first, middle, final_history([starts[0].clone(), notice_at(1)]))
+}
+
+priv fn grow_middle_reply(mode: Growth, notice: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, middle, last) = middle_reply(notice)
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let stream = thread_stream(client)?
+    let start = client.older("t", at(5))?
+    let request = http_job(mut client, at(5))?
+    reply(mut client, request, std.json.encode(middle), at(5))?
+    assert client.take(start) is .Some(.Done(.History(_)))
+    let ticket = client.older("t", at(6))?
+    let call = http_job(mut client, at(6))?
+    for i in 0..4 {
+        let update = grow_reply(mut middle.items[40], mode, 101 + i)?
+        send_thread_frame(mut client, stream, .Update, update, 7)?
+        assert thread_stream(client)? == stream && client.take(ticket).is_none()
+        let held = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert held.cursor.sequence == 101 + i && held.projection.items[40] == middle.items[40]
+        assert held.older_page_token == middle.next_cursor && held.has_older_items
+    }
+    reply(mut client, call, std.json.encode(last), at(8))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+    assert page.cursor.sequence == 104 && !page.has_older_items && page.older_page_token.is_none()
+    let expected = last.items.clone()
+    for row in middle.items { expected.push(row.clone()) }
+    expected.push(first.projection.items[0].clone())
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(9))?.is_none()
+}
+
+test "full updates to a reply on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [true, false] { grow_middle_reply(.Full, notice)? }
+    }
+}
+
+test "a reply beside a notice on the middle page accepts chunks during the final load" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_middle_reply(.Chunk, true)?
+    }
+}
+
+test "text append events keep both the middle page and the last pending request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [true, false] { grow_middle_reply(.Append, notice)? }
+    }
+}
+
+test "a history page ahead of the first socket reply cannot turn a late insertion into a text edit" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for same_time in [true, false] {
+            let order = displaced_answer()
+            let latest = order.original.items[1].clone()
+            if same_time { latest.body.text = .Some("Reply extended") }
+            else {
+                latest.updated_at += 1
+                latest.body.text = .Some("New")
+            }
+            order.original.items[1] = latest.clone()
+            order.older.items[1] = latest
+            order.replacement.cursor.sequence = 102
+            drive_order(order, 0)?
+        }
+    }
+}

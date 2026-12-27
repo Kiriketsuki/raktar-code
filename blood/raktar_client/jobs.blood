@@ -198,7 +198,7 @@ priv fn accept_history(mut book: Streams, request: PageRequest, page: HistoryPag
     let i = history_owner(book, request)?
     let .Some(p) = page_index(book, request.thread) else { fail .Cancelled }
     if book.pages[p].older_page_token != .Some(request.token.clone()) { fail .Cancelled }
-    // Only an identical reply after a fresh snapshot at the same cursor can confirm a hidden slot.
+    // An identical reply can confirm a hidden slot if live updates preserve the order after the fresh snapshot.
     let confirmed = book.feeds[i].history_checks.lookup(request.token) is .Some(digest) &&
         digest == raktar_crypto.sha256_hex(payload)
     if !prepend(mut book.pages[p], request.token, page, confirmed)? {

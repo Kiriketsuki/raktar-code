@@ -338,3 +338,97 @@ test "a different reply or snapshot cursor still needs a fresh order check" {
         }
     }
 }
+
+@derive(Copy, Eq)
+priv enum Growth { Full, Chunk, Append }
+
+priv fn grow_reply(mut row: raktar_messages.ActivityItemRecord, mode: Growth, sequence: u64)
+    -> str fails { Failure, raktar_messages.CodecError } {
+    let text = row.body.text.clone() ?? fail Failure.InvalidReply
+    let offset = raktar_wire.utf16_units(text)
+    let part = "𐐷-$sequence"
+    row.body.text = if mode == .Full { .Some("$part $text") } else { .Some("$text$part") }
+    row.updated_at = 10
+    match mode {
+        .Full => event_text(sequence, .ActivityItemUpdated(row.clone()))?,
+        .Chunk => std.json.encode(raktar_wire.TextUpdate {
+            cursor: .{ sequence },
+            text_chunk: .{ target_kind: .Message, target_id: row.body.message_id.clone() ?? fail Failure.InvalidReply,
+                offset, chunk: part, recorded_at: "10", is_final: .Some(false), updated_at: .Some("10") },
+        }),
+        .Append => event_text(sequence, .ActivityTextAppended(.{
+            item_id: row.item_id.clone(), offset, text: part, complete: false,
+        }))?,
+    }
+}
+
+priv fn hidden_slot(extra_notice: bool) -> (ThreadPage, HistoryPage) {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    let current = crossing_reply(12)
+    current.run_id = .Some("run-2")
+    first.projection.items = [notice_at(4), current]
+    let older = final_history([starts[0].clone()])
+    if extra_notice { older.items.push(notice_at(1)) }
+    older.items.push(answered(5, "run-1"))
+    older.items.push(starts[1].clone())
+    let large = large_answer(2, "run-2")
+    large.status = .Completed
+    large.body.streaming = .Some(false)
+    older.items.push(large)
+    (first, older)
+}
+
+priv fn confirm_during_growth(mode: Growth, extra_notice: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, older) = hidden_slot(extra_notice)
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let data = std.json.encode(older)
+    for i in 0..2 {
+        let now = 5 + i
+        let stream = thread_stream(client)?
+        let ticket = client.older("t", at(now))?
+        let call = http_job(mut client, at(now))?
+        for j in 0..4 {
+            first.cursor.sequence += 1
+            let update = grow_reply(mut first.projection.items[1], mode, first.cursor.sequence)?
+            send_thread_frame(mut client, stream, .Update, update, now)?
+        }
+        reply(mut client, call, data, at(now))?
+        if i == 0 {
+            assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+            assert next_action(mut client, at(now))? is .Some(.Send(_))
+            assert next_action(mut client, at(now))? is .Some(.Send(_))
+            send_thread_page(mut client, first, now)?
+        } else {
+            assert client.take(ticket) is .Some(.Done(.History(_)))
+            assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+        }
+    }
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert page.cursor == first.cursor && !page.has_older_items && page.older_page_token.is_none()
+    let expected = older.items.clone()
+    for row in first.projection.items { expected.push(row.clone()) }
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(8))?.is_none()
+}
+
+test "full text updates preserve the second check of a history page with a hidden blank" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for extra in [false, true] { confirm_during_growth(.Full, extra)? }
+    }
+}
+
+test "text chunks preserve the second history check while a reply grows beside a notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for extra in [false, true] { confirm_during_growth(.Chunk, extra)? }
+    }
+}
+
+test "text append events preserve the second history check with notices on both pages" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        confirm_during_growth(.Append, true)?
+    }
+}

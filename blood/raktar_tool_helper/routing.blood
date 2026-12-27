@@ -18,9 +18,13 @@ priv struct Routing {
     pending_bytes: u64 = 0,
 }
 
-// JSON string ids can have several escape spellings. Keep them distinct from integers.
 priv fn route_key(id: str) -> str fails { Failure } {
-    if !id.starts_with("\"") { return id.clone() }
+    if !id.starts_with("\"") {
+        // Match numeric ids as Frame.answers does. Preserve null and integers outside the codec range.
+        let .Ok(.Int(number)) = try jsonrpc.parse_id(id) else { return id.clone() }
+        return "$number"
+    }
+    // JSON string ids can have several escape spellings. Keep them distinct from integers.
     let input = std.json.Pull.with_surrogates(id, .Reject)
     let value = input.read_str() ?? fail .Invalid
     "s:$value"

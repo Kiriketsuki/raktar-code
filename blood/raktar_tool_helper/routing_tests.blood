@@ -75,7 +75,7 @@ test "05 B68 a server request without echoed headers keeps the open stream sessi
     assert prepare_headers(mut routing, result)?.session == "next"
 }
 
-priv fn trailing_request(bridge: Bridge) needs { std.sys.Stdio } fails { Failure } {
+priv fn trailing_request(bridge: Bridge, request: str = ROOTS) needs { std.sys.Stdio } fails { Failure } {
     let ping = inspect(PING)?
     let headers = prepare(bridge, ping)?
     let endpoint = loopback_http(URL) ?? fail .Invalid
@@ -85,7 +85,7 @@ priv fn trailing_request(bridge: Bridge) needs { std.sys.Stdio } fails { Failure
     }
     defer release_call(move stream)
     deliver(mut stream, OK)?
-    deliver(mut stream, ROOTS)?
+    deliver(mut stream, request)?
 }
 
 test "05 B68 a trailing server request still has a route after the call closes" {
@@ -98,6 +98,88 @@ test "05 B68 a trailing server request still has a route after the call closes" 
         assert prepare(bridge, inspect(ROOTS_RESULT)?)?.session == "first"
         assert prepare(bridge, inspect(PING)?)?.session == "next"
     }
+}
+
+test "05 B68 route keys agree with response matching for numeric and string id spellings" {
+    let ids = ["-0", "0", "1", "-1", "0.0", "-0e0", "1e0", "1.0", "null",
+        "\"0\"", "\"-0\"", "\"\\u0030\"", "\"\\u002d0\"", "\"null\"",
+        "-9223372036854775808", "9223372036854775807", "9223372036854775808", WIDE, "-$WIDE"]
+    for left in ids {
+        let call = Frame { id: left.clone(), method: .Some("roots/list") }
+        for right in ids {
+            let reply = Frame { id: right.clone(), success: true }
+            let same = route_key(call.id)? == route_key(reply.id)?
+            assert same == reply.answers(call)
+        }
+    }
+}
+
+test "05 B68 signed zero keeps the open stream with or without echoed headers" {
+    let list = inspect(PING.replace("ping", "tools/list"))?
+    for fields in [Session {}, Session { id: "first", version: ACTIVE }] {
+        for (source, answer) in [("-0", "0"), ("0", "-0")] {
+            let routing = Routing {}
+            renew(mut routing, "first")?
+            let sent = prepare_headers(mut routing, list)?
+            let request = inspect(ROOTS.replace("\"srv\"", source))?
+            receive_frame(mut routing, sent, list, fields, request)?
+            renew(mut routing, "next")?
+            let result = inspect(ROOTS_RESULT.replace("\"srv\"", answer))?
+            assert result.answers(request)
+            let response = prepare_headers(mut routing, result)?
+            assert response.session == "first" && response.lines.contains("MCP-Protocol-Version: 2025-06-18")
+            assert request.id == source && result.id == answer
+            assert routing.pending.is_empty() && routing.pending_bytes == 0
+        }
+    }
+}
+
+test "05 B68 signed zero retains a closed stream route without changing the wire id" {
+    provide { std.sys.Stdio.Capture } {
+        let bridge = new_bridge("fixture")
+        defer release_bridge(move bridge)
+        bridge.state.with_mutex { mut state => renew(mut state.routing, "first")? }
+        let request = ROOTS.replace("\"srv\"", "-0")
+        trailing_request(bridge, request)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n$request\n"
+        bridge.state.with_mutex { mut state => renew(mut state.routing, "next")? }
+        let result = inspect(ROOTS_RESULT.replace("\"srv\"", "0"))?
+        assert prepare(bridge, result)?.session == "first"
+        assert prepare(bridge, result)?.session == "next"
+    }
+}
+
+priv fn queue_request(mut routing: Routing, name: str, id: str) fails { Failure } {
+    renew(mut routing, name)?
+    let call = inspect(PING)?
+    let sent = prepare_headers(mut routing, call)?
+    let request = inspect(ROOTS.replace("\"srv\"", id))?
+    receive_frame(mut routing, sent, call, Session {}, request)?
+}
+
+test "22 B4 repeated numeric zero ids use the first and second sessions in order" {
+    let routing = Routing {}
+    queue_request(mut routing, "first", "-0")?
+    queue_request(mut routing, "second", "0")?
+    renew(mut routing, "third")?
+    let result = inspect(ROOTS_RESULT.replace("\"srv\"", "0"))?
+    for name in ["first", "second", "third"] {
+        assert prepare_headers(mut routing, result)?.session == name
+    }
+    assert routing.pending.is_empty() && routing.pending_bytes == 0
+}
+
+test "05 B68 signed numeric zero and the two string ids keep distinct routes" {
+    let routing = Routing {}
+    queue_request(mut routing, "negative-text", "\"-0\"")?
+    queue_request(mut routing, "zero-text", "\"0\"")?
+    queue_request(mut routing, "numeric", "-0")?
+    renew(mut routing, "next")?
+    for (id, name) in [("0", "numeric"), ("\"\\u0030\"", "zero-text"), ("\"-0\"", "negative-text")] {
+        let result = inspect(ROOTS_RESULT.replace("\"srv\"", id))?
+        assert prepare_headers(mut routing, result)?.session == name
+    }
+    assert routing.pending.is_empty() && routing.pending_bytes == 0
 }
 
 test "05 B67 initialization order follows requests even when both results supply a version" {

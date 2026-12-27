@@ -61,9 +61,10 @@ function Send-Line($Child, [string]$Text) {
     Send-Bytes $Child $utf8.GetBytes("$Text`n")
 }
 
-function Read-Frame($Child) {
+function Read-Frame($Child, [string]$Expected = '') {
     $line = $Child.StandardOutput.ReadLineAsync().WaitAsync($limit).GetAwaiter().GetResult()
     if (!$line -or $line.Contains($secret)) { throw 'Missing or unsafe output line' }
+    if ($Expected -and $line -cne $Expected) { throw 'The helper changed the server request' }
     $frame = $line | ConvertFrom-Json -AsHashtable
     if ($frame.jsonrpc -cne '2.0') { throw 'Expected a JSON-RPC message' }
     return $frame
@@ -471,7 +472,8 @@ function Test-PingDuringInitialize($Child, $Listener, [int]$Status) {
     } finally { $held.Connection.Dispose() }
 }
 
-function Test-ServerReplyRoute($Child, $Listener, [string]$Mode) {
+function Test-ServerReplyRoute($Child, $Listener, [string]$Mode, [string]$ServerId = '"server"',
+    [string]$AnswerId = '"server"', [bool]$Echo = ($Mode -eq 'closed')) {
     Start-ActiveSession $Child $Listener
     $list = $ping.Replace('ping', 'tools/list').Replace('7', '8')
     Send-Line $Child $list
@@ -479,7 +481,7 @@ function Test-ServerReplyRoute($Child, $Listener, [string]$Mode) {
     try {
         if ($post.Fields.'Mcp-Session-Id' -cne 'active') { throw 'The stream used the wrong session' }
         Send-Wire $post "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`nTransfer-Encoding: chunked`r`n"
-        if ($Mode -eq 'closed') {
+        if ($Echo) {
             Send-Wire $post "Mcp-Session-Id: active`r`nMCP-Protocol-Version: 2025-06-18`r`n"
         }
         if ($Mode -eq 'late') { Send-Wire $post "MCP-Protocol-Version: 2025-06-18`r`n" }
@@ -490,17 +492,18 @@ function Test-ServerReplyRoute($Child, $Listener, [string]$Mode) {
             if ((Read-Frame $Child).id -ne 8) { throw 'Missing stream result' }
         }
         if ($Mode -eq 'late') { Start-ActiveSession $Child $Listener 'next' }
-        $request = '{"jsonrpc":"2.0","id":"server","method":"roots/list"}'
+        $request = '{"jsonrpc":"2.0","id":' + $ServerId + ',"method":"roots/list"}'
         Send-Chunk $post "data: $request`n`n"
         if ($Mode -eq 'closed') { Send-Wire $post "0`r`n`r`n" }
-        if ((Read-Frame $Child).method -cne 'roots/list') { throw 'Missing server request' }
+        if ((Read-Frame $Child $request).method -cne 'roots/list') { throw 'Missing server request' }
         if ($Mode -eq 'closed' -and $post.Stream.ReadByte() -ne -1) { throw 'The stream did not close' }
         if ($Mode -ne 'late') { Start-ActiveSession $Child $Listener 'next' }
         if ($Mode -eq 'payload') {
             $answer = '{"jsonrpc":"2.0","id":"server","result":{"roots":[],"protocolVersion":"2026-07-28"}}'
         }
-        Send-Line $Child $answer
-        $reply = Receive-Post $Listener $answer
+        $response = $answer.Replace('"server"', $AnswerId)
+        Send-Line $Child $response
+        $reply = Receive-Post $Listener $response
         Send-Reply $reply '' 202
         if ($reply.Fields.'Mcp-Session-Id' -cne 'active' -or $reply.Fields.'MCP-Protocol-Version' -cne '2025-06-18') {
             throw 'The reply lost the original stream session or protocol version'
@@ -514,24 +517,47 @@ function Test-ServerReplyRoute($Child, $Listener, [string]$Mode) {
     } finally { $post.Connection.Dispose() }
 }
 
-function Test-SameId($Child, $Listener) {
-    $request = '{"jsonrpc":"2.0","id":"server","method":"roots/list"}'
-    foreach ($name in 'first', 'second') {
+function Test-OrderedRoutes($Child, $Listener, $Requests, $Replies) {
+    foreach ($entry in $Requests) {
+        $name, $id = $entry
+        $request = '{"jsonrpc":"2.0","id":' + $id + ',"method":"roots/list"}'
         Start-ActiveSession $Child $Listener $name
         Send-Line $Child $ping
         $post = Receive-Post $Listener $ping
         Send-Reply $post "[$ok,$request]"
         if ((Read-Frame $Child).id -ne 7) { throw 'Missing result' }
-        if ((Read-Frame $Child).id -cne 'server') { throw 'Missing server request' }
+        if ((Read-Frame $Child $request).method -cne 'roots/list') { throw 'Missing server request' }
     }
     Start-ActiveSession $Child $Listener 'third'
-    foreach ($name in 'first', 'second', 'third') {
-        Send-Line $Child $answer
-        $reply = Receive-Post $Listener $answer
+    foreach ($entry in $Replies) {
+        $name, $id = $entry
+        $response = $answer.Replace('"server"', $id)
+        Send-Line $Child $response
+        $reply = Receive-Post $Listener $response
         Send-Reply $reply '' 202
-        if ($reply.Fields.'Mcp-Session-Id' -cne $name) { throw 'Reused id lost its original route' }
+        if ($reply.Fields.'Mcp-Session-Id' -cne $name -or $reply.Fields.'MCP-Protocol-Version' -cne '2025-06-18') {
+            throw 'The reply used the wrong session or version'
+        }
     }
     Assert-ActiveSession $Child $Listener 'third'
+}
+
+function Test-SameId($Child, $Listener) {
+    $requests = @('first', '"server"'), @('second', '"server"')
+    $replies = @('first', '"server"'), @('second', '"server"'), @('third', '"server"')
+    Test-OrderedRoutes $Child $Listener $requests $replies
+}
+
+function Test-ReusedZero($Child, $Listener) {
+    $requests = @('first', '-0'), @('second', '0')
+    $replies = @('first', '0'), @('second', '0'), @('third', '-0')
+    Test-OrderedRoutes $Child $Listener $requests $replies
+}
+
+function Test-DistinctIds($Child, $Listener) {
+    $requests = @('negative-text', '"-0"'), @('zero-text', '"0"'), @('numeric', '-0'), @('wide', $wide)
+    $replies = @('numeric', '0'), @('zero-text', '"\u0030"'), @('negative-text', '"-0"'), @('wide', $wide)
+    Test-OrderedRoutes $Child $Listener $requests $replies
 }
 
 function Test-LateDiscovery($Child, $Listener) {
@@ -687,6 +713,17 @@ foreach ($mode in 'open', 'closed', 'late', 'payload') {
     Invoke-Case "server request on a stream ($mode)" { param($client, $server) Test-ServerReplyRoute $client $server $mode }
 }
 Invoke-Case 'reuse of a server request id across sessions' ${function:Test-SameId}
+foreach ($mode in 'open', 'closed') {
+    foreach ($echoHeaders in $false, $true) {
+        Invoke-Case "numeric zero with stream $mode and header echo $echoHeaders" {
+            param($client, $server)
+            Test-ServerReplyRoute $client $server $mode '-0' '0' $echoHeaders
+        }
+    }
+}
+Invoke-Case 'negative zero in the reply' { param($client, $server) Test-ServerReplyRoute $client $server 'open' '0' '-0' }
+Invoke-Case 'reuse of numeric zero across sessions' ${function:Test-ReusedZero}
+Invoke-Case 'separate numeric and string routes' ${function:Test-DistinctIds}
 Invoke-Case 'rejected second initialization' ${function:Test-RejectedInitialize}
 Invoke-Case 'server request during a rejected initialization' ${function:Test-ProvisionalSession}
 Invoke-Case 'session expiry' ${function:Test-SessionExpiry}

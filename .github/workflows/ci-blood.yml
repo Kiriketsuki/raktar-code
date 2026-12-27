@@ -152,10 +152,10 @@ jobs:
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
-            verification_tests=190
+            # Count 129 guards, 19 parity tests, 29 approval tests and 30 archive tests.
+            verification_tests=207
             expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + onboarding_tests))
-            run_tests "$verification_tests" raktar_checks
+            run_tests "$verification_tests" raktar_checks --slowest 24
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
             run_tests "$session_tests" raktar_sessions
@@ -371,7 +371,7 @@ jobs:
           RAKTAR_ONBOARDING_PEER: ${{ runner.temp }}\raktar-fake-agent.exe
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
-            blood test $Package 2>&1 | Tee-Object -Variable lines
+            blood test $Package @args 2>&1 | Tee-Object -Variable lines
             if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
             $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
             if ($summary -notmatch '\bexecuted=(\d+)\b') {
@@ -385,7 +385,7 @@ jobs:
               throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 190
+          Test-BloodPackage raktar_checks 207 --slowest 24
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

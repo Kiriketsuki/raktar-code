@@ -161,3 +161,120 @@ test "removing a disabled menu target recovers its neighbor instead of the old a
         assert scene.focused() == thread_button(key_at("3")) && app.intents.is_empty()
     }
 }
+
+priv fn expect_disabled_menu(scene: ui.Scene<Message>, app: Example) {
+    assert scene.rect_of(menu()) is .Some(_) && scene.focused().is_none()
+    assert scene.control(menu().child("rename")) is .None && scene.control(menu().child("delete")) is .None
+    assert scene.rect_of(dialog_root()) is .None && scene.rect_of(panel()) is .Some(_)
+    assert app.intents.is_empty() && app.main_hits == 0
+}
+
+priv fn interrupt_outside_press(mut scene: ui.Scene<Message>, mut app: Example, cancel: bool) {
+    send(mut scene, mut app, .Down { x: 20.0, y: 65.0 })
+    let down_focus = scene.focused()
+    if cancel { send(mut scene, mut app, .Cancel) }
+    else {
+        send(mut scene, mut app, .Move { x: -20.0, y: 65.0 })
+        send(mut scene, mut app, .Up { x: -20.0, y: 65.0 })
+    }
+    expect_disabled_menu(scene, app)
+    assert down_focus.is_none()
+    for shift in [false, true] {
+        press(mut scene, mut app, .Tab, ui.Mods { shift })
+        expect_disabled_menu(scene, app)
+        for key in [ui.KeyIn.Enter, .Space] {
+            press(mut scene, mut app, key)
+            expect_disabled_menu(scene, app)
+        }
+    }
+}
+
+test "a cancelled outside press cannot focus or activate the curtain without access" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        press(mut scene, mut app, .Down)
+        pause_menu(mut scene, mut app, false)
+        interrupt_outside_press(mut scene, mut app, true)
+        resume_menu(mut scene, mut app)
+        assert scene.focused() == menu().child("delete")
+    }
+}
+
+test "release beyond the window leaves no dismissal focus during reconnect" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example { palette: raktar_ui_base.dark() }
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        pause_menu(mut scene, mut app, true)
+        interrupt_outside_press(mut scene, mut app, false)
+        point(mut scene, mut app, 20.0, 65.0)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at("2"))
+        assert app.intents.is_empty() && app.main_hits == 0
+    }
+}
+
+test "clicks on disabled rename and delete leave the row menu open" {
+    for narrow in [false, true] {
+        for reconnect in [false, true] {
+            let scene = menu_scene(narrow)
+            defer scene.close()
+            let app = Example {}
+            app.source.catalogs = [catalog("local", 6)?]
+            show_row_menu(mut scene, mut app, narrow)
+            pause_menu(mut scene, mut app, reconnect)
+            for action in ["rename", "delete"] {
+                click(mut scene, mut app, menu().child(action))
+                expect_disabled_menu(scene, app)
+            }
+            resume_menu(mut scene, mut app)
+            assert scene.focused() == menu().child("rename")
+            press(mut scene, mut app, .Escape)
+            assert scene.focused() == thread_button(key_at("2"))
+        }
+    }
+}
+
+test "menu padding and the gap between actions shield the dismissal area" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        let area = bounds(scene, menu())
+        let first = bounds(scene, menu().child("rename"))
+        let second = bounds(scene, menu().child("delete"))
+        let x = area.x + area.w * 0.5
+        point(mut scene, mut app, x, (area.y + first.y) * 0.5)
+        assert scene.rect_of(menu()) is .Some(_) && scene.focused() == menu().child("rename")
+        pause_menu(mut scene, mut app, false)
+        point(mut scene, mut app, x, (first.bottom() + second.y) * 0.5)
+        expect_disabled_menu(scene, app)
+    }
+}
+
+test "a press across the menu boundary cannot count as an outside click" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        pause_menu(mut scene, mut app, false)
+        let row = bounds(scene, menu().child("delete"))
+        let x = row.x + row.w * 0.5
+        let y = row.y + row.h * 0.5
+        send(mut scene, mut app, .Down { x: 20.0, y: 65.0 })
+        send(mut scene, mut app, .Up { x, y })
+        expect_disabled_menu(scene, app)
+        send(mut scene, mut app, .Down { x, y })
+        send(mut scene, mut app, .Up { x: 20.0, y: 65.0 })
+        expect_disabled_menu(scene, app)
+    }
+}

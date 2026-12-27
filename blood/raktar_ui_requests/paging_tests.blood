@@ -1,0 +1,87 @@
+namespace raktar_ui_requests
+
+priv fn unpaged_arrival(mut src: RequestSource) {
+    let next = src.timeline.requests[0].clone()
+    next.request_id = "new"
+    next.created_at = src.timeline.now
+    src.timeline.requests.push(move next)
+}
+
+test "loading a known older row under the typing hold cannot stop the last reply" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 720.0)
+    defer scene.close()
+    let app = Example { src: two_cards()? }
+    let history = app.src.timeline.items.clone()
+    app.src.timeline.items = [history[1].clone()]
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "another") && !shows(scene, root(), "echo hello")
+    editing(mut app.src, 100)
+    let ticket = answer_id(app.state.send(app.src), "two")
+    app.src.timeline.now = 101
+    app.src.timeline.items = move history
+    refresh(mut scene, mut app)
+    assert app.state.reveal_in(app.src) == .Some(1_499) && !shows(scene, root(), "echo hello")
+    sent(app.state.reply(app.src, ticket, .None))
+    assert app.state.waiting() is .Some(remaining) && remaining.request_id == "one"
+    app.src.timeline.now = 1_600
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "echo hello") && app.state.rows[0].actions == .Enabled
+    assert app.state.rows[1].state == .Cancelled
+}
+
+test "the first page of a known request between prepare and start cannot stop send" {
+    let src = source()?
+    let history = src.timeline.items.clone()
+    src.timeline.items = []
+    let state = Requests.new()
+    let plan = state.prepare(src)
+    assert state.rows.is_empty() && state.waiting() is .Some(known) && known.request_id == "one"
+    src.timeline.items = move history
+    sent(state.start(src, move plan))
+    assert state.rows.len() == 1 && state.rows[0].actions == .Enabled
+}
+
+test "painting an older page during declines preserves the two original targets in order" {
+    let src = two_cards()?
+    ask(mut src.timeline, "three", "third")?
+    let history = src.timeline.items.clone()
+    src.timeline.items = [history[1].clone(), history[2].clone()]
+    let state = Requests.new()
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "two")
+    src.timeline.items = move history
+    paint_cards(mut state, src)
+    assert state.rows.len() == 3 && state.rows[0].id == "one" && state.rows[0].actions == .Enabled
+    let second = answer_id(state.reply(src, first, .None), "three")
+    sent(state.reply(src, second, .None))
+    assert state.rows[0].actions == .Enabled && state.rows[1].state == .Cancelled && state.rows[2].state == .Cancelled
+}
+
+test "a new record without activity stops send even as a known row loads before start" {
+    let src = source()?
+    let history = src.timeline.items.clone()
+    src.timeline.items = []
+    let state = Requests.new()
+    let plan = state.prepare(src)
+    src.timeline.items = move history
+    unpaged_arrival(mut src)
+    failure_notice(state.start(src, move plan), "new request")
+    assert state.rows[0].actions == .Enabled && src.draft == "Change direction"
+}
+
+test "a transient new record without activity blocks delivery while older activity loads" {
+    let src = two_cards()?
+    let history = src.timeline.items.clone()
+    src.timeline.items = [history[1].clone()]
+    let state = Requests.new()
+    paint_cards(mut state, src)
+    let ticket = answer_id(state.send(src), "two")
+    let records = src.timeline.requests.clone()
+    unpaged_arrival(mut src)
+    state.refresh(src)
+    src.timeline.requests = move records
+    src.timeline.items = move history
+    failure_notice(state.reply(src, ticket, .None), "new request")
+    assert state.rows[0].actions == .Enabled && state.rows[1].state == .Cancelled
+    assert src.draft == "Change direction"
+}

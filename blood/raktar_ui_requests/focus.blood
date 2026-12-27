@@ -1,0 +1,76 @@
+namespace raktar_ui_requests
+
+@derive(Copy)
+priv struct CardFocus {
+    priv control: ui.Id = ui.Id.none(),
+    priv pressed: ui.Id = ui.Id.none(),
+    priv recover: bool = false,
+    priv cancel: bool = false,
+}
+
+priv fn belongs<Msg>(scene: ui.Scene<Msg>, root: ui.Id, target: ui.Id) -> bool {
+    if target.is_none() { return false }
+    let decl = scene.slab.v.decl
+    let .Some(first) = decl.find(root) else { return false }
+    let .Some(node) = decl.find(target) else { return false }
+    node >= first && node < decl.end[first.to_u64()]
+}
+
+priv fn remember_focus<Msg>(mut focus: CardFocus, scene: ui.Scene<Msg>, root: ui.Id) {
+    let current = scene.focused()
+    if !focus.control.is_none() && (current.is_none() || scene.control(current) is .None) {
+        focus.recover = true
+    }
+    if !current.is_none() && scene.control(current) is .Some(_) { focus.recover = false }
+    focus.control = if belongs(scene, root, current) { current } else { ui.Id.none() }
+    let pressed = scene.pressed()
+    if !focus.pressed.is_none() && pressed == focus.pressed && scene.control(pressed) is .None {
+        focus.cancel = true
+    }
+    focus.pressed = if belongs(scene, root, pressed) { pressed } else { ui.Id.none() }
+}
+
+priv fn sync_part<Msg>(mut metrics: raktar_ui_base.ScrollMetrics, scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let current = raktar_ui_base.measure_scroll(scene, id.child("scroll"))
+    if current == metrics { return false }
+    metrics = current
+    true
+}
+
+pub fn Requests.sync_scroll<Msg>(mut state: Requests, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    remember_focus(mut state.focus, scene, root)
+    let changed = false
+    let shown = Set.new<str>()
+    for row in mut state.rows {
+        let parent = root.child(row.key())
+        if row.state == .Waiting && scene.rect_of(parent) is .Some(rect) && rect.w > 0.0 && rect.h > 0.0 {
+            let _ = shown.insert(row.id.clone())
+        }
+        if sync_part(mut row.detail_scroll, scene, parent.child("detail")) { changed = true }
+        if sync_part(mut row.reason_scroll, scene, parent.child("reason")) { changed = true }
+    }
+    let painted: Vec<raktar_view.ApprovalInput> = []
+    for item in state.pending {
+        if item.visible && shown.contains(item.request.request_id) { painted.push(item.clone()) }
+    }
+    state.painted = move painted
+    if changed { scene.invalidate() }
+    changed
+}
+
+pub fn Requests.next_input<Msg>(mut state: Requests, scene: ui.Scene<Msg>, root: ui.Id,
+    composer: ui.Id) -> Option<ui.Input> {
+    if state.focus.cancel {
+        state.focus.cancel = false
+        if !scene.pressed().is_none() { return .Some(.Cancel) }
+    }
+    if state.focus.recover {
+        state.focus.recover = false
+        if scene.control(composer) is .Some(_) { return .Some(.Focus { id: composer }) }
+    }
+    if state.scroll is .Some(request) {
+        state.scroll = .None
+        if belongs(scene, root, request.area) { return request.input(scene) }
+    }
+    .None
+}

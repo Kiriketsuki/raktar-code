@@ -1,0 +1,52 @@
+namespace raktar_ui_requests
+
+priv fn check_prompt(mut app: Example, expected: str) {
+    let scene = ui.Scene.open<Message>(CAPACITY, 580.0, 600.0)
+    defer scene.close()
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].detail.plain() == expected
+    assert app.state.rows[0].detail.spans[0] is .Escape(_)
+    assert shows(scene, row(app).child("detail"), expected)
+    app.src.timeline.items[0].status = .Completed
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].detail.plain() == expected
+    assert shows(scene, row(app).child("detail"), expected)
+}
+
+test "a carriage return command shows its name instead of the title in both row states" {
+    let app = Example { src: source("\r")? }
+    app.src.timeline.items[0].body.label = "Run the tests"
+    check_prompt(mut app, "\\r")
+}
+
+test "a title with only a carriage return keeps its visible name" {
+    let app = Example { src: source()? }
+    app.src.timeline.items[0].body.text = .None
+    app.src.timeline.items[0].body.label = "\r"
+    check_prompt(mut app, "\\r")
+}
+
+test "a file read with only a line separator keeps its visible name" {
+    let separator = std.json.decode<str>(r#""\u2028""#)?
+    let app = Example { src: source(separator, "file_read")? }
+    check_prompt(mut app, "U+2028")
+}
+
+test "a file change with only a control in the path keeps the path and the warning" {
+    let app = Example { src: source("", "file_change")? }
+    app.src.timeline.items[0].body.changed_files = ["\r"]
+    app.src.timeline.items[0].body.paths_unknown = true
+    check_prompt(mut app, "\\r")
+    assert app.state.rows[0].paths_unknown
+}
+
+test "a control-only reason has the same name before and after the answer" {
+    let src = source()?
+    let state = Requests.new()
+    src.timeline.items[0].body.reason = .Some("\r")
+    state.refresh(src)
+    assert state.rows[0].reason.plain() == "\\r"
+    src.timeline.items[0].status = .Cancelled
+    state.refresh(src)
+    assert state.rows[0].reason.plain() == "\\r"
+}

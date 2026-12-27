@@ -1,0 +1,95 @@
+namespace raktar_ui_requests
+
+priv fn check_cut(detail: raktar_view.SafeText, first: str, tail: str, units: u64) {
+    assert detail.hidden_units == units
+    assert detail.spans.len() == 3
+    assert detail.spans[0] is .Literal(value) && value == first
+    assert detail.spans[1] is .Omitted(hidden) && hidden == units
+    assert detail.spans[2] is .Literal(end) && end == tail
+}
+
+test "the detail cuts one unit from the middle at 100001 and preserves the exact tail" {
+    let state = Requests.new()
+    let head = std.text.repeat("a", 96_000)
+    let tail = std.text.repeat("b", 4_000)
+    let src = source("$head$tail")?
+    state.refresh(src)
+    assert state.rows[0].detail.hidden_units == 0
+    src.timeline.items[0].body.text = .Some("${head}x$tail")
+    state.refresh(src)
+    check_cut(state.rows[0].detail, head, tail, 1)
+}
+
+test "both UTF 16 cut edges omit whole supplementary characters" {
+    let state = Requests.new()
+    let head = std.text.repeat("a", 95_999)
+    let tail = std.text.repeat("b", 3_999)
+    let src = source("${head}🦉x🦉$tail")?
+    state.refresh(src)
+    check_cut(state.rows[0].detail, head, tail, 5)
+    src.timeline.items[0].body.text = .Some(std.text.repeat("🦉", 50_001))
+    state.refresh(src)
+    check_cut(state.rows[0].detail, std.text.repeat("🦉", 48_000), std.text.repeat("🦉", 2_000), 2)
+}
+
+test "the start and end each stop at their own nonprinting group budget" {
+    let state = Requests.new()
+    let text = std.text.repeat("a\r", 2_501)
+    let src = source("${text}last")?
+    state.refresh(src)
+    let detail = state.rows[0].detail
+    let head: u64 = 0
+    let tail: u64 = 0
+    let after = false
+    for span in detail.spans {
+        match span {
+            .Escape(_) => { if after { tail += 1 } else { head += 1 } },
+            .Omitted(count) => {
+                assert !after && count == detail.hidden_units && count > 0
+                after = true
+            },
+            .Literal(_) => (),
+        }
+    }
+    assert head == 2_000 && tail == 200 && detail.plain().ends_with("last")
+}
+
+test "every agent field uses the same names for invisible text" {
+    let bad = std.json.decode<str>(r#""\u202e\u200b""#)?
+    let raw = "left${bad}right"
+    let expected = "leftU+202EU+200Bright"
+    for kind in ["command", "file_change", "file_read"] {
+        let src = source(raw, kind)?
+        src.timeline.items[0].body.reason = .Some(raw.clone())
+        if kind == "file_change" { src.timeline.items[0].body.changed_files = [raw.clone()] }
+        let state = Requests.new()
+        state.refresh(src)
+        assert state.rows[0].detail.plain().contains(expected)
+        assert state.rows[0].reason.plain() == expected
+        if kind != "command" { continue }
+        src.timeline.items[0].body.text = .None
+        src.timeline.items[0].body.label = raw.clone()
+        state.refresh(src)
+        assert state.rows[0].detail.plain() == expected
+    }
+}
+
+test "emoji selectors survive in emoji and have names beside ordinary letters" {
+    let selectors = std.json.decode<str>(r#""a\ufe0eb\ufe0f""#)?
+    let src = source("$selectors ❤️ ✈︎ 👩‍💻")?
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "aU+FE0EbU+FE0F ❤️ ✈︎ 👩‍💻"
+}
+
+test "large reasons and titles use the same unit limits as the command" {
+    let src = source()?
+    let title = std.text.repeat("a", 110_000)
+    src.timeline.items[0].body.text = .None
+    src.timeline.items[0].body.label = title.clone()
+    src.timeline.items[0].body.reason = .Some(title.clone())
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows[0].detail.hidden_units == 10_000
+    assert state.rows[0].reason.hidden_units == 10_000
+}

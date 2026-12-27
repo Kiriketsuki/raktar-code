@@ -1,0 +1,98 @@
+namespace raktar_ui_requests
+
+test "a blank or oversized draft never declines a request" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    for draft in ["", " \t\n", std.text.repeat("x", 120_001)] {
+        src.draft = draft.clone()
+        let effect = state.send(src)
+        assert effect is .None | .Some(.Intent(.Notify(_)))
+        assert state.rows[0].actions == .Enabled
+    }
+}
+
+test "a manual answer stops a send even if the manual answer finishes before the decline" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    let other = state.rows[1].answer(.Approve)
+    let second = answer_id(state.handle(src, move other), "two", .Approve)
+    assert state.reply(src, second, .None) is .None
+    failure_notice(state.reply(src, first, .None), "answer")
+    assert state.rows[0].state == .Cancelled && state.rows[1].state == .Completed
+}
+
+test "a visible card that changes before the first decline blocks the plan" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let plan = state.prepare(src)
+    src.timeline.items[0].body.text = .Some("new prompt")
+    failure_notice(state.start(src, move plan), "request")
+    assert state.rows[0].actions == .Enabled && state.rows[0].detail.plain() == "new prompt"
+}
+
+test "a new card or draft edit at the final reply blocks message delivery" {
+    for edit in [true, false] {
+        let state = Requests.new()
+        let src = source()?
+        paint_cards(mut state, src)
+        let ticket = answer_id(state.send(src), "one")
+        if edit {
+            src.draft = "New direction"
+            failure_notice(state.reply(src, ticket, .None), "changed")
+            assert src.draft == "New direction"
+        } else {
+            ask(mut src.timeline, "late", "new request")?
+            failure_notice(state.reply(src, ticket, .None), "new request")
+            assert state.rows[1].actions == .Enabled
+        }
+        assert state.rows[0].state == .Cancelled
+    }
+}
+
+test "a switch during the last reply keeps the other draft and suppresses a failure notice" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let ticket = answer_id(state.send(src), "one")
+    src.timeline = raktar_view.TimelineInput { key: thread("next"), now: 500 }
+    src.draft = "Other thread"
+    assert state.reply(src, ticket, .Some("Not connected")) is .None
+    assert src.draft == "Other thread" && state.rows.is_empty()
+}
+
+test "an answer can fail after the prompt has become stale without restoring buttons" {
+    let state = Requests.new()
+    let src = source()?
+    state.refresh(src)
+    let event = state.rows[0].answer(.Decline)
+    let ticket = answer_id(state.handle(src, move event), "one")
+    src.timeline.requests[0].answer_state = .Unavailable
+    failure_notice(state.reply(src, ticket, .Some("Cannot answer.")), "Cannot answer.")
+    assert state.rows[0].actions == .Stale && !state.warn()
+}
+
+test "losing operate scope during a decline keeps the draft and stops further commands" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let ticket = answer_id(state.send(src), "one")
+    src.machine.scopes = .Some([raktar_view.STATE_READ])
+    failure_notice(state.reply(src, ticket, .None), "permission")
+    assert state.rows[0].state == .Cancelled && state.rows[1].actions == .Disabled
+    assert src.draft == "Change direction"
+}
+
+test "a failed answer names invisible characters in the notice and retains the original copy text" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let ticket = answer_id(state.send(src), "one")
+    let raw = std.json.decode<str>(r#""left\u202eright""#)?
+    let effect = state.reply(src, ticket, .Some(raw.clone()))
+    failure_notice(effect, "leftU+202Eright")
+    assert effect is .Some(.Intent(.Notify(n))) && n.copy is .Reason(reason) && reason == raw
+}

@@ -1,0 +1,160 @@
+namespace raktar_ui_requests
+
+test "a click disables only the selected card and an accepted answer returns focus to the composer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 680.0)
+    defer scene.close()
+    let app = Example { src: two_cards()? }
+    refresh(mut scene, mut app)
+    let first = approve(app)
+    click(mut scene, mut app, first)
+    assert app.effects.len() == 1
+    let ticket = answer_id(.Some(app.effects[0].clone()), "one", .Approve)
+    assert scene.control(approve(app)) is .None && scene.control(decline(app)) is .None
+    assert scene.control(approve(app, 1)) is .Some(_)
+    assert app.state.reply(app.src, ticket, .None) is .None
+    refresh(mut scene, mut app)
+    assert shows(scene, row(app), "Completed") && scene.focused() == composer()
+    let other = decline(app, 1)
+    click(mut scene, mut app, other)
+    assert app.effects.len() == 2
+    let _ = answer_id(.Some(app.effects[1].clone()), "two")
+}
+
+test "the tab order skips disabled actions and enter and space activate only a focused button" {
+    for key in [ui.KeyIn.Enter, .Space] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 560.0)
+        defer scene.close()
+        let app = Example { src: source()? }
+        refresh(mut scene, mut app)
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == approve(app)
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == decline(app)
+        press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+        assert scene.focused() == approve(app)
+        press(mut scene, mut app, key)
+        assert app.effects.len() == 1 && scene.focused() == composer()
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == composer()
+    }
+}
+
+test "window shortcuts never answer a request" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    for binding in raktar_view.default_bindings() {
+        let .Some(chord) = raktar_ui_base.native_shortcut(binding.chord, .Windows) else { continue }
+        press(mut scene, mut app, chord.key, chord.mods)
+    }
+    for key in [ui.KeyIn.Enter, .Space, .Escape, .Char { ch: 'a' }, .Char { ch: 'd' }] {
+        press(mut scene, mut app, key)
+    }
+    assert app.effects.is_empty()
+}
+
+test "scope loss skips both actions and the composer keeps focus when actions return" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 440.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    app.src.machine.scopes = .Some([raktar_view.STATE_READ])
+    refresh(mut scene, mut app)
+    assert scene.focused() == composer()
+    assert scene.a11y.speak(approve(app)).contains("dimmed") && scene.a11y.speak(decline(app)).contains("dimmed")
+    assert scene.control(approve(app)) is .None && scene.control(decline(app)) is .None
+    let disabled = approve(app)
+    click(mut scene, mut app, disabled)
+    press(mut scene, mut app, .Tab)
+    assert app.effects.is_empty() && scene.focused() == composer()
+    app.src.machine = machine()
+    refresh(mut scene, mut app)
+    assert scene.focused() == composer() && scene.control(approve(app)) is .Some(_)
+}
+
+test "a held release cannot cross a changed request or an action that disappeared and returned" {
+    for change in ["body", "id", "scope", "busy", "stale", "gone", "thread"] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 500.0)
+        defer scene.close()
+        let app = Example { src: source()? }
+        refresh(mut scene, mut app)
+        let r = bounds(scene, approve(app))
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        deliver(mut scene, mut app, .Down { x, y })
+        assert scene.pressed() == approve(app)
+        match change {
+            "body" => { app.src.timeline.items[0].body.text = .Some("new prompt") },
+            "id" => {
+                app.src.timeline.items[0].body.request_id = .Some("new")
+                app.src.timeline.requests[0].request_id = "new"
+            },
+            "scope" => { app.src.machine.scopes = .None },
+            "busy" => { app.src.answering = ["one"] },
+            "stale" => { app.src.timeline.requests[0].answer_state = .Unavailable },
+            "thread" => {
+                app.src.timeline.key = thread("other")
+                app.src.timeline.items[0].thread_id = "other"
+                app.src.timeline.requests[0].thread_id = "other"
+            },
+            _ => { app.src.timeline.items = [] },
+        }
+        refresh(mut scene, mut app)
+        assert scene.focused() == composer()
+        if change is "scope" | "busy" | "stale" | "gone" {
+            app.src = source()?
+            refresh(mut scene, mut app)
+        }
+        deliver(mut scene, mut app, .Up { x, y })
+        assert app.effects.is_empty() && scene.pressed().is_none()
+    }
+}
+
+test "unrelated updates keep a valid press and the same focused control" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 700.0, 700.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    let target = decline(app)
+    let r = bounds(scene, target)
+    let x = r.x + 10.0
+    let y = r.y + 10.0
+    deliver(mut scene, mut app, .Down { x, y })
+    ask(mut app.src.timeline, "new", "other")?
+    refresh(mut scene, mut app)
+    assert scene.focused() == target && scene.pressed() == target
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.effects.len() == 1
+    let _ = answer_id(.Some(app.effects[0].clone()), "one")
+}
+
+test "a failed answer reaches the notice stack and the card allows another attempt" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 820.0, 600.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    app.src.machine.connection = .Reconnecting
+    refresh(mut scene, mut app)
+    let target = approve(app)
+    click(mut scene, mut app, target)
+    let ticket = answer_id(.Some(app.effects[0].clone()), "one", .Approve)
+    let failure = app.state.reply(app.src, ticket, .Some("Cannot connect."))
+    record(mut app, move failure)
+    refresh(mut scene, mut app)
+    assert app.notices.notices.len() == 1 && app.notices.notices[0].message.contains("Cannot connect.")
+    let notice = bounds(scene, stack().child(app.notices.notices[0].id))
+    assert notice.w <= 360.0 && notice.y >= 48.0 && notice.x > 400.0
+    assert scene.control(approve(app)) is .Some(_) && scene.control(decline(app)) is .Some(_)
+    let over: Option<(f32, f32)> = .Some((notice.x + 2.0, notice.y + 2.0))
+    app.notices = raktar_ui_base.notice_tick(app.notices, scene, stack(), 6_000, true, over)
+    app.notices = raktar_ui_base.notice_tick(app.notices, scene, stack(), 6_000, false, .None)
+    assert app.notices.notices.len() == 1
+    app.notices = raktar_ui_base.notice_tick(app.notices, scene, stack(), 5_000, true, .None)
+    assert app.notices.notices.is_empty()
+    app.src.machine.connection = .Connected
+    refresh(mut scene, mut app)
+    let retry = approve(app)
+    click(mut scene, mut app, retry)
+    assert app.effects.len() == 3
+}

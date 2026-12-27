@@ -1,0 +1,164 @@
+namespace raktar_ui_requests
+
+pub struct SendPlan {
+    priv initial: raktar_view.ApprovalContext,
+    priv permitted: bool,
+    priv known: Set<str>,
+}
+
+@derive(Copy)
+priv enum StopReason { Left, Permission, Busy, New, Changed, Unavailable }
+
+priv struct Batch {
+    priv initial: raktar_view.ApprovalContext,
+    priv known: Set<str>,
+    priv declines: raktar_view.DeclineState,
+    priv ticket: u64,
+    priv active: str,
+    priv stop: Option<StopReason> = .None,
+}
+
+priv fn context(state: Requests, src: RequestSource) -> raktar_view.ApprovalContext {
+    raktar_view.ApprovalContext {
+        thread: src.timeline.key.clone(), text: src.draft.clone(), requests: state.pending.clone(),
+    }
+}
+
+priv fn interrupted(reason: StopReason) -> Option<RequestEffect> {
+    let message = match reason {
+        .Left => return .None,
+        .Permission => "You need permission to send a message.",
+        .Busy => "Wait for the answer before you send a message.",
+        .New => "A new request arrived. Check it before you send the message.",
+        .Changed => "The draft changed. Check it before you send the message.",
+        .Unavailable => "A request changed. Check it before you send the message.",
+    }
+    notice("message-stopped", message)
+}
+
+priv fn blocked(reason: raktar_view.SendBlock, ticket: u64) -> Option<RequestEffect> {
+    match reason {
+        .AnswerInProgress => interrupted(.Busy),
+        .NewRequest => interrupted(.New),
+        .Changed => interrupted(.Changed),
+        .Failed(message) => answer_error(message, ticket),
+    }
+}
+
+priv fn can_send(src: RequestSource) -> bool {
+    valid_source(src) && src.machine.has_scope(raktar_view.STATE_OPERATE)
+}
+
+priv fn candidate(initial: raktar_view.ApprovalContext, id: str) -> bool {
+    initial.requests.any({ item => item.request.request_id == id && item.visible && item.request.answer_state == .Live })
+}
+
+priv fn known_requests(src: RequestSource) -> Set<str> {
+    let ids = Set.new<str>()
+    for record in src.timeline.requests {
+        if record.status == .Pending && record.thread_id == src.timeline.key.thread_id && valid_id(record.request_id) {
+            let _ = ids.insert(record.request_id.clone())
+        }
+    }
+    ids
+}
+
+priv fn check_changes(initial: raktar_view.ApprovalContext, known: Set<str>, state: Requests,
+    src: RequestSource, active: str) -> Option<StopReason> {
+    if src.timeline.key != initial.thread { return .Some(.Left) }
+    if !can_send(src) { return .Some(.Permission) }
+    if src.draft != initial.text { return .Some(.Changed) }
+    for record in src.timeline.requests {
+        if record.thread_id != initial.thread.thread_id || record.status != .Pending { continue }
+        if valid_id(record.request_id) && !known.contains(record.request_id) { return .Some(.New) }
+    }
+    for id in src.answering {
+        if candidate(initial, id) { return .Some(.Busy) }
+    }
+    for item in state.pending {
+        let id = item.request.request_id
+        if id != active && item.answering && candidate(initial, id) { return .Some(.Busy) }
+    }
+    for item in initial.requests {
+        let id = item.request.request_id
+        if !item.visible || item.request.answer_state != .Live || id == active { continue }
+        if answered(state, id) is .Some(_) { continue }
+        if !state.pending.any({ now => now.request == item.request && now.body == item.body }) {
+            return .Some(.Unavailable)
+        }
+    }
+    .None
+}
+
+// A draft edit or a new request can disappear before the reply. Keep the first interruption.
+priv fn observe_batch(mut state: Requests, src: RequestSource) {
+    let .Some(batch) = state.batch else { return }
+    if src.timeline.key != batch.initial.thread {
+        state.batch = .Some(Batch { stop: .Some(.Left), ..batch.clone() })
+        return
+    }
+    if batch.stop is .Some(_) { return }
+    let reason = check_changes(batch.initial, batch.known, state, src, batch.active)
+    if reason is .Some(_) { state.batch = .Some(Batch { stop: move reason, ..batch.clone() }) }
+}
+
+priv fn follow_plan(mut state: Requests, src: RequestSource, move initial: raktar_view.ApprovalContext,
+    move known: Set<str>, move declines: raktar_view.DeclineState) -> Option<RequestEffect> {
+    match declines {
+        .Send { thread, text } => return .Some(.Send { thread: thread.clone(), text: text.clone() }),
+        .LeftThread => return .None,
+        .Blocked(reason) => return blocked(reason, state.next),
+        .Declining(_) => (),
+    }
+    let .Some(command) = declines.command() else { return interrupted(.Unavailable) }
+    let .AnswerRequest { request_id, decision: .Decline, .. } = command.body else { return interrupted(.Unavailable) }
+    let id = request_id.clone()
+    if !candidate(initial, id) || command_for(state, src, id, .Decline) != .Some(command.clone()) {
+        return interrupted(.Unavailable)
+    }
+    let (ticket, effect) = dispatch(mut state, src, id, .Decline, move command)
+    state.batch = .Some(Batch { initial: move initial, known: move known, declines: move declines, active: id, ticket })
+    .Some(move effect)
+}
+
+priv fn continue_send(mut state: Requests, src: RequestSource, flight: Flight, failure: Option<str>)
+    -> Option<RequestEffect> {
+    let batch = state.batch.clone()?
+    state.batch = .None
+    if batch.stop is .Some(.Left) { return .None }
+    if failure is .Some(reason) { return answer_error(reason, flight.ticket) }
+    if batch.stop is .Some(reason) { return interrupted(reason) }
+    let next = batch.declines.reply(flight.id, .None, context(state, src))
+    follow_plan(mut state, src, move batch.initial, move batch.known, move next)
+}
+
+pub fn Requests.prepare(mut state: Requests, src: RequestSource) -> SendPlan {
+    state.refresh(src)
+    SendPlan { initial: context(state, src), permitted: can_send(src), known: known_requests(src) }
+}
+
+pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPlan) -> Option<RequestEffect> {
+    if state.batch is .Some(_) {
+        if src.draft.is_empty() { return .None }
+        return notice("message-busy", "The app is still sending the previous message.")
+    }
+    if !plan.permitted { return interrupted(.Permission) }
+    match raktar_view.validate_message(plan.initial.text) {
+        .Blank => return .None,
+        .TooLong { .. } => return notice("message-limit", "Shorten the message before you send it."),
+        .Ready(_) => (),
+    }
+    // Capture the visible set before Send releases the typing hold.
+    let same_thread = plan.initial.thread == src.timeline.key
+    project(mut state, src, same_thread)
+    if same_thread && check_changes(plan.initial, plan.known, state, src, "") is .Some(reason) {
+        return interrupted(reason)
+    }
+    let declines = raktar_view.DeclinePlan.new(plan.initial).start(context(state, src))
+    follow_plan(mut state, src, move plan.initial, move plan.known, move declines)
+}
+
+pub fn Requests.send(mut state: Requests, src: RequestSource) -> Option<RequestEffect> {
+    let plan = state.prepare(src)
+    state.start(src, move plan)
+}

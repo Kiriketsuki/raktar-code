@@ -1,0 +1,99 @@
+namespace raktar_ui_requests
+
+priv const LINE_HEIGHT: f32 = 20.0
+priv const TAB: str = "    "
+priv const SCROLL_HINT: str = "Scroll to see all the text."
+
+@derive(Copy)
+priv struct Run {
+    priv start: u64,
+    priv end: u64,
+    priv marked: bool,
+}
+
+priv struct TextBlock {
+    priv text: str,
+    priv runs: Vec<Run>,
+}
+
+priv fn block(safe: raktar_view.SafeText) -> TextBlock {
+    let pieces: Vec<str> = []
+    let runs: Vec<Run> = []
+    let start = 0u64
+    for span in safe.spans {
+        let part = match span {
+            .Literal(text) => text.replace("\t", TAB),
+            .Escape(name) => name.clone(),
+            .Omitted(1) => "\n[1 UTF-16 code unit hidden]\n",
+            .Omitted(count) => "\n[$count UTF-16 code units hidden]\n",
+        }
+        let end = start + part.len()
+        runs.push(Run { start, end, marked: !(span is .Literal(_)) })
+        pieces.push(move part)
+        start = end
+    }
+    TextBlock { text: std.text.join(pieces, ""), runs: move runs }
+}
+
+@derive(Copy)
+priv struct Line {
+    priv start: u64,
+    priv end: u64,
+    priv index: u64,
+}
+
+priv fn paint_line<Msg>(mut v: ui.View<Msg>, data: TextBlock, line: Line, p: raktar_ui_base.Palette) {
+    let font = raktar_ui_base.font(.Code)
+    let normal = v.style(ui.Style { font, color: .Some(raktar_ui_base.color(p.text)) })
+    let marker = v.style(ui.Style {
+        font, color: .Some(raktar_ui_base.color(p.warning)), bg: .Some(raktar_ui_base.color(p.selected)),
+    })
+    v.row("line-${line.index}", ui.Box { h: .Fixed(LINE_HEIGHT) }) { mut v =>
+        for i in 0..data.runs.len() {
+            let run = data.runs[i]
+            if run.end <= line.start { continue }
+            if run.start >= line.end { break }
+            let start = std.num.max(run.start, line.start)
+            let end = std.num.min(run.end, line.end)
+            let style = if run.marked { marker } else { normal }
+            v.text_box("span-$i", data.text[start..end], .Hug, .Fixed(LINE_HEIGHT), style)
+        }
+    }
+}
+
+// Reserve the full height but spend scene nodes only on lines that intersect the viewport.
+priv fn text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, safe: raktar_view.SafeText, width: f32,
+    metrics: raktar_ui_base.ScrollMetrics, p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    let data = block(safe)
+    let font = raktar_ui_base.font(.Code)
+    let advance = std.f32.max(1.0, v.measure_text("M", font))
+    let room = std.f32.max(advance, width - raktar_ui_base.SCROLLBAR_WIDTH - GAP)
+    let spec = raktar_ui_base.AreaSpec { width: room, advance, line_height: LINE_HEIGHT }
+    let lines = spec.lines(data.text)
+    let height = lines.len().to_f32() * LINE_HEIGHT
+    let cap = raktar_view.APPROVAL_DETAIL_HEIGHT.to_f32()
+    let style = v.style(ui.Style {
+        bg: .Some(raktar_ui_base.color(p.canvas)), radius: raktar_ui_base.RADIUS_SMALL, clip_children: true,
+    })
+    v.col(key, ui.Box { style, h: .Fixed(std.f32.min(height, cap)) }) { mut v =>
+        if height > cap {
+            raktar_ui_base.scrollable(mut v, "scroll", "Scroll request text", metrics, p, |r| send(.Scroll(r)), |mut v| {
+                let offset = std.f32.min(metrics.offset, height - cap)
+                let first = (offset / LINE_HEIGHT).to_u64()
+                let end = std.num.min(lines.len(), first + (cap / LINE_HEIGHT).to_u64() + 1)
+                if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * LINE_HEIGHT)) }
+                for i in first..end {
+                    let line = Line { start: lines[i].start, end: lines[i].end, index: i }
+                    paint_line(mut v, data, line, p)
+                }
+                if end < lines.len() { v.spacer("after", .Fill, .Fixed((lines.len() - end).to_f32() * LINE_HEIGHT)) }
+            })
+        } else {
+            for i in 0..lines.len() {
+                let line = Line { start: lines[i].start, end: lines[i].end, index: i }
+                paint_line(mut v, data, line, p)
+            }
+        }
+    }
+    if height > cap { label(mut v, "$key-hint", SCROLL_HINT, p.muted, .Caption) }
+}

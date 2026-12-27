@@ -1,0 +1,110 @@
+namespace raktar_ui_requests
+
+priv const COMMAND: str = "Command"
+priv const CHANGE: str = "File change"
+priv const READ: str = "File read"
+priv const NO_TEXT: str = "The agent gave no text for this call."
+
+priv fn activity_order(src: RequestSource) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..src.timeline.items.len() {
+        let item = src.timeline.items[i]
+        if item.item_type != .Request || item.thread_id != src.timeline.key.thread_id { continue }
+        if !(item.status is .Waiting | .Completed | .Cancelled | .Failed | .Interrupted) { continue }
+        if item.body.request_kind is .None || item.body.request_id is .None { continue }
+        let at = order.len()
+        order.push(i)
+        while at > 0 && src.timeline.items[order[at - 1]].ordinal > item.ordinal {
+            order.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    order
+}
+
+priv fn activity_state(src: RequestSource, i: u64) -> RowState {
+    match src.timeline.items[i].status {
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+        .Cancelled => .Cancelled,
+        _ => .Waiting,
+    }
+}
+
+priv fn matching(src: RequestSource, i: u64, id: str) -> Option<raktar_view.ApprovalInput> {
+    let body = src.timeline.items[i].body
+    for request in src.timeline.requests {
+        if request.thread_id != src.timeline.key.thread_id || request.request_id != id { continue }
+        if body.request_kind != .Some(request.kind) { return .None }
+        return .Some(raktar_view.ApprovalInput { request: request.clone(), body: body.clone() })
+    }
+    .None
+}
+
+priv fn answered(state: Requests, id: str) -> Option<RowState> {
+    for reply in state.accepted {
+        if state.thread == .Some(reply.thread.clone()) && reply.id == id {
+            return .Some(if reply.decision == .Approve { .Completed } else { .Cancelled })
+        }
+    }
+    .None
+}
+
+priv fn resolved(state: Requests, input: raktar_view.ApprovalInput) -> RowState {
+    let record = input.request
+    match record.status {
+        .Pending => answered(state, record.request_id).unwrap_or(.Waiting),
+        .Resolved => if record.decision is .Some(.Approve) { .Completed } else { .Cancelled },
+        .Cancelled => .Cancelled,
+        .Expired => .Failed,
+    }
+}
+
+// The wire can carry the complete prompt or separate paths and command text.
+priv fn prompt(text: str, title: str, kind: str, paths: Vec<str>) -> str {
+    if kind == CHANGE && !paths.is_empty() {
+        let names = std.text.join(paths, "\n")
+        if text.is_empty() || text == names { return names }
+        if text.starts_with("$names\n") { return text.clone() }
+        return "$names\n$text"
+    }
+    if !text.is_empty() { return text.clone() }
+    if kind == COMMAND && !title.is_empty() && title != "Approval" { return title.clone() }
+    NO_TEXT
+}
+
+priv fn activity_row(src: RequestSource, i: u64, id: str, status: RowState) -> RequestRow {
+    let item = src.timeline.items[i]
+    let body = item.body
+    let kind = match body.request_kind {
+        .Some(.FileChange) => CHANGE,
+        .Some(.FileRead) => READ,
+        _ => COMMAND,
+    }
+    let text = prompt(body.text.clone().unwrap_or(""), body.label, kind, body.changed_files)
+    RequestRow {
+        id: id.clone(), item_id: item.item_id.clone(), ordinal: item.ordinal,
+        state: status, actions: .Ended, paths_unknown: kind == CHANGE && body.paths_unknown, kind,
+        detail: raktar_view.safe_text(text), reason: raktar_view.safe_text(body.reason.clone().unwrap_or("")),
+    }
+}
+
+priv fn pending_row(src: RequestSource, i: u64, input: raktar_view.ApprovalInput) -> RequestRow {
+    let item = src.timeline.items[i]
+    let body = input.body
+    let kind = match input.request.kind {
+        .Command => COMMAND,
+        .FileChange => CHANGE,
+        .FileRead => READ,
+    }
+    let normalized = input.clone()
+    normalized.body.text = .Some(prompt(body.text.clone().unwrap_or(""), body.label, kind, body.changed_files))
+    normalized.body.changed_files = []
+    let card = raktar_view.approval_card(normalized, src.machine)
+    RequestRow {
+        id: move card.request_id, item_id: item.item_id.clone(), ordinal: item.ordinal,
+        state: .Waiting, actions: card.actions, paths_unknown: kind == CHANGE && card.paths_unknown, kind,
+        detail: move card.detail, reason: move card.reason,
+    }
+}

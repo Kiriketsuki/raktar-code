@@ -1,0 +1,36 @@
+namespace raktar_ui_requests
+
+test "each accepted decline remains final through activity updates before the last reply" {
+    let src = two_cards()?
+    ask(mut src.timeline, "three", "third")?
+    let state = Requests.new()
+    let ticket = answer_id(state.send(src), "one")
+    for i in 0..3 {
+        src.timeline.requests[i].decision = .Some(.Decline)
+        src.timeline.requests[i].status = .Resolved
+        src.timeline.items[i].status = .Cancelled
+        state.refresh(src)
+        let effect = state.reply(src, ticket, .None)
+        if i == 2 { sent(effect) }
+        else { ticket = answer_id(effect, src.timeline.requests[i + 1].request_id) }
+    }
+    assert state.waiting() is .None && !state.warn()
+}
+
+test "a new pending record stops the message before its activity update arrives" {
+    let src = source()?
+    let state = Requests.new()
+    let ticket = answer_id(state.send(src), "one")
+    let next = src.timeline.requests[0].clone()
+    next.request_id = "later"
+    src.timeline.requests.push(move next)
+    failure_notice(state.reply(src, ticket, .None), "new request")
+}
+
+test "a competing answer for the current decline stops message delivery" {
+    let src = source()?
+    let state = Requests.new()
+    let ticket = answer_id(state.send(src), "one")
+    src.answering = ["one"]
+    failure_notice(state.reply(src, ticket, .None), "answer")
+}

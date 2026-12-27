@@ -1,0 +1,129 @@
+namespace raktar_ui_requests
+
+priv fn source(text: str = "echo hello", kind: str = "command") -> RequestSource fails { std.json.Bad } {
+    RequestSource { timeline: sample(text, kind)?, machine: machine(), draft: "Change direction" }
+}
+
+test "each waiting request has one card in activity order and the newest request owns the wait" {
+    let src = source()?
+    ask(mut src.timeline, "two", "https://example.test/file", "file_read")?
+    src.timeline.items[0].ordinal = 4
+    src.timeline.items[1].ordinal = 2
+    src.timeline.items[1].body.reason = .Some("Check the output")
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.len() == 2 && state.rows[0].id == "two" && state.rows[1].id == "one"
+    assert state.rows[0].kind == "File read" && state.rows[0].detail.plain() == "https://example.test/file"
+    assert state.rows[0].reason.plain() == "Check the output"
+    assert state.rows[1].kind == "Command" && state.rows[1].reason.spans.is_empty()
+    assert state.waiting() is .Some(newest) && newest.request_id == "two" && newest.created_at == 2
+    src.timeline.now = 9_000_000_000
+    state.refresh(src)
+    assert state.rows.len() == 2 && state.rows[0].state == .Waiting
+}
+
+test "the command alone wins over a title and an empty call names the missing text" {
+    let src = source("run the command")?
+    src.timeline.items[0].body.label = "Run the tests"
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "run the command"
+    src.timeline.items[0].body.text = .None
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "Run the tests"
+    src.timeline.items[0].body.label = ""
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "The agent gave no text for this call."
+    src.timeline.items[0].body.label = "Approval"
+    src.timeline.items[0].body.text = .Some("")
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "The agent gave no text for this call."
+}
+
+test "files inside and outside the project precede the command even for a partial change" {
+    let src = source("create", "file_change")?
+    src.timeline.items[0].body.changed_files = ["../early", "inside", "~/x", "file.txt:hidden"]
+    src.timeline.items[0].body.paths_unknown = true
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows[0].kind == "File change" && state.rows[0].paths_unknown
+    assert state.rows[0].detail.plain() == "../early\ninside\n~/x\nfile.txt:hidden\ncreate"
+    src.timeline.items[0].body.text = .None
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "../early\ninside\n~/x\nfile.txt:hidden"
+}
+
+test "an already composed file change does not duplicate the paths" {
+    let src = source("a\nb\nmake files", "file_change")?
+    src.timeline.items[0].body.changed_files = ["a", "b"]
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows[0].detail.plain() == "a\nb\nmake files"
+}
+
+test "an ended activity row keeps the prompt with or without a request record" {
+    for status in [RowState.Completed, .Cancelled, .Failed, .Interrupted] {
+        let src = source("readable prompt")?
+        src.timeline.items[0].status = match status {
+            .Completed => .Completed, .Cancelled => .Cancelled, .Failed => .Failed,
+            .Interrupted => .Interrupted, .Waiting => .Waiting,
+        }
+        let state = Requests.new()
+        for _ in 0..2 {
+            state.refresh(src)
+            assert state.rows.len() == 1 && state.rows[0].state == status
+            assert state.rows[0].actions == .Ended && state.rows[0].detail.plain() == "readable prompt"
+            assert state.waiting() is .None && !state.warn()
+            src.timeline.requests = []
+        }
+    }
+}
+
+test "a final request cannot reactivate while its activity update lags" {
+    let src = source()?
+    let state = Requests.new()
+    src.timeline.requests[0].status = .Resolved
+    src.timeline.requests[0].decision = .Some(.Approve)
+    state.refresh(src)
+    assert state.rows[0].state == .Completed && state.rows[0].actions == .Ended
+    src.timeline.requests[0].decision = .Some(.Decline)
+    state.refresh(src)
+    assert state.rows[0].state == .Cancelled
+    src.timeline.requests[0].status = .Expired
+    src.timeline.requests[0].decision = .None
+    state.refresh(src)
+    assert state.rows[0].actions == .Ended && !state.warn()
+}
+
+test "foreign or mismatched records and duplicate activity updates cannot offer extra answers" {
+    let src = source()?
+    ask(mut src.timeline, "other", "foreign")?
+    ask(mut src.timeline, "another", "wrong kind")?
+    src.timeline.requests[1].thread_id = "another thread"
+    src.timeline.items[2].body.request_kind = .Some(.FileRead)
+    let duplicate = src.timeline.items[0].clone()
+    src.timeline.items.push(move duplicate)
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].id == "one"
+    src.machine.environment_id = "remote"
+    state.refresh(src)
+    assert state.rows.is_empty() && !state.warn()
+}
+
+test "a malformed request or thread id never reaches an answer" {
+    for bad in [" ", "", std.text.repeat("a", 257)] {
+        let src = source()?
+        let state = Requests.new()
+        src.timeline.items[0].body.request_id = .Some(bad.clone())
+        src.timeline.requests[0].request_id = bad.clone()
+        state.refresh(src)
+        assert state.rows.is_empty()
+        let foreign = source()?
+        foreign.timeline.key.thread_id = bad.clone()
+        foreign.timeline.requests[0].thread_id = bad.clone()
+        foreign.timeline.items[0].thread_id = bad.clone()
+        state.refresh(foreign)
+        assert state.rows.is_empty()
+    }
+}

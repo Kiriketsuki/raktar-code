@@ -1,0 +1,122 @@
+namespace raktar_engine
+
+priv fn queued_call(id: str, text: str, keyed: bool = true) -> raktar_messages.Command {
+    let sender = caller()
+    if !keyed { sender.repeat_id = .None }
+    command(id, .ToolSendMessage { caller: sender, thread_id: "t", text: text.clone(), delivery: .Queue })
+}
+
+priv fn check_live_send(mut writer: Engine, id: str, expected: str) fails { EngineError } {
+    assert writer.record("gone")?.is_none() && writer.record(id)?.is_some()
+    let rows = writer.events(raktar_store.EventRange {})?.events
+    let present = false
+    for row in rows {
+        assert !row.payload.contains("abandoned")
+        if row.command_id == .Some(id.clone()) && row.payload.contains(expected) { present = true }
+    }
+    assert present
+}
+
+test "a disconnected send leaves no command or reservation and a retry keeps its own text across restart" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let count = log.generations.len()
+            let gone = writer.admit("cred", queued_call("gone", "abandoned"), facts(5))?
+            let .Some(key) = gone.key else { fail EngineError.InvalidRecord }
+            let inbox = Inbox.new(1)?
+            defer inbox.release()
+            let port = inbox.sender()
+            defer port.release()
+            assert port.send(Submission { ticket: 1, request: .WithdrawCall(gone.clone()) }).is_ok()
+            inbox.close()
+            writer.serve(mut inbox, mut log)
+            assert log.answers.len() == 1 && log.answers[0].1 is .Ok(.Done)
+            assert writer.groups.is_empty() && read_reservation(writer.db, key)?.is_none()
+            assert log.generations.len() == count && writer.record("gone")?.is_none()
+            assert (try writer.commit_call(move gone, facts(6), mut log)) is .Err(.InvalidRequest)
+            let reply = writer.call("cred", queued_call("connected", "delivered"), facts(7), mut log)?
+            assert !reply.repeated && reply.reply is .Some(.ToolSendMessage { message_id: "message-7", .. })
+            check_live_send(mut writer, "connected", "delivered")?
+        }
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 8), mut log)?
+        defer writer.close(mut log)?
+        check_live_send(mut writer, "connected", "delivered")?
+    }
+}
+
+test "withdrawing a leader promotes the oldest live send before a later waiter drives the commit" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let gone = writer.admit("cred", queued_call("gone", "abandoned leader"), facts(5))?
+        let skipped = writer.admit("cred", queued_call("skip", "abandoned waiter"), facts(6))?
+        let live = writer.admit("cred", queued_call("next", "promoted"), facts(7))?
+        let last = writer.admit("cred", queued_call("last", "ignored"), facts(8))?
+        let before = log.generations.len()
+        writer.withdraw_call(move skipped)?
+        writer.withdraw_call(move gone)?
+        assert log.generations.len() == before && writer.groups.len() == 1
+        let reply = writer.commit_call(move last, facts(9), mut log)?
+        assert reply.repeated && reply.reply is .Some(.ToolSendMessage { message_id: "message-7", .. })
+        let first = writer.commit_call(move live, facts(10), mut log)?
+        assert !first.repeated && first.reply == reply.reply && first.outcome_sequence == reply.outcome_sequence
+        assert writer.groups.is_empty() && log.generations.len() == before + 1
+        assert writer.record("last")?.is_none() && writer.record("skip")?.is_none()
+        check_live_send(mut writer, "next", "promoted")?
+    }
+}
+
+test "withdrawing an unkeyed send or the last waiting ticket cannot undo committed work" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let unkeyed = writer.admit("cred", queued_call("gone", "abandoned", false), facts(5))?
+        writer.withdraw_call(unkeyed.clone())?
+        assert (try writer.commit_call(move unkeyed, facts(6), mut log)) is .Err(.InvalidRequest)
+        let first = writer.admit("cred", queued_call("sent", "durable"), facts(7))?
+        let waiter = writer.admit("cred", queued_call("ignored", "abandoned"), facts(8))?
+        let answer = writer.commit_call(move first, facts(9), mut log)?
+        let before = log.generations.len()
+        writer.withdraw_call(move waiter)?
+        assert writer.groups.is_empty() && writer.record("ignored")?.is_none()
+        let retry = writer.call("cred", queued_call("retry", "again"), facts(10), mut log)?
+        assert retry.repeated && retry.reply == answer.reply && log.generations.len() == before
+        check_live_send(mut writer, "sent", "durable")?
+    }
+}
+
+test "a disconnect cannot withdraw an admitted create or stop" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let create = writer.admit("cred", create_call("create", .None), facts(5))?
+        let halt = command("halt", .ToolStopThread { caller: caller(), thread_id: "t", reason: .None })
+        let stop = writer.admit("cred", halt, facts(6))?
+        assert (try writer.withdraw_call(create.clone())) is .Err(.InvalidRequest)
+        assert (try writer.withdraw_call(stop.clone())) is .Err(.InvalidRequest)
+        let made = writer.commit_call(move create, facts(7), mut log)?
+        let stopped = writer.commit_call(move stop, facts(8), mut log)?
+        assert made.reply is .Some(.ToolCreateThread { .. })
+        assert stopped.reply is .Some(.ToolStopThread { stop_requested: true, .. })
+        assert writer.record("create")?.is_some() && writer.record("halt")?.is_some() && writer.groups.is_empty()
+    }
+}

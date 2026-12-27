@@ -1,0 +1,46 @@
+namespace raktar_engine
+
+priv const PROVIDER_SETTING: str = "settings.provider_config"
+
+priv fn sensitive_names(input: raktar_messages.ProviderConfigInput) -> Set<str> {
+    let names = Set.new<str>()
+    for variable in input.variables {
+        if variable.sensitive { let _ = names.insert(variable.name.clone()) }
+    }
+    names
+}
+
+priv fn scrub(mut config: raktar_messages.ProviderConfig, provider: str, names: Set<str>) -> bool {
+    if config.provider_id != provider { return false }
+    let changed = false
+    for item in mut config.variables {
+        if item is .Plain { name, value } && names.contains(name) {
+            item = .Sensitive { name: name.clone(), redacted: !value.is_empty() }
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn redact_previous(engine: Engine, input: raktar_messages.ProviderConfigInput, mut batch: raktar_store.Commit)
+    fails { EngineError } {
+    let names = sensitive_names(input)
+    if names.is_empty() { return }
+    let filter = raktar_store.EventRange { event_type: .Some(PROVIDER_SETTING) }
+    let .Events(page) = exchange(engine.db, .Events(filter))? else { fail EngineError.InvalidRecord }
+    for row in page.events {
+        let .Ok(config) = try std.json.decode<raktar_messages.ProviderConfig>(row.payload) else { continue }
+        if scrub(mut config, input.provider_id, names) {
+            link(mut batch, .RedactEvent { event_id: row.event_id.clone(), replacement: std.json.encode(config) })?
+        }
+    }
+    let .Commands(rows) = exchange(engine.db, .SettingsReplies)? else { fail EngineError.InvalidRecord }
+    for row in rows {
+        let .Some(text) = row.stored_reply else { continue }
+        let .Ok(.ProviderConfig(config)) = try std.json.decode<raktar_messages.CommandReply>(text) else { continue }
+        if scrub(mut config, input.provider_id, names) {
+            let replacement = std.json.encode(raktar_messages.CommandReply.ProviderConfig(config))
+            link(mut batch, .RedactReply { command_id: row.command_id.clone(), replacement })?
+        }
+    }
+}

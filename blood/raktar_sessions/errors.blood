@@ -30,6 +30,10 @@ pub fn check_scope(scopes: [raktar_wire.Scope], required: raktar_wire.Scope) fai
     }
 }
 
+pub fn encode_error(error: raktar_wire.ErrorPayload) -> str {
+    error.encode()
+}
+
 pub fn socket_error(error: raktar_wire.ErrorPayload) -> raktar_wire.Envelope {
-    raktar_wire.Envelope { kind: .Error, id: .None, name: "socket", payload: error.encode() }
+    raktar_wire.Envelope { kind: .Error, id: .None, name: "socket", payload: encode_error(error) }
 }

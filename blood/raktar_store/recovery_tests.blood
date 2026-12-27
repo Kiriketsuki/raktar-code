@@ -1,14 +1,10 @@
 namespace raktar_store
 
 priv fn start_and_leave() needs { sql.Db } fails { StoreError } {
-    let local = action("local", "steer_turn")
-    local.is_repeatable = false
-    let pending = action("pending", "answer_request")
-    pending.is_repeatable = false
-    queue_for("one", [action("safe", "start_turn"), pending])?
-    queue_for("two", [local])?
+    queue_for("one", [action("safe", "start_turn"), action("pending", "answer_request")])?
+    queue_for("two", [action("local", "steer_turn")])?
     queue_for("three", [action("done", "answer_request"), action("bad", "other"), action("off", "release")])?
-    queue_for("four", [action("wait", "answer_request")])?
+    queue_for("four", [action("wait", "start_turn")])?
     let _ = claimed("one", "old", 80)?
     let _ = claimed("two", "old", 80)?
     let _ = claimed("three", "old", 80)?
@@ -50,5 +46,42 @@ test "startup requeues running repeatable work and cancels old process work only
             assert (try fail_action("safe", "old", "stale", 153)) is .Err(.LostOwnership)
             assert saved_action("safe")?.owner == .Some("new")
         }
+    }
+}
+
+test "recovery fails damaged repeat flags before cancelling work from the old process" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let broken = action("running", "start_turn")
+        broken.is_repeatable = false
+        let waiting = broken.clone()
+        waiting.action_id = "waiting"
+        let safe = action("safe", "start_turn")
+        let wrong_start = safe.clone()
+        wrong_start.action_id = "ordinary"
+        wrong_start.is_start_run = false
+        let wrong_stop = action("start", "stop_turn")
+        wrong_stop.is_start_run = true
+        queue_for("one", [broken, waiting, wrong_start, wrong_stop, safe])?
+        let _ = claimed("one", "owner", 80)?
+        for kind in ["steer_turn", "stop_turn", "answer_request", "release_worker"] {
+            let invalid = action("bad-$kind", kind)
+            invalid.is_repeatable = true
+            queue_for(kind, [invalid, action("valid-$kind", kind)])?
+        }
+        let report = recover_checked(81, inspect_actions(Observe {})?)?
+        assert report.unreadable == 8 && report.cancelled == 4 && report.requeued == 0
+        let ids = [
+            "running", "waiting", "ordinary", "start",
+            "bad-steer_turn", "bad-stop_turn", "bad-answer_request", "bad-release_worker",
+        ]
+        for id in ids {
+            let row = saved_action(id)?
+            assert row.status == "failed" && row.owner.is_none() && row.last_error.is_some() && row.cancel_reason.is_none()
+        }
+        for kind in ["steer_turn", "stop_turn", "answer_request", "release_worker"] {
+            assert saved_action("valid-$kind")?.status == "cancelled"
+        }
+        assert claimed("one", "next", 82)?.action_id == "safe"
     }
 }

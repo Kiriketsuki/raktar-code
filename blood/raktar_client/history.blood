@@ -16,21 +16,31 @@ priv fn before_boundary(page: ThreadPage, row: raktar_messages.ActivityItemRecor
     position(row.ordinal, row.item_id, oldest.ordinal, oldest.id) is .Less
 }
 
-// The server groups the whole timeline before it finds the anchor. An unseen run can shift notice slots.
-priv fn crosses_run(page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> bool {
+// An unseen earlier run can take a new slot even when the snapshot held only one kind of row.
+priv fn unplaced_run(page: ThreadPage, row: raktar_messages.ActivityItemRecord, before: bool) -> bool {
+    if row.run_id.is_none() { return false }
     let .Some(edge) = page.boundary else { return false }
-    let .Some(first) = edge.grouped else { return false }
-    edge.standalone.is_some() && row.run_id.is_some() && row.run_id != first.run_id
+    if edge.grouped is .Some(first) { return before && row.run_id != first.run_id }
+    // With only notices, an older edit stays hidden. A later reply can displace a different run into view.
+    !before
 }
 
-// The byte limit can split the rows that moved before the anchor across several replies.
-priv fn crossed_anchor(page: ThreadPage, older: HistoryPage) -> bool {
+// A new notice can arrive between the snapshot and the history response.
+priv fn opposite_edge(page: ThreadPage, edge: Boundary) -> Option<RowKey> {
+    let saved = if edge.anchor_in_run { edge.standalone.clone() } else { edge.grouped.clone() }
+    if saved.is_some() { return saved }
+    for row in page.projection.items {
+        if row.run_id.is_some() != edge.anchor_in_run { return .Some(row_key(row)) }
+    }
+    .None
+}
+
+priv fn crossed_anchor(page: ThreadPage, keys: [RowKey], order: Map<str, u64>) -> bool {
     let .Some(edge) = page.boundary else { return false }
-    let other = if edge.anchor_in_run { edge.standalone.clone() } else { edge.grouped.clone() }
-    let .Some(first) = other else { return false }
-    let order = run_order(page.projection.runs)
-    for key in older.range {
-        if key.run_id.is_some() != edge.anchor_in_run && !precedes(key, first, order) { return true }
+    if opposite_edge(page, edge) is .Some(first) {
+        for key in keys {
+            if key.run_id.is_some() != edge.anchor_in_run && !precedes(key, first, order) { return true }
+        }
     }
     false
 }
@@ -91,7 +101,7 @@ priv fn merge_older(mut page: ThreadPage, older: HistoryPage, order: Map<str, u6
     page.projection.items = move items
 }
 
-priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage) -> bool fails { Failure } {
+priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage, confirmed: bool = false) -> bool fails { Failure } {
     if page.older_page_token != .Some(token.clone()) { return false }
     validate_older(older.next_cursor, older.has_older_items)?
     let order = run_order(page.projection.runs)
@@ -102,7 +112,14 @@ priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage) -> bool fa
     history_limits(page.projection, older, range.len())?
     if older.has_older_items && (range.is_empty() || older.next_cursor == page.older_page_token) { fail .InvalidReply }
     remember_boundary(mut page)?
-    let edge = checked_boundary(range, order, page.boundary ?? Boundary {})?
+    let prior = page.boundary ?? Boundary {}
+    let shifted = crossed_anchor(page, range, order) || (!confirmed && missing_slots(page.projection.items, range))
+    if shifted {
+        // Validate the page and the anchor sequence even when the other sequence has moved.
+        if prior.anchor_in_run { prior.standalone = .None } else { prior.grouped = .None }
+    }
+    let edge = checked_boundary(range, order, prior)?
+    if shifted { return false }
     merge_older(mut page, older, order)?
     page.boundary = .Some(edge)
     page.older_page_token = older.next_cursor.clone()
@@ -114,7 +131,7 @@ priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemR
     let hidden = page.has_older_items && !page.projection.items.any({ item => item.item_id == row.item_id })
     let before = hidden && before_boundary(page, row)
     let known = hidden && row.item_type == .Plan && page.projection.plans.any({ item => item.item_id == row.item_id })
-    if before && !known && crosses_run(page, row) { return .Refresh }
+    if hidden && !known && unplaced_run(page, row, before) { return .Refresh }
     if row.item_type == .Plan {
         update_item(mut page.projection.plans, row, page.projection.runs)
         if known || before { return .Applied }

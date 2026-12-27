@@ -55,9 +55,11 @@ Read `streams.catalog`, `streams.access`, `streams.environment` or `streams.thre
 
 Call `submit(call, current_time())` and keep the ticket. Use `older(thread_id, current_time())` to prepend a history page.
 Call `take(ticket)` to collect the outcome once. A missing outcome means the request is still pending.
-A late reply can move a notice across the history token.
-If the order becomes uncertain, the client cancels the history request and asks for a fresh thread snapshot.
-The next history request uses the token from that snapshot.
+A late reply can move a notice across the history token or change its place among the visible rows.
+If the client cannot place a row, it asks for a fresh snapshot of that thread.
+Each history request belongs to one snapshot. A replacement cancels the old request even when both snapshots have the same token.
+The ticket returns `Cancelled`. Call `older` again after the replacement arrives.
+An ordinary replay keeps the pending request.
 
 Send message and Create thread can repeat twice after a connection breaks.
 Both keep the original command ID. Send message has a 60 second limit per try.

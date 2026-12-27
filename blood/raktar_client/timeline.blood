@@ -37,6 +37,35 @@ priv fn position(a: u64, left: str, b: u64, right: str) -> Ordering {
     if a == b { std.text.cmp(left, right) } else { a.cmp(b) }
 }
 
+// Grouping only permutes run slots. Every run row newer than a notice needs a slot after it.
+// The server can hide a blank after grouping. An unchanged snapshot can confirm that order.
+priv fn missing_slots(visible: [raktar_messages.ActivityItemRecord], older: [RowKey]) -> bool {
+    let first = for i in 0..visible.len {
+        if visible[i].run_id.is_none() { break i }
+    } else { return false }
+    let notice = visible[first]
+    let grouped = [key.clone() for key in older if key.run_id.is_some() &&
+        position(key.ordinal, key.id, notice.ordinal, notice.item_id) is .Greater]
+    if grouped.is_empty() { return false }
+    for row in visible {
+        if row.run_id.is_some() { grouped.push(row_key(row)) }
+    }
+    grouped.sort_by { a, b => position(a.ordinal, a.id, b.ordinal, b.id) }
+    let i = visible.len
+    let slots = 0u64
+    while i > 0 {
+        i -= 1
+        let row = visible[i]
+        if row.run_id.is_some() {
+            slots += 1
+            continue
+        }
+        let next = grouped[grouped.len() - slots - 1]
+        if position(next.ordinal, next.id, row.ordinal, row.item_id) is .Greater { return true }
+    }
+    false
+}
+
 priv fn item_order(a: raktar_messages.ActivityItemRecord, b: raktar_messages.ActivityItemRecord) -> Ordering {
     position(a.ordinal, a.item_id, b.ordinal, b.item_id)
 }

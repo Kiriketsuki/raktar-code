@@ -120,7 +120,7 @@ jobs:
           file_tests=61
           transport_tests=47
           device_tests=133
-          client_tests=215
+          client_tests=240
           view_tests=238
           stream_tests=65
           value_tests=45
@@ -341,7 +341,7 @@ jobs:
           Test-BloodPackage raktar_tools 91
           Test-BloodPackage raktar_files 59
           Test-BloodPackage raktar_device 133
-          Test-BloodPackage raktar_client 215
+          Test-BloodPackage raktar_client 240
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45

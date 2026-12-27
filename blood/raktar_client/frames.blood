@@ -42,9 +42,14 @@ priv fn snapshot_catalog(mut book: Streams, i: u64, text: str, now: u64) fails {
     book.catalog = .Some(state)
 }
 
+priv fn thread_cursor(mut feed: Feed, cursor: raktar_wire.Cursor) {
+    if feed.state.cursor != .Some(cursor) { feed.history_checks.clear() }
+    feed.state.cursor = .Some(cursor)
+}
+
 priv fn snapshot_thread(mut book: Streams, i: u64, id: str, text: str) fails { Failure } {
     let page = read_thread(id, text)?
-    book.feeds[i].state.cursor = .Some(page.cursor)
+    thread_cursor(mut book.feeds[i], page.cursor)
     if page_index(book, id) is .Some(p) { book.pages[p] = move page }
     else { book.pages.push(move page) }
 }
@@ -99,7 +104,7 @@ priv fn update_access(mut book: Streams, text: str) -> Applied fails { Failure }
 priv fn update_thread(mut book: Streams, i: u64, id: str, text: str) -> Applied fails { Failure } {
     let .Some(p) = page_index(book, id) else { fail .InvalidReply }
     let change = thread_change(mut book.pages[p], text)?
-    book.feeds[i].state.cursor = .Some(book.pages[p].cursor)
+    thread_cursor(mut book.feeds[i], book.pages[p].cursor)
     if change == .Deleted {
         remove_at(mut book.pages, p)
         unsubscribe(mut book, i)?

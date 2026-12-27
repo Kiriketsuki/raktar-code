@@ -34,6 +34,7 @@ priv struct Feed {
     state: StreamState = StreamState {}
     stamp: Option<Stamp> = .None
     parts: Option<raktar_wire.SnapshotAssembler> = .None
+    history_checks: Map<str, str> = Map.new<str, str>()
     fresh: bool = false
     replay: bool = false
     mismatches: u64 = 0

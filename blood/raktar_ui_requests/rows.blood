@@ -91,20 +91,8 @@ priv fn activity_row(src: RequestSource, i: u64, id: str, status: RowState) -> R
 }
 
 priv fn pending_row(src: RequestSource, i: u64, input: raktar_view.ApprovalInput) -> RequestRow {
-    let item = src.timeline.items[i]
-    let body = input.body
-    let kind = match input.request.kind {
-        .Command => COMMAND,
-        .FileChange => CHANGE,
-        .FileRead => READ,
-    }
-    let normalized = input.clone()
-    normalized.body.text = .Some(prompt(body.text.clone().unwrap_or(""), body.label, kind, body.changed_files))
-    normalized.body.changed_files = []
-    let card = raktar_view.approval_card(normalized, src.machine)
-    RequestRow {
-        id: move card.request_id, item_id: item.item_id.clone(), ordinal: item.ordinal,
-        state: .Waiting, actions: card.actions, paths_unknown: kind == CHANGE && card.paths_unknown, kind,
-        detail: move card.detail, reason: move card.reason,
-    }
+    // A control alone can be the entire prompt. Keep the same untrimmed text in both states.
+    let row = activity_row(src, i, input.request.request_id, .Waiting)
+    row.actions = raktar_view.approval_card(input, src.machine).actions
+    move row
 }

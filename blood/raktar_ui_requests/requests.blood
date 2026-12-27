@@ -58,6 +58,8 @@ pub struct Requests {
     pub rows: Vec<RequestRow> = [],
     priv thread: Option<raktar_view.ThreadKey> = .None,
     priv pending: Vec<raktar_view.ApprovalInput> = [],
+    priv painted: Vec<raktar_view.ApprovalInput> = [],
+    priv summary: Option<WaitSummary> = .None,
     priv flights: Vec<Flight> = [],
     priv accepted: Vec<Flight> = [],
     priv batch: Option<Batch> = .None,
@@ -79,12 +81,22 @@ priv fn serial(mut state: Requests) -> u64 {
     state.next
 }
 
-priv fn valid_id(id: str) -> bool {
-    let value = id.trim()
-    !value.is_empty() && std.text.char_count(value) <= ID_LIMIT
-}
-
 priv const ID_LIMIT: u64 = 256
+priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
+priv const NEXT_LINE: u32 = 0x0085
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+
+// The wire checks UTF-16 length after trimming. Only an interior space counts.
+priv fn valid_id(id: str) -> bool {
+    let units: u64 = 0
+    for c in id.chars() {
+        let space = c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+        if space && units == 0 { continue }
+        units += if c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if !space && units > ID_LIMIT { return false }
+    }
+    units > 0
+}
 
 priv fn valid_source(src: RequestSource) -> bool {
     let key = src.timeline.key
@@ -95,10 +107,16 @@ pub fn Requests.warn(state: Requests) -> bool {
     state.rows.any({ row => row.actions is .Enabled | .Disabled })
 }
 
-pub fn Requests.waiting(state: Requests) -> Option<WaitSummary> {
+pub fn Requests.waiting(state: Requests) -> Option<WaitSummary> { state.summary.clone() }
+
+// Snapshots include all request records but only one page of activity.
+priv fn pending_summary(state: Requests, src: RequestSource) -> Option<WaitSummary> {
+    if !valid_source(src) { return .None }
     let result: Option<WaitSummary> = .None
-    for item in state.pending {
-        let request = item.request
+    for request in src.timeline.requests {
+        if request.thread_id != src.timeline.key.thread_id || request.status != .Pending { continue }
+        if !valid_id(request.request_id) || answered(state, request.request_id) is .Some(_) { continue }
+        if state.rows.any({ row => row.id == request.request_id && row.state != .Waiting }) { continue }
         if result is .Some(latest) && latest.created_at > request.created_at { continue }
         let kind = match request.kind {
             .Command => COMMAND,

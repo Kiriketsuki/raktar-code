@@ -43,7 +43,7 @@ test "send reveals a held request without sending an answer to it" {
     let state = Requests.new()
     let src = source()?
     editing(mut src, 100)
-    state.refresh(src)
+    paint_cards(mut state, src)
     assert !state.warn()
     sent(state.send(src))
     assert state.rows.len() == 1 && state.rows[0].actions == .Enabled && state.warn()
@@ -55,10 +55,10 @@ test "send snapshots only visible live cards before it reveals held cards" {
     let state = Requests.new()
     let src = two_cards()?
     src.timeline.requests[1].answer_state = .Unavailable
-    state.refresh(src)
+    paint_cards(mut state, src)
     editing(mut src, 200)
     ask(mut src.timeline, "held", "held")?
-    state.refresh(src)
+    paint_cards(mut state, src)
     assert state.rows.len() == 2 && state.rows[1].actions == .Stale
     let ticket = answer_id(state.send(src), "one")
     assert state.rows.len() == 3 && state.rows[2].actions == .Enabled
@@ -69,7 +69,7 @@ test "send snapshots only visible live cards before it reveals held cards" {
 test "each decline waits for its own reply before the next decline or the message" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     assert state.rows[0].actions == .Disabled
     assert state.reply(src, first + 9, .None) is .None
@@ -86,7 +86,7 @@ test "each decline waits for its own reply before the next decline or the messag
 test "a second send cannot start another decline sequence" {
     let state = Requests.new()
     let src = source()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     failure_notice(state.send(src), "previous message")
     assert state.rows[0].actions == .Disabled
@@ -97,12 +97,13 @@ test "a second send cannot start another decline sequence" {
 test "a refused second decline keeps the draft and the first decline" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     let second = answer_id(state.reply(src, first, .None), "two")
     failure_notice(state.reply(src, second, .Some("Another person answered.")), "Another person answered.")
     assert src.draft == "Change direction"
     assert state.rows[0].state == .Cancelled && state.rows[1].actions == .Enabled
+    paint_cards(mut state, src)
     let retry = answer_id(state.send(src), "two")
     sent(state.reply(src, retry, .None))
 }
@@ -111,7 +112,7 @@ test "an answer in progress blocks send before the first decline and while a dec
     for before in [true, false] {
         let state = Requests.new()
         let src = two_cards()?
-        state.refresh(src)
+        paint_cards(mut state, src)
         if before {
             src.answering = ["two"]
             failure_notice(state.send(src), "answer")
@@ -128,7 +129,7 @@ test "an answer in progress blocks send before the first decline and while a dec
 test "a new request in view blocks the message even if it ends before the reply" {
     let state = Requests.new()
     let src = source()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     ask(mut src.timeline, "late", "new command")?
     state.refresh(src)
@@ -141,7 +142,7 @@ test "a new request in view blocks the message even if it ends before the reply"
 test "a late request outside the snapshot receives no answer and cannot block the message" {
     let state = Requests.new()
     let src = source()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     sent(state.reply(src, first, .None))
     ask(mut src.timeline, "late", "new")?
@@ -152,7 +153,7 @@ test "a late request outside the snapshot receives no answer and cannot block th
 test "editing the draft during declines prevents delivery even after undo" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     src.draft = "Keep this instead"
     state.refresh(src)
@@ -164,7 +165,7 @@ test "editing the draft during declines prevents delivery even after undo" {
 test "navigation before a decline sends to the original thread and declines nothing" {
     let state = Requests.new()
     let src = source()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let plan = state.prepare(src)
     src.timeline = raktar_view.TimelineInput { key: thread("elsewhere"), now: 200 }
     src.draft = "New text"
@@ -175,7 +176,7 @@ test "navigation before a decline sends to the original thread and declines noth
 test "navigation during declines cancels delivery silently even if the person returns" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     let other = source()?
     other.timeline = raktar_view.TimelineInput { key: thread("another"), now: 200 }
@@ -189,18 +190,18 @@ test "a missing scope cannot send declines and a stale card does not count" {
     let state = Requests.new()
     let src = source()?
     src.machine.scopes = .None
-    state.refresh(src)
+    paint_cards(mut state, src)
     failure_notice(state.send(src), "permission")
     src.machine = machine()
     src.timeline.requests[0].answer_state = .Unavailable
-    state.refresh(src)
+    paint_cards(mut state, src)
     sent(state.send(src))
 }
 
 test "loss of a live path during a decline stops the next answer" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     src.timeline.requests[1].answer_state = .Unavailable
     failure_notice(state.reply(src, first, .None), "request")

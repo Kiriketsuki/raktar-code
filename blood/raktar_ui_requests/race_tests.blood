@@ -4,6 +4,7 @@ test "each accepted decline remains final through activity updates before the la
     let src = two_cards()?
     ask(mut src.timeline, "three", "third")?
     let state = Requests.new()
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     for i in 0..3 {
         src.timeline.requests[i].decision = .Some(.Decline)
@@ -20,6 +21,7 @@ test "each accepted decline remains final through activity updates before the la
 test "a new pending record stops the message before its activity update arrives" {
     let src = source()?
     let state = Requests.new()
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     let next = src.timeline.requests[0].clone()
     next.request_id = "later"
@@ -30,6 +32,7 @@ test "a new pending record stops the message before its activity update arrives"
 test "a competing answer for the current decline stops message delivery" {
     let src = source()?
     let state = Requests.new()
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     src.answering = ["one"]
     failure_notice(state.reply(src, ticket, .None), "answer")

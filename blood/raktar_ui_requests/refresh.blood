@@ -77,6 +77,7 @@ priv fn project(mut state: Requests, src: RequestSource, revealing: bool) {
     if state.thread != .Some(src.timeline.key.clone()) {
         state.rows = []
         state.pending = []
+        state.painted = []
         state.scroll = .None
         state.thread = .Some(src.timeline.key.clone())
     }
@@ -94,12 +95,13 @@ priv fn project(mut state: Requests, src: RequestSource, revealing: bool) {
     }
     state.rows = move out.rows
     state.pending = move out.pending
+    state.summary = pending_summary(state, src)
 }
 
 pub fn Requests.refresh(mut state: Requests, src: RequestSource) {
     let sending = state.batch is .Some(batch) && batch.initial.thread == src.timeline.key
     // The row update can precede the reply. Keep earlier declines until this send finishes.
     if !sending && valid_source(src) { retain_receipts(mut state, src) }
-    project(mut state, src, sending)
+    project(mut state, src, false)
     observe_batch(mut state, src)
 }

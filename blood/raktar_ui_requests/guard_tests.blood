@@ -3,6 +3,7 @@ namespace raktar_ui_requests
 test "a blank or oversized draft never declines a request" {
     let state = Requests.new()
     let src = source()?
+    paint_cards(mut state, src)
     for draft in ["", " \t\n", std.text.repeat("x", 120_001)] {
         src.draft = draft.clone()
         let effect = state.send(src)
@@ -14,7 +15,7 @@ test "a blank or oversized draft never declines a request" {
 test "a manual answer stops a send even if the manual answer finishes before the decline" {
     let state = Requests.new()
     let src = two_cards()?
-    state.refresh(src)
+    paint_cards(mut state, src)
     let first = answer_id(state.send(src), "one")
     let other = state.rows[1].answer(.Approve)
     let second = answer_id(state.handle(src, move other), "two", .Approve)
@@ -26,6 +27,7 @@ test "a manual answer stops a send even if the manual answer finishes before the
 test "a visible card that changes before the first decline blocks the plan" {
     let state = Requests.new()
     let src = source()?
+    paint_cards(mut state, src)
     let plan = state.prepare(src)
     src.timeline.items[0].body.text = .Some("new prompt")
     failure_notice(state.start(src, move plan), "request")
@@ -36,6 +38,7 @@ test "a new card or draft edit at the final reply blocks message delivery" {
     for edit in [true, false] {
         let state = Requests.new()
         let src = source()?
+        paint_cards(mut state, src)
         let ticket = answer_id(state.send(src), "one")
         if edit {
             src.draft = "New direction"
@@ -53,6 +56,7 @@ test "a new card or draft edit at the final reply blocks message delivery" {
 test "a switch during the last reply keeps the other draft and suppresses a failure notice" {
     let state = Requests.new()
     let src = source()?
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     src.timeline = raktar_view.TimelineInput { key: thread("next"), now: 500 }
     src.draft = "Other thread"
@@ -74,6 +78,7 @@ test "an answer can fail after the prompt has become stale without restoring but
 test "losing operate scope during a decline keeps the draft and stops further commands" {
     let state = Requests.new()
     let src = two_cards()?
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     src.machine.scopes = .Some([raktar_view.STATE_READ])
     failure_notice(state.reply(src, ticket, .None), "permission")
@@ -84,6 +89,7 @@ test "losing operate scope during a decline keeps the draft and stops further co
 test "a failed answer names invisible characters in the notice and retains the original copy text" {
     let state = Requests.new()
     let src = source()?
+    paint_cards(mut state, src)
     let ticket = answer_id(state.send(src), "one")
     let raw = std.json.decode<str>(r#""left\u202eright""#)?
     let effect = state.reply(src, ticket, .Some(raw.clone()))

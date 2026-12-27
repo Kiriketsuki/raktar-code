@@ -132,9 +132,25 @@ priv fn continue_send(mut state: Requests, src: RequestSource, flight: Flight, f
     follow_plan(mut state, src, move batch.initial, move batch.known, move next)
 }
 
+priv fn displayed(state: Requests, src: RequestSource) -> Vec<raktar_view.ApprovalInput> {
+    if state.thread != .Some(src.timeline.key.clone()) { return [] }
+    state.painted.clone()
+}
+
 pub fn Requests.prepare(mut state: Requests, src: RequestSource) -> SendPlan {
+    // A timer can expire after layout but before Send. Only previously displayed cards can be targets.
+    let initial = raktar_view.ApprovalContext {
+        thread: src.timeline.key.clone(), text: src.draft.clone(), requests: displayed(state, src),
+    }
     state.refresh(src)
-    SendPlan { initial: context(state, src), permitted: can_send(src), known: known_requests(src) }
+    // Record unseen requests so the plan can distinguish them from arrivals during the declines.
+    for item in state.pending {
+        if initial.requests.any({ old => old.request.request_id == item.request.request_id }) { continue }
+        let hidden = item.clone()
+        hidden.visible = false
+        initial.requests.push(move hidden)
+    }
+    SendPlan { initial: move initial, permitted: can_send(src), known: known_requests(src) }
 }
 
 pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPlan) -> Option<RequestEffect> {
@@ -148,7 +164,7 @@ pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPl
         .TooLong { .. } => return notice("message-limit", "Shorten the message before you send it."),
         .Ready(_) => (),
     }
-    // Capture the visible set before Send releases the typing hold.
+    // Only the start releases the hold. Later arrivals use the current edit time.
     let same_thread = plan.initial.thread == src.timeline.key
     project(mut state, src, same_thread)
     if same_thread && check_changes(plan.initial, plan.known, state, src, "") is .Some(reason) {

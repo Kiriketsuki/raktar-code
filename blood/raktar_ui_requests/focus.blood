@@ -40,11 +40,20 @@ priv fn sync_part<Msg>(mut metrics: raktar_ui_base.ScrollMetrics, scene: ui.Scen
 pub fn Requests.sync_scroll<Msg>(mut state: Requests, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     remember_focus(mut state.focus, scene, root)
     let changed = false
+    let shown = Set.new<str>()
     for row in mut state.rows {
         let parent = root.child(row.key())
+        if row.state == .Waiting && scene.rect_of(parent) is .Some(rect) && rect.w > 0.0 && rect.h > 0.0 {
+            let _ = shown.insert(row.id.clone())
+        }
         if sync_part(mut row.detail_scroll, scene, parent.child("detail")) { changed = true }
         if sync_part(mut row.reason_scroll, scene, parent.child("reason")) { changed = true }
     }
+    let painted: Vec<raktar_view.ApprovalInput> = []
+    for item in state.pending {
+        if item.visible && shown.contains(item.request.request_id) { painted.push(item.clone()) }
+    }
+    state.painted = move painted
     if changed { scene.invalidate() }
     changed
 }

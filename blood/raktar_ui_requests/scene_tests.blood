@@ -75,6 +75,14 @@ priv fn refresh(mut scene: ui.Scene<Message>, mut app: Example) {
     settle(mut scene, mut app)
 }
 
+priv fn paint_cards(mut state: Requests, src: RequestSource) {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 900.0)
+    defer scene.close()
+    let app = Example { src: src.clone(), state: state.clone() }
+    refresh(mut scene, mut app)
+    state = move app.state
+}
+
 priv fn deliver(mut scene: ui.Scene<Message>, mut app: Example, move event: ui.Input) {
     scene.input_with(mut app, event, draw, update)
     settle(mut scene, mut app)

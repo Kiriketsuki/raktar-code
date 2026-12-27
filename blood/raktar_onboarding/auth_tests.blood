@@ -1,0 +1,63 @@
+namespace raktar_onboarding
+
+priv fn private_setting(program: str) -> raktar_messages.ProviderConfigInput {
+    let input = input_for(program)
+    let color = variable("PRIVATE_COLOR", "violet-test-value")
+    color.sensitive = true
+    input.variables = [color]
+    input
+}
+
+priv fn sign_in_result(methods: str) -> raktar_messages.ProviderCheckResult fails { RequestError } {
+    let settings = Settings.check(private_setting("peer"))?
+    let probe = Probe.new(0)
+    let result = "{\"protocolVersion\":1,\"authMethods\":$methods}"
+    probe.line("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$result}", 1)
+    probe.line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"private"}}"#, 2)
+    let outcome = probe.outcome.take() ?? Outcome.Attention
+    report(settings, prior_result(), outcome, 3)
+}
+
+test "a public sign-in name wins over a private first label and safe ids" {
+    let first = r#"{"id":"first","name":"use violet-test-value"}"#
+    let second = r#"{"id":"second","name":" Device code "}"#
+    let last = r#"{"id":"third","name":"Later"}"#
+    let result = sign_in_result("[$first,$second,$last]")?
+    assert result.sign_in_status == .Unauthenticated && result.found
+    assert result.message == .Some("Sign in to the local agent with Device code.")
+    assert !std.json.encode(result).contains("violet-test-value")
+}
+
+test "a redacted sign-in method cannot hide the first usable name or id" {
+    let safe_name = sign_in_result(r#"[{"id":"first","name":"[redacted]"},{"id":"second","name":"Browser"}]"#)?
+    assert safe_name.message == .Some("Sign in to the local agent with Browser.")
+    let safe_id = sign_in_result(r#"[{"id":"violet-test-value","name":" "},{"id":"usable","name":"[redacted]"}]"#)?
+    assert safe_id.message == .Some("Sign in to the local agent with usable.")
+    let hidden = sign_in_result(r#"[{"id":"violet-test-value","name":"[redacted]"}]"#)?
+    assert hidden.message == .Some("Sign in to the local agent.")
+    assert !std.json.encode(hidden).contains("violet-test-value")
+}
+
+@timeout(secs: 150)
+test "a native refusal names the second advertised method when the first is private" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let script = """
+            {"calls":{
+                "initialize":{"result":{"protocolVersion":1,"authMethods":[
+                    {"id":"one","name":"violet-test-value"},{"id":"two","name":"Device code"}
+                ]}},
+                "session/new":{"error":{"code":-32000,"message":"untrusted value"}}
+            }}
+            """
+        let input = scripted(peer, root, script)?
+        input.variables = private_setting(peer).variables
+        let result = run_live(root, input)?
+        assert result.record.sign_in_status == .Unauthenticated
+        assert result.record.message == .Some("Sign in to the local agent with Device code.")
+        assert !std.json.encode(result.record).contains("violet-test-value") && result.log.is_none()
+    }
+}

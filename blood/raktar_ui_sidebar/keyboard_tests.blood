@@ -1,0 +1,83 @@
+namespace raktar_ui_sidebar
+
+test "effective shortcuts replace the defaults in the control hints and at the keyboard" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.side.bindings = .Some(SidebarBindings { toggle: ["Primary+L"], create: ["Primary+Shift+N"] })
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    let label = root().child("hint").child("label")
+    assert has_text(scene, label, "Hide sidebar (Control+L)")
+    toggle_sidebar(mut scene, mut app)
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    assert app.intents.is_empty() && scene.rect_of(panel()) is .Some(_)
+    send(mut scene, mut app, .Focus { id: header() })
+    assert has_text(scene, label, "New thread (Control+Shift+N)")
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true, shift: true })
+    assert app.intents.len() == 1 && app.intents[0] is .NewDraft { .. }
+    press(mut scene, mut app, .Char { ch: 'l' }, ui.Mods { cmd: true })
+    assert app.intents.len() == 2 && app.intents[1] is .Persist(.SidebarOpen(false))
+    assert scene.rect_of(panel()) is .None
+}
+
+test "composition absorbs escape and enter without closing a rename or a drawer" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    start_rename(mut scene, mut app)
+    app.side.shortcuts.composing = true
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    press(mut scene, mut app, .Escape)
+    toggle_sidebar(mut scene, mut app)
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    assert scene.focused() == rename_id() && scene.rect_of(panel()) is .Some(_)
+    assert app.intents.is_empty()
+    app.side.shortcuts.composing = false
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "Bateau" })
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 1
+    assert app.intents[0] is .Dispatch(raktar_view.ServerCommand { body: .RenameThread { title: "Bateau", .. }, .. })
+}
+
+test "a repeated shortcut or a covered window cannot open another draft or dismiss the drawer" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    for context in [
+        raktar_view.ShortcutContext { platform: .Windows, repeat: true },
+        raktar_view.ShortcutContext { platform: .Linux, popup: true },
+        raktar_view.ShortcutContext { platform: .Windows, settings: true },
+    ] {
+        app.side.shortcuts = context.clone()
+        refresh(mut scene, mut app)
+        press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+        press(mut scene, mut app, .Escape)
+        assert app.intents.is_empty() && scene.rect_of(panel()) is .Some(_)
+    }
+}
+
+test "a read only double click opens the thread without starting rename" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].environment.scopes = .None
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, thread_button(key_at()))
+    click(mut scene, mut app, thread_button(key_at()))
+    assert scene.rect_of(rename_id()) is .None
+    assert !app.intents.is_empty()
+    for intent in app.intents { assert intent is .Navigate { route: .Thread { .. }, .. } }
+    click(mut scene, mut app, header())
+    assert app.intents[app.intents.len() - 1] is .NewDraft { .. }
+}

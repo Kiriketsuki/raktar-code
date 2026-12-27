@@ -1,0 +1,158 @@
+namespace raktar_ui_sidebar
+
+priv fn has_text(scene: ui.Scene<Message>, id: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(id) else { return false }
+    let index = node.to_u64()
+    if decl.text_len[index].to_u64() != text.len() { return false }
+    let start = decl.text_at[index].to_u64()
+    for i in 0..text.len() {
+        if text.byte(i) != decl.bytes[start + i] { return false }
+    }
+    true
+}
+
+priv fn badge_id(key: raktar_view.ThreadKey) -> ui.Id {
+    item(key).child("lines").child("top").child("status")
+}
+
+test "one flat list uses both ids and orders held rows by revival before creation" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    let remote = catalog("remote", 5)?
+    remote.environment.connection = .Reconnecting
+    remote.threads[1].revived_at = .Some(10)
+    remote.threads[2].archived = true
+    remote.threads[3].record.retired = true
+    remote.threads[4].record.deleted_at = .Some(11)
+    let local = catalog()?
+    local.threads[0].record.created_at = 5
+    app.source.catalogs = [remote, local]
+    refresh(mut scene, mut app)
+    let first = thread_button(key_at("1", "remote"))
+    let second = thread_button(key_at())
+    let last = thread_button(key_at("0", "remote"))
+    assert bounds(scene, first).bottom() <= bounds(scene, second).y
+    assert bounds(scene, second).bottom() <= bounds(scene, last).y
+    for id in ["2", "3", "4"] {
+        assert scene.rect_of(item(key_at(id, "remote"))) is .None
+    }
+    app.source.catalogs[0].environment.connection = .Off
+    refresh(mut scene, mut app)
+    assert scene.rect_of(first) is .None && scene.rect_of(last) is .None
+    assert scene.rect_of(second) is .Some(_)
+}
+
+test "each row has three lines and one spoken name without an environment" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.now = 60_001
+    refresh(mut scene, mut app)
+    let lines = item(key_at()).child("lines")
+    let project = lines.child("top").child("project")
+    let status = badge_id(key_at())
+    let title = lines.child("title")
+    let name = lines.child("machine").child("name")
+    assert has_text(scene, project, "Harbor") && has_text(scene, status, "1m")
+    assert has_text(scene, title, "Repair gate") && has_text(scene, name, "Machine local")
+    assert bounds(scene, project).right() <= bounds(scene, status).x
+    assert bounds(scene, project).bottom() <= bounds(scene, title).y
+    assert bounds(scene, title).bottom() <= bounds(scene, name).y
+    assert bounds(scene, lines.child("machine").child("icon")).right() <= bounds(scene, name).x
+    assert scene.a11y.speak(name).is_empty()
+    app.source.catalogs[0].environment.display_name = "Dock"
+    app.source.catalogs[0].threads[0].record.title = "Repaired"
+    app.source.now += raktar_view.MINUTE_MS
+    refresh(mut scene, mut app)
+    assert has_text(scene, name, "Dock") && has_text(scene, title, "Repaired")
+    assert has_text(scene, status, "2m") && !scene.a11y.speak(thread_button(key_at())).contains("Dock")
+}
+
+test "native badges follow the presented run unread state approval and connection" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog("local", 5)?
+    data.threads[0].record.status = .Preparing
+    data.threads[0].work_started = .Some(0)
+    data.threads[1].record.status = .Running
+    data.threads[1].run_started = .Some(62_000)
+    data.threads[2].record.status = .Failed
+    data.threads[2].run_finished = .Some(5)
+    data.threads[3].record.status = .Completed
+    data.threads[3].record.last_visit_at = .Some(4)
+    data.threads[3].run_finished = .Some(5)
+    data.threads[4].record.status = .Running
+    data.threads[4].record.pending_request = .Some(std.json.decode(r#"{"request_id":"q","kind":"command","created_at":5}"#)?)
+    app.source.catalogs = [data]
+    app.source.now = 65_000
+    refresh(mut scene, mut app)
+    assert has_text(scene, badge_id(key_at()), "Setting up 1m")
+    assert has_text(scene, badge_id(key_at("1")), "Working 3s")
+    assert has_text(scene, badge_id(key_at("2")), "Failed")
+    assert has_text(scene, badge_id(key_at("3")), "Done")
+    let request = key_at("4")
+    assert has_text(scene, badge_id(request), "Approval")
+    assert scene.a11y.speak(thread_button(request)).contains("Approval pending")
+    app.source.catalogs[0].environment.connection = .Reconnecting
+    refresh(mut scene, mut app)
+    assert has_text(scene, badge_id(key_at()), "Reconnecting")
+    assert has_text(scene, badge_id(request), "Approval · Reconnecting")
+    assert has_text(scene, badge_id(key_at("3")), "Done")
+    app.source.catalogs[0].environment.connection = .Failed
+    app.source.catalogs[0].threads[3].record.last_visit_at = .Some(7)
+    refresh(mut scene, mut app)
+    assert has_text(scene, badge_id(key_at("1")), "Offline")
+    assert has_text(scene, badge_id(key_at("3")), "1m")
+}
+
+test "pointer enter and space open a held thread in its own environment" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    app.source.catalogs[1].environment.connection = .Failed
+    refresh(mut scene, mut app)
+    let key = key_at("0", "remote")
+    click(mut scene, mut app, thread_button(key))
+    assert !scene.focus_visible()
+    send(mut scene, mut app, .Focus { id: thread_button(key) })
+    press(mut scene, mut app, .Enter)
+    press(mut scene, mut app, .Space)
+    assert app.intents.len() == 3
+    for intent in app.intents {
+        assert intent == .Navigate { route: key.route(), change: .Push }
+    }
+}
+
+test "long names leave the time intact and the full title remains accessible" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog()?
+    let title = std.text.repeat("Café 碼", 80)
+    data.threads[0].record.title = title.clone()
+    data.projects[0].title = title.clone()
+    data.environment.display_name = title.clone()
+    app.source.catalogs = [data]
+    refresh(mut scene, mut app)
+    let lines = item(key_at()).child("lines")
+    let r = bounds(scene, lines)
+    assert bounds(scene, lines.child("top").child("project")).right() <= bounds(scene, badge_id(key_at())).x
+    assert bounds(scene, badge_id(key_at())).right() <= r.right()
+    assert bounds(scene, lines.child("title")).right() <= r.right()
+    // The headless speech helper replaces every non-ASCII byte. Inspect the actual accessibility text.
+    let .Some(node) = scene.a11y.node(thread_button(key_at())) else {
+        assert false
+        return
+    }
+    let expected = "$title, $title"
+    assert node.label_len.to_u64() == expected.len()
+    for i in 0..expected.len() {
+        assert scene.a11y.curr.name_bytes()[node.label_at.to_u64() + i] == expected.byte(i)
+    }
+    assert has_text(scene, badge_id(key_at()), "now")
+}

@@ -1,0 +1,70 @@
+namespace raktar_onboarding
+
+priv const LOCAL_ID: str = "local"
+priv const FALLBACK_NAME: str = "Local agent"
+
+pub struct Settings {
+    priv id: str,
+    priv enabled: bool = true,
+    priv display_name: Option<str> = .None,
+    priv executable: str = "",
+    priv arguments: Vec<str> = [],
+    priv environment: Vec<raktar_host.Variable> = [],
+    priv private_values: Vec<str> = [],
+}
+
+pub struct LoadedSettings {
+    pub settings: Settings,
+    pub warning: Option<str> = .None,
+}
+
+// Only the settings store can resolve a redacted variable to its original value.
+pub fn Settings.check(input: raktar_messages.ProviderConfigInput) -> Settings fails { RequestError } {
+    let .Ok(config) = try input.redacted() else { fail .InvalidRequest }
+    if config.driver != raktar_messages.ACP_DRIVER { fail .InvalidRequest }
+    let settings = Settings {
+        id: config.provider_id, enabled: config.enabled, display_name: config.display_name,
+        executable: config.executable, arguments: config.arguments,
+    }
+    for item in input.variables {
+        if item.redacted { fail .InvalidRequest }
+        let .Some(value) = item.value else { fail .InvalidRequest }
+        let name = raktar_messages.trim_text(item.name)
+        settings.environment.push(raktar_host.Variable { name, value: value.clone() })
+        if item.sensitive && !value.is_empty() { settings.private_values.push(value.clone()) }
+    }
+    settings
+}
+
+pub fn load_settings(input: raktar_messages.ProviderConfigInput) -> LoadedSettings {
+    match try Settings.check(input) {
+        .Ok(settings) => LoadedSettings { settings },
+        .Err(_) => LoadedSettings {
+            settings: Settings { id: LOCAL_ID },
+            warning: .Some("The local agent settings are invalid. Keep the settings file and use default settings."),
+        },
+    }
+}
+
+pub fn Settings.name(settings: Settings) -> str { settings.display_name.clone() ?? FALLBACK_NAME }
+
+priv fn same_settings(left: Settings, right: Settings) -> bool {
+    if left.id != right.id || left.enabled != right.enabled || left.executable != right.executable ||
+        left.display_name != right.display_name || left.arguments != right.arguments ||
+        left.private_values != right.private_values || left.environment.len() != right.environment.len() {
+        return false
+    }
+    for i in 0..left.environment.len() {
+        let a = left.environment[i]
+        let b = right.environment[i]
+        if a.name != b.name || a.value != b.value { return false }
+    }
+    true
+}
+
+priv fn sensitive(settings: Settings, text: str) -> bool {
+    for value in settings.private_values {
+        if text.contains(value) { return true }
+    }
+    false
+}

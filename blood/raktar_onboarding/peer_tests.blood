@@ -1,0 +1,130 @@
+namespace raktar_onboarding
+
+priv const LIVE_LIMIT: u64 = 75_000_000_000
+priv const READ: str = "state-read"
+priv const OPERATE: str = "state-operate"
+
+// CI builds the peer once. A direct package test can build it in the test folder.
+priv fn test_peer(dir: str) -> str needs { Native } fails { std.sys.IoError } {
+    if std.sys.Env.var("RAKTAR_ONBOARDING_PEER") is .Some(path) { return path.clone() }
+    let name = if std.os.target() is .Windows { "fake agent.exe" } else { "fake agent" }
+    let binary = std.path.join(dir, name)
+    let compiler = std.sys.which("blood", .BinaryOnly) ?? { fail std.sys.io(.NotFound, "blood") }
+    let command = std.sys.command(compiler)
+    for arg in ["build", "raktar_fake_agent.main", "-o", binary.clone()] { std.sys.arg(mut command, arg) }
+    std.sys.timeout(mut command, LIVE_LIMIT)
+    let result = std.sys.Process.run_status(command)?
+    if result.timed_out || !(result.status is .Code(0)) { fail std.sys.io(.Invalid, "test peer build") }
+    binary
+}
+
+priv fn wait_result(mut monitor: Onboarding) -> Publication needs { Native } fails { std.sys.IoError } {
+    let limit = raktar_host.Deadline.after(LIVE_LIMIT)
+    while !limit.is_expired() {
+        if monitor.poll()? is .Some(result) { return result.clone() }
+    }
+    fail std.sys.io(.TimedOut, "onboarding result")
+}
+
+priv fn scenario(peer: str, name: str) -> raktar_messages.ProviderConfigInput {
+    let input = input_for(peer)
+    input.arguments = ["--scenario", name.clone()]
+    input
+}
+
+priv fn run_live(root: str, input: raktar_messages.ProviderConfigInput) -> Publication
+    needs { Native } fails { RequestError, std.sys.IoError }
+{
+    let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+    defer monitor.stop()?
+    wait_result(mut monitor)?
+}
+
+priv fn scripted(peer: str, root: str, script: str) -> raktar_messages.ProviderConfigInput
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let file = std.path.join(root, "test script.json")
+    std.sys.write_text(file, script)?
+    let input = input_for(peer)
+    input.arguments = ["--script", file]
+    input
+}
+
+@timeout(secs: 150)
+test "real stdio uses the server start folder literal arguments and only the three readiness calls" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let peer = test_peer(dir.path())?
+        let start = dir.join("start folder")?
+        std.sys.Fs.create_dir(start)?
+        std.sys.Fs.create_dir(dir.join("project")?)?
+        let log = dir.join("input frames.jsonl")?
+        let script = r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR"]}"#
+        let input = scripted(peer, start, script)?
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        input.variables = [variable("RAKTAR_FAKE_AGENT_TEST_COLOR", "blue | red")]
+        let result = run_live(start, input)?
+        assert result.record.found && result.record.status == .Ready && result.record.version == .Some("1.0")
+        assert result.record.models == [entry("small", "Small", true), entry("large", "Large", false)]
+        assert result.record.sign_in_status == .Unknown && result.record.permission_modes == local_modes()
+        let lines = std.sys.Fs.read_text(log)?.lines()
+        assert lines.len() == 4
+        let startup = std.json.Value.parse(lines[0])?
+        let cwd = startup.get("cwd")?.as_str() ?? ""
+        assert raktar_paths.same_path_in(std.os.target(), cwd, start)
+        assert startup.get("env")?.get("RAKTAR_FAKE_AGENT_TEST_COLOR")?.as_str() == .Some("blue | red")
+        assert lines[1].contains("initialize") && lines[1].contains(r#""clientCapabilities":{}"#)
+        let open = std.json.Value.parse(lines[2])?
+        let session = open.get("params")?.get("cwd")?.as_str() ?? ""
+        assert raktar_paths.same_path_in(std.os.target(), session, start)
+        assert open.get("method")?.as_str() == .Some("session/new")
+        assert lines[2].contains(r#""mcpServers":[]"#) && !lines[2].contains("additionalDirectories")
+        assert lines[3].contains("session/delete")
+    }
+}
+
+@timeout(secs: 150)
+test "real peer exercises legacy choices pre-reply choices and delayed choices" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        for name in ["legacy", "pre-reply", "delayed-models", "minimal"] {
+            let now = raktar_host.now_ns()
+            let result = run_live(root, scenario(peer, name))?
+            assert result.record.status == .Ready && result.record.models.len() == 2
+            assert selected_id(result.record.models) == "small"
+            if name == "delayed-models" { assert raktar_host.now_ns() - now >= SECOND }
+        }
+    }
+}
+
+@timeout(secs: 150)
+test "real sign-in broken handshakes and an early exit yield safe records and one exit line" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        for name in ["malformed-initialize", "v2", "refuse-mcp", "auth-required", "early-exit"] {
+            let result = run_live(root, scenario(peer, name))?
+            assert result.record.status == .Warning && result.record.found
+            assert result.record.permission_modes == local_modes()
+            if name == "auth-required" {
+                assert result.record.sign_in_status == .Unauthenticated
+                assert (result.record.message ?? "").contains("with Sign in")
+            } else {
+                assert result.record.sign_in_status == .Unknown
+                assert (result.record.message ?? "").contains("test session")
+            }
+            if name == "early-exit" {
+                let line = result.log ?? ""
+                assert line.contains("local") && line.contains("initialize") && line.contains("3")
+                assert !line.contains("Startup failed") && !std.json.encode(result.record).contains("Startup failed")
+            }
+        }
+    }
+}

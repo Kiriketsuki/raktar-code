@@ -1,0 +1,174 @@
+namespace raktar_onboarding
+
+priv const CHECK_NS: u64 = 60_000_000_000
+priv const MODELS_NS: u64 = 5_000_000_000
+priv const DELETE_NS: u64 = 5_000_000_000
+priv const INITIALIZE_ID: i64 = 1
+priv const OPEN_ID: i64 = 2
+priv const DELETE_ID: i64 = 3
+
+@derive(Copy, Eq)
+priv enum Phase { Initialize, Open, Models, Delete, Done }
+
+pub struct Probe {
+    phase: Phase = .Initialize,
+    check_end: u64,
+    deadline: u64,
+    version: str = "",
+    methods: Vec<raktar_provider_acp.AuthMethod> = [],
+    capabilities: raktar_provider_acp.AgentCapabilities = raktar_provider_acp.AgentCapabilities {},
+    session_id: str = "",
+    updated: bool = false,
+    selected: Option<raktar_provider_acp.ChoiceList> = .None,
+    separate: Option<raktar_provider_acp.ChoiceList> = .None,
+    outcome: Option<Outcome> = .None,
+}
+
+pub fn Probe.new(now: u64) -> Probe {
+    let end = now.saturating_add(CHECK_NS)
+    Probe { check_end: end, deadline: end }
+}
+
+priv fn Phase.request_id(phase: Phase) -> i64 {
+    match phase {
+        .Initialize => INITIALIZE_ID,
+        .Open => OPEN_ID,
+        .Delete => DELETE_ID,
+        .Models | .Done => 0,
+    }
+}
+
+pub fn Probe.request(probe: Probe, folder: str) -> str fails { raktar_provider_acp.ProtocolError } {
+    try {
+        match probe.phase {
+            .Initialize => {
+                let info = raktar_provider_acp.PeerInfo { name: "raktar-code", version: "0.2.0" }
+                raktar_provider_acp.initialize(.Int { value: INITIALIZE_ID }, info)?
+            },
+            .Open => raktar_provider_acp.new_session(.Int { value: OPEN_ID }, folder, [], [])?,
+            .Delete => raktar_provider_acp.delete_session(.Int { value: DELETE_ID }, probe.session_id)?,
+            .Models | .Done => "",
+        }
+    } catch {
+        _ => fail raktar_provider_acp.ProtocolError.InvalidReply,
+    }
+}
+
+priv fn Probe.finish(mut probe: Probe, move outcome: Outcome, now: u64) {
+    if probe.phase == .Done { return }
+    if probe.phase == .Delete {
+        probe.phase = .Done
+        return
+    }
+    probe.outcome = .Some(move outcome)
+    if !probe.session_id.is_empty() && probe.capabilities.session.delete {
+        probe.phase = .Delete
+        probe.deadline = now.saturating_add(DELETE_NS)
+    } else {
+        probe.phase = .Done
+    }
+}
+
+priv fn Probe.ready(mut probe: Probe, now: u64) {
+    let list = probe.selected.take() ?? probe.separate.take() ?? empty_choices()
+    let outcome = Outcome.Ready { version: probe.version.clone(), models: move list }
+    probe.finish(move outcome, now)
+}
+
+pub fn Probe.advance(mut probe: Probe, now: u64) {
+    if now < probe.deadline || probe.phase == .Done { return }
+    if probe.phase == .Delete {
+        probe.phase = .Done
+    } else if probe.phase == .Models && probe.deadline < probe.check_end {
+        probe.ready(now)
+    } else {
+        probe.finish(.Timeout, now)
+    }
+}
+
+priv fn Probe.initialize(mut probe: Probe, raw: str, now: u64) {
+    let .Ok(reply) = try raktar_provider_acp.decode_initialize(raw) else {
+        probe.finish(.Attention, now)
+        return
+    }
+    probe.capabilities = reply.capabilities
+    if reply.agent_info is .Some(info) { probe.version = info.version.clone() }
+    probe.methods = move reply.auth_methods
+    probe.phase = .Open
+}
+
+priv fn Probe.open(mut probe: Probe, raw: str, now: u64) {
+    let .Ok(reply) = try raktar_provider_acp.decode_session(.New, raw) else {
+        probe.finish(.Attention, now)
+        return
+    }
+    let id = reply.session_id ?? ""
+    if blank(id) {
+        probe.finish(.Attention, now)
+        return
+    }
+    probe.session_id = id
+    probe.separate = move reply.models
+    if !probe.updated { probe.selected = option_models(reply.config_options) }
+    let multiple = match probe.selected {
+        .Some(list) => list.available.len() > 1,
+        .None => probe.separate is .Some(fallback) && fallback.available.len() > 1,
+    }
+    if multiple {
+        probe.ready(now)
+    } else {
+        probe.phase = .Models
+        probe.deadline = std.num.min(probe.check_end, now.saturating_add(MODELS_NS))
+    }
+}
+
+priv fn Probe.options(mut probe: Probe, options: [raktar_provider_acp.ConfigOption], now: u64) {
+    if probe.phase is .Done | .Delete { return }
+    // Even an update without a model option replaces every previous option.
+    probe.updated = true
+    probe.selected = option_models(options)
+    if probe.phase == .Models && probe.selected is .Some(list) && list.available.len() > 1 {
+        probe.ready(now)
+    }
+}
+
+priv fn Probe.answer(mut probe: Probe, raw: str, now: u64) {
+    match probe.phase {
+        .Initialize => probe.initialize(raw, now),
+        .Open => probe.open(raw, now),
+        .Delete => probe.phase = .Done,
+        .Models | .Done => {},
+    }
+}
+
+pub fn Probe.line(mut probe: Probe, line: str, now: u64) {
+    probe.advance(now)
+    if probe.phase == .Done { return }
+    let decoder = raktar_provider_acp.FrameDecoder.new()
+    let frames = decoder.feed("$line\n")
+    let expected = probe.phase.request_id()
+    for frame in frames {
+        match frame {
+            .Notification { notification } => {
+                // A readiness update can precede the session id or use another one.
+                if raktar_provider_acp.decode_update(notification) is .ConfigOptions { options, .. } {
+                    probe.options(options, now)
+                }
+            },
+            .Result { id: .Int { value }, raw } => {
+                if value == expected && expected != 0 { probe.answer(raw, now) }
+            },
+            .Error { id: .Int { value }, error } => {
+                if value != expected || expected == 0 { continue }
+                if error.kind is .AuthRequired {
+                    let methods = std.mem.replace(mut probe.methods, [])
+                    probe.finish(.SignIn { methods: move methods }, now)
+                } else {
+                    probe.finish(.Attention, now)
+                }
+            },
+            .Malformed { .. } | .Closed | .LineLimit => probe.finish(.Attention, now),
+            _ => {},
+        }
+    }
+}

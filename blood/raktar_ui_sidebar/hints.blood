@@ -1,0 +1,75 @@
+namespace raktar_ui_sidebar
+
+priv fn hint_id(hint: raktar_ui_base.HintState) -> ui.Id {
+    match hint.trigger {
+        .Away => ui.Id.none(),
+        .Keyboard(id) | .Hover(id) => if hint.visible(id) { id } else { ui.Id.none() },
+        .Both { focus, hover } => if hint.visible(focus) { focus } else { hover },
+    }
+}
+
+pub fn Sidebar.advance_hints<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, elapsed_ms: u64) -> bool {
+    let previous = hint_id(side.hint)
+    let old = side.hint_rect
+    side.hint = side.hint.advance(raktar_ui_base.hint_trigger(scene), elapsed_ms)
+    let current = hint_id(side.hint)
+    side.hint_rect = scene.rect_of(current).unwrap_or(ui.Rect.zero())
+    previous != current || old != side.hint_rect
+}
+
+// Register only the two sidebar actions. The window routes the other default shortcuts.
+priv fn active_bindings(side: Sidebar) -> SidebarBindings {
+    let context = side.shortcuts
+    if side.bindings is .Some(saved) {
+        let active = saved.clone()
+        if context.terminal && context.platform != .Mac { active.toggle.clear() }
+        if context.terminal || context.settings { active.create.clear() }
+        return active
+    }
+    let active = SidebarBindings {}
+    let rules = raktar_view.default_bindings()
+    for rule in rules {
+        let .Some(action) = raktar_view.resolve_shortcut(rules, rule.chord, context) else { continue }
+        if action == "sidebar_show_hide" { active.toggle.push(rule.chord.clone()) }
+        if action == "new_thread" { active.create.push(rule.chord.clone()) }
+    }
+    active
+}
+
+priv fn key_label(action: str, keys: Vec<str>, platform: raktar_view.Platform) -> str {
+    let primary = if platform is .Mac { "Command" } else { "Control" }
+    for key in keys {
+        if raktar_ui_base.native_shortcut(key, platform) is .None { continue }
+        let parts: Vec<str> = []
+        for word in key.split("+") {
+            parts.push(if std.text.eq_fold(word, "primary") { primary.clone() } else { word.clone() })
+        }
+        let binding = std.text.join(parts, "+")
+        return "$action ($binding)"
+    }
+    action.clone()
+}
+
+priv fn hint_text(side: Sidebar, root: ui.Id, id: ui.Id) -> str {
+    if id == toggle_target(root) {
+        let action = if side.metrics.viewport.w > 0.0 { "Hide sidebar" } else { "Show sidebar" }
+        return key_label(action, active_bindings(side).toggle, side.shortcuts.platform)
+    }
+    if id == create_target(root) {
+        return key_label("New thread", active_bindings(side).create, side.shortcuts.platform)
+    }
+    for draft in side.drafts {
+        if id == discard_target(rows_id(root).child(draft_key(draft.draft_id))) { return "Discard draft" }
+    }
+    for row in side.threads {
+        if id == discard_target(rows_id(root).child(thread_key(row.key))) { return "Discard unsent text" }
+    }
+    ""
+}
+
+priv fn draw_hint<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, root: ui.Id, p: raktar_ui_base.Palette) {
+    let id = hint_id(side.hint)
+    if id.is_none() || side.hint_rect.w <= 0.0 { return }
+    let label = hint_text(side, root, id)
+    if !label.is_empty() { raktar_ui_base.tooltip(mut v, "hint", label, p, side.hint_rect) }
+}

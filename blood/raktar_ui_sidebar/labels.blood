@@ -1,0 +1,43 @@
+namespace raktar_ui_sidebar
+
+priv const MAX_LABEL_BYTES: u64 = 1_024
+priv const ELLIPSIS: str = "…"
+priv const TITLE_HEIGHT: f32 = 20.0
+priv const PROJECT_SHARE: f32 = 0.4
+
+// A draft preview can be much longer than a title. Bound the work to a single visible line.
+priv fn fit_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 || text.is_empty() { return "" }
+    if text.len() <= MAX_LABEL_BYTES && v.measure_text(text, font) <= width { return text.clone() }
+    let room = width - v.measure_text(ELLIPSIS, font)
+    if room < 0.0 { return "" }
+    let ends: Vec<u64> = [0]
+    let cursor = 0u64
+    while cursor < text.len() && cursor < MAX_LABEL_BYTES {
+        cursor = std.text.next_grapheme(text, cursor)
+        if cursor > MAX_LABEL_BYTES { break }
+        ends.push(cursor)
+    }
+    let low = 0u64
+    let high = ends.len()
+    while high > low + 1 {
+        let mid = low + (high - low) / 2
+        if v.measure_text(text[0..ends[mid]], font) <= room { low = mid }
+        else { high = mid }
+    }
+    let visible = text[0..ends[low]]
+    "$visible$ELLIPSIS"
+}
+
+priv fn line<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, text: str, size: raktar_ui_base.TypeSize,
+    ink: u32, width: f32, sizing: ui.Sizing = .Fill) {
+    let font = raktar_ui_base.font(size)
+    let label = fit_line(mut v, text, font, width)
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(ink)), font })
+    v.text_box(key, label, sizing, .Fixed(TITLE_HEIGHT), style)
+}
+
+priv fn badge_space<Msg>(mut v: ui.View<Msg>, label: str) -> f32 {
+    let text = v.measure_text(label, raktar_ui_base.font(.Caption))
+    text + 2.0 * raktar_ui_base.SPACE_MEDIUM + raktar_ui_base.SPACE_SMALL
+}

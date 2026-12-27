@@ -1,0 +1,190 @@
+namespace raktar_ui_sidebar
+
+test "a blank area inside the drawer keeps it open and the exposed strip dismisses it" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    let main = root().child("body").child("layout").child("work").child("main")
+    assert scene.control(main) is .Some(_)
+    toggle_sidebar(mut scene, mut app)
+    assert scene.control(main) is .None && scene.focused() == header()
+    point(mut scene, mut app, 300.0, 235.0)
+    assert scene.rect_of(panel()) is .Some(_)
+    point(mut scene, mut app, 5.0, 5.0)
+    assert scene.rect_of(panel()) is .Some(_)
+    send(mut scene, mut app, .Down { x: 391.0, y: 235.0 })
+    assert scene.rect_of(panel()) is .None && scene.focused() == toggle_id()
+    assert app.intents.is_empty() && app.main_hits == 0
+}
+
+test "escape cancels rename before dismissing the drawer" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    start_rename(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "Temporary change" })
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == thread_button(key_at())
+    assert scene.rect_of(rename_id()) is .None && scene.rect_of(panel()) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == toggle_id() && app.intents.is_empty()
+}
+
+test "a hidden panel releases its menu and its inline editor" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    for editor in [true, false] {
+        if editor { start_rename(mut scene, mut app) } else { open_menu(mut scene, mut app, key_at()) }
+        send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+        assert scene.rect_of(panel()) is .None && scene.rect_of(menu()) is .None
+        assert scene.focused() == toggle_id()
+        send(mut scene, mut app, .Resize { width: 1100.0, height: 780.0 })
+        assert scene.control(thread_button(key_at())) is .Some(_) && scene.rect_of(rename_id()) is .None
+    }
+    assert app.intents.is_empty()
+}
+
+test "a live update invalidates a confirmation and restores the nearest focus before another delete" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 3)?]
+    refresh(mut scene, mut app)
+    for remove in [false, true] {
+        open_menu(mut scene, mut app, key_at("1"))
+        click(mut scene, mut app, menu().child("delete"))
+        assert scene.focused() == dialog_buttons().child("cancel")
+        if remove { app.source.catalogs[0].threads[1].record.deleted_at = .Some(9) }
+        else { app.source.catalogs[0].environment.scopes = .None }
+        refresh(mut scene, mut app)
+        assert scene.rect_of(dialog_root()) is .None && app.intents.is_empty()
+        assert scene.focused() == thread_button(if remove { key_at("2") } else { key_at("1") })
+        app.source.catalogs[0].environment.scopes = .Some([raktar_view.STATE_OPERATE])
+        refresh(mut scene, mut app)
+    }
+    open_menu(mut scene, mut app, key_at())
+    click(mut scene, mut app, menu().child("delete"))
+    click(mut scene, mut app, dialog_buttons().child("accept"))
+    assert app.intents.len() == 1 && app.intents[0] is .Dispatch(raktar_view.ServerCommand { body: .DeleteThread("0"), .. })
+}
+
+test "the desktop menu key accepts only focused thread buttons on Windows and Linux" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: header() })
+    assert app.side.menu_key(scene, root()) is .None
+    assert app.side.context_event(scene, root(), 10.0, 10.0) is .None
+    assert app.side.context_event(scene, root(), 10.0, 350.0) is .None
+    send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+    for platform in [raktar_view.Platform.Windows, .Linux] {
+        app.side.shortcuts.platform = platform
+        refresh(mut scene, mut app)
+        let .Some(event) = app.side.menu_key(scene, root()) else {
+            assert false
+            return
+        }
+        ui.dispatch_with(mut scene, mut app, .Side(move event), draw, update)
+        settle(mut scene, mut app)
+        assert scene.focused() == menu().child("rename")
+        assert app.side.menu_key(scene, root()) is .None
+        press(mut scene, mut app, .Escape)
+        assert scene.focused() == thread_button(key_at())
+    }
+    app.side.shortcuts.platform = .Mac
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .F { n: 10 }, ui.Mods { shift: true })
+    assert app.side.menu_key(scene, root()) is .None && scene.rect_of(menu()) is .None
+}
+
+test "keyboard and pointer hints follow the timing and platform of the controls" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    let label = root().child("hint").child("label")
+    let r = bounds(scene, header())
+    send(mut scene, mut app, .Move { x: r.x + 12.0, y: r.y + 15.0 })
+    assert !app.side.advance_hints(scene, 599) && scene.rect_of(label) is .None
+    assert app.side.advance_hints(scene, 1)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    assert has_text(scene, label, "New thread (Control+N)")
+    send(mut scene, mut app, .Move { x: 700.0, y: 650.0 })
+    app.side.shortcuts.platform = .Mac
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == toggle_id()
+    assert has_text(scene, label, "Hide sidebar (Command+B)")
+    press(mut scene, mut app, .Enter)
+    assert has_text(scene, label, "Show sidebar (Command+B)")
+}
+
+test "an environment removal clears its discarded drafts and leaves other environments intact" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    app.source.drafts = [draft("away", "Remote"), draft("home", "Local")]
+    app.source.drafts[0].project.environment_id = "remote"
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("away"))
+    app.source.drafts = [draft("home", "Local")]
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("home"))
+    app.source.drafts.clear()
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, undo_button())
+    assert app.intents.len() == 3 && app.intents[2] is .Persist(.SaveDraft(raktar_view.Draft { draft_id: "home", .. }))
+}
+
+test "undo rechecks removal of a thread even before the next frame" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.texts = [raktar_view.ThreadText { key: key_at(), text: "Pending" }]
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, item(key_at()))
+    app.source.texts.clear()
+    app.source.catalogs[0].threads.clear()
+    click(mut scene, mut app, undo_button())
+    assert app.intents.len() == 1 && scene.rect_of(undo_button()) is .None
+}
+
+test "focus at the bottom follows a shrinking list and a returning row" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 20)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: thumb() })
+    press(mut scene, mut app, .End)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at("19")) })
+    app.source.catalogs[0].threads[19].archived = true
+    app.side.refresh(app.source)
+    app.source.catalogs[0].threads[19].archived = false
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at("19"))
+    app.source.catalogs[0].threads[19].archived = true
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at("18"))
+    assert metrics(scene).offset == metrics(scene).maximum()
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at()) && metrics(scene).offset == 0.0
+    assert scene.rect_of(thumb()) is .None
+}

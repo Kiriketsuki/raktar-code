@@ -1,0 +1,72 @@
+namespace raktar_onboarding
+
+@timeout(secs: 150)
+test "lookup skips a plain file with the peer name and runs the next PATH candidate" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let flavor = std.path.host_flavor()
+        let .Some(parent) = std.path.parent_view_in(flavor, peer) else { fail std.sys.io(.Invalid, "test peer") }
+        let folder = parent.to_owned()
+        let names = peer.replace("\\", "/").split("/")
+        let name = names[names.len() - 1].clone()
+        let first = dir.join("first")?
+        std.sys.Fs.create_dir(first)?
+        std.sys.write_text(std.path.join_in(flavor, first, name), "plain text")?
+        let sep = if std.os.target() is .Windows { ";" } else { ":" }
+        let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+        let input = scenario(name, "basic")
+        input.variables = [variable("PATH", "$first$sep$folder")]
+        let found = detect(location, Settings.check(input)?)
+        assert found is .Found(path) && raktar_paths.same_path_in(location.os, path, peer)
+        let result = run_live(root, input)?
+        assert result.record.found && result.record.status == .Ready
+    }
+}
+
+test "an explicit non-runnable file and a PATH with only that file fail detection" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: root.clone() }
+        for file in ["peer.exe", "peer.com"] {
+            let path = dir.join(file)?
+            std.sys.write_text(path, "not a program")?
+            assert location.find(path) is .Missing
+            assert location.find(file) is .Missing
+            let result = run_live(root, input_for(path))?
+            assert result.record.status == .Error && !result.record.found
+            assert (result.record.message ?? "").contains("PATH")
+        }
+        assert location.find("peer") is .Missing
+    }
+}
+
+test "a batch candidate on PATH keeps its specific error without running the wrapper" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: root.clone() }
+        for file in ["first.CmD", "second.BaT"] {
+            let path = dir.join(file)?
+            std.sys.write_text(path, "plain text")?
+            let name = file.split(".")[0].clone()
+            if std.os.target() is .Windows {
+                assert location.find(path) is .Batch && location.find(name) is .Batch
+                for executable in [path.clone(), name.clone()] {
+                    let input = input_for(executable)
+                    input.variables = [variable("PATH", root), variable("PATHEXT", ".CMD;.BAT;.EXE")]
+                    let result = run_live(root, input)?
+                    assert result.record.status == .Error && !result.record.found
+                    assert result.record.message == .Some("Select the underlying executable instead of a Windows batch file.")
+                }
+            } else {
+                assert location.find(path) is .Missing && location.find(name) is .Missing
+            }
+        }
+    }
+}

@@ -1,0 +1,86 @@
+namespace raktar_ui_sidebar
+
+test "only the latest drawer click can open a thread after a quick change of target" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 2)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    click(mut scene, mut app, thread_button(key_at()))
+    send(mut scene, mut app, .Tick { now_ns: 230_000_000 })
+    click(mut scene, mut app, thread_button(key_at("1")))
+    send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+    assert app.intents.is_empty() && scene.rect_of(panel()) is .Some(_)
+    send(mut scene, mut app, .Tick { now_ns: 800_000_000 })
+    assert app.main_hits == 0 && app.intents.len() == 1
+    assert app.intents[0] == .Navigate { route: key_at("1").route(), change: .Push }
+    assert scene.rect_of(panel()) is .None
+}
+
+test "a read only double click in the drawer cannot reach the main button" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].environment.scopes = .None
+    refresh(mut scene, mut app)
+    let main = root().child("body").child("layout").child("work").child("main")
+    let rect = bounds(scene, main)
+    toggle_sidebar(mut scene, mut app)
+    for _ in 0..2 { point(mut scene, mut app, rect.x + 12.0, rect.y + 12.0) }
+    send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+    assert app.main_hits == 0 && scene.rect_of(rename_id()) is .None
+    assert app.intents.len() == 1 && app.intents[0] == .Navigate { route: key_at().route(), change: .Push }
+}
+
+test "the drawer drops an unfinished click when the pointer leaves or capture ends" {
+    for cancel in [true, false] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        toggle_sidebar(mut scene, mut app)
+        let row = bounds(scene, thread_button(key_at()))
+        send(mut scene, mut app, .Down { x: row.x + 10.0, y: row.y + 12.0 })
+        if cancel { send(mut scene, mut app, .Cancel) }
+        else { send(mut scene, mut app, .Up { x: row.x + 10.0, y: row.bottom() + 12.0 }) }
+        send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+        assert app.intents.is_empty() && scene.rect_of(panel()) is .Some(_)
+    }
+}
+
+test "a screen without a sidebar commits an unfinished title before removing the field" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    typed_rename(mut scene, mut app)
+    app.side.available = false
+    refresh(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None && scene.rect_of(toggle_id()) is .None
+    expect_one_rename(app)
+    app.side.available = true
+    refresh(mut scene, mut app)
+    assert scene.rect_of(rename_id()) is .None
+    expect_one_rename(app)
+}
+
+test "paging an edited row away commits once and moves focus to an on screen target" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 14)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    typed_rename(mut scene, mut app)
+    press(mut scene, mut app, .PageDown)
+    assert metrics(scene).offset > 0.0 && scene.control(scene.focused()) is .Some(_)
+    assert scene.rect_of(rename_id()) is .None
+    expect_one_rename(app)
+    press(mut scene, mut app, .PageUp)
+    assert metrics(scene).offset == 0.0
+    expect_one_rename(app)
+}

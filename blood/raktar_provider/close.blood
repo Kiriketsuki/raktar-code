@@ -65,6 +65,17 @@ pub fn Agent.dispose<P: ?Discard + Ports>(move agent: Agent, mut ports: P)
     if result is .Err(error) { fail error }
 }
 
+// A settings edit replaces the worker. Published IDs and undelivered observations still belong to the thread.
+priv fn worker_replace(mut worker: Worker) {
+    let next = Worker.new(worker.record.id, worker.conversation.thread_id, worker.conversation.native_id.clone())
+    next.item_count = worker.item_count
+    next.request_count = worker.request_count
+    next.turn_count = worker.turn_count
+    next.observations = std.mem.take(mut worker.observations)
+    next.logs = std.mem.take(mut worker.logs)
+    worker = move next
+}
+
 pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
@@ -77,11 +88,11 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
         agent.worker.input = .None
         agent.close(mut ports)?
         if input is .Some(turn) {
-            agent.worker.phase = .Dormant
-            agent.worker.attempted = false
+            worker_replace(mut agent.worker)
             let thread = agent.worker.conversation.thread_id.clone()
             worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
             agent.worker.starts = count
+            agent.worker.retryable = true
         }
         return
     }

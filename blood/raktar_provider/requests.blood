@@ -88,6 +88,12 @@ priv fn Worker.resolve(mut worker: Worker, move pending: Pending, status: raktar
     pending.record.decision = decision
     pending.record.resolved_at = .Some(now.wall)
     pending.record.answer_state = .Unavailable
+    pending.record.unavailable_reason = .Some(match status {
+        .Resolved => "The request was answered.",
+        .Cancelled => "The request was cancelled.",
+        .Expired => "The request expired.",
+        .Pending => "The answer path closed.",
+    })
     worker.observations.push(.Request(move pending.record))
     worker.items[pending.item].status = if status == .Resolved { .Completed } else { .Cancelled }
     worker_publish_item(mut worker, pending.item, now)

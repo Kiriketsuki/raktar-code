@@ -74,14 +74,6 @@ priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: T
     if closing { return }
     let ready = cause is .Exit(_) | .LineLimit && worker.initialized.is_some()
     worker.record.status = if ready { .Ready } else { .Error }
-    if !worker.busy() {
-        worker.phase = .Dormant
-        worker_publish(mut worker, now)
-        return
-    }
-    worker_cancel_requests(mut worker, cause is .Disconnect, false, now)?
-    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, exit)? }
-    if preparing && worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
     let detail = match cause {
         .Exit(status) => exit_text(status),
         .Launch => "The agent did not start.",
@@ -89,6 +81,15 @@ priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: T
         .LineLimit => "The agent sent a line larger than 16 MiB.",
         .Disconnect => "The agent connection failed.",
     }
+    if !worker.busy() {
+        if !ready { worker.record.last_error = .Some(move detail) }
+        worker.phase = .Dormant
+        worker_publish(mut worker, now)
+        return
+    }
+    worker_cancel_requests(mut worker, cause is .Disconnect, false, now)?
+    if worker.phase is .SetModel | .SetMode { return worker_setup_failure(mut worker, now, exit)? }
+    if preparing && worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
     let text = if preparing { worker.start_message(detail) } else { "Agent transport error. $detail" }
     worker_fail_turn(mut worker, text, .Some("transport"), now)?
     if cause is .Launch && !worker.attempted { worker_release(mut worker, .Abandoned, mut ports) }

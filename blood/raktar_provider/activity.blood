@@ -30,11 +30,19 @@ priv fn worker_item(mut worker: Worker, index: Option<u64>, kind: raktar_message
 {
     let at = index ?? worker.items.len()
     if at < worker.items.len() {
+        if kind == .Message {
+            body.message_id = worker.items[at].body.message_id.clone()
+            body.created_at = worker.items[at].body.created_at
+        }
         worker.items[at].body = move body
         worker.items[at].status = status
         worker.items[at].item_type = kind
     } else {
         worker.item_count += 1
+        if kind == .Message {
+            body.message_id = .Some("${worker.record.id}:message:${worker.item_count}")
+            body.created_at = .Some(now.wall)
+        }
         let item = raktar_messages.ActivityItemRecord {
             item_id: "${worker.record.id}:item:${worker.item_count}", thread_id: worker.conversation.thread_id.clone(),
             ordinal: worker.item_count, item_type: kind, status, body: move body, updated_at: now.wall,

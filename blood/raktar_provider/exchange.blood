@@ -73,6 +73,7 @@ priv fn Worker.take_reply(mut worker: Worker, id: jsonrpc.Id) -> bool {
 priv fn Worker.frame<P: ?Discard + Ports>(mut worker: Worker, move frame: raktar_provider_acp.Frame, now: Time, mut ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
+    if !worker_check_deadlines(mut worker, now, mut ports)? { return }
     match move frame {
         .Request { request } => worker_incoming(mut worker, request, now, ports)?,
         .Notification { notification } => worker.notice(notification, now),

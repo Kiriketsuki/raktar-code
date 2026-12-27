@@ -87,7 +87,7 @@ priv fn Session.plan_mode(session: Session) -> Option<str> {
 
 priv fn session_mode(mut session: Session, style: raktar_messages.WorkStyle) -> ModeChange {
     let current = session.current_mode()
-    let desired = if style == .PlanOnly { session.plan_mode() } else { session.previous.take() }
+    let desired = if style == .PlanOnly { session.plan_mode() } else { session.previous.clone() }
     let .Some(target) = desired else { return .Keep }
     if current == target || !session.offers(target) { return .Keep }
     if style == .PlanOnly && session.previous.is_none() && !current.is_empty() { session.previous = .Some(current) }

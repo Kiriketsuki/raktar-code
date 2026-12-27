@@ -103,7 +103,7 @@ priv fn generic_output(root: std.json.DocNode) -> str {
     if root.is_null() || ((root.is_array() || root.is_object()) && root.len() == 0) { return "" }
     if root.is_array() && output_list(root, true) is .Some(list) { return list.clone() }
     if !root.is_object() { return root.encode() }
-    if mcp_result(root, true) is .Some(text) { return text.clone() }
+    if root.get("content").is_some() { return mcp_result(root, true) ?? output_record(root) }
     if root.get("result") is .Some(result) && mcp_result(result, false) is .Some(text) { return text.clone() }
     output_record(root)
 }
@@ -111,17 +111,4 @@ priv fn generic_output(root: std.json.DocNode) -> str {
 priv fn raw_text(raw: str, command: bool) -> str {
     let .Ok(doc) = try std.json.Doc.parse(raw) else { return "" }
     if command { command_output(doc.root(), true) } else { generic_output(doc.root()) }
-}
-
-priv fn content_text(entries: [raktar_provider_acp.ToolContent], command: bool) -> str {
-    let lines: Vec<str> = []
-    for entry in entries {
-        match entry {
-            .Content { block, .. } => lines.push(block.text.clone()),
-            .Diff { path, new_text, .. } => if !command { lines.push("diff $path\n$new_text") },
-            .Terminal { id, .. } => if !command { lines.push("terminal $id") },
-            .Unknown { raw, .. } => if !command { lines.push(raw.clone()) },
-        }
-    }
-    joined_content(lines)
 }

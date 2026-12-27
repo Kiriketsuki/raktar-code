@@ -29,35 +29,28 @@ priv fn display_text(value: str) -> str {
     text
 }
 
-priv fn output_tail(value: str) -> str {
-    if value.len() <= TAIL_UNITS { return value.clone() }
+priv fn tail_start(value: str, bound: u64) -> u64 {
+    if value.len() <= bound { return 0 }
     let at = value.len()
     let units: u64 = 0
     while at > 0 {
         let before = value.char_start_before(at)
         units += if at - before == 4 { 2 } else { 1 }
-        if units > TAIL_UNITS { break }
+        if units > bound { break }
         at = before
     }
-    if at == 0 { return value.clone() }
+    at
+}
+
+priv fn marked_tail(value: str, at: u64) -> str {
     let text = EARLIER.clone()
     text.push(value[at..])
     text
 }
 
-priv fn joined_content(blocks: [str]) -> str {
-    let original: Vec<str> = []
-    let reduced: Vec<str> = []
-    for block in blocks {
-        let clean = trimmed(block)
-        if clean.is_empty() { continue }
-        if raktar_messages.utf16_length(block) > TAIL_UNITS { original.push(clean.clone()) }
-        else { original.push(block.clone()) }
-        reduced.push(move clean)
-    }
-    let joined = std.text.join(reduced, "\n")
-    if raktar_messages.utf16_length(joined) > TAIL_UNITS { return output_tail(joined) }
-    std.text.join(original, "\n")
+priv fn output_tail(value: str) -> str {
+    let at = tail_start(value, TAIL_UNITS)
+    if at == 0 { value.clone() } else { marked_tail(value, at) }
 }
 
 priv fn argument(text: str, item: bool) -> str {

@@ -71,6 +71,12 @@ test "only named outer fields lose early output" {
     }
 }
 
+priv fn joined_content(blocks: [str]) -> str {
+    let entries: Vec<raktar_provider_acp.ToolContent> = []
+    for block in blocks { entries.push(output_block(block)) }
+    content_text(entries, true)
+}
+
 test "content tails use trimmed UTF-16 lengths and keep small blocks unchanged" {
     assert joined_content([" first ", "   ", " second "]) == " first \n second "
     let a = repeated("a", 5000)

@@ -90,6 +90,7 @@ priv fn run_case(item: std.json.DocNode, folder: CaseFolder, name: str) -> u64
         run_case_turn(mut agent, mut ports, name, checks, mut cards, after)?
     }
     agent.close(mut ports)?
+    verify_records(agent.worker.observations) catch { _ => fail ProviderError.Encoding }
     check_wire(name, folder.log, checks, cards)?
     checks.len()
 }

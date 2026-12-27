@@ -84,15 +84,21 @@ pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
 priv fn worker_tick<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) fails { ProviderError } {
     worker_refresh_lease(mut worker, now, mut ports)
     worker_idle_text(mut worker, now)
+    let _ = worker_check_deadlines(mut worker, now, mut ports)?
+}
+
+// A late stop reply can still end the turn. A late startup reply has no connection.
+priv fn worker_check_deadlines<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) -> bool fails { ProviderError } {
     if worker.stop_at is .Some(deadline) && deadline <= now.ms {
         worker.stop_timeout = true
         worker.stop_at = .None
         worker.observations.push(.StopTimeout)
     }
-    if !worker_expired(worker, now) { return }
+    if !worker_expired(worker, now) { return true }
     match worker.phase {
         .Grace => worker_finish(mut worker, .Cancelled, now)?,
         .Closing => worker_disconnect(mut worker),
         _ => worker_lost(mut worker, .Timeout, now, mut ports)?,
     }
+    worker.connected
 }

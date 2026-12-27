@@ -103,6 +103,8 @@ test "mode selection keeps normal mode once and prefers the option over a mode l
     session.options[0].current_value = .Some("x#y#architect")
     assert session_mode(mut session, .PlanOnly) is .Keep
     assert session_mode(mut session, .NormalWork) is .Config { id: "style", value: "v0" }
+    assert session.previous == .Some("v0")
+    session_set_mode(mut session, "v0")
     assert session_mode(mut session, .NormalWork) is .Keep
 }
 

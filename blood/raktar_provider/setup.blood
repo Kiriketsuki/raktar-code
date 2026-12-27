@@ -86,6 +86,8 @@ priv fn Worker.prompt(mut worker: Worker, now: Time) fails { ProviderError } {
     let id = worker_next_id(mut worker)?
     let line = raktar_provider_acp.prompt(id, worker.session.id, blocks) catch { _ => fail ProviderError.Encoding }
     worker.last_setup = .Some(worker.requested()?)
+    // A stop before the mode reply must leave the saved mode available for the next setup.
+    if input.work_style == .NormalWork { worker.session.previous = .None }
     worker.early_failure = false
     worker_issue(mut worker, .Prompt, move id, move line)
     worker.conversation.status = .Active

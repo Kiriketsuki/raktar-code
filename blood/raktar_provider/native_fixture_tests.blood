@@ -83,6 +83,7 @@ priv fn finish_turn(mut agent: Agent, mut ports: TestPorts)
     needs { ProviderHost } fails { std.sys.IoError, ProviderError }
 {
     drive(mut agent, mut ports, { worker => !worker.busy() })?
+    verify_records(agent.worker.observations) catch { _ => fail ProviderError.Encoding }
 }
 
 priv fn start_scenario(scenario: str, folder: str, mut agent: Agent, mut ports: TestPorts)

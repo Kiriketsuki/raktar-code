@@ -101,8 +101,9 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 59 store tests and 45 tool key tests.
+          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests, 59 store tests and 45 tool key tests.
           # The sessions package adds 68 tests.
+          # Run the ACP tests separately and in the workspace.
           # The host package adds 55 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
           # The core adds 132 tests.
@@ -116,6 +117,7 @@ jobs:
           store_tests=59
           runtime_tests=80
           tool_key_tests=45
+          acp_tests=306
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -146,13 +148,14 @@ jobs:
           else
             # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
             verification_tests=190
-            expected_tests=$((expected_tests + verification_tests + runtime_tests))
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests))
             run_tests "$verification_tests" raktar_checks
             run_tests "$host_tests" raktar_host
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
             run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
+            run_tests "$acp_tests" raktar_provider_acp
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
@@ -378,6 +381,7 @@ jobs:
           Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
+          Test-BloodPackage raktar_provider_acp 306
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 59
           Test-BloodPackage raktar_runtime 78

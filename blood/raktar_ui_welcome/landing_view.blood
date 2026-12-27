@@ -11,7 +11,6 @@ priv fn setup_actions<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base
     send: |move LandingEvent| -> Msg from {}) {
     let actions = agent_actions(page.provider)
     let busy = page.saving is .Some(_)
-    if page.failed_save { label(mut v, "failure", "Could not save setup. Please try again.", p.danger) }
     if actions.without_agent {
         let quiet = raktar_ui_base.Button { kind: .Subtle, fill: true, disabled: busy }
         raktar_ui_base.button(mut v, "without", "Start without an agent", p, send(.WithoutAgent), quiet)
@@ -99,10 +98,18 @@ priv fn missing_page<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette, send: 
 
 pub fn landing<Msg>(mut v: ui.View<Msg>, key: str, page: Landing, p: raktar_ui_base.Palette,
     send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
-    if page.history.current() is .Thread { .. } | .Draft(_) { return }
+    if page.history.current() is .Thread { .. } { return }
+    if page.history.current() is .Draft(_) {
+        if page.project_active(v.scope_id().child(key)) {
+            v.stack(key, ui.Box.fill()) { mut v =>
+                project_dialog(mut v, page, p, send, scroll)
+            }
+        }
+        return
+    }
     let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.canvas)) })
     v.stack(key, ui.Box { style, h: .Fill }) { mut v =>
-        let active = page.modals.active(v.scope_id().child("project"))
+        let active = page.project_active(v.scope_id())
         raktar_ui_base.modal_background(mut v, "main", active, |mut v| {
             if page.history.current() is .Unknown(_) { missing_page(mut v, p, send) }
             else {
@@ -115,6 +122,11 @@ pub fn landing<Msg>(mut v: ui.View<Msg>, key: str, page: Landing, p: raktar_ui_b
                 }
             }
         })
+        if page.gate() == .Welcome && !page.notices.queue.notices.is_empty() {
+            let style = raktar_ui_base.NoticeStyle { id: SAVE_NOTICE, tone: .Danger, dismissible: true }
+            raktar_ui_base.notice_stack(mut v, "notices", page.notices.queue, [style], page.notices.selection,
+                p, TITLE_BAR_HEIGHT, |move e| send(.Notice(move e)))
+        }
         if active { project_dialog(mut v, page, p, send, scroll) }
     }
 }

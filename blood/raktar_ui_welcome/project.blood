@@ -6,6 +6,7 @@ pub struct ProjectDialog {
     pub banner: Banner = Banner {},
     pub ticket: u64 = 0,
     pub composing: bool = false,
+    priv origin: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
     priv spec: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Add project", accept: "Add" },
     priv pending: Option<raktar_view.ProjectKey> = .None,
     priv missing: bool = false,
@@ -89,13 +90,27 @@ priv fn refresh_choices(mut page: Landing) {
     page.project.step = page.project.step.retain_connected(machines(page))
 }
 
+pub fn Landing.project_active(page: Landing, root: ui.Id) -> bool {
+    page.modals.active(root.child("project")) && page.project.origin == page.history
+}
+
+priv fn retire_project(mut page: Landing, root: ui.Id) {
+    let dialog = root.child("project")
+    if !page.modals.active(dialog) || page.project.origin == page.history { return }
+    // The opener belongs to the old route. Leave focus on the new route.
+    let obsolete = ui.Cmds.new<LandingEvent>()
+    page.close_project(mut obsolete, dialog)
+}
+
 pub fn Landing.open_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id, opener: ui.Id) {
     let dialog = root.child("project")
+    retire_project(mut page, root)
+    if page.history.current() is .Unknown(_) | .Thread { .. } { return }
     if page.project.step.open { return }
     let step = raktar_view.AddProjectStep.new(machines(page))
     let sequence = page.project.ticket
     let current = page.project.current.clone()
-    page.project = ProjectDialog { step, ticket: sequence, current }
+    page.project = ProjectDialog { step, ticket: sequence, current, origin: page.history.clone() }
     if page.project.step.selected is .Some(_) { page.project.reset_path() }
     let initial = page.initial_project_focus(dialog)
     if !page.modals.open(mut cmds, dialog, opener, initial) {
@@ -165,7 +180,12 @@ priv fn Landing.create_project(mut page: Landing, key: raktar_view.ProjectKey,
 priv fn Landing.project_draft<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
     key: raktar_view.ProjectKey) -> Option<raktar_view.ViewIntent> {
     page.close_project(mut cmds, root)
-    if page.history.current() != .Home { return .None }
+    if page.history.current() is .Draft(_) {
+        if raktar_view.empty_draft(page.drafts, key) is .Some(draft) {
+            return .Some(.Navigate { route: .Draft(draft.draft_id.clone()), change: .Push })
+        }
+        return .Some(.NewDraft { project: key.clone(), change: .Push })
+    }
     page.home = .OpenDraft(key.clone())
     page.next_intent()
 }
@@ -217,11 +237,12 @@ priv fn Landing.folder_reply<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, roo
 }
 
 priv fn Landing.dialog_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
-    move event: raktar_ui_base.DialogEvent, project_id: str) -> Option<raktar_view.ViewIntent> {
+    move event: raktar_ui_base.DialogEvent, project_id: str, backdrop: bool = false) -> Option<raktar_view.ViewIntent> {
     sync_guard(mut page)
     let outcome = page.project.spec.handle(mut cmds, root, move event)
     if outcome is .Dismiss {
-        page.back(mut cmds, root)
+        if backdrop { page.close_project(mut cmds, root) }
+        else { page.back(mut cmds, root) }
         return .None
     }
     let index = selected_index(page)?
@@ -241,6 +262,7 @@ priv fn project_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, parent: ui
     let root = parent.child("project")
     match move event {
         .Dialog(input) => return page.dialog_event(mut cmds, root, move input, id),
+        .Backdrop => return page.dialog_event(mut cmds, root, .Dismiss, id, true),
         .SubmitPath => {
             let field = raktar_ui_base.dialog_panel(root).child("fields").child("path").child("field")
             return page.dialog_event(mut cmds, root, .SubmitField(field), id)
@@ -260,12 +282,7 @@ priv fn project_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, parent: ui
             page.close_project(mut cmds, root)
             return .Some(.OpenSettings { page: .Environments })
         },
-        .Notice(input) => {
-            let queue = page.project.banner.queue
-            let intent = page.project.banner.selection.handle(queue, move input)?
-            if intent is .CloseNotice(_) { page.project.banner = Banner {} }
-            else { return .Some(move intent) }
-        },
+        .Notice(input) => return notice_event(mut page.project.banner, move input),
         .Created(key) if page.project.pending == .Some(key.clone()) => {
             return page.project_draft(mut cmds, root, key)
         },

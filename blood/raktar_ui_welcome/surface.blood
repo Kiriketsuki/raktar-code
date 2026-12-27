@@ -59,6 +59,16 @@ pub fn Banner.copied(mut banner: Banner, id: str) {
     banner.queue = banner.queue.copied(id)
 }
 
+priv fn notice_event(mut banner: Banner, move input: raktar_ui_base.NoticeEvent) -> Option<raktar_view.ViewIntent> {
+    let intent = banner.selection.handle(banner.queue, move input)?
+    if intent is .CloseNotice(id) {
+        banner.queue = banner.queue.close(id)
+        banner.selection = raktar_ui_base.NoticeSelection.new()
+        return .None
+    }
+    .Some(move intent)
+}
+
 priv fn show_banner<Msg>(mut v: ui.View<Msg>, banner: Banner, p: raktar_ui_base.Palette,
     width: f32, height: f32, dismissible: bool, send: |move raktar_ui_base.NoticeEvent| -> Msg from {}) {
     if banner.queue.notices.is_empty() { return }

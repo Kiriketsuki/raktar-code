@@ -197,7 +197,8 @@ test "a failed device save leaves the gate open for a retry" {
     assert !app.page.input.done
     app.page.welcome_saved(false)
     redraw(mut scene, mut app)
-    assert scene.a11y.speak(column().child("failure")).contains("try again")
+    let notice = root().child("notices").child("welcome-save")
+    assert scene.a11y.speak(raktar_ui_base.area_field(notice.child("message"))).contains("try again")
     click(mut scene, mut app, id)
     assert app.sent.len() == 2
     app.page.welcome_saved(true)

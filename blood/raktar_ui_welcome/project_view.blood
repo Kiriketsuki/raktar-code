@@ -112,7 +112,7 @@ priv fn project_dialog<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_bas
         if !busy(page.project) && !page.project.composing {
             let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
             v.rect("backdrop", ui.Box { style: clear, h: .Fill })
-            v.on_click(send(.Dialog(.Dismiss)))
+            v.on_click(send(.Backdrop))
             v.decorative()
         }
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>

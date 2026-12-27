@@ -1,0 +1,97 @@
+namespace raktar_engine
+
+test "cleanup failure warns on startup and clean shutdown while the writer stays usable" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let path = provider_directory(dir.path())?
+        std.sys.Fs.write(path, std.bytes.of_str("reserved"))?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            assert log.started && log.warnings.len() == 1 && log.warnings[0] is .Values(.Directory)
+            let _ = writer.command(project(), facts(2), mut log)?
+        }
+        assert log.warnings.len() == 2 && log.warnings[1] is .Values(.Directory)
+        assert std.sys.Fs.read_text(path)? == "reserved"
+    }
+}
+
+test "redacted inputs ignore accompanying values and plain variables cannot expose a private file" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let _ = writer.command(config("first", [variable("KEY", "hidden")]), facts(2), mut log)?
+        let _ = writer.command(config("other", [variable("KEY", "separate")], "other"), facts(3), mut log)?
+        let kept = variable("KEY", "ignored")
+        kept.redacted = true
+        let saved = writer.command(config("kept", [kept]), facts(4), mut log)?
+        assert !std.json.encode(saved.reply).contains("ignored")
+        assert writer.read_provider("local")?[0].value == "hidden"
+        let visible = config("public", [variable("KEY", "visible", false)])
+        let _ = writer.command(visible, facts(5), mut log)?
+        assert writer.read_provider("local")?.is_empty() && writer.read_provider("other")?[0].value == "separate"
+        let key_ = raktar_values.value_key("local", "KEY")?
+        assert raktar_values.read_value(dir.path(), key_) is .Missing
+        for event in log.events {
+            assert !event.payload.contains("ignored") && !event.payload.contains("hidden")
+            assert !event.payload.contains("separate")
+        }
+        let current = writer.current.records("provider_config")
+        for row in current {
+            assert !row.record_text.contains("ignored") && !row.record_text.contains("hidden")
+            assert !row.record_text.contains("separate")
+        }
+    }
+}
+
+test "a restart prunes expired passes and purges spent proof records after one day" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let _ = joined(mut writer, manager, mut log)?
+            let _ = issue_pass(mut writer, manager, mut log)?
+            assert writer.access.proofs.len() == 1 && writer.access.passes.len() == 1
+        }
+        let day: i64 = 86_400_000
+        let log = Trace {}
+        let writer = open(boot(dir.path(), NOW_MS + day), mut log)?
+        defer writer.close(mut log)?
+        assert writer.access.sessions.len() == 2
+        assert writer.access.proofs.is_empty() && writer.access.passes.is_empty()
+        assert exchange(writer.db, .Proofs)? is .Proofs(rows) && rows.is_empty()
+    }
+}
+
+test "a repeated provider check returns its saved results and conflicting command names do no work" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let cmd = command("check", .RequestProviderCheck(.None))
+        let input = facts(2)
+        input.checks = [raktar_messages.ProviderCheckResult {
+            provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 2,
+            models: [raktar_messages.ModelEntry { id: "plain", name: "Plain" }],
+        }]
+        let result = writer.command(cmd, input, mut log)?
+        assert result.reply is .Some(.ProviderCheck(_))
+        let again = writer.command(cmd, facts(3), mut log)?
+        assert again.repeated && again.reply == result.reply && log.generations.len() == 2
+        let save = command("check", .SaveServerSettings(.Some("Changed")))
+        let denied = try writer.command(save, facts(4), mut log)
+        assert denied is .Err(.Decision(d)) && d.error.details.reason is .CommandConflict
+        assert writer.state.settings.display_name.is_empty() && log.generations.len() == 2
+    }
+}

@@ -71,6 +71,12 @@ test "a stored rejection survives restart and a transient refusal leaves its id 
             assert same.repeated && same.record.error_text == .Some("closed")
             let retry = commit_rejection(command("cmd"), "other")?
             assert retry.repeated && retry.record.error_text == .Some("closed")
+            let changed = sample("cmd")
+            changed.command.command_name = "retire"
+            let previous = commit(changed)?
+            assert previous.repeated && previous.record.error_text == .Some("closed")
+            changed.command.target = "other"
+            assert (try commit(changed)) is .Err(.Conflict)
             assert latest_sequence()? == 0
             assert read_command("transient")? is .None
             assert !commit(sample("transient"))?.repeated

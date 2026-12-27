@@ -1,0 +1,77 @@
+namespace raktar_engine
+
+priv fn approval() -> Observation {
+    let request = raktar_messages.RequestRecord {
+        request_id: "q", thread_id: "t", turn_step_id: "step", provider_turn_id: .Some("turn"),
+        kind: .FileChange, status: .Pending, answer_state: .Live, created_at: 6,
+    }
+    let body = raktar_messages.ActivityBody { label: "Write file", changed_files: ["file"] }
+    .RequestRaised("run-3", request, body)
+}
+
+test "startup expires approvals and cancels interrupted work in one batch before readiness" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let _ = writer.command(send("wait", .Queue), facts(5), mut log)?
+            let _ = writer.observe(approval(), facts(6), mut log)?
+            let item = raktar_messages.ActivityItemRecord {
+                item_id: "unfinished", thread_id: "t", run_id: .Some("run-3"), attempt_id: .Some("attempt-3"),
+                ordinal: 1, item_type: .Command, status: .Running, updated_at: 7,
+                body: raktar_messages.ActivityBody { label: "Work", text: .Some("Part"), maker: .Agent },
+            }
+            let _ = writer.observe(.Activity(item), facts(7), mut log)?
+        }
+        let recovered = Trace {}
+        let _ = {
+            let next = open(boot(dir.path(), 8), mut recovered)?
+            defer next.close(mut recovered)?
+            assert recovered.started && recovered.generations.len() == 1 && recovered.events.len() > 1
+            assert next.state.pending.is_empty() && next.state.open_items.is_empty()
+            assert next.state.runs[0].record.status == .Cancelled
+            assert next.state.runs[0].turn is .Some(turn_) && turn_.status == .Cancelled
+            assert next.state.runs[0].attempt is .Some(attempt) && attempt.status == .Cancelled
+            assert next.state.runs[1].record.on_hold && next.state.runs[1].record.status == .Queued
+            let view_ = next.snapshot()
+            defer view_.release()
+            let .Some(row) = view_.lookup("activity_item", "unfinished") else { fail EngineError.InvalidRecord }
+            assert raktar_messages.decode_record(row.record_text)? is .ActivityItem(it) && it.status == .Cancelled
+            assert view_.lookup("activity_item", "restart:run-3").is_some()
+        }
+        let last = Trace {}
+        let final_writer = open(boot(dir.path(), 9), mut last)?
+        defer final_writer.close(mut last)?
+        assert last.events.is_empty() && last.generations == recovered.generations
+    }
+}
+
+test "an unreached user start returns to the held queue and loses its old action" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            setup(mut writer, mut log)?
+            assert writer.claim("t", "old", facts(4))? is .Some(_)
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 5), mut after)?
+        defer next.close(mut after)?
+        assert next.claim("t", "new", facts(6))? is .None
+        assert next.action("send-one:0")? is .Some(row) && row.status == "cancelled" && row.owner.is_none()
+        assert next.state.runs[0].record.on_hold && next.state.runs[0].record.status == .Queued
+        let view_ = next.snapshot()
+        defer view_.release()
+        let .Some(row) = view_.lookup("run", "run-3") else { fail EngineError.InvalidRecord }
+        let .Run(run) = raktar_messages.decode_record(row.record_text)? else { fail EngineError.InvalidRecord }
+        assert run.queued_message is .Some(message) && message.text == "Text one"
+        assert view_.lookup("activity_item", "restart:run-3").is_none()
+    }
+}

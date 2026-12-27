@@ -42,8 +42,10 @@ test "a store reopens running work before any request and preserves the original
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("restart-session.db")?
+        let start = sample("start")
+        start.actions = [action("work-start", "start_turn")]
         let before = Observe { requests: [
-            .Commit(sample("start")), .Claim { thread: "one", owner: "worker", now_ms: 80 },
+            .Commit(start), .Claim { thread: "one", owner: "worker", now_ms: 80 },
             .SpendProof { proof_id: "proof", now_secs: 10 },
         ] }
         open(path, 10, mut before)?

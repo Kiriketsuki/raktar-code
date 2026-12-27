@@ -9,7 +9,8 @@ The caller holds the state home lock and owns the bounded request queue.
 Implement `Session` to connect the queue to the database.
 
 1. `report` receives migration start, each newly applied step and migration completion.
-2. `action_error` checks the kind and body of each repeatable action that can run after restart.
+2. `action_error` checks the kind and body of each pending or running action.
+   The store fails actions with inconsistent flags before it cancels work from the old process.
    Return an error for unreadable work or `None` for work the server can run.
 3. `publish` receives a snapshot after recovery and after each new accepted commit.
 4. `ready` receives the verified connection settings and recovery counts.

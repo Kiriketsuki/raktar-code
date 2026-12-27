@@ -1,0 +1,106 @@
+namespace raktar_engine
+
+priv fn planned_create(
+    id: str, mode: raktar_messages.PermissionMode, style: raktar_messages.WorkStyle, project_id: str = "p",
+) -> raktar_messages.Command {
+    command(id, .ToolCreateThread {
+        caller: caller(), title: "Child", project_id: .Some(project_id.clone()), provider_id: .None, model: .None,
+        permission_mode: .Some(mode), work_style: .Some(style), first_message: .None,
+    })
+}
+
+test "a joined create checks its own permission at commit in either ticket order" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let leader = writer.admit("cred", planned_create("leader", .AskFirst, .NormalWork), facts(5))?
+            let wider = writer.admit("cred", planned_create("wider", .RoutineActions, .NormalWork), facts(6))?
+            let ok = writer.admit("cred", planned_create("ok", .AskFirst, .NormalWork), facts(7))?
+            let narrow = command("limit", .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst })
+            let _ = writer.command(narrow, facts(8), mut log)?
+            let count = log.generations.len()
+            let a = if first { leader.clone() } else { wider.clone() }
+            let b = if first { wider } else { leader }
+            let result = try writer.commit_call(move a, facts(9), mut log)
+            let other = try writer.commit_call(move b, facts(10), mut log)
+            let (accepted, denied) = if first { (result, other) } else { (other, result) }
+            assert denied is .Err(.Decision(e)) && !e.storable && e.error.details.reason == .PermissionLimitExceeded
+            let answer = accepted?
+            assert !answer.repeated && answer.reply is .Some(.ToolCreateThread { run_id: .None, .. })
+            let valid = writer.commit_call(move ok, facts(11), mut log)?
+            assert valid.repeated && valid.reply == answer.reply && valid.outcome_sequence == answer.outcome_sequence
+            assert log.generations.len() == count + 1 && writer.groups.is_empty()
+            assert writer.record("leader")?.is_some() && writer.record("wider")?.is_none() && writer.record("ok")?.is_none()
+        }
+    }
+}
+
+test "a joined create cannot inherit the first caller work style after the limit narrows" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let leader = writer.admit("cred", planned_create("plan", .AskFirst, .PlanOnly), facts(5))?
+        let wider = writer.admit("cred", planned_create("work", .AskFirst, .NormalWork), facts(6))?
+        let _ = writer.commit_call(move leader, facts(7), mut log)?
+        let count = log.generations.len()
+        writer.state.threads[0].work_style = .PlanOnly
+        let denied = try writer.commit_call(move wider, facts(8), mut log)
+        assert denied is .Err(.Decision(e)) && !e.storable && e.error.details.reason == .PolicyLimitExceeded
+        assert log.generations.len() == count && writer.record("work")?.is_none() && writer.groups.is_empty()
+    }
+}
+
+test "a joined send checks the target against the current limit without adding another message" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let _ = writer.command(thread("other"), facts(5), mut log)?
+        let body = raktar_messages.CommandBody.ToolSendMessage { caller: caller(), thread_id: "other", text: "Once" }
+        let leader = writer.admit("cred", command("sent", body), facts(6))?
+        let second = writer.admit("cred", command("again", body), facts(7))?
+        let _ = writer.commit_call(move leader, facts(8), mut log)?
+        let now = facts(9)
+        now.providers[0].modes = [.AskFirst]
+        let count = log.generations.len()
+        let denied = try writer.commit_call(move second, now, mut log)
+        assert denied is .Err(.Decision(e)) && !e.storable && e.error.details.reason == .PermissionLimitExceeded
+        assert log.generations.len() == count && writer.record("again")?.is_none() && writer.groups.is_empty()
+    }
+}
+
+test "a joined call checks its own permission before returning a stored rejection" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let original = planned_create("leader", .AskFirst, .NormalWork, "missing")
+        let other = planned_create("wider", .RoutineActions, .NormalWork, "missing")
+        let leader = writer.admit("cred", original, facts(5))?
+        let waiter = writer.admit("cred", other, facts(6))?
+        let unknown = try writer.commit_call(move leader, facts(7), mut log)
+        assert unknown is .Err(.Decision(e)) && e.storable && e.error.details.reason == .UnknownProject
+        let narrow = command("limit", .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst })
+        let _ = writer.command(narrow, facts(8), mut log)?
+        let count = log.generations.len()
+        let denied = try writer.commit_call(move waiter, facts(9), mut log)
+        assert denied is .Err(.Decision(e)) && !e.storable && e.error.details.reason == .PermissionLimitExceeded
+        assert writer.record("leader")? is .Some(row) && row.status == "rejected"
+        assert log.generations.len() == count && writer.record("wider")?.is_none() && writer.groups.is_empty()
+    }
+}

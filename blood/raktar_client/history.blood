@@ -34,7 +34,7 @@ priv fn edits_history_text(old: raktar_messages.ActivityItemRecord, row: raktar_
     let .Some(before) = old.body.text else { return false }
     let .Some(after) = row.body.text else { return false }
     // With equal timestamps only a strict extension preserves the text that history supplied.
-    after.len() > before.len() && (row.updated_at > old.updated_at || after.starts_with(before))
+    row.updated_at > old.updated_at || (after.len() > before.len() && after.starts_with(before))
 }
 
 priv fn needs_server_order(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) -> bool {

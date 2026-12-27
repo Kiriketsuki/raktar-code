@@ -398,10 +398,11 @@ priv fn middle_reply(notice: bool) -> (ThreadPage, HistoryPage, HistoryPage) {
     (first, middle, final_history([starts[0].clone(), notice_at(1)]))
 }
 
-priv fn grow_middle_reply(mode: Growth, notice: bool)
+priv fn grow_middle_reply(mode: Growth, notice: bool, edits: Option<Vec<str>> = .None)
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError } {
     let (first, middle, last) = middle_reply(notice)
+    if edits.is_some() { middle.items[40].updated_at = 10 }
     let client = live_local()?
     watch_page(mut client, first)?
     let stream = thread_stream(client)?
@@ -412,7 +413,11 @@ priv fn grow_middle_reply(mode: Growth, notice: bool)
     let ticket = client.older("t", at(6))?
     let call = http_job(mut client, at(6))?
     for i in 0..4 {
-        let update = grow_reply(mut middle.items[40], mode, 101 + i)?
+        let update = if edits is .Some(values) {
+            middle.items[40].updated_at += 1
+            middle.items[40].body.text = .Some(values[i].clone())
+            event_text(101 + i, .ActivityItemUpdated(middle.items[40].clone()))?
+        } else { grow_reply(mut middle.items[40], mode, 101 + i)? }
         send_thread_frame(mut client, stream, .Update, update, 7)?
         assert thread_stream(client)? == stream && client.take(ticket).is_none()
         let held = client.streams.thread("t") ?? fail Failure.InvalidReply
@@ -434,6 +439,22 @@ priv fn grow_middle_reply(mode: Growth, notice: bool)
 test "full updates to a reply on the middle page keep the final history request" {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
         for notice in [true, false] { grow_middle_reply(.Full, notice)? }
+    }
+}
+
+test "newer edits of the same length on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [false, true] {
+            grow_middle_reply(.Full, notice, .Some(["Other", "Third", "Forth", "Fifth"]))?
+        }
+    }
+}
+
+test "newer edits that shorten a reply on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [false, true] {
+            grow_middle_reply(.Full, notice, .Some(["Four", "Tri", "Go", "Y"]))?
+        }
     }
 }
 

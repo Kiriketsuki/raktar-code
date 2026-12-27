@@ -44,6 +44,8 @@ priv fn image_sample(sample: TestImage) -> Vec<u8> {
         data.push_u32_le(((i + 1) * 4096).to_u32())
         data.push_u32_le(512)
         data.push_u32_le((headers + i * 512).to_u32())
+        pad_image(mut data, table + i * 40 + 36)
+        data.push_u32_le(0x60000020)
     }
     pad_image(mut data, headers + count * 512)
     data

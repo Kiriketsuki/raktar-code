@@ -113,49 +113,83 @@ priv fn safe_extension(ext: str) -> bool {
     true
 }
 
-priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables } {
-    if std.sys.win_is_batch_extension(path) { return .Batch }
-    if Executables.available(path) { return .Found(path.clone()) }
-    for extension in extensions.split(";") {
-        let ext = std.text.ascii_lower_str(extension.trim())
-        if !safe_extension(ext) { continue }
-        let candidate = "$path$ext"
-        if !Executables.available(candidate) { continue }
-        if std.sys.win_is_batch_extension(candidate) { return .Batch }
-        return .Found(candidate)
-    }
-    .Missing
+// Read each file only when the caller needs the next candidate.
+priv struct Candidates {
+    location: Location,
+    program: str = "",
+    folders: Vec<str> = [],
+    suffixes: Vec<str> = [""],
+    folder: u64 = 0,
+    suffix: u64 = 0,
+    base: str = "",
+    direct: bool = false,
+    terminal: Detection = .Missing,
 }
 
-priv fn Location.candidate(location: Location, path: str) -> Detection needs { Executables } {
-    let .Some(candidate) = location.anchor(path) else { return .Missing }
-    if location.os is .Windows { return try_windows(candidate, location.extensions) }
-    if Executables.available(candidate) { .Found(candidate.clone()) } else { .Missing }
+priv fn candidates_for(location: Location, executable: str) -> Candidates {
+    let search = Candidates { location: location.clone(), program: location.expand(executable) }
+    if search.program.is_empty() || search.program.contains("\0") { return search }
+    let windows = location.os is .Windows
+    if windows && std.sys.win_is_batch_extension(search.program) {
+        search.terminal = .Batch
+        return search
+    }
+    search.direct = search.program.contains("/") || (windows && search.program.contains("\\"))
+    if search.direct {
+        search.base = location.anchor(search.program) ?? ""
+    } else if !location.path.is_empty() {
+        search.folders = location.path.split(if windows { ";" } else { ":" })
+    }
+    if windows {
+        for extension in location.extensions.split(";") {
+            let ext = std.text.ascii_lower_str(extension.trim())
+            if safe_extension(ext) { search.suffixes.push(ext) }
+        }
+    }
+    search
+}
+
+priv fn Candidates.next_folder(mut search: Candidates) -> bool {
+    while search.folder < search.folders.len() {
+        let entry = search.folders[search.folder]
+        search.folder += 1
+        if search.location.os is .Windows && entry.is_empty() { continue }
+        let folder = if entry.is_empty() { search.location.folder.clone() } else { entry.clone() }
+        let name = std.path.join_in(search.location.flavor(), folder, search.program)
+        let .Some(base) = search.location.anchor(name) else { continue }
+        search.base = base
+        search.suffix = 0
+        return true
+    }
+    false
+}
+
+priv fn next_candidate(mut search: Candidates) -> Detection needs { Executables } {
+    loop {
+        if search.base.is_empty() || search.suffix >= search.suffixes.len() {
+            if !search.next_folder() { return search.terminal.clone() }
+        }
+        let file = search.base.clone()
+        let exact = search.suffix == 0
+        file.push(search.suffixes[search.suffix])
+        search.suffix += 1
+        let batch = search.location.os is .Windows && std.sys.win_is_batch_extension(file)
+        if batch && exact { return .Batch }
+        if !Executables.available(file) { continue }
+        if batch { return .Batch }
+        // An explicit path names a single program even if several extensions match.
+        if search.direct { search.base = "" }
+        return .Found(file)
+    }
 }
 
 pub fn Location.find(location: Location, executable: str) -> Detection needs { Executables } {
-    let program = location.expand(executable)
-    if program.is_empty() || program.contains("\0") { return .Missing }
-    let windows = location.os is .Windows
-    if windows && std.sys.win_is_batch_extension(program) { return .Batch }
-    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program) }
-    if location.path.is_empty() { return .Missing }
-    let separator = if windows { ";" } else { ":" }
-    for entry in location.path.split(separator) {
-        if windows && entry.is_empty() { continue }
-        let file = if entry.is_empty() {
-            std.path.join_in(location.flavor(), location.folder, program)
-        } else {
-            std.path.join_in(location.flavor(), entry, program)
-        }
-        let result = location.candidate(file)
-        if !(result is .Missing) { return result }
-    }
-    .Missing
+    let search = candidates_for(location, executable)
+    next_candidate(mut search)
 }
 
-priv fn detect(location: Location, settings: Settings) -> Detection needs { Executables } {
-    if !settings.enabled { return .Disabled }
-    if settings.executable.is_empty() { return .Unconfigured }
-    location.for_provider(settings).find(settings.executable)
+priv fn provider_candidates(location: Location, settings: Settings) -> Candidates {
+    if !settings.enabled { return Candidates { location: location.clone(), terminal: .Disabled } }
+    if settings.executable.is_empty() { return Candidates { location: location.clone(), terminal: .Unconfigured } }
+    candidates_for(location.for_provider(settings), settings.executable)
 }

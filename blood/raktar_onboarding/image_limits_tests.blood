@@ -6,13 +6,13 @@ priv fn change_field(mut bytes: Vec<u8>, offset: u64, value: u32) {
     for i in 0..4 { bytes[offset + i] = encoded[i] }
 }
 
-priv fn accepts_image(bytes: Vec<u8>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn accepts_image(bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     std.sys.Fs.write("/peer.exe", bytes)?
     windows_candidate("/peer.exe")
 }
 
 test "Windows detection requires the minimum optional header for each PE format" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
         assert accepts_image(image_sample(TestImage {}))?
         assert accepts_image(image_sample(TestImage { magic: 0x020b, optional: 112 }))?
         assert accepts_image(image_sample(TestImage { magic: 0x020b, optional: 240 }))?
@@ -34,7 +34,7 @@ test "Windows detection requires the minimum optional header for each PE format"
 }
 
 test "Windows header size covers the entire section table and fits the file" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
         let sample = image_sample(TestImage { sections: 2 })
         let size_field: u64 = 64 + 24 + 60
         let table_end: u32 = 64 + 24 + 96 + 2 * 40
@@ -52,7 +52,7 @@ test "Windows header size covers the entire section table and fits the file" {
 }
 
 test "Windows checks every raw section including the final batch without wrapping offsets" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
         let sample = image_sample(TestImage { sections: 65 })
         let last: u64 = 64 + 24 + 96 + 64 * 40
         assert accepts_image(sample)?
@@ -73,7 +73,7 @@ test "Windows checks every raw section including the final batch without wrappin
 }
 
 test "Windows rejects images cut after COFF or inside optional headers sections and data" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
         for sample in [TestImage { offset: 120 }, TestImage { offset: 120, magic: 0x020b, optional: 240 }] {
             let full = image_sample(sample)
             assert accepts_image(full)?

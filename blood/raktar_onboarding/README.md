@@ -33,7 +33,13 @@ For sign-in failures, the record names the first safe method or uses a safe meth
 On Windows, detection checks the exact filename in each folder before it tries the extensions in `PATHEXT` in order.
 It ignores extensions that would change the folder or select a file stream.
 It reads the PE headers and section table in small blocks.
-It skips truncated programs and libraries and reports batch files separately.
+It checks the machine type, alignment and file bytes at the entry point.
+It skips incompatible programs, truncated programs and libraries.
+It reports batch files separately.
+
+If a file is missing, inaccessible or in an unsupported format at launch, a PATH search tries the next candidate.
+An explicit path selects only one program.
+After the process starts, a session failure ends the check.
 
 ## Tests
 

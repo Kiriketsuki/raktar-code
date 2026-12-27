@@ -81,27 +81,37 @@ priv fn Onboarding.install(mut monitor: Onboarding, move child: raktar_host.Chil
     if move old is .Some(previous) { cancel_peer(move previous)? }
 }
 
-priv fn Onboarding.launch(mut monitor: Onboarding, program: str) -> Option<Publication>
+priv fn Onboarding.launch(mut monitor: Onboarding) -> Option<Publication>
     needs { Native } fails { std.sys.IoError }
 {
-    let now = raktar_host.now_ns()
-    if monitor.state.reusable(now) && monitor.state.program == program {
-        return .Some(monitor.state.reuse(now))
+    let search = provider_candidates(monitor.location, monitor.state.settings)
+    loop {
+        let program = match next_candidate(mut search) {
+            .Found(file) => file,
+            .Disabled => return .Some(monitor.complete(.Disabled)),
+            .Unconfigured => return .Some(monitor.complete(.Unconfigured)),
+            .Batch => return .Some(monitor.complete(.Batch)),
+            .Missing => return .Some(monitor.complete(.Missing)),
+        }
+        let now = raktar_host.now_ns()
+        if monitor.state.reusable(now) && monitor.state.program == program {
+            return .Some(monitor.state.reuse(now))
+        }
+        let spec = raktar_host.SpawnSpec {
+            program: program.clone(), working_folder: monitor.location.folder.clone(),
+            arguments: monitor.state.settings.arguments.clone(), environment: monitor.state.settings.environment.clone(),
+        }
+        let child = match try start_peer(spec) {
+            .Ok(live) => move live,
+            .Err(.Batch) => return .Some(monitor.complete(.Batch)),
+            .Err(.Missing) => continue,
+            .Err(.Session) => return .Some(monitor.complete(.Attention)),
+        }
+        monitor.exchange = Exchange { probe: Probe.new(now) }
+        monitor.install(move child)?
+        monitor.state.program = program
+        return .None
     }
-    let spec = raktar_host.SpawnSpec {
-        program: program.clone(), working_folder: monitor.location.folder.clone(),
-        arguments: monitor.state.settings.arguments.clone(), environment: monitor.state.settings.environment.clone(),
-    }
-    monitor.exchange = Exchange { probe: Probe.new(now) }
-    let child = match try start_peer(spec) {
-        .Ok(live) => move live,
-        .Err(.Batch) => return .Some(monitor.complete(.Batch)),
-        .Err(.Missing) => return .Some(monitor.complete(.Missing)),
-        .Err(.Session) => return .Some(monitor.complete(.Attention)),
-    }
-    monitor.install(move child)?
-    monitor.state.program = program.clone()
-    .None
 }
 
 priv fn Onboarding.drive(mut monitor: Onboarding, move child: raktar_host.Child) -> Option<Publication>
@@ -132,11 +142,5 @@ pub fn Onboarding.poll(mut monitor: Onboarding) -> Option<Publication>
     if move monitor.child.take() is .Some(child) { return monitor.drive(move child)? }
     let now = raktar_host.now_ns()
     if !monitor.state.due(now) { return .None }
-    match detect(monitor.location, monitor.state.settings) {
-        .Found(program) => monitor.launch(program)?,
-        .Disabled => .Some(monitor.complete(.Disabled)),
-        .Unconfigured => .Some(monitor.complete(.Unconfigured)),
-        .Batch => .Some(monitor.complete(.Batch)),
-        .Missing => .Some(monitor.complete(.Missing)),
-    }
+    monitor.launch()?
 }

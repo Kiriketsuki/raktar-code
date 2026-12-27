@@ -2,12 +2,27 @@ namespace raktar_onboarding
 
 priv const POLL_NS: u64 = 10_000_000
 priv const EXIT_NS: u64 = 100_000_000
+priv const POSIX_ENOEXEC: i32 = 8
 
 @derive(Copy)
 priv enum ProcessFailure { Missing, Batch, Session }
 
+// A test can simulate a loader refusal without asking Windows to start an invalid program.
+priv service PeerCommands {
+    fn prepare(spec: raktar_host.SpawnSpec) -> raktar_host.PreparedSpawn
+        fails { raktar_host.HostError, std.sys.IoError };
+}
+
+priv layer LocalCommands: PeerCommands needs { std.sys.Env } {
+    fn prepare(spec: raktar_host.SpawnSpec) -> raktar_host.PreparedSpawn
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        raktar_host.prepare_spawn(spec)?
+    }
+}
+
 pub bundle Native = {
-    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, LocalFiles,
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, LocalFiles, LocalCommands,
 }
 
 pub struct Exchange {
@@ -33,15 +48,28 @@ priv fn exit_line(id: str, phase: Phase, status: raktar_host.ExitStatus) -> str 
     }
 }
 
+priv fn refused_program(os: std.os.Os, kind: std.sys.IoKind, operation: str) -> bool {
+    if os is .Windows {
+        // The host maps format errors to Invalid and machine mismatches to EIO.
+        if operation != "create process" { return false }
+        if kind is .Invalid | .Denied | .NotFound { return true }
+        return kind is .Other { code } && code == std.os.EIO
+    }
+    if kind is .Denied | .NotFound { return true }
+    kind is .Other { code } && code == POSIX_ENOEXEC
+}
+
 priv fn start_peer(spec: raktar_host.SpawnSpec) -> raktar_host.Child
     needs { Native } fails { ProcessFailure }
 {
     try {
-        raktar_host.spawn(spec)?
+        PeerCommands.prepare(spec)?.spawn()?
     } catch {
         raktar_host.HostError.BatchFileUnsupported => fail ProcessFailure.Batch,
-        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .Denied, .. } =>
-            fail ProcessFailure.Missing,
+        std.sys.IoError { kind, path } => {
+            if refused_program(std.os.target(), kind, path) { fail ProcessFailure.Missing }
+            fail ProcessFailure.Session
+        },
         _ => fail ProcessFailure.Session,
     }
 }

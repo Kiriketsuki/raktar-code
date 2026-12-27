@@ -5,6 +5,10 @@ priv const DOS_MAGIC: u16 = 0x5a4d
 priv const PE_POINTER: u64 = 60
 priv const PE_HEADER_BYTES: u64 = 24
 priv const PE_SIGNATURE: u32 = 0x00004550
+priv const COFF_MACHINE: u64 = 4
+priv const MACHINE_I386: u16 = 0x014c
+priv const MACHINE_AMD64: u16 = 0x8664
+priv const MACHINE_ARM64: u16 = 0xaa64
 priv const COFF_SECTION_COUNT: u64 = 6
 priv const COFF_OPTIONAL_SIZE: u64 = 20
 priv const COFF_CHARACTERISTICS: u64 = 22
@@ -15,36 +19,89 @@ priv const PE32_PLUS_MAGIC: u16 = 0x020b
 priv const PE32_MIN_BYTES: u64 = 96
 priv const PE32_PLUS_MIN_BYTES: u64 = 112
 priv const OPTIONAL_PREFIX_BYTES: u64 = 64
+priv const ENTRY_POINT: u64 = 16
+priv const SECTION_ALIGNMENT: u64 = 32
+priv const FILE_ALIGNMENT: u64 = 36
+priv const MIN_FILE_ALIGNMENT: u32 = 512
+priv const SIZE_OF_IMAGE: u64 = 56
 priv const SIZE_OF_HEADERS: u64 = 60
 priv const SECTION_BYTES: u64 = 40
 priv const SECTION_BLOCK_BYTES: u64 = 64 * SECTION_BYTES
+priv const VIRTUAL_SIZE: u64 = 8
+priv const VIRTUAL_ADDRESS: u64 = 12
 priv const RAW_SIZE: u64 = 16
 priv const RAW_POINTER: u64 = 20
+priv const SECTION_FLAGS: u64 = 36
+priv const IMAGE_SCN_MEM_EXECUTE: u32 = 0x20000000
 
-priv fn raw_data_fits(block: [u8], file_size: u64) -> bool {
+@derive(Copy)
+priv struct ImageLayout {
+    headers: u64,
+    image_size: u64,
+    file_size: u64,
+    entry: u64,
+}
+
+// An emulated process can report its own architecture instead of the host architecture.
+priv fn arm64_windows() -> bool needs { std.sys.Env } {
+    let host = std.sys.Env.var_non_empty("PROCESSOR_ARCHITEW6432") ?? std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? ""
+    let arch = std.text.ascii_upper_str(host)
+    arch == "ARM64" || arch == "AARCH64"
+}
+
+priv fn compatible_machine(machine: u16, arm64: bool) -> bool {
+    machine == MACHINE_AMD64 || machine == MACHINE_I386 || (arm64 && machine == MACHINE_ARM64)
+}
+
+priv fn power_of_two(value: u32) -> bool {
+    value != 0 && (value & (value - 1)) == 0
+}
+
+priv fn valid_alignment(prefix: [u8]) -> bool {
+    let section = std.bytes.load_u32_le(prefix, SECTION_ALIGNMENT)
+    let file = std.bytes.load_u32_le(prefix, FILE_ALIGNMENT)
+    power_of_two(section) && power_of_two(file) && file <= section && (file >= MIN_FILE_ALIGNMENT || file == section)
+}
+
+priv fn valid_block(block: [u8], layout: ImageLayout, mut mapped: bool) -> bool {
     let at: u64 = 0
     while at < block.len {
+        let address = std.bytes.load_u32_le(block, at + VIRTUAL_ADDRESS).to_u64()
+        let extent = std.bytes.load_u32_le(block, at + VIRTUAL_SIZE).to_u64()
         let size = std.bytes.load_u32_le(block, at + RAW_SIZE).to_u64()
-        let start = std.bytes.load_u32_le(block, at + RAW_POINTER).to_u64()
-        if size > 0 && start + size > file_size { return false }
+        let span = std.num.max(extent, size)
+        if span == 0 || address < layout.headers || address + span > layout.image_size { return false }
+        // An uninitialized data section occupies memory without occupying file bytes.
+        if size > 0 {
+            let start = std.bytes.load_u32_le(block, at + RAW_POINTER).to_u64()
+            if start < layout.headers || start + size > layout.file_size { return false }
+            if layout.entry == 0 {
+                let flags = std.bytes.load_u32_le(block, at + SECTION_FLAGS)
+                if (flags & IMAGE_SCN_MEM_EXECUTE) != 0 { mapped = true }
+            } else if layout.entry >= address && layout.entry < address + span {
+                let offset = layout.entry - address
+                if offset < size && start + offset < layout.file_size { mapped = true }
+            }
+        }
         at += SECTION_BYTES
     }
     true
 }
 
-priv fn check_sections(fd: std.os.Fd, start: u64, end: u64, file_size: u64) -> bool
+priv fn check_sections(fd: std.os.Fd, start: u64, end: u64, layout: ImageLayout) -> bool
     needs { std.sys.Fs } fails { std.sys.IoError }
 {
     let block = std.bytes.Bytes.new()
     let at = start
+    let mapped = false
     while at < end {
         let size = std.num.min(SECTION_BLOCK_BYTES, end - at)
         block.clear()
         if std.sys.Fs.read_at(fd, at, size, mut block)? != size { return false }
-        if !raw_data_fits(block.view_of(), file_size) { return false }
+        if !valid_block(block.view_of(), layout, mut mapped) { return false }
         at += size
     }
-    true
+    mapped
 }
 
 priv fn check_optional_header(fd: std.os.Fd, pe: [u8], opt: u64, file_size: u64) -> bool
@@ -61,13 +118,16 @@ priv fn check_optional_header(fd: std.os.Fd, pe: [u8], opt: u64, file_size: u64)
     let magic = std.bytes.load_u16_le(prefix.view_of(), 0)
     if magic != PE32_MAGIC && magic != PE32_PLUS_MAGIC { return false }
     if magic == PE32_PLUS_MAGIC && size < PE32_PLUS_MIN_BYTES { return false }
+    if !valid_alignment(prefix.view_of()) { return false }
     let headers = std.bytes.load_u32_le(prefix.view_of(), SIZE_OF_HEADERS).to_u64()
-    if headers < end || headers > file_size { return false }
-    check_sections(fd, table, end, file_size)?
+    let image_size = std.bytes.load_u32_le(prefix.view_of(), SIZE_OF_IMAGE).to_u64()
+    if headers < end || headers > file_size || image_size <= headers { return false }
+    let entry = std.bytes.load_u32_le(prefix.view_of(), ENTRY_POINT).to_u64()
+    check_sections(fd, table, end, ImageLayout { headers, image_size, file_size, entry })?
 }
 
 // One open file keeps the size and all header reads on the same image.
-priv fn read_windows_image(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_windows_image(path: str, arm64: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close(move fd)?
     let file = std.sys.Fs.stat_fd(fd)?
@@ -80,12 +140,13 @@ priv fn read_windows_image(path: str) -> bool needs { std.sys.Fs } fails { std.s
     let header = std.bytes.Bytes.new()
     if std.sys.Fs.read_at(fd, at, PE_HEADER_BYTES, mut header)? != PE_HEADER_BYTES { return false }
     if std.bytes.load_u32_le(header.view_of(), 0) != PE_SIGNATURE { return false }
+    if !compatible_machine(std.bytes.load_u16_le(header.view_of(), COFF_MACHINE), arm64) { return false }
     let flags = std.bytes.load_u16_le(header.view_of(), COFF_CHARACTERISTICS)
     if (flags & IMAGE_FILE_EXECUTABLE_IMAGE) == 0 || (flags & IMAGE_FILE_DLL) != 0 { return false }
     check_optional_header(fd, header.view_of(), at + PE_HEADER_BYTES, file.len)?
 }
 
-priv fn windows_candidate(path: str) -> bool needs { std.sys.Fs } {
-    let .Ok(valid) = try read_windows_image(path) else { return false }
+priv fn windows_candidate(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Ok(valid) = try read_windows_image(path, arm64_windows()) else { return false }
     valid
 }

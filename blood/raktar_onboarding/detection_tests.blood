@@ -12,6 +12,11 @@ priv layer FixtureFiles(files: Vec<str>): Executables {
     fn available(path: str) -> bool { files.contains(path) }
 }
 
+priv fn detect(location: Location, settings: Settings) -> Detection needs { Executables } {
+    let search = provider_candidates(location, settings)
+    next_candidate(mut search)
+}
+
 test "expand only the three home forms on every host" {
     for os in [std.os.Os.Linux, std.os.Os.MacOs, std.os.Os.Windows] {
         let location = sample_location(os, "")

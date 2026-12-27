@@ -1,0 +1,257 @@
+namespace raktar_onboarding
+
+priv struct PeerFolders {
+    earlier: str,
+    later: str,
+    input: raktar_messages.ProviderConfigInput,
+    location: Location,
+}
+
+priv fn peer_folders(root: str) -> PeerFolders needs { Native } fails { RequestError, std.sys.IoError } {
+    let peer = test_peer(root)?
+    let first = std.path.join(root, "first")
+    let last = std.path.join(root, "last")
+    std.sys.Fs.create_dir(first)?
+    std.sys.Fs.create_dir(last)?
+    let earlier = std.path.join(first, "peer.exe")
+    let later = std.path.join(last, "peer.exe")
+    let windows = std.os.target() is .Windows
+    if windows { std.sys.Fs.write(later, std.sys.Fs.read(peer)?)? }
+    else { std.sys.Fs.symlink(peer, later)? }
+    let separator = if windows { ";" } else { ":" }
+    let input = scenario("peer.exe", "basic")
+    input.variables = [variable("PATH", "$first$separator$last")]
+    let base = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+    PeerFolders { earlier, later, location: base.for_provider(Settings.check(input)?), input }
+}
+
+priv fn missing_program(result: Publication) -> bool {
+    result.record.status == .Error && !result.record.found && (result.record.message ?? "").contains("not available on PATH")
+}
+
+priv fn check_rejected_peer(files: PeerFolders, image: Vec<u8>) needs { Native } fails { RequestError, std.sys.IoError } {
+    std.sys.Fs.write(files.earlier, image)?
+    // Never ask the operating system to start an invalid test image.
+    if windows_candidate(files.earlier) || !(files.location.find(files.earlier) is .Missing) {
+        fail std.sys.io(.Invalid, "accepted invalid image")
+    }
+    if !resolves_to(files.location, "peer.exe", files.later) { fail std.sys.io(.Invalid, "wrong PATH candidate") }
+    let root = files.location.folder.clone()
+    if !missing_program(run_live(root, scenario(files.earlier, "basic"))?) {
+        fail std.sys.io(.Invalid, "explicit image")
+    }
+    let result = run_live(root, files.input)?
+    if !result.record.found || result.record.status != .Ready { fail std.sys.io(.Invalid, "PATH image") }
+}
+
+priv fn console_image(files: PeerFolders) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return std.sys.Fs.read(files.later)? }
+    image_sample(TestImage { offset: 120, magic: 0x020b, optional: 240 })
+}
+
+@timeout(secs: 150)
+test "a console image for another machine cannot hide the native peer on PATH" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let files = peer_folders(dir.path())?
+        let image = console_image(files)?
+        let pe = std.bytes.load_u32_le(image.view_of(), 60).to_u64()
+        let arch = std.sys.Env.var_non_empty("PROCESSOR_ARCHITEW6432") ?? std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? ""
+        if std.text.ascii_upper_str(arch) == "ARM64" {
+            image[pe + 4] = 0xc4
+            image[pe + 5] = 0x01
+        } else {
+            image[pe + 4] = 0x64
+            image[pe + 5] = 0xaa
+        }
+        check_rejected_peer(files, image)?
+    }
+}
+
+@timeout(secs: 150)
+test "zero padding a console header cannot hide the next intact peer on PATH" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let files = peer_folders(dir.path())?
+        let image = console_image(files)?
+        let opt = std.bytes.load_u32_le(image.view_of(), 60).to_u64() + 24
+        let size = std.bytes.load_u32_le(image.view_of(), opt + 60).to_u64()
+        assert size >= 384
+        image.truncate(384)
+        pad_image(mut image, size)
+        check_rejected_peer(files, image)?
+        for offset in [32u64, 36u64, 56u64] { change_field(mut image, opt + offset, 0) }
+        check_rejected_peer(files, image)?
+    }
+}
+
+priv layer VanishedFile(file: str): Executables needs { Executables } {
+    fn available(path: str) -> bool {
+        raktar_paths.same_path_in(std.os.target(), path, file) || Executables.available(path)
+    }
+}
+
+@timeout(secs: 150)
+test "a file lost after detection allows the next PATH candidate to start" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let files = peer_folders(root)?
+        provide { VanishedFile(files.earlier) } {
+            assert resolves_to(files.location, "peer.exe", files.earlier)
+            assert missing_program(run_live(root, scenario(files.earlier, "basic"))?)
+            let result = run_live(root, files.input)?
+            assert result.record.found && result.record.status == .Ready
+        }
+        if !(std.os.target() is .Windows) {
+            std.sys.write_text(files.earlier, "\0\0\0\0")?
+            let fd = std.sys.Fs.open(files.earlier, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.set_file_mode(fd, 0o700)?
+            assert missing_program(run_live(root, scenario(files.earlier, "basic"))?)
+            assert run_live(root, files.input)?.record.status == .Ready
+        }
+    }
+}
+
+priv fn install_earlier_peer(files: PeerFolders) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        std.sys.Fs.write(files.earlier, std.sys.Fs.read(files.later)?)?
+    } else {
+        std.sys.Fs.symlink(files.later, files.earlier)?
+    }
+}
+
+@timeout(secs: 150)
+test "a running peer keeps its protocol and sign in failures without a second launch" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let files = peer_folders(root)?
+        install_earlier_peer(files)?
+        assert resolves_to(files.location, "peer.exe", files.earlier)
+        for name in ["malformed-initialize", "auth-required"] {
+            let log = dir.join("$name.jsonl")?
+            let input = files.input.clone()
+            input.arguments = ["--scenario", name.clone(), "--log", log.clone()]
+            let result = run_live(root, input)?
+            assert result.record.status == .Warning && result.record.found
+            let lines = std.sys.Fs.read_text(log)?.lines()
+            if name == "auth-required" {
+                assert result.record.sign_in_status == .Unauthenticated && lines.len() == 2
+            } else {
+                assert result.record.sign_in_status == .Unknown && lines.len() == 1
+            }
+        }
+    }
+}
+
+priv layer RefusedImage(file: str, error: std.sys.IoError): PeerCommands needs { PeerCommands } {
+    fn prepare(spec: raktar_host.SpawnSpec) -> raktar_host.PreparedSpawn
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        if raktar_paths.same_path_in(std.os.target(), file, spec.program) { fail error.clone() }
+        PeerCommands.prepare(spec)?
+    }
+}
+
+@timeout(secs: 150)
+test "a loader refusal skips an intact PATH image but stops at an explicit file" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let files = peer_folders(root)?
+        install_earlier_peer(files)?
+        assert resolves_to(files.location, "peer.exe", files.earlier)
+        let errors = if std.os.target() is .Windows {
+            [std.sys.win_error_to_io(193, "create process"), std.sys.win_error_to_io(216, "create process")]
+        } else {
+            [std.sys.io(.Other { code: 8 }, "spawn"), std.sys.io(.Denied, "spawn")]
+        }
+        let direct = files.input.clone()
+        direct.executable = files.earlier.clone()
+        let alone = files.input.clone()
+        alone.variables = [variable("PATH", "first")]
+        for error in errors {
+            provide { RefusedImage(files.earlier, error) } {
+                assert missing_program(run_live(root, direct)?)
+                assert missing_program(run_live(root, alone)?)
+                let result = run_live(root, files.input)?
+                assert result.record.status == .Ready && result.record.found
+            }
+        }
+        if std.os.target() is .Windows {
+            let sibling = files.earlier.clone()
+            sibling.push(".bin")
+            std.sys.Fs.write(sibling, std.sys.Fs.read(files.later)?)?
+            provide { RefusedImage(files.earlier, std.sys.win_error_to_io(193, "create process")) } {
+                let input = files.input.clone()
+                input.variables = [variable("PATH", "first"), variable("PATHEXT", ".BIN")]
+                assert run_live(root, input)?.record.status == .Ready
+                input.executable = files.earlier.clone()
+                assert missing_program(run_live(root, input)?)
+            }
+        }
+    }
+}
+
+@timeout(secs: 150)
+test "a process resource failure does not select a different peer" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let files = peer_folders(dir.path())?
+        install_earlier_peer(files)?
+        let error = std.sys.io(.Other { code: std.os.EIO }, "open pipe")
+        provide { RefusedImage(files.earlier, error) } {
+            let result = run_live(dir.path(), files.input)?
+            assert result.record.status == .Warning && result.record.found
+        }
+        assert run_live(dir.path(), files.input)?.record.status == .Ready
+    }
+}
+
+test "the loader reports file errors only at process creation" {
+    for code in [11u32, 191, 192, 193, 216, 5, 2] {
+        let error = std.sys.win_error_to_io(code, "create process")
+        assert refused_program(.Windows, error.kind, error.path)
+        assert !refused_program(.Windows, error.kind, "open pipe")
+    }
+    for code in [8u32, 50] {
+        let error = std.sys.win_error_to_io(code, "create process")
+        assert !refused_program(.Windows, error.kind, error.path)
+    }
+    for os in [std.os.Os.Linux, std.os.Os.MacOs] {
+        assert refused_program(os, .Denied, "spawn")
+        assert refused_program(os, .NotFound, "spawn")
+        assert refused_program(os, .Other { code: 8 }, "spawn")
+        assert !refused_program(os, .Other { code: std.os.EIO }, "spawn")
+    }
+}
+
+test "Windows retries the next extension before leaving the current PATH folder" {
+    let location = sample_location(.Windows, r"C:\first;C:\last")
+    location.extensions = ".BIN;.EXE;.CMD"
+    provide { FixtureFiles([
+        r"C:\first\peer", r"C:\first\peer.bin", r"C:\first\peer.exe",
+        r"C:\last\peer.exe", r"C:\last\peer.cmd",
+    ]) } {
+        let search = candidates_for(location, "peer")
+        assert next_candidate(mut search) == .Found(r"C:\first\peer")
+        assert next_candidate(mut search) == .Found(r"C:\first\peer.bin")
+        assert next_candidate(mut search) == .Found(r"C:\first\peer.exe")
+        assert next_candidate(mut search) == .Found(r"C:\last\peer.exe")
+        assert next_candidate(mut search) is .Batch
+        let direct = candidates_for(location, r"C:\first\peer")
+        assert next_candidate(mut direct) == .Found(r"C:\first\peer")
+        assert next_candidate(mut direct) is .Missing
+        let inferred = candidates_for(location, r"C:\last\peer")
+        assert next_candidate(mut inferred) == .Found(r"C:\last\peer.exe")
+        assert next_candidate(mut inferred) is .Missing
+    }
+}

@@ -1,0 +1,131 @@
+namespace raktar_onboarding
+
+priv const SAMPLE_OPTIONAL: u64 = 64 + 24
+priv const SAMPLE_TABLE: u64 = SAMPLE_OPTIONAL + 96
+
+test "Windows accepts only native or supported emulated console machines" {
+    for arm64 in [false, true] {
+        assert compatible_machine(0x8664, arm64)
+        assert compatible_machine(0x014c, arm64)
+        assert compatible_machine(0xaa64, arm64) == arm64
+        for other in [0u16, 0x01c4u16, 0x0200u16, 0xffffu16] {
+            assert !compatible_machine(other, arm64)
+        }
+    }
+}
+
+test "Windows rejects unsupported machine types in otherwise complete images" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage { magic: 0x020b, optional: 240 })
+        assert accepts_image(image)?
+        for machine in [0u16, 0x01c4u16, 0x0200u16, 0xffffu16] {
+            image[68] = (machine & 0xff).to_u8()
+            image[69] = (machine >> 8).to_u8()
+            assert !accepts_image(image)?
+        }
+    }
+}
+
+test "Windows requires compatible section and file alignments" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let sample = image_sample(TestImage {})
+        for section in [0u32, 511u32, 3072u32] {
+            change_field(mut sample, SAMPLE_OPTIONAL + 32, section)
+            assert !accepts_image(sample)?
+        }
+        change_field(mut sample, SAMPLE_OPTIONAL + 32, 4096)
+        for file in [0u32, 256u32, 513u32, 8192u32] {
+            change_field(mut sample, SAMPLE_OPTIONAL + 36, file)
+            assert !accepts_image(sample)?
+        }
+        change_field(mut sample, SAMPLE_OPTIONAL + 32, 256)
+        change_field(mut sample, SAMPLE_OPTIONAL + 36, 256)
+        assert accepts_image(sample)?
+    }
+}
+
+test "Windows requires an image larger than its headers and a populated section table" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        for size in [0u32, 511u32, 512u32] {
+            let image = image_sample(TestImage {})
+            change_field(mut image, SAMPLE_OPTIONAL + 56, size)
+            assert !accepts_image(image)?
+        }
+        for count in [1u16, 2u16, 65u16] {
+            let image = image_sample(TestImage { sections: count })
+            let last = SAMPLE_TABLE + (count.to_u64() - 1) * 40
+            for i in last..last + 40 { image[i] = 0 }
+            assert !accepts_image(image)?
+        }
+    }
+}
+
+test "Windows accepts uninitialized data alongside mapped code but rejects a data only entry" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage { sections: 2 })
+        let second = SAMPLE_TABLE + 40
+        for i in 0..8 { image[second + i] = ".bss\0\0\0\0".byte(i) }
+        change_field(mut image, second + 16, 0)
+        change_field(mut image, second + 20, 0)
+        change_field(mut image, second + 36, 0xc0000080)
+        change_field(mut image, SAMPLE_OPTIONAL + 16, 4096)
+        assert accepts_image(image)?
+        change_field(mut image, SAMPLE_OPTIONAL + 16, 8192)
+        assert !accepts_image(image)?
+    }
+}
+
+test "Windows requires raw bytes at an entry point even when its virtual section extends farther" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage {})
+        change_field(mut image, SAMPLE_TABLE + 8, 1024)
+        for entry in [4096u32, 4607u32] {
+            change_field(mut image, SAMPLE_OPTIONAL + 16, entry)
+            assert accepts_image(image)?
+        }
+        for entry in [1u32, 4095u32, 4608u32, 4800u32, 5120u32, 0xffffffffu32] {
+            change_field(mut image, SAMPLE_OPTIONAL + 16, entry)
+            assert !accepts_image(image)?
+        }
+        change_field(mut image, SAMPLE_TABLE + 8, 0)
+        change_field(mut image, SAMPLE_OPTIONAL + 16, 4607)
+        assert accepts_image(image)?
+    }
+}
+
+test "Windows can find the mapped entry point after a section block boundary" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage { sections: 65 })
+        change_field(mut image, SAMPLE_OPTIONAL + 16, 65 * 4096)
+        assert accepts_image(image)?
+        change_field(mut image, SAMPLE_TABLE + 64 * 40 + 16, 0)
+        assert !accepts_image(image)?
+    }
+}
+
+test "Windows requires executable raw bytes when the entry point is zero" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage {})
+        assert accepts_image(image)?
+        change_field(mut image, SAMPLE_TABLE + 36, 0x40000040)
+        assert !accepts_image(image)?
+        change_field(mut image, SAMPLE_TABLE + 36, 0x60000020)
+        change_field(mut image, SAMPLE_TABLE + 16, 0)
+        assert !accepts_image(image)?
+    }
+}
+
+test "Windows excludes raw data inside the headers and sections outside the image" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let image = image_sample(TestImage {})
+        for pointer in [0u32, 511u32] {
+            change_field(mut image, SAMPLE_TABLE + 20, pointer)
+            assert !accepts_image(image)?
+        }
+        change_field(mut image, SAMPLE_TABLE + 20, 512)
+        for address in [0u32, 511u32, 8192u32, 0xfffffff0u32] {
+            change_field(mut image, SAMPLE_TABLE + 12, address)
+            assert !accepts_image(image)?
+        }
+    }
+}

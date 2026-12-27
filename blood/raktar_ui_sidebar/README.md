@@ -20,7 +20,7 @@ It needs no capabilities for product code or tests.
    Include each held catalog.
    Call `refresh` on changes and clock ticks.
    Refresh on entry to a draft before the first edit to preserve its opening preview.
-   Keep the draft in the source when its environment is off.
+   When an environment is off, keep its drafts in the source.
    The opening preview stays fixed until the route changes.
 
 ## Draw and handle input
@@ -39,7 +39,8 @@ Pass a function that wraps `SidebarEvent` in the window message and draw the mai
    Send an `Input` to the scene. Pass an `Event` through the window update function as in step 1.
    Repeat steps 2 and 3 until `next_step` returns `None`.
    This reveals the rename field before it receives focus.
-   If the window hides the field, the sidebar submits the edit once.
+   During a rename, Home and End move the caret. Page Up and Page Down scroll the list.
+   If the window or the list hides the field, the sidebar submits the edit once.
    Escape or loss of edit access cancels the edit.
 4. Call `advance_hints` with elapsed milliseconds.
    Invalidate the scene when it returns true.

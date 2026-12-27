@@ -11,7 +11,7 @@ pub struct Projection {
 }
 
 pub struct ThreadPage {
-    priv boundary: Option<RowKey> = .None
+    priv boundary: Option<Boundary> = .None
     priv deferred: Vec<raktar_messages.ActivityItemRecord> = []
     pub cursor: raktar_wire.Cursor
     pub projection: Projection
@@ -88,26 +88,17 @@ priv fn apply_text(mut page: ThreadPage, target: raktar_wire.TextTargetKind, id:
     if append_delta(mut page.deferred, target, id, offset, text, finished, updated) { .Applied } else { .Mismatch }
 }
 
-priv fn update_item(mut rows: Vec<raktar_messages.ActivityItemRecord>, item: raktar_messages.ActivityItemRecord) {
-    for i in 0..rows.len() {
-        if rows[i].item_id == item.item_id {
-            let changed = rows[i].ordinal != item.ordinal
-            rows[i] = item.clone()
-            if changed { rows.sort_by { a, b => item_order(a, b) } }
-            return
-        }
-    }
-    rows.push(item.clone())
-    if rows.len() > 1 && item_order(rows[rows.len() - 2], item) is .Greater {
-        rows.sort_by { a, b => item_order(a, b) }
-    }
-}
-
 priv fn update_run(mut held: Projection, row: raktar_messages.RunRecord) fails { Failure } {
     if row.thread_id != held.thread.thread_id { fail .Mismatch }
     for i in 0..held.runs.len() {
         if held.runs[i].run_id == row.run_id {
+            let changed = held.runs[i].ordinal != row.ordinal
             held.runs[i] = row.clone()
+            if changed {
+                let order = run_order(held.runs)
+                group_rows(mut held.items, order)
+                group_rows(mut held.plans, order)
+            }
             return
         }
     }
@@ -265,7 +256,7 @@ priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failur
     let update = record<ThreadUpdate>(text)?
     if update.cursor.sequence <= page.cursor.sequence { return .Ignored }
     if update.event.is_empty() == update.text_chunk.is_empty() { fail .InvalidReply }
-    remember_boundary(mut page)
+    remember_boundary(mut page)?
     let changed = if !update.event.is_empty() {
         match try raktar_messages.decode_event(update.event) {
             .Ok(event) => {

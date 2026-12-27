@@ -23,7 +23,7 @@ priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
         },
         .Start => {
             let token = decode_token(payload, false, now.seconds)?
-            set_token(mut client, move token)
+            set_token(mut client, move token)?
             request_pass(mut client, now)?
         },
         .Pass => {
@@ -68,6 +68,9 @@ priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) {
                 if job.request.name == CREATE_NAME {
                     client.resend.push(move next)
                     stop_attempt(mut client, .Break, now)
+                } else if client.session.is_none() && denied_token(client).is_none() {
+                    // Keep the current deadline until Own session confirms the new scopes.
+                    client.resend.push(move next)
                 } else {
                     queue_job(mut client, move next, now)
                 }

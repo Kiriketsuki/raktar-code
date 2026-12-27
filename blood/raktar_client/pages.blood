@@ -28,22 +28,12 @@ priv struct WireHistory {
     has_older_items: bool
 }
 
-priv struct RowKey { ordinal: u64, id: str }
-priv struct RowRange { first: Option<RowKey> = .None, last: Option<RowKey> = .None, count: u64 = 0 }
-
-priv fn row_key(row: raktar_messages.ActivityItemRecord) -> RowKey {
-    RowKey { ordinal: row.ordinal, id: row.item_id.clone() }
-}
-
-priv fn precedes(a: RowKey, b: RowKey) -> bool {
-    a.ordinal < b.ordinal || (a.ordinal == b.ordinal && std.text.cmp(a.id, b.id) is .Less)
-}
-
 @derive(std.Json)
 priv struct ActivityHeader {
     item_id: str
     thread_id: str
     ordinal: u64
+    run_id: Option<str> = .None
     @std.Json(rename: "type")
     kind: str
 }
@@ -56,38 +46,32 @@ priv fn check_unknown(row: ActivityHeader, thread: str) fails { Failure } {
 
 priv fn decode_row(bytes: [u8], thread: str, mut rows: Vec<raktar_messages.ActivityItemRecord>) -> RowKey fails { Failure } {
     if (try std.json.decode_bytes<raktar_messages.ActivityItemRecord>(bytes)) is .Ok(row) {
-        if !thread.is_empty() && row.thread_id != thread { fail .InvalidReply }
+        validate_item(row, thread)?
         let key = row_key(row)
         rows.push(row.clone())
         return key
     }
     let .Ok(header) = try std.json.decode_bytes<ActivityHeader>(bytes) else { fail .InvalidReply }
     check_unknown(header, if thread.is_empty() { header.thread_id } else { thread })?
-    RowKey { ordinal: header.ordinal, id: header.item_id }
+    RowKey { ordinal: header.ordinal, id: header.item_id, run_id: header.run_id }
 }
 
 priv fn read_rows(text: str, thread: str, limit: u64, bytes: u64, mut rows: Vec<raktar_messages.ActivityItemRecord>)
-    -> RowRange fails { Failure } {
+    -> Vec<RowKey> fails { Failure } {
     let input = std.json.Pull.with_surrogates(text, .Reject)
     if (try input.enter_array()).is_err() { fail .InvalidReply }
-    let range = RowRange {}
-    let seen = Set.new<str>()
+    let keys: Vec<RowKey> = []
     let used = 0u64
     loop {
         let .Ok(next) = try input.next_elem_kind() else { fail .InvalidReply }
         if next.is_none() { break }
         let .Ok(raw) = try input.read_raw() else { fail .InvalidReply }
-        range.count += 1
         used += raw.len
-        if range.count > limit || (range.count > 1 && used > bytes) { fail .TooLarge }
-        let key = decode_row(raw, thread, mut rows)?
-        if !seen.insert(key.id.clone()) { fail .InvalidReply }
-        if range.last is .Some(prior) && !precedes(prior, key) { fail .InvalidReply }
-        if range.first.is_none() { range.first = .Some(key.clone()) }
-        range.last = .Some(key)
+        if keys.len() >= limit || (!keys.is_empty() && used > bytes) { fail .TooLarge }
+        keys.push(decode_row(raw, thread, mut rows)?)
     }
     if !input.at_end() { fail .InvalidReply }
-    range
+    keys
 }
 
 priv fn run_counts(items: [raktar_messages.ActivityItemRecord], runs: [raktar_messages.RunRecord]) -> (u64, u64) {
@@ -124,17 +108,18 @@ priv fn snapshot_view(move data: WireThread<WireProjection>) -> ThreadPage fails
     let items: Vec<raktar_messages.ActivityItemRecord> = []
     let id = raw.thread.thread_id
     let range = read_rows(raw.items, id, raktar_wire.FIRST_PAGE_MAX_ITEMS, raktar_wire.FIRST_PAGE_MAX_BYTES, mut items)?
-    validate_items(items, id)?
-    validate_items(raw.plans, id)?
+    let order = run_order(raw.runs)
+    let boundary = checked_boundary(range, order)?
+    validate_items(raw.plans, id, order)?
     validate_older(older_page_token, has_older_items)?
     for run in raw.runs { if run.thread_id != id { fail .Mismatch } }
     for request in raw.requests { if request.thread_id != id { fail .Mismatch } }
     let projection = Projection {
         thread: raw.thread, items, plans: raw.plans, runs: raw.runs, requests: raw.requests, attempts: raw.attempts,
     }
-    snapshot_limits(projection, range.count)?
+    snapshot_limits(projection, range.len())?
     ThreadPage {
-        cursor, projection, older_page_token, has_older_items, boundary: range.first,
+        cursor, projection, older_page_token, has_older_items, boundary: .Some(boundary),
     }
 }
 
@@ -142,8 +127,8 @@ priv fn history_view(move data: WireHistory, id: str) -> HistoryPage fails { Fai
     let items: Vec<raktar_messages.ActivityItemRecord> = []
     let range = read_rows(data.items, id, raktar_wire.HISTORY_PAGE_MAX_ITEMS, raktar_wire.HISTORY_PAGE_MAX_BYTES, mut items)?
     validate_older(data.next_cursor, data.has_older_items)?
-    if data.has_older_items && range.count == 0 { fail .InvalidReply }
-    if !id.is_empty() { validate_items(items, id)? }
+    if data.has_older_items && range.is_empty() { fail .InvalidReply }
+    let _ = checked_boundary(range, page_order(range))?
     HistoryPage { items, next_cursor: data.next_cursor, has_older_items: data.has_older_items, range }
 }
 

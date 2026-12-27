@@ -171,12 +171,20 @@ priv fn subscription_error(mut book: Streams, i: u64, text: str, now: u64) -> Si
     let topic = book.feeds[i].topic.clone()
     let detail = error.details.reason ?? ""
     close_feed(mut book.feeds[i])
-    if topic is .Access && reason == .MissingScope { book.access = .None }
     book.feeds[i].state.reason = .Some(reason)
     if reason is .Version { fail reason }
     if reason is .MissingScope | .Rejected | .Revoked | .Expired | .ClockDifference {
         book.feeds[i].state.phase = .Failed
-        if topic is .Environment || error.details.required_scope is .Some(.StateRead) { fail reason }
+        if topic is .Environment || error.details.required_scope is .Some(.StateRead) {
+            suspend_grants(mut book)?
+            fail reason
+        }
+        if topic is .Access {
+            book.access = .None
+            if book.granted is .Some(scopes) {
+                book.granted = .Some([scope for scope in scopes if scope != .SessionsRead])
+            }
+        }
     } else if detail == raktar_wire.UNKNOWN_THREAD && topic is .Thread(id) {
         if page_index(book, id) is .Some(p) { remove_at(mut book.pages, p) }
         book.feeds[i].state.phase = .Deleted

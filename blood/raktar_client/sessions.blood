@@ -42,12 +42,12 @@ priv fn request_renewal(mut client: Supervisor, now: Time) fails { Failure } {
     on_active(mut client, .Renew, post(RENEW_PATH, body, REMOTE_MS)?, now)
 }
 
-priv fn set_token(mut client: Supervisor, move token: Token) {
+priv fn set_token(mut client: Supervisor, move token: Token) fails { Failure } {
     client.token = .Some(token)
     client.token_version += 1
     client.renew_at = .None
     client.session = .None
-    client.streams.granted = .None
+    suspend_grants(mut client.streams)?
     client.own_timeout = OWN_MS
     let jobs = move client.jobs
     client.jobs = []
@@ -67,7 +67,7 @@ priv fn renew_token(mut client: Supervisor, payload: str, now: Time)
     active.token.expires_at = .Some(token.expires)
     client.active = .Some(active)
     client.entry = .Some(entry)
-    set_token(mut client, move token)
+    set_token(mut client, move token)?
     if client.stage == .Online {
         request_own(mut client, now)?
         return
@@ -98,7 +98,17 @@ priv fn replay_calls(mut client: Supervisor, jobs: [Job], now: Time) {
 }
 
 priv fn accept_own(mut client: Supervisor, payload: str, now: Time) fails { Failure } {
-    let session = own_session(payload)?
+    let session = match try own_session(payload) {
+        .Ok(value) => value,
+        .Err(reason) => {
+            client.session = .None
+            suspend_grants(mut client.streams)?
+            fail reason
+        },
+    }
+    if client.session is .Some(previous) && previous.access_session_id != session.access_session_id {
+        suspend_grants(mut client.streams)?
+    }
     grant_streams(mut client.streams, session.scopes, now.ms)?
     client.session = .Some(session)
     client.own_timeout = OWN_MS
@@ -144,6 +154,12 @@ priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
         } else if error.status != 0 {
             let digest = raktar_crypto.sha256_hex(token.value)
             client.denied.push(Denied { digest, reason })
+            if reason == .Revoked {
+                client.session = .None
+                if (try suspend_grants(mut client.streams)) is .Err(problem) {
+                    return failed_route(mut client, problem, now)
+                }
+            }
         } else {
             client.renew_at = .Some(now.ms + RENEW_RETRY_MS)
         }

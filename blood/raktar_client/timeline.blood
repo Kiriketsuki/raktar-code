@@ -1,0 +1,124 @@
+namespace raktar_client
+
+priv struct RowKey {
+    ordinal: u64
+    id: str
+    run_id: Option<str>
+}
+
+// A page can start inside a run. Only rows in the same sequence have comparable positions.
+priv struct Boundary {
+    grouped: Option<RowKey> = .None
+    standalone: Option<RowKey> = .None
+    earliest: Option<RowKey> = .None
+}
+
+priv fn row_key(row: raktar_messages.ActivityItemRecord) -> RowKey {
+    RowKey { ordinal: row.ordinal, id: row.item_id.clone(), run_id: row.run_id.clone() }
+}
+
+priv fn run_order(runs: [raktar_messages.RunRecord]) -> Map<str, u64> {
+    let order = Map.new<str, u64>()
+    for run in runs { order.insert(run.run_id.clone(), run.ordinal) }
+    order
+}
+
+// History has no run records. Check the group boundaries now and the actual run order on prepend.
+priv fn page_order(keys: [RowKey]) -> Map<str, u64> {
+    let order = Map.new<str, u64>()
+    for i in 0..keys.len {
+        if keys[i].run_id is .Some(id) && order.lookup(id).is_none() { order.insert(id.clone(), i) }
+    }
+    order
+}
+
+priv fn position(a: u64, left: str, b: u64, right: str) -> Ordering {
+    if a == b { std.text.cmp(left, right) } else { a.cmp(b) }
+}
+
+priv fn item_order(a: raktar_messages.ActivityItemRecord, b: raktar_messages.ActivityItemRecord) -> Ordering {
+    position(a.ordinal, a.item_id, b.ordinal, b.item_id)
+}
+
+priv fn group_order(a: str, b: str, order: Map<str, u64>) -> Ordering {
+    position(order.lookup(a) ?? 0, a, order.lookup(b) ?? 0, b)
+}
+
+priv fn precedes(a: RowKey, b: RowKey, order: Map<str, u64>) -> bool {
+    if a.run_id is .Some(left) && b.run_id is .Some(right) && left != right {
+        return group_order(left, right, order) is .Less
+    }
+    position(a.ordinal, a.id, b.ordinal, b.id) is .Less
+}
+
+priv fn advance_edge(mut edge: Boundary, key: RowKey, order: Map<str, u64>) -> bool {
+    if key.run_id.is_some() {
+        if edge.grouped is .Some(next) && !precedes(key, next, order) { return false }
+        edge.grouped = .Some(key.clone())
+    } else {
+        if edge.standalone is .Some(next) && !precedes(key, next, order) { return false }
+        edge.standalone = .Some(key.clone())
+    }
+    true
+}
+
+priv fn checked_boundary(keys: [RowKey], order: Map<str, u64>, next: Boundary = Boundary {})
+    -> Boundary fails { Failure } {
+    let edge = next.clone()
+    let seen = Set.new<str>()
+    let i = keys.len
+    while i > 0 {
+        i -= 1
+        let key = keys[i]
+        if !seen.insert(key.id.clone()) { fail .InvalidReply }
+        if key.run_id is .Some(id) && order.lookup(id).is_none() { fail .InvalidReply }
+        if !advance_edge(mut edge, key, order) { fail .InvalidReply }
+        if edge.earliest is .Some(first) && !(position(key.ordinal, key.id, first.ordinal, first.id) is .Less) {
+            continue
+        }
+        edge.earliest = .Some(key.clone())
+    }
+    edge
+}
+
+// Only run rows change slots. Swap the rows in place to avoid copies of message text.
+priv fn group_rows(mut rows: Vec<raktar_messages.ActivityItemRecord>, order: Map<str, u64>) {
+    let slots = [i for i in 0..rows.len() if rows[i].run_id.is_some()]
+    let sources = slots.clone()
+    sources.sort_by { a, b =>
+        let left = rows[a].run_id ?? ""
+        let right = rows[b].run_id ?? ""
+        if left == right { item_order(rows[a], rows[b]) } else { group_order(left, right, order) }
+    }
+    let target = [i for i in 0..rows.len()]
+    for i in 0..slots.len() { target[sources[i]] = slots[i] }
+    for i in slots {
+        while target[i] != i {
+            let to = target[i]
+            rows.swap(i, to)
+            target.swap(i, to)
+        }
+    }
+}
+
+priv fn order_rows(mut rows: Vec<raktar_messages.ActivityItemRecord>, order: Map<str, u64>) {
+    rows.sort_by { a, b => item_order(a, b) }
+    if !order.is_empty() { group_rows(mut rows, order) }
+}
+
+priv fn update_item(mut rows: Vec<raktar_messages.ActivityItemRecord>, item: raktar_messages.ActivityItemRecord,
+    runs: [raktar_messages.RunRecord]) {
+    let earlier = false
+    for i in 0..rows.len() {
+        if rows[i].item_id == item.item_id {
+            let moved = rows[i].ordinal != item.ordinal || rows[i].run_id != item.run_id
+            rows[i] = item.clone()
+            if moved { order_rows(mut rows, run_order(runs)) }
+            return
+        }
+        if item_order(rows[i], item) is .Greater { earlier = true }
+    }
+    rows.push(item.clone())
+    if earlier { order_rows(mut rows, run_order(runs)) }
+    else if item.run_id.is_some() { group_rows(mut rows, run_order(runs)) }
+}

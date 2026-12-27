@@ -168,15 +168,26 @@ priv fn socket_started(mut book: Streams, expected: str, now: u64) fails { Failu
     subscribe(mut book, env, now)?
 }
 
+priv fn clear_access(mut book: Streams) fails { Failure } {
+    // The previous session can still have a snapshot in flight.
+    book.access = .None
+    if feed_index(book, .Access) is .Some(i) { unsubscribe(mut book, i)? }
+}
+
+priv fn suspend_grants(mut book: Streams) fails { Failure } {
+    book.granted = .None
+    clear_access(mut book)?
+}
+
 priv fn grant_streams(mut book: Streams, scopes: [raktar_wire.Scope], now: u64) fails { Failure } {
-    let state = raktar_wire.has_scope(scopes, .StateRead)
-    let access = raktar_wire.has_scope(scopes, .SessionsRead)
-    if !state || !access { book.access = .None }
-    if !state { fail .MissingScope }
+    if !raktar_wire.has_scope(scopes, .StateRead) {
+        suspend_grants(mut book)?
+        fail .MissingScope
+    }
+    if !raktar_wire.has_scope(scopes, .SessionsRead) { clear_access(mut book)? }
     book.granted = .Some([scope for scope in scopes])
     for i in 0..book.feeds.len() {
         if book.feeds[i].readers == 0 || book.feeds[i].state.phase == .Deleted { continue }
-        if book.feeds[i].topic is .Access && !access { unsubscribe(mut book, i)? }
         if book.feeds[i].state.phase != .Retrying { subscribe(mut book, i, now)? }
     }
 }
@@ -185,6 +196,7 @@ priv fn disconnected(mut book: Streams) {
     book.expected = ""
     book.verified = false
     book.granted = .None
+    book.access = .None
     book.outbox = []
     for feed in mut book.feeds { close_feed(mut feed) }
 }

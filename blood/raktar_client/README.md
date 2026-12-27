@@ -58,7 +58,8 @@ Call `take(ticket)` to collect the outcome once. A missing outcome means the req
 Send message and Create thread can repeat twice after a connection breaks.
 Both keep the original command ID. Send message has a 60 second limit per try.
 A pending send can expire during reconnection. Create thread has no separate time limit.
-Pending commands can resume after a local restart or route change only after the client checks the same identity and the new scopes.
+After a local restart or route change, the client checks the environment identity and the new scopes.
+Pending commands resume only if these checks pass.
 A socket close cancels other commands and interrupts their HTTP waits. A late reply cannot complete a new ticket.
 
 ## Wire choices

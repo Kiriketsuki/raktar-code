@@ -20,18 +20,10 @@ priv bundle StopNeeds = {
     std.sys.Env, std.sys.Clock, std.sys.Threads, std.sys.Process, std.sys.Random, raktar_values.Storage, Interrupt,
 }
 
-// Exit inside the file operation so no cleanup handler can run.
-priv layer StopWrite(partial: bool): std.sys.Fs needs { std.sys.Fs, Interrupt } {
+// Exit before the file writer can remove its partial sibling.
+priv layer PartialWrite: std.sys.Fs needs { std.sys.Fs, Interrupt } {
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
-        if partial {
-            std.sys.Fs.write_all(fd, bytes[0..PIECE])?
-            Interrupt.stop()
-        }
-        std.sys.Fs.write_all(fd, bytes)?
-    }
-
-    fn rename(from: str, to: str) fails { std.sys.IoError } {
-        std.sys.Fs.rename(from, to)?
+        std.sys.Fs.write_all(fd, bytes[0..PIECE])?
         Interrupt.stop()
     }
     ..
@@ -42,10 +34,9 @@ priv fn sample(seed: str, phase: str) -> str {
 }
 
 priv fn stop_before_cleanup(mut writer: Engine) needs { raktar_values.Storage, std.sys.Process }
-    fails { EngineError, raktar_values.ValueError } {
-    let prior = active_keys(writer.state)?
-    let plan = raktar_values.prepare_save(writer.root, prior, [])?
+    fails { EngineError } {
     let empty = raktar_messages.ProviderConfigInput { provider_id: "local", variables: [] }
+    let plan = prepare_provider(writer, empty)?
     let remove = raktar_store.Command {
         command_id: "change", command_name: "save_provider_config", target_kind: "environment",
         target: "home", accepted_at: 3,
@@ -55,7 +46,7 @@ priv fn stop_before_cleanup(mut writer: Engine) needs { raktar_values.Storage, s
 }
 
 priv fn stop_child(root: str, seed_: str, point: StopAt)
-    needs { StopNeeds } fails { EngineError, raktar_values.ValueError } {
+    needs { StopNeeds } fails { EngineError } {
     let log = Trace {}
     let writer = open(boot(root), mut log)?
     defer writer.close(mut log)?
@@ -68,10 +59,17 @@ priv fn stop_child(root: str, seed_: str, point: StopAt)
         let kept = raktar_messages.VariableInput { name: "KEY", sensitive: true, redacted: true }
         entries = [kept, variable("SECOND", next)]
     }
-    provide { StopWrite(point == .Partial) } {
-        let _ = writer.command(config("change", entries), facts(3), mut log)?
+    if point == .Partial {
+        provide { PartialWrite } {
+            let _ = writer.command(config("change", entries), facts(3), mut log)?
+        }
+        fail EngineError.InvalidRecord
     }
-    fail EngineError.InvalidRecord
+    // Unix and Windows use different rename operations. Both finish the replacement before preparation returns.
+    let input = raktar_messages.ProviderConfigInput { provider_id: "local", variables: entries.clone() }
+    let plan = prepare_provider(writer, input)?
+    assert plan.active_keys().len() == entries.len()
+    std.sys.Process.exit(STOP_CODE)
 }
 
 priv fn stop_process(root: str, seed_: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
@@ -106,7 +104,7 @@ priv fn check_restart(root: str, seed_: str, point: StopAt)
     let original = raktar_values.value_key("local", "KEY")?
     if point == .Partial { assert holds_bytes(root, next[0..PIECE])? }
     if point == .Remove { assert raktar_values.read_value(root, original) is .Present(_) }
-    if point == .Add { assert holds_bytes(root, next)? }
+    if point == .Add || point == .Replace { assert holds_bytes(root, next)? }
     let _ = {
         let log = Trace {}
         let writer = open(boot(root, 4), mut log)?

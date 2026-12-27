@@ -88,15 +88,20 @@ priv fn write_settings(
     (decision, saved)
 }
 
+priv fn prepare_provider(engine: Engine, input: raktar_messages.ProviderConfigInput)
+    -> raktar_values.SavePlan needs { raktar_values.Storage } fails { EngineError } {
+    let prior = active_keys(engine.state)?
+    let variables = proposed(engine.state, input)?
+    try { raktar_values.prepare_save(engine.root, prior, variables)? } catch {
+        e => fail EngineError.Values(e),
+    }
+}
+
 priv fn save_provider<O: ?Discard + Observer>(
     mut engine: Engine, cmd: raktar_store.Command, input: raktar_messages.ProviderConfigInput,
     facts_: raktar_core.DecisionFacts, mut observer: O,
 ) -> Outcome needs { raktar_values.Storage } fails { EngineError } {
-    let prior = active_keys(engine.state)?
-    let variables = proposed(engine.state, input)?
-    let plan = try { raktar_values.prepare_save(engine.root, prior, variables)? } catch {
-        e => fail EngineError.Values(e),
-    }
+    let plan = prepare_provider(engine, input)?
     let result = try write_settings(mut engine, cmd, input, facts_, plan.active_keys())
     match move result {
         .Err(error) => {

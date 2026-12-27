@@ -21,11 +21,19 @@ pub struct Publication {
     pub log: Option<str> = .None,
 }
 
+// Keep one snapshot for all callers that waited when the provider stopped.
+priv struct DisabledReplies {
+    record: raktar_messages.ProviderCheckResult,
+    tickets: Vec<u64>,
+    sent: u64 = 0,
+}
+
 pub struct State {
     settings: Settings,
     record: raktar_messages.ProviderCheckResult,
     active: Flight = Flight { kind: .Startup },
     queue: Vec<Flight> = [],
+    replies: Vec<DisabledReplies> = [],
     next_ticket: u64 = 1,
     period: u64 = PERIOD_NS,
     next_periodic: u64 = 0,
@@ -46,6 +54,29 @@ pub fn State.snapshot(state: State, scopes: [str]) -> raktar_messages.ProviderCh
     state.record.clone()
 }
 
+priv fn State.settle(mut state: State, ticket: u64, record: raktar_messages.ProviderCheckResult) {
+    let count = state.replies.len()
+    if count > 0 && state.replies[count - 1].record == record {
+        state.replies[count - 1].tickets.push(ticket)
+    } else {
+        state.replies.push(DisabledReplies { record: record.clone(), tickets: [ticket] })
+    }
+}
+
+pub fn State.take_completed(mut state: State) -> Option<Publication> {
+    if state.replies.is_empty() { return .None }
+    let index = state.replies[0].sent
+    let ticket = state.replies[0].tickets[index]
+    let record = if index + 1 == state.replies[0].tickets.len() {
+        let batch = state.replies.remove(0) ?? { return .None }
+        batch.record
+    } else {
+        state.replies[0].sent += 1
+        state.replies[0].record.clone()
+    }
+    .Some(Publication { ticket, record, changed: false })
+}
+
 pub fn State.request(mut state: State, scopes: [str], target: Option<str>) -> u64 fails { RequestError } {
     validate_request(scopes, target, state.settings.id)?
     if target.is_none() {
@@ -56,6 +87,11 @@ pub fn State.request(mut state: State, scopes: [str], target: Option<str>) -> u6
     }
     let ticket = state.next_ticket
     state.next_ticket += 1
+    if !state.settings.enabled {
+        let record = report(state.settings, state.record, .Disabled, state.record.checked_at)
+        state.settle(ticket, record)
+        return ticket
+    }
     let flight = Flight { kind: if target.is_none() { .Untargeted } else { .Targeted }, ticket }
     if state.active.kind == .Idle { state.active = flight }
     else { state.queue.push(flight) }
@@ -133,6 +169,8 @@ pub fn State.configure(mut state: State, settings: Settings, now: i64) -> Public
     state.invalidate()
     if !settings.enabled {
         let record = report(settings, state.record, .Disabled, state.record.checked_at)
+        let waiting = std.mem.replace(mut state.queue, [])
+        for pending in waiting { state.settle(pending.ticket, record) }
         return state.publish(move record)
     }
     if state.active.ticket == AUTOMATIC { state.active = Flight { kind: .Settings } }

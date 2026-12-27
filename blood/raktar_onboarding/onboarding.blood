@@ -128,6 +128,7 @@ priv fn Onboarding.drive(mut monitor: Onboarding, move child: raktar_host.Child)
 pub fn Onboarding.poll(mut monitor: Onboarding) -> Option<Publication>
     needs { Native } fails { std.sys.IoError }
 {
+    if monitor.state.take_completed() is .Some(reply) { return .Some(reply) }
     if move monitor.child.take() is .Some(child) { return monitor.drive(move child)? }
     let now = raktar_host.now_ns()
     if !monitor.state.due(now) { return .None }

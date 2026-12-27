@@ -2,8 +2,6 @@ namespace raktar_onboarding
 
 priv const DEFAULT_EXTENSIONS: str = ".COM;.EXE;.BAT;.CMD"
 priv const EXECUTE_BITS: u16 = 0o111
-priv const SCS_32BIT_BINARY: u32 = 0
-priv const SCS_64BIT_BINARY: u32 = 6
 
 @derive(Eq)
 priv enum Detection { Found(str), Disabled, Unconfigured, Missing, Batch }
@@ -20,24 +18,14 @@ priv service Executables {
     fn available(path: str) -> bool;
 }
 
-@target(os: "windows")
-priv shareable extern service WindowsImage {
-    fn binary_type(@ptr path: [u16], mut kind: u32) -> i32 = "GetBinaryTypeW";
-}
-
-priv fn windows_candidate(path: str) -> bool needs { WindowsImage } {
-    // Keep batch files visible so the caller can explain why it cannot start a wrapper.
-    if std.sys.win_is_batch_extension(path) { return true }
-    let kind: u32 = 0
-    if WindowsImage.binary_type(std.sys.to_win32_wide_path(path), mut kind) == 0 { return false }
-    kind == SCS_32BIT_BINARY || kind == SCS_64BIT_BINARY
-}
-
-priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env, WindowsImage } {
+priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env } {
     fn available(path: str) -> bool {
         let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
         if !(stat.kind is .File) { return false }
-        if std.os.target() is .Windows { return windows_candidate(path) }
+        if std.os.target() is .Windows {
+            // Keep wrappers visible so detection can report the batch file error.
+            return std.sys.win_is_batch_extension(path) || windows_candidate(path)
+        }
         (stat.mode & EXECUTE_BITS) != 0 && std.sys.which(path, .BinaryOnly).is_some()
     }
 }
@@ -101,13 +89,12 @@ priv fn windows_suffix(path: str) -> str {
     std.text.ascii_lower_str(leaf[dot..].clone())
 }
 
-priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables } {
+priv fn try_windows(path: str, extensions: str, explicit: bool) -> Detection needs { Executables } {
     let suffix = windows_suffix(path)
     if suffix == ".cmd" || suffix == ".bat" { return .Batch }
-    if suffix == ".com" || suffix == ".exe" {
-        if Executables.available(path) { return .Found(path.clone()) }
-        return .Missing
-    }
+    let binary = suffix == ".com" || suffix == ".exe"
+    if (explicit || binary) && Executables.available(path) { return .Found(path.clone()) }
+    if binary { return .Missing }
     for extension in extensions.split(";") {
         let ext = std.text.ascii_lower_str(extension.trim())
         if !(ext is ".exe" | ".com" | ".cmd" | ".bat") { continue }
@@ -119,9 +106,9 @@ priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables
     .Missing
 }
 
-priv fn Location.candidate(location: Location, path: str) -> Detection needs { Executables } {
+priv fn Location.candidate(location: Location, path: str, explicit: bool) -> Detection needs { Executables } {
     let .Some(candidate) = location.anchor(path) else { return .Missing }
-    if location.os is .Windows { return try_windows(candidate, location.extensions) }
+    if location.os is .Windows { return try_windows(candidate, location.extensions, explicit) }
     if Executables.available(candidate) { .Found(candidate.clone()) } else { .Missing }
 }
 
@@ -130,7 +117,7 @@ pub fn Location.find(location: Location, executable: str) -> Detection needs { E
     if program.is_empty() || program.contains("\0") { return .Missing }
     let windows = location.os is .Windows
     if windows && std.sys.win_is_batch_extension(program) { return .Batch }
-    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program) }
+    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program, true) }
     if location.path.is_empty() { return .Missing }
     let separator = if windows { ";" } else { ":" }
     for entry in location.path.split(separator) {
@@ -140,7 +127,7 @@ pub fn Location.find(location: Location, executable: str) -> Detection needs { E
         } else {
             std.path.join_in(location.flavor(), entry, program)
         }
-        let result = location.candidate(file)
+        let result = location.candidate(file, false)
         if !(result is .Missing) { return result }
     }
     .Missing

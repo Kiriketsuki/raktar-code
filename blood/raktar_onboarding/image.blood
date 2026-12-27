@@ -1,0 +1,33 @@
+namespace raktar_onboarding
+
+priv const DOS_HEADER_BYTES: u64 = 64
+priv const DOS_MAGIC: u16 = 0x5a4d
+priv const PE_POINTER: u64 = 60
+priv const PE_HEADER_BYTES: u64 = 24
+priv const PE_SIGNATURE: u32 = 0x00004550
+priv const COFF_CHARACTERISTICS: u64 = 22
+priv const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002
+priv const IMAGE_FILE_DLL: u16 = 0x2000
+
+// One open file keeps the size and both header reads on the same image.
+priv fn read_windows_image(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close(move fd)?
+    let file = std.sys.Fs.stat_fd(fd)?
+    if !(file.kind is .File) || file.len < DOS_HEADER_BYTES + PE_HEADER_BYTES { return false }
+    let dos = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, 0, DOS_HEADER_BYTES, mut dos)? != DOS_HEADER_BYTES { return false }
+    if std.bytes.load_u16_le(dos.view_of(), 0) != DOS_MAGIC { return false }
+    let at = std.bytes.load_u32_le(dos.view_of(), PE_POINTER).to_u64()
+    if at < DOS_HEADER_BYTES || at + PE_HEADER_BYTES > file.len { return false }
+    let header = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, at, PE_HEADER_BYTES, mut header)? != PE_HEADER_BYTES { return false }
+    if std.bytes.load_u32_le(header.view_of(), 0) != PE_SIGNATURE { return false }
+    let flags = std.bytes.load_u16_le(header.view_of(), COFF_CHARACTERISTICS)
+    (flags & IMAGE_FILE_EXECUTABLE_IMAGE) != 0 && (flags & IMAGE_FILE_DLL) == 0
+}
+
+priv fn windows_candidate(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(valid) = try read_windows_image(path) else { return false }
+    valid
+}

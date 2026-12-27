@@ -1,0 +1,163 @@
+namespace raktar_onboarding
+
+priv fn image_sample(offset: u32, flags: u16) -> Vec<u8> {
+    let data = Vec.filled<u8>(60, 0)
+    data[0] = 'M'
+    data[1] = 'Z'
+    data.push_u32_le(offset)
+    while data.len() < offset.to_u64() { data.push(0) }
+    data.push_str("PE\0\0")
+    for _ in 0..18 { data.push(0) }
+    data.push_u16_le(flags)
+    data
+}
+
+priv layer HeaderReads: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if !((at == 0 && len == 64) || (at == 512 && len == 24)) {
+            fail std.sys.io(.Invalid, "unexpected header read")
+        }
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    ..
+}
+
+priv layer IncompleteHeader(offset: u64, denied: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at != offset { return std.sys.Fs.read_at(fd, at, len, mut into)? }
+        if denied { fail std.sys.io(.Denied, "header") }
+        std.sys.Fs.read_at(fd, at, len - 1, mut into)?
+    }
+    ..
+}
+
+test "Windows detection reads the DOS and PE headers through ordinary file links" {
+    provide { Native } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/images")?
+            std.sys.Fs.write("/images/peer.bin", image_sample(512, 0x0022))?
+            std.sys.Fs.symlink("/images/peer.bin", "/images/link.exe")?
+            provide { HeaderReads } {
+                assert windows_candidate("/images/peer.bin")
+                assert windows_candidate("/images/link.exe")
+            }
+            for at in [0u64, 512u64] {
+                provide { IncompleteHeader(at, false) } { assert !windows_candidate("/images/peer.bin") }
+                provide { IncompleteHeader(at, true) } { assert !windows_candidate("/images/peer.bin") }
+            }
+            assert !windows_candidate("/images/missing.exe") && !windows_candidate("/images")
+        }
+    }
+}
+
+test "Windows image checks require an executable image and exclude libraries" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = dir.join("image.exe")?
+        for flags in [0x2002u16, 0x2000u16, 0x0020u16, 0u16] {
+            std.sys.Fs.write(file, image_sample(64, flags))?
+            assert !windows_candidate(file)
+        }
+        std.sys.Fs.write(file, image_sample(64, 0x0002))?
+        assert windows_candidate(file)
+    }
+}
+
+test "Windows image checks reject short reads invalid signatures and out of range offsets" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = dir.join("image.exe")?
+        let valid = image_sample(64, 0x0002)
+        for length in [0u64, 1u64, 63u64, 64u64, 87u64] {
+            let short = valid.clone()
+            short.truncate(length)
+            std.sys.Fs.write(file, short)?
+            assert !windows_candidate(file)
+        }
+        for index in [0u64, 1u64, 60u64, 63u64, 64u64, 65u64, 66u64, 67u64] {
+            let damaged = valid.clone()
+            damaged[index] = 0xff
+            std.sys.Fs.write(file, damaged)?
+            assert !windows_candidate(file)
+        }
+        let overlap = valid.clone()
+        overlap[60] = 1
+        std.sys.Fs.write(file, overlap)?
+        assert !windows_candidate(file)
+    }
+}
+
+test "Windows explicit paths prefer the exact image and fall back only when necessary" {
+    let location = sample_location(.Windows, "")
+    provide { FixtureFiles([
+        r"C:\start\agent.bin", r"C:\start\other.bin", r"C:\start\other.bin.exe",
+        r"C:\start\plain.bin.exe", r"C:\start\bare", r"C:\start\bare.com", r"C:\start\wrapper.cmd.exe",
+    ]) } {
+        assert location.find("./agent.bin") == .Found(r"C:\start\agent.bin")
+        assert location.find(r"C:\start\other.bin") == .Found(r"C:\start\other.bin")
+        assert location.find(r".\plain.bin") == .Found(r"C:\start\plain.bin.exe")
+        assert location.find(r".\bare") == .Found(r"C:\start\bare")
+        assert location.find("./wrapper.cmd") is .Batch && location.find("./wrapper.BaT") is .Batch
+    }
+}
+
+priv fn resolves_to(location: Location, input: str, expected: str) -> bool needs { Executables } {
+    location.find(input) is .Found(file) && raktar_paths.same_path_in(location.os, file, expected)
+}
+
+@timeout(secs: 150)
+test "a real peer with a bin suffix starts from the configured path without an exe suffix" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let file = dir.join("agent.bin")?
+        let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+        if std.os.target() is .Windows {
+            let image = std.sys.Fs.read(peer)?
+            std.sys.Fs.write(file, image)?
+            let exe = dir.join("agent.exe")?
+            std.sys.Fs.write(exe, image)?
+            assert resolves_to(location, exe, exe)
+        } else {
+            std.sys.Fs.symlink(peer, file)?
+        }
+        assert resolves_to(location, file, file)
+        let result = run_live(root, scenario(file, "basic"))?
+        assert result.record.status == .Ready && result.record.found
+    }
+}
+
+@timeout(secs: 150)
+test "a real image wins over its exe sibling and a plain file allows suffix fallback" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let file = dir.join("other.bin")?
+        let sibling = dir.join("other.bin.exe")?
+        let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+        if std.os.target() is .Windows {
+            let image = std.sys.Fs.read(peer)?
+            std.sys.Fs.write(file, image)?
+            std.sys.Fs.write(sibling, image)?
+        } else {
+            std.sys.Fs.symlink(peer, file)?
+            std.sys.Fs.symlink(peer, sibling)?
+        }
+        assert resolves_to(location, file, file)
+        assert run_live(root, scenario(file, "basic"))?.record.status == .Ready
+        std.sys.Fs.remove(file)?
+        std.sys.write_text(file, "plain text")?
+        if std.os.target() is .Windows {
+            assert resolves_to(location, file, sibling)
+            assert run_live(root, scenario(file, "basic"))?.record.status == .Ready
+        } else {
+            assert location.find(file) is .Missing
+        }
+    }
+}

@@ -27,10 +27,10 @@ test "disabling a provider settles the running ticket and one pending shared tic
     disabled.enabled = false
     let first = state.configure(Settings.check(disabled)?, 22)
     assert first.ticket == active && first.record.status == .Disabled && first.record.checked_at == 11
-    assert state.due(23) && !state.reusable(23)
-    let pending = state.finish(.Disabled, 24, 24)
+    assert !state.due(23) && !state.reusable(23)
+    let pending = state.take_completed() ?? fail RequestError.InvalidRequest
     assert pending.ticket == shared && !pending.changed && pending.record == first.record
-    assert !state.due(25) && state.queue.is_empty()
+    assert !state.due(25) && state.queue.is_empty() && state.take_completed().is_none()
 }
 
 @timeout(secs: 150)

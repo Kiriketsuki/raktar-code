@@ -51,12 +51,19 @@ test "a batch candidate on PATH keeps its specific error without running the wra
         defer std.r#test.TempDir.close(move dir)?
         let root = dir.path()
         let location = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: root.clone() }
-        for file in ["first.cmd", "second.bat"] {
+        for file in ["first.CmD", "second.BaT"] {
             let path = dir.join(file)?
             std.sys.write_text(path, "plain text")?
             let name = file.split(".")[0].clone()
             if std.os.target() is .Windows {
                 assert location.find(path) is .Batch && location.find(name) is .Batch
+                for executable in [path.clone(), name.clone()] {
+                    let input = input_for(executable)
+                    input.variables = [variable("PATH", root), variable("PATHEXT", ".CMD;.BAT;.EXE")]
+                    let result = run_live(root, input)?
+                    assert result.record.status == .Error && !result.record.found
+                    assert result.record.message == .Some("Select the underlying executable instead of a Windows batch file.")
+                }
             } else {
                 assert location.find(path) is .Missing && location.find(name) is .Missing
             }

@@ -7,7 +7,7 @@ priv const EXIT_NS: u64 = 100_000_000
 priv enum ProcessFailure { Missing, Batch, Session }
 
 pub bundle Native = {
-    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, WindowsImage, LocalFiles,
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, LocalFiles,
 }
 
 pub struct Exchange {

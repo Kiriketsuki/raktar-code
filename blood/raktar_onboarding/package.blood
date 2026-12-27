@@ -3,7 +3,6 @@ Package {
     version: "0.2.0"
     caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler]
     test_caps: []
-    ffi: Ffi { symbols: ["GetBinaryTypeW"] }
     deps: [
         Dep { name: "raktar_provider_acp" }
         Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }

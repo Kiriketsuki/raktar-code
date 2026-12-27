@@ -21,14 +21,18 @@ The server owns one `Onboarding` value per provider.
 5. After a settings save, call `configure`.
    The server checks `providers-configure` before the save.
    Disabling the provider stops its process and preserves the previous check time.
+   Use the result of `configure` to answer the active ticket.
+   Later calls to `poll` return the disabled record for each queued ticket.
+   Enabling the provider schedules one new automatic check.
 
 A restart clears the cache.
 The saved record stays visible until the first result.
 The ready check sends no tools, file access, terminal access or sign-in request.
 For sign-in failures, the record names the first safe method or uses a safe method ID if no name is safe.
 
-On Windows, detection uses `GetBinaryTypeW` to check each candidate without starting it.
-It skips invalid programs and reports batch files separately.
+On Windows, detection checks an explicit path before it tries the extensions in `PATHEXT`.
+It reads only the DOS and PE headers to skip invalid programs and libraries.
+It reports batch files separately.
 
 ## Tests
 

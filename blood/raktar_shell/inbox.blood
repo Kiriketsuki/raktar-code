@@ -1,0 +1,93 @@
+namespace raktar_shell
+
+priv const INBOX_LIMIT: u32 = 4096
+priv const DELIVERY_TAG: u32 = 1
+pub const UI_POLL_MS: u64 = 16
+
+@derive(Copy, Eq)
+pub struct EventKey { pub environment: u64, pub generation: u64, pub request: u64 }
+
+@derive(Copy)
+pub struct Update<T> { pub key: EventKey, pub value: T }
+
+@derive(Copy)
+priv struct Posted<T> { ticket: u64, update: Update<T> }
+
+pub linear struct Delivery<T> {
+    pub ticket: u64,
+    priv key: EventKey,
+    priv sink: std.sync.Sink<Posted<T>>,
+}
+
+pub linear struct Inbox<T> {
+    priv channel: std.sync.Channel<Posted<T>>,
+    priv producer: std.sync.Sink<Posted<T>>,
+    priv table: ui.inbox.TicketTable,
+    priv endpoint: ui.inbox.Endpoint,
+}
+
+pub fn new_inbox<T: std.Portable>(capacity: u32) -> Inbox<T> fails { ShellError } {
+    if capacity == 0 || capacity > INBOX_LIMIT { fail .QueueFull }
+    let table = ui.inbox.TicketTable.new(1, capacity)
+    let .Some(endpoint) = table.open_endpoint() else { fail .QueueFull }
+    let channel = std.sync.Channel.new<Posted<T>>(capacity.to_u64())
+    // Releasing the last sender closes a channel, even between successive workers.
+    let producer = channel.sink()
+    Inbox { channel: move channel, producer: move producer, table, endpoint }
+}
+
+pub fn Inbox.active<T>(inbox: Inbox<T>) -> u32 { inbox.table.active_count() }
+
+pub fn Inbox.reserve<T: std.Portable>(mut inbox: Inbox<T>, key: EventKey) -> Delivery<T> fails { ShellError } {
+    let .Ok(ticket) = inbox.table.reserve(inbox.endpoint) else { fail .QueueFull }
+    Delivery { ticket: ticket.raw(), key, sink: inbox.producer.share() }
+}
+
+// Only this single-use sender crosses to a worker. The ticket table stays on the UI thread.
+pub fn Delivery.post<T: std.Portable>(move sender: Delivery<T>, move value: T) -> bool {
+    let Delivery { ticket, key, sink } = move sender
+    defer sink.release()
+    let update = Update { key, value: move value }
+    sink.send(Posted { ticket, update }) is .Ok
+}
+
+pub fn Delivery.release<T: std.Portable>(move sender: Delivery<T>) {
+    let Delivery { sink, .. } = move sender
+    sink.release()
+}
+
+pub fn Inbox.cancel<T>(mut inbox: Inbox<T>, id: u64) -> bool {
+    let ticket = ui.inbox.Ticket.from_raw(id)
+    if !inbox.table.cancel(ticket) { return false }
+    inbox.table.finish(ticket, .Cancelled) is .Cancelled
+}
+
+priv fn accepted(mut table: ui.inbox.TicketTable, id: u64) -> bool {
+    let ticket = ui.inbox.Ticket.from_raw(id)
+    let outcome = ui.inbox.Outcome.Ready { tag: DELIVERY_TAG, payload_id: id }
+    if !(table.finish(ticket, outcome) is .Accepted) { return false }
+    let batch: Vec<ui.inbox.Completed> = []
+    table.drain(mut batch, 1) == 1 && batch[0].ticket == ticket
+}
+
+// Apply a bounded batch before the next paint. Count stale messages against the same budget.
+pub fn Inbox.drain<T: std.Portable>(mut inbox: Inbox<T>, current: EventKey -> bool,
+    limit: u32) -> Vec<Update<T>> {
+    let batch: Vec<Update<T>> = []
+    for _ in 0u32..std.num.min(limit, INBOX_LIMIT) {
+        let .Ok(post) = inbox.channel.try_recv() else { break }
+        if accepted(mut inbox.table, post.ticket) && current(post.update.key) {
+            batch.push(move post.update)
+        }
+    }
+    batch
+}
+
+pub fn Inbox.close<T: std.Portable>(move inbox: Inbox<T>) {
+    let Inbox { channel, producer, table, endpoint } = move inbox
+    channel.close()
+    producer.release()
+    let dropped: Vec<ui.inbox.Completed> = []
+    let _ = table.close_endpoint(endpoint, mut dropped)
+    channel.release()
+}

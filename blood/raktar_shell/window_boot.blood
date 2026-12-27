@@ -1,0 +1,75 @@
+namespace raktar_shell
+
+@derive(Copy, Eq)
+pub enum WindowError { Display, Order, Closed, Native, Unsupported }
+
+@derive(Copy, Eq)
+pub enum WindowResult { Applied, Ignored, CloseRequested }
+
+@derive(Copy)
+pub struct WindowBoot {
+    priv launched: bool = false,
+    priv exists: bool = false,
+    priv shown: bool = false,
+    pub ready: bool = false,
+}
+
+pub fn WindowBoot.new() -> WindowBoot { WindowBoot {} }
+
+pub fn WindowBoot.observe(mut boot: WindowBoot, event: ShellEvent) {
+    match event {
+        .Launched => boot.launched = true,
+        .Ready(_) => boot.ready = true,
+        .Ended { .. } | .Owned | .Incompatible | .Stopped | .Relaunch => {
+            boot.ready = false
+            boot.launched = false
+        },
+        _ => (),
+    }
+}
+
+pub fn WindowBoot.created(mut boot: WindowBoot) fails { WindowError } {
+    if boot.exists || !boot.launched { fail .Order }
+    boot.exists = true
+}
+
+pub fn WindowBoot.can_paint(boot: WindowBoot) -> bool { boot.exists && !boot.shown }
+
+pub fn WindowBoot.presented(mut boot: WindowBoot) -> bool {
+    if !boot.can_paint() { return false }
+    boot.shown = true
+    true
+}
+
+priv const ERROR_ICON: u32 = 0x10
+
+pub fn startup_message(reason: StartupReason, home: str) -> str {
+    let clean = reason.description()
+    let folder = log_folder(home)
+    "$clean\n\nLog folder\n$folder"
+}
+
+priv fn linux_error(message: str) needs { std.sys.Process } fails { DesktopError } {
+    for helper in [Helper.Zenity, Helper.KDialog] {
+        let cmd = picker_command(.File, helper)
+        cmd.args = if helper is .Zenity {
+            ["--error", "--no-markup", "--text", message.clone()]
+        } else {
+            ["--error", message.clone()]
+        }
+        let .Ok(reply) = try std.sys.run_bytes(cmd, DIALOG_OUTPUT) else { continue }
+        if reply.spawn.is_some() { continue }
+        if reply.timed_out || !(reply.status is .Code(0)) { fail .Dialog }
+        return
+    }
+    fail .Unsupported
+}
+
+pub fn show_startup_error(reason: StartupReason, home: str)
+    needs { ShellWin, std.sys.Process } fails { DesktopError } {
+    let message = startup_message(reason, home)
+    if std.os.target() is .Linux { return linux_error(message)? }
+    let text = std.sys.utf8_to_utf16_nul(message)
+    let title = std.sys.utf8_to_utf16_nul(DEFAULT_APP_NAME)
+    if ShellWin.error(0, text, title, ERROR_ICON) == 0 { fail .Dialog }
+}

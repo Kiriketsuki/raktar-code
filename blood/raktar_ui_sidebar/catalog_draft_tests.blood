@@ -1,0 +1,173 @@
+namespace raktar_ui_sidebar
+
+test "a saved draft still opens and can be discarded when its project leaves the catalog" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 0)?]
+    app.source.drafts = [draft("work", "  Repair dock\nOther line  "), draft("blank", " ")]
+    refresh(mut scene, mut app)
+    let row = draft_item("work")
+    let open = row.child("open")
+    send(mut scene, mut app, .Focus { id: open })
+    app.source.catalogs[0].projects.clear()
+    refresh(mut scene, mut app)
+    assert scene.focused() == open && scene.control(open) is .Some(_)
+    assert scene.a11y.speak(open).contains("Draft, Repair dock") && !scene.a11y.speak(open).contains("Harbor")
+    assert scene.rect_of(draft_item("blank")) is .None && scene.rect_of(content().child("empty")) is .None
+    assert scene.a11y.speak(header()).contains("dimmed")
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 1 && app.intents[0] == .Navigate { route: .Draft("work"), change: .Push }
+    app.source.history = app.source.history.push(.Draft("work"))
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, row)
+    assert app.intents.len() == 3 && app.intents[1] is .Persist(.RemoveDraft("work"))
+    assert app.intents[2] == raktar_view.return_home()
+}
+
+test "a missing project never borrows a label from a different environment" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    app.source.catalogs[1].projects[0].deleted_at = .Some(5)
+    app.source.drafts = [draft("away", "Unsent plan")]
+    app.source.drafts[0].project.environment_id = "remote"
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let open = draft_item("away").child("open")
+    assert scene.a11y.speak(open).contains("Unsent plan") && !scene.a11y.speak(open).contains("Harbor")
+    click(mut scene, mut app, open)
+    assert app.intents.len() == 1 && app.intents[0] == .Navigate { route: .Draft("away"), change: .Push }
+    toggle_sidebar(mut scene, mut app)
+    app.source.catalogs[1].projects[0].deleted_at = .None
+    app.source.catalogs[1].projects[0].title = "Pier"
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(open).contains("Pier")
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    assert scene.rect_of(open) is .None
+}
+
+priv fn discard_note(mut scene: ui.Scene<Message>, mut app: Example) {
+    app.source.drafts = [draft("note", "Original text")]
+    app.source.drafts[0].permission_mode = .AskFirst
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("note"))
+    assert app.intents.len() == 1 && app.intents[0] is .Persist(.RemoveDraft("note"))
+    app.source.drafts.clear()
+    refresh(mut scene, mut app)
+    assert scene.control(undo_button()) is .Some(_)
+}
+
+test "undo survives project removal and restores the draft with or without a returning project" {
+    for returns in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        discard_note(mut scene, mut app)
+        app.source.now = 1_000
+        app.source.catalogs[0].projects.clear()
+        refresh(mut scene, mut app)
+        assert scene.control(undo_button()) is .Some(_) && app.side.undo.expires_at == 5_000
+        if returns { app.source.catalogs = [catalog()?] }
+        app.source.now = 1_001
+        refresh(mut scene, mut app)
+        assert scene.control(undo_button()) is .Some(_)
+        app.source.now = 4_999
+        refresh(mut scene, mut app)
+        click(mut scene, mut app, undo_button())
+        assert app.intents.len() == 2 && scene.rect_of(undo_button()) is .None
+        assert app.intents[1] is .Persist(.SaveDraft(raktar_view.Draft {
+            draft_id: "note", text: "Original text", permission_mode: .AskFirst, ..
+        }))
+    }
+}
+
+test "a returning project cannot restart or extend the discard interval" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    discard_note(mut scene, mut app)
+    app.source.now = 1_000
+    app.source.catalogs[0].projects.clear()
+    refresh(mut scene, mut app)
+    app.source.catalogs = [catalog()?]
+    app.source.now = 4_999
+    refresh(mut scene, mut app)
+    assert scene.control(undo_button()) is .Some(_)
+    app.source.now = 5_000
+    refresh(mut scene, mut app)
+    assert scene.rect_of(undo_button()) is .None && scene.rect_of(panel().child("discarded")) is .None
+    assert app.intents.len() == 1
+}
+
+test "undo checks the latest text and environment even when the project has gone" {
+    for removed in [true, false] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        discard_note(mut scene, mut app)
+        app.source.catalogs[0].projects.clear()
+        if removed { app.source.catalogs.clear() }
+        else { app.source.drafts = [draft("note", "New text")] }
+        click(mut scene, mut app, undo_button())
+        assert scene.rect_of(undo_button()) is .None
+        if removed { assert app.intents.len() == 1 }
+        else { assert app.intents.len() == 2 && app.intents[1] is .Notify(_) }
+    }
+}
+
+priv fn focus_discard_notice(mut scene: ui.Scene<Message>, mut app: Example) {
+    discard_note(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: settings() })
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    let banner = bounds(scene, panel().child("discarded"))
+    let focus = bounds(scene, scene.focused())
+    assert focus.y >= banner.y && focus.bottom() <= banner.bottom()
+}
+
+test "the expiring discard notice gives keyboard focus to settings" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    focus_discard_notice(mut scene, mut app)
+    let focused = scene.focused()
+    app.source.now = 4_999
+    refresh(mut scene, mut app)
+    assert scene.focused() == focused
+    app.source.now = 5_000
+    refresh(mut scene, mut app)
+    assert scene.rect_of(panel().child("discarded")) is .None && scene.focused() == settings()
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 2 && app.intents[1] is .OpenSettings { page: .Basic }
+}
+
+test "collapsing a focused discard notice returns focus to the visible toggle" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    focus_discard_notice(mut scene, mut app)
+    send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    assert scene.focused() == toggle_id() && scene.rect_of(panel()) is .None
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == header() && scene.control(undo_button()) is .Some(_)
+    assert app.intents.len() == 1 && app.main_hits == 0
+}
+
+test "discard expiry leaves focus on another control alone" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    focus_discard_notice(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+    app.source.now = 5_000
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at())
+}

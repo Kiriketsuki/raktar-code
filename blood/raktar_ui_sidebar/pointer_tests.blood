@@ -1,0 +1,146 @@
+namespace raktar_ui_sidebar
+
+priv const CLICK_SETTLED: u64 = 500_000_000
+
+priv fn secondary_menu(mut scene: ui.Scene<Message>, mut app: Example, key: raktar_view.ThreadKey) {
+    let rect = bounds(scene, thread_button(key))
+    let .Some(event) = app.side.context_event(scene, root(), rect.x + 15.0, rect.y + 15.0) else {
+        assert false
+        return
+    }
+    ui.dispatch_with(mut scene, mut app, .Side(move event), draw, update)
+    settle(mut scene, mut app)
+    assert scene.focused() == menu().child("rename")
+}
+
+test "a drawer double click edits the row without clicking the covered main button" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = Example { palette }
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        let main = root().child("body").child("layout").child("work").child("main")
+        let rect = bounds(scene, main)
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        toggle_sidebar(mut scene, mut app)
+        assert bounds(scene, thread_button(key_at())).contains(x, y)
+        point(mut scene, mut app, x, y)
+        send(mut scene, mut app, .Tick { now_ns: 175_000_000 })
+        point(mut scene, mut app, x, y)
+        send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+        assert app.main_hits == 0 && app.intents.is_empty()
+        assert scene.focused() == rename_id() && app.side.editor.field.selected() == "Repair gate"
+        assert scene.rect_of(panel()) is .Some(_)
+        send(mut scene, mut app, .Commit { text: "Safer gate" })
+        press(mut scene, mut app, .Enter)
+        assert app.intents.len() == 1
+        assert app.intents[0] is .Dispatch(raktar_view.ServerCommand { body: .RenameThread { title: "Safer gate", .. }, .. })
+    }
+}
+
+test "a single drawer click waits for the second press while enter opens immediately" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    click(mut scene, mut app, thread_button(key_at()))
+    send(mut scene, mut app, .Tick { now_ns: 399_000_000 })
+    assert scene.rect_of(panel()) is .Some(_) && app.intents.is_empty()
+    send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+    assert app.intents.len() == 1 && scene.rect_of(panel()) is .None
+    assert app.intents[0] == .Navigate { route: key_at().route(), change: .Push }
+    toggle_sidebar(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 2 && scene.rect_of(panel()) is .None
+}
+
+test "dismissal or removal cancels an outstanding drawer click" {
+    for remove in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        toggle_sidebar(mut scene, mut app)
+        click(mut scene, mut app, thread_button(key_at()))
+        if remove {
+            app.source.catalogs[0].threads.clear()
+            refresh(mut scene, mut app)
+        } else {
+            press(mut scene, mut app, .Escape)
+            toggle_sidebar(mut scene, mut app)
+        }
+        send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED })
+        assert app.intents.is_empty() && scene.rect_of(panel()) is .Some(_)
+    }
+}
+
+// The modal is drawn last. Exclude the updated sidebar row behind it.
+priv fn dialog_says(scene: ui.Scene<Message>, words: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(first) = decl.find(dialog_root()) else { return false }
+    for i in first.to_u64()..decl.id.len() {
+        if scene.a11y.speak(decl.id[i]).contains(words) { return true }
+    }
+    false
+}
+
+test "a live title change updates the open delete warning for the correct environment" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    refresh(mut scene, mut app)
+    secondary_menu(mut scene, mut app, key_at("0", "remote"))
+    click(mut scene, mut app, menu().child("delete"))
+    assert dialog_says(scene, "Repair gate")
+    app.source.catalogs[0].threads[0].record.title = "Another project"
+    app.source.catalogs[1].threads[0].record.title = "Review dock"
+    refresh(mut scene, mut app)
+    assert scene.rect_of(dialog_root()) is .Some(_) && scene.focused() == dialog_buttons().child("cancel")
+    assert dialog_says(scene, "Review dock") && dialog_says(scene, "history")
+    assert !dialog_says(scene, "Repair gate") && !dialog_says(scene, "Another project")
+    click(mut scene, mut app, dialog_buttons().child("accept"))
+    assert app.intents.len() == 1
+    assert app.intents[0] is .Dispatch(raktar_view.ServerCommand { environment_id: "remote", body: .DeleteThread("0") })
+}
+
+test "a rename between the last frame and delete acceptance requires a fresh confirmation" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    open_menu(mut scene, mut app, key_at())
+    click(mut scene, mut app, menu().child("delete"))
+    app.source.catalogs[0].threads[0].record.title = "Updated title"
+    click(mut scene, mut app, dialog_buttons().child("accept"))
+    assert app.intents.is_empty() && app.side.confirmation.detail.contains("Updated title")
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, dialog_buttons().child("accept"))
+    assert app.intents.len() == 1 && app.intents[0] is .Dispatch(raktar_view.ServerCommand { body: .DeleteThread("0"), .. })
+}
+
+test "removing a secondary menu target returns focus to its next visible neighbor" {
+    for confirm in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 7)?]
+        app.source.drafts = [draft("first", "A draft")]
+        refresh(mut scene, mut app)
+        send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+        secondary_menu(mut scene, mut app, key_at("3"))
+        if confirm { click(mut scene, mut app, menu().child("delete")) }
+        app.source.catalogs[0].threads[3].record.deleted_at = .Some(12)
+        refresh(mut scene, mut app)
+        assert scene.rect_of(dialog_root()) is .None && scene.rect_of(menu()) is .None
+        assert scene.focused() == thread_button(key_at("4"))
+        assert app.intents.is_empty()
+    }
+}

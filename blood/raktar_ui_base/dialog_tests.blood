@@ -41,25 +41,28 @@ priv fn dialog_update(mut app: DialogModel, move msg: DialogMessage,
     move cmds
 }
 
-priv fn dialog_frame(mut scene: ui.Scene<DialogMessage>, app: DialogModel) {
+priv fn dialog_frame(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
     let shell = ui.FakeShell {}
     let _ = scene.step_with(app, mut shell, ui.OutlineText {}, dialog_draw)
+    if app.focus.active(modal()) && app.spec.sync_scroll(mut scene, modal()) {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, dialog_draw)
+    }
 }
 
 priv fn dialog_input(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel, move input: ui.Input) {
     scene.input_with(mut app, input, dialog_draw, dialog_update)
-    dialog_frame(mut scene, app)
+    dialog_frame(mut scene, mut app)
     if !app.focus.active(modal()) { return }
     for _ in 0..2 {
         let .Some(next) = app.spec.focus_input(scene, modal()) else { break }
         scene.input_with(mut app, next, dialog_draw, dialog_update)
-        dialog_frame(mut scene, app)
+        dialog_frame(mut scene, mut app)
     }
 }
 
 priv fn open_dialog(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
     scene.prefer(.Instant)
-    dialog_frame(mut scene, app)
+    dialog_frame(mut scene, mut app)
     dialog_input(mut scene, mut app, .Key { key: .Tab })
     assert scene.focused() == opener()
     dialog_input(mut scene, mut app, .Key { key: .Enter })
@@ -152,7 +155,7 @@ test "a form focuses the first enabled input and refuses an invalid submit" {
     assert app.spec.fields[1].value.value == "Harbor"
     app.spec.fields[1].state.error = ""
     scene.invalidate()
-    dialog_frame(mut scene, app)
+    dialog_frame(mut scene, mut app)
     dialog_input(mut scene, mut app, .Key { key: .Enter })
     assert app.outcome == .Accept && scene.focused() == opener()
 }
@@ -194,7 +197,7 @@ test "dialog composition child popup and pending work suppress dismissal" {
     for state in [DialogGuard.Composing, .Popup, .Busy] {
         app.spec.guard = state
         scene.invalidate()
-        dialog_frame(mut scene, app)
+        dialog_frame(mut scene, mut app)
         dialog_input(mut scene, mut app, .Key { key: .Escape })
         assert app.focus.active(modal()) && app.background == 0
     }
@@ -227,4 +230,216 @@ test "nested modal focus unwinds in order and supports a fallback for a removed 
         return
     }
     assert restored == fallback
+}
+
+priv fn delete_prompt() -> DialogModel {
+    let title = ""
+    for _ in 0..59 { title.push("Remove project ") }
+    assert title.len() == 885
+    DialogModel { spec: Dialog { title, accept: "Delete", danger: true } }
+}
+
+priv fn visible_dialog_button(scene: ui.Scene<DialogMessage>, key: str) -> ui.Rect {
+    let id = dialog_panel(modal()).child("buttons").child(key)
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h == CONTROL_HEIGHT
+    assert rect.x >= 0.0 && rect.right() <= 400.0 && rect.y >= 0.0 && rect.bottom() <= 360.0
+    assert scene.control(id) is .Some(_)
+    rect
+}
+
+test "a long confirmation title keeps both buttons visible during tab and enter" {
+    let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = delete_prompt()
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let bounds = scene.rect_of(panel).unwrap_or(ui.Rect.zero())
+    assert bounds.y >= 0.0 && bounds.bottom() <= 360.0
+    let cancel = visible_dialog_button(scene, "cancel")
+    let accept = visible_dialog_button(scene, "accept")
+    assert cancel.right() <= accept.x
+    assert scene.focused() == panel.child("buttons").child("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == panel.child("buttons").child("accept")
+    assert scene.slab.shown.focus_anchor != ui.NO_NODE
+    assert visible_dialog_button(scene, "accept") == accept
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Accept && scene.focused() == opener()
+}
+
+test "long confirmation text scrolls independently of pointer targets" {
+    for action in ["accept", "cancel"] {
+        let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+        defer scene.close()
+        let app = delete_prompt()
+        app.spec.detail = app.spec.title.clone()
+        open_dialog(mut scene, mut app)
+        let rect = visible_dialog_button(scene, action)
+        let panel = scene.rect_of(dialog_panel(modal())).unwrap_or(ui.Rect.zero())
+        let x = panel.x + 36.0
+        let y = panel.y + 36.0
+        let .Some(range) = scene.scroll_range(x, y) else {
+            assert false
+            return
+        }
+        assert range.most > 0.0
+        dialog_input(mut scene, mut app, .Wheel { x, y, dy: 90.0 })
+        assert scene.scroll_of(ui.Id { bits: range.key }) > 0.0
+        assert visible_dialog_button(scene, action) == rect
+        dialog_input(mut scene, mut app, .Down { x: rect.x + 8.0, y: rect.y + 8.0 })
+        dialog_input(mut scene, mut app, .Up { x: rect.x + 8.0, y: rect.y + 8.0 })
+        assert app.outcome == if action == "accept" { .Accept } else { .Dismiss }
+    }
+}
+
+priv fn many_fields() -> DialogModel {
+    let app = DialogModel {}
+    for key in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        app.spec.fields.push(DialogField { key: key.clone(), label: key.clone() })
+    }
+    move app
+}
+
+test "page keys scroll a long dialog from its focused field and preserve tab order" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    assert scene.focused() == fields.child("a").child("field")
+    assert scene.scroll_of(fields) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert scene.scroll_of(fields) > 0.0
+    dialog_input(mut scene, mut app, .Key { key: .PageUp })
+    assert scene.scroll_of(fields) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == fields.child("b").child("field")
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && scene.focused() == opener()
+}
+
+priv fn dialog_thumb(scene: ui.Scene<DialogMessage>) -> ui.Id {
+    for id in scene.slab.shown.id {
+        if scene.a11y.speak(id).contains("Scroll dialog") { return id }
+    }
+    ui.Id.none()
+}
+
+test "a dialog thumb shows the offset and supports dragging and keyboard limits" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    let viewport = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
+    let id = dialog_thumb(scene)
+    assert !id.is_none() && scene.control(id) is .Some(_)
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w == SCROLLBAR_WIDTH && rect.h > 0.0 && rect.h < viewport.h
+    assert rect.right() == viewport.right() && rect.y == viewport.y
+    dialog_input(mut scene, mut app, .Focus { id })
+    dialog_input(mut scene, mut app, .Key { key: .End })
+    let end = scene.scroll_of(fields)
+    assert end > 0.0
+    let moved = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert moved.bottom() == viewport.bottom()
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    assert scene.scroll_of(fields) == 0.0
+    let x = rect.x + 3.0
+    let y = rect.y + 6.0
+    dialog_input(mut scene, mut app, .Down { x, y })
+    dialog_input(mut scene, mut app, .Move { x, y: y + 18.0 })
+    dialog_input(mut scene, mut app, .Up { x, y: y + 18.0 })
+    assert scene.scroll_of(fields) > 0.0 && scene.scroll_of(fields) < end
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == dialog_panel(modal()).child("buttons").child("cancel")
+    assert app.background == 0
+}
+
+test "a long header has a keyboard scroll stop after the confirmation actions" {
+    let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = delete_prompt()
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let header = panel.child("header")
+    let cancel = visible_dialog_button(scene, "cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.a11y.speak(scene.focused()).contains("Scroll dialog text")
+    dialog_input(mut scene, mut app, .Key { key: .End })
+    assert scene.scroll_of(header) > 0.0
+    assert visible_dialog_button(scene, "cancel") == cancel
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    assert scene.scroll_of(header) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == panel.child("buttons").child("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.a11y.speak(scene.focused()).contains("Scroll dialog text")
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert scene.focused() == opener() && app.outcome == .Dismiss
+}
+
+test "long form instructions and fields each scroll above the same action row" {
+    let scene = ui.Scene.open<DialogMessage>(300, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    app.spec.detail = delete_prompt().spec.title.clone()
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let header = scene.rect_of(panel.child("header")).unwrap_or(ui.Rect.zero())
+    let fields = scene.rect_of(panel.child("fields")).unwrap_or(ui.Rect.zero())
+    let accept = visible_dialog_button(scene, "accept")
+    assert header.h > 0.0 && fields.h >= CONTROL_HEIGHT
+    assert header.bottom() <= fields.y && fields.bottom() <= accept.y
+    dialog_input(mut scene, mut app, .Wheel { x: header.x + 16.0, y: header.y + 16.0, dy: 60.0 })
+    assert scene.scroll_of(panel.child("header")) > 0.0
+    assert scene.scroll_of(panel.child("fields")) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert scene.scroll_of(panel.child("fields")) > 0.0
+    assert visible_dialog_button(scene, "accept") == accept
+}
+
+test "making a form taller removes its scrollbar and leaves the fields reachable" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let thumb = dialog_thumb(scene)
+    assert !thumb.is_none()
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert app.spec.field_scroll.offset > 0.0
+    dialog_input(mut scene, mut app, .Resize { width: 600.0, height: 860.0 })
+    assert app.spec.field_scroll.maximum() == 0.0
+    assert dialog_thumb(scene).is_none() && scene.control(thumb) is .None
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    let fields = dialog_panel(modal()).child("fields")
+    assert scene.focused() == fields.child("b").child("field")
+    assert scene.scroll_of(fields) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert scene.focused() == opener()
+}
+
+test "form fields keep home and end for editing and tab reveals a field after paging" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    dialog_input(mut scene, mut app, .Commit { text: "two" })
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    dialog_input(mut scene, mut app, .Commit { text: "one " })
+    dialog_input(mut scene, mut app, .Key { key: .End })
+    dialog_input(mut scene, mut app, .Commit { text: " three" })
+    assert app.spec.fields[0].value.value == "one two three"
+    assert scene.scroll_of(fields) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert scene.scroll_of(fields) > 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    let target = fields.child("b").child("field")
+    let field = scene.rect_of(target).unwrap_or(ui.Rect.zero())
+    let viewport = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
+    assert scene.focused() == target
+    assert field.y >= viewport.y && field.bottom() <= viewport.bottom()
 }

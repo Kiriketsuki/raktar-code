@@ -127,3 +127,29 @@ test "switch chip and icon route one action for each activation" {
     assert app.pinned && !app.filtered
     assert scene.a11y.speak(root.child("filter")) == "Recent, button"
 }
+
+test "a hovered icon shows its own hint when a different button has keyboard focus" {
+    let scene = ui.Scene.open<Press>(128, 460.0, 440.0)
+    defer scene.close()
+    let app = Controls {}
+    control_frame(mut scene, app)
+    let root = ui.key("controls")
+    let save = root.child("save")
+    let pin = root.child("pin").child("action")
+    scene.input_with(mut app, .Key { key: .Tab }, controls, press)
+    control_frame(mut scene, app)
+    let focused = HintState {}.advance(hint_trigger(scene), 0)
+    assert focused.visible(save)
+    let r = scene.rect_of(pin).unwrap_or(ui.Rect.zero())
+    scene.input_with(mut app, .Move { x: r.x + 8.0, y: r.y + 8.0 }, controls, press)
+    control_frame(mut scene, app)
+    assert scene.focus_visible() && scene.focused() == save && scene.hovered() == pin
+    let waiting = focused.advance(hint_trigger(scene), 599)
+    assert !waiting.visible(pin)
+    let hovered = waiting.advance(hint_trigger(scene), 51)
+    assert hovered.visible(pin) && !hovered.visible(save)
+    scene.input_with(mut app, .Move { x: 445.0, y: 435.0 }, controls, press)
+    control_frame(mut scene, app)
+    let left = hovered.advance(hint_trigger(scene), 0)
+    assert !left.visible(pin) && left.visible(save)
+}

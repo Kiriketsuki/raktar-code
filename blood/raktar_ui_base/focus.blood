@@ -6,16 +6,38 @@ pub struct TabLinks {
     pub after: ui.Id = ui.Id.none(),
 }
 
+// Blood 0.0.23 binds keys to the closed stack. Its first child owns focus for switches and icons.
+priv fn bind_action<Msg>(mut v: ui.View<Msg>, first: u64) {
+    let end = v.decl.keys.len()
+    if first == end { return }
+    let owner = v.decl.keys[first].owner
+    if owner == v.last_id() { return }
+    let .Some(node) = v.decl.find(owner) else { return }
+    let child = node.to_u64() + 1
+    if !(v.decl.kind[node.to_u64()] is .Stack) || child >= v.decl.len() { return }
+    let action = owner.child("action")
+    if v.decl.id[child] != action || !(v.decl.kind[child] is .Button) { return }
+    for i in first..end {
+        v.decl.keys[i].owner = action
+        v.decl.keys[i].scope = action
+    }
+}
+
 // Link each neighboring control to the current entry of a roving group.
 pub fn tab_links<Msg>(mut v: ui.View<Msg>, links: TabLinks, send: |ui.Id| -> Msg) {
+    let first = v.decl.keys.len()
     if !links.before.is_none() { v.on_key(.Tab, ui.Mods { shift: true }, send(links.before)) }
     if !links.after.is_none() { v.on_key(.Tab, ui.Mods {}, send(links.after)) }
+    bind_action(mut v, first)
 }
 
 pub fn nearest_focus(scope: ui.Id, controls: Vec<raktar_view.FocusControl>, previous: str,
     old_index: u64, area: raktar_view.FocusArea) -> ui.Id {
     match raktar_view.restore_focus(controls, previous, old_index, area) {
-        .Some(key) => scope.child(key),
+        .Some(key) => {
+            let target = scope.child(key)
+            if area is .Timeline && key == "composer" { area_field(target) } else { target }
+        },
         .None => ui.Id.none(),
     }
 }

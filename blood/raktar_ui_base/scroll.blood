@@ -42,6 +42,14 @@ pub fn measure_scroll<Msg>(scene: ui.Scene<Msg>, area: ui.Id) -> ScrollMetrics {
     ScrollMetrics { viewport, content: content.h, offset: scene.scroll_of(id) }
 }
 
+// A native scroll column may contain several children. Its live range includes each child and gap.
+priv fn viewport_metrics<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> ScrollMetrics {
+    let .Some(r) = scene.rect_of(id) else { return ScrollMetrics {} }
+    let .Some(range) = scene.scroll_range(r.x + r.w * 0.5, r.y + r.h * 0.5) else { return ScrollMetrics {} }
+    if range.key != id.bits || range.most <= 0.0 { return ScrollMetrics {} }
+    ScrollMetrics { viewport: r, content: range.most + r.h, offset: scene.scroll_of(id) }
+}
+
 pub fn reveal_input<Msg>(scene: ui.Scene<Msg>, viewport: ui.Id, target: ui.Id) -> Option<ui.Input> {
     let r = scene.rect_of(viewport)?
     let item = scene.rect_of(target)?
@@ -71,18 +79,24 @@ priv fn destination(m: ScrollMetrics, step: ScrollStep) -> f32 {
 // Recheck the live route before sending a wheel event. A modal can now cover this area.
 pub fn ScrollRequest.input<Msg>(request: ScrollRequest, scene: ui.Scene<Msg>) -> Option<ui.Input> {
     let m = measure_scroll(scene, request.area)
+    scroll_input(scene, request.area.child("viewport"), m, request.step)
+}
+
+priv fn scroll_input<Msg>(scene: ui.Scene<Msg>, viewport: ui.Id, m: ScrollMetrics,
+    step: ScrollStep) -> Option<ui.Input> {
     let r = m.viewport
     if m.maximum() <= 0.0 || r.h <= 0.0 || r.w <= 0.0 { return .None }
     let x = r.right() - SCROLLBAR_WIDTH * 0.5
     let y = r.y + r.h * 0.5
     let .Some(range) = scene.scroll_range(x, y) else { return .None }
-    if range.key != request.area.child("viewport").bits { return .None }
-    let dy = destination(m, request.step) - m.offset
+    if range.key != viewport.bits { return .None }
+    let dy = destination(m, step) - m.offset
     if dy == 0.0 { .None } else { .Some(.Wheel { x, y, dy }) }
 }
 
 // Register after any control-specific keys. The first local binding keeps precedence.
 pub fn scroll_keys<Msg>(mut v: ui.View<Msg>, area: ui.Id, send: |ScrollRequest| -> Msg) {
+    let first = v.decl.keys.len()
     let mods = ui.Mods {}
     for key in [ui.KeyIn.Left, .Up] { v.on_key(key, mods, send(ScrollRequest { area, step: .Back })) }
     for key in [ui.KeyIn.Right, .Down] { v.on_key(key, mods, send(ScrollRequest { area, step: .Forward })) }
@@ -90,32 +104,30 @@ pub fn scroll_keys<Msg>(mut v: ui.View<Msg>, area: ui.Id, send: |ScrollRequest| 
     v.on_key(.PageDown, mods, send(ScrollRequest { area, step: .PageDown }))
     v.on_key(.Home, mods, send(ScrollRequest { area, step: .Home }))
     v.on_key(.End, mods, send(ScrollRequest { area, step: .End }))
+    bind_action(mut v, first)
 }
 
-priv fn scroll_thumb<Msg>(mut v: ui.View<Msg>, label: str, m: ScrollMetrics, p: Palette,
+priv fn thumb_button<Msg>(mut v: ui.View<Msg>, area: ui.Id, label: str, m: ScrollMetrics, p: Palette,
     send: |ScrollRequest| -> Msg) {
     let .Some(thumb) = m.thumb() else { return }
-    let area = v.scope_id()
-    v.col("track", ui.Box { h: .Fill, align: .End }) { mut v =>
-        v.spacer("gap", .Fixed(0.0), .Fixed(thumb.y - m.viewport.y))
-        let style = v.style(ui.Style {
-            pad: ui.Insets.zero(), radius: SCROLLBAR_WIDTH * 0.5,
-            color: .Some(ui.Color.clear()), bg: .Some(color(p.pressed)),
-            border: .Some(color(p.muted)), border_w: 1.5,
-            hover_bg: .Some(color(p.primary)), pressed_bg: .Some(color(p.selected)),
-            focus_for: v.scope_id().child("thumb"),
-        })
-        v.button_box("thumb", label, .Fixed(thumb.w), .Fixed(thumb.h), style,
-            send(ScrollRequest { area, step: .PageDown }))
-        scroll_keys(mut v, area, send)
-        v.on_drag(|event| {
-            let dy = if event.kind is .Cancel { 0.0 } else { event.dy }
-            let y = event.rect.y - m.viewport.y + dy
-            let travel = m.viewport.h - event.rect.h
-            if travel <= 0.0 { return .None }
-            .Some(send(ScrollRequest { area, step: .Fraction(ui.clamp01(y / travel)) }))
-        })
-    }
+    v.spacer("gap", .Fixed(0.0), .Fixed(thumb.y - m.viewport.y))
+    let style = v.style(ui.Style {
+        pad: ui.Insets.zero(), radius: SCROLLBAR_WIDTH * 0.5,
+        color: .Some(ui.Color.clear()), bg: .Some(color(p.pressed)),
+        border: .Some(color(p.muted)), border_w: 1.5,
+        hover_bg: .Some(color(p.primary)), pressed_bg: .Some(color(p.selected)),
+        focus_for: v.scope_id().child("thumb"),
+    })
+    v.button_box("thumb", label, .Fixed(thumb.w), .Fixed(thumb.h), style,
+        send(ScrollRequest { area, step: .PageDown }))
+    scroll_keys(mut v, area, send)
+    v.on_drag(|event| {
+        let dy = if event.kind is .Cancel { 0.0 } else { event.dy }
+        let y = event.rect.y - m.viewport.y + dy
+        let travel = m.viewport.h - event.rect.h
+        if travel <= 0.0 { return .None }
+        .Some(send(ScrollRequest { area, step: .Fraction(ui.clamp01(y / travel)) }))
+    })
 }
 
 pub fn scrollable<Msg>(mut v: ui.View<Msg>, key: str, label: str, metrics: ScrollMetrics, p: Palette,
@@ -124,6 +136,11 @@ pub fn scrollable<Msg>(mut v: ui.View<Msg>, key: str, label: str, metrics: Scrol
         v.scroll("viewport", ui.Box.fill()) { mut v =>
             v.col("content", ui.Box { pad: ui.Insets { right: SCROLLBAR_WIDTH + SPACE_SMALL } }, body)
         }
-        scroll_thumb(mut v, label, metrics, p, send)
+        if metrics.thumb() is .Some(_) {
+            let area = v.scope_id()
+            v.col("track", ui.Box { h: .Fill, align: .End }) { mut v =>
+                thumb_button(mut v, area, label, metrics, p, send)
+            }
+        }
     }
 }

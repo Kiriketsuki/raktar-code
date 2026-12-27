@@ -29,11 +29,15 @@ For one Tab stop per choice group, connect both neighbors to `ChoiceGroup.tab_st
 Set the group links to those neighbors.
 Apply each `ChoiceEvent.target` with `cmds.focus` and update the value only when `selection` has a key.
 Use `nearest_focus` when a row disappears.
+For a missing timeline action, it returns the editor inside the composer under the supplied parent.
+Use `area_field` to get the focus target of another multiline field.
+Call `tab_links` and `scroll_keys` immediately after a switch or icon button to bind its inner action.
 
 Call `default_shortcuts` with the current shortcut context.
 Use `native_shortcut` to translate saved chords.
 Pass `pointer_cursor` to the window and supply the divider identifier for a resize cursor.
 Feed `hint_trigger` and elapsed time to `HintState.advance`.
+Keyboard focus opens a hint immediately. A different control under the pointer takes over after 600 milliseconds.
 Draw `tooltip` in the outer stack while the hint is visible.
 
 ## Edit and scroll
@@ -56,8 +60,14 @@ Route `ScrollRequest.input` through the scene so the thumb and the wheel share o
 1. Call `ModalStack.new()` once per window. Draw the covered content inside `modal_background` and block it while a modal is open.
 2. Call `ModalStack.open` with the dialog root, the opener and `Dialog.initial_focus`.
 3. Draw the active `dialog` last in the window stack. Pass validation and composition state with each field.
-4. Send each `DialogEvent` through `Dialog.handle`. After each displayed frame, route any `Dialog.focus_input` through the scene to reveal clipped fields.
-5. On acceptance or dismissal, call `ModalStack.close`. Pass a replacement target if the opener has gone away.
+4. Send each `DialogEvent` through `Dialog.handle`.
+5. After layout, call `spec.sync_scroll(mut scene, root)`. Draw the invalidated scene again if it returns true.
+6. Route any `Dialog.focus_input` through the scene after each displayed frame. This scrolls the requested section and reveals clipped fields before focus moves.
+7. On acceptance or dismissal, call `ModalStack.close`. Pass a replacement target if the opener has gone away.
+
+Long instructions and long forms scroll separately above the action row.
+Tab reaches long instructions after the actions. Page Up and Page Down scroll from a field.
+Home and End move the caret inside a field. They scroll to either end when the thumb has focus.
 
 ## Present notices and deliver intents
 
@@ -71,6 +81,12 @@ Create the selection with `NoticeSelection.new()` and apply `NoticeSelection.han
 Dispatch the returned view intent once.
 Call `NoticeQueue.copied` only after the clipboard write succeeds.
 
+Long notices scroll above their action row.
+After layout, call `selection.sync_scroll(mut scene, stack, queue)` and draw again if it returns true.
+For an inline notice, use its parent as the stack and pass a queue with that notice.
+After each input, route any `selection.scroll_input(scene)` through the scene.
+Copying a selection uses line feeds. Copying details preserves the original line endings.
+
 Keep `IntentInbox` on the UI thread.
 Open one endpoint per window and reserve a ticket before starting work.
 Complete each ticket even after cancellation to release its slot.
@@ -81,7 +97,7 @@ Dispatch a bounded batch and close the endpoint when the window closes.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) and Blood 0.0.23.
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
 Set `BLOOD_PKG_CACHE` to a fresh package cache before running `blood pkg fetch` in `blood/`.
-Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 48 }` in PowerShell 7.2 or later.
+Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 70 }` in PowerShell 7.2 or later.
 
 The script checks the source digest, stages the pinned UI packages, runs native tests and removes its temporary workspace.
 For another native target, use `./prepare-ui.ps1 -Destination <new-directory>` after the fetch.

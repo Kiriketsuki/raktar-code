@@ -15,14 +15,57 @@ pub enum NoticeEvent {
     Copy(str),
     Resolve { id: str, remedy: Remedy },
     Select { id: str, input: ui.InputEvent },
+    Scroll { id: str, request: ScrollRequest },
+}
+
+@derive(Copy, Eq)
+priv struct NoticeViewport {
+    id: ui.Id,
+    metrics: ScrollMetrics,
 }
 
 pub struct NoticeSelection {
     priv id: str = "",
+    priv source: str = "",
     priv area: TextArea = TextArea.new(""),
+    priv viewports: Vec<NoticeViewport> = [],
+    priv pending: Option<ScrollRequest> = .None,
 }
 
 pub fn NoticeSelection.new() -> NoticeSelection { NoticeSelection {} }
+
+pub fn NoticeSelection.sync_scroll<Msg>(mut selection: NoticeSelection, mut scene: ui.Scene<Msg>,
+    stack: ui.Id, queue: raktar_view.NoticeQueue) -> bool {
+    let next: Vec<NoticeViewport> = []
+    for notice in queue.visible() {
+        let id = stack.child(notice.id).child("message")
+        let metrics = viewport_metrics(scene, id)
+        if metrics.thumb() is .Some(_) { next.push(NoticeViewport { id, metrics }) }
+    }
+    if selection.viewports == next { return false }
+    selection.viewports = move next
+    scene.invalidate()
+    true
+}
+
+priv fn notice_metrics(selection: NoticeSelection, id: ui.Id) -> ScrollMetrics {
+    for item in selection.viewports {
+        if item.id == id { return item.metrics }
+    }
+    ScrollMetrics {}
+}
+
+pub fn NoticeSelection.scroll_input<Msg>(mut selection: NoticeSelection, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    let request = selection.pending?
+    selection.pending = .None
+    let metrics = notice_metrics(selection, request.area)
+    scroll_input(scene, request.area, metrics, request.step)
+}
+
+// Keep the original line endings for identity. The editor normalizes its copy once.
+priv fn matches_notice(selection: NoticeSelection, row: raktar_view.Notice) -> bool {
+    selection.id == row.id && selection.source == row.message
+}
 
 priv fn notice_text(message: str) -> TextArea {
     let area = TextArea.new(message)
@@ -43,7 +86,7 @@ priv fn resolve_notice(remedy: Remedy) -> Option<raktar_view.ViewIntent> {
 pub fn NoticeSelection.handle(mut selection: NoticeSelection, queue: raktar_view.NoticeQueue,
     move event: NoticeEvent) -> Option<raktar_view.ViewIntent> {
     let id = match event {
-        .Dismiss(id) | .Copy(id) | .Resolve { id, .. } | .Select { id, .. } => id.clone(),
+        .Dismiss(id) | .Copy(id) | .Resolve { id, .. } | .Select { id, .. } | .Scroll { id, .. } => id.clone(),
     }
     for row in queue.notices {
         if row.id != id { continue }
@@ -51,10 +94,15 @@ pub fn NoticeSelection.handle(mut selection: NoticeSelection, queue: raktar_view
             .Dismiss(_) => return .Some(.CloseNotice(id.clone())),
             .Copy(_) => return queue.copy_intent(id),
             .Resolve { remedy, .. } => return resolve_notice(remedy),
+            .Scroll { request, .. } => {
+                selection.pending = .Some(request)
+                return .None
+            },
             .Select { input, .. } => {
                 let spec = AreaSpec { mode: .Selectable, width: input.rect.w }
-                if selection.id != id || selection.area.value() != row.message {
+                if !matches_notice(selection, row) {
                     selection.id = id.clone()
+                    selection.source = row.message.clone()
                     selection.area = notice_text(row.message)
                 }
                 if selection.area.input(input, spec) is .Copy(text) && !text.is_empty() {
@@ -81,7 +129,8 @@ pub fn announcements(previous: raktar_view.NoticeQueue, current: raktar_view.Not
 }
 
 priv fn notice_has_focus(card: ui.Id, focus: ui.Id) -> bool {
-    if focus == card.child("message").child("editor").child("field") { return true }
+    if focus == area_field(card.child("message")) { return true }
+    if focus == card.child("message").child("editor").child("track").child("thumb") { return true }
     let actions = card.child("actions")
     focus == actions.child("remedy") || focus == actions.child("copy") || focus == actions.child("dismiss")
 }

@@ -125,7 +125,8 @@ test "empty and disabled groups have no tab stop and stale selection has a fallb
     ]
     assert nearest_focus(root, controls, "missing", 1, .Main) == root.child("near")
     assert nearest_focus(root, controls, "first", 1, .Modal) == root.child("dialog")
-    assert nearest_focus(root, controls, "gone", 2, .Timeline) == root.child("composer")
+    assert nearest_focus(root, controls, "gone", 2, .Timeline) == root.child("composer").child("editor").child("field")
+    assert nearest_focus(root, controls, "first", 2, .Timeline) == root.child("first")
 }
 
 test "shortcuts map the platform primary modifier and refuse invalid chords" {
@@ -155,5 +156,105 @@ test "native shortcuts use the view context in settings and the main window" {
         assert app.action == if settings { "" } else { "new_thread" }
         navigate_with(mut scene, mut app, .Char { ch: 98u32 }, ui.Mods { cmd: true })
         assert app.action == "sidebar_show_hide"
+    }
+}
+
+priv fn draw_timeline(draft: Draft, mut v: ui.View<ui.InputEvent>) {
+    v.col("thread", ui.Box.fill()) { mut v =>
+        multi_line(mut v, "composer", "Message", draft.area, light(), draft.spec, FieldState {}, |move ev| move ev)
+    }
+}
+
+test "recovery after a timeline action focuses the actual composer and accepts typing" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 400.0, 360.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let draft = Draft { spec: AreaSpec { width: 400.0, mode: .Composer } }
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, draw_timeline)
+    let thread = ui.key("thread")
+    let id = nearest_focus(thread, [], "approve", 1, .Timeline)
+    scene.input_with(mut draft, .Focus { id }, draw_timeline, draft_edit)
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, draw_timeline)
+    assert scene.focused() == thread.child("composer").child("editor").child("field")
+    assert draft.area.focused
+    scene.input_with(mut draft, .Commit { text: "Next" }, draw_timeline, draft_edit)
+    assert draft.area.value() == "Next"
+}
+
+priv enum LinkedAction { Focus(ui.Id), Scroll(ScrollRequest), Toggle }
+
+priv struct LinkedModel {
+    pub request: Option<ScrollRequest> = .None,
+    pub sound: bool = false,
+}
+
+priv fn draw_linked(app: LinkedModel, mut v: ui.View<LinkedAction>) {
+    v.col("linked", ui.Box.fill()) { mut v =>
+        let parent = v.scope_id()
+        let before = parent.child("sound").child("action")
+        let after = parent.child("pin").child("action")
+        let group = ChoiceGroup { choices: modes(), selected: "three", tab: TabLinks { before, after } }
+        let entry = group.tab_stop(parent.child("group"))
+        toggle(mut v, "sound", "Sound", app.sound, light(), .Toggle)
+        tab_links(mut v, TabLinks { after: entry }, |id| .Focus(id))
+        scroll_keys(mut v, parent, |request| .Scroll(request))
+        segments(mut v, "group", group, light(), |move event| .Focus(event.target))
+        icon_button(mut v, "pin", "Pin", "+", light(), .Toggle)
+        tab_links(mut v, TabLinks { before: entry }, |id| .Focus(id))
+        scroll_keys(mut v, parent, |request| .Scroll(request))
+    }
+}
+
+priv fn update_linked(mut app: LinkedModel, move msg: LinkedAction,
+    move cmds: ui.Cmds<LinkedAction>) -> ui.Cmds<LinkedAction> {
+    match msg {
+        .Toggle => { app.sound = !app.sound },
+        .Focus(id) => cmds.focus(id),
+        .Scroll(request) => { app.request = .Some(request) },
+    }
+    move cmds
+}
+
+priv fn linked_input(mut scene: ui.Scene<LinkedAction>, mut app: LinkedModel, move event: ui.Input) {
+    scene.input_with(mut app, event, draw_linked, update_linked)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+}
+
+test "tab from a switch and reverse tab from an icon reach the selected segment" {
+    let scene = ui.Scene.open<LinkedAction>(128, 400.0, 360.0)
+    defer scene.close()
+    let app = LinkedModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+    let root = ui.key("linked")
+    let entry = root.child("group").child("three")
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == root.child("sound").child("action")
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == entry
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == root.child("pin").child("action")
+    linked_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == entry
+    assert !app.sound
+}
+
+test "switch and icon forward page keys from the focused action" {
+    let scene = ui.Scene.open<LinkedAction>(128, 400.0, 360.0)
+    defer scene.close()
+    let app = LinkedModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+    let root = ui.key("linked")
+    for key in ["sound", "pin"] {
+        let target = root.child(key).child("action")
+        linked_input(mut scene, mut app, .Focus { id: target })
+        assert scene.focused() == target
+        linked_input(mut scene, mut app, .Key { key: .PageDown })
+        assert app.request == .Some(ScrollRequest { area: root, step: .PageDown })
+        linked_input(mut scene, mut app, .Key { key: .PageUp })
+        assert app.request == .Some(ScrollRequest { area: root, step: .PageUp })
+        assert !app.sound
     }
 }

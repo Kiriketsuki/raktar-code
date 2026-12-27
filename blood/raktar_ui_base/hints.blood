@@ -4,7 +4,7 @@ pub const HINT_DELAY_MS: u64 = 600
 priv const HINT_WIDTH: f32 = 240.0
 
 @derive(Copy, Eq)
-pub enum HintTrigger { Away, Hover(ui.Id), Keyboard(ui.Id) }
+pub enum HintTrigger { Away, Hover(ui.Id), Keyboard(ui.Id), Both { focus: ui.Id, hover: ui.Id } }
 
 @derive(Copy, Eq)
 pub struct HintState {
@@ -24,12 +24,18 @@ pub fn HintState.visible(state: HintState, id: ui.Id) -> bool {
         .Away => false,
         .Keyboard(owner) => owner == id,
         .Hover(owner) => owner == id && state.elapsed_ms >= HINT_DELAY_MS,
+        .Both { focus, hover } => if state.elapsed_ms >= HINT_DELAY_MS { hover == id } else { focus == id },
     }
 }
 
 pub fn hint_trigger<Msg>(scene: ui.Scene<Msg>) -> HintTrigger {
-    if scene.focus_visible() && !scene.focused().is_none() { return .Keyboard(scene.focused()) }
-    if scene.hovered().is_none() { .Away } else { .Hover(scene.hovered()) }
+    let focus = scene.focused()
+    let hover = scene.hovered()
+    if scene.focus_visible() && !focus.is_none() {
+        if hover.is_none() || hover == focus { return .Keyboard(focus) }
+        return .Both { focus, hover }
+    }
+    if hover.is_none() { .Away } else { .Hover(hover) }
 }
 
 pub fn pointer_cursor<Msg>(scene: ui.Scene<Msg>, divider: ui.Id = ui.Id.none()) -> ui.PointerCursor {

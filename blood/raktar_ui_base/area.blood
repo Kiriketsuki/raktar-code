@@ -17,6 +17,8 @@ pub enum TextAction {
 pub struct TextArea {
     priv document: ui.doc.Document,
     priv selection: ui.doc.Selection,
+    // One byte can be the end of a wrapped row and the start of the next row.
+    priv upstream: bool = false,
     priv marked: str = "",
     priv clause: u64 = 0,
     priv dragging: bool = false,
@@ -65,12 +67,13 @@ pub fn TextArea.display(area: TextArea) -> str {
     shown
 }
 
-pub fn TextArea.select(mut area: TextArea, anchor: u64, caret: u64) {
+pub fn TextArea.select(mut area: TextArea, anchor: u64, caret: u64, upstream: bool = false) {
     let text = area.document.text()
     area.selection = ui.doc.Selection {
         anchor: ui.doc.boundary(text, anchor, .Before),
         caret: ui.doc.boundary(text, caret, .Before),
     }
+    area.upstream = upstream
     area.marked = ""
 }
 
@@ -107,12 +110,12 @@ priv fn move_caret(mut area: TextArea, spec: AreaSpec, key: ui.KeyIn, mods: ui.M
     let to = if unit is .Line && mods.cmd && (key is .Home | .End) {
         if right { text.len() } else { 0u64 }
     } else if unit is .Line {
-        let line = area_row(spec, text, s.caret)
+        let line = area_row(spec, text, s.caret, area.upstream)
         if right { line.end } else { line.start }
     } else if !extend && unit is .Grapheme && lo != hi {
         if right { hi } else { lo }
     } else { ui.edit_step(text, 0, text.len(), s.caret, right, unit) }
-    area.select(if extend { s.anchor } else { to }, to)
+    area.select(if extend { s.anchor } else { to }, to, right)
 }
 
 priv fn erase(mut area: TextArea, unit: ui.CaretUnit, right: bool, spec: AreaSpec) -> TextAction {
@@ -121,7 +124,7 @@ priv fn erase(mut area: TextArea, unit: ui.CaretUnit, right: bool, spec: AreaSpe
         let text = area.document.text()
         let at = selection.caret
         if unit is .Line {
-            let row = area_row(spec, text, at)
+            let row = area_row(spec, text, at, area.upstream)
             selection.caret = if right { row.end } else { row.start }
         } else {
             selection.caret = ui.edit_step(text, 0, text.len(), at, right, unit)
@@ -157,8 +160,8 @@ pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
     if key is .Enter { return enter(mut area, mods, spec, repeat) }
     if key is .Space && !mods.cmd && !mods.ctrl { return insert_text(mut area, " ") }
     if key is .Up | .Down {
-        let to = vertical_move(spec, area.document.text(), area.selection.caret, key is .Down)
-        area.select(if mods.shift { area.selection.anchor } else { to }, to)
+        let (to, upstream) = vertical_move(spec, area, key is .Down)
+        area.select(if mods.shift { area.selection.anchor } else { to }, to, upstream)
         return .Handled
     }
     match ui.edit_key(key, mods) {
@@ -183,13 +186,13 @@ pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
 
 priv fn press_text(mut area: TextArea, event: ui.InputEvent, clicks: u32, spec: AreaSpec) {
     let text = area.document.text()
-    let at = area_hit(spec, text, event.x, event.y)
+    let (at, upstream) = area_hit(spec, text, event.x, event.y)
     let (start, end) = if clicks >= 3 {
-        let row = area_row(spec, text, at)
+        let row = area_row(spec, text, at, upstream)
         (row.start, row.end)
     } else if clicks == 2 { ui.edit_run(text, 0, text.len(), at) }
     else { (if event.mods.shift { area.selection.anchor } else { at }, at) }
-    area.select(start, end)
+    area.select(start, end, clicks >= 2 || upstream)
     area.dragging = true
 }
 
@@ -214,9 +217,9 @@ pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) 
         .Down { button: .Left, clicks } => press_text(mut area, event, clicks, spec),
         .Move => {
             if area.dragging {
-                let to = area_hit(spec, area.document.text(), event.x, event.y)
+                let (to, upstream) = area_hit(spec, area.document.text(), event.x, event.y)
                 let anchor = area.selection.anchor
-                area.select(anchor, to)
+                area.select(anchor, to, upstream)
             }
         },
         .Up { .. } | .Cancel => { area.dragging = false },

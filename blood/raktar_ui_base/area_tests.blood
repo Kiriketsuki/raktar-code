@@ -161,3 +161,64 @@ test "multiline hit testing selects a word and then a full line" {
     assert narrow.lines("red blue\nlast").len() == 3
     assert narrow.lines("one\n").len() == 2
 }
+
+test "vertical movement remembers which side of a soft wrap holds the caret" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 400.0, 360.0)
+    defer scene.close()
+    let draft = Draft { area: TextArea.new("abcdef"), spec: AreaSpec { width: 40.0, advance: 8.0 } }
+    draft_frame(mut scene, draft)
+    draft_input(mut scene, mut draft, .Key { key: .Tab })
+    assert draft.area.target().selection.caret == 6
+    draft_input(mut scene, mut draft, .Key { key: .Up })
+    assert draft.area.target().selection.caret == 3
+    draft_input(mut scene, mut draft, .Key { key: .Home })
+    assert draft.area.target().selection.caret == 0
+    draft_input(mut scene, mut draft, .Key { key: .Down })
+    assert draft.area.target().selection.caret == 3
+    draft_input(mut scene, mut draft, .Key { key: .End })
+    assert draft.area.target().selection.caret == 6
+    let shift = ui.Mods { shift: true }
+    draft_input(mut scene, mut draft, .Key { key: .Up, mods: shift })
+    assert draft.area.selected() == "def"
+    draft_input(mut scene, mut draft, .Key { key: .Home, mods: shift })
+    assert draft.area.selected() == "abcdef"
+}
+
+test "clicking the end of a visual row keeps home and end on that row" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 400.0, 360.0)
+    defer scene.close()
+    let draft = Draft { area: TextArea.new("abcdef"), spec: AreaSpec { width: 40.0, advance: 8.0 } }
+    draft_frame(mut scene, draft)
+    let id = ui.key("body").child("editor").child("field")
+    let r = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    let x = r.x + 33.0
+    let y = r.y + 12.0
+    draft_input(mut scene, mut draft, .Down { x, y })
+    draft_input(mut scene, mut draft, .Up { x, y })
+    assert draft.area.target().selection.caret == 3
+    draft_input(mut scene, mut draft, .Key { key: .Home })
+    assert draft.area.target().selection.caret == 0
+    draft_input(mut scene, mut draft, .Key { key: .End })
+    draft_input(mut scene, mut draft, .Key { key: .End })
+    assert draft.area.target().selection.caret == 3
+    draft_input(mut scene, mut draft, .Key { key: .Down })
+    assert draft.area.target().selection.caret == 6
+}
+
+test "visual row movement handles wide characters and distinguishes hard line breaks" {
+    let spec = AreaSpec { width: 40.0, advance: 8.0 }
+    for text in ["a東b京", "a東\nb京"] {
+        let area = TextArea.new(text)
+        let mods = ui.Mods {}
+        let _ = area.key(.Up, mods, spec)
+        assert area.target().selection.caret == "a東".len()
+        let _ = area.key(.End, mods, spec)
+        assert area.target().selection.caret == "a東".len()
+        let _ = area.key(.Home, mods, spec)
+        assert area.target().selection.caret == 0
+        let _ = area.key(.Down, mods, spec)
+        assert area.target().selection.caret == text.len() - "b京".len()
+        let _ = area.key(.End, ui.Mods { shift: true }, spec)
+        assert area.selected() == "b京"
+    }
+}

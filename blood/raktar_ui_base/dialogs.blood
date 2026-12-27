@@ -7,10 +7,11 @@ pub enum DialogGuard { Ready, Composing, Popup, Busy }
 pub enum DialogOutcome { Pending, Accept, Dismiss }
 
 @derive(Copy, Eq)
-pub enum DialogFocus { Idle, Requested(ui.Id), Revealing(ui.Id) }
+pub enum DialogFocus { Idle, Requested(ui.Id), Revealing(ui.Id), Scroll(ScrollRequest) }
 
 pub enum DialogEvent {
     Focus(ui.Id),
+    Scroll(ScrollRequest),
     Edit { key: str, change: ui.FieldChange },
     Accept,
     Dismiss,
@@ -34,6 +35,8 @@ pub struct Dialog {
     pub guard: DialogGuard = .Ready,
     pub fields: Vec<DialogField> = [],
     pub focus: DialogFocus = .Idle,
+    pub header_scroll: ScrollMetrics = ScrollMetrics {},
+    pub field_scroll: ScrollMetrics = ScrollMetrics {},
 }
 
 @derive(Copy)
@@ -87,36 +90,58 @@ priv fn can_dismiss(spec: Dialog) -> bool {
     true
 }
 
-priv fn dialog_stops(spec: Dialog, panel: ui.Id) -> Vec<ui.Id> {
+priv fn header_thumb(root: ui.Id) -> ui.Id { root.child("text-bar").child("track").child("thumb") }
+
+priv fn dialog_stops(spec: Dialog, root: ui.Id) -> Vec<ui.Id> {
     let ids: Vec<ui.Id> = []
     if spec.guard is .Busy { return ids }
+    let panel = dialog_panel(root)
     for field in spec.fields {
         if field.state.disabled { continue }
         ids.push(panel.child("fields").child(field.key).child("field"))
     }
     if can_dismiss(spec) { ids.push(panel.child("buttons").child("cancel")) }
     if spec.can_submit() { ids.push(panel.child("buttons").child("accept")) }
+    if spec.header_scroll.thumb() is .Some(_) { ids.push(header_thumb(root)) }
     ids
 }
 
 pub fn Dialog.initial_focus(mut spec: Dialog, root: ui.Id) -> ui.Id {
-    let ids = dialog_stops(spec, dialog_panel(root))
+    spec.header_scroll = ScrollMetrics {}
+    spec.field_scroll = ScrollMetrics {}
+    let ids = dialog_stops(spec, root)
     spec.focus = if ids.is_empty() { .Idle } else { .Requested(ids[0]) }
     if ids.is_empty() { ui.Id.none() } else { ids[0] }
 }
 
+pub fn Dialog.sync_scroll<Msg>(mut spec: Dialog, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let panel = dialog_panel(root)
+    let header = viewport_metrics(scene, panel.child("header"))
+    let fields = viewport_metrics(scene, panel.child("fields"))
+    if spec.header_scroll == header && spec.field_scroll == fields { return false }
+    spec.header_scroll = header
+    spec.field_scroll = fields
+    scene.invalidate()
+    true
+}
+
 // A clipped field has no live focus route. Scroll once and wait for the next displayed frame.
 pub fn Dialog.focus_input<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let panel = dialog_panel(root)
+    let fields = panel.child("fields")
     let target = match spec.focus {
         .Idle => return .None,
+        .Scroll(request) => {
+            spec.focus = .Idle
+            if request.area != fields && request.area != panel.child("header") { return .None }
+            return scroll_input(scene, request.area, viewport_metrics(scene, request.area), request.step)
+        },
         .Requested(id) | .Revealing(id) => id,
     }
     let scrolling = spec.focus is .Revealing
-    let panel = dialog_panel(root)
     spec.focus = .Idle
-    if !dialog_stops(spec, panel).contains(target) { return .None }
-    let fields = panel.child("fields")
-    if !scrolling && target != panel.child("buttons").child("accept")
+    if !dialog_stops(spec, root).contains(target) { return .None }
+    if !scrolling && target != header_thumb(root) && target != panel.child("buttons").child("accept")
         && target != panel.child("buttons").child("cancel") {
         if reveal_input(scene, fields, target) is .Some(wheel) {
             spec.focus = .Revealing(target)
@@ -134,11 +159,12 @@ pub fn Dialog.handle<Msg>(mut spec: Dialog, mut cmds: ui.Cmds<Msg>, root: ui.Id,
     move event: DialogEvent) -> DialogOutcome {
     match move event {
         .Focus(id) => {
-            if dialog_stops(spec, dialog_panel(root)).contains(id) {
+            if dialog_stops(spec, root).contains(id) {
                 spec.focus = .Requested(id)
                 cmds.focus(id)
             }
         },
+        .Scroll(request) => if !(spec.guard is .Busy) { spec.focus = .Scroll(request) },
         .Edit { key, change } => {
             if spec.guard is .Busy { return .Pending }
             for field in mut spec.fields {

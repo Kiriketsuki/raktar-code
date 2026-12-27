@@ -3,6 +3,8 @@ namespace raktar_ui_base
 priv const CARET_WIDTH: f32 = 1.5
 priv const CLAUSE_HEIGHT: f32 = 2.0
 
+pub fn area_field(root: ui.Id) -> ui.Id { root.child("editor").child("field") }
+
 // The shell supplies the advance and line height of the current monospace face.
 @derive(Copy)
 pub struct AreaSpec {
@@ -30,16 +32,17 @@ pub fn AreaSpec.lines(spec: AreaSpec, text: str) -> Vec<ui.tokens.TextLine> {
     rows
 }
 
-priv fn row_index(rows: Vec<ui.tokens.TextLine>, caret: u64) -> u64 {
+priv fn row_index(rows: Vec<ui.tokens.TextLine>, caret: u64, upstream: bool) -> u64 {
     for i in 1..rows.len() {
         if caret < rows[i].start { return i - 1 }
+        if upstream && caret == rows[i].start && caret == rows[i - 1].end { return i - 1 }
     }
     rows.len() - 1
 }
 
-priv fn area_row(spec: AreaSpec, text: str, caret: u64) -> ui.tokens.TextLine {
+priv fn area_row(spec: AreaSpec, text: str, caret: u64, upstream: bool) -> ui.tokens.TextLine {
     let rows = spec.lines(text)
-    rows[row_index(rows, caret)]
+    rows[row_index(rows, caret, upstream)]
 }
 
 priv fn x_at(text: str, row: ui.tokens.TextLine, at: u64, advance: f32) -> f32 {
@@ -47,29 +50,31 @@ priv fn x_at(text: str, row: ui.tokens.TextLine, at: u64, advance: f32) -> f32 {
     ui.tokens.str_width_range_with(text, row.start, end, .Unicode, 0).to_f32() * advance
 }
 
-priv fn byte_at(text: str, row: ui.tokens.TextLine, x: f32, advance: f32) -> u64 {
+priv fn byte_at(text: str, row: ui.tokens.TextLine, x: f32, advance: f32) -> (u64, bool) {
     let at = row.start
     let left = 0.0
     while at < row.end {
         let end = std.text.next_grapheme(text, at)
         let width = ui.tokens.cluster_width_with(text, at, end, .Unicode).to_f32() * advance
-        if x < left + width * 0.5 { return at }
+        if x < left + width * 0.5 { return (at, false) }
         left += width
         at = end
     }
-    row.end
+    (row.end, true)
 }
 
-priv fn area_hit(spec: AreaSpec, text: str, x: f32, y: f32) -> u64 {
+priv fn area_hit(spec: AreaSpec, text: str, x: f32, y: f32) -> (u64, bool) {
     let rows = spec.lines(text)
     let index = std.f32.floor(ui.nonneg_f32(y - SPACE_SMALL) / row_height(spec))
     let row = rows[std.f32.min(index, (rows.len() - 1).to_f32()).to_u64()]
     byte_at(text, row, x - SPACE_MEDIUM, cell(spec))
 }
 
-priv fn vertical_move(spec: AreaSpec, text: str, caret: u64, down: bool) -> u64 {
+priv fn vertical_move(spec: AreaSpec, area: TextArea, down: bool) -> (u64, bool) {
+    let text = area.document.text()
+    let caret = area.selection.caret
     let rows = spec.lines(text)
-    let current = row_index(rows, caret)
+    let current = row_index(rows, caret, area.upstream)
     let next = if down { std.num.min(current + 1, rows.len() - 1) } else { current.saturating_sub(1) }
     let x = x_at(text, rows[current], caret, cell(spec))
     byte_at(text, rows[next], x, cell(spec))
@@ -114,7 +119,7 @@ priv fn area_rows<Msg>(mut v: ui.View<Msg>, area: TextArea, text: str, rows: Vec
     spec: AreaSpec, state: FieldState, p: Palette) {
     let (start, _) = edges(area.selection)
     let caret = if area.composing() { start + area.clause } else { area.selection.caret }
-    let current = row_index(rows, caret)
+    let current = row_index(rows, caret, !area.composing() && area.upstream)
     let ink = v.style(ui.Style { color: .Some(color(p.text)), font: font(.Code) })
     let clip = v.style(ui.Style { clip_children: true, opacity: opacity(state.disabled) })
     let pad = ui.Insets.xy(SPACE_MEDIUM, SPACE_SMALL)
@@ -130,28 +135,36 @@ priv fn area_rows<Msg>(mut v: ui.View<Msg>, area: TextArea, text: str, rows: Vec
     }
 }
 
+priv fn area_surface<Msg>(mut v: ui.View<Msg>, label: str, area: TextArea, p: Palette,
+    spec: AreaSpec, state: FieldState, send: |move ui.InputEvent| -> Msg) {
+    let base = field_style(p, v.scope_id().child("field"), state, spec.mode)
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(0.0, ui.FACE_MONO), color: .Some(ui.Color.clear()), ..base
+    })
+    let field = ui.FieldSpec { style, h: .Fill }
+    let selection = ui.FieldSelection { anchor: area.selection.anchor, caret: area.selection.caret }
+    v.platform_field_with_hint("field", label, "", area.document.text(), selection,
+        area.document.rev(), true, field)
+    if state.disabled { v.describe(ui.DISABLED, "") }
+    if area.read_only || spec.mode is .Selectable { v.describe(ui.READ_ONLY, "") }
+    v.on_input(|move event| {
+        if !state.disabled && takes_input(area, event) { .Send(send(move event)) } else { .Pass }
+    })
+}
+
+priv fn area_height(spec: AreaSpec, lines: u64) -> f32 {
+    let minimum = if spec.mode is .Selectable { 1u64 } else { 2u64 }
+    row_height(spec) * std.num.max(minimum, lines).to_f32() + 2.0 * SPACE_SMALL
+}
+
 pub fn multi_line<Msg>(mut v: ui.View<Msg>, key: str, label: str, area: TextArea, p: Palette,
     spec: AreaSpec, state: FieldState, send: |move ui.InputEvent| -> Msg) {
     let text = area.display()
     let rows = spec.lines(text)
-    let minimum = if spec.mode is .Selectable { 1u64 } else { 2u64 }
-    let height = row_height(spec) * std.num.max(minimum, rows.len()).to_f32() + 2.0 * SPACE_SMALL
     let width = ui.nonneg_f32(spec.width)
     v.col(key, ui.Box { w: .Fixed(width), gap: SPACE_SMALL }) { mut v =>
-        v.stack("editor", ui.Box.fixed(width, height)) { mut v =>
-            let base = field_style(p, v.scope_id().child("field"), state, spec.mode)
-            let style = v.style(ui.Style {
-                font: ui.Font.sized(0.0, ui.FACE_MONO), color: .Some(ui.Color.clear()), ..base
-            })
-            let field = ui.FieldSpec { style, h: .Fill }
-            let selection = ui.FieldSelection { anchor: area.selection.anchor, caret: area.selection.caret }
-            v.platform_field_with_hint("field", label, "", area.document.text(), selection,
-                area.document.rev(), true, field)
-            if state.disabled { v.describe(ui.DISABLED, "") }
-            if area.read_only || spec.mode is .Selectable { v.describe(ui.READ_ONLY, "") }
-            v.on_input(|move event| {
-                if !state.disabled && takes_input(area, event) { .Send(send(move event)) } else { .Pass }
-            })
+        v.stack("editor", ui.Box.fixed(width, area_height(spec, rows.len()))) { mut v =>
+            area_surface(mut v, label, area, p, spec, state, send)
             area_rows(mut v, area, text, rows, spec, state, p)
         }
         validation(mut v, state, p)

@@ -60,9 +60,9 @@ test "invitation input rejects a wrong length or an excluded symbol" {
 
 test "invitation verification hashes normalized text before comparison" {
     let stored = invitation_digest("ABCD2345WXYZ")?
-    assert std.enc.hex_32(stored) == "d3a20505b2def3d7a2ae3c7a6f1f9699c8f8f9a676a6b0180d448c2e171a13c6"
     assert verify_invitation(" abcd-2345-wxyz ", stored)
     assert !verify_invitation("abCd-2345-wxy2", stored)
     assert !verify_invitation("abCd-2345-wxyI", stored)
     assert !verify_invitation("abCd-2345-wxyz", stored[0..31])
+    assert std.enc.hex_32(stored) == "d3a20505b2def3d7a2ae3c7a6f1f9699c8f8f9a676a6b0180d448c2e171a13c6"
 }

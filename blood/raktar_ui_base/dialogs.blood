@@ -199,7 +199,7 @@ priv fn sync_form_focus<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id
     let thumb = form_thumb(root)
     let saved = spec.form_focus.displaced
     // A redraw can occur between the request and the focus input.
-    if spec.focus is .Requested(id) && id == thumb && enabled_field(spec, root, saved) { return }
+    if spec.focus == .Requested(thumb) && enabled_field(spec, root, saved) { return }
     spec.form_focus.displaced = ui.Id.none()
     if focused == thumb && enabled_field(spec, root, saved) {
         if !spec.form_focus.visible.contains(saved) { spec.form_focus.displaced = saved }

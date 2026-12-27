@@ -5,6 +5,7 @@ pub const TITLE_HEIGHT: i32 = 36
 priv const BUTTONS: i32 = 3
 priv const RESIZE_EDGE: i32 = 6
 priv const MAX_TITLE: u64 = 255
+priv const DEFAULT_APP_NAME: str = "Raktar Code"
 
 @derive(Copy, Eq)
 pub enum Backend { Windows, X11, Wayland }
@@ -136,6 +137,7 @@ pub fn window_title(app: str, project: Option<str>, thread: Option<str>) -> str 
             clean = if prefix.len() > 0 { "$prefix / $name" } else { name }
         }
     }
+    if clean.len() == 0 { return DEFAULT_APP_NAME }
     let end = std.num.min(MAX_TITLE, clean.len())
     while end > 0 && !clean.is_char_boundary(end) { end -= 1 }
     clean[0..end].clone()

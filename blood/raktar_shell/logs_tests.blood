@@ -19,9 +19,52 @@ test "failure text ends before quotes and never splits a scalar" {
     assert safe_failure("Failure\noutput") == "Failure"
     assert safe_failure("Error “private”") == "Error"
     assert safe_failure("token=must-never-appear") == "Failure"
-    let prefix = "x".repeat(MAX_LOG_TEXT - 1)
+    let prefix = "x y".repeat((MAX_LOG_TEXT - 1) / 3)
     assert safe_failure("${prefix}中") == prefix
     assert safe_failure("é".repeat(MAX_LOG_TEXT)).len() == MAX_LOG_TEXT
+}
+
+priv fn long_diagnostic_values() -> Vec<str> {
+    let mixed = "aZ_7-E0".repeat(6)
+    mixed.push("q")
+    ["x".repeat(43), mixed, "Q7v4".repeat(24), "Az+9/f".repeat(12)]
+}
+
+test "startup messages redact long values with or without a label" {
+    let folder = log_folder("/state")
+    for value in long_diagnostic_values() {
+        for text in ["Failure detail ($value)", "Failure detail token=$value"] {
+            let message = startup_message(StartupReason.text(text), "/state")
+            assert !message.contains(value)
+            assert message.contains("Failure") && message.contains(folder)
+        }
+    }
+    let accepted = "x".repeat(40)
+    assert safe_failure(accepted) == accepted
+    assert !safe_failure("x".repeat(41)).contains(accepted)
+    let padding = "ab ".repeat((MAX_LOG_TEXT - 1) / 3)
+    let crossing = padding.clone()
+    crossing.push("q".repeat(43))
+    assert !safe_failure(crossing).contains("q")
+    assert safe_failure("Failure detail 'private'") == "Failure detail"
+}
+
+test "fatal log files omit labelled and unlabelled long values" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Threads.Live, std.sys.Clock.Live } {
+        let home = std.test.TempDir.with_prefix("shell-fatal-text")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "0.2.0")?
+        let values = long_diagnostic_values()
+        for value in values {
+            assert log.fatal("Failure detail $value") is .Written | .Timeout
+            assert log.fatal("Failure detail secret=$value") is .Written | .Timeout
+        }
+        let totals = finish_test_log(move log)
+        assert totals.errors == 0 && totals.written == values.len() * 2
+        let contents = std.sys.Fs.read_text(log_path(log_folder(home.path()), 0))?
+        assert contents.contains("Failure")
+        for value in values { assert !contents.contains(value) }
+    }
 }
 
 test "only structured server fields and known failure prefixes enter the log" {

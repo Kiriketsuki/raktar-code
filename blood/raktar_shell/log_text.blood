@@ -3,9 +3,15 @@ namespace raktar_shell
 priv const MAX_LOG_TEXT: u64 = 1024
 priv const MAX_LOG_LABEL: u64 = 64
 priv const UNKNOWN_SERVER: str = "Server diagnostic"
+// A startup secret or token cannot fit in a diagnostic label.
+priv const DIAGNOSTIC_LABEL_BYTES: u64 = 40
 
 @derive(std.Json)
 priv struct ServerFields { level: str, component: str, event: str }
+
+priv fn label_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-'
+}
 
 priv fn label_ok(word: str, version: bool = false) -> bool {
     let maximum = if version { MAX_LOG_TEXT } else { MAX_LOG_LABEL }
@@ -13,9 +19,26 @@ priv fn label_ok(word: str, version: bool = false) -> bool {
     for index in 0u64..word.len() {
         let b = word.byte(index)
         if version && b == '+' { continue }
-        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { return false }
+        if !label_byte(b) { return false }
     }
     true
+}
+
+priv fn has_long_value(text: str, visible: u64) -> bool {
+    // Inspect the rest of a value at the cutoff so even its first byte stays private.
+    let limit = std.num.min(text.len(), visible + DIAGNOSTIC_LABEL_BYTES)
+    let length = 0u64
+    for i in 0u64..limit {
+        if i >= visible && length == 0 { break }
+        let b = text.byte(i)
+        if label_byte(b) || b == '+' || b == '/' {
+            length += 1
+            if length > DIAGNOSTIC_LABEL_BYTES { return true }
+        } else {
+            length = 0
+        }
+    }
+    false
 }
 
 // Callers supply a fixed failure description. Never accept a command or a payload.
@@ -26,6 +49,7 @@ priv fn safe_failure(text: str) -> str {
     for quote in ["\"", "'", "`", "\r", "\n", "\0", "‘", "’", "“", "”", "«", "»"] {
         if (try prefix.find(quote)) is .Ok(at) { end = std.num.min(end, at) }
     }
+    if has_long_value(text, end) { return "Failure" }
     let clean = prefix[0..end].trim()
     let lower = clean.ascii_lower_str()
     for marker in ["token", "secret", "password", "authorization", "bearer ", "://", "="] {
@@ -34,11 +58,8 @@ priv fn safe_failure(text: str) -> str {
     if clean.len() == 0 { "Failure" } else { clean }
 }
 
-// A startup secret or token cannot fit in a diagnostic label.
-priv const DIAGNOSTIC_LABEL_BYTES: u64 = 40
-
 priv fn diagnostic_label(word: str) -> bool {
-    if word.len() > DIAGNOSTIC_LABEL_BYTES || !label_ok(word) { return false }
+    if !label_ok(word) || has_long_value(word, word.len()) { return false }
     let lower = word.ascii_lower_str()
     for term in ["secret", "token", "password", "bearer", "authorization"] {
         if lower.contains(term) { return false }

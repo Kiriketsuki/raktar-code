@@ -70,6 +70,6 @@ pub fn show_startup_error(reason: StartupReason, home: str)
     let message = startup_message(reason, home)
     if std.os.target() is .Linux { return linux_error(message)? }
     let text = std.sys.utf8_to_utf16_nul(message)
-    let title = std.sys.utf8_to_utf16_nul("Raktar Code")
+    let title = std.sys.utf8_to_utf16_nul(DEFAULT_APP_NAME)
     if ShellWin.error(0, text, title, ERROR_ICON) == 0 { fail .Dialog }
 }

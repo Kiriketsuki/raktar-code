@@ -99,6 +99,15 @@ test "a boot failure dialog gives the log folder and no quoted data" {
     assert redacted.contains("Failure") && !redacted.contains("28203") && !redacted.contains("tokenizer")
 }
 
+test "a blank app name still gives the window a title" {
+    for app in ["", "  ", "　\0 ", "\t\r\n\0"] {
+        assert window_title(app, .None, .None) == "Raktar Code"
+        assert window_title(app, .Some("Project"), .Some("　\0 ")) == "Raktar Code"
+        assert window_title(app, .None, .Some(" Thread ")) == "Thread"
+        assert window_title(app, .Some(" Project "), .Some("Thread")) == "Project / Thread"
+    }
+}
+
 test "blank titles fall back after removing controls and trimming spaces" {
     for empty in ["", "   ", "\0\0", " \0\n\r\t ", "　", " ", "　\0  "] {
         assert window_title("Raktar", .Some("Project"), .Some(empty.clone())) == "Raktar"

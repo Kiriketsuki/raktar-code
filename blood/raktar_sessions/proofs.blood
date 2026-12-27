@@ -32,6 +32,7 @@ priv fn verify(
 }
 
 priv fn spend_proof(mut state: AccessState, jti: str, now_seconds: i64) fails { raktar_wire.ErrorPayload } {
+    prune_for_transition(mut state, now_seconds)
     let id = raktar_crypto.sha256_base64url(jti)
     if state.proofs.lookup(id) is .Some(used_at) && proof_retained(used_at, now_seconds) {
         fail unauthenticated(raktar_wire.PROOF_REPLAYED)
@@ -43,7 +44,10 @@ priv fn protected_proof(
     mut state: AccessState, now_seconds: i64, index: u64, proof: Option<str>,
     credential: str, method: str, url: str, route: Option<raktar_wire.Route>,
 ) fails { raktar_wire.ErrorPayload } {
-    let .Some(key) = state.sessions[index].jkt else { return }
+    let .Some(key) = state.sessions[index].jkt else {
+        prune_for_transition(mut state, now_seconds)
+        return
+    }
     let .Some(compact) = proof else { fail unauthenticated(raktar_wire.WRONG_PROOF) }
     let binding = raktar_crypto.ProofBinding.Protected { jkt: key.clone(), credential: credential.clone() }
     let verified = verify(compact, method, url, route, now_seconds, binding)?

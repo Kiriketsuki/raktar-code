@@ -1,0 +1,125 @@
+namespace raktar_checks
+
+const SMALL_BATCH: u64 = 96
+const WINDOWS_PROGRAM: str = "C:\\Program Files\\Blood\\blood.exe"
+
+priv fn example_symbols() -> Vec<Symbol> {
+    let symbols: Vec<Symbol> = []
+    for i in 0..PACKAGE_COUNT {
+        let file = "package$i/values_tests.blood"
+        symbols.push(Symbol { name: "package$i.value", kind: "const", file: "package$i/values.blood" })
+        symbols.push(Symbol { name: "other.helper$i", kind: "fn", file: file.clone() })
+        symbols.push(Symbol { name: "package$i.test the value", kind: "test", file })
+    }
+    symbols
+}
+
+test "each caller shard covers its share of all production and test symbols exactly once" {
+    let symbols = example_symbols()
+    let batches = caller_batches(symbols, SMALL_BATCH)?
+    let expected: Map<str, str> = Map.new()
+    for symbol in symbols { expected.insert(symbol.name.clone(), owner(symbol.file)) }
+    let seen: Set<str> = Set.new()
+    let members: Set<str> = Set.new()
+    assert shard_indices(batches.len(), .Dependencies).is_empty()
+    assert shard_indices(batches.len(), .Fixture).len() == batches.len()
+    for shard in 0..CALLER_SHARDS {
+        let selected = shard_indices(batches.len(), .Callers(shard))
+        assert !selected.is_empty()
+        assert selected.len() <= (batches.len() + CALLER_SHARDS - 1) / CALLER_SHARDS
+        for index in selected {
+            let batch = batches[index]
+            assert !batch.is_empty()
+            for name in batch.keys() {
+                assert seen.insert(name.clone())
+                let .Some(.Member(member)) = batch.lookup(name) else {
+                    std.r#test.fail_msg("Missing owner for $name.")
+                    return
+                }
+                let _ = members.insert(member.clone())
+                assert expected.lookup(name) == .Some(member)
+            }
+        }
+    }
+    assert members.len() == PACKAGE_COUNT
+    assert seen.len() == symbols.len()
+    for symbol in symbols { assert seen.contains(symbol.name) }
+}
+
+test "caller batches stay the same when the compiler changes the order of names" {
+    let symbols = example_symbols()
+    let before = caller_batches(symbols, SMALL_BATCH)?
+    let last = symbols.len() - 1
+    symbols.swap(0, last)
+    let after = caller_batches(symbols, SMALL_BATCH)?
+    assert before.len() == after.len()
+    for index in 0..before.len() {
+        assert before[index].len() == after[index].len()
+        for name in before[index].keys() { assert after[index].contains(name) }
+    }
+}
+
+test "the Windows caller limit includes the program flags quoting separators and final zero" {
+    let budget = caller_budget(WINDOWS_PROGRAM)?
+    let label = "checks.a name with \"quotes\" and a trailing slash\\"
+    let suffix = std.sys.win_quote_arg(label).len() + 1
+    let full = std.text.repeat("a", budget - suffix - std.sys.win_quote_arg("a").len())
+    let path = "checks/file.blood"
+    let a = Symbol { name: full, kind: "fn", file: path.clone() }
+    let b = Symbol { name: label, kind: "test", file: path.clone() }
+    let c = Symbol { name: "checks.z", kind: "const", file: path.clone() }
+    let batches = caller_batches([a, b, c], budget)?
+    assert batches.len() == 2
+    assert batches[0].len() == 2 && batches[1].len() == 1
+    let line = std.sys.win_build_command_line(WINDOWS_PROGRAM, caller_args(batches[0]))
+    assert line.len() + 1 == WINDOWS_COMMAND_LIMIT
+    let oversized = Symbol { name: std.text.repeat("a", budget), kind: "fn", file: path }
+    assert (try caller_batches([oversized], budget)) is .Err(.Report { .. })
+}
+
+test "every forbidden effect remains a distinct caller target" {
+    let targets = effect_targets()
+    let names = ["std.perf.now_ns", "std.dbg", "std.sync.Atomic", "std.sync.Mutex", "std.sync.Shared"]
+    assert targets.len() == names.len()
+    for name in names { assert targets.lookup(name) is .Some(.Effect) }
+}
+
+test "a repeated test name or a missing member fails the symbol report" {
+    let item = r#"{"name":"capture.example","file":"capture/tests.blood","kind":"test"}"#
+    assert (try workspace_symbols("[$item,$item]", ["capture"])) is .Err(.Report { .. })
+    assert (try workspace_symbols("[$item]", ["capture", "raktar_core"])) is .Err(.Report { .. })
+}
+
+test "a forbidden test caller in a later batch still fails the guard" {
+    let packages: Vec<PackageInfo> = [PackageInfo { name: "raktar_core", deps: [], test_deps: [] }]
+    let symbols: Vec<Symbol> = [
+        Symbol { name: "a", kind: "fn", file: "raktar_core/main.blood" },
+        Symbol { name: "b", kind: "fn", file: "raktar_core/helper.blood" },
+        Symbol { name: "c", kind: "test", file: "raktar_core/core_tests.blood" },
+        Symbol { name: "d", kind: "fn", file: "raktar_wire/codec.blood" },
+    ]
+    let pair = (std.sys.win_quote_arg("a").len() + 1) * 2
+    let batches = caller_batches(symbols, pair)?
+    assert batches.len() == 2
+    let calls = r#"{"ok":true,"count":2,"items":[
+        {"target":"c","binding":"c","edges":"all","count":0,"callers":[]},
+        {"target":"d","binding":"d","edges":"all","count":1,
+         "callers":[{"file":"raktar_core/core_tests.blood","line":7,"kind":"test"}]}
+    ]}"#
+    assert (try resolved_callers(packages, batches[1], calls)) is .Err(.Import { target: "raktar_wire", .. })
+    let skipped = r#"{"deps":[{"from":"raktar_core","to":"raktar_core"}],"skipped":1}"#
+    assert (try resolved_edges(packages, skipped)) is .Err(.Report { .. })
+}
+
+test "a single remaining target needs an exact binding and every caller" {
+    let targets: Map<str, Target> = Map.new()
+    targets.insert(DEBUG_PRINT.clone(), .Effect)
+    let single = r#"{"target":"std.dbg","binding":"std.dbg","edges":"all","count":1,
+        "callers":[{"file":"raktar_core/one.blood","line":9,"kind":"test"}]}"#
+    assert (try resolved_callers([], targets, single)) is .Err(.Caller { target: "std.dbg", line: 9, .. })
+    let wrong = single.replace("\"binding\":\"std.dbg\"", "\"binding\":\"std.sync.Atomic\"")
+    assert (try resolved_callers([], targets, wrong)) is .Err(.Report { .. })
+    let missing = single.replace("\"count\":1", "\"count\":2")
+    assert (try resolved_callers([], targets, missing)) is .Err(.Report { .. })
+    assert (try resolved_callers([], sample_targets(), single)) is .Err(.Report { .. })
+}

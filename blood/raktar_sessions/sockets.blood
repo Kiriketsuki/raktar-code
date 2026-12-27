@@ -36,6 +36,7 @@ priv fn admit(
 }
 
 pub fn socket_open(move state: AccessState, now_seconds: i64, request: SocketRequest) -> Decision<SocketGrant> {
+    prune_for_transition(mut state, now_seconds)
     let changes = Changes { state }
     let reply = try admit(mut changes, now_seconds, request)
     finish(move changes, move reply)

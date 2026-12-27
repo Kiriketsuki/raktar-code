@@ -1,0 +1,37 @@
+namespace raktar_ui_base
+
+pub const TILE_SIZE: f32 = 32.0
+priv const LIGHT_TILES: [u32; 12] = [
+    0xccede4, 0xc9e3ff, 0xffddd1, 0xffe7a1, 0xebd8ff, 0xcfe9ce,
+    0xfad6e3, 0xd1e9f1, 0xf1dec3, 0xdee0ff, 0xd7ebae, 0xdee4ec,
+]
+priv const DARK_TILES: [u32; 12] = [
+    0x164c43, 0x213e60, 0x633323, 0x534016, 0x4b3262, 0x284830,
+    0x5e2a42, 0x174650, 0x514132, 0x393764, 0x384918, 0x32404d,
+]
+
+@derive(Eq)
+pub struct LetterTile {
+    pub signs: str,
+    pub fill: u32,
+}
+
+priv fn tile_fill(p: Palette, index: u64) -> u32 {
+    if p.theme() is .Dark { DARK_TILES[index] } else { LIGHT_TILES[index] }
+}
+
+pub fn tile_style(title: str, p: Palette) -> LetterTile {
+    let tile = raktar_view.project_tile(title)
+    LetterTile { signs: move tile.signs, fill: tile_fill(p, tile.color) }
+}
+
+// The adjacent project or environment name already identifies this item.
+pub fn letter_tile<Msg>(mut v: ui.View<Msg>, key: str, title: str, p: Palette) {
+    let tile = tile_style(title, p)
+    let style = v.style(ui.Style {
+        bg: .Some(color(tile.fill)), color: .Some(color(p.text)), radius: RADIUS_CONTROL,
+        font: ui.Font.aligned(font(.Body).effective_pt(), ui.FACE_SEMIBOLD, .Center),
+    })
+    v.text_box(key, tile.signs, .Fixed(TILE_SIZE), .Fixed(TILE_SIZE), style)
+    v.decorative()
+}

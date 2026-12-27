@@ -1,0 +1,136 @@
+namespace raktar_ui_base
+
+priv const SWITCH_WIDTH: f32 = 44.0
+priv const SWITCH_HEIGHT: f32 = 24.0
+priv const KNOB_SIZE: f32 = 16.0
+priv const DISABLED_OPACITY: f32 = 0.55
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Primary, Secondary, Subtle, Danger }
+
+@derive(Copy, Eq)
+pub enum Availability { Enabled, Disabled }
+
+@derive(Copy)
+pub struct Button {
+    pub kind: ButtonKind = .Secondary,
+    pub disabled: bool = false,
+    pub fill: bool = false,
+}
+
+priv fn opacity(disabled: bool) -> f32 {
+    if disabled { DISABLED_OPACITY } else { 1.0 }
+}
+
+priv fn button_style(p: Palette, id: ui.Id, spec: Button) -> ui.Style {
+    let base = match spec.kind {
+        .Primary => color(p.primary),
+        .Secondary => color(p.raised),
+        .Subtle => ui.Color.clear(),
+        .Danger => color(p.destructive),
+    }
+    let ink = if spec.kind is .Danger { p.danger } else { p.text }
+    ui.Style {
+        font: ui.Font.aligned(font(.Body).effective_pt(), ui.FACE_MEDIUM, .Center),
+        bg: .Some(base), color: .Some(color(ink)),
+        hover_bg: .Some(color(p.hover)), pressed_bg: .Some(color(p.pressed)),
+        border_w: if spec.kind is .Subtle { 0.0 } else { 1.0 },
+        border: .Some(color(if spec.kind is .Danger { p.danger } else { p.border })),
+        hover_border: .Some(color(ink)), pressed_border: .Some(color(p.focus)),
+        radius: RADIUS_CONTROL, pad: ui.Insets.xy(12.0, SPACE_SMALL),
+        focus_for: id, opacity: opacity(spec.disabled),
+    }
+}
+
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg,
+    spec: Button = Button {}) {
+    let style = v.style(button_style(p, v.scope_id().child(key), spec))
+    let width: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+    v.button_box(key, label, width, .Fixed(CONTROL_HEIGHT), style, move msg)
+    if spec.disabled { v.describe(ui.DISABLED, "") }
+}
+
+// A single button owns the accessible name and hit area under the custom artwork.
+priv fn surface_action<Msg>(mut v: ui.View<Msg>, label: str, base: ui.Style, move msg: Msg) {
+    let style = v.style(ui.Style {
+        color: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, ui.FACE_REGULAR),
+        pad: ui.Insets.zero(), focus_for: v.scope_id().child("action"), ..base
+    })
+    v.button_box("action", label, .Fill, .Fill, style, move msg)
+}
+
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, glyph: str, p: Palette,
+    move msg: Msg, disabled: bool = false) {
+    let side = ui.Sizing.fixed(CONTROL_HEIGHT)
+    v.stack(key, ui.Box { w: side, h: side }) { mut v =>
+        let base = button_style(p, ui.Id.none(), Button { kind: .Subtle, disabled })
+        surface_action(mut v, label, base, move msg)
+        if disabled { v.describe(ui.DISABLED, "") }
+        let ink = v.style(ui.Style {
+            color: .Some(color(p.text)), opacity: opacity(disabled),
+            font: ui.Font.aligned(font(.Heading).effective_pt(), ui.FACE_MEDIUM, .Center),
+        })
+        v.text_box("glyph", glyph, .Fill, .Fill, ink)
+        v.decorative()
+    }
+}
+
+pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, p: Palette,
+    move msg: Msg, availability: Availability = .Enabled) {
+    let disabled = availability is .Disabled
+    v.stack(key, ui.Box { w: .Fixed(SWITCH_WIDTH), h: .Fixed(SWITCH_HEIGHT) }) { mut v =>
+        let style = button_style(p, ui.Id.none(), Button { disabled })
+        let track = ui.Style {
+            bg: .Some(color(if checked { p.primary } else { p.raised })),
+            radius: SWITCH_HEIGHT * 0.5, ..style
+        }
+        surface_action(mut v, label, track, move msg)
+        v.describe_switch(checked)
+        if disabled { v.describe(ui.DISABLED, "") }
+        v.row("track", ui.Box {
+            h: .Fill, pad: ui.Insets.all(SPACE_SMALL), align: .Center,
+            justify: if checked { .End } else { .Start },
+        }) { mut v =>
+            v.decorative()
+            let knob = v.style(ui.Style {
+                bg: .Some(color(p.text)), radius: KNOB_SIZE * 0.5, opacity: opacity(disabled),
+            })
+            v.rect("knob", ui.Box { style: knob, w: .Fixed(KNOB_SIZE), h: .Fixed(KNOB_SIZE) })
+        }
+    }
+}
+
+priv fn selection_flags(selected: bool, disabled: bool) -> u8 {
+    let flags = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    if disabled { flags | ui.DISABLED } else { flags }
+}
+
+pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, p: Palette,
+    move msg: Msg, availability: Availability = .Enabled) {
+    let disabled = availability is .Disabled
+    let base = button_style(p, v.scope_id().child(key), Button { disabled })
+    let style = v.style(ui.Style {
+        bg: .Some(color(if selected { p.selected } else { p.raised })),
+        border: .Some(color(if selected { p.focus } else { p.border })),
+        radius: CONTROL_HEIGHT * 0.5, ..base
+    })
+    v.button_box(key, label, .Hug, .Fixed(CONTROL_HEIGHT), style, move msg)
+    v.describe(selection_flags(selected, disabled), "")
+}
+
+pub fn badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, p: Palette) {
+    let style = v.style(ui.Style {
+        bg: .Some(color(p.canvas)), color: .Some(color(p.ink(tone))), font: font(.Caption),
+        radius: RADIUS_SMALL, pad: ui.Insets.xy(SPACE_MEDIUM, SPACE_SMALL),
+    })
+    v.text_box(key, label, .Hug, .Hug, style)
+}
+
+pub fn key_hint<Msg>(mut v: ui.View<Msg>, key: str, chord: str, p: Palette) {
+    let style = v.style(ui.Style {
+        bg: .Some(color(p.panel)), color: .Some(color(p.muted)), font: font(.Code),
+        border_w: 1.0, border: .Some(color(p.border)), radius: RADIUS_SMALL,
+        pad: ui.Insets.all(SPACE_SMALL),
+    })
+    v.text_box(key, chord, .Hug, .Hug, style)
+}

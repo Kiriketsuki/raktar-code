@@ -1,0 +1,150 @@
+namespace raktar_ui_base
+
+@derive(Eq)
+pub enum Remedy { None, Retry(str), SwitchOn(str) }
+
+pub struct NoticeStyle {
+    pub id: str,
+    pub tone: Tone = .Neutral,
+    pub remedy: Remedy = .None,
+    pub dismissible: bool = false,
+}
+
+pub enum NoticeEvent {
+    Dismiss(str),
+    Copy(str),
+    Resolve { id: str, remedy: Remedy },
+    Select { id: str, input: ui.InputEvent },
+    Scroll { id: str, request: ScrollRequest },
+}
+
+@derive(Copy, Eq)
+priv struct NoticeViewport {
+    id: ui.Id,
+    metrics: ScrollMetrics,
+}
+
+pub struct NoticeSelection {
+    priv id: str = "",
+    priv source: str = "",
+    priv area: TextArea = TextArea.new(""),
+    priv viewports: Vec<NoticeViewport> = [],
+    priv pending: Option<ScrollRequest> = .None,
+}
+
+pub fn NoticeSelection.new() -> NoticeSelection { NoticeSelection {} }
+
+pub fn NoticeSelection.sync_scroll<Msg>(mut selection: NoticeSelection, mut scene: ui.Scene<Msg>,
+    stack: ui.Id, queue: raktar_view.NoticeQueue) -> bool {
+    let next: Vec<NoticeViewport> = []
+    for notice in queue.visible() {
+        let id = stack.child(notice.id).child("message")
+        let metrics = viewport_metrics(scene, id)
+        if metrics.thumb() is .Some(_) { next.push(NoticeViewport { id, metrics }) }
+    }
+    if selection.viewports == next { return false }
+    selection.viewports = move next
+    scene.invalidate()
+    true
+}
+
+priv fn notice_metrics(selection: NoticeSelection, id: ui.Id) -> ScrollMetrics {
+    for item in selection.viewports {
+        if item.id == id { return item.metrics }
+    }
+    ScrollMetrics {}
+}
+
+pub fn NoticeSelection.scroll_input<Msg>(mut selection: NoticeSelection, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    let request = selection.pending?
+    selection.pending = .None
+    let metrics = notice_metrics(selection, request.area)
+    scroll_input(scene, request.area, metrics, request.step)
+}
+
+// Keep the original line endings for identity. The editor normalizes its copy once.
+priv fn matches_notice(selection: NoticeSelection, row: raktar_view.Notice) -> bool {
+    selection.id == row.id && selection.source == row.message
+}
+
+priv fn notice_text(message: str) -> TextArea {
+    let area = TextArea.new(message)
+    area.read_only = true
+    move area
+}
+
+priv fn resolve_notice(remedy: Remedy) -> Option<raktar_view.ViewIntent> {
+    let (id, action): (str, raktar_view.EnvironmentIntent) = match remedy {
+        .None => return .None,
+        .Retry(id) => (id.clone(), .Retry),
+        .SwitchOn(id) => (id.clone(), .Switch(true)),
+    }
+    if id.is_empty() { return .None }
+    .Some(.Environment { environment_id: move id, action })
+}
+
+pub fn NoticeSelection.handle(mut selection: NoticeSelection, queue: raktar_view.NoticeQueue,
+    move event: NoticeEvent) -> Option<raktar_view.ViewIntent> {
+    let id = match event {
+        .Dismiss(id) | .Copy(id) | .Resolve { id, .. } | .Select { id, .. } | .Scroll { id, .. } => id.clone(),
+    }
+    for row in queue.notices {
+        if row.id != id { continue }
+        match event {
+            .Dismiss(_) => return .Some(.CloseNotice(id.clone())),
+            .Copy(_) => return queue.copy_intent(id),
+            .Resolve { remedy, .. } => return resolve_notice(remedy),
+            .Scroll { request, .. } => {
+                selection.pending = .Some(request)
+                return .None
+            },
+            .Select { input, .. } => {
+                let spec = AreaSpec { mode: .Selectable, width: input.rect.w }
+                if !matches_notice(selection, row) {
+                    selection.id = id.clone()
+                    selection.source = row.message.clone()
+                    selection.area = notice_text(row.message)
+                }
+                if selection.area.input(input, spec) is .Copy(text) && !text.is_empty() {
+                    return .Some(.Copy { target: .Other(id.clone()), text: text.clone() })
+                }
+                return .None
+            },
+        }
+    }
+    .None
+}
+
+// Only visible text goes to the window announcement channel. Copy payloads can contain private data.
+pub fn announcements(previous: raktar_view.NoticeQueue, current: raktar_view.NoticeQueue) -> Vec<str> {
+    let before = previous.visible()
+    let messages: Vec<str> = []
+    for row in current.visible() {
+        let seen = for old in before {
+            if row.id == old.id && row.message == old.message { break true }
+        } else { false }
+        if !seen { messages.push(row.message.clone()) }
+    }
+    messages
+}
+
+priv fn notice_has_focus(card: ui.Id, focus: ui.Id) -> bool {
+    if focus == area_field(card.child("message")) { return true }
+    if focus == card.child("message").child("editor").child("track").child("thumb") { return true }
+    let actions = card.child("actions")
+    focus == actions.child("remedy") || focus == actions.child("copy") || focus == actions.child("dismiss")
+}
+
+pub fn notice_tick<Msg>(queue: raktar_view.NoticeQueue, scene: ui.Scene<Msg>, stack: ui.Id,
+    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>) -> raktar_view.NoticeQueue {
+    let hovered = ""
+    let focused = ""
+    for notice in queue.visible() {
+        let card = stack.child(notice.id)
+        if notice_has_focus(card, scene.focused()) { focused = notice.id.clone() }
+        if pointer is .Some((x, y)) && scene.rect_of(card) is .Some(r) && r.contains(x, y) {
+            hovered = notice.id.clone()
+        }
+    }
+    queue.advance(elapsed_ms, active, hovered, focused)
+}

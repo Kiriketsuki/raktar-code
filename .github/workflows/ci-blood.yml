@@ -128,7 +128,7 @@ jobs:
           runtime_tests=80
           tool_key_tests=45
           acp_tests=306
-          provider_tests=83
+          provider_tests=87
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -401,7 +401,7 @@ jobs:
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_provider_acp 306
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 82
+          Test-BloodPackage raktar_provider 86
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }

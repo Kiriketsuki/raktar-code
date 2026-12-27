@@ -97,7 +97,7 @@ priv fn call_include(mut call: Call, added: [str]) {
 priv fn worker_show_tool(mut worker: Worker, index: u64, now: Time) {
     let call = worker.calls[index]
     let facts = call.facts
-    let endpoint = endpoint_tool(facts.name, facts.meta, facts.title)
+    let endpoint = worker_visible(worker, endpoint_tool(facts.name, facts.meta, facts.title))
     let kind = tool_facts_item_type(facts, endpoint)
     let body = tool_facts_item_body(facts, endpoint, call.files)
     body.label = worker_visible(worker, body.label)

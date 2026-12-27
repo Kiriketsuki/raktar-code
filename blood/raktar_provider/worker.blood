@@ -126,6 +126,9 @@ priv fn Worker.reset_attempt(mut worker: Worker, provider: Provider, input: rakt
 priv fn worker_verify_start(worker: Worker, thread: str, input: raktar_messages.StartTurn) fails { ProviderError } {
     if thread != worker.conversation.thread_id { fail .AnotherThread }
     if !worker.conversation.id.is_empty() && worker.conversation.id != input.conversation_id { fail .AnotherConversation }
+    if worker.conversation.worker_id.is_some() && worker.conversation.provider_id != input.provider_id {
+        fail .AnotherConversation
+    }
     if worker.busy() { fail .Busy }
     if worker.phase is .Closing | .Closed { fail .Closed }
     if worker.connected && worker.record.folder != input.workspace_root { fail .AnotherConversation }

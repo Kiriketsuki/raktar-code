@@ -5,7 +5,10 @@ priv const CLOSE_POLL_NS: u64 = 1_000_000
 
 priv fn worker_discard_held(mut worker: Worker) {
     // Only the last published step may reach the store during server shutdown.
-    worker.text = .None
+    let .Some(live) = move worker.text.take() else { return }
+    if live.item.is_none() { return }
+    live.stream.full = std.mem.take(mut live.stream.shown)
+    worker.text = .Some(move live)
 }
 
 /// Ready checks do not own a conversation. Stop their process immediately.

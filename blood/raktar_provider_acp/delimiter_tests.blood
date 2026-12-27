@@ -17,6 +17,7 @@ priv fn check_delimiters(input: str, expected: str) fails { ProtocolError } {
     let body = std.json.encode(input)
     for code in ["-32602", "2147483648"] {
         let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":$code,\"message\":$body}}"
+        check_error_splits("$line\n", code, direct)?
         check_error_splits("$line\r\n", code, direct)?
     }
     assert direct == expected

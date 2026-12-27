@@ -86,8 +86,14 @@ priv fn url_edge(text: str, start: u64, stop: u64, argument_end: u64) -> u64 {
     if first == end { end - 1 } else { first }
 }
 
+@derive(Copy)
+priv struct Authority {
+    user_end: u64,
+    end: u64,
+}
+
 // A name can contain commas and an equals sign before the final at sign.
-priv fn userinfo_end(text: str, start: u64) -> u64 {
+priv fn authority_span(text: str, start: u64) -> Authority {
     let scheme = text.skip_bytes(start) { b => b != ':' }
     let host = text.skip_bytes(scheme + 1) { b => b == '/' || b == '\\' }
     let at = host
@@ -98,7 +104,14 @@ priv fn userinfo_end(text: str, start: u64) -> u64 {
         if scalar.c == '@' { end = at + 1 }
         at += scalar.len
     }
-    end
+    Authority { user_end: end, end: at }
+}
+
+// A complete login ends before the path or query. A space can still be inside a quoted password.
+priv fn login_quote(text: str, at: u64, authority: Authority) -> bool {
+    if at >= authority.end { return false }
+    if at >= authority.user_end { return true }
+    authority.end < text.len() && protocol_space(text.decode_char(authority.end).c)
 }
 
 // An adjacent field belongs to the diagnostic. In a query its whole value stays private.
@@ -119,6 +132,11 @@ priv fn following_secret(text: str, start: u64) -> Option<u64> {
     let word = text.skip_bytes(start) { b => b == '_' || b == '-' }
     let credential = credential_start(text, word, end)
     if credential > word { return .Some(credential) }
+    while end < text.len() && text.byte(end) == '[' {
+        let next = bracket_end(text, end)
+        if next == end { return .None }
+        end = next
+    }
     let separator = whitespace_end(text, end)
     if separator == text.len() { return .None }
     let b = text.byte(separator)
@@ -177,7 +195,7 @@ priv fn checked_suffix(text: str, start: u64, kind: LinkEnd, mut checked: JsonRu
         }
         if (b == ',' || b == '\u{003b}') && following_secret(text, at + 1) is .Some(value) {
             if !(kind is .Quote) { return true }
-            let end = literal_end(text, value, .None)
+            let end = literal_end(text, value, FieldContext {})
             return end == text.len() || protocol_space(text.decode_char(end).c) || another_field(text, end)
         }
         if !(kind is .Quote) && (b == ']' || (kind is .Adjacent && (b == ')' || b == '>'))) {
@@ -264,10 +282,22 @@ priv fn url_quote(text: str, start: u64, at: u64, enclosing: Option<u64>, privat
             if !private_part && next > at + 1 && partial_login(text, start, at, next) { return at + 1 }
             return at - current
         }
-        if !private_part && current <= level { return at + 1 }
+        if current <= level {
+            let resume = rejected_value_end(text, at + 1, current, checked)
+            if !private_part { return resume }
+            return embedded_segment(text, at, resume, true, argument, true)
+        }
     }
-    if text.byte(at) == '\'' && !private_part { return at + 1 }
-    embedded_segment(text, at, enclosing, argument, private_part)
+    let outer = text.byte(at) == '\'' && start > 0 && text.byte(start - 1) == '\''
+    if outer && !argument && clear_suffix(text, at + 1, .Quote) {
+        let marks = text.skip_bytes(at + 1) { b => sentence_mark(b) }
+        let next = whitespace_end(text, marks)
+        if private_part && matching_quote(text, at) is .Some(close) && continues_query(text, close + 1) {
+            return close + 1
+        }
+        if private_part || !partial_login(text, start, at, next) { return at + 1 }
+    }
+    embedded_segment(text, at, at + 1, outer, argument, private_part)
 }
 
 // Punctuation can belong to the query. Only a matching delimiter closes the enclosure.
@@ -283,7 +313,7 @@ priv fn closed_enclosure(text: str, start: u64, at: u64, argument_end: u64) -> b
 }
 
 priv fn another_field(text: str, end: u64) -> bool {
-    if text.byte(end) != ',' { return false }
+    if text.byte(end) != ',' && text.byte(end) != '\u{003b}' { return false }
     let start = whitespace_end(text, end + 1)
     if start == text.len() { return false }
     let first = text.byte(start)
@@ -302,7 +332,7 @@ priv fn field_boundary(text: str, start: u64, at: u64, value: u64, argument_end:
     let b = text.byte(at)
     let container = value < text.len() && (text.byte(value) == '[' || text.byte(value) == '{')
     if b == ',' || b == '\u{003b}' || b == '|' {
-        let end = literal_end(text, value, .None)
+        let end = literal_end(text, value, FieldContext {})
         if end == text.len() || protocol_space(text.decode_char(end).c) { return at }
         if another_field(text, end) && closed_enclosure(text, start, at, argument_end) { return at }
         if container { return end }
@@ -319,7 +349,7 @@ priv fn path_boundary(text: str, at: u64, value: u64, mut has_tail: bool) -> u64
 }
 
 priv fn url_end(text: str, start: u64, enclosing: Option<u64>, mut checked: JsonRun) -> u64 {
-    let user = userinfo_end(text, start)
+    let authority = authority_span(text, start)
     let has_tail = false
     let at = start
     let argument_end = start
@@ -328,31 +358,31 @@ priv fn url_end(text: str, start: u64, enclosing: Option<u64>, mut checked: Json
         let scalar = text.decode_char(at)
         if protocol_space(scalar.c) { break }
         let b = text.byte(at)
-        if b == '"' || b == '\'' {
+        if b == '"' || (b == '\'' && (private_part || login_quote(text, at, authority))) {
             let next = url_quote(text, start, at, enclosing, private_part, mut checked)
             if next <= at {
                 at = next
                 break
             }
             if !private_part && b == '"' && enclosing is .Some(level) && quote_level(text, at) <= level {
-                return malformed_end(text, at + 1, level)
+                return malformed_end(text, next, level)
             }
             if next > at + 1 { argument_end = next }
             at = next
             continue
         }
         if b == '#' || b == '?' { private_part = true }
-        if at >= user && b == '\\' {
+        if at >= authority.user_end && b == '\\' {
             let next = text.skip_bytes(at) { ch => ch == '\\' }
             if escaped_space_end(text, next - 1) > next - 1 { break }
             at = next
             continue
         }
-        if at >= user && (b == ']' || b == ')' || b == '>') && adjacent_link(text, start, at) {
+        if at >= authority.user_end && (b == ']' || b == ')' || b == '>') && adjacent_link(text, start, at) {
             if emphasis(text.byte(start - 1)) { return url_edge(text, start, at, argument_end) }
             return at
         }
-        if at >= user && separates_field(b) && following_secret(text, at + 1) is .Some(value) {
+        if at >= authority.user_end && separates_field(b) && following_secret(text, at + 1) is .Some(value) {
             let next = if private_part {
                 field_boundary(text, start, at, value, argument_end)
             } else {

@@ -33,7 +33,7 @@ pub fn clean_message(message: str, credential: str) -> str {
                 continue
             }
             out.push(REDACTED)
-            at = value_end(text, value, enclosing)
+            at = marked_value_end(text, at, value, enclosing)
         } else if std.text.is_ascii_alnum(b) {
             at = clean_word(text, at, enclosing, mut out)
         } else {
@@ -89,10 +89,31 @@ priv fn record_quote(text: str, at: u64, mut quotes: Vec<u64>) {
     quotes.push(level)
 }
 
+// A subscript belongs to the key only when it balances before the assignment.
+priv fn subscript_start(text: str, end: u64) -> u64 {
+    let start = end
+    while start > 0 && text.byte(start - 1) == ']' {
+        let at = start - 1
+        let depth: u64 = 1
+        while at > 0 && depth > 0 {
+            at -= 1
+            let b = text.byte(at)
+            if b == '=' || b == '\n' || b == '\r' { return start }
+            if b == ']' { depth += 1 }
+            if b == '[' { depth -= 1 }
+        }
+        if depth > 0 { break }
+        start = at
+    }
+    start
+}
+
 // Read back from the assignment so that spaces and punctuation can belong to a key.
 priv fn field_name(text: str, end: u64) -> view str from { text } {
-    let stop = whitespace_start(text, end)
-    if stop == 0 { return text[..0] }
+    let full = whitespace_start(text, end)
+    let base = subscript_start(text, full)
+    if base == 0 { return text[..full] }
+    let stop = base
     let quote = text.byte(stop - 1)
     let quoted = quote == '"' || quote == '\''
     let opening: u64 = 0
@@ -113,10 +134,16 @@ priv fn field_name(text: str, end: u64) -> view str from { text } {
             start = text.rskip_bytes(prev) { ch => ch == '\\' }
             continue
         }
+        if !quoted && b == ']' && start < stop && text.byte(start) == '.' {
+            let sub = subscript_start(text, start)
+            if sub == start { break }
+            start = sub
+            continue
+        }
         if !quoted && !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
         start = prev
     }
-    text[start..stop]
+    if base == full { text[start..stop] } else { text[start..full] }
 }
 
 priv fn secret_field(text: str, end: u64) -> bool {
@@ -239,41 +266,6 @@ priv fn field_absent(text: str, start: u64, enclosing: Option<u64>) -> bool {
     text.skip_bytes(end + 1) { b => b == '\\' || b == '"' } == text.len()
 }
 
-priv fn literal_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
-    if start == text.len() { return start }
-    let b = text.byte(start)
-    if b == '{' || (b == '[' && !prefix_at(text, start, REDACTED)) { return container_end(text, start) }
-    if b == '"' || b == '\'' || b == '\\' { return quoted_end(text, start) }
-    let at = start
-    while at < text.len() {
-        let scalar = text.decode_char(at)
-        if protocol_space(scalar.c) || scalar.c == ',' { break }
-        if scalar.c == '"' {
-            let current = quote_level(text, at)
-            if current == 0 || (enclosing is .Some(level) && current <= level) {
-                // Only the escapes that close the surrounding string belong to the message.
-                at -= current
-                break
-            }
-            if matching_quote(text, at) is .Some(close) {
-                at = close + 1
-                continue
-            }
-        }
-        at += scalar.len
-    }
-    field_edge(text, start, outer_marks(text, start, at, true))
-}
-
-// Apostrophes inside a password are data. A trailing quote can enclose the whole assignment.
-priv fn field_edge(text: str, start: u64, end: u64) -> u64 {
-    let quotes = text.rskip_bytes(end) { ch => sentence_mark(ch) }
-    if quotes > start && text.byte(quotes - 1) == '\'' {
-        return text.rskip_bytes(quotes) { ch => ch == '\'' }
-    }
-    end
-}
-
 // A field can contain a scheme followed by literal or escaped whitespace.
 priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
     let word: view str = text[start..end]
@@ -285,21 +277,6 @@ priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
     if value > end { value } else { start }
 }
 
-priv fn value_end(text: str, start: u64, enclosing: Option<u64>) -> u64 {
-    let end = text.skip_bytes(start) { b => word_byte(b) }
-    let value = credential_start(text, start, end)
-    // A comma can be part of the user name in a web address.
-    if web_address(text, value) {
-        let checked = JsonRun {}
-        return field_edge(text, value, url_end(text, value, enclosing, mut checked))
-    }
-    let opening = text.skip_bytes(value) { b => b == '\\' }
-    if opening < text.len() && (text.byte(opening) == '"' || text.byte(opening) == '\'') && web_address(text, opening + 1) {
-        return quoted_address_end(text, value, opening)
-    }
-    literal_end(text, value, enclosing)
-}
-
 priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
     let end = start + prefix.len()
     end <= text.len() && std.bytes.eq_ignore_ascii_case(text, start, end, prefix)
@@ -308,7 +285,7 @@ priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
 priv fn clean_word(text: str, start: u64, enclosing: Option<u64>, mut out: str) -> u64 {
     if prefix_at(text, start, "sk-") {
         out.push(REDACTED)
-        return value_end(text, start, enclosing)
+        return marked_value_end(text, start, start, enclosing)
     }
     // A scheme can follow a word with no separator. Compound field names are read backwards.
     let end = start + 1
@@ -319,7 +296,7 @@ priv fn clean_word(text: str, start: u64, enclosing: Option<u64>, mut out: str) 
     if value > start {
         out.push(text[start..value])
         out.push(REDACTED)
-        return value_end(text, value, enclosing)
+        return marked_value_end(text, start, value, enclosing)
     }
     out.push(text[start..end])
     end

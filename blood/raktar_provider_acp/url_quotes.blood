@@ -49,11 +49,16 @@ priv struct JsonRun {
     start: u64 = 0,
     end: u64 = 0,
     level: u64 = 0,
+    rejected: u64 = 0,
 }
 
 priv fn json_sibling(text: str, start: u64, level: u64, mut checked: JsonRun) -> bool {
     if checked.level == level && start >= checked.start && start < checked.end { return true }
-    let .Some(end) = json_run_end(text, start, level) else { return false }
+    let last = start
+    let .Some(end) = json_run_end(text, start, level, mut last) else {
+        checked = JsonRun { start, level, rejected: last }
+        return false
+    }
     checked = JsonRun { start, end, level }
     true
 }
@@ -73,12 +78,14 @@ priv fn quoted_tail(text: str, start: u64) -> bool {
     b == '#' || b == '?' || b == '&' || b == '@'
 }
 
-priv fn json_run_end(text: str, start: u64, level: u64) -> Option<u64> {
+priv fn json_run_end(text: str, start: u64, level: u64, mut last: u64) -> Option<u64> {
     let at = start
     let needs_close = quoted_tail(text, start)
     while at < text.len() {
         let end = json_member_end(text, at, level)?
+        last = end
         at = whitespace_end(text, end)
+        let closed = at < text.len() && (text.byte(at) == ']' || text.byte(at) == '}')
         while at < text.len() && (text.byte(at) == ']' || text.byte(at) == '}') {
             needs_close = false
             at = whitespace_end(text, at + 1)
@@ -94,7 +101,8 @@ priv fn json_run_end(text: str, start: u64, level: u64) -> Option<u64> {
         if quote < text.len() && text.byte(quote) == '"' && quote_level(text, quote) < level {
             return .Some(at)
         }
-        if text.byte(at) == '@' || text.byte(at) == '#' { return .None }
+        // Whitespace alone cannot separate a JSON value from the rest of a broken address.
+        if !closed || text.byte(at) == '@' || text.byte(at) == '#' { return .None }
         if quote < text.len() && text.byte(quote) == '"' { return .None }
         if whitespace_start(text, at) < at { return .Some(at) }
         let tail = text.skip_bytes(at) { b => b == ')' || sentence_mark(b) }
@@ -104,10 +112,24 @@ priv fn json_run_end(text: str, start: u64, level: u64) -> Option<u64> {
     .None
 }
 
+// If a candidate value has a private tail, its own quotes cannot close the outer address.
+priv fn rejected_value_end(text: str, separator: u64, level: u64, checked: JsonRun) -> u64 {
+    if separator == text.len() || (text.byte(separator) != ',' && text.byte(separator) != ':') { return separator }
+    let start = whitespace_end(text, separator + 1)
+    if checked.start != start || checked.level != level || checked.rejected <= start { return separator }
+    let tail = whitespace_end(text, checked.rejected)
+    if tail == text.len() { return separator }
+    tail
+}
+
 priv fn matching_quote(text: str, at: u64) -> Option<u64> {
+    matching_quote_from(text, at, at + 1)
+}
+
+priv fn matching_quote_from(text: str, at: u64, start: u64) -> Option<u64> {
     let mark = text.byte(at)
     let level = quote_level(text, at)
-    let pos = at + 1
+    let pos = start
     while pos < text.len() {
         pos = text.skip_bytes(pos) { b => b != mark && b != '\r' && b != '\n' }
         if pos == text.len() || text.byte(pos) != mark { return .None }
@@ -148,24 +170,41 @@ priv fn continues_query(text: str, at: u64) -> bool {
 }
 
 // The host or a fragment can establish that a broken quotation spans a space.
-priv fn broken_segment(text: str, at: u64, private_part: bool) -> u64 {
-    let start = at + 1
+priv fn broken_segment(text: str, start: u64, private_part: bool) -> u64 {
     let end = bracket_end(text, start)
-    if end > start || text.byte(at) == '\'' { return end }
     let marker = if private_part { '#' } else { '@' }
-    let pos = text.skip_bytes(start) { b => b != marker && b != '"' && b != '\r' && b != '\n' }
-    if pos < text.len() && text.byte(pos) == marker { pos } else { start }
+    let pos = end
+    while pos < text.len() {
+        let b = text.byte(pos)
+        if b == marker { return pos }
+        if b == '"' || b == '\'' || b == '\r' || b == '\n' { break }
+        if !private_part && (b == '/' || b == '?' || b == '#') { break }
+        if (b == '.' || b == '!') && whitespace_end(text, pos + 1) > pos + 1 { break }
+        pos += 1
+    }
+    end
 }
 
-priv fn embedded_segment(text: str, at: u64, enclosing: Option<u64>, argument: bool, private_part: bool) -> u64 {
-    let .Some(close) = matching_quote(text, at) else { return broken_segment(text, at, private_part) }
+// A nested link can be part of a query. A link in another sentence has its own quotes.
+priv fn later_link(text: str, start: u64, close: u64) -> bool {
+    let .Some(scheme) = text.find_sub_in(start, close, "://") else { return false }
+    for pos in start..scheme {
+        let b = text.byte(pos)
+        if (b == '.' || b == '!') && whitespace_end(text, pos + 1) > pos + 1 { return true }
+    }
+    false
+}
+
+priv fn embedded_segment(text: str, at: u64, start: u64, outer: bool, argument: bool, private_part: bool) -> u64 {
+    let .Some(close) = matching_quote_from(text, at, start) else { return broken_segment(text, start, private_part) }
+    if later_link(text, start, close) { return broken_segment(text, start, private_part) }
+    if close + 1 < text.len() && text.byte(close + 1) == text.byte(at) { return close + 1 }
     // A comma between arguments belongs to the query even if the next argument resembles JSON.
     if argument && close + 1 < text.len() && text.byte(close + 1) == ',' { return close + 1 }
     // Reconsider the enclosing quote in the main scanner if the inner segment never closed.
-    if text.byte(at) == '"' && enclosing is .Some(level) && quote_level(text, close) <= level {
+    if outer && (!argument || start > at + 1) {
         if clear_suffix(text, close + 1, .Quote) && !continues_query(text, close + 1) { return close }
     }
-    if text.byte(at) == '\'' && !argument && !continues_query(text, close + 1) { return at + 1 }
     close + 1
 }
 

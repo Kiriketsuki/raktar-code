@@ -145,8 +145,10 @@ priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) ->
     let target = side.pending
     side.pending = ui.Id.none()
     if side.menu is .Some(menu) {
-        if !menu.enabled { return .None }
-        return focus_if_live(scene, menu.focus)
+        if menu.enabled { return focus_if_live(scene, menu.focus) }
+        // An outside press needs pointer capture but must not leave keyboard focus on the curtain.
+        if scene.focused() == root.child("curtain") { return .Some(.Focus { id: ui.Id.none() }) }
+        return .None
     }
     if focus_if_live(scene, target) is .Some(input) { return .Some(input) }
     if side.anchor.key.is_empty() { return .None }

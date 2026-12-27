@@ -244,7 +244,7 @@ jobs:
           xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{
             raktar_ui_base = 114
             raktar_shell = 125
-            raktar_ui_sidebar = 90
+            raktar_ui_sidebar = 95
           }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
@@ -439,7 +439,7 @@ jobs:
           ./test-ui.ps1 -Expected @{
             raktar_ui_base = 114
             raktar_shell = 124
-            raktar_ui_sidebar = 90
+            raktar_ui_sidebar = 95
           }
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood

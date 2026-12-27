@@ -1,0 +1,141 @@
+namespace raktar_ui_welcome
+
+priv fn created_project() -> raktar_view.ProjectKey {
+    raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+}
+
+priv fn create_first_project(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/next")
+    press(mut scene, mut app, .Enter)
+    reply(mut scene, mut app, .Created(created_project()))
+    assert app.sent.len() == 2 && app.sent[1] == .NewDraft { project: created_project(), change: .Replace }
+}
+
+priv fn receive_other_project(mut app: Fixture) fails { std.json.Bad } {
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"other","title":"New","workspace_root":"/other","created_at":2,"updated_at":9,"deleted_at":null}"#)?
+    app.page.refresh_home(1)
+}
+
+test "a catalog race cannot start a second draft while the selected project is opening" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    create_first_project(mut scene, mut app)
+    let other = raktar_view.ProjectKey { environment_id: "local", project_id: "other" }
+    receive_other_project(mut app)?
+    assert raktar_view.home_view(app.page.catalogs, 1) == .OpenDraft(other.clone())
+    assert app.page.next_intent() is .None && app.page.home == .OpenDraft(created_project())
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"next","title":"Chosen","workspace_root":"/next","created_at":1,"updated_at":1,"deleted_at":null}"#)?
+    app.page.refresh_home(2)
+    assert app.page.next_intent() is .None
+    app.page.draft_failed(other, "Wrong project.")
+    assert app.page.home == .OpenDraft(created_project())
+    app.page.draft_failed(created_project(), "Try again.")
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, home().child("retry"))
+    assert app.sent.len() == 3 && app.sent[2] == app.sent[1]
+}
+
+test "replacing a draft twice before layout retires the old project request" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture(true)
+    choose_local_folder(mut scene, mut app)
+    app.page.history = app.page.history.replace(.Home).replace(.Draft("source"))
+    assert app.page.history.current() == .Draft("source")
+    reply(mut scene, mut app, .Created(created_project()))
+    assert app.sent.len() == 2 && !app.page.modals.active(dialog_id())
+    assert scene.rect_of(panel()) is .None && app.page.history.current() == .Draft("source")
+}
+
+test "an explicit project choice opens before a pending automatic welcome mark" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.remember = true
+    receive_other_project(mut app)?
+    assert app.page.gate() == .App
+    open_from_picker(mut scene, mut app)
+    replace_path(mut scene, mut app, "/next")
+    press(mut scene, mut app, .Enter)
+    reply(mut scene, mut app, .Created(created_project()))
+    assert app.sent.len() == 2 && app.sent[1] == .NewDraft { project: created_project(), change: .Replace }
+    app.page.refresh_home(3)
+    assert app.page.home == .OpenDraft(created_project())
+    let visit = app.page.history.visit()
+    app.page.history = app.page.history.after_draft(.Replace, "chosen", visit)
+    app.page.input.on_home = false
+    assert app.page.next_intent() == .Some(.Persist(.FinishWelcome))
+    assert app.page.next_intent() is .None
+}
+
+test "the first failed draft keeps Retry across empty and waiting catalog updates" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    create_first_project(mut scene, mut app)
+    app.page.draft_failed(created_project(), "Storage is full.")
+    for ready in [true, false, true] {
+        app.page.catalogs[0].live = ready
+        app.page.catalogs[0].first_catalog = ready
+        app.page.refresh_home(0)
+        redraw(mut scene, mut app)
+        assert scene.a11y.speak(home().child("detail")).contains("Storage is full")
+        assert scene.rect_of(home().child("add")) is .None && app.page.next_intent() is .None
+    }
+    click(mut scene, mut app, home().child("retry"))
+    assert app.sent.len() == 3 && app.sent[2] == app.sent[1]
+}
+
+test "a project arriving during Start cannot bypass setup or trigger a second save" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.remember = true
+    app.page.provider = ready_agent()
+    redraw(mut scene, mut app)
+    let start = column().child("start")
+    click(mut scene, mut app, start)
+    receive_other_project(mut app)?
+    assert raktar_view.welcome_gate(app.page.input, app.page.catalogs) == .App
+    assert app.page.next_intent() is .None
+    redraw(mut scene, mut app)
+    assert app.page.gate() == .Welcome && scene.a11y.speak(start).contains("Saving")
+    assert scene.rect_of(home()) is .None
+    open_from_picker(mut scene, mut app)
+    assert !app.page.project_active(root())
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+    assert scene.rect_of(save_card()) is .Some(_) && app.page.take_announcements().len() == 1
+    assert app.page.next_intent() is .None && app.sent.len() == 1
+    click(mut scene, mut app, save_card().child("actions").child("dismiss"))
+    app.page.refresh_home(3)
+    assert app.page.gate() == .Welcome && app.page.next_intent() is .None
+    click(mut scene, mut app, start)
+    assert app.sent.len() == 2 && app.sent[0] == app.sent[1]
+    app.page.welcome_saved(true)
+    redraw(mut scene, mut app)
+    let other = raktar_view.ProjectKey { environment_id: "local", project_id: "other" }
+    assert app.page.next_intent() == .Some(.NewDraft { project: other, change: .Replace })
+    assert app.page.next_intent() is .None && scene.rect_of(gate()) is .None
+}
+
+test "an expired save notice still requires a person to retry even after a later catalog change" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    fail_start(mut scene, mut app)
+    receive_other_project(mut app)?
+    redraw(mut scene, mut app)
+    assert app.page.next_intent() is .None && scene.rect_of(save_card()) is .Some(_)
+    advance_notice(mut scene, mut app, raktar_view.NOTICE_TIMEOUT_MS, true)
+    assert scene.rect_of(save_card()) is .None && app.page.gate() == .Welcome
+    for _ in 1..4 {
+        app.page.refresh_home(2)
+        assert app.page.next_intent() is .None
+    }
+    assert app.sent.len() == 1 && !app.page.input.done
+}

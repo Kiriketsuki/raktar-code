@@ -1,0 +1,96 @@
+namespace raktar_ui_welcome
+
+priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const PAD: f32 = raktar_ui_base.SPACE_LARGE
+priv const ROW: f32 = raktar_ui_base.CONTROL_HEIGHT
+priv const PAGE_WIDTH: f32 = 440.0
+priv const SECOND_MS: u64 = 1_000
+priv const MINUTE: u64 = 60
+priv const TWO_DIGITS: u64 = 10
+
+priv fn duration(ms: u64) -> str {
+    let seconds = ms / SECOND_MS
+    if seconds < MINUTE { return "$seconds s" }
+    let minutes = seconds / MINUTE
+    let rest = seconds % MINUTE
+    let pad = if rest < TWO_DIGITS { "0" } else { "" }
+    "$minutes min $pad$rest s"
+}
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, value: str, ink: u32,
+    size: raktar_ui_base.TypeSize = .Body) {
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(ink)), font: raktar_ui_base.font(size) })
+    v.text_box(key, value, .Fill, .Hug, style)
+    if size is .Title | .Heading { v.describe_heading() }
+}
+
+priv fn centered<Msg>(mut v: ui.View<Msg>, key: str, value: str, ink: u32,
+    size: raktar_ui_base.TypeSize) {
+    let font = raktar_ui_base.font(size)
+    let style = v.style(ui.Style {
+        color: .Some(raktar_ui_base.color(ink)), font: ui.Font.aligned(font.effective_pt(), font.face, .Center),
+    })
+    v.text_box(key, value, .Fill, .Fixed(ROW), style)
+    if size is .Title | .Heading { v.describe_heading() }
+}
+
+priv fn canvas<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette) -> ui.Box {
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.canvas)) })
+    ui.Box { style, h: .Fill, gap: GAP, align: .Center, justify: .Center, pad: ui.Insets.all(PAD) }
+}
+
+pub struct Banner {
+    pub queue: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    pub selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    priv pending: Vec<str> = [],
+}
+
+priv fn timed_notice(id: str, message: str, move copy: raktar_view.NoticeCopy = .None) -> Banner {
+    let row = raktar_view.Notice { id: id.clone(), message: message.clone(), copy: move copy }
+    let queue = raktar_view.NoticeQueue { notices: [row] }
+    let pending = raktar_ui_base.announcements(raktar_view.NoticeQueue {}, queue)
+    Banner { queue, pending }
+}
+
+priv fn tick_banner<Msg>(mut banner: Banner, scene: ui.Scene<Msg>, parent: ui.Id,
+    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>) {
+    if banner.queue.notices.is_empty() { return }
+    banner.queue = raktar_ui_base.notice_tick(banner.queue, scene, parent, elapsed_ms, active, pointer)
+    if banner.queue.notices.is_empty() {
+        banner.selection = raktar_ui_base.NoticeSelection.new()
+        banner.pending = []
+    }
+}
+
+priv fn explanation(id: str, text: str, copy: str) -> Banner {
+    let row = raktar_view.Notice {
+        id: id.clone(), message: text.clone(), copy: .Reason(copy.clone()), persistent: true,
+    }
+    Banner { queue: raktar_view.NoticeQueue { notices: [row] } }
+}
+
+pub fn Banner.sync_scroll<Msg>(mut banner: Banner, mut scene: ui.Scene<Msg>, parent: ui.Id) -> bool {
+    banner.selection.sync_scroll(mut scene, parent, banner.queue)
+}
+
+pub fn Banner.copied(mut banner: Banner, id: str) {
+    banner.queue = banner.queue.copied(id)
+}
+
+priv fn notice_event(mut banner: Banner, move input: raktar_ui_base.NoticeEvent) -> Option<raktar_view.ViewIntent> {
+    let intent = banner.selection.handle(banner.queue, move input)?
+    if intent is .CloseNotice(id) {
+        banner.queue = banner.queue.close(id)
+        banner.selection = raktar_ui_base.NoticeSelection.new()
+        banner.pending = []
+        return .None
+    }
+    .Some(move intent)
+}
+
+priv fn show_banner<Msg>(mut v: ui.View<Msg>, banner: Banner, p: raktar_ui_base.Palette,
+    width: f32, height: f32, dismissible: bool, send: |move raktar_ui_base.NoticeEvent| -> Msg from {}) {
+    if banner.queue.notices.is_empty() { return }
+    let style = raktar_ui_base.NoticeStyle { id: banner.queue.notices[0].id.clone(), tone: .Danger, dismissible }
+    raktar_ui_base.notice_banner(mut v, banner.queue.notices[0], style, banner.selection, p, width, height, send)
+}

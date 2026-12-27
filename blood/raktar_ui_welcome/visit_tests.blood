@@ -1,0 +1,65 @@
+namespace raktar_ui_welcome
+
+test "a duplicate route keeps the current visit and returning Home rejects an old completion" {
+    let app = fixture(true)
+    app.page.home = .OpenDraft(target())
+    let visit = app.page.history.visit()
+    assert app.page.next_intent() is .Some(.NewDraft { .. })
+    app.page.history = app.page.history.push(.Home)
+    assert app.page.history.visit() == visit
+    let ready = app.page.history.after_draft(.Replace, "first", visit)
+    assert ready.current() == .Draft("first") && ready.visit() == visit + 1
+    app.page.history = app.page.history.replace(.Draft("other")).apply(raktar_view.return_home())
+    assert app.page.history.visit() == visit + 2
+    app.page.history = app.page.history.after_draft(.Replace, "late", visit)
+    assert app.page.history.current() == .Home && app.page.next_intent() is .None
+    assert app.page.home == .Empty
+}
+
+test "a picker draft cannot push its result into a later visit to the same route" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture(true)
+    choose_local_folder(mut scene, mut app)
+    reply(mut scene, mut app, .Created(created_project()))
+    assert app.sent[2] == .NewDraft { project: created_project(), change: .Push }
+    let visit = app.page.history.visit()
+    let original = app.page.history.snapshot()
+    app.page.history = app.page.history.apply(raktar_view.return_home()).replace(.Draft("source"))
+    assert app.page.history.visit() == visit + 2 && app.page.history.snapshot() == original
+    app.page.history = app.page.history.after_draft(.Push, "late", visit)
+    assert app.page.history.snapshot() == original && app.page.history.visit() == visit + 2
+}
+
+test "leaving Home releases the old request and a later visit picks the newest project" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    create_first_project(mut scene, mut app)
+    receive_other_project(mut app)?
+    let old = app.page.history.visit()
+    app.page.history = app.page.history.push(.Draft("different")).replace(.Home)
+    app.page.refresh_home(0)
+    let key = raktar_view.ProjectKey { environment_id: "local", project_id: "other" }
+    assert app.page.next_intent() == .Some(.NewDraft { project: key.clone(), change: .Replace })
+    app.page.draft_failed(key, "Old failure", .Some(old))
+    assert app.page.home is .OpenDraft(_) && app.page.next_intent() is .None
+}
+
+test "starting without an agent also keeps the failed gate open after a catalog change" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.remember = true
+    redraw(mut scene, mut app)
+    let action = column().child("without")
+    click(mut scene, mut app, action)
+    receive_other_project(mut app)?
+    assert app.page.next_intent() is .None
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+    assert app.page.gate() == .Welcome && scene.rect_of(save_card()) is .Some(_)
+    assert app.page.next_intent() is .None
+    click(mut scene, mut app, action)
+    assert app.sent.len() == 2 && app.sent[1] == .Persist(.FinishWelcome)
+}

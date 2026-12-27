@@ -1,0 +1,114 @@
+namespace raktar_ui_sidebar
+
+priv fn metrics(scene: ui.Scene<Message>) -> raktar_ui_base.ScrollMetrics {
+    raktar_ui_base.measure_scroll(scene, list())
+}
+
+test "the wheel and keyboard share a scroll offset and keep both bars in place" {
+    for narrow in [true, false] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 30)?]
+        refresh(mut scene, mut app)
+        if narrow {
+            send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+            toggle_sidebar(mut scene, mut app)
+        }
+        let top = bounds(scene, header())
+        let bottom = bounds(scene, settings())
+        let viewport = metrics(scene).viewport
+        let initial = bounds(scene, thumb())
+        assert initial.right() == viewport.right() && initial.w == raktar_ui_base.SCROLLBAR_WIDTH
+        assert initial.h < viewport.h && initial.y == viewport.y
+        send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+        press(mut scene, mut app, .PageDown)
+        assert metrics(scene).offset == viewport.h
+        assert bounds(scene, thumb()).y > initial.y
+        press(mut scene, mut app, .PageUp)
+        assert metrics(scene).offset == 0.0
+        send(mut scene, mut app, .Wheel { x: 40.0, y: viewport.y + 40.0, dy: 55.0 })
+        assert metrics(scene).offset == 55.0
+        send(mut scene, mut app, .Focus { id: thumb() })
+        press(mut scene, mut app, .End)
+        assert metrics(scene).offset == metrics(scene).maximum()
+        assert bounds(scene, thumb()).bottom() >= viewport.bottom() - 0.1
+        press(mut scene, mut app, .Home)
+        assert metrics(scene).offset == 0.0
+        assert bounds(scene, header()) == top && bounds(scene, settings()) == bottom
+    }
+}
+
+test "dragging the scroll thumb reaches the last row then the first" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 25)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let r = bounds(scene, thumb())
+    let x = r.x + 3.0
+    send(mut scene, mut app, .Down { x, y: r.y + 5.0 })
+    send(mut scene, mut app, .Move { x, y: 302.0 })
+    send(mut scene, mut app, .Up { x, y: 350.0 })
+    assert metrics(scene).offset == metrics(scene).maximum()
+    assert scene.control(thread_button(key_at("24"))) is .Some(_)
+    send(mut scene, mut app, .Down { x, y: bounds(scene, thumb()).y + 5.0 })
+    send(mut scene, mut app, .Up { x, y: 1.0 })
+    assert metrics(scene).offset == 0.0
+}
+
+test "deletion retirement and archive recover the nearest visible row then the header" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 3)?]
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at("1")) })
+    app.source.catalogs[0].threads[1].record.deleted_at = .Some(4)
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at("2"))
+    app.source.catalogs[0].threads[2].archived = true
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at())
+    app.source.catalogs[0].threads[0].record.retired = true
+    refresh(mut scene, mut app)
+    assert scene.focused() == header()
+    assert scene.a11y.speak(content().child("empty")).contains("No threads yet")
+    assert app.intents.is_empty()
+}
+
+test "a departing environment never transfers focus by thread id alone" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 2)?, catalog("remote", 2)?]
+    refresh(mut scene, mut app)
+    let id = thread_button(key_at("0", "remote"))
+    send(mut scene, mut app, .Focus { id })
+    app.source.catalogs[1].environment.display_name = "New name"
+    refresh(mut scene, mut app)
+    assert scene.focused() == id
+    app.source.catalogs[1].environment.connection = .Off
+    refresh(mut scene, mut app)
+    assert scene.focused() == thread_button(key_at("1"))
+    press(mut scene, mut app, .Enter)
+    assert app.intents[0] is .Navigate { route: .Thread { environment_id: "local", thread_id: "1" }, .. }
+}
+
+test "scrolling never leaves keyboard activation on an invisible thread" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 16)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let first = thread_button(key_at())
+    send(mut scene, mut app, .Focus { id: first })
+    press(mut scene, mut app, .End)
+    assert scene.focused() != first && scene.control(scene.focused()) is .Some(_)
+    let r = bounds(scene, scene.focused())
+    assert r.bottom() > metrics(scene).viewport.y && r.y < metrics(scene).viewport.bottom()
+    press(mut scene, mut app, .Home)
+    assert metrics(scene).offset == 0.0
+}

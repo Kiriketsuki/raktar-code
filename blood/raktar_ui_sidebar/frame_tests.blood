@@ -1,0 +1,147 @@
+namespace raktar_ui_sidebar
+
+priv fn toggle_id() -> ui.Id {
+    root().child("body").child("layout").child("toggle").child("button").child("action")
+}
+
+priv fn toggle_sidebar(mut scene: ui.Scene<Message>, mut app: Example) {
+    press(mut scene, mut app, .Char { ch: 'b' }, ui.Mods { cmd: true })
+}
+
+test "the wide control stays put and only wide changes persist" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    refresh(mut scene, mut app)
+    let start = bounds(scene, toggle_id())
+    assert scene.a11y.speak(toggle_id()).contains("Hide sidebar")
+    click(mut scene, mut app, toggle_id())
+    assert scene.rect_of(panel()) is .None && bounds(scene, toggle_id()) == start
+    assert app.intents.len() == 1 && app.intents[0] is .Persist(.SidebarOpen(false))
+    toggle_sidebar(mut scene, mut app)
+    assert bounds(scene, panel()).w == 256.0
+    assert app.intents[1] is .Persist(.SidebarOpen(true))
+    send(mut scene, mut app, .Resize { width: 767.0, height: 360.0 })
+    assert scene.rect_of(panel()) is .None
+    toggle_sidebar(mut scene, mut app)
+    assert bounds(scene, panel()).w == 755.0 && app.intents.len() == 2
+    send(mut scene, mut app, .Resize { width: 768.0, height: 360.0 })
+    assert bounds(scene, panel()).w == 256.0
+    send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    assert scene.rect_of(panel()) is .None
+}
+
+test "the narrow overlay blocks the main area and closes on escape or an outside press" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = Example { palette }
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        assert scene.rect_of(panel()) is .None && scene.a11y.speak(toggle_id()).contains("Show sidebar")
+        click(mut scene, mut app, toggle_id())
+        let r = bounds(scene, panel())
+        assert r.x == 0.0 && r.w == 388.0 && r.h == 360.0 && scene.rect_of(toggle_id()) is .None
+        let main = root().child("body").child("layout").child("work").child("main")
+        send(mut scene, mut app, .Activate { id: main })
+        assert app.main_hits == 0 && bounds(scene, settings()).bottom() <= 360.0
+        press(mut scene, mut app, .Escape)
+        assert scene.rect_of(panel()) is .None && scene.focused() == toggle_id()
+        toggle_sidebar(mut scene, mut app)
+        send(mut scene, mut app, .Down { x: 395.0, y: 122.0 })
+        assert scene.rect_of(panel()) is .None && app.intents.is_empty()
+        send(mut scene, mut app, .Up { x: 395.0, y: 122.0 })
+        assert app.main_hits == 0
+    }
+}
+
+test "opening a thread draft or settings closes the overlay and emits one intent" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.drafts = [draft("note", "Welcome")]
+    refresh(mut scene, mut app)
+    for control in [thread_button(key_at()), draft_item("note").child("open"), settings(), header()] {
+        toggle_sidebar(mut scene, mut app)
+        click(mut scene, mut app, control)
+        if control == thread_button(key_at()) { send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED }) }
+        assert scene.rect_of(panel()) is .None
+    }
+    assert app.intents.len() == 4
+    assert app.intents[0] is .Navigate { route: .Thread { environment_id: "local", thread_id: "0" }, change: .Push }
+    assert app.intents[1] is .Navigate { route: .Draft("note"), change: .Push }
+    assert app.intents[2] is .OpenSettings { page: .Basic, .. }
+    assert app.intents[3] is .NewDraft { change: .Push, .. }
+}
+
+test "the frame respects the current shortcut context and a screen without a sidebar" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.side.available = false
+    refresh(mut scene, mut app)
+    assert scene.rect_of(toggle_id()) is .None && scene.rect_of(panel()) is .None
+    toggle_sidebar(mut scene, mut app)
+    assert app.intents.is_empty()
+    app.side.available = true
+    app.side.shortcuts.terminal = true
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    assert app.intents.is_empty() && bounds(scene, panel()).w == 256.0
+    app.side.shortcuts.terminal = false
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    press(mut scene, mut app, .Char { ch: 'o' }, ui.Mods { cmd: true, shift: true })
+    assert app.intents.len() == 2 && app.intents[0] is .NewDraft { .. }
+    assert app.intents[1] == app.intents[0]
+}
+
+test "empty states distinguish held projects from switched off environments" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [raktar_view.Catalog { environment: machine("local") }]
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(content().child("empty")).contains("No projects yet")
+    assert scene.a11y.speak(header()).contains("dimmed")
+    send(mut scene, mut app, .Activate { id: header() })
+    press(mut scene, mut app, .Char { ch: 'n' }, ui.Mods { cmd: true })
+    assert app.intents.is_empty()
+    let remote = catalog("remote", 0)?
+    remote.environment.connection = .Failed
+    remote.environment.scopes = .None
+    app.source.catalogs.push(remote)
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(content().child("empty")).contains("No threads yet")
+    click(mut scene, mut app, header())
+    assert app.intents[0] is .NewDraft { project: raktar_view.ProjectKey { environment_id: "remote", .. }, .. }
+    app.source.catalogs[1].environment.connection = .Off
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(content().child("empty")).contains("No projects yet")
+    assert scene.a11y.speak(header()).contains("dimmed")
+}
+
+test "new thread uses open thread then open draft then saved order and reuses an empty draft" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("other")?]
+    let target = raktar_view.ProjectKey { environment_id: "other", project_id: "p" }
+    app.source.saved_order = [target.clone()]
+    app.source.drafts = [draft("named", "Pending"), draft("empty", " ")]
+    app.source.drafts[1].permission_mode = .AskFirst
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, header())
+    assert app.intents[0] == .NewDraft { project: target.clone(), change: .Push }
+    app.source.history = app.source.history.push(.Draft("named"))
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, header())
+    assert app.intents[1] is .Navigate { route: .Draft("empty"), change: .Push }
+    app.source.history = app.source.history.push(key_at("0", "other").route())
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, header())
+    assert app.intents[2] == .NewDraft { project: target, change: .Push }
+}

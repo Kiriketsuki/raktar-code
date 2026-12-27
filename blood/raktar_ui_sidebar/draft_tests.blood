@@ -1,0 +1,167 @@
+namespace raktar_ui_sidebar
+
+priv fn discard_button(row: ui.Id) -> ui.Id {
+    row.child("tools").child("discard").child("action")
+}
+
+priv fn undo_button() -> ui.Id { panel().child("footer").child("undo") }
+
+priv fn discard(mut scene: ui.Scene<Message>, mut app: Example, row: ui.Id) {
+    send(mut scene, mut app, .Focus { id: row.child("open") })
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == discard_button(row)
+    press(mut scene, mut app, .Enter)
+}
+
+test "unsent drafts precede threads and preserve the first line from the opening snapshot" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    let sending = draft("sending", "Still here", 5)
+    sending.phase = .Promoting { thread_id: "t", message_id: "m", command_id: "c" }
+    app.source.drafts = [draft("early", "  First \nSecond", 1), draft("later", "Latest", 3),
+        draft("blank", "  ", 4), sending]
+    app.source.history = app.source.history.push(.Draft("early"))
+    refresh(mut scene, mut app)
+    let early = draft_item("early")
+    let id = early.child("open")
+    let speech = scene.a11y.speak(id)
+    assert speech.contains("Draft, First, Harbor") && !speech.contains("Second") && speech.contains("selected")
+    assert bounds(scene, draft_item("later")).bottom() <= bounds(scene, early).y
+    assert bounds(scene, early).bottom() <= bounds(scene, content().child("divider")).y
+    assert bounds(scene, content().child("divider")).bottom() <= bounds(scene, item(key_at())).y
+    assert scene.rect_of(draft_item("sending")) is .None && scene.rect_of(draft_item("blank")) is .None
+    app.source.drafts[0].text = "Changed"
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(id).contains("First")
+    app.source.history = app.source.history.push(.Draft("blank"))
+    refresh(mut scene, mut app)
+    app.source.drafts[2].text = "New text"
+    refresh(mut scene, mut app)
+    assert scene.rect_of(draft_item("blank")) is .None && scene.a11y.speak(id).contains("Changed")
+    app.source.history = app.source.history.push(.Home)
+    refresh(mut scene, mut app)
+    assert scene.rect_of(draft_item("blank")) is .Some(_)
+}
+
+test "an off environment hides its drafts and does not hide an unrelated project" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    app.source.drafts = [draft("one", "First"), draft("two", "Second")]
+    app.source.drafts[1].project.environment_id = "remote"
+    refresh(mut scene, mut app)
+    assert scene.rect_of(draft_item("two")) is .Some(_)
+    app.source.catalogs[1].environment.connection = .Off
+    refresh(mut scene, mut app)
+    assert scene.rect_of(draft_item("two")) is .None
+    let id = draft_item("one").child("open")
+    send(mut scene, mut app, .Focus { id })
+    press(mut scene, mut app, .Space)
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 2 && app.intents[0] == app.intents[1]
+    assert app.intents[0] is .Navigate { route: .Draft("one"), change: .Push }
+}
+
+test "a hovered discard removes the open draft and undo restores the current text and choices" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    let note = draft("one", "First")
+    note.permission_mode = .AskFirst
+    app.source.drafts = [note]
+    app.source.history = app.source.history.push(.Draft("one"))
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let row = draft_item("one")
+    assert scene.rect_of(discard_button(row)) is .None
+    let r = bounds(scene, row)
+    send(mut scene, mut app, .Move { x: r.x + 20.0, y: r.y + 20.0 })
+    let button = bounds(scene, discard_button(row))
+    send(mut scene, mut app, .Move { x: button.x + 10.0, y: button.y + 10.0 })
+    app.source.drafts[0].text = "Edited"
+    click(mut scene, mut app, discard_button(row))
+    assert app.intents.len() == 2
+    assert app.intents[0] is .Persist(.RemoveDraft("one"))
+    assert app.intents[1] == raktar_view.return_home()
+    app.source.drafts.clear()
+    app.source.history = app.source.history.replace(.Home)
+    app.source.now = 4_999
+    refresh(mut scene, mut app)
+    assert scene.rect_of(row) is .None
+    assert bounds(scene, panel().child("discarded")).bottom() <= bounds(scene, settings()).y
+    assert bounds(scene, undo_button()).bottom() <= 360.0
+    click(mut scene, mut app, undo_button())
+    assert app.intents.len() == 3
+    assert app.intents[2] is .Persist(.SaveDraft(raktar_view.Draft {
+        draft_id: "one", text: "Edited", permission_mode: .AskFirst, ..
+    }))
+    assert scene.rect_of(undo_button()) is .None
+}
+
+test "a second discard extends the undo window for both drafts and undo keeps the new route" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.drafts = [draft("one", "First"), draft("two", "Second")]
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("one"))
+    app.source.drafts = [draft("two", "Second")]
+    app.source.now = 4_900
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("two"))
+    app.source.drafts = [draft("new", "Keep me")]
+    app.source.history = app.source.history.push(.Draft("new"))
+    app.source.now = 9_899
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, undo_button())
+    assert app.intents.len() == 4
+    assert app.intents[2] is .Persist(.SaveDraft(raktar_view.Draft { draft_id: "one", .. }))
+    assert app.intents[3] is .Persist(.SaveDraft(raktar_view.Draft { draft_id: "two", .. }))
+    assert scene.rect_of(undo_button()) is .None
+}
+
+test "the discard window expires at five seconds even without an intermediate tick" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.drafts = [draft("one", "First")]
+    refresh(mut scene, mut app)
+    discard(mut scene, mut app, draft_item("one"))
+    app.source.drafts.clear()
+    app.source.now = 5_000
+    click(mut scene, mut app, undo_button())
+    refresh(mut scene, mut app)
+    assert scene.rect_of(undo_button()) is .None && app.intents.len() == 1
+    assert scene.rect_of(panel().child("discarded")) is .None
+}
+
+test "only closed threads show an unsent mark and undo refuses to overwrite new text" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 2)?]
+    app.source.history = app.source.history.push(key_at("1").route())
+    app.source.texts = [raktar_view.ThreadText { key: key_at(), text: "Unsent" },
+        raktar_view.ThreadText { key: key_at("1"), text: "Open" }]
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(thread_button(key_at())).contains("Draft")
+    assert !scene.a11y.speak(thread_button(key_at("1"))).contains("Draft")
+    discard(mut scene, mut app, item(key_at()))
+    assert app.intents.len() == 1
+    assert app.intents[0] is .Persist(.SaveThreadText(raktar_view.ThreadText { text: "", .. }))
+    app.source.texts[0].text = ""
+    refresh(mut scene, mut app)
+    assert !scene.a11y.speak(thread_button(key_at())).contains("Draft")
+    app.source.texts[0].text = "Keep this"
+    app.source.history = app.source.history.push(key_at().route())
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, undo_button())
+    assert app.intents.len() == 2 && app.intents[1] is .Notify(_)
+    assert scene.rect_of(undo_button()) is .None
+}

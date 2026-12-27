@@ -1,0 +1,156 @@
+namespace raktar_onboarding
+
+priv const POLL_NS: u64 = 10_000_000
+priv const EXIT_NS: u64 = 100_000_000
+priv const POSIX_ENOEXEC: i32 = 8
+
+@derive(Copy)
+priv enum ProcessFailure { Missing, Batch, Session }
+
+// A test can simulate a loader refusal without asking Windows to start an invalid program.
+priv service PeerCommands {
+    fn prepare(spec: raktar_host.SpawnSpec) -> raktar_host.PreparedSpawn
+        fails { raktar_host.HostError, std.sys.IoError };
+}
+
+priv layer LocalCommands: PeerCommands needs { std.sys.Env } {
+    fn prepare(spec: raktar_host.SpawnSpec) -> raktar_host.PreparedSpawn
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        raktar_host.prepare_spawn(spec)?
+    }
+}
+
+pub bundle Native = {
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, LocalFiles, LocalCommands,
+}
+
+pub struct Exchange {
+    probe: Probe,
+    sent: Phase = .Done,
+    line: str = "",
+    offset: u64 = 0,
+    failed_at: Phase = .Initialize,
+    lost_peer: bool = false,
+}
+
+priv fn exit_line(id: str, phase: Phase, status: raktar_host.ExitStatus) -> str {
+    let step = match phase {
+        .Initialize => "initialize",
+        .Open => "session/new",
+        .Models => "model wait",
+        .Delete => "session/delete",
+        .Done => "close",
+    }
+    match status {
+        .Code(value) => "Agent $id failed at $step with exit code $value.",
+        .Signal(number) => "Agent $id failed at $step with signal $number.",
+    }
+}
+
+priv fn refused_program(os: std.os.Os, kind: std.sys.IoKind, operation: str) -> bool {
+    if os is .Windows {
+        // The host maps format errors to Invalid and machine mismatches to EIO.
+        if operation != "create process" { return false }
+        if kind is .Invalid | .Denied | .NotFound { return true }
+        return kind is .Other { code } && code == std.os.EIO
+    }
+    if kind is .Denied | .NotFound { return true }
+    kind is .Other { code } && code == POSIX_ENOEXEC
+}
+
+priv fn start_peer(spec: raktar_host.SpawnSpec) -> raktar_host.Child
+    needs { Native } fails { ProcessFailure }
+{
+    try {
+        PeerCommands.prepare(spec)?.spawn()?
+    } catch {
+        raktar_host.HostError.BatchFileUnsupported => fail ProcessFailure.Batch,
+        std.sys.IoError { kind, path } => {
+            if refused_program(std.os.target(), kind, path) { fail ProcessFailure.Missing }
+            fail ProcessFailure.Session
+        },
+        _ => fail ProcessFailure.Session,
+    }
+}
+
+priv fn Exchange.prepare(mut exchange: Exchange, folder: str) fails { raktar_provider_acp.ProtocolError } {
+    if exchange.sent == exchange.probe.phase { return }
+    exchange.line = exchange.probe.request(folder)?
+    exchange.offset = 0
+    exchange.sent = exchange.probe.phase
+}
+
+priv fn Exchange.read(mut exchange: Exchange, move frame: raktar_host.Frame, now: u64) {
+    match move frame {
+        .Message(text) => exchange.probe.line(text, now),
+        .Timeout => exchange.probe.advance(now),
+        .Closed => exchange.disconnected(now),
+    }
+}
+
+pub fn Exchange.disconnected(mut exchange: Exchange, now: u64) {
+    exchange.probe.advance(now)
+    if exchange.probe.outcome.is_none() {
+        exchange.lost_peer = true
+        exchange.probe.outcome = .Some(.Attention)
+    }
+    exchange.probe.phase = .Done
+}
+
+// Return control to the server after each bounded operation so a stop never waits on an ACP deadline.
+priv fn Exchange.step(mut exchange: Exchange, mut child: raktar_host.Child, folder: str)
+    needs { raktar_host.ProcessHost, std.sys.Clock }
+    fails { raktar_host.HostError, std.sys.IoError, raktar_provider_acp.ProtocolError }
+{
+    let now = raktar_host.now_ns()
+    exchange.probe.advance(now)
+    if exchange.probe.phase == .Done { return }
+    if exchange.probe.phase != .Delete { exchange.failed_at = exchange.probe.phase }
+    exchange.prepare(folder)?
+    let end = raktar_host.Deadline { end_ns: exchange.probe.deadline }
+    let limit = end.earlier(raktar_host.Deadline.from_start(now, POLL_NS))
+    if exchange.offset < exchange.line.len() {
+        let bytes: [u8] = exchange.line
+        let count = child.write_until(bytes[exchange.offset..], limit)?
+        exchange.offset += count
+        if count > 0 { return }
+    }
+    let frame = child.read_stdout_within(limit.remaining_ns())?
+    exchange.read(move frame, raktar_host.now_ns())
+}
+
+priv fn exchange_step(mut exchange: Exchange, mut child: raktar_host.Child, folder: str)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ProcessFailure }
+{
+    try { exchange.step(mut child, folder)? } catch { _ => fail ProcessFailure.Session }
+}
+
+priv fn cancel_peer(move child: raktar_host.Child)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
+{
+    defer child.dispose()?
+    child.stop_until(raktar_host.Deadline.after(0))?
+}
+
+// Closing stdin lets a cooperative peer finish. Bound the wait even if the peer ignores EOF.
+priv fn close_peer(move child: raktar_host.Child) -> Option<raktar_host.ExitStatus>
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
+{
+    defer child.dispose()?
+    if child.try_wait()? is .Some(status) { return .Some(status) }
+    child.close_stdin()?
+    try {
+        .Some(child.wait_until(raktar_host.Deadline.after(EXIT_NS))?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if !(kind is .TimedOut | .WouldBlock) { fail std.sys.io(kind, path) }
+            child.stop_until(raktar_host.Deadline.after(0))?
+            .None
+        },
+        _ => {
+            child.stop_until(raktar_host.Deadline.after(0))?
+            .None
+        },
+    }
+}

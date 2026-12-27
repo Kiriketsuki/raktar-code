@@ -1,0 +1,118 @@
+namespace raktar_onboarding
+
+test "disabling clears every queued check before the next settings change" {
+    let state = after_start()?
+    let scopes = [READ, OPERATE]
+    let first = state.request(scopes, .Some("local"))?
+    let shared = state.request(scopes, .None)?
+    let last = state.request(scopes, .Some("local"))?
+    assert state.request(scopes, .None)? == shared && last != first
+    let input = input_for("peer")
+    input.enabled = false
+    let stop = state.configure(Settings.check(input)?, 20)
+    assert stop.ticket == first && stop.record.status == .Disabled && stop.record.checked_at == 11
+    assert state.queue.is_empty() && !state.due(21)
+    input.enabled = true
+    let reset = state.configure(Settings.check(input)?, 22)
+    assert reset.ticket == 0 && reset.record.status == .Warning
+    assert state.due(23) && state.active.ticket == 0 && state.queue.is_empty()
+    let fresh = state.request(scopes, .None)?
+    assert fresh != shared && fresh != last && state.request(scopes, .None)? == fresh
+    input.enabled = false
+    let second = state.configure(Settings.check(input)?, 24)
+    assert second.ticket == 0 && second.record.checked_at == reset.record.checked_at
+    for ticket in [shared, last, fresh] {
+        let reply = state.take_completed() ?? fail RequestError.InvalidRequest
+        let expected = if ticket == fresh { second.record } else { stop.record }
+        assert reply.ticket == ticket && reply.record == expected && !reply.changed
+    }
+    assert state.take_completed().is_none() && !state.due(25) && state.queue.is_empty()
+}
+
+test "a request after re-enabling cannot join an old untargeted check" {
+    let state = after_start()?
+    let scopes = [READ, OPERATE]
+    let _ = state.request(scopes, .Some("local"))?
+    let stale = state.request(scopes, .None)?
+    let _ = state.request(scopes, .Some("local"))?
+    let input = input_for("peer")
+    input.enabled = false
+    let _ = state.configure(Settings.check(input)?, 20)
+    input.enabled = true
+    let _ = state.configure(Settings.check(input)?, 21)
+    let fresh = state.request(scopes, .None)?
+    assert fresh != stale
+    assert state.active.ticket == 0 && state.queue.len() == 1
+}
+
+priv fn assert_disabled_reply(mut monitor: Onboarding, ticket: u64, snapshot: raktar_messages.ProviderCheckResult)
+    needs { Native, std.r#test.Asserts } fails { std.sys.IoError }
+{
+    let result = monitor.poll()? ?? { fail std.sys.io(.Invalid, "missing disabled reply") }
+    assert result.ticket == ticket && result.record == snapshot && !result.changed
+    assert child_pid(monitor).is_none()
+}
+
+@timeout(secs: 150)
+test "disabling and re-enabling before a poll completes all older tickets without stale processes" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let log = dir.join("sessions.jsonl")?
+        let input = scenario(peer, "basic")
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+        defer monitor.stop()?
+        let ready = wait_result(mut monitor)?
+        let scopes = [READ, OPERATE]
+        let active = monitor.request(scopes, .Some("local"))?
+        assert monitor.poll()?.is_none()
+        let pid = child_pid(monitor) ?? 0
+        assert pid > 1 && raktar_host.owner_alive(pid)?
+        let shared = monitor.request(scopes, .None)?
+        let targeted = monitor.request(scopes, .Some("local"))?
+        assert monitor.request(scopes, .None)? == shared
+        input.enabled = false
+        let stop = monitor.configure(input)?
+        assert stop.ticket == active && stop.record.status == .Disabled && !raktar_host.owner_alive(pid)?
+        assert stop.record.checked_at == ready.record.checked_at
+        input.enabled = true
+        let checking = monitor.configure(input)?
+        assert checking.ticket == 0 && checking.record.status == .Warning
+        assert_disabled_reply(mut monitor, shared, stop.record)?
+        assert_disabled_reply(mut monitor, targeted, stop.record)?
+        assert monitor.snapshot([READ])? == checking.record
+        assert std.sys.Fs.read_text(log)?.lines().len() == 3
+        let restarted = wait_result(mut monitor)?
+        assert restarted.ticket == 0 && restarted.record.status == .Ready && monitor.poll()?.is_none()
+        assert std.sys.Fs.read_text(log)?.lines().len() == 6
+        let fresh = monitor.request(scopes, .None)?
+        assert fresh != shared && fresh != targeted && wait_result(mut monitor)?.ticket == fresh
+        assert std.sys.Fs.read_text(log)?.lines().len() == 9 && monitor.poll()?.is_none()
+    }
+}
+
+@timeout(secs: 150)
+test "requests made while disabled stay disabled through an immediate restart" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let input = scenario(test_peer(root)?, "basic")
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+        defer monitor.stop()?
+        let ready = wait_result(mut monitor)?
+        input.enabled = false
+        let stopped = monitor.configure(input)?
+        assert stopped.record.checked_at == ready.record.checked_at
+        let ticket = monitor.request([READ, OPERATE], .Some("local"))?
+        input.enabled = true
+        let _ = monitor.configure(input)?
+        assert_disabled_reply(mut monitor, ticket, stopped.record)?
+        let auto = wait_result(mut monitor)?
+        assert auto.ticket == 0 && auto.record.status == .Ready && monitor.poll()?.is_none()
+    }
+}

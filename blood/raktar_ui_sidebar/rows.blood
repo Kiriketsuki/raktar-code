@@ -1,0 +1,191 @@
+namespace raktar_ui_sidebar
+
+priv const THREAD_HEIGHT: f32 = 80.0
+priv const DRAFT_HEIGHT: f32 = 56.0
+priv const META_HEIGHT: f32 = 24.0
+priv const MARK_WIDTH: f32 = 14.0
+priv const MARK_HEIGHT: f32 = 10.0
+priv const ROW_INSET: f32 = 8.0
+priv const DOUBLE_CLICK: u32 = 2
+
+priv fn label_for(row: raktar_view.ThreadRow) -> str {
+    let label = row.label
+    let time = row.time
+    if row.pending {
+        if label.is_empty() { return "Approval" }
+        return "Approval · $label"
+    }
+    if label.is_empty() { return time.clone() }
+    if time.is_empty() { return label.clone() }
+    "$label $time"
+}
+
+priv fn tone(row: raktar_view.ThreadRow) -> raktar_ui_base.Tone {
+    if row.pending { return .Warning }
+    match row.label {
+        "Done" => .Success,
+        "Failed" => .Danger,
+        "Connecting" | "Reconnecting" | "Offline" => .Warning,
+        "" => .Neutral,
+        _ => .Info,
+    }
+}
+
+priv fn mark<Msg: std.Storable>(mut v: ui.View<Msg>, row: raktar_view.ThreadRow, p: raktar_ui_base.Palette,
+    tools: bool, width: f32) {
+    let pad = ui.Insets { right: if tools { raktar_ui_base.CONTROL_HEIGHT } else { 0.0 } }
+    v.row("machine", ui.Box { h: .Fixed(META_HEIGHT), gap: raktar_ui_base.SPACE_SMALL, align: .Center, pad }) { mut v =>
+        let border = v.style(ui.Style {
+            border: .Some(raktar_ui_base.color(p.muted)), border_w: 1.5, radius: 2.0,
+        })
+        v.col("icon", ui.Box { w: .Fixed(MARK_WIDTH), align: .Center }) { mut v =>
+            v.rect("screen", ui.Box { style: border, h: .Fixed(MARK_HEIGHT) })
+            let stand = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.muted)) })
+            v.rect("base", ui.Box { style: stand, w: .Fixed(6.0), h: .Fixed(2.0) })
+        }
+        let room = width - pad.right - MARK_WIDTH - raktar_ui_base.SPACE_SMALL
+        if row.draft_mark { room -= badge_space(mut v, "Draft") }
+        line(mut v, "name", row.environment_name, .Caption, p.muted, room)
+        if row.draft_mark { raktar_ui_base.badge(mut v, "draft", "Draft", .Info, p) }
+    }
+}
+
+priv fn top_line<Msg: std.Storable>(mut v: ui.View<Msg>, project: str, label: str, kind: raktar_ui_base.Tone,
+    p: raktar_ui_base.Palette, width: f32) {
+    v.row("top", ui.Box { h: .Fixed(META_HEIGHT), gap: raktar_ui_base.SPACE_SMALL, align: .Center }) { mut v =>
+        let room = width - badge_space(mut v, label)
+        line(mut v, "project", project, .Caption, p.muted, room)
+        raktar_ui_base.badge(mut v, "status", label, kind, p)
+    }
+}
+
+// One transparent button gives the three painted lines a single accessible name and action.
+priv fn row_style<Msg: std.Storable>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { raktar_ui_base.color(p.selected) } else { ui.Color.clear() }),
+        hover_bg: .Some(raktar_ui_base.color(p.hover)), pressed_bg: .Some(raktar_ui_base.color(p.pressed)),
+        color: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, ui.FACE_REGULAR),
+        radius: raktar_ui_base.RADIUS_CONTROL, pad: ui.Insets.zero(),
+        focus_for: v.scope_id().child("open"),
+    })
+}
+
+priv fn row_button<Msg: std.Storable>(mut v: ui.View<Msg>, key: raktar_view.ComposerKey, speech: str,
+    selected: bool, p: raktar_ui_base.Palette, area: ui.Id, side: Sidebar,
+    send: fn(SidebarEvent) -> Msg) {
+    let style = row_style(mut v, p, selected)
+    v.button_box("open", speech, .Fill, .Fill, style, send(.Open(key.clone())))
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    if key is .Thread(thread) {
+        v.on_key(.F { n: 2 }, ui.Mods {}, send(.Rename(thread.clone())))
+        if side.shortcuts.platform != .Mac {
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, send(.Menu { key: thread.clone() }))
+        }
+        let drawer = side.frame.overlay_open
+        let viewport = side.metrics.viewport
+        v.on_input(|move ev| {
+            match ev.kind {
+                .Down { button: .Right, .. } => {
+                    let point = (ev.rect.x + ev.x, ev.rect.y + ev.y)
+                    .Send(send(.Menu { key: thread.clone(), point: .Some(point) }))
+                },
+                .Down { button: .Left, clicks } if clicks == DOUBLE_CLICK => .Send(send(.Rename(thread.clone()))),
+                .Down { button: .Left, .. } if drawer => .Take,
+                .Up { button: .Left } if drawer => {
+                    let x = ev.rect.x + ev.x
+                    let y = ev.rect.y + ev.y
+                    if !ev.rect.contains(x, y) || !viewport.contains(x, y) { return .Take }
+                    .Send(send(.DrawerClick(thread.clone())))
+                },
+                _ => .Pass,
+            }
+        })
+    }
+    raktar_ui_base.scroll_keys(mut v, area, |req| send(.Scroll(req)))
+}
+
+priv fn show_tools<Msg: std.Storable>(mut v: ui.View<Msg>, focus: ui.Id) -> bool {
+    let row = v.scope_id()
+    focus == row.child("open") || focus == discard_target(row) || v.hover_within(row)
+}
+
+priv fn tools<Msg: std.Storable>(mut v: ui.View<Msg>, key: raktar_view.ComposerKey, p: raktar_ui_base.Palette,
+    area: ui.Id, send: fn(SidebarEvent) -> Msg) {
+    let box = ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(raktar_ui_base.SPACE_SMALL) }
+    v.col("tools", box) { mut v =>
+        let label = if key is .Draft(_) { "Discard draft" } else { "Discard unsent text" }
+        raktar_ui_base.icon_button(mut v, "discard", label, "×", p, send(.Discard(key.clone())))
+        raktar_ui_base.scroll_keys(mut v, area, |req| send(.Scroll(req)))
+    }
+}
+
+priv fn thread_item<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, row: raktar_view.ThreadRow, area: ui.Id,
+    width: f32, p: raktar_ui_base.Palette, send: fn(SidebarEvent) -> Msg) {
+    let key = thread_key(row.key)
+    let selected = row.key.route() == side.route
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { h: .Fixed(THREAD_HEIGHT), style: clip }) { mut v =>
+        if side.rename is .Some(field) && field.key == row.key {
+            let state = raktar_ui_base.FieldState { composing: side.shortcuts.composing }
+            raktar_ui_base.inline_rename(mut v, "rename", "Rename thread", side.editor, p, state,
+                |move event| send(.Edit { key: row.key.clone(), event: move event }))
+            if !state.composing && side.focused == v.scope_id().child("rename").child("field") {
+                v.key(.PageUp, ui.Mods {}, send(.Scroll(raktar_ui_base.ScrollRequest { area, step: .PageUp })))
+                v.key(.PageDown, ui.Mods {}, send(.Scroll(raktar_ui_base.ScrollRequest { area, step: .PageDown })))
+            }
+            return
+        }
+        let target = raktar_view.ComposerKey.Thread(row.key.clone())
+        let show = row.draft_mark && show_tools(mut v, side.focused)
+        row_button(mut v, target, row.speech, selected, p, area, side, send)
+        let pad = ui.Insets.xy(ROW_INSET, raktar_ui_base.SPACE_SMALL)
+        v.col("lines", ui.Box { h: .Fill, pad, justify: .Center }) { mut v =>
+            v.decorative()
+            top_line(mut v, row.project, label_for(row), tone(row), p, width)
+            line(mut v, "title", row.title, .Body, p.text, width)
+            mark(mut v, row, p, show, width)
+        }
+        if show { tools(mut v, target, p, area, send) }
+    }
+}
+
+priv fn draft_item_view<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, draft: raktar_view.DraftRow, area: ui.Id,
+    width: f32, p: raktar_ui_base.Palette, send: fn(SidebarEvent) -> Msg) {
+    let selected = side.route == .Draft(draft.draft_id.clone())
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(draft_key(draft.draft_id), ui.Box { h: .Fixed(DRAFT_HEIGHT), style: clip }) { mut v =>
+        let target = raktar_view.ComposerKey.Draft(draft.draft_id.clone())
+        let show = show_tools(mut v, side.focused)
+        row_button(mut v, target, draft.speech, selected, p, area, side, send)
+        let pad = ui.Insets.xy(ROW_INSET, raktar_ui_base.SPACE_SMALL)
+        if show { pad.right += raktar_ui_base.CONTROL_HEIGHT }
+        v.col("lines", ui.Box { h: .Fill, pad, justify: .Center }) { mut v =>
+            v.decorative()
+            let room = if show { width - raktar_ui_base.CONTROL_HEIGHT } else { width }
+            top_line(mut v, draft.project, "Draft", .Info, p, room)
+            line(mut v, "title", draft.preview, .Body, p.text, room)
+        }
+        if show { tools(mut v, target, p, area, send) }
+    }
+}
+
+priv fn thread_list<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, panel_width: f32, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg) {
+    let width = panel_width - raktar_ui_base.SCROLLBAR_WIDTH - raktar_ui_base.SPACE_SMALL - 2.0 * ROW_INSET
+    let area = v.scope_id().child("list")
+    raktar_ui_base.scrollable(mut v, "list", "Scroll threads", side.metrics, p, |req| send(.Scroll(req)), |mut v| {
+        for i in 0..side.drafts.len() { draft_item_view(mut v, side, side.drafts[i], area, width, p, send) }
+        if !side.drafts.is_empty() && !side.threads.is_empty() {
+            let border = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.border)) })
+            v.rect("divider", ui.Box { style: border, h: .Fixed(1.0) })
+        }
+        for i in 0..side.threads.len() { thread_item(mut v, side, side.threads[i], area, width, p, send) }
+        if side.threads.is_empty() && side.drafts.is_empty() {
+            let style = v.style(ui.Style {
+                color: .Some(raktar_ui_base.color(p.muted)), font: raktar_ui_base.font(.Body),
+                pad: ui.Insets.all(raktar_ui_base.SPACE_MEDIUM),
+            })
+            v.text_box("empty", side.empty, .Fill, .Hug, style)
+        }
+    })
+}

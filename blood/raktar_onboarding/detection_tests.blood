@@ -1,0 +1,125 @@
+namespace raktar_onboarding
+
+priv fn sample_location(os: std.os.Os, path: str) -> Location {
+    let win = os is .Windows
+    Location {
+        os, folder: if win { r"C:\start" } else { "/start" },
+        home: if win { r"C:\home" } else { "/home" }, path: path.clone(),
+    }
+}
+
+priv layer FixtureFiles(files: Vec<str>): Executables {
+    fn available(path: str) -> bool { files.contains(path) }
+}
+
+priv fn detect(location: Location, settings: Settings) -> Detection needs { Executables } {
+    let search = provider_candidates(location, settings)
+    next_candidate(mut search)
+}
+
+test "expand only the three home forms on every host" {
+    for os in [std.os.Os.Linux, std.os.Os.MacOs, std.os.Os.Windows] {
+        let location = sample_location(os, "")
+        assert location.expand("~") == location.home
+        let expected = if os is .Windows { r"C:\home\peer" } else { "/home/peer" }
+        assert location.expand("~/peer") == expected && location.expand(r"~\peer") == expected
+        for literal in ["~user/x", r"~user\x", "dir/~/x", "~~"] { assert location.expand(literal) == literal }
+    }
+}
+
+test "relative paths use the process folder and a backslash is literal on Unix" {
+    provide { FixtureFiles(["/start/bin/peer", r"/other/bin\peer", "/home/peer", "/start/~user/peer"]) } {
+        for os in [std.os.Os.Linux, std.os.Os.MacOs] {
+            let location = sample_location(os, "/other")
+            assert location.find("bin/peer") == .Found("/start/bin/peer")
+            assert location.find("bin/./sub/../peer") == .Found("/start/bin/peer")
+            assert location.find(r"bin\peer") == .Found(r"/other/bin\peer")
+            assert location.find(r"~\peer") == .Found("/home/peer")
+            assert location.find("/home/peer") == .Found("/home/peer")
+            assert location.find("~user/peer") == .Found("/start/~user/peer")
+        }
+    }
+}
+
+test "Windows recognizes both separators and refuses batch files without a shell" {
+    provide { FixtureFiles([r"C:\start\bin\peer.exe", r"C:\tools\peer.exe", r"C:\tools\wrapper.cmd"]) } {
+        let location = sample_location(.Windows, r"C:\tools")
+        assert location.find("bin/peer.exe") == .Found(r"C:\start\bin\peer.exe")
+        assert location.find(r"bin\peer.exe") == .Found(r"C:\start\bin\peer.exe")
+        assert location.find("peer") == .Found(r"C:\tools\peer.exe")
+        assert location.find("wrapper") is .Batch
+        for name in ["tool.bat", "tool.CmD", r"C:\path\tool.BAT", "x/y.cmd"] {
+            assert location.find(name) is .Batch
+        }
+    }
+}
+
+test "Windows path extensions follow the provider environment and never start a wrapper" {
+    let input = input_for("peer")
+    input.variables = [variable("Path", r"C:\bin"), variable("PathExt", ".COM;.EXE;.BAT")]
+    let settings = Settings.check(input)?
+    provide { FixtureFiles([r"C:\bin\peer.exe", r"C:\bin\peer.com"]) } {
+        assert detect(sample_location(.Windows, ""), settings) == .Found(r"C:\bin\peer.com")
+    }
+    provide { FixtureFiles([r"C:\bin\peer.bat"]) } {
+        assert detect(sample_location(.Windows, ""), settings) is .Batch
+    }
+}
+
+test "a missing home cannot resolve a home path through the provider PATH" {
+    let location = sample_location(.Linux, "/bin")
+    location.home = ""
+    provide { FixtureFiles(["/bin/peer", "/peer", "/start/peer"]) } {
+        assert location.find("~/peer") is .Missing && location.find(r"~\peer") is .Missing
+    }
+}
+
+test "PATH skips failed entries and resolves relative entries before use" {
+    provide { FixtureFiles(["/start/bin/peer", "/last/peer"]) } {
+        let location = sample_location(.Linux, "/unreadable:/not-runnable:bin:/last")
+        assert location.find("peer") == .Found("/start/bin/peer")
+        assert location.find("missing") is .Missing
+        assert location.find("./peer") is .Missing
+    }
+}
+
+test "an empty PATH entry has different semantics from an empty PATH" {
+    provide { FixtureFiles(["/start/peer", "/last/peer", r"C:\start\peer.exe", r"C:\last\peer.exe"]) } {
+        for os in [std.os.Os.Linux, std.os.Os.MacOs] {
+            for path in [":/last", "/missing:", "/missing::/last"] {
+                assert sample_location(os, path).find("peer") == .Found("/start/peer")
+            }
+            assert sample_location(os, "").find("peer") is .Missing
+        }
+        assert sample_location(.Windows, r";;C:\last").find("peer") == .Found(r"C:\last\peer.exe")
+        assert sample_location(.Windows, ";").find("peer") is .Missing
+        assert sample_location(.Windows, "").find("peer") is .Missing
+    }
+}
+
+test "the last provider PATH applies to detection and the child environment" {
+    let input = input_for("peer")
+    input.variables = [variable("PATH", "/first"), variable(" PATH ", "/chosen"), variable("Path", "other")]
+    let settings = Settings.check(input)?
+    let posix = sample_location(.Linux, "/inherited").for_provider(settings)
+    let win = sample_location(.Windows, "inherited").for_provider(settings)
+    assert posix.path == "/chosen" && win.path == "other"
+    assert settings.environment[1].name == "PATH" && settings.environment[1].value == posix.path
+    input.variables = [variable("PATH", "")]
+    assert sample_location(.Linux, "/inherited").for_provider(Settings.check(input)?).path == ""
+}
+
+test "disabled and unconfigured settings never consult the executable search" {
+    provide { FixtureFiles(["/bin/peer"]) } {
+        let location = sample_location(.Linux, "/bin")
+        let input = input_for("  peer ")
+        assert detect(location, Settings.check(input)?) == .Found("/bin/peer")
+        input.enabled = false
+        assert detect(location, Settings.check(input)?) is .Disabled
+        input.executable = ""
+        assert detect(location, Settings.check(input)?) is .Disabled
+        input.enabled = true
+        input.executable = "\t "
+        assert detect(location, Settings.check(input)?) is .Unconfigured
+    }
+}

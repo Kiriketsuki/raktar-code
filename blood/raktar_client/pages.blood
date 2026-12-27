@@ -1,0 +1,184 @@
+namespace raktar_client
+
+// Keep pagination state out of the protocol and retain the peer's exact representation of each row.
+@derive(std.Json)
+priv struct WireProjection {
+    thread: raktar_messages.ThreadRecord
+    @std.Json(raw)
+    items: str
+    plans: Vec<raktar_messages.ActivityItemRecord> = []
+    runs: Vec<raktar_messages.RunRecord> = []
+    requests: Vec<raktar_messages.RequestRecord> = []
+    attempts: Vec<raktar_messages.AttemptRecord> = []
+}
+
+@derive(std.Json)
+priv struct WireThread<T: std.Json> {
+    cursor: raktar_wire.Cursor
+    projection: T
+    older_page_token: Option<str> = .None
+    has_older_items: bool = false
+}
+
+@derive(std.Json)
+priv struct WireHistory {
+    @std.Json(raw)
+    items: str
+    next_cursor: Option<str>
+    has_older_items: bool
+}
+
+@derive(std.Json)
+priv struct ActivityHeader {
+    item_id: str
+    thread_id: str
+    ordinal: u64
+    run_id: Option<str> = .None
+    @std.Json(rename: "type")
+    kind: str
+}
+
+priv fn check_unknown(row: ActivityHeader, thread: str) fails { Failure } {
+    let known: Option<raktar_messages.ActivityItemType> = std.FromName.from_name(row.kind)
+    if known.is_some() || row.kind.trim_view().is_empty() || row.item_id.trim_view().is_empty() { fail .InvalidReply }
+    if row.thread_id != thread || row.thread_id.trim_view().is_empty() { fail .Mismatch }
+}
+
+priv fn decode_row(bytes: [u8], thread: str, mut rows: Vec<raktar_messages.ActivityItemRecord>) -> RowKey fails { Failure } {
+    if (try std.json.decode_bytes<raktar_messages.ActivityItemRecord>(bytes)) is .Ok(row) {
+        validate_item(row, thread)?
+        let key = row_key(row)
+        rows.push(row.clone())
+        return key
+    }
+    let .Ok(header) = try std.json.decode_bytes<ActivityHeader>(bytes) else { fail .InvalidReply }
+    check_unknown(header, if thread.is_empty() { header.thread_id } else { thread })?
+    RowKey { ordinal: header.ordinal, id: header.item_id, run_id: header.run_id }
+}
+
+priv fn read_rows(text: str, thread: str, limit: u64, bytes: u64, mut rows: Vec<raktar_messages.ActivityItemRecord>)
+    -> Vec<RowKey> fails { Failure } {
+    let input = std.json.Pull.with_surrogates(text, .Reject)
+    if (try input.enter_array()).is_err() { fail .InvalidReply }
+    let keys: Vec<RowKey> = []
+    let used = 0u64
+    loop {
+        let .Ok(next) = try input.next_elem_kind() else { fail .InvalidReply }
+        if next.is_none() { break }
+        let .Ok(raw) = try input.read_raw() else { fail .InvalidReply }
+        used += raw.len
+        if keys.len() >= limit || (!keys.is_empty() && used > bytes) { fail .TooLarge }
+        keys.push(decode_row(raw, thread, mut rows)?)
+    }
+    if !input.at_end() { fail .InvalidReply }
+    keys
+}
+
+priv fn run_counts(items: [raktar_messages.ActivityItemRecord], runs: [raktar_messages.RunRecord]) -> (u64, u64) {
+    let starts = Map.new<str, str>()
+    for run in runs { starts.insert(run.run_id.clone(), run.user_message_id.clone()) }
+    let people = 0u64
+    let total = 0u64
+    for row in items {
+        if row.item_type != .Message || row.body.role != .Some(.User) { continue }
+        let .Some(id) = row.run_id else { continue }
+        let .Some(message) = starts.lookup(id) else { continue }
+        if row.body.message_id != .Some(message.clone()) { continue }
+        total += 1
+        if row.body.maker == .User { people += 1 }
+    }
+    (people, total)
+}
+
+priv fn snapshot_limits(view: Projection, count: u64) fails { Failure } {
+    let (people, total) = run_counts(view.items, view.runs)
+    if people > raktar_wire.FIRST_PAGE_MAX_USER_RUNS || total > raktar_wire.FIRST_PAGE_MAX_ALL_RUNS { fail .TooLarge }
+    if people == 0 && count > raktar_wire.FIRST_PAGE_MAX_NO_USER_ITEMS { fail .TooLarge }
+}
+
+priv fn history_limits(view: Projection, older: HistoryPage, count: u64) fails { Failure } {
+    let (people, total) = run_counts(older.items, view.runs)
+    if people > raktar_wire.HISTORY_PAGE_MAX_USER_RUNS || total > raktar_wire.HISTORY_PAGE_MAX_ALL_RUNS { fail .TooLarge }
+    // A person can still have started a run on an earlier page.
+    if !older.has_older_items && people == 0 && count > raktar_wire.HISTORY_PAGE_MAX_NO_USER_ITEMS { fail .TooLarge }
+}
+
+priv fn snapshot_view(move data: WireThread<WireProjection>) -> ThreadPage fails { Failure } {
+    let WireThread { projection: raw, cursor, older_page_token, has_older_items } = move data
+    let items: Vec<raktar_messages.ActivityItemRecord> = []
+    let id = raw.thread.thread_id
+    let range = read_rows(raw.items, id, raktar_wire.FIRST_PAGE_MAX_ITEMS, raktar_wire.FIRST_PAGE_MAX_BYTES, mut items)?
+    let order = run_order(raw.runs)
+    let boundary = checked_boundary(range, order)?
+    validate_items(raw.plans, id, order)?
+    validate_older(older_page_token, has_older_items)?
+    for run in raw.runs { if run.thread_id != id { fail .Mismatch } }
+    for request in raw.requests { if request.thread_id != id { fail .Mismatch } }
+    let projection = Projection {
+        thread: raw.thread, items, plans: raw.plans, runs: raw.runs, requests: raw.requests, attempts: raw.attempts,
+    }
+    snapshot_limits(projection, range.len())?
+    ThreadPage {
+        cursor, projection, older_page_token, has_older_items, boundary: .Some(boundary),
+    }
+}
+
+priv fn history_view(move data: WireHistory, id: str) -> HistoryPage fails { Failure } {
+    let items: Vec<raktar_messages.ActivityItemRecord> = []
+    let range = read_rows(data.items, id, raktar_wire.HISTORY_PAGE_MAX_ITEMS, raktar_wire.HISTORY_PAGE_MAX_BYTES, mut items)?
+    validate_older(data.next_cursor, data.has_older_items)?
+    if data.has_older_items && range.is_empty() { fail .InvalidReply }
+    let _ = checked_boundary(range, page_order(range))?
+    HistoryPage { items, next_cursor: data.next_cursor, has_older_items: data.has_older_items, range }
+}
+
+impl std.Json for ThreadPage {
+    fn to_json(page: ThreadPage, mut out: [u8], mut at: u64) {
+        let wire = WireThread<Projection> {
+            cursor: page.cursor, projection: page.projection.clone(), older_page_token: page.older_page_token.clone(),
+            has_older_items: page.has_older_items,
+        }
+        std.Json.to_json(wire, mut out, mut at)
+    }
+
+    fn absent() -> ThreadPage fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "thread snapshot", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ThreadPage fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ThreadPage fails { std.json.Bad } {
+        let wire: WireThread<WireProjection> = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Ok(page) = try snapshot_view(move wire) else {
+            fail std.json.Bad { at, expected: "thread snapshot", found: .Other }
+        }
+        page
+    }
+}
+
+impl std.Json for HistoryPage {
+    fn to_json(page: HistoryPage, mut out: [u8], mut at: u64) {
+        let wire = WireHistory {
+            items: std.json.encode(page.items), next_cursor: page.next_cursor.clone(), has_older_items: page.has_older_items,
+        }
+        std.Json.to_json(wire, mut out, mut at)
+    }
+
+    fn absent() -> HistoryPage fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "history page", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> HistoryPage fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HistoryPage fails { std.json.Bad } {
+        let wire: WireHistory = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Ok(page) = try history_view(move wire, "") else {
+            fail std.json.Bad { at, expected: "history page", found: .Other }
+        }
+        page
+    }
+}

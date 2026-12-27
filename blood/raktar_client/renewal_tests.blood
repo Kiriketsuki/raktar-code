@@ -1,0 +1,170 @@
+namespace raktar_client
+
+priv const OPERATE_ONLY: str = r#"{"authenticated":true,"access_session_id":"s","scopes":["state-operate"],"token_expires_at":7100}"#
+
+priv fn renewal_check(mut client: Supervisor) -> HttpJob
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let renewal = http_job(mut client, at(6, 3540))?
+    assert renewal.name == "session-renewal"
+    reply(mut client, renewal, TOKEN.replace("3600", "7100"), at(7, 3541))?
+    let own = http_job(mut client, at(7, 3541))?
+    assert own.name == "own-session-read" && client.session.is_none()
+    own
+}
+
+priv fn break_during_check(mut client: Supervisor) -> (u64, HttpJob, HttpJob)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let ticket = client.submit(send_input(), at(5))?
+    let send = http_job(mut client, at(5))?
+    let own = renewal_check(mut client)?
+    failed_job(mut client, send.id, .Break, at(8, 3541))
+    assert next_action(mut client, at(8, 3541))?.is_none()
+    assert client.take(ticket).is_none()
+    (ticket, send, own)
+}
+
+test "a send that breaks during the scope check retries with a fresh proof and the renewed credential" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let (ticket, send, own) = break_during_check(mut client)?
+        reply(mut client, own, OWN.replace("3600", "7100"), at(9, 3541))?
+        let retry = http_job(mut client, at(9, 3541))?
+        assert retry.command_id == send.command_id && retry.request.body == send.request.body
+        assert retry.request.timeout_ms == 60_000 && retry.id != send.id
+        assert header(retry.request.headers, "Authorization") == "Bearer fixture"
+        assert header(retry.request.headers, "DPoP") != header(send.request.headers, "DPoP")
+        reply(mut client, retry, r#"{"cursor":98}"#, at(10, 3541))?
+        assert client.take(ticket) is .Some(.Done(.Command(c))) && c.cursor.sequence == 98
+        assert client.take(ticket).is_none() && next_action(mut client, at(11, 3541))?.is_none()
+    }
+}
+
+test "a deferred send fails only when the new scopes deny operation" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let (ticket, _, own) = break_during_check(mut client)?
+        let limited = r#"{"authenticated":true,"access_session_id":"s","scopes":["state-read"],"token_expires_at":7100}"#
+        reply(mut client, own, limited, at(9, 3541))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .MissingScope
+        assert next_action(mut client, at(10, 3541))?.is_none()
+    }
+}
+
+test "a deferred send retains its first deadline while the scope check backs off" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let (ticket, _, _) = break_during_check(mut client)?
+        heard(mut client, client.socket ?? 0, at(60_005, 3601))
+        let next = http_job(mut client, at(60_005, 3601))?
+        assert next.name == "own-session-read"
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Timeout
+        reply(mut client, next, OWN.replace("3600", "7100"), at(60_006, 3601))?
+        assert next_action(mut client, at(60_007, 3601))?.is_none() && client.take(ticket).is_none()
+    }
+}
+
+test "a break during renewal counts toward the two send retries" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let (ticket, _, own) = break_during_check(mut client)?
+        reply(mut client, own, OWN.replace("3600", "7100"), at(9, 3541))?
+        let second = http_job(mut client, at(9, 3541))?
+        failed_job(mut client, second.id, .Break, at(10, 3541))
+        let third = http_job(mut client, at(10, 3541))?
+        failed_job(mut client, third.id, .Break, at(11, 3541))
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Break
+        assert next_action(mut client, at(12, 3541))?.is_none()
+    }
+}
+
+test "a replacement token clears access rows before the new session scopes arrive" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        client.streams = access_book()?
+        client.streams.release(.Access, 3)?
+        let _ = take_frames(mut client.streams)
+        let own = renewal_check(mut client)?
+        assert client.streams.access.is_none()
+        reply(mut client, own, OPERATE_ONLY, at(9, 3541))?
+        assert client.reason == .Some(.MissingScope) && client.streams.access.is_none()
+    }
+}
+
+test "an own session without state read clears the previous access rows even without readers" {
+    let client = Supervisor.local(device())
+    client.streams = access_book()?
+    client.streams.release(.Access, 3)?
+    assert (try accept_own(mut client, OPERATE_ONLY, at(4))) is .Err(.MissingScope)
+    assert client.streams.access.is_none()
+}
+
+test "an environment denial invalidates the access subscription and its late snapshots" {
+    let book = access_book()?
+    let old = book.status(.Access).id ?? fail Failure.NotConnected
+    let frame = wire_frame(old, "access", .Snapshot, std.json.encode(book.access))?
+    let denied = raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "Denied", details: raktar_wire.ErrorDetails { required_scope: .Some(.StateRead) },
+    }
+    assert (try incoming(mut book, .Environment, .Error, denied.encode(), 3)) is .Err(.MissingScope)
+    assert book.access.is_none() && book.status(.Access).id.is_none()
+    assert receive_frame(mut book, frame, 4)? is .Ignored && book.access.is_none()
+}
+
+test "a renewed session needs a new access snapshot even when it regains permission" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        client.streams = access_book()?
+        let old = client.streams.status(.Access).id ?? fail Failure.NotConnected
+        let rows = std.json.encode(client.streams.access)
+        let frame = wire_frame(old, "access", .Snapshot, rows)?
+        let _ = take_frames(mut client.streams)
+        let renewal = http_job(mut client, at(6, 3540))?
+        reply(mut client, renewal, TOKEN.replace("3600", "7100"), at(7, 3541))?
+        assert client.streams.access.is_none() && client.streams.status(.Access).id.is_none()
+        assert receive_frame(mut client.streams, frame, 8)? is .Ignored
+        assert next_action(mut client, at(8, 3541))? is .Some(.Send(text)) &&
+            raktar_wire.decode_client_frame(text)?.kind == .Unsubscribe
+        let own = http_job(mut client, at(8, 3541))?
+        reply(mut client, own, OWN.replace("3600", "7100"), at(9, 3541))?
+        assert client.streams.status(.Access).id is .Some(id) && id != old
+        assert receive_frame(mut client.streams, frame, 10)? is .Ignored && client.streams.access.is_none()
+        let _ = incoming(mut client.streams, .Access, .Snapshot, rows, 11)?
+        assert client.streams.access is .Some(data) && data.sessions.len() == 1
+    }
+}
+
+test "closing the socket drops cached access rows after the final reader leaves" {
+    let book = access_book()?
+    book.release(.Access, 3)?
+    disconnected(mut book)
+    assert book.access.is_none()
+}
+
+test "revocation at renewal clears access while the server keeps the socket open" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        client.streams = access_book()?
+        let _ = take_frames(mut client.streams)
+        let socket = client.socket
+        let renewal = http_job(mut client, at(6, 3540))?
+        refuse(mut client, renewal, .Unauthenticated, "revoked-access", at(7, 3541))?
+        assert client.state == .Connected && client.socket == socket
+        assert client.streams.access.is_none() && client.streams.status(.Access).id.is_none()
+        client.streams.release(.Access, 8)?
+        client.streams.watch(.Access, 9)?
+        assert client.streams.status(.Access).id.is_none()
+    }
+}
+
+test "an access denial blocks a new reader until the client checks the scopes again" {
+    let book = access_book()?
+    let error = raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "Denied", details: raktar_wire.ErrorDetails { required_scope: .Some(.SessionsRead) },
+    }
+    let _ = incoming(mut book, .Access, .Error, error.encode(), 3)?
+    book.release(.Access, 4)?
+    book.watch(.Access, 5)?
+    assert book.status(.Access).reason == .Some(.MissingScope) && book.status(.Access).id.is_none()
+    grant_streams(mut book, [.StateRead, .SessionsRead], 6)?
+    assert book.status(.Access).id.is_some() && book.access.is_none()
+}

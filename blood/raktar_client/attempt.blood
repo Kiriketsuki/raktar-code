@@ -1,0 +1,153 @@
+namespace raktar_client
+
+priv const PROBE_MS: u64 = 2500
+priv const PRIORITY_MS: u64 = 500
+priv const SETUP_MS: u64 = 15_000
+priv const SYNC_MS: u64 = 75_000
+priv const LIVE_RESET_MS: u64 = 30_000
+priv const FIRST_DELAY_MS: u64 = 1000
+priv const DROP_DELAY_MS: u64 = 125
+priv const MAX_DELAY_MS: u64 = 300_000
+priv const PING_MS: u64 = 10_000
+priv const SILENCE_MS: u64 = 15_000
+priv const PING_GUARD_MS: u64 = 5000
+
+@derive(Copy, Eq)
+pub enum Failure {
+    Network, Timeout, Break, NoAnswer, Server, ConnectionLimit,
+    NoCredential, Expired, Revoked, Rejected, ClockDifference, MissingScope, Mismatch, Version,
+    InvalidRequest, InvalidReply, TooLarge, Storage, Cancelled, NotConnected, Duplicate, WindowFull,
+    InvalidAddress, InvalidCode, LocalEnvironment,
+}
+
+pub fn Failure.temporary(reason: Failure) -> bool {
+    reason is .Network | .Timeout | .Break | .NoAnswer | .Server | .ConnectionLimit | .InvalidReply
+}
+
+@derive(Copy)
+priv struct Probe {
+    group: u64
+    at: Option<u64> = .None
+    order: u64 = 0
+    used: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Selection { Wait, Route(u64), End(Failure) }
+
+priv struct Attempt {
+    start: u64
+    deadline: u64
+    probes: Vec<Probe>
+    answers: u64 = 0
+    preferred: Option<u64> = .None
+    last_failure: Option<Failure> = .None
+    temporary: Option<Failure> = .None
+}
+
+priv fn local_attempt(now: u64) -> Attempt {
+    Attempt { start: now, deadline: now + SETUP_MS, probes: [Probe { group: 0 }] }
+}
+
+priv fn begin_attempt(entry: raktar_device.EnvironmentEntry, first: bool, now: u64) -> Attempt {
+    let attempt = Attempt { start: now, deadline: now + entry.routes.len() * SETUP_MS, probes: [] }
+    let group: u64 = 0
+    for i in 0..entry.routes.len() {
+        let route = entry.routes[i]
+        if i > 0 && route.route_class != entry.routes[i - 1].route_class { group += 1 }
+        if first && entry.last_used_route is .Some(id) && id == route.route_id {
+            attempt.preferred = .Some(i)
+        }
+        attempt.probes.push(Probe { group })
+    }
+    attempt
+}
+
+priv fn probing(attempt: Attempt) -> bool { attempt.probes.len() > 1 }
+
+priv fn probe_answer(mut attempt: Attempt, index: u64, now: u64) {
+    if index < attempt.probes.len() && now <= attempt.start + PROBE_MS && attempt.probes[index].at.is_none() {
+        attempt.probes[index].at = .Some(now)
+        attempt.probes[index].order = attempt.answers
+        attempt.answers += 1
+    }
+}
+
+priv fn route_failed(mut attempt: Attempt, reason: Failure) {
+    attempt.last_failure = .Some(reason)
+    if reason.temporary() { attempt.temporary = .Some(reason) }
+}
+
+priv fn synchronizing(mut attempt: Attempt) { attempt.deadline += SYNC_MS }
+
+priv fn Attempt.next_route(attempt: Attempt, now: u64) -> Selection {
+    let early = now < attempt.start + PRIORITY_MS && probing(attempt)
+    if early && attempt.preferred is .Some(p) && !attempt.probes[p].used {
+        return if attempt.probes[p].at.is_some() { .Route(p) } else { .Wait }
+    }
+    let first: Option<u64> = .None
+    let best: Option<u64> = .None
+    for i in 0..attempt.probes.len() {
+        let probe = attempt.probes[i]
+        if probe.used { continue }
+        if first is .Some(f) {
+            if early && probe.group != attempt.probes[f].group { break }
+        } else {
+            first = .Some(i)
+        }
+        if probe.at is .Some(time) {
+            if best is .Some(b) {
+                let leader = attempt.probes[b]
+                let at = leader.at ?? time
+                if at < time || (at == time && leader.order < probe.order) { continue }
+            }
+            best = .Some(i)
+        }
+    }
+    if best is .Some(index) { return .Route(index) }
+    if first is .Some(index) {
+        if probing(attempt) && now < attempt.start + PROBE_MS { return .Wait }
+        if attempt.temporary.is_none() { return .Route(index) }
+    }
+    .End(attempt.temporary ?? (attempt.last_failure ?? .NoAnswer))
+}
+
+priv fn select_route(mut attempt: Attempt, now: u64) -> Selection {
+    if attempt.last_failure is .Some(.Version) { return .End(.Version) }
+    if now >= attempt.deadline { return .End(.Timeout) }
+    let selected = attempt.next_route(now)
+    if selected is .Route(index) { attempt.probes[index].used = true }
+    selected
+}
+
+@derive(Copy)
+priv struct Backoff { base: u64 = FIRST_DELAY_MS }
+
+priv fn reset_delay(mut backoff: Backoff) { backoff.base = FIRST_DELAY_MS }
+
+priv fn next_delay(mut backoff: Backoff, dropped: bool, random: u64) -> u64 {
+    let base = if dropped { DROP_DELAY_MS } else { backoff.base }
+    backoff.base = if dropped { FIRST_DELAY_MS * 2 } else { std.num.min(base * 2, MAX_DELAY_MS) }
+    std.num.min(MAX_DELAY_MS, base + random % (base + 1))
+}
+
+@derive(Copy, Eq)
+priv enum Beat { Wait, Ping, Close }
+
+@derive(Copy)
+priv struct Heartbeat { received: u64, ping: Option<u64> = .None }
+
+priv fn frame_arrived(mut beat: Heartbeat, now: u64) {
+    beat.received = now
+    beat.ping = .None
+}
+
+priv fn heartbeat(mut beat: Heartbeat, now: u64) -> Beat {
+    if beat.ping is .Some(sent) {
+        if now >= sent + PING_GUARD_MS && now >= beat.received + SILENCE_MS { return .Close }
+    } else if now >= beat.received + PING_MS {
+        beat.ping = .Some(now)
+        return .Ping
+    }
+    .Wait
+}

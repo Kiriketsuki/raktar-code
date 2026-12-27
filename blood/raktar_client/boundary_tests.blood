@@ -1,0 +1,434 @@
+namespace raktar_client
+
+// A snapshot and both history replies reflect the server order before and after a late run update.
+priv struct HistoryShift {
+    first: ThreadPage
+    notice: Option<raktar_messages.ActivityItemRecord>
+    replies: Vec<raktar_messages.ActivityItemRecord>
+    old_history: HistoryPage
+    replacement: ThreadPage
+    new_history: HistoryPage
+    expected: Vec<u64>
+}
+
+priv fn short_shift(count: u64) -> HistoryShift {
+    let first = first_page(11, 11, 11)
+    first.cursor.sequence = 100
+    let starts = move first.projection.items
+    first.projection.items = []
+    for i in 0..starts.len() {
+        starts[i].ordinal = i
+        first.projection.runs[i].ordinal = i
+        if i > 0 { first.projection.items.push(starts[i].clone()) }
+    }
+    let notice = free_notice()
+    notice.ordinal = 11
+    let replies = [crossing_reply(12 + i) for i in 0..count]
+    let history = HistoryPage { items: [starts[0].clone()], has_older_items: false, next_cursor: .None }
+    for row in replies { history.items.push(row.clone()) }
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101 + count
+    if count == 1 {
+        replacement.projection.items[9] = notice.clone()
+        replacement.projection.items.push(starts[10].clone())
+    } else {
+        history.items.push(notice.clone())
+    }
+    let expected: Vec<u64> = if count == 1 {
+        [0, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10]
+    } else {
+        [0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    }
+    HistoryShift {
+        first, notice: .Some(notice), replies, old_history: history.clone(), replacement, new_history: history, expected,
+    }
+}
+
+priv fn large_answer(ordinal: u64, run: str) -> raktar_messages.ActivityItemRecord {
+    let row = crossing_reply(ordinal)
+    row.run_id = .Some(run.clone())
+    row.body.text = .Some("x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    assert std.json.encode(row).len() > raktar_wire.FIRST_PAGE_MAX_BYTES
+    row
+}
+
+priv fn notice_shift() -> HistoryShift {
+    let first = two_runs()
+    first.cursor.sequence = 100
+    let starts = move first.projection.items
+    let notice = free_notice()
+    notice.ordinal = 3
+    first.projection.items = [notice.clone()]
+    let late = crossing_reply(4)
+    let history = HistoryPage {
+        items: [starts[0].clone(), late.clone(), starts[1].clone()], next_cursor: .None, has_older_items: false,
+    }
+    let replacement = first.clone()
+    replacement.older_page_token = .Some("large")
+    replacement.cursor.sequence = 101
+    replacement.projection.items = [large_answer(2, "run-2")]
+    let after = history.clone()
+    after.items.push(notice)
+    HistoryShift {
+        first, notice: .None, replies: [late], old_history: history, replacement,
+        new_history: after, expected: [0, 4, 1, 3, 2],
+    }
+}
+
+priv fn run_shift() -> HistoryShift {
+    let first = two_runs()
+    first.cursor.sequence = 100
+    let starts = move first.projection.items
+    starts[1].ordinal = 2
+    first.projection.items = [starts[1].clone()]
+    let notice = free_notice()
+    notice.ordinal = 3
+    let late = crossing_reply(4)
+    let after = HistoryPage {
+        items: [starts[0].clone(), large_answer(1, "run-1")], next_cursor: .None, has_older_items: false,
+    }
+    let history = after.clone()
+    history.items.push(late.clone())
+    history.items.push(notice.clone())
+    let replacement = first.clone()
+    replacement.older_page_token = .Some("late")
+    replacement.cursor.sequence = 102
+    replacement.projection.items = [late.clone(), notice.clone(), starts[1].clone()]
+    HistoryShift {
+        first, notice: .Some(notice), replies: [late], old_history: history, replacement,
+        new_history: after, expected: [0, 1, 4, 3, 2],
+    }
+}
+
+priv fn push_row(mut client: Supervisor, stream: str, row: raktar_messages.ActivityItemRecord, seq: u64)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_messages.CodecError } {
+    let data = event_text(seq, .ActivityItemUpdated(row.clone()))?
+    send_thread_frame(mut client, stream, .Update, data, 6)?
+}
+
+priv fn finish_shift(mut client: Supervisor, shift: HistoryShift, ticket: u64, before_notice: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
+    let topic = Topic.Thread("t")
+    let outcome = client.take(ticket) ?? fail Failure.InvalidReply
+    if client.streams.status(topic).phase == .WaitingForSnapshot {
+        // A later refresh cannot cancel a reply that finished before both socket events.
+        if before_notice { assert outcome is .Done(.History(_)) }
+        else { assert outcome is .Failed(e) && e.reason == .Cancelled }
+        let next = subscription(client.streams, topic)?
+        assert next.cursor.is_none() && next.stream_text && next.wait_for_marker
+        assert next_action(mut client, at(8))? is .Some(.Send(_))
+        assert next_action(mut client, at(8))? is .Some(.Send(_))
+        send_thread_page(mut client, shift.replacement, 9)?
+        let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert positions(page) == positions(shift.replacement)
+        let more = client.older("t", at(10))?
+        let request = http_job(mut client, at(10))?
+        reply(mut client, request, std.json.encode(shift.new_history), at(11))?
+        assert client.take(more) is .Some(.Done(.History(_)))
+    } else {
+        assert outcome is .Done(.History(_))
+    }
+    let all = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert positions(all) == shift.expected
+    assert !all.has_older_items && all.older_page_token.is_none() && all.cursor == shift.replacement.cursor
+    assert client.streams.status(topic).phase == .Live && client.take(ticket).is_none()
+}
+
+priv fn check_shift(shift: HistoryShift, http_first: bool, before_notice: bool = false)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    let client = live_local()?
+    watch_page(mut client, shift.first)?
+    let stream = thread_stream(client)?
+    let environment = client.streams.status(.Environment).id
+    let ticket = client.older("t", at(5))?
+    let call = http_job(mut client, at(5))?
+    let data = std.json.encode(shift.old_history)
+    if before_notice { reply(mut client, call, data, at(5))? }
+    let seq = 101u64
+    if shift.notice is .Some(notice) {
+        push_row(mut client, stream, notice, seq)?
+        seq += 1
+    }
+    if http_first && !before_notice { reply(mut client, call, data, at(6))? }
+    for row in shift.replies {
+        push_row(mut client, stream, row, seq)?
+        seq += 1
+    }
+    if !http_first { reply(mut client, call, data, at(7))? }
+    finish_shift(mut client, shift, ticket, before_notice)?
+    assert client.streams.status(.Environment).id == environment
+}
+
+test "a live notice keeps its slot before the last run after one late answer reaches the socket first" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(short_shift(1), false)?
+    }
+}
+
+test "a live notice keeps its slot before the last run when history delivers the late answer first" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(short_shift(1), true)?
+    }
+}
+
+test "ten late answers can move a live notice into the older page before the HTTP reply" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(short_shift(10), false)?
+    }
+}
+
+test "history can include the live notice before the socket delivers ten late answers" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(short_shift(10), true)?
+    }
+}
+
+test "a lone notice yields to a large run row when the late answer arrives first" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(notice_shift(), false)?
+    }
+}
+
+test "history before a lone notice can hide a large run row when HTTP wins the race" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(notice_shift(), true)?
+    }
+}
+
+test "a lone run row follows the late answer and live notice when the socket wins the race" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(run_shift(), false)?
+    }
+}
+
+test "a lone run row follows the late answer and live notice when the HTTP reply arrives first" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(run_shift(), true)?
+    }
+}
+
+test "history can arrive before both the live notice and the late answers" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        check_shift(short_shift(1), true, true)?
+        check_shift(short_shift(10), true, true)?
+        check_shift(run_shift(), true, true)?
+    }
+}
+
+test "a new notice cannot turn reversed run order inside a history reply into a refresh" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let shift = short_shift(10)
+        watch_page(mut client, shift.first)?
+        let prior = thread_stream(client)?
+        let notice = shift.notice ?? fail Failure.InvalidReply
+        push_row(mut client, prior, notice, 101)?
+        assert client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        shift.first.cursor.sequence = 101
+        shift.first.projection.items.push(notice.clone())
+        send_thread_page(mut client, shift.first, 6)?
+        let stream = thread_stream(client)?
+        assert stream != prior
+        let ticket = client.older("t", at(7))?
+        let call = http_job(mut client, at(7))?
+        let malformed = shift.old_history.clone()
+        malformed.items[0].run_id = .Some("run-2")
+        reply(mut client, call, std.json.encode(malformed), at(8))?
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .InvalidReply
+        assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+        assert client.streams.thread("t") is .Some(p) && p.older_page_token == .Some("previous")
+    }
+}
+
+test "a partially loaded run can explain a notice slot even when the latest reply predates the page token" {
+    let first = two_runs()
+    let starts = move first.projection.items
+    first.projection.items = [free_notice(), starts[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    let partial = HistoryPage { items: [late_reply()], next_cursor: .Some("earlier"), has_older_items: true }
+    assert prepend(mut page, "previous", partial)?
+    assert positions(page) == [3u64, 2u64, 1u64]
+    let last = HistoryPage { items: [starts[0].clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "earlier", last)?
+    assert positions(page) == [0u64, 3u64, 2u64, 1u64]
+}
+
+test "a late reply can exhaust the slots after a notice on an intermediate history page" {
+    let shift = short_shift(1)
+    let notice = shift.notice ?? fail Failure.InvalidReply
+    shift.first.cursor.sequence = 101
+    shift.first.projection.items.push(notice.clone())
+    let page = read_thread("t", std.json.encode(shift.first))?
+    let last = crossing_reply(13)
+    last.run_id = .Some("run-11")
+    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(last.clone()))?)? == .Refresh
+    assert page.cursor.sequence == 101
+    let next = page.clone()
+    next.cursor.sequence = 102
+    next.projection.items.push(last.clone())
+    let fresh = read_thread("t", std.json.encode(next))?
+    let partial = HistoryPage { items: [crossing_reply(12)], next_cursor: .Some("earlier"), has_older_items: true }
+    let before = positions(fresh)
+    assert !prepend(mut fresh, "previous", partial)?
+    assert positions(fresh) == before && fresh.older_page_token == .Some("previous") && fresh.cursor.sequence == 102
+    let corrected = shift.replacement.clone()
+    corrected.cursor.sequence = 103
+    corrected.projection.items.push(last)
+    let confirmed = read_thread("t", std.json.encode(corrected))?
+    assert prepend(mut confirmed, "previous", partial)?
+    let root = final_history([shift.old_history.items[0].clone()])
+    assert prepend(mut confirmed, "earlier", root)?
+    let expected = shift.expected.clone()
+    expected.push(13)
+    assert positions(confirmed) == expected && !confirmed.has_older_items
+}
+
+test "a blank answer hidden after grouping cannot force the same history request to refresh forever" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let page = two_runs()
+        let starts = move page.projection.items
+        let notice = free_notice()
+        notice.ordinal = 4
+        page.projection.items = [notice]
+        watch_page(mut client, page)?
+        // The server places the blank at ordinal 3 after notice 4 and then hides it behind answer 2.
+        let history = HistoryPage {
+            items: [starts[0].clone(), crossing_reply(5), starts[1].clone(), large_answer(2, "run-2")],
+            next_cursor: .None, has_older_items: false,
+        }
+        let data = std.json.encode(history)
+        let ticket = client.older("t", at(5))?
+        let request = http_job(mut client, at(5))?
+        reply(mut client, request, data, at(6))?
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+        assert next_action(mut client, at(7))? is .Some(.Send(_))
+        assert next_action(mut client, at(7))? is .Some(.Send(_))
+        send_thread_page(mut client, page, 8)?
+        let repeat = client.older("t", at(9))?
+        let second = http_job(mut client, at(9))?
+        reply(mut client, second, data, at(10))?
+        assert client.take(repeat) is .Some(.Done(.History(_)))
+        let all = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert positions(all) == [0u64, 5u64, 1u64, 2u64, 4u64] && !all.has_older_items
+    }
+}
+
+test "a different reply or snapshot cursor still needs a fresh order check" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for changed_reply in [true, false] {
+            let client = live_local()?
+            let shift = notice_shift()
+            watch_page(mut client, shift.first)?
+            for i in 0..2 {
+                let now = 5 + i
+                let ticket = client.older("t", at(now))?
+                let call = http_job(mut client, at(now))?
+                reply(mut client, call, std.json.encode(shift.old_history), at(now))?
+                assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+                assert next_action(mut client, at(now))? is .Some(.Send(_))
+                assert next_action(mut client, at(now))? is .Some(.Send(_))
+                if changed_reply { shift.old_history.items[1] = crossing_reply(5) }
+                else { shift.first.cursor.sequence += 1 }
+                send_thread_page(mut client, shift.first, now)?
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Growth { Full, Chunk, Append }
+
+priv fn grow_reply(mut row: raktar_messages.ActivityItemRecord, mode: Growth, sequence: u64)
+    -> str fails { Failure, raktar_messages.CodecError } {
+    let text = row.body.text.clone() ?? fail Failure.InvalidReply
+    let offset = raktar_wire.utf16_units(text)
+    let part = "𐐷-$sequence"
+    row.body.text = if mode == .Full { .Some("$part $text") } else { .Some("$text$part") }
+    row.updated_at = 10
+    match mode {
+        .Full => event_text(sequence, .ActivityItemUpdated(row.clone()))?,
+        .Chunk => std.json.encode(raktar_wire.TextUpdate {
+            cursor: .{ sequence },
+            text_chunk: .{ target_kind: .Message, target_id: row.body.message_id.clone() ?? fail Failure.InvalidReply,
+                offset, chunk: part, recorded_at: "10", is_final: .Some(false), updated_at: .Some("10") },
+        }),
+        .Append => event_text(sequence, .ActivityTextAppended(.{
+            item_id: row.item_id.clone(), offset, text: part, complete: false,
+        }))?,
+    }
+}
+
+priv fn hidden_slot(extra_notice: bool) -> (ThreadPage, HistoryPage) {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    let current = crossing_reply(12)
+    current.run_id = .Some("run-2")
+    first.projection.items = [notice_at(4), current]
+    let older = final_history([starts[0].clone()])
+    if extra_notice { older.items.push(notice_at(1)) }
+    older.items.push(answered(5, "run-1"))
+    older.items.push(starts[1].clone())
+    let large = large_answer(2, "run-2")
+    large.status = .Completed
+    large.body.streaming = .Some(false)
+    older.items.push(large)
+    (first, older)
+}
+
+priv fn confirm_during_growth(mode: Growth, extra_notice: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, older) = hidden_slot(extra_notice)
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let data = std.json.encode(older)
+    for i in 0..2 {
+        let now = 5 + i
+        let stream = thread_stream(client)?
+        let ticket = client.older("t", at(now))?
+        let call = http_job(mut client, at(now))?
+        for j in 0..4 {
+            first.cursor.sequence += 1
+            let update = grow_reply(mut first.projection.items[1], mode, first.cursor.sequence)?
+            send_thread_frame(mut client, stream, .Update, update, now)?
+        }
+        reply(mut client, call, data, at(now))?
+        if i == 0 {
+            assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+            assert next_action(mut client, at(now))? is .Some(.Send(_))
+            assert next_action(mut client, at(now))? is .Some(.Send(_))
+            send_thread_page(mut client, first, now)?
+        } else {
+            assert client.take(ticket) is .Some(.Done(.History(_)))
+            assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+        }
+    }
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert page.cursor == first.cursor && !page.has_older_items && page.older_page_token.is_none()
+    let expected = older.items.clone()
+    for row in first.projection.items { expected.push(row.clone()) }
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(8))?.is_none()
+}
+
+test "full text updates preserve the second check of a history page with a hidden blank" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for extra in [false, true] { confirm_during_growth(.Full, extra)? }
+    }
+}
+
+test "text chunks preserve the second history check while a reply grows beside a notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for extra in [false, true] { confirm_during_growth(.Chunk, extra)? }
+    }
+}
+
+test "text append events preserve the second history check with notices on both pages" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        confirm_during_growth(.Append, true)?
+    }
+}

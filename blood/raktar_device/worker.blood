@@ -1,0 +1,65 @@
+namespace raktar_device
+
+// A host wires the platform at its root. Each worker installs its own SecureBackend.
+pub shareable service WorkerStorage {
+    fn probe(directory: str) fails { DeviceError }
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError }
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError }
+}
+
+pub layer SecureBackend.Worker: SecureBackend needs { WorkerStorage } {
+    fn probe(directory: str) fails { DeviceError } {
+        WorkerStorage.probe(directory)?
+    }
+
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        WorkerStorage.protect(directory, purpose, plain)?
+    }
+
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        WorkerStorage.unprotect(directory, purpose, sealed)?
+    }
+}
+
+priv layer WorkerStorage.Windows: WorkerStorage needs { Dpapi } {
+    fn probe(directory: str) fails { DeviceError } {
+        provide { WindowsStorage } {
+            SecureBackend.probe(directory)?
+        }
+    }
+
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        provide { WindowsStorage } {
+            SecureBackend.protect(directory, purpose, plain)?
+        }
+    }
+
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        provide { WindowsStorage } {
+            SecureBackend.unprotect(directory, purpose, sealed)?
+        }
+    }
+}
+
+priv layer WorkerStorage.Linux: WorkerStorage needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+    fn probe(directory: str) fails { DeviceError } {
+        provide { LinuxStorage } {
+            SecureBackend.probe(directory)?
+        }
+    }
+
+    fn protect(directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        provide { LinuxStorage } {
+            SecureBackend.protect(directory, purpose, plain)?
+        }
+    }
+
+    fn unprotect(directory: str, purpose: ProtectedRecord, sealed: [u8]) -> std.bytes.Bytes fails { DeviceError } {
+        provide { LinuxStorage } {
+            SecureBackend.unprotect(directory, purpose, sealed)?
+        }
+    }
+}
+
+pub bundle WindowsWorkerStorage = { Dpapi, WorkerStorage.Windows }
+pub bundle LinuxWorkerStorage = { WorkerStorage.Linux }

@@ -1,0 +1,169 @@
+namespace raktar_client
+
+priv const BASE: str = "https://desk.example"
+priv const PROFILE: str = r#"{"environment_id":"east","display_name":"On site","platform":{"os":"linux","architecture":"arm64"},"server_version":"0.3","protocol_version":1,"capabilities":{"later":true},"extra":1}"#
+priv const TOKEN: str = r#"{"session_token":"fixture","scopes":["state-read"],"token_expires_at":3600}"#
+
+priv fn device() -> raktar_device.DeviceStore { raktar_device.DeviceStore { directory: "client-fixture" } }
+
+priv fn header(headers: [(str, str)], name: str) -> str {
+    for (key, value) in headers { if key == name { return value.clone() } }
+    ""
+}
+
+priv fn response(name: str, payload: str, id: Option<str> = .None, error: bool = false)
+    -> str fails { raktar_wire.ErrorPayload } {
+    raktar_wire.encode_envelope(raktar_wire.Envelope {
+        kind: if error { .Error } else { .Reply },
+        name: name.clone(), id: id.clone(), payload: payload.clone(),
+    }, .HttpReply)?
+}
+
+test "the public card uses a bodyless request and checks the protocol and identity" {
+    let card = get(CARD_PATH, PROBE_MS)?
+    assert card.name == "environment-card-request"
+    assert card.body.is_empty()
+    assert card.timeout == PROBE_MS
+    let frame = response(card.name, PROFILE)?
+    let data = read_reply(card, 200, frame)?
+    assert profile(data, .Some("east"))?.display_name == "On site"
+    assert (try profile(data, .Some("west"))) is .Err(.Mismatch)
+    assert (try profile(data.replace("version\":1", "version\":2"), .None)) is .Err(.Version)
+    assert (try profile("{}", .None)) is .Err(.InvalidReply)
+    assert (try read_reply(card, 426, "")) is .Err(e) && e.reason == .Version
+}
+
+test "a reply cannot cross request ids or operation names" {
+    let call = post(PASS_PATH, "{}", REMOTE_MS)?
+    assert call.name == "connection-pass"
+    let command = raktar_wire.decode_envelope(call.body, .HttpRequest)?
+    assert command.kind == .Command && command.id.is_none()
+    assert (try read_reply(call, 200, response("other", "{}")?)) is .Err(e) && e.reason == .InvalidReply
+    let wrong = response(call.name, "{}", .Some("unrelated"))?
+    assert (try read_reply(call, 200, wrong)) is .Err(e) && e.reason == .InvalidReply
+    assert (try read_reply(call, 200, call.body)) is .Err(e) && e.reason == .InvalidReply
+    assert (try read_reply(call, 401, response(call.name, "{}")?)) is .Err(_)
+}
+
+test "only ordinary authentication failures allow one renewal" {
+    let call = post(PASS_PATH, "{}", REMOTE_MS)?
+    for reason in ["proof-required", "wrong-proof", "proof-time-window", "proof-replayed",
+        "revoked-access", "expired-session", "invalid-session"] {
+        let error = raktar_wire.ErrorPayload {
+            tag: .Unauthenticated, message: "private", details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
+        }
+        let raw = response(call.name, error.encode(), .None, true)?
+        let .Err(failure) = try read_reply(call, 401, raw) else { assert false
+            return }
+        assert failure.renew == (reason == "expired-session" || reason == "invalid-session")
+        if reason == "proof-time-window" { assert failure.reason == .ClockDifference }
+        if reason == "revoked-access" { assert failure.reason == .Revoked }
+    }
+}
+
+test "HTTP request limits include the envelope and apply before dispatch" {
+    let huge = "a".repeat(raktar_wire.MAX_HTTP_REQUEST_BYTES)
+    let payload = "{\"value\":\"$huge\"}"
+    assert (try post(RENEW_PATH, payload, REMOTE_MS)) is .Err(.TooLarge)
+    assert (try get("/v1/unknown", REMOTE_MS)) is .Err(.InvalidRequest)
+    assert (try post(CARD_PATH, "{}", REMOTE_MS)) is .Err(.InvalidRequest)
+}
+
+test "unrecognized error details cannot expose a credential in the public refusal" {
+    let call = post(PASS_PATH, "{}", REMOTE_MS)?
+    let error = raktar_wire.ErrorPayload {
+        tag: .Unauthenticated, message: "private", details: raktar_wire.ErrorDetails { reason: .Some("private") },
+    }
+    let raw = response(call.name, error.encode(), .None, true)?
+    assert (try read_reply(call, 401, raw)) is .Err(value) && value.details.reason.is_none()
+}
+
+test "session fields and pass values are validated before use" {
+    assert decode_token(TOKEN, true, 100)?.expires == 3600
+    let local = r#"{"session_token":"local","scopes":["state-read"],"expires_at":123}"#
+    assert decode_token(local, false, 100)?.value == "local"
+    assert (try decode_token(local, false, 123)) is .Err(.Expired)
+    assert (try decode_token(local, true, 100)) is .Err(.InvalidReply)
+    assert (try decode_token(TOKEN.replace("fixture", "x\\r\\ny"), true, 100)) is .Err(.InvalidReply)
+    assert (try decode_pass(r#"{"pass":"x","expires_at":10}"#, 11)) is .Err(.Expired)
+    assert (try own_session(r#"{"authenticated":false}"#)) is .Err(.Rejected)
+    let invalid = r#"{"authenticated":true,"access_session_id":"a","scopes":[],"token_expires_at":150}"#
+    assert (try own_session(invalid)) is .Err(.MissingScope)
+}
+
+test "a card receives no credential and local calls carry no proof" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let card = prepare(device(), BASE, get(CARD_PATH, PROBE_MS)?, .Public, 100)?
+        assert card.headers.is_empty()
+        assert card.url == "https://desk.example/v1/environment/card"
+        assert card.max_reply_bytes == raktar_wire.MAX_HTTP_REPLY_BYTES
+        let pass = prepare(device(), BASE, post(PASS_PATH, "{}", SETUP_MS)?, .Local("fixture"), 100)?
+        assert header(pass.headers, "Authorization") == "Bearer fixture"
+        assert header(pass.headers, "DPoP").is_empty()
+        assert (try prepare(device(), BASE, get(CARD_PATH, PROBE_MS)?, .Local("fixture"), 100)) is .Err(_)
+        assert (try prepare(device(), BASE, post(PASS_PATH, "{}", SETUP_MS)?, .Public, 100)) is .Err(.NoCredential)
+    }
+}
+
+test "each remote HTTP try signs a fresh proof without the query" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let store = device()
+        let read = get("/v1/threads/t/history?cursor=A%2BB", REMOTE_MS)?
+        let a = prepare(store, BASE, read, .Remote("fixture"), 100)?
+        let b = prepare(store, BASE, read, .Remote("fixture"), 100)?
+        assert header(a.headers, "Authorization") == "Bearer fixture"
+        let target = raktar_crypto.ProofTarget { htm: "GET", htu: "https://desk.example/v1/threads/t/history" }
+        let thumb = store.jwk_thumbprint()?
+        assert raktar_crypto.jwk_thumbprint(store.public_jwk()?)? == thumb
+        let binding = raktar_crypto.ProofBinding.Protected { jkt: thumb, credential: "fixture" }
+        let first = raktar_crypto.verify_proof(header(a.headers, "DPoP"), target, 100, binding)?
+        let second = raktar_crypto.verify_proof(header(b.headers, "DPoP"), target, 100, binding)?
+        assert first.jti != second.jti
+    }
+}
+
+priv fn verify_device_call(request: raktar_transport.ClientRequest, thumbprint: str)
+    -> raktar_crypto.VerifiedProof fails { raktar_crypto.ProofError } {
+    let target = raktar_crypto.ProofTarget { htm: "POST", htu: request.url.clone() }
+    let binding: raktar_crypto.ProofBinding = if request.url.ends_with(RENEW_PATH) {
+        .Renewal(thumbprint.clone())
+    } else {
+        .Start
+    }
+    raktar_crypto.verify_proof(header(request.headers, "DPoP"), target, 100, binding)?
+}
+
+test "renewal rejects a thumbprint from another device even when the signature is valid" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let store = device()
+        let other = raktar_device.DeviceStore { directory: "another-fixture" }
+        let request = prepare(store, BASE, post(RENEW_PATH, "{}", REMOTE_MS)?, .Device, 100)?
+        assert (try verify_device_call(request, other.jwk_thumbprint()?)) is .Err(.RenewalKeyMismatch)
+    }
+}
+
+test "remote start and renewal bind the device without a credential digest" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let store = device()
+        for path in [REMOTE_PATH, RENEW_PATH] {
+            let request = prepare(store, BASE, post(path, "{}", REMOTE_MS)?, .Device, 100)?
+            assert header(request.headers, "Authorization").is_empty()
+            let proof = verify_device_call(request, store.jwk_thumbprint()?)?
+            assert proof.ath.is_none()
+        }
+    }
+}
+
+test "the socket uses an escaped pass and signs the address without the pass" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let store = device()
+        let socket = upgrade(store, BASE, "a+/= ?#", true, 100, 9000)?
+        assert socket.url == "wss://desk.example/v1/socket?pass=a%2B%2F%3D%20%3F%23"
+        let target = raktar_crypto.ProofTarget { htm: "GET", htu: "wss://desk.example/v1/socket" }
+        let binding = raktar_crypto.ProofBinding.Protected { jkt: store.jwk_thumbprint()?, credential: "a+/= ?#" }
+        let _ = raktar_crypto.verify_proof(header(socket.headers, "DPoP"), target, 100, binding)?
+        let local = upgrade(store, "http://127.0.0.1:8123", "abc", false, 100, 1000)?
+        assert local.url == "ws://127.0.0.1:8123/v1/socket?pass=abc"
+        assert local.headers.is_empty()
+    }
+}

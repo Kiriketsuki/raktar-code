@@ -1,0 +1,121 @@
+namespace raktar_client
+
+@derive(std.Json)
+pub struct OpenInvitation {
+    pub invitation_id: str
+    pub label: Option<str> = .None
+    pub scopes: Vec<raktar_wire.Scope>
+    pub created_at: i64
+    pub expires_at: i64
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SessionKind {
+    @std.Json(rename: "local desktop session")
+    LocalDesktop
+    @std.Json(rename: "remote session")
+    Remote
+}
+
+@derive(std.Json)
+pub struct AccessSession {
+    pub access_session_id: str
+    pub kind: SessionKind
+    pub label: Option<str> = .None
+    pub device_kind: Option<raktar_wire.DeviceKind> = .None
+    pub operating_system: Option<str> = .None
+    pub ip_address: Option<str> = .None
+    pub scopes: Vec<raktar_wire.Scope>
+    pub connected: bool
+    pub last_connected_at: Option<i64> = .None
+    pub current: bool
+    pub issued_at: i64
+    pub expires_at: i64
+}
+
+@derive(std.Json)
+pub struct Access {
+    pub revision: u64
+    pub invitations: Vec<OpenInvitation>
+    pub sessions: Vec<AccessSession>
+}
+
+@derive(std.Json)
+priv struct AccessUpdate {
+    revision: u64
+    kind: raktar_wire.AccessUpdateKind
+    @std.Json(rename: "type")
+    action: raktar_wire.AccessUpdateType
+    id: Option<str> = .None
+    @std.Json(raw: true)
+    record: str = ""
+}
+
+priv fn read_access(text: str) -> Access fails { Failure } {
+    let value = record<Access>(text)?
+    if value.revision == 0 { fail .InvalidReply }
+    let invitations = Set.new<str>()
+    for item in value.invitations {
+        if item.invitation_id.is_empty() || !invitations.insert(item.invitation_id.clone()) { fail .InvalidReply }
+    }
+    let sessions = Set.new<str>()
+    for item in value.sessions {
+        if item.access_session_id.is_empty() || !sessions.insert(item.access_session_id.clone()) { fail .InvalidReply }
+    }
+    value
+}
+
+priv fn remove_access(mut state: Access, update: AccessUpdate) fails { Failure } {
+    let .Some(id) = update.id else { fail .InvalidReply }
+    if id.is_empty() || !update.record.is_empty() { fail .InvalidReply }
+    if update.kind == .Invitation {
+        for i in 0..state.invitations.len() {
+            if state.invitations[i].invitation_id == id {
+                remove_at(mut state.invitations, i)
+                return
+            }
+        }
+    } else {
+        for i in 0..state.sessions.len() {
+            if state.sessions[i].access_session_id == id {
+                remove_at(mut state.sessions, i)
+                return
+            }
+        }
+    }
+}
+
+priv fn replace_access(mut state: Access, update: AccessUpdate) fails { Failure } {
+    if update.id.is_some() { fail .InvalidReply }
+    if update.kind == .Invitation {
+        let item = record<OpenInvitation>(update.record)?
+        if item.invitation_id.is_empty() { fail .InvalidReply }
+        for i in 0..state.invitations.len() {
+            if state.invitations[i].invitation_id == item.invitation_id {
+                state.invitations[i] = move item
+                return
+            }
+        }
+        state.invitations.push(move item)
+    } else {
+        let item = record<AccessSession>(update.record)?
+        if item.access_session_id.is_empty() { fail .InvalidReply }
+        for i in 0..state.sessions.len() {
+            if state.sessions[i].access_session_id == item.access_session_id {
+                state.sessions[i] = move item
+                return
+            }
+        }
+        state.sessions.push(move item)
+    }
+}
+
+priv fn access_change(mut state: Access, text: str) -> bool fails { Failure } {
+    let update = record<AccessUpdate>(text)?
+    if update.revision <= state.revision { return false }
+    if update.revision - state.revision != 1 { fail .InvalidReply }
+    if update.action == .Removed { remove_access(mut state, update)? }
+    else { replace_access(mut state, update)? }
+    state.revision = update.revision
+    true
+}

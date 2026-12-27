@@ -1,0 +1,353 @@
+namespace raktar_client
+
+priv fn fixture_lock(name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let .Some(lock) = std.sys.Fs.try_lock_path("client-fixture/$name.bin")? else { fail Failure.Storage }
+    move lock
+}
+
+priv fn failed_downgrade() -> (Supervisor, raktar_device.EnvironmentEntry)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, std.sys.IoError, raktar_device.DeviceError, raktar_wire.ErrorPayload } {
+    let owner = saved(machine(), "web", BASE)?
+    let vpn = Report { address: "http://100.70.2.1:8090", class: "tailnet" }
+    let entry = owner.apply_reports("web", .Some(as_reports([vpn.clone()])))?
+    stored(entry)?
+    let client = Supervisor.remote(device(), entry)?
+    let first = http_job(mut client, at(0))?
+    let _ = http_job(mut client, at(0))?
+    assert first.request.url.starts_with(vpn.address)
+    reply(mut client, first, PROFILE, at(1))?
+    let id = dial(mut client, at(2))?
+    verify_socket(mut client, id, snapshot_data(), at(3))?
+    let own = http_job(mut client, at(3))?
+    reply(mut client, own, OWN, at(4))?
+    let stream = client.streams.status(.Environment).id ?? fail Failure.NotConnected
+    vpn.class = "local network"
+    let changes: Vec<Report> = [vpn]
+    let update = "{\"part\":\"reported-addresses\",\"value\":${std.json.encode(changes)}}"
+    let frame = wire_frame(stream, "environment", .Update, update)?
+    let lock = fixture_lock("environments")?
+    received(mut client, id, frame, at(5))
+    std.sys.Fs.Lock.release(move lock)
+    assert client.state == .Failed && client.reason == .Some(.Storage)
+    (client, owner)
+}
+
+test "retry checks the stored routes after a failed save of a tailnet downgrade" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let (client, owner) = failed_downgrade()?
+        stored(owner)?
+        client.retry()?
+        assert next_action(mut client, at(6))? is .Some(.Close(_))
+        let card = http_job(mut client, at(7))?
+        assert card.request.url == "$BASE/v1/environment/card" && card.request.headers.is_empty()
+        reply(mut client, card, PROFILE, at(8))?
+        let pass = http_job(mut client, at(8))?
+        assert pass.request.url == "$BASE/v1/session/pass" && !pass.request.headers.is_empty()
+    }
+}
+
+test "retry avoids a withdrawn route even while storage still holds the previous report" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let (client, _) = failed_downgrade()?
+        assert device().load_environments()?.entries[0].routes.len() == 2
+        client.retry()?
+        assert next_action(mut client, at(6))? is .Some(.Close(_))
+        let card = http_job(mut client, at(7))?
+        assert card.request.url == "$BASE/v1/environment/card" && card.request.headers.is_empty()
+        reply(mut client, card, PROFILE, at(8))?
+        let pass = http_job(mut client, at(9))?
+        assert pass.request.url == "$BASE/v1/session/pass" && !pass.request.headers.is_empty()
+    }
+}
+
+test "retry respects a disabled or removed entry and ignores the former credentials" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let card = http_job(mut client, at(0))?
+        failed_job(mut client, card.id, .Network, at(1))
+        let saved = device().load_environments()?.set_enabled("east", false)?
+        client.retry()?
+        assert client.state == .NotConnected && next_action(mut client, at(2))?.is_none()
+        let _ = saved.remove_environment("east")?
+        assert (try client.retry()) is .Err(.Cancelled)
+        assert next_action(mut client, at(3))?.is_none()
+    }
+}
+
+test "a blocked signing key keeps the connected entry until removal can dispatch one session end" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
+        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = active_loopback(listener)?
+        let calls = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer calls.release_mutex()
+        provide { CountConnections(calls.share()) } {
+            let lock = fixture_lock("possession")?
+            let first = try client.forget(current_time())
+            let last = try client.remove_route("web", current_time())
+            std.sys.Fs.Lock.release(move lock)
+            assert first is .Err(.Storage) && last is .Err(.Storage)
+            assert client.state == .Connected && device().load_environments()?.entries.len() == 1
+            assert calls.with_mutex({ mut list => list.len() }) == 0
+            client.remove_route("web", current_time())?
+        }
+        assert calls.with_mutex({ mut list => list.len() }) == 1
+        assert device().load_environments()?.entries.is_empty()
+        check_end(listener)?
+    }
+}
+
+test "a locked signing key delays renewal without denying the credential" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let lock = fixture_lock("possession")?
+        let action = try next_action(mut client, at(10, 3540))
+        std.sys.Fs.Lock.release(move lock)
+        assert action is .Ok(.None) && client.denied.is_empty()
+        assert client.state == .Connected && next_action(mut client, at(5009, 3545))?.is_none()
+        assert http_job(mut client, at(5010, 3545))?.name == "session-renewal"
+    }
+}
+
+priv layer BusyProof(move events: std.sync.Shared<std.sync.Mutex<Vec<str>>>):
+    raktar_device.SecureBackend needs { raktar_device.SecureBackend } {
+    fn unprotect(directory: str, purpose: raktar_device.ProtectedRecord, sealed: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } {
+        if purpose is .Possession {
+            let first = events.with_mutex { mut calls =>
+                calls.push("sign")
+                calls.len() == 1
+            }
+            if first { fail .Conflict }
+        }
+        raktar_device.SecureBackend.unprotect(directory, purpose, sealed)?
+    }
+    ..
+}
+
+test "a transient proof conflict retries signing before dispatching one removal request" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
+        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = active_loopback(listener)?
+        let calls = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer calls.release_mutex()
+        provide { CountConnections(calls.share()), BusyProof(calls.share()) } {
+            client.forget(current_time())?
+        }
+        assert calls.with_mutex({ mut list => list.clone() }) == ["sign", "sign", "dispatch"]
+        assert device().load_environments()?.entries.is_empty()
+        check_end(listener)?
+    }
+}
+
+test "manual retry checks a replacement credential before it reconnects" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let first = http_job(mut client, at(0))?
+        failed_job(mut client, first.id, .Network, at(1))
+        stored(saved(machine(), "new", BASE)?)?
+        client.retry()?
+        let check = http_job(mut client, at(2))?
+        assert check.request.headers.is_empty()
+        reply(mut client, check, PROFILE, at(3))?
+        let pass = http_job(mut client, at(4))?
+        assert header(pass.request.headers, "Authorization") == "Bearer fixture-new"
+    }
+}
+
+test "replacement during a card check blocks a request with the previous credential" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        client.retry()?
+        let check = http_job(mut client, at(0))?
+        stored(saved(machine(), "new", BASE)?)?
+        reply(mut client, check, PROFILE, at(1))?
+        assert next_action(mut client, at(2))?.is_none()
+        assert client.state == .Failed && client.reason == .Some(.NoCredential)
+    }
+}
+
+test "manual retry can renew immediately after a signing lock clears" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let lock = fixture_lock("possession")?
+        let action = try next_action(mut client, at(10, 3540))
+        std.sys.Fs.Lock.release(move lock)
+        assert action is .Ok(.None)
+        client.retry()?
+        assert next_action(mut client, at(11, 3541))? is .Some(.Close(_))
+        let card = http_job(mut client, at(11, 3541))?
+        assert card.request.headers.is_empty()
+        reply(mut client, card, PROFILE, at(12, 3541))?
+        assert http_job(mut client, at(13, 3541))?.name == "session-renewal"
+    }
+}
+
+priv fn restart_local(mut client: Supervisor, port: u16, now: Time)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    client.process_ended()
+    assert next_action(mut client, now)? is .Some(.Close(_))
+    assert next_action(mut client, now)?.is_none()
+    client.ready(port, "restart")?
+    if port == 8123 {
+        let _ = resume_local(mut client, now)?
+        return
+    }
+    let card = http_job(mut client, now)?
+    assert card.request.headers.is_empty()
+    reply(mut client, card, PROFILE, now)?
+    let start = http_job(mut client, now)?
+    assert start.name == "session-start"
+    reply(mut client, start, LOCAL, now)?
+    let id = dial(mut client, now)?
+    verify_socket(mut client, id, snapshot_data(), now)?
+    let own = http_job(mut client, now)?
+    assert own.name == "own-session-read"
+    reply(mut client, own, OWN, now)?
+}
+
+test "same identity restarts preserve create for two retries even after a minute" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(promotion(), at(10))?
+        let first = http_job(mut client, at(10))?
+        restart_local(mut client, 8123, at(70_000))?
+        let second = http_job(mut client, at(70_000))?
+        assert client.take(ticket).is_none() && second.request.body == first.request.body
+        restart_local(mut client, 8124, at(140_000))?
+        let third = http_job(mut client, at(140_000))?
+        assert third.request.body == first.request.body && third.request.timeout_ms == 0
+        client.process_ended()
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Break
+        assert client.resend.is_empty()
+    }
+}
+
+test "send survives a local port change and expires while waiting for the next startup" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let first = http_job(mut client, at(10))?
+        restart_local(mut client, 8124, at(59_999))?
+        let second = http_job(mut client, at(59_999))?
+        assert second.request.body == first.request.body && second.request.timeout_ms == 60_000
+        client.process_ended()
+        assert next_action(mut client, at(60_000))? is .Some(.Close(_))
+        assert client.take(ticket).is_none()
+        assert next_action(mut client, at(119_999))?.is_none()
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Timeout
+        assert client.resend.is_empty()
+    }
+}
+
+test "pending sends cannot cross a change of local identity" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let _ = http_job(mut client, at(10))?
+        client.process_ended()
+        assert next_action(mut client, at(11))? is .Some(.Close(_))
+        client.ready(8124, "restart")?
+        assert client.resend.len() == 1
+        let card = http_job(mut client, at(12))?
+        reply(mut client, card, PROFILE.replace("east", "west"), at(13))?
+        assert client.resend.is_empty() && client.take(ticket).is_none()
+        assert http_job(mut client, at(14))?.name == "session-start"
+    }
+}
+
+test "a route report during reconnect preserves send until the new route has scopes" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let ticket = client.submit(send_input(), at(10))?
+        let first = http_job(mut client, at(10))?
+        dropped(mut client, client.socket ?? 0, .Break, at(20))
+        assert next_action(mut client, at(21))? is .Some(.Close(_))
+        let card = http_job(mut client, at(1020))?
+        reply(mut client, card, PROFILE, at(1021))?
+        let id = dial(mut client, at(1022))?
+        verify_socket(mut client, id, snapshot_data(PROFILE, .Some(reports())), at(1023))?
+        assert next_action(mut client, at(1024))? is .Some(.Close(_))
+        assert client.take(ticket).is_none()
+        let probe = http_job(mut client, at(1025))?
+        let _ = http_job(mut client, at(1025))?
+        reply(mut client, probe, PROFILE, at(1026))?
+        let second = dial(mut client, at(1027))?
+        verify_socket(mut client, second, snapshot_data(), at(1028))?
+        let own = http_job(mut client, at(1029))?
+        assert own.name == "own-session-read" && next_action(mut client, at(1029))?.is_none()
+        reply(mut client, own, OWN, at(1030))?
+        let send = http_job(mut client, at(1031))?
+        assert send.request.body == first.request.body && send.request.url != first.request.url
+        reply(mut client, send, r#"{"cursor":11}"#, at(1032))?
+        assert client.take(ticket) is .Some(.Done(.Command(_)))
+    }
+}
+
+test "stop interrupts a silent WebSocket upgrade before its five second deadline" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let base = "http://127.0.0.1:${listener.local.port()}"
+        let request = upgrade(device(), base, "pass", false, 0, 5000)?
+        let client = new_driver(Supervisor.local(device()))
+        start_socket(mut client, DialJob { id: 1, upgrade: request }, current_time())
+        let peer = try { accept_peer(listener)? } catch {
+            _ => {
+                close_driver(move client)
+                fail Failure.Network
+            },
+        }
+        let wire: Option<raktar_transport.Request> = try peer.read_request(peer_deadline())
+        let workers = stop_driver(move client)
+        let done = finished_soon(workers)
+        peer.close()
+        workers.drain_with({ move worker => worker.join() })
+        assert wire is .Some(get) && get.target().starts_with("/v1/socket?")
+        assert done
+    }
+}
+
+test "public close interrupts an upgrade after the peer has remained silent through multiple polls" {
+    provide {
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let supervisor = Supervisor.local(device())
+        supervisor.ready(listener.local.port(), "launch")?
+        supervisor.stage = .Dialing
+        supervisor.attempt = local_attempt(current_time().ms)
+        supervisor.pending_pass = .Some("handshake")
+        let client = Client.new(move supervisor)?
+        errdefer client.close()
+        client.pump()?
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let request = peer.read_request(peer_deadline())?
+        assert request.target() == "/v1/socket?pass=handshake"
+        let active = client.access().with_mutex { mut driver =>
+            let silent = driver.results.recv_timeout(4 * POLL_SLICE_NS) is .Err(.Timeout)
+            silent && driver.supervisor.dial.is_some() && driver.workers.len() == 1 && !driver.workers[0].is_finished()
+        }
+        let limit = http.read_deadline(std.sys.Clock.now(), 1500)
+        client.close()
+        assert active && std.sys.Clock.now() < limit
+    }
+}

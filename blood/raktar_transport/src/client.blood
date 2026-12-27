@@ -106,14 +106,13 @@ priv fn open_socket(url: http.Url, move roots: tls.TrustStore, deadline: u64) ->
     }
 }
 
-priv fn exchange(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Reply
+priv fn write_call(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Socket
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
     fails { ClientError } {
     let head = request_head(call, url)?
     defer std.text.zeroize(mut head)
     let socket = open_socket(url, move roots, deadline)?
-    // No reuse or retry. Even a TLS error must stop the read without a shutdown wait.
-    defer socket.close_before(0)
+    errdefer socket.close_before(0)
     try {
         socket.write_all(head, deadline)?
         if !call.body.is_empty() { socket.write_all(call.body, deadline)? }
@@ -121,19 +120,42 @@ priv fn exchange(call: ClientRequest, url: http.Url, move roots: tls.TrustStore,
         std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
         error => fail .Tls(error),
     }
+    move socket
+}
+
+priv fn exchange(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { ClientError } {
+    let socket = write_call(call, url, move roots, deadline)?
+    // No reuse or retry. Even a TLS error must stop the read without a shutdown wait.
+    defer socket.close_before(0)
     let cap = std.num.min(MAX_REPLY_BYTES, call.max_reply_bytes)
     read_reply(mut socket, call.method is .Head, cap, deadline)?
+}
+
+priv fn client_roots(url: http.Url) -> tls.TrustStore needs { std.sys.TlsRoots } fails { ClientError } {
+    if url.scheme is .Https {
+        try { tls.TrustStore.system()? } catch { error => fail .Tls(error) }
+    } else {
+        tls.TrustStore.new()
+    }
+}
+
+/// Return after the POST has left the client. A successful write does not confirm server acceptance.
+pub fn post_without_reply(call: ClientRequest)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ClientError } {
+    if !(call.method is .Post) { fail .InvalidRequest }
+    let (url, deadline) = client_target(call)?
+    let socket = write_call(call, url, client_roots(url)?, deadline)?
+    socket.close_before(0)
 }
 
 pub fn request(call: ClientRequest) -> http.Reply
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ClientError } {
     let (url, deadline) = client_target(call)?
-    let roots = if url.scheme is .Https {
-        try { tls.TrustStore.system()? } catch { error => fail .Tls(error) }
-    } else {
-        tls.TrustStore.new()
-    }
+    let roots = client_roots(url)?
     exchange(call, url, move roots, deadline)?
 }
 

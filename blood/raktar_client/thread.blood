@@ -1,0 +1,291 @@
+namespace raktar_client
+
+@derive(std.Json)
+pub struct Projection {
+    pub thread: raktar_messages.ThreadRecord
+    pub items: Vec<raktar_messages.ActivityItemRecord>
+    pub plans: Vec<raktar_messages.ActivityItemRecord> = []
+    pub runs: Vec<raktar_messages.RunRecord> = []
+    pub requests: Vec<raktar_messages.RequestRecord> = []
+    pub attempts: Vec<raktar_messages.AttemptRecord> = []
+}
+
+pub struct ThreadPage {
+    priv boundary: Option<Boundary> = .None
+    priv deferred: Vec<raktar_messages.ActivityItemRecord> = []
+    priv older_loaded: Set<str> = Set.new<str>()
+    priv live_run_change: bool = false
+    pub cursor: raktar_wire.Cursor
+    pub projection: Projection
+    pub older_page_token: Option<str> = .None
+    pub has_older_items: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Applied { Applied, Ignored, Deleted, Mismatch, Refresh }
+
+@derive(std.Json)
+priv struct ThreadUpdate {
+    cursor: raktar_wire.Cursor
+    @std.Json(raw: true)
+    event: str = ""
+    @std.Json(raw: true)
+    text_chunk: str = ""
+}
+
+priv fn read_thread(id: str, text: str) -> ThreadPage fails { Failure } {
+    let data = record<WireThread<WireProjection>>(text)?
+    if data.projection.thread.thread_id != id { fail .Mismatch }
+    snapshot_view(move data)?
+}
+
+priv fn matches_target(row: raktar_messages.ActivityItemRecord, kind: raktar_wire.TextTargetKind, id: str) -> bool {
+    match kind {
+        .Message => row.item_type == .Message && row.body.message_id is .Some(message) && message == id,
+        .ActivityItem => row.item_id == id,
+        .Plan => row.item_type == .Plan && row.item_id == id,
+    }
+}
+
+priv fn text_target(page: ThreadPage, kind: raktar_wire.TextTargetKind, id: str)
+    -> Option<raktar_messages.ActivityItemRecord> {
+    if kind is .Plan | .ActivityItem {
+        for plan in page.projection.plans {
+            if plan.item_id == id { return .Some(plan.clone()) }
+        }
+        if kind == .Plan { return .None }
+    }
+    for row in page.projection.items {
+        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    }
+    for row in page.deferred {
+        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn apply_chunk(mut page: ThreadPage, chunk: raktar_wire.TextChunk) -> Applied {
+    let updated: Option<i64> = .None
+    if chunk.updated_at is .Some(time) && (try record<i64>(time)) is .Ok(value) { updated = .Some(value) }
+    apply_text(mut page, chunk.target_kind, chunk.target_id, chunk.offset, chunk.chunk, chunk.is_final, updated)
+}
+
+priv fn apply_text(mut page: ThreadPage, target: raktar_wire.TextTargetKind, id: str, offset: u64,
+    text: str, finished: Option<bool>, updated: Option<i64>) -> Applied {
+    let .Some(row) = text_target(page, target, id) else { return .Mismatch }
+    let body = row.body.text.clone() ?? ""
+    if raktar_wire.utf16_units(body) != offset { return .Mismatch }
+    body.push(text)
+    row.body.text = .Some(body)
+    if updated is .Some(time) { row.updated_at = time }
+    if finished is .Some(done) {
+        row.body.streaming = .Some(!done)
+        if done && row.status == .Running { row.status = .Completed }
+    }
+    update_activity(mut page, row)
+}
+
+priv fn run_anchors_history(page: ThreadPage, id: str) -> bool {
+    if !page.has_older_items { return false }
+    let .Some(edge) = page.boundary else { return false }
+    edge.anchor_in_run && edge.grouped is .Some(key) && key.run_id == .Some(id.clone())
+}
+
+priv fn update_run(mut page: ThreadPage, row: raktar_messages.RunRecord) -> Applied fails { Failure } {
+    if row.thread_id != page.projection.thread.thread_id { fail .Mismatch }
+    for i in 0..page.projection.runs.len() {
+        let old = page.projection.runs[i]
+        if old.run_id != row.run_id { continue }
+        let moved = old.ordinal != row.ordinal
+        let removed = !omits_start(old) && omits_start(row)
+        // Leaving the queue can restore notices even when removal keeps the start hidden.
+        if omits_start(old) && (old.status != row.status || !omits_start(row)) { return .Refresh }
+        if moved || removed {
+            if has_standalone(page) || (removed && run_anchors_history(page, row.run_id)) { return .Refresh }
+            if page.has_older_items { page.live_run_change = true }
+        }
+        page.projection.runs[i] = row.clone()
+        if removed {
+            remove_omitted(mut page.projection.items, row)
+            remove_omitted(mut page.projection.plans, row)
+            remove_omitted(mut page.deferred, row)
+        }
+        if moved {
+            let order = run_order(page.projection.runs)
+            group_rows(mut page.projection.items, order)
+            group_rows(mut page.projection.plans, order)
+            group_rows(mut page.deferred, order)
+        }
+        return .Applied
+    }
+    page.projection.runs.push(row.clone())
+    .Applied
+}
+
+priv fn update_request(mut held: Projection, row: raktar_messages.RequestRecord) fails { Failure } {
+    if row.thread_id != held.thread.thread_id { fail .Mismatch }
+    for i in 0..held.requests.len() {
+        if held.requests[i].request_id == row.request_id {
+            remove_at(mut held.requests, i)
+            break
+        }
+    }
+    held.requests.push(row.clone())
+    let pending: Option<raktar_messages.PendingRequest> = .None
+    for request in held.requests {
+        if request.status != .Pending { continue }
+        if pending is .Some(last) && last.created_at > request.created_at { continue }
+        pending = .Some(raktar_messages.PendingRequest {
+            request_id: request.request_id.clone(), kind: request.kind, created_at: request.created_at,
+        })
+    }
+    held.thread.pending_request = pending
+}
+
+priv fn update_attempt(mut held: Projection, row: raktar_messages.AttemptRecord) {
+    for i in 0..held.attempts.len() {
+        if held.attempts[i].attempt_id == row.attempt_id {
+            held.attempts[i] = row.clone()
+            return
+        }
+    }
+    held.attempts.push(row.clone())
+}
+
+priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messages.DomainEvent, time: i64) -> Applied
+    fails { Failure } {
+    match event {
+        .ThreadDeleted(target) => {
+            if target.thread_id != row.thread_id { fail .Mismatch }
+            return .Deleted
+        },
+        .ThreadCreated(next) => {
+            if next.thread_id != row.thread_id { fail .Mismatch }
+            row = next.clone()
+            return .Applied
+        },
+        .ThreadRenamed(change) => {
+            if change.thread_id != row.thread_id { fail .Mismatch }
+            row.title = change.title.clone()
+        },
+        .ThreadVisitRecorded(change) => {
+            if change.thread_id != row.thread_id { fail .Mismatch }
+            row.last_visit_at = .Some(change.visited_at)
+            return .Applied
+        },
+        .ThreadStatusChanged(change) => {
+            if change.thread_id != row.thread_id { fail .Mismatch }
+            row.status = change.status
+        },
+        .ThreadPermissionModeSet(change) => {
+            if change.thread_id != row.thread_id { fail .Mismatch }
+            row.permission_mode = change.permission_mode
+        },
+        .ThreadRetired(change) | .ThreadReactivated(change) => {
+            if change.thread_id != row.thread_id { fail .Mismatch }
+            row.retired = event is .ThreadRetired(_)
+            row.retired_at = if row.retired { .Some(time) } else { .None }
+        },
+        _ => return .Applied,
+    }
+    row.updated_at = time
+    .Applied
+}
+
+priv fn apply_event(mut page: ThreadPage, envelope: raktar_messages.EventEnvelope) -> Applied fails { Failure } {
+    let id = page.projection.thread.thread_id
+    if envelope.stream != id { fail .Mismatch }
+    match envelope.payload {
+        .ActivityItemUpdated(row) => {
+            if row.thread_id != id { fail .Mismatch }
+            update_activity(mut page, row)
+        },
+        .ActivityTextAppended(row) => apply_text(mut page, .ActivityItem, row.item_id, row.offset, row.text,
+            .Some(row.complete), .Some(envelope.occurred_at)),
+        .RunCreated(row) | .RunStatusChanged(row) | .MessageQueued(row) | .RunRecovered(row) => {
+            update_run(mut page, row)?
+        },
+        _ => apply_record(mut page.projection, envelope)?,
+    }
+}
+
+priv fn apply_record(mut held: Projection, envelope: raktar_messages.EventEnvelope) -> Applied fails { Failure } {
+    match envelope.payload {
+        .AttemptCreated(row) | .AttemptStatusChanged(row) => update_attempt(mut held, row),
+        .RequestOpened(row) | .RequestResolved(row) | .RequestCancelled(row) | .RequestExpired(row) => {
+            update_request(mut held, row)?
+        },
+        .QueuedMessageEdited(edit) => {
+            for i in 0..held.runs.len() {
+                if held.runs[i].run_id == edit.run_id && held.runs[i].queued_message is .Some(message) {
+                    if message.message_id != edit.message_id { fail .Mismatch }
+                    held.runs[i].queued_message = .Some(raktar_messages.QueuedMessage { text: edit.text.clone(), ..message.clone() })
+                    break
+                }
+            }
+        },
+        .QueuedMessageRemoved(removed) => {
+            for i in 0..held.runs.len() {
+                if held.runs[i].run_id == removed.run_id { held.runs[i].queued_message = .None }
+            }
+        },
+        .QueueHoldChanged(change) => {
+            for i in 0..held.runs.len() {
+                if held.runs[i].run_id == change.run_id { held.runs[i].on_hold = change.on_hold }
+            }
+        },
+        _ => return thread_event(mut held.thread, envelope.payload, envelope.occurred_at)?,
+    }
+    .Applied
+}
+
+@derive(std.Json)
+priv struct ActivityEvent {
+    event_sequence: u64
+    event_id: str
+    stream: str
+    stream_position: u64
+    event_type: str
+    schema_version: u64
+    occurred_at: i64
+    command_id: Option<str> = .None
+    run_id: Option<str> = .None
+    turn_step_id: Option<str> = .None
+    payload: ActivityHeader
+}
+
+priv fn skip_activity(update: ThreadUpdate, thread: str) -> Applied fails { Failure } {
+    let event = record<ActivityEvent>(update.event)?
+    if event.event_type != "activity_item_updated" || event.event_sequence != update.cursor.sequence { fail .InvalidReply }
+    if event.stream != thread { fail .Mismatch }
+    if event.schema_version != raktar_messages.CURRENT_SCHEMA &&
+        event.schema_version != raktar_messages.SLICE_ONE_SCHEMA { fail .InvalidReply }
+    if event.event_id.trim_view().is_empty() { fail .InvalidReply }
+    for id in [event.command_id, event.run_id, event.turn_step_id] {
+        if id is .Some(value) && value.trim_view().is_empty() { fail .InvalidReply }
+    }
+    check_unknown(event.payload, thread)?
+    .Ignored
+}
+
+priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failure } {
+    let update = record<ThreadUpdate>(text)?
+    if update.cursor.sequence <= page.cursor.sequence { return .Ignored }
+    if update.event.is_empty() == update.text_chunk.is_empty() { fail .InvalidReply }
+    remember_boundary(mut page)?
+    let changed = if !update.event.is_empty() {
+        match try raktar_messages.decode_event(update.event) {
+            .Ok(event) => {
+                if event.event_sequence != update.cursor.sequence { fail .InvalidReply }
+                apply_event(mut page, event)?
+            },
+            .Err(.InvalidShape) => skip_activity(update, page.projection.thread.thread_id)?,
+            .Err(_) => fail .InvalidReply,
+        }
+    } else {
+        let .Ok(value) = try raktar_wire.TextUpdate.decode(text) else { fail .InvalidReply }
+        apply_chunk(mut page, value.text_chunk)
+    }
+    if !(changed is .Mismatch | .Refresh) { page.cursor = update.cursor }
+    changed
+}

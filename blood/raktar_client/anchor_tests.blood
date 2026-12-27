@@ -1,0 +1,254 @@
+namespace raktar_client
+
+// The first page stops at the tenth person start. Run 1 stays on the other side of the token.
+priv fn starts_page(shifted: bool = false) -> ThreadPage {
+    let data = first_page(11, 11, 11)
+    let starts = move data.projection.items
+    data.projection.items = []
+    for i in 0..starts.len() {
+        data.projection.runs[i].ordinal = i
+        if i == 0 { continue }
+        let start = starts[i].clone()
+        start.ordinal = if i == 1 { 1 } else { i + 1 }
+        data.projection.items.push(move start)
+        if i == 1 && !shifted { data.projection.items.push(free_notice()) }
+    }
+    if shifted { data.cursor.sequence = 10 }
+    data
+}
+
+priv fn crossing_reply(ordinal: u64) -> raktar_messages.ActivityItemRecord {
+    let row = late_reply()
+    row.ordinal = ordinal
+    row.item_id = "reply-$ordinal"
+    row.body.message_id = .Some("answer-$ordinal")
+    row
+}
+
+priv fn shifted_history() -> HistoryPage {
+    HistoryPage {
+        items: [two_runs().projection.items[0].clone(), crossing_reply(12), free_notice()],
+        next_cursor: .None, has_older_items: false,
+    }
+}
+
+priv fn anchor_snapshot(mut book: Streams, page: ThreadPage) fails { Failure } {
+    let topic = Topic.Thread("t")
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(page))?
+    let _ = incoming(mut book, topic, .Marker, "{}")?
+    assert book.status(topic).phase == .Live
+}
+
+priv fn anchor_client() -> Supervisor
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let client = live_local()?
+    client.streams.watch(.Thread("t"), 3)?
+    assert next_action(mut client, at(3))? is .Some(.Send(_))
+    anchor_snapshot(mut client.streams, starts_page())?
+    client
+}
+
+priv fn finish_crossing(mut client: Supervisor)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
+    let topic = Topic.Thread("t")
+    let next = subscription(client.streams, topic)?
+    assert next.cursor.is_none() && next.stream_text && next.wait_for_marker
+    assert next_action(mut client, at(8))? is .Some(.Send(_))
+    assert next_action(mut client, at(8))? is .Some(.Send(_))
+    anchor_snapshot(mut client.streams, starts_page(true))?
+    let ticket = client.older("t", at(9))?
+    let call = http_job(mut client, at(9))?
+    reply(mut client, call, std.json.encode(shifted_history()), at(10))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert positions(page) == [0u64, 12u64, 2u64, 1u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64, 11u64]
+    assert !page.has_older_items && page.older_page_token.is_none() && page.cursor.sequence == 10
+}
+
+test "a late reply moves a notice before the run anchor and cancels the old history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = anchor_client()?
+        let topic = Topic.Thread("t")
+        let old = client.streams.status(topic).id
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        let event = event_text(10, .ActivityItemUpdated(crossing_reply(12)))?
+        let _ = incoming(mut client.streams, topic, .Update, event, 5)?
+        assert client.streams.status(topic).id != old && client.streams.status(topic).phase == .WaitingForSnapshot
+        assert client.streams.thread("t") is .Some(p) && p.cursor.sequence == 9
+        reply(mut client, call, std.json.encode(shifted_history()), at(6))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert (try client.older("t", at(7))) is .Err(.Cancelled)
+        finish_crossing(mut client)?
+    }
+}
+
+test "a shifted history reply can arrive before the matching stream event" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = anchor_client()?
+        let topic = Topic.Thread("t")
+        let old = client.streams.status(topic).id ?? fail Failure.NotConnected
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        reply(mut client, call, std.json.encode(shifted_history()), at(5))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert client.streams.status(topic).phase == .WaitingForSnapshot
+        let event = event_text(10, .ActivityItemUpdated(crossing_reply(12)))?
+        assert receive_frame(mut client.streams, wire_frame(old, "thread", .Update, event)?, 6)? is .Ignored
+        finish_crossing(mut client)?
+    }
+}
+
+test "a byte limit hides the root and an earlier answer but the next answer enters the visible page" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    let environment = book.status(.Environment).id
+    book.watch(topic, 1)?
+    let first = two_runs()
+    let starts = move first.projection.items
+    first.projection.items = [free_notice(), starts[1].clone()]
+    let large = late_reply()
+    large.body.text = .Some("x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    assert std.json.encode(large).len() > raktar_wire.FIRST_PAGE_MAX_BYTES
+    anchor_snapshot(mut book, first)?
+    let late = crossing_reply(4)
+    let _ = incoming(mut book, topic, .Update, event_text(10, .ActivityItemUpdated(late.clone()))?, 2)?
+    assert book.status(topic).phase == .WaitingForSnapshot
+    assert book.thread("t") is .Some(p) && positions(p) == [2u64, 1u64] && p.cursor.sequence == 9
+    assert subscription(book, topic)?.cursor.is_none() && book.status(.Environment).id == environment
+    first.projection.items = [free_notice(), late, starts[1].clone()]
+    first.cursor.sequence = 10
+    anchor_snapshot(mut book, first)?
+    let page = book.thread("t") ?? fail Failure.InvalidReply
+    assert positions(page) == [2u64, 4u64, 1u64] && page.cursor.sequence == 10
+    let older = HistoryPage { items: [starts[0].clone(), large], next_cursor: .None, has_older_items: false }
+    let decoded = decode_history(history_request("t", "previous")?, std.json.encode(older))?
+    assert prepend(mut page, "previous", decoded)?
+    assert positions(page) == [0u64, 3u64, 2u64, 4u64, 1u64]
+}
+
+test "an anchor refresh does not count as a text mismatch" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 1)?
+    for n in 0..2 {
+        let page = starts_page()
+        page.cursor.sequence += n
+        anchor_snapshot(mut book, page)?
+        let _ = take_frames(mut book)
+        let event = event_text(10 + n, .ActivityItemUpdated(crossing_reply(12 + n)))?
+        let _ = incoming(mut book, topic, .Update, event, 2 + n)?
+        assert book.status(topic).phase == .WaitingForSnapshot
+        assert subscription(book, topic)?.stream_text
+    }
+}
+
+test "an actual duplicate in one history reply cannot cause an anchor refresh" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = anchor_client()?
+        let topic = Topic.Thread("t")
+        let old = client.streams.status(topic).id
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        let invalid = shifted_history()
+        let duplicate = free_notice()
+        duplicate.ordinal = 13
+        invalid.items.push(duplicate)
+        reply(mut client, call, std.json.encode(invalid), at(5))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .InvalidReply
+        assert client.streams.status(topic).id == old && client.streams.status(topic).phase == .Live
+        assert client.streams.thread("t") is .Some(p) && positions(p) == positions(starts_page())
+        assert next_action(mut client, at(6))?.is_none()
+    }
+}
+
+test "a later notice can cross the anchor without the first notice fitting on the same history page" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let topic = Topic.Thread("t")
+        client.streams.watch(topic, 3)?
+        assert next_action(mut client, at(3))? is .Some(.Send(_))
+        let page = starts_page()
+        let second = free_notice()
+        second.item_id = "second"
+        second.ordinal = 4
+        let first = move page.projection.items
+        page.projection.items = []
+        for i in 0..first.len() {
+            if i == 3 { page.projection.items.push(second.clone()) }
+            let row = first[i].clone()
+            if i >= 3 { row.ordinal += 1 }
+            page.projection.items.push(move row)
+        }
+        anchor_snapshot(mut client.streams, page)?
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        // Two late replies to the first run move both notices. The larger reply takes a page of its own.
+        let older = HistoryPage { items: [second], next_cursor: .Some("large"), has_older_items: true }
+        reply(mut client, call, std.json.encode(older), at(5))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert client.streams.status(topic).phase == .WaitingForSnapshot && subscription(client.streams, topic)?.cursor.is_none()
+    }
+}
+
+test "a stream refresh releases an unanswered history request before another load" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = anchor_client()?
+        let socket = client.socket ?? fail Failure.NotConnected
+        let stream = client.streams.status(.Thread("t")).id ?? fail Failure.NotConnected
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        let event = event_text(10, .ActivityItemUpdated(crossing_reply(12)))?
+        received(mut client, socket, wire_frame(stream, "thread", .Update, event)?, at(5))
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert find_job(client, call.id).is_none() && client.state == .Connected
+        finish_crossing(mut client)?
+        reply(mut client, call, std.json.encode(shifted_history()), at(11))?
+        assert client.take(ticket).is_none() && client.streams.thread("t") is .Some(p) && !p.has_older_items
+    }
+}
+
+test "a shifted reply after the last reader leaves waits for the next reader to refresh" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = anchor_client()?
+        let topic = Topic.Thread("t")
+        let ticket = client.older("t", at(4))?
+        let call = http_job(mut client, at(4))?
+        client.streams.release(topic, 5)?
+        assert next_action(mut client, at(5))? is .Some(.Send(_))
+        reply(mut client, call, std.json.encode(shifted_history()), at(6))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert next_action(mut client, at(7))?.is_none() && client.streams.status(topic).id.is_none()
+        client.streams.watch(topic, 8)?
+        assert subscription(client.streams, topic)?.cursor.is_none()
+    }
+}
+
+test "editing a known hidden plan without moving it keeps the same mixed page" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 1)?
+    let first = two_runs()
+    let rows = move first.projection.items
+    let start = rows[1].clone()
+    start.ordinal = 8
+    let notice = free_notice()
+    notice.ordinal = 9
+    let old = plan_row("earlier", 5, "Old")
+    old.run_id = .Some("run-1")
+    first.projection.items = [start, notice]
+    first.projection.plans = [old.clone()]
+    anchor_snapshot(mut book, first)?
+    let active = book.status(topic).id
+    let changed = old.clone()
+    changed.body.text = .Some("New")
+    changed.updated_at = 20
+    let event = event_text(10, .ActivityItemUpdated(changed.clone()))?
+    assert incoming(mut book, topic, .Update, event, 2)? is .Changed(_)
+    let page = book.thread("t") ?? fail Failure.InvalidReply
+    assert book.status(topic).id == active && page.projection.plans[0] == changed
+    assert positions(page) == [8u64, 9u64] && page.cursor.sequence == 10
+    let older = HistoryPage { items: [rows[0].clone(), old], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", older)?
+    assert positions(page) == [0u64, 5u64, 8u64, 9u64] && page.projection.items[1] == changed
+}

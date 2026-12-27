@@ -1,0 +1,198 @@
+namespace raktar_client
+
+priv fn two_runs() -> ThreadPage {
+    let page = first_page(2, 2, 2)
+    page.projection.items[0].ordinal = 0
+    page.projection.items[1].ordinal = 1
+    page.projection.runs[0].ordinal = 0
+    page.projection.runs[1].ordinal = 1
+    page
+}
+
+priv fn late_reply() -> raktar_messages.ActivityItemRecord {
+    let row = item("late", 3, "Reply")
+    row.run_id = .Some("run-1")
+    row
+}
+
+priv fn free_notice() -> raktar_messages.ActivityItemRecord {
+    let row = plan_row("notice", 2, "Status")
+    row.item_type = .Notice
+    row
+}
+
+priv fn positions(page: ThreadPage) -> Vec<u64> {
+    [row.ordinal for row in page.projection.items]
+}
+
+test "the thread keeps a snapshot with a late reply in the first run" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 1)?
+    let active = book.status(topic).id
+    let page = two_runs()
+    let rows = move page.projection.items
+    page.projection.items = [rows[0].clone(), late_reply(), rows[1].clone()]
+    let result = incoming(mut book, topic, .Snapshot, std.json.encode(page))?
+    assert result is .Changed(_) && book.status(topic).id == active
+    assert book.thread("t") is .Some(p) && positions(p) == [0u64, 3u64, 1u64]
+    assert incoming(mut book, topic, .Update, delta(10, 5, "m-late"))? is .Changed(_)
+    assert book.thread("t") is .Some(p) && p.projection.items[1].body.text == .Some("Replyb")
+}
+
+test "history can prepend the entire first run before a lower item ordinal in the next run" {
+    let data = two_runs()
+    let rows = move data.projection.items
+    data.projection.items = [rows[1].clone()]
+    let page = read_thread("t", std.json.encode(data))?
+    let older = HistoryPage {
+        items: [rows[0].clone(), late_reply()], next_cursor: .None, has_older_items: false,
+    }
+    let decoded = decode_history(history_request("t", "previous")?, std.json.encode(older))?
+    assert prepend(mut page, "previous", decoded)?
+    assert positions(page) == [0u64, 3u64, 1u64] && page.cursor.sequence == 9
+    assert !page.has_older_items && page.older_page_token.is_none()
+}
+
+test "history preserves a notice between two run slots across page boundaries" {
+    let data = two_runs()
+    let rows = move data.projection.items
+    data.projection.items = [rows[1].clone()]
+    let page = read_thread("t", std.json.encode(data))?
+    let middle = HistoryPage {
+        items: [late_reply(), free_notice()], next_cursor: .Some("first"), has_older_items: true,
+    }
+    let decoded = decode_history(history_request("t", "previous")?, std.json.encode(middle))?
+    assert prepend(mut page, "previous", decoded)?
+    assert positions(page) == [3u64, 2u64, 1u64]
+    let first = HistoryPage { items: [rows[0].clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "first", first)?
+    assert positions(page) == [0u64, 3u64, 2u64, 1u64]
+}
+
+test "live replies stay with their run and a new notice requests its own slot" {
+    let page = two_runs()
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(late_reply()))?)? == .Applied
+    assert positions(page) == [0u64, 3u64, 1u64]
+    assert thread_change(mut page, event_text(11, .ActivityItemUpdated(free_notice()))?)? == .Refresh
+    assert positions(page) == [0u64, 3u64, 1u64] && page.cursor.sequence == 10
+    let mixed = two_runs()
+    let starts = move mixed.projection.items
+    mixed.cursor.sequence = 11
+    mixed.projection.items = [starts[0].clone(), late_reply(), free_notice(), starts[1].clone()]
+    let fresh = read_thread("t", std.json.encode(mixed))?
+    let moved = late_reply()
+    moved.run_id = .Some("run-2")
+    let update = event_text(12, .ActivityItemUpdated(moved.clone()))?
+    assert thread_change(mut fresh, update)? == .Refresh
+    assert positions(fresh) == [0u64, 3u64, 2u64, 1u64] && fresh.cursor.sequence == 11
+    mixed.cursor.sequence = 12
+    mixed.projection.items = [starts[0].clone(), starts[1].clone(), free_notice(), moved]
+    let final = read_thread("t", std.json.encode(mixed))?
+    assert thread_change(mut final, update)? == .Ignored
+    assert positions(final) == [0u64, 1u64, 2u64, 3u64]
+}
+
+test "run order follows the run ordinal and then the run ID when a run changes" {
+    let page = two_runs()
+    let run = page.projection.runs[0].clone()
+    run.ordinal = 2
+    assert thread_change(mut page, event_text(10, .RunStatusChanged(run.clone()))?)? == .Applied
+    assert positions(page) == [1u64, 0u64]
+    run.ordinal = 1
+    assert thread_change(mut page, event_text(11, .RunStatusChanged(run))?)? == .Applied
+    assert positions(page) == [0u64, 1u64]
+}
+
+test "a grouped snapshot rejects a reopened run and a reply before its own start" {
+    let page = two_runs()
+    page.projection.items.push(late_reply())
+    assert (try read_thread("t", std.json.encode(page))) is .Err(.InvalidReply)
+    let rows = move page.projection.items
+    page.projection.items = [late_reply(), rows[0].clone(), rows[1].clone()]
+    assert (try read_thread("t", std.json.encode(page))) is .Err(.InvalidReply)
+}
+
+test "a lower ordinal in a later run cannot pass the history boundary" {
+    let data = two_runs()
+    let rows = move data.projection.items
+    data.projection.items = [late_reply()]
+    let page = read_thread("t", std.json.encode(data))?
+    let wrong = HistoryPage { items: [rows[1].clone()], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "previous", wrong)) is .Err(.InvalidReply)
+    assert page.older_page_token == .Some("previous") && positions(page) == [3u64]
+    let earlier = HistoryPage { items: [rows[0].clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", earlier)?
+    assert positions(page) == [0u64, 3u64]
+}
+
+test "an older notice outside a page of run rows needs a fresh snapshot" {
+    let data = two_runs()
+    data.projection.items[0].ordinal = 8
+    data.projection.items[1].ordinal = 9
+    let page = read_thread("t", std.json.encode(data))?
+    let updated = free_notice()
+    updated.updated_at = 30
+    updated.body.text = .Some("New")
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(updated.clone()))?)? == .Refresh
+    assert positions(page) == [8u64, 9u64] && page.cursor.sequence == 9
+    data.cursor.sequence = 10
+    let fresh = read_thread("t", std.json.encode(data))?
+    assert prepend(mut fresh, "previous", final_history([updated.clone()]))?
+    assert fresh.projection.items[0] == updated && positions(fresh) == [2u64, 8u64, 9u64]
+}
+
+test "a hidden run update needs a new snapshot when only a notice is visible" {
+    let data = two_runs()
+    let notice = free_notice()
+    notice.ordinal = 10
+    data.projection.items = [notice]
+    let page = read_thread("t", std.json.encode(data))?
+    let changed = late_reply()
+    changed.body.text = .Some("Later")
+    changed.updated_at = 30
+    let event = event_text(10, .ActivityItemUpdated(changed.clone()))?
+    assert thread_change(mut page, event)? == .Refresh
+    assert positions(page) == [10u64] && page.cursor.sequence == 9
+    data.cursor.sequence = 10
+    let fresh = read_thread("t", std.json.encode(data))?
+    let history = HistoryPage { items: [changed.clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut fresh, "previous", history)?
+    assert fresh.projection.items[0] == changed && positions(fresh) == [3u64, 10u64]
+    assert thread_change(mut fresh, event)? == .Ignored
+}
+
+test "history checks a group that spans a skipped activity and retains the next page token" {
+    let data = two_runs()
+    let rows = move data.projection.items
+    data.projection.items = [rows[1].clone()]
+    let page = read_thread("t", std.json.encode(data))?
+    let unknown = HistoryPage { items: [late_reply()], next_cursor: .Some("earlier"), has_older_items: true }
+    let history = decode_history(history_request("t", "previous")?, future_activity(std.json.encode(unknown)))?
+    assert history.items.is_empty() && prepend(mut page, "previous", history)?
+    let after = late_reply()
+    after.ordinal = 4
+    let overlap = HistoryPage { items: [after], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "earlier", overlap)) is .Err(.InvalidReply)
+    let first = HistoryPage { items: [rows[0].clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "earlier", first)?
+    assert positions(page) == [0u64, 1u64]
+}
+
+test "history validates group order against the thread after decoding a page with multiple runs" {
+    let data = two_runs()
+    let rows = move data.projection.items
+    let notice = free_notice()
+    notice.ordinal = 9
+    data.projection.items = [notice]
+    let page = read_thread("t", std.json.encode(data))?
+    let request = history_request("t", "previous")?
+    let history = HistoryPage {
+        items: [rows[1].clone(), rows[0].clone(), late_reply()], next_cursor: .None, has_older_items: false,
+    }
+    let wrong = decode_history(request, std.json.encode(history))?
+    assert (try prepend(mut page, "previous", wrong)) is .Err(.InvalidReply)
+    history.items = [rows[0].clone(), late_reply(), rows[1].clone()]
+    assert prepend(mut page, "previous", decode_history(request, std.json.encode(history))?)?
+    assert positions(page) == [0u64, 3u64, 1u64, 9u64]
+}

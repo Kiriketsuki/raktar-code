@@ -1,0 +1,28 @@
+namespace raktar_client
+
+priv fn worker_probe(move store: raktar_device.DeviceStore) -> bool needs { raktar_device.WorkerStorage } {
+    provide { raktar_device.SecureBackend.Worker } {
+        (try store.check_secure_storage()).is_ok()
+    }
+}
+
+@target(os: "windows")
+test "the Windows worker opens the device backend at its entry" {
+    provide { std.sys.Threads.Live, raktar_device.WindowsWorkerStorage } {
+        let launched = std.sys.Thread.spawn(device(), std.sys.Thread.Options {}, worker_probe)
+        let .Ok(handle) = move launched else { fail Failure.Network }
+        assert handle.join()
+    }
+}
+
+@target(os: "linux")
+test "the Linux worker propagates a keyring failure" {
+    provide {
+        std.sys.Threads.Live, std.sys.Random.Live, std.sys.Fs.Empty, std.sys.Process.Test,
+        raktar_device.LinuxWorkerStorage,
+    } {
+        let launched = std.sys.Thread.spawn(device(), std.sys.Thread.Options {}, worker_probe)
+        let .Ok(handle) = move launched else { fail Failure.Network }
+        assert !handle.join()
+    }
+}

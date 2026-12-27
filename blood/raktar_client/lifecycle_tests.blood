@@ -1,0 +1,426 @@
+namespace raktar_client
+
+priv layer CountConnections(move events: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Net needs { std.sys.Net } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        events.with_mutex { mut calls => calls.push("dispatch") }
+        std.sys.Net.connect(addr, timeout)?
+    }
+    ..
+}
+
+priv layer RefuseRemoval(move events: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.eq_bytes("client-fixture/environments.bin") {
+            events.with_mutex { mut calls => calls.push("delete") }
+            fail std.sys.io(.Denied, "rename")
+        }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+priv fn active_loopback(listener: raktar_transport.Listener) -> Supervisor
+    needs { std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
+    fails { Failure, raktar_device.DeviceError } {
+    let entry = saved(machine(), "web", "http://127.0.0.1:${listener.local.port()}")?
+    stored(entry)?
+    let client = Supervisor.remote(device(), entry)?
+    let card = http_job(mut client, at(0))?
+    reply(mut client, card, PROFILE, at(1))?
+    let id = dial(mut client, at(2))?
+    verify_socket(mut client, id, snapshot_data(), at(3))?
+    let own = http_job(mut client, at(3))?
+    reply(mut client, own, OWN, at(4))?
+    client
+}
+
+priv fn check_end(listener: raktar_transport.Listener)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
+        std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
+    defer peer.close()
+    let request = try { peer.read_request(peer_deadline())? } catch { _ => fail Failure.InvalidRequest }
+    assert request.target() == END_PATH && request.method() is .Post
+    assert request.header("Authorization") == .Some("Bearer fixture-web")
+    let url = "http://127.0.0.1:${listener.local.port()}$END_PATH"
+    check_proof(request, "POST", url, "fixture-web")?
+    let frame = raktar_wire.decode_envelope(request.body(), .HttpRequest) ?? fail Failure.InvalidReply
+    assert frame.name == "own-session-end" && frame.payload == "{}"
+}
+
+test "failed deletion still dispatches one session end before the local commit" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
+        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = active_loopback(listener)?
+        let calls = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer calls.release_mutex()
+        provide { CountConnections(calls.share()), RefuseRemoval(calls.share()) } {
+            assert (try client.forget(current_time())) is .Err(.Storage)
+        }
+        assert calls.with_mutex({ mut list => list.clone() }) == ["dispatch", "delete"]
+        assert device().load_environments()?.entries.len() == 1
+        check_end(listener)?
+        assert client.environment_id() == .Some("east")
+    }
+}
+
+test "last route removal dispatches once without a later pump or a reply" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
+        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = active_loopback(listener)?
+        let calls = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer calls.release_mutex()
+        let until = peer_deadline()
+        provide { CountConnections(calls.share()) } { client.remove_route("web", current_time())? }
+        assert std.sys.Clock.now() < until && calls.with_mutex({ mut list => list.len() }) == 1
+        assert device().load_environments()?.entries.is_empty()
+        assert client.state == .NotConnected && client.environment_id().is_none()
+        check_end(listener)?
+    }
+}
+
+priv fn pending_call(listener: raktar_transport.Listener) -> Driver
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+        http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
+    let supervisor = live_local()?
+    supervisor.base = "http://127.0.0.1:${listener.local.port()}"
+    heard(mut supervisor, supervisor.socket ?? 0, current_time())
+    let stop = Call.Command(raktar_messages.Command { command_id: "stop", body: .StopThread { thread_id: "t" } })
+    let ticket = supervisor.submit(stop, current_time())?
+    let client = new_driver(move supervisor)
+    errdefer close_driver(move client)
+    await_work(mut client, .Call(ticket))?
+    move client
+}
+
+priv fn finished_soon(workers: Vec<std.sys.Thread<()>>) -> bool needs { std.sys.Clock } {
+    let limit = http.read_deadline(std.sys.Clock.now(), 1500)
+    while std.sys.Clock.now() < limit {
+        let done = true
+        for worker in workers { if !worker.is_finished() { done = false } }
+        if done { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+test "socket loss interrupts a worker blocked reading a command response" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = pending_call(listener)?
+        defer close_driver(move client)
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        assert peer.read_request(peer_deadline())?.target() == COMMAND_PATH
+        let id = client.supervisor.socket ?? fail Failure.NotConnected
+        dropped(mut client.supervisor, id, .Break, current_time())
+        driver_step(mut client)?
+        assert finished_soon(client.workers)
+    }
+}
+
+test "stop releases a worker without waiting for a server response" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = pending_call(listener)?
+        let peer = try { accept_peer(listener)? } catch {
+            _ => {
+                close_driver(move client)
+                fail Failure.Network
+            },
+        }
+        let request: Option<raktar_transport.Request> = try peer.read_request(peer_deadline())
+        let workers = stop_driver(move client)
+        let done = finished_soon(workers)
+        peer.close()
+        workers.drain_with({ move worker => worker.join() })
+        assert request.is_some() && done
+    }
+}
+
+priv layer HoldProbe(gate: view std.sync.Channel<()>, events: view std.sync.Sink<str>):
+    raktar_device.SecureBackend needs { raktar_device.SecureBackend } {
+    fn probe(_directory: str) fails { raktar_device.DeviceError } {
+        assert events.try_send("entered") is .Ok(_)
+        if gate.recv_timeout(2_000_000_000) is .Err(_) { assert events.try_send("timeout") is .Ok(_) }
+        fail .ProtectionFailed
+    }
+    ..
+}
+
+priv linear struct BlockedDriver {
+    worker: Worker
+    gate: std.sync.Channel<()>
+    events: std.sync.Sink<str>
+}
+
+priv fn blocked_driver(move task: BlockedDriver)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup } {
+    let BlockedDriver { worker, gate, events } = move task
+    defer gate.release()
+    defer events.release()
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, HoldProbe(gate, events) } {
+        drive(move worker)
+    }
+}
+
+priv fn start_blocked(move gate: std.sync.Channel<()>, move events: std.sync.Sink<str>, move remote: Supervisor)
+    -> Client needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+    let (host, worker) = open_client(move remote)
+    let task = BlockedDriver { worker, gate, events }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, blocked_driver) {
+        .Ok(thread) => finish_client(move host, .Ok(move thread))?,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let BlockedDriver { worker: unused, gate: stop, events: sink } = move arg
+            stop.release()
+            sink.release()
+            release_worker(move unused)
+            release_host(move host)
+            fail .Network
+        },
+    }
+}
+
+priv fn memory_driver(move worker: Worker)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup } {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let entry = worker.state.with_mutex { mut driver => driver.supervisor.entry.clone() }
+        if entry is .Some(saved) { assert (try stored(saved)).is_ok() }
+        drive(move worker)
+        let current = try device().load_environments()
+        assert current is .Ok(store) && store.entries.is_empty()
+    }
+}
+
+test "a blocked keyring probe cannot prevent the next environment from starting" {
+    provide {
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
+        std.sys.Fs.Empty, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let events = std.sync.Channel.new<str>(2)
+        defer events.release()
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let local = Supervisor.local(device())
+        local.ready(listener.local.port(), "launch")?
+        let other = Client.new(move local)?
+        defer other.close()
+        let remote = Supervisor.remote(device(), routes()?)?
+        let gate = std.sync.Channel.new<()>(1)
+        let release = gate.sink()
+        defer release.release()
+        let client = start_blocked(move gate, events.sink(), move remote)?
+        defer client.close()
+        client.pump()?
+        assert events.recv_timeout(2_000_000_000) is .Ok("entered")
+        assert client.access().try_with_mutex({ mut d => d.supervisor.state }).is_none()
+        for _ in 0..MAX_NOTICES { client.pump()? }
+        other.pump()?
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        assert peer.read_request(peer_deadline())?.target() == CARD_PATH
+        assert release.try_send(()) is .Ok(_)
+        assert events.len() == 0
+    }
+}
+
+test "the socket write queue has a finite limit while the handshake is waiting" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = new_driver(Supervisor.local(device()))
+        defer close_driver(move client)
+        let base = "http://127.0.0.1:${listener.local.port()}"
+        let dial = DialJob { id: 1, upgrade: upgrade(device(), base, "pass", false, 0, PEER_MS)? }
+        start_socket(mut client, move dial, current_time())
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let _ = peer.read_request(peer_deadline())?
+        let .Some(sink) = client.writes else { fail Failure.NotConnected }
+        let full = false
+        for _ in 0..1024 {
+            if sink.try_send(.Ping) is .Err(.Full { .. }) {
+                full = true
+                break
+            }
+        }
+        assert full
+        stop_writes(mut client)
+    }
+}
+
+priv fn refused_socket(listener: raktar_transport.Listener, status: u16, reason: str)
+    -> Failure needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads,
+        std.sys.TlsRoots, http.HostLookup, raktar_device.SecureBackend, std.sys.Fs,
+        std.os.Libc, raktar_transport.SocketNames } fails { Failure } {
+    let client = new_driver(Supervisor.local(device()))
+    defer close_driver(move client)
+    let base = "http://127.0.0.1:${listener.local.port()}"
+    let dial = DialJob { id: 7, upgrade: upgrade(device(), base, "pass", false, 0, PEER_MS)? }
+    start_socket(mut client, move dial, current_time())
+    let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
+    defer peer.close()
+    let _ = try { peer.read_request(peer_deadline())? } catch { _ => fail Failure.Break }
+    let error = raktar_wire.ErrorPayload {
+        tag: if status == 401 { .Unauthenticated } else { .Conflict }, message: "Refused",
+        details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
+    }
+    let body = response("socket", error.encode(), .None, true) ?? fail Failure.InvalidReply
+    try { peer.write_response(peer_deadline(), status, [("Content-Type", "application/json")], body)? }
+    catch { _ => fail Failure.Break }
+    let .Ok(.Refused { id: 7, error: problem }) = client.results.recv_timeout(PEER_MS * NS_PER_MS) else {
+        fail Failure.Timeout
+    }
+    problem.reason
+}
+
+test "the upgrade keeps the server reason from the socket error envelope" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        assert refused_socket(listener, 401, "proof-time-window")? == .ClockDifference
+        assert refused_socket(listener, 401, "revoked-access")? == .Revoked
+        assert refused_socket(listener, 401, "expired-session")? == .Expired
+        assert refused_socket(listener, 401, "wrong-proof")? == .Rejected
+        assert refused_socket(listener, 409, "too-many-sockets")? == .ConnectionLimit
+    }
+}
+
+test "the environment worker sends a queued removal even when the host stops immediately" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let (host, task) = open_client(active_loopback(listener)?)
+        let started = std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, memory_driver)
+        let client = finish_client(move host, move started)?
+        let pending = try client.manage(.Forget)
+        client.close()
+        assert pending is .Ok(_)
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let request = peer.read_request(peer_deadline())?
+        assert request.target() == END_PATH && request.method() is .Post
+        assert request.header("DPoP").is_some()
+        assert request.header("Authorization") == .Some("Bearer fixture-web")
+    }
+}
+
+test "the host can collect a management refusal once and retry without blocking" {
+    provide {
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
+        std.sys.Fs.Empty, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let client = Client.new(Supervisor.local(device()))?
+        defer client.close()
+        assert client.access().try_with_mutex({ mut d => d.supervisor.state }) == .Some(.Connecting)
+        client.manage(.Reload)?
+        assert (try client.manage(.Forget)) is .Err(.Duplicate)
+        assert client.take_change(PEER_MS * NS_PER_MS) is .Some(.Err(.InvalidRequest))
+        assert client.take_change().is_none()
+        client.manage(.Retry)?
+    }
+}
+
+test "failure to spawn an environment worker releases the queues" {
+    provide {
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
+        std.sys.Fs.Empty, std.sys.Threads.Denied,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        match try Client.new(Supervisor.local(device())) {
+            .Err(reason) => { assert reason == .Network },
+            .Ok(client) => {
+                client.close()
+                assert false
+            },
+        }
+    }
+}
+
+test "polling for cancellation leaves a slow command alive until its actual reply" {
+    provide {
+        std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = pending_call(listener)?
+        defer close_driver(move client)
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        assert peer.read_request(peer_deadline())?.target() == COMMAND_PATH
+        assert client.results.recv_timeout(4 * POLL_SLICE_NS) is .Err(.Timeout)
+        let payload = response("stop-thread", "{}", .Some("stop")) ?? fail Failure.InvalidReply
+        peer.write_response(peer_deadline(), 200, [("Content-Type", "application/json")], payload)?
+        let .Ok(.Reply { status: 200, body, .. }) = client.results.recv_timeout(PEER_MS * NS_PER_MS) else {
+            fail Failure.Timeout
+        }
+        assert std.bytes.eq(body, payload)
+    }
+}
+
+test "stopping the public client interrupts the network wait and releases its environment worker" {
+    provide {
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty, std.sys.Threads.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let supervisor = Supervisor.local(device())
+        supervisor.ready(listener.local.port(), "launch")?
+        let client = Client.new(move supervisor)?
+        errdefer client.close()
+        client.pump()?
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let request = peer.read_request(peer_deadline())?
+        assert request.target() == CARD_PATH
+        let workers: Vec<std.sys.Thread<()>> = []
+        workers.push(client.stop())
+        let done = finished_soon(workers)
+        workers.drain_with({ move worker => worker.join() })
+        assert done
+    }
+}

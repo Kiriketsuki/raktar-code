@@ -1,0 +1,171 @@
+namespace raktar_client
+
+/// Operations that use secure storage run on the owning environment worker.
+pub enum Management {
+    Reload
+    Retry
+    SetEnabled(bool)
+    Reorder(Vec<str>)
+    RemoveRoute(str)
+    Forget
+}
+
+priv enum Pulse { Tick, Manage(Management) }
+
+pub linear struct Client {
+    priv state: std.sync.Shared<std.sync.Mutex<Driver>>
+    priv requests: std.sync.Sink<Pulse>
+    priv changes: std.sync.Channel<Result<(), Failure>>
+    priv changing: bool = false
+    priv worker: std.sys.Thread<()>
+}
+
+priv linear struct Worker {
+    state: std.sync.Shared<std.sync.Mutex<Driver>>
+    requests: std.sync.Channel<Pulse>
+    changes: std.sync.Sink<Result<(), Failure>>
+}
+
+priv fn manage_environment(mut client: Supervisor, change: Management)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
+        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+    match change {
+        .Reload => client.reload()?,
+        .Retry => client.retry()?,
+        .SetEnabled(enabled) => client.set_enabled(enabled)?,
+        .Reorder(order) => client.reorder(order)?,
+        .RemoveRoute(route) => client.remove_route(route, current_time())?,
+        .Forget => client.forget(current_time())?,
+    }
+}
+
+priv fn release_worker(move worker: Worker) {
+    let Worker { state, requests, changes } = move worker
+    requests.release()
+    changes.release()
+    state.release_mutex_with(close_driver)
+}
+
+priv fn drive(move worker: Worker)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup, std.sys.Fs, raktar_device.SecureBackend } {
+    defer release_worker(move worker)
+    loop {
+        let .Ok(pulse) = try worker.requests.recv() else { return }
+        match pulse {
+            .Tick => {
+                if worker.requests.is_closed() { continue }
+                worker.state.with_mutex { mut driver =>
+                    if (try driver_step(mut driver)) is .Err(reason) {
+                        stop_attempt(mut driver.supervisor, reason, current_time())
+                        cancel_obsolete(mut driver, false)
+                    }
+                }
+            },
+            .Manage(change) => {
+                let result = worker.state.with_mutex { mut driver =>
+                    let reply = try manage_environment(mut driver.supervisor, change)
+                    cancel_obsolete(mut driver, false)
+                    reply
+                }
+                if worker.changes.try_send(result) is .Err(_) { return }
+            },
+        }
+    }
+}
+
+// SecureBackend belongs to a single thread. Install the platform layer inside its owner.
+priv fn drive_system(move worker: Worker)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup, std.sys.Fs, raktar_device.WorkerStorage } {
+    provide { raktar_device.SecureBackend.Worker } { drive(move worker) }
+}
+
+pub fn Client.new(move supervisor: Supervisor) -> Client
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup, std.sys.Fs, raktar_device.WorkerStorage } fails { Failure } {
+    let (host, task) = open_client(move supervisor)
+    let started = std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, drive_system)
+    finish_client(move host, move started)?
+}
+
+priv linear struct Host {
+    state: std.sync.Shared<std.sync.Mutex<Driver>>
+    requests: std.sync.Sink<Pulse>
+    changes: std.sync.Channel<Result<(), Failure>>
+}
+
+priv fn open_client(move supervisor: Supervisor) -> (Host, Worker) {
+    let state = std.sync.Shared.new_mutex(new_driver(move supervisor))
+    let pulses = std.sync.Channel.new<Pulse>(1)
+    let requests = pulses.sink()
+    let changes = std.sync.Channel.new<Result<(), Failure>>(1)
+    let task = Worker { state: state.share(), requests: move pulses, changes: changes.sink() }
+    (Host { state, requests, changes }, move task)
+}
+
+priv fn release_host(move host: Host) {
+    let Host { state, requests, changes } = move host
+    state.release_mutex_with(close_driver)
+    requests.release()
+    changes.release()
+}
+
+priv fn finish_client(move host: Host, move started: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<Worker>>)
+    -> Client fails { Failure } {
+    match move started {
+        .Ok(worker) => {
+            let Host { state, requests, changes } = move host
+            Client { state, requests, changes, worker }
+        },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            release_worker(move arg)
+            release_host(move host)
+            fail .Network
+        },
+    }
+}
+
+/// Coalesce repeated ticks while the worker is busy.
+pub fn Client.pump(client: Client) fails { Failure } {
+    if client.requests.try_send(.Tick) is .Err(.Closed { .. }) { fail .Cancelled }
+}
+
+/// Use try_with_mutex so a busy device store cannot block the host loop.
+pub fn Client.access(client: view Client) -> view std.sync.Shared<std.sync.Mutex<Driver>> from { client } {
+    client.state
+}
+
+pub fn Client.manage(mut client: Client, move change: Management) fails { Failure } {
+    if client.changing { fail .Duplicate }
+    match client.requests.try_send(.Manage(move change)) {
+        .Ok(()) => client.changing = true,
+        .Err(.Full { .. }) => fail .WindowFull,
+        .Err(.Closed { .. }) => fail .Cancelled,
+    }
+}
+
+pub fn Client.take_change(mut client: Client, timeout_ns: u64 = 0) -> Option<Result<(), Failure>> {
+    if !client.changing { return .None }
+    let result: Result<(), Failure> = match client.changes.recv_timeout(timeout_ns) {
+        .Ok(result) => result,
+        .Err(.Closed) => .Err(.Cancelled),
+        .Err(.Timeout) => return .None,
+    }
+    client.changing = false
+    .Some(result)
+}
+
+/// The worker completes an accepted change and joins its network threads outside the event loop.
+pub fn Client.stop(move client: Client) -> std.sys.Thread<()> {
+    let Client { state, requests, changes, worker, .. } = move client
+    state.release_mutex_with(close_driver)
+    requests.close()
+    requests.release()
+    changes.release()
+    move worker
+}
+
+pub fn Client.close(move client: Client) {
+    client.stop().join()
+}

@@ -1,0 +1,76 @@
+namespace raktar_engine
+
+pub enum Observation {
+    WorkspaceReady(str),
+    TurnStarted(str, raktar_messages.TurnState),
+    TurnEnded(str, raktar_messages.TurnState),
+    StartFailed(str, str, str),
+    WorkerFailed(str, str),
+    ConversationReplaced(str, str, str),
+    Activity(raktar_messages.ActivityItemRecord),
+    Append(raktar_messages.ActivityText),
+    RequestRaised(str, raktar_messages.RequestRecord, raktar_messages.ActivityBody),
+    StopUnanswered(str),
+}
+
+priv fn decide_observation(state: raktar_core.CoreState, item: Observation, input: raktar_core.DecisionFacts)
+    -> raktar_core.DecisionOutcome fails { raktar_core.DecisionError } {
+    match item {
+        .WorkspaceReady(id) => raktar_core.workspace_ready(state, id, input)?,
+        .TurnStarted(id, turn) => raktar_core.turn_started(state, id, turn, input)?,
+        .TurnEnded(id, turn) => raktar_core.turn_ended(state, id, turn, input)?,
+        .StartFailed(id, attempt, reason) => raktar_core.turn_start_failed(state, id, attempt, reason, input)?,
+        .WorkerFailed(id, attempt) => raktar_core.worker_connection_failed(state, id, attempt, input)?,
+        .ConversationReplaced(id, attempt, conversation) =>
+            raktar_core.conversation_replaced(state, id, attempt, conversation, input)?,
+        .Activity(row) => raktar_core.record_activity(state, row, input)?,
+        .Append(delta) => raktar_core.append_activity(state, delta, input)?,
+        .RequestRaised(id, request, body) => raktar_core.request_raised(state, id, request, body, input)?,
+        .StopUnanswered(id) => raktar_core.stop_unanswered(state, id, input)?,
+    }
+}
+
+priv fn row_thread(engine: Engine, kind: str, key: str) -> str fails { EngineError } {
+    let .Some(row) = engine.current.lookup(kind, key) else { fail EngineError.InvalidRequest }
+    let .Some(thread) = row.thread_id else { fail EngineError.InvalidRecord }
+    thread
+}
+
+priv fn observed_target(engine: Engine, item: Observation) -> (str, str) fails { EngineError } {
+    let (run, name) = match item {
+        .WorkspaceReady(id) => (id.clone(), "workspace_ready"),
+        .TurnStarted(id, _) => (id.clone(), "turn_started"),
+        .TurnEnded(id, _) => (id.clone(), "turn_ended"),
+        .StartFailed(id, _, _) => (id.clone(), "turn_start_failed"),
+        .WorkerFailed(id, _) => (id.clone(), "worker_connection_failed"),
+        .ConversationReplaced(id, _, _) => (id.clone(), "conversation_replaced"),
+        .Activity(row) => return (row.thread_id.clone(), "record_activity"),
+        .Append(delta) => return (row_thread(engine, "activity_item", delta.item_id)?, "append_activity"),
+        .RequestRaised(id, _, _) => (id.clone(), "request_raised"),
+        .StopUnanswered(id) => (id.clone(), "stop_unanswered"),
+    }
+    (row_thread(engine, "run", run)?, name)
+}
+
+pub fn Engine.observe<O: ?Discard + Observer>(
+    mut engine: Engine, item: Observation, facts_: raktar_core.DecisionFacts, mut observer: O,
+) -> Outcome fails { EngineError } {
+    let id = checked_id(facts_.source_id)?
+    let (thread, name) = observed_target(engine, item)?
+    let cmd = raktar_store.Command {
+        command_id: id, target_kind: "thread", target: thread, command_name: name, accepted_at: facts_.now,
+    }
+    if engine.record(cmd.command_id)? is .Some(record) { return repeat(mut engine, cmd, record)? }
+    let input = command_facts(engine, facts_, cmd)?
+    if item is .Activity(row) { read_item(engine.current, row.item_id, mut input)? }
+    let decision = try { decide_observation(engine.state, item, input)? } catch { e => fail refuse(engine.db, cmd, e) }
+    // A provider can report a turn before the worker reports its start result.
+    match item {
+        .StartFailed(_, attempt, _) | .WorkerFailed(_, attempt) => decision.cancellations.push(.StartAttempt(attempt.clone())),
+        .TurnStarted(_, turn) | .TurnEnded(_, turn) => decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
+        _ => (),
+    }
+    let batch = prepare_batch(engine, cmd, decision)?
+    let saved = commit(mut engine, move batch)?
+    install(mut engine, move decision, move saved, mut observer)?
+}

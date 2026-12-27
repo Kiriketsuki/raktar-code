@@ -26,9 +26,10 @@ priv const CANCEL_SELECTED: str = """
     """
 
 priv fn cancel_selected(cmd: Command, selection: Cancellation) -> i64 needs { sql.Db } fails { sql.Error } {
+    let thread = selection.thread_id.clone() ?? cmd.target.clone()
     sql.exec(CANCEL_SELECTED, [
         sql.text(selection.reason), sql.int(cmd.accepted_at), sql.int(cmd.accepted_at),
-        sql.text(selection.action_id), sql.text(cmd.target),
+        sql.text(selection.action_id), sql.text(thread),
     ])?
 }
 

@@ -1,0 +1,75 @@
+namespace raktar_engine
+
+pub linear struct Attachment {
+    priv config: Startup,
+    priv requests: std.sync.Sink<raktar_store.Request>,
+    priv notices: std.sync.Channel<Notice>,
+    priv snapshots: std.sync.Channel<raktar_store.Snapshot>,
+}
+
+pub linear struct StoreBridge {
+    priv worker: Worker,
+}
+
+// The runtime owns the store in a server process. Only standalone open spawns a database thread.
+pub fn store_channel(config: Startup) -> (Attachment, StoreBridge) {
+    let inbox = std.sync.Channel.new<raktar_store.Request>(1)
+    let requests = inbox.sink()
+    let notices = std.sync.Channel.new<Notice>(1)
+    let snapshots = std.sync.Channel.new<raktar_store.Snapshot>(1)
+    let worker = Worker {
+        path: config.path.clone(), now_ms: config.now_ms, pending_only: config.pending_only, inbox: move inbox,
+        notices: notices.sink(), snapshots: snapshots.sink(),
+    }
+    (Attachment { config: config.clone(), requests, notices, snapshots }, StoreBridge { worker })
+}
+
+pub fn Attachment.release(move port: Attachment) {
+    let Attachment { requests, notices, snapshots, .. } = move port
+    requests.close()
+    requests.release()
+    notices.close()
+    notices.release()
+    drain_views(move snapshots)
+}
+
+pub fn StoreBridge.release(move bridge: StoreBridge) {
+    let StoreBridge { worker } = move bridge
+    release_worker(move worker)
+}
+
+pub fn StoreBridge.poll(bridge: StoreBridge) -> Option<raktar_store.Request> fails { EngineError } {
+    let next = bridge.worker.inbox.try_recv()
+    if next is .Err(.Closed) { fail .WorkerUnavailable }
+    next.ok()
+}
+
+pub fn StoreBridge.offer(bridge: StoreBridge, snapshot: raktar_store.Snapshot) fails { EngineError } {
+    match bridge.worker.snapshots.try_send(snapshot.share()) {
+        .Ok(_) => (),
+        .Err(.Closed { item }) | .Err(.Full { item }) => {
+            item.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+}
+
+priv fn deliver(bridge: StoreBridge, move notice: Notice) fails { EngineError } {
+    if bridge.worker.notices.try_send(move notice).is_err() { fail .WorkerUnavailable }
+}
+
+pub fn StoreBridge.begin(bridge: StoreBridge, settings: raktar_store.Settings, recovery: raktar_store.Recovery)
+    fails { EngineError } {
+    deliver(bridge, .Started(Ready { settings: settings.clone(), recovery }))?
+}
+
+pub fn StoreBridge.respond(bridge: StoreBridge, move response: Result<raktar_store.Reply, raktar_store.StoreError>)
+    fails { EngineError } {
+    deliver(bridge, .Answer(move response))?
+}
+
+pub fn action_error(kind: str, body: str) -> Option<str> {
+    let .Ok(action) = try raktar_messages.decode_action(body) else { return .Some(UNREADABLE_ACTION) }
+    if action.kind() is .Unknown(_) || action.kind().name() != kind { return .Some(UNREADABLE_ACTION) }
+    .None
+}

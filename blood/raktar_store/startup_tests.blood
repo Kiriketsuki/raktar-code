@@ -75,7 +75,7 @@ test "startup fails unreadable work before the first claim and preserves termina
         provide { sql.sqlite.Open(path, options()) } {
             create_tables()?
             queue_for("one", [
-                action("done", "unknown"), action("old", "unknown"), action("next", "answer_request"),
+                action("done", "unknown"), action("old", "unknown"), action("next", "start_turn"),
             ])?
             let _ = claimed("one", "before", 80)?
             complete_action("done", "before", 81)?

@@ -1,0 +1,141 @@
+namespace raktar_engine
+
+pub enum AccessRequest {
+    Local(str, str, raktar_sessions.FreshSession),
+    Join(raktar_sessions.RemoteStart, raktar_sessions.FreshSession, raktar_sessions.StartOrder),
+    Renew(raktar_sessions.Credentials, Option<Vec<str>>, raktar_sessions.FreshToken),
+    Pass(raktar_sessions.Credentials, raktar_sessions.FreshToken),
+    Open(raktar_sessions.SocketRequest),
+    Close(str),
+    Invite(raktar_sessions.Credentials, raktar_sessions.InvitationInput, raktar_sessions.FreshInvitation),
+    RevokeInvitation(raktar_sessions.Credentials, str),
+    RevokeSession(raktar_sessions.Credentials, str),
+    RevokeOthers(raktar_sessions.Credentials),
+    End(raktar_sessions.Credentials),
+    Own(raktar_sessions.Credentials),
+    Authenticate(raktar_sessions.Credentials, str),
+}
+
+pub enum AccessReply {
+    Local(raktar_sessions.LocalReply),
+    Remote(raktar_sessions.RemoteReply),
+    Pass(raktar_sessions.PassReply),
+    Socket(raktar_sessions.SocketGrant),
+    Invitation(raktar_sessions.InvitationReply),
+    Revoke(raktar_sessions.RevokeReply),
+    End(raktar_sessions.EndReply),
+    Own(raktar_sessions.OwnReply),
+    Principal(raktar_sessions.Principal),
+    Closed,
+}
+
+priv fn wrap<T>(move decision: raktar_sessions.Decision<T>, convert: fn(T) -> AccessReply)
+    -> raktar_sessions.Decision<AccessReply> {
+    raktar_sessions.Decision {
+        state: decision.state, updates: decision.updates, close_sessions: decision.close_sessions,
+        reply: match move decision.reply {
+            .Ok(value) => .Ok(convert(value)),
+            .Err(error) => .Err(error),
+        },
+    }
+}
+
+priv fn transition(move state: raktar_sessions.AccessState, sec: i64, move request: AccessRequest)
+    -> raktar_sessions.Decision<AccessReply> {
+    match move request {
+        .Local(secret, token, fresh) => wrap(
+            raktar_sessions.session_start(move state, sec, secret, token, move fresh), { v => .Local(v.clone()) }),
+        .Join(input, fresh, order) => wrap(
+            raktar_sessions.remote_session_start(move state, sec, input, move fresh, order), { v => .Remote(v.clone()) }),
+        .Renew(caller, scopes, fresh) => wrap(
+            raktar_sessions.session_renewal(move state, sec, caller, scopes, move fresh), { v => .Remote(v.clone()) }),
+        .Pass(caller, fresh) => wrap(
+            raktar_sessions.connection_pass(move state, sec, caller, move fresh), { v => .Pass(v.clone()) }),
+        .Open(input) => wrap(raktar_sessions.socket_open(move state, sec, input), { v => .Socket(v.clone()) }),
+        .Close(id) => wrap(raktar_sessions.socket_close(move state, sec, id), { _ => .Closed }),
+        .Invite(caller, input, fresh) => wrap(
+            raktar_sessions.access_invitation_create(move state, sec, caller, input, move fresh),
+            { v => .Invitation(v.clone()) }),
+        .RevokeInvitation(caller, id) => wrap(
+            raktar_sessions.access_invitation_revoke(move state, sec, caller, id), { v => .Revoke(v) }),
+        .RevokeSession(caller, id) => wrap(
+            raktar_sessions.access_session_revoke(move state, sec, caller, id), { v => .Revoke(v) }),
+        .RevokeOthers(caller) => wrap(
+            raktar_sessions.other_access_sessions_revoke(move state, sec, caller), { v => .End(v) }),
+        .End(caller) => wrap(raktar_sessions.own_session_end(move state, sec, caller), { v => .End(v) }),
+        .Own(caller) => wrap(raktar_sessions.own_session_read(move state, sec, caller), { v => .Own(v.clone()) }),
+        .Authenticate(caller, method) => wrap(
+            raktar_sessions.authenticate(move state, sec, caller, method, .None), { v => .Principal(v.clone()) }),
+    }
+}
+
+priv fn access_batch(engine: Engine, id: str, now_ms: i64) -> raktar_store.Commit fails { EngineError } {
+    let command = raktar_store.Command {
+        command_id: checked_id(id)?, command_name: "access", target_kind: "environment",
+        target: engine.environment_id.clone(), accepted_at: now_ms,
+    }
+    // Grants and session credentials are returned only to the current caller.
+    raktar_store.Commit { command, stored_reply: .Some("{}") }
+}
+
+priv fn record_access(
+    engine: Engine, mut batch: raktar_store.Commit, state: raktar_sessions.AccessState,
+    passes: u64, proofs: u64, sec: i64,
+) fails { EngineError } {
+    if state.revision != engine.access.revision || state.passes.len() != passes {
+        batch.changes.push(.Upsert(raktar_store.ReadModel {
+            kind: ACCESS_KIND, key: ACCESS_KEY, place: 0, updated_at: batch.command.accepted_at,
+            record_text: raktar_sessions.encode_access(state),
+        }))
+    }
+    if state.proofs.len() == proofs { return }
+    link(mut batch, .PurgeProofs(sec))?
+    for id in state.proofs.keys_view() {
+        if engine.access.proofs.lookup(id) == state.proofs.lookup(id) { continue }
+        link(mut batch, .SpendProof { proof_id: id.clone(), now_secs: sec })?
+        return
+    }
+    fail .InvalidRecord
+}
+
+pub fn Engine.apply_access<O: ?Discard + Observer>(
+    mut engine: Engine, id: str, now_ms: i64, move request: AccessRequest, mut observer: O,
+) -> AccessReply fails { EngineError } {
+    require_ready(engine.db)?
+    let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
+    let state = raktar_sessions.prune(engine.access.clone(), sec)
+    let passes = state.passes.len()
+    let proofs = state.proofs.len()
+    let batch = access_batch(engine, id, now_ms)?
+    let result = transition(move state, sec, move request)
+    record_access(engine, mut batch, result.state, passes, proofs, sec)?
+    // An invitation or proof can be spent even when the final check rejects the request.
+    if !batch.changes.is_empty() || !batch.linked.is_empty() {
+        let _ = commit(mut engine, move batch)?
+        engine.access = result.state
+        let change = Publication { updates: result.updates, close_sessions: result.close_sessions }
+        publish(engine, change, mut observer)
+    }
+    match move result.reply {
+        .Ok(value) => value,
+        .Err(error) => fail EngineError.Access(raktar_sessions.encode_error(error)),
+    }
+}
+
+pub fn Engine.access_snapshot(mut engine: Engine, id: str, now_ms: i64)
+    -> raktar_sessions.AccessSnapshot fails { EngineError } {
+    require_ready(engine.db)?
+    let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
+    try { raktar_sessions.access_snapshot(engine.access, sec, id)? } catch { e => fail EngineError.Access(raktar_sessions.encode_error(e)) }
+}
+
+pub fn Engine.subscribe_access(mut engine: Engine, id: str, now_ms: i64)
+    -> (raktar_sessions.AccessSnapshot, raktar_sessions.AccessSubscription) fails { EngineError } {
+    require_ready(engine.db)?
+    let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
+    try { raktar_sessions.subscribe_access(engine.access, sec, id)? } catch { e => fail EngineError.Access(raktar_sessions.encode_error(e)) }
+}
+
+pub fn Engine.expired_sockets(mut engine: Engine, now_ms: i64) -> Vec<str> {
+    raktar_sessions.expired_sockets(engine.access, std.i64.div_floor(now_ms, MS_PER_SECOND))
+}

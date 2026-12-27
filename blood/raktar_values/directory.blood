@@ -1,6 +1,7 @@
 namespace raktar_values
 
-priv bundle Storage = { std.sys.Fs, raktar_paths.NativePaths }
+pub bundle Storage = { std.sys.Fs, raktar_paths.NativePaths }
+pub bundle LiveStorage = { std.sys.SystemFs, raktar_paths.NativePaths }
 
 priv fn private_directory(root: str) -> str needs { Storage } fails { ValueError } {
     let directory = values_directory(root)?

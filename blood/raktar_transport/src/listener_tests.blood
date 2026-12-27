@@ -1,7 +1,26 @@
 namespace raktar_transport
 
+// A live wildcard bind can trigger a Windows Firewall prompt on a local machine.
+priv fn allow_live_wildcard_bind(target: std.os.Os) -> bool needs { std.sys.Env } {
+    !(target is .Windows) || std.sys.Env.var_non_empty("CI").is_some()
+}
+
+test "01 B18 Windows needs a nonempty CI value for a live wildcard bind" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.unset("CI")
+        assert !allow_live_wildcard_bind(.Windows)
+        assert allow_live_wildcard_bind(.Linux)
+        std.sys.Env.Test.set("CI", "")
+        assert !allow_live_wildcard_bind(.Windows)
+        std.sys.Env.Test.set("CI", "true")
+        assert allow_live_wildcard_bind(.Windows)
+        std.sys.Env.Test.set("CI", "1")
+        assert allow_live_wildcard_bind(.Windows)
+    }
+}
+
 test "01 B18 B35 to B38 bind only the resolved IPv4 address" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Env.Snapshot } {
         for host in ["127.0.0.1", "LOCALHOST", "::1", "[::1]"] {
             let listener = listen(.One, host, 0)?
             defer listener.close()
@@ -9,10 +28,14 @@ test "01 B18 B35 to B38 bind only the resolved IPv4 address" {
             assert listener.local.ip().text() == "127.0.0.1"
             assert endpoint(listener.fd, .Local)? == listener.local
         }
-        let wildcard = listen(.Two, "0.0.0.0", 0)?
-        defer wildcard.close()
-        assert wildcard.local.ip().text() == "0.0.0.0"
-        assert endpoint(wildcard.fd, .Local)? == wildcard.local
+        if allow_live_wildcard_bind(std.os.target()) {
+            let wildcard = listen(.Two, "0.0.0.0", 0)?
+            defer wildcard.close()
+            assert wildcard.local.ip().text() == "0.0.0.0"
+            assert endpoint(wildcard.fd, .Local)? == wildcard.local
+        } else {
+            assert raktar_addresses.resolve_bind_host(.Two, "0.0.0.0")? == "0.0.0.0"
+        }
     }
 }
 

@@ -26,9 +26,9 @@ pub struct RepeatKey {
 }
 
 @derive(sql.Row)
-priv struct RepeatRecord {
-    target: str,
-    stored_reply: str,
+pub struct RepeatRecord {
+    pub target: str,
+    pub stored_reply: str,
 }
 
 priv const REMEMBER: str = """

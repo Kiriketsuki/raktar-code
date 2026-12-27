@@ -100,11 +100,25 @@ priv fn check_hidden_drag(mut window: MainWindow) needs { ui.WindowHost, WindowN
     assert (left - x - 20.0 * zoom).abs() <= 1.0
     assert (top - y - 12.0 * zoom).abs() <= 1.0
     if window.chrome.manager_frame { return }
-    let before = window.surface.pixel_size()
-    let right = before.w.to_f32() / (backing_scale(window.surface)? * zoom)
+    assert window.observe(2)?
+    let before = window.placement.normal
+    assert before.x == checked_pixel(left)? && before.y == checked_pixel(top)?
+    let right = before.width.to_f32() / zoom
     assert window.pointer(.Down { x: right - 2.0, y: 88.0 }, .EdgeGrip(.East))? == .Applied
     assert window.pointer(.Move { x: right + 18.0, y: 88.0 })? == .Applied
     assert window.pointer(.Up { x: right + 18.0, y: 88.0 })? == .Applied
-    let after = window.surface.pixel_size()
-    assert after.w > before.w && after.h == before.h
+    assert window.observe(3)?
+    let after = window.placement.normal
+    assert after.x == before.x && after.y == before.y
+    assert (after.width.to_f32() - before.width.to_f32() - 20.0 * zoom).abs() <= 1.0
+    assert after.height == before.height
+}
+
+test "X11 reads scaled client dimensions independently of the render target" {
+    let dimensions: u32 = (900 << 16) | 1200
+    assert x11_rect(4.0, 5.0, dimensions, 1.5)? == bounds(4, 5, 800, 600)
+    assert x11_rect(-40.0, 1.0, dimensions, 2.0)? == bounds(-40, 1, 600, 450)
+    assert (try x11_rect(0.0, 0.0, 0, 1.0)) is .Err(.Display)
+    assert (try x11_rect(0.0, 0.0, 600, 1.0)) is .Err(.Display)
+    assert (try x11_rect(0.0, 0.0, dimensions, 0.0)) is .Err(.Display)
 }

@@ -37,11 +37,13 @@ A foreground request can fail even after a successful pipe connection. The prima
 | Ask for a borderless window and check requests | `xcb_change_property_checked`, `xcb_request_check` | [Closed window](native_tests.blood) |
 | Raise a window or send a manager request | `xcb_map_window_checked`, `xcb_send_event_checked` | [Invalid handles](native_tests.blood) and [message layout](x11_tests.blood) |
 | Check [keyboard focus](https://xcb.freedesktop.org/manual/structxcb__get__input__focus__reply__t.html) and set focus without a window manager | `xcb_set_input_focus_checked`, `xcb_get_input_focus`, `xcb_get_input_focus_reply` | [Focus deadline](x11_tests.blood) |
+| Read the [X11 client size](https://xorg.freedesktop.org/archive/X11R7.7/doc/xproto/x11protocol.html) | `xcb_get_geometry`, `xcb_get_geometry_reply` | [Missing window](native_tests.blood) and [invalid dimensions](x11_tests.blood) |
 | [Read connected monitors](randr.blood) | `xcb_randr_get_monitors`, `xcb_randr_get_monitors_reply` | [Truncated monitor records](x11_tests.blood) |
 
 The [window manager specification](https://specifications.freedesktop.org/wm/latest-single/) defines the state and focus requests.
 [Dragging and resizing](drag.blood) use toolkit events, `set_panel_origin` and `set_logical_size`.
 The toolkit keeps its pointer grab until release. The shell makes no second grab.
+The toolkit reports the screen origin. X11 supplies the client size because Linux pixel readback requires an offscreen target.
 The [hidden window test](window_tests.blood) checks X11 movement and a resize through the toolkit connection.
 The shell checks the length of each [RandR reply](https://xcb.freedesktop.org/manual/structxcb__randr__get__monitors__reply__t.html) before reading monitor data.
 It uses the toolkit display when RandR cannot supply monitors.

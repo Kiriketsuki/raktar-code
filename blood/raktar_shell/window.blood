@@ -120,37 +120,36 @@ pub fn MainWindow.set_dark(mut window: MainWindow, dark: bool) -> bool needs { u
     if dark { window.surface.set_theme(.Dark) } else { window.surface.set_theme(.Light) }
 }
 
-priv fn linux_observation(mut window: MainWindow)
-    -> raktar_device.WindowPlacement needs { ui.WindowHost, WindowNative } fails { WindowError } {
-    let scale = backing_scale(window.surface)?
-    let size = window.surface.pixel_size()
-    let observed = raktar_device.WindowPlacement {
-        x: 0, y: 0, width: checked_pixel(size.w.to_f32() / scale)?,
-        height: checked_pixel(size.h.to_f32() / scale)?, maximized: false,
+priv fn wayland_observation(mut window: MainWindow, now: u64, maximized: Option<bool>, resize: Option<(f32, f32)>)
+    -> bool needs { ui.WindowHost } fails { WindowError } {
+    let size = window.placement.normal
+    if resize is .Some((width, height)) {
+        let zoom = window.surface.ui_scale()
+        if !zoom.is_finite() || zoom < MIN_SCALE || zoom > MAX_SCALE { fail .Display }
+        size.width = checked_pixel(width * zoom)?
+        size.height = checked_pixel(height * zoom)?
+        if !sane(size) { fail .Display }
     }
-    if window.chrome.backend == .X11 {
-        x11_chrome(window.native, mut window.chrome)?
-        let .Some((x, y)) = window.surface.panel_origin() else { fail .Display }
-        observed.x = checked_pixel(x)?
-        observed.y = checked_pixel(y)?
-    }
-    observed.maximized = window.chrome.maximized
-    observed
+    let changed = observe_wayland(mut window.placement, size, maximized, now)
+    window.chrome.maximized = window.placement.normal.maximized
+    changed
 }
 
-pub fn MainWindow.observe(mut window: MainWindow, now: u64, wayland_maximized: Option<bool> = .None)
-    -> bool needs { ui.WindowHost, WindowNative } fails { WindowError } {
+// On Wayland, pass the dimensions from ui.Input.Resize in toolkit points.
+pub fn MainWindow.observe(mut window: MainWindow, now: u64, wayland_maximized: Option<bool> = .None,
+    resize: Option<(f32, f32)> = .None) -> bool needs { ui.WindowHost, WindowNative } fails { WindowError } {
     if window.boot.can_paint() { return false }
+    if window.native.backend == .Wayland {
+        return wayland_observation(mut window, now, wayland_maximized, resize)?
+    }
     let area = if std.os.target() is .Windows {
         let .Some(rect) = current_windows(window.native.handle)? else { return false }
         rect
     } else {
-        linux_observation(mut window)?
-    }
-    if window.native.backend == .Wayland {
-        let changed = observe_wayland(mut window.placement, area, wayland_maximized, now)
-        window.chrome.maximized = window.placement.normal.maximized
-        return changed
+        x11_chrome(window.native, mut window.chrome)?
+        let rect = x11_bounds(window.native, window.surface)?
+        rect.maximized = window.chrome.maximized
+        rect
     }
     window.chrome.maximized = area.maximized
     window.placement.changed(area, now)

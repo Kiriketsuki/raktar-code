@@ -11,6 +11,8 @@ priv extern service Xcb {
     fn formats(setup: u64) -> u64 = "xcb_setup_pixmap_formats";
     fn format_count(setup: u64) -> i32 = "xcb_setup_pixmap_formats_length";
     fn screen_size(screen: u64) -> i32 = "xcb_screen_sizeof";
+    fn geometry(display: u64, window: u32) -> u32 = "xcb_get_geometry";
+    fn geometry_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_get_geometry_reply";
     fn tree(display: u64, window: u32) -> u32 = "xcb_query_tree";
     fn tree_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_query_tree_reply";
     fn children(reply: u64) -> u64 = "xcb_query_tree_children";

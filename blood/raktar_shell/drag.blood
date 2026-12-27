@@ -48,16 +48,10 @@ priv fn drag_target(drag: Drag, left: f32, top: f32, x: f32, y: f32)
 }
 
 priv fn start_drag(mut window: MainWindow, action: WindowAction, x: f32, y: f32)
-    -> WindowResult needs { ui.WindowHost } fails { WindowError } {
+    -> WindowResult needs { ui.WindowHost, WindowNative } fails { WindowError } {
     if window.chrome.maximized { return .Ignored }
     if !window.surface.is_open() { fail .Closed }
-    let .Some((left, top)) = window.surface.panel_origin() else { fail .Display }
-    let size = window.surface.pixel_size()
-    let scale = backing_scale(window.surface)?
-    let start = raktar_device.WindowPlacement {
-        x: checked_pixel(left)?, y: checked_pixel(top)?, maximized: false,
-        width: checked_pixel(size.w.to_f32() / scale)?, height: checked_pixel(size.h.to_f32() / scale)?,
-    }
+    let start = x11_bounds(window.native, window.surface)?
     if !sane(start) || !x.is_finite() || !y.is_finite() { fail .Display }
     let zoom = window.surface.ui_scale()
     if !zoom.is_finite() || zoom < MIN_SCALE || zoom > MAX_SCALE { fail .Display }
@@ -91,8 +85,10 @@ pub fn MainWindow.pointer(mut window: MainWindow, event: ui.Input, hit: Hit = .C
             window.drag = .None
             let action = hit.action(clicks)
             if action == .None { return .Ignored }
-            if window.native.backend == .X11 && (action is .Move | .Resize(_)) {
-                return start_drag(mut window, action, x, y)?
+            if std.os.target() is .Linux {
+                if window.native.backend == .X11 && (action is .Move | .Resize(_)) {
+                    return start_drag(mut window, action, x, y)?
+                }
             }
             window.act(action)?
         },

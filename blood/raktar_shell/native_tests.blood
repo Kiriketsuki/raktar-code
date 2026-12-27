@@ -61,6 +61,9 @@ test "Win32 enumerates physical work areas and rejects a missing hidden title" {
 @target(os: "linux")
 test "the X11 host rejects an unavailable display without opening a window" {
     provide { WindowNative } {
+        let missing = NativeWindow { backend: .X11 }
+        defer release_native(move missing)
+        assert (try x11_dimensions(missing)) is .Err(.Closed)
         match try x11_attach("raktar-shell-missing-test-window", 0) {
             .Ok(native) => {
                 release_native(move native)

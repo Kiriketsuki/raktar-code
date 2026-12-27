@@ -101,3 +101,23 @@ test "an absent Wayland state cannot erase a restored maximized flag" {
     assert !restored.normal.maximized && restored.normal.width == 1280
     assert !observe_wayland(mut restored, current, .None, 3)
 }
+
+test "Wayland saves toolkit resize events without a pixel readback" {
+    provide { WindowNative, ui.WindowHost } {
+        let window = MainWindow {
+            surface: ui.Window.headless(.Light), boot: WindowBoot { launched: true, exists: true, shown: true },
+            native: NativeWindow { backend: .Wayland }, chrome: Chrome { backend: .Wayland },
+            placement: Placement { normal: bounds(0, 0, 500, 420), wayland: true },
+        }
+        defer window.release()
+        assert window.observe(1, .None, .Some((790.0, 550.0)))?
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+        assert window.observe(2, .Some(true), .Some((1600.0, 900.0)))?
+        assert window.chrome.maximized && window.placement.normal.width == 790
+        assert !window.observe(3, .None, .Some((1440.0, 900.0)))?
+        assert window.observe(4, .Some(false))?
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+        assert (try window.observe(5, .None, .Some((0.0, 600.0)))) is .Err(.Display)
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+    }
+}

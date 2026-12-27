@@ -8,7 +8,37 @@ priv const ICONIC_STATE: u32 = 3
 priv const ADD_STATE: u32 = 1
 priv const TOGGLE_STATE: u32 = 2
 priv const FOCUS_OFFSET: u64 = 8
+priv const GEOMETRY_SIZE_OFFSET: u64 = 16
+priv const GEOMETRY_BITS: u32 = 16
+priv const GEOMETRY_MASK: u32 = 0xffff
 priv const REVERT_TO_POINTER_ROOT: u8 = 1
+
+// GetGeometry returns two consecutive CARD16 values in the client's byte order.
+priv fn x11_dimensions(native: NativeWindow) -> u32 needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.xid == 0 { fail .Closed }
+    let reply = Xcb.geometry_reply(display, Xcb.geometry(display, native.xid), 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    x_word(reply + GEOMETRY_SIZE_OFFSET)?
+}
+
+priv fn x11_rect(x: f32, y: f32, dimensions: u32, scale: f32)
+    -> raktar_device.WindowPlacement fails { WindowError } {
+    if !scale.is_finite() || scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
+    let width = checked_pixel((dimensions & GEOMETRY_MASK).to_f32() / scale)?
+    let height = checked_pixel((dimensions >> GEOMETRY_BITS).to_f32() / scale)?
+    if width <= 0 || height <= 0 { fail .Display }
+    raktar_device.WindowPlacement { x: checked_pixel(x)?, y: checked_pixel(y)?, width, height, maximized: false }
+}
+
+priv fn x11_bounds(native: NativeWindow, surface: ui.Window)
+    -> raktar_device.WindowPlacement needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    // Read the toolkit origin first. This also completes its preceding configure requests.
+    let .Some((x, y)) = surface.panel_origin() else { fail .Display }
+    let scale = backing_scale(surface)?
+    x11_rect(x, y, x11_dimensions(native)?, scale)?
+}
 
 priv fn client_message(xid: u32, atom: u32, data: [u32; 5]) -> [u32; 8] {
     [CLIENT_MESSAGE | (DATA_FORMAT << 8), xid, atom, data[0], data[1], data[2], data[3], data[4]]

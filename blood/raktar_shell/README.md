@@ -71,6 +71,7 @@ Windows keeps each monitor origin in desktop pixels and scales the offsets and s
 The shell hides its buttons on X11 when the window manager draws a title bar.
 On Wayland it uses a standard window. It hides the buttons when the compositor advertises the decoration manager.
 The shell restores a size that fits any reported output and ignores saved coordinates.
+Pass the width and height from each Wayland `ui.Input.Resize` event to `MainWindow.observe` as `resize` in toolkit points.
 If the compositor supplies no maximized state, the shell keeps the saved flag.
 
 Blood 0.0.23 keeps the Wayland toplevel, seat and input serial private.

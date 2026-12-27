@@ -25,7 +25,7 @@ priv fn trap_keys<Msg>(mut v: ui.View<Msg>, ids: Vec<ui.Id>, field: bool,
     v.on_input(|move event| {
         if event.kind is .Key { key, repeat } {
             if repeat && (key is .Escape | .Enter | .Space) { return .Take }
-            if field && key is .Enter && event.mods == (ui.Mods {}) { return .Send(send(.Accept)) }
+            if field && key is .Enter && event.mods == (ui.Mods {}) { return .Send(send(.SubmitField(current))) }
         }
         .Pass
     })
@@ -115,16 +115,6 @@ priv fn dialog_contents<Msg>(mut v: ui.View<Msg>, spec: Dialog, p: Palette, widt
     dialog_actions(mut v, spec, p, ids, send)
 }
 
-priv fn form_links(spec: Dialog, panel: ui.Id, ids: Vec<ui.Id>) -> TabLinks {
-    if ids.is_empty() { return TabLinks {} }
-    let before = ids[ids.len() - 1]
-    for item in spec.fields {
-        if !item.state.disabled { before = panel.child("fields").child(item.key).child("field") }
-    }
-    let after = if can_dismiss(spec) { panel.child("buttons").child("cancel") } else { ids[0] }
-    TabLinks { before, after }
-}
-
 priv fn dialog_bar<Msg>(mut v: ui.View<Msg>, spec: Dialog, ids: Vec<ui.Id>, p: Palette, header: bool,
     send: |move DialogEvent| -> Msg from {}) {
     let metrics = if header { spec.header_scroll } else { spec.field_scroll }
@@ -140,8 +130,7 @@ priv fn dialog_bar<Msg>(mut v: ui.View<Msg>, spec: Dialog, ids: Vec<ui.Id>, p: P
         if spec.guard is .Busy { v.describe(ui.DISABLED, "") }
         v.col("track", ui.Box { h: .Fill, align: .End }) { mut v =>
             thumb_button(mut v, area, label, metrics, p, |req| send(.Scroll(req)))
-            if header { trap_keys(mut v, ids, false, send) }
-            else { tab_links(mut v, form_links(spec, panel, ids), |id| send(.Focus(id))) }
+            trap_keys(mut v, ids, false, send)
         }
     }
 }

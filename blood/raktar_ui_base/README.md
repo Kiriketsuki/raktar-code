@@ -61,19 +61,27 @@ Route `ScrollRequest.input` through the scene so the thumb and the wheel share o
 2. Call `ModalStack.open` with the dialog root, the opener and `Dialog.initial_focus`.
 3. Draw the active `dialog` last in the window stack. Pass validation and composition state with each field.
 4. Send each `DialogEvent` through `Dialog.handle`.
-5. After layout, call `spec.sync_scroll(mut scene, root)`. Draw the invalidated scene again if it returns true.
-6. Route any `Dialog.focus_input` through the scene after each displayed frame. This scrolls the requested section and reveals clipped fields before focus moves.
+5. After each layout, call `spec.sync_scroll(mut scene, root)`. It records which fields are visible. Draw the invalidated scene again if it returns true.
+6. Route each `spec.focus_input(scene, root)` through the scene. Repeat the layout and focus steps until the method returns `None`.
 7. On acceptance or dismissal, call `ModalStack.close`. Pass a replacement target if the opener has gone away.
 
 Long instructions and long forms scroll separately above the action row.
 Tab reaches long instructions after the actions. Page Up and Page Down scroll from a field.
 Home and End move the caret inside a field. They scroll to either end when the thumb has focus.
+Tab normally reaches the form thumb after the last enabled field and before Cancel.
+The thumb remains reachable when every field is disabled.
+If scrolling hides the focused field, the thumb takes focus at that position in the Tab order.
+Shift with Tab returns to that field. Tab continues to the next field.
+Resizing the window reveals the active field. The dialog rejects edits and Enter submissions from hidden fields.
 
 ## Present notices and deliver intents
 
 Use `notice_stack` for timed notifications and `notice_banner` for an inline notice.
 Match each `NoticeStyle.id` to its queue entry.
 Supply the top bar height to the stack.
+For `notice_banner`, pass the available width and height before the event callback.
+Subtract the top bar and any other reserved space from the container height.
+For example, a 48 pixel bar in a 360 pixel window leaves 312 pixels for the inline notice.
 Call `notice_tick` with the window activity, pointer position and elapsed time.
 Announce the messages returned by `announcements` through the window accessibility service.
 
@@ -97,7 +105,7 @@ Dispatch a bounded batch and close the endpoint when the window closes.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) and Blood 0.0.23.
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
 Set `BLOOD_PKG_CACHE` to a fresh package cache before running `blood pkg fetch` in `blood/`.
-Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 70 }` in PowerShell 7.2 or later.
+Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 82 }` in PowerShell 7.2 or later.
 
 The script checks the source digest, stages the pinned UI packages, runs native tests and removes its temporary workspace.
 For another native target, use `./prepare-ui.ps1 -Destination <new-directory>` after the fetch.

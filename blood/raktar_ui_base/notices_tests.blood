@@ -114,7 +114,9 @@ test "notice actions route retry switch and the one applicable copy intent" {
 priv fn banner_draw(app: NoticeModel, mut v: ui.View<Delivery>) {
     let style = NoticeStyle { id: "stop", tone: .Warning, remedy: .SwitchOn("") }
     v.col("inline", ui.Box.fill()) { mut v =>
-        notice_banner(mut v, app.queue.notices[2], style, app.selection, dark(), 300.0, |move event| .Notice(move event))
+        let height = v.height()
+        notice_banner(mut v, app.queue.notices[2], style, app.selection, dark(), 300.0, height,
+            |move event| .Notice(move event))
     }
 }
 
@@ -358,4 +360,84 @@ test "a long notice keeps thumb focus at each end and pauses its timer" {
     notice_input(mut scene, mut app, .Key { key: .Home })
     assert scene.scroll_of(body) == 0.0 && scene.focused() == thumb
     assert scene.rect_of(thumb).unwrap_or(ui.Rect.zero()).y == viewport.y
+}
+
+priv const INLINE_BAR_HEIGHT: f32 = 48.0
+
+priv fn inline_draw(app: NoticeModel, mut v: ui.View<Delivery>) {
+    v.col("thread", ui.Box.fill()) { mut v =>
+        v.rect("top", ui.Box { h: .Fixed(INLINE_BAR_HEIGHT) })
+        if !app.queue.notices.is_empty() {
+            let style = NoticeStyle { id: "failure", tone: .Danger, dismissible: true }
+            let height = v.height() - INLINE_BAR_HEIGHT
+            notice_banner(mut v, app.queue.notices[0], style, app.selection, dark(), 400.0, height,
+                |move event| .Notice(move event))
+        }
+    }
+}
+
+priv fn inline_frame(mut scene: ui.Scene<Delivery>, mut app: NoticeModel) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, inline_draw)
+    if app.selection.sync_scroll(mut scene, ui.key("thread"), app.queue) {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, inline_draw)
+    }
+}
+
+priv fn inline_input(mut scene: ui.Scene<Delivery>, mut app: NoticeModel, move input: ui.Input) {
+    scene.input_with(mut app, input, inline_draw, acknowledge)
+    if app.selection.scroll_input(scene) is .Some(wheel) {
+        scene.input_with(mut app, wheel, inline_draw, acknowledge)
+    }
+    inline_frame(mut scene, mut app)
+}
+
+test "a long inline failure scrolls below the top bar while both actions stay clickable" {
+    let scene = ui.Scene.open<Delivery>(320, 400.0, 360.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let app = NoticeModel { queue: raktar_view.NoticeQueue {}.post(long_notice("failure")) }
+    inline_frame(mut scene, mut app)
+    let card = ui.key("thread").child("failure")
+    let body = card.child("message")
+    let r = scene.rect_of(body).unwrap_or(ui.Rect.zero())
+    assert r.y >= INLINE_BAR_HEIGHT && r.h > 20.0
+    let copy = visible_notice_action(scene, card, "copy")
+    let close = visible_notice_action(scene, card, "dismiss")
+    assert r.bottom() <= copy.y && r.bottom() <= close.y
+    inline_input(mut scene, mut app, .Wheel { x: r.x + 12.0, y: r.y + 12.0, dy: 96.0 })
+    assert scene.scroll_of(body) > 0.0
+    assert visible_notice_action(scene, card, "copy") == copy
+    assert visible_notice_action(scene, card, "dismiss") == close
+    for rect in [copy, close] {
+        inline_input(mut scene, mut app, .Down { x: rect.x + 8.0, y: rect.y + 8.0 })
+        inline_input(mut scene, mut app, .Up { x: rect.x + 8.0, y: rect.y + 8.0 })
+    }
+    assert app.sent.len() == 2 && app.queue.notices.is_empty()
+    assert app.sent[0] == .Copy { target: .Notice("failure"), text: "Details" }
+    assert app.sent[1] == .CloseNotice("failure")
+}
+
+test "tab reaches visible inline copy and dismiss actions after paging the message" {
+    let scene = ui.Scene.open<Delivery>(320, 400.0, 360.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let app = NoticeModel { queue: raktar_view.NoticeQueue {}.post(long_notice("failure")) }
+    inline_frame(mut scene, mut app)
+    let card = ui.key("thread").child("failure")
+    let body = card.child("message")
+    inline_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == area_field(body)
+    inline_input(mut scene, mut app, .Key { key: .PageDown })
+    assert scene.scroll_of(body) > 0.0
+    inline_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.a11y.speak(scene.focused()).contains("Scroll notice")
+    for key in ["copy", "dismiss"] {
+        inline_input(mut scene, mut app, .Key { key: .Tab })
+        assert scene.focused() == card.child("actions").child(key)
+        let rect = visible_notice_action(scene, card, key)
+        assert rect.y >= INLINE_BAR_HEIGHT
+        inline_input(mut scene, mut app, .Key { key: .Enter })
+    }
+    assert app.sent.len() == 2 && app.queue.notices.is_empty()
 }

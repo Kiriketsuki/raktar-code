@@ -1,5 +1,8 @@
 namespace raktar_ui_base
 
+// Layout and scroll offsets round separately at fractional pixel boundaries.
+priv const FIELD_EDGE_TOLERANCE: f32 = 0.001
+
 @derive(Copy, Eq)
 pub enum DialogGuard { Ready, Composing, Popup, Busy }
 
@@ -13,6 +16,7 @@ pub enum DialogEvent {
     Focus(ui.Id),
     Scroll(ScrollRequest),
     Edit { key: str, change: ui.FieldChange },
+    SubmitField(ui.Id),
     Accept,
     Dismiss,
 }
@@ -22,6 +26,11 @@ pub struct DialogField {
     pub label: str,
     pub value: ui.TextField = ui.TextField {},
     pub state: FieldState = FieldState {},
+}
+
+pub struct FormFocus {
+    priv displaced: ui.Id = ui.Id.none(),
+    priv visible: Vec<ui.Id> = [],
 }
 
 pub struct Dialog {
@@ -37,6 +46,7 @@ pub struct Dialog {
     pub focus: DialogFocus = .Idle,
     pub header_scroll: ScrollMetrics = ScrollMetrics {},
     pub field_scroll: ScrollMetrics = ScrollMetrics {},
+    pub form_focus: FormFocus = FormFocus {},
 }
 
 @derive(Copy)
@@ -92,14 +102,34 @@ priv fn can_dismiss(spec: Dialog) -> bool {
 
 priv fn header_thumb(root: ui.Id) -> ui.Id { root.child("text-bar").child("track").child("thumb") }
 
+priv fn form_thumb(root: ui.Id) -> ui.Id { root.child("form-bar").child("track").child("thumb") }
+
+priv fn form_field(root: ui.Id, key: str) -> ui.Id {
+    dialog_panel(root).child("fields").child(key).child("field")
+}
+
+priv fn enabled_field(spec: Dialog, root: ui.Id, id: ui.Id) -> bool {
+    if id.is_none() || spec.guard is .Busy { return false }
+    for field in spec.fields {
+        if !field.state.disabled && form_field(root, field.key) == id { return true }
+    }
+    false
+}
+
 priv fn dialog_stops(spec: Dialog, root: ui.Id) -> Vec<ui.Id> {
     let ids: Vec<ui.Id> = []
     if spec.guard is .Busy { return ids }
     let panel = dialog_panel(root)
+    let scrollable = spec.field_scroll.thumb() is .Some(_)
+    let thumb = form_thumb(root)
     for field in spec.fields {
         if field.state.disabled { continue }
-        ids.push(panel.child("fields").child(field.key).child("field"))
+        let id = form_field(root, field.key)
+        ids.push(id)
+        // When paging moves focus to the thumb, keep the current place in the form.
+        if scrollable && id == spec.form_focus.displaced { ids.push(thumb) }
     }
+    if scrollable && !ids.contains(thumb) { ids.push(thumb) }
     if can_dismiss(spec) { ids.push(panel.child("buttons").child("cancel")) }
     if spec.can_submit() { ids.push(panel.child("buttons").child("accept")) }
     if spec.header_scroll.thumb() is .Some(_) { ids.push(header_thumb(root)) }
@@ -109,18 +139,66 @@ priv fn dialog_stops(spec: Dialog, root: ui.Id) -> Vec<ui.Id> {
 pub fn Dialog.initial_focus(mut spec: Dialog, root: ui.Id) -> ui.Id {
     spec.header_scroll = ScrollMetrics {}
     spec.field_scroll = ScrollMetrics {}
+    spec.form_focus = FormFocus {}
     let ids = dialog_stops(spec, root)
     spec.focus = if ids.is_empty() { .Idle } else { .Requested(ids[0]) }
     if ids.is_empty() { ui.Id.none() } else { ids[0] }
+}
+
+// A queued field event may arrive after the keyboard has moved to another control.
+priv fn measure_fields<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id) {
+    spec.form_focus.visible.clear()
+    let .Some(view) = scene.rect_of(dialog_panel(root).child("fields")) else { return }
+    let top = view.y - FIELD_EDGE_TOLERANCE
+    let bottom = view.bottom() + FIELD_EDGE_TOLERANCE
+    for field in spec.fields {
+        if field.state.disabled { continue }
+        let id = form_field(root, field.key)
+        let .Some(item) = scene.rect_of(id) else { continue }
+        if item.h > 0.0 && item.y >= top && item.bottom() <= bottom {
+            spec.form_focus.visible.push(id)
+        }
+    }
+}
+
+// Respect deliberate scrolling. A resize instead keeps the active edit in view.
+priv fn sync_form_focus<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id, resized: bool) {
+    let focused = scene.focused()
+    let thumb = form_thumb(root)
+    let saved = spec.form_focus.displaced
+    spec.form_focus.displaced = ui.Id.none()
+    if focused == thumb && enabled_field(spec, root, saved) {
+        if !spec.form_focus.visible.contains(saved) { spec.form_focus.displaced = saved }
+        else if spec.focus is .Idle { spec.focus = .Requested(saved) }
+        return
+    }
+    if focused == thumb && spec.field_scroll.thumb() is .None && spec.focus is .Idle {
+        let stops = dialog_stops(spec, root)
+        if !stops.is_empty() { spec.focus = .Requested(stops[0]) }
+        return
+    }
+    if !(spec.focus is .Idle) || !enabled_field(spec, root, focused) { return }
+    if spec.form_focus.visible.contains(focused) { return }
+    if resized || spec.field_scroll.thumb() is .None {
+        spec.focus = .Requested(focused)
+    } else {
+        spec.form_focus.displaced = focused
+        spec.focus = .Requested(thumb)
+    }
 }
 
 pub fn Dialog.sync_scroll<Msg>(mut spec: Dialog, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let panel = dialog_panel(root)
     let header = viewport_metrics(scene, panel.child("header"))
     let fields = viewport_metrics(scene, panel.child("fields"))
-    if spec.header_scroll == header && spec.field_scroll == fields { return false }
+    let changed = spec.header_scroll != header || spec.field_scroll != fields
+    let resized = spec.field_scroll.viewport != fields.viewport
+    let saved = spec.form_focus.displaced
     spec.header_scroll = header
     spec.field_scroll = fields
+    measure_fields(mut spec, scene, root)
+    sync_form_focus(mut spec, scene, root, resized)
+    if !changed && saved == spec.form_focus.displaced { return false }
     scene.invalidate()
     true
 }
@@ -141,8 +219,7 @@ pub fn Dialog.focus_input<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.
     let scrolling = spec.focus is .Revealing
     spec.focus = .Idle
     if !dialog_stops(spec, root).contains(target) { return .None }
-    if !scrolling && target != header_thumb(root) && target != panel.child("buttons").child("accept")
-        && target != panel.child("buttons").child("cancel") {
+    if !scrolling && enabled_field(spec, root, target) {
         if reveal_input(scene, fields, target) is .Some(wheel) {
             spec.focus = .Revealing(target)
             return .Some(wheel)
@@ -166,12 +243,17 @@ pub fn Dialog.handle<Msg>(mut spec: Dialog, mut cmds: ui.Cmds<Msg>, root: ui.Id,
         },
         .Scroll(request) => if !(spec.guard is .Busy) { spec.focus = .Scroll(request) },
         .Edit { key, change } => {
-            if spec.guard is .Busy { return .Pending }
+            if spec.guard is .Busy || !spec.form_focus.visible.contains(form_field(root, key)) { return .Pending }
             for field in mut spec.fields {
                 if field.key == key && !field.state.disabled {
                     let _ = field.value.apply_change(change)
                     break
                 }
+            }
+        },
+        .SubmitField(id) => {
+            if spec.form_focus.visible.contains(id) && enabled_field(spec, root, id) && spec.can_submit() {
+                return .Accept
             }
         },
         .Accept => if spec.can_submit() { return .Accept },

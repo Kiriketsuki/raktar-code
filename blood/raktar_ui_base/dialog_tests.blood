@@ -175,12 +175,19 @@ test "long forms keep every tab stop in the scroll area or the action row" {
         assert scene.focused() == id
         let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
         let viewport = scene.rect_of(scroll).unwrap_or(ui.Rect.zero())
-        assert rect.h > 0.0 && rect.bottom() > viewport.y && rect.y < viewport.bottom()
+        assert rect.h > 0.0 && rect.y >= viewport.y - 0.001
+        assert rect.bottom() <= viewport.bottom() + 0.001
+        assert app.spec.form_focus.displaced.is_none()
+        assert app.spec.form_focus.visible.contains(id)
         dialog_input(mut scene, mut app, .Key { key: .Tab })
     }
+    assert scene.focused() == dialog_thumb(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
     assert scene.focused() == panel.child("buttons").child("cancel")
     assert scene.rect_of(panel).unwrap_or(ui.Rect.zero()).bottom() <= 360.0
     assert scene.scroll_of(scroll) > 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == dialog_thumb(scene)
     for i in 0..app.spec.fields.len() {
         dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
         let key = app.spec.fields[app.spec.fields.len() - i - 1].key
@@ -442,4 +449,206 @@ test "form fields keep home and end for editing and tab reveals a field after pa
     let viewport = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
     assert scene.focused() == target
     assert field.y >= viewport.y && field.bottom() <= viewport.bottom()
+}
+
+priv fn field_in_view(scene: ui.Scene<DialogMessage>, id: ui.Id) -> bool {
+    let fields = dialog_panel(modal()).child("fields")
+    let .Some(r) = scene.rect_of(id) else { return false }
+    let .Some(viewport) = scene.rect_of(fields) else { return false }
+    r.h > 0.0 && r.y >= viewport.y && r.bottom() <= viewport.bottom()
+}
+
+priv fn scroll_past_first(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel, page: bool) {
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    let first = fields.child("a").child("field")
+    assert scene.focused() == first && field_in_view(scene, first)
+    dialog_input(mut scene, mut app, .Commit { text: "Keep" })
+    if page {
+        dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    } else {
+        let r = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
+        dialog_input(mut scene, mut app, .Wheel { x: r.x + 14.0, y: r.y + 14.0, dy: 120.0 })
+    }
+    assert scene.scroll_of(fields) > 0.0 && !field_in_view(scene, first)
+}
+
+test "typing after page down cannot change a field outside the form viewport" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    scroll_past_first(mut scene, mut app, true)
+    dialog_input(mut scene, mut app, .Commit { text: " hidden" })
+    assert app.spec.fields[0].value.value == "Keep"
+    assert scene.focused() == dialog_thumb(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Pending && app.focus.active(modal())
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    let first = dialog_panel(modal()).child("fields").child("a").child("field")
+    assert scene.focused() == first && field_in_view(scene, first)
+    dialog_input(mut scene, mut app, .Commit { text: " visible" })
+    assert app.spec.fields[0].value.value == "Keep visible"
+}
+
+test "wheel scrolling cannot send an edit or an enter submission to a hidden field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    scroll_past_first(mut scene, mut app, false)
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Pending && app.focus.active(modal())
+    dialog_input(mut scene, mut app, .Commit { text: " hidden" })
+    assert app.spec.fields[0].value.value == "Keep"
+    assert scene.focused() == dialog_thumb(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && scene.focused() == opener()
+}
+
+test "shrinking a tall form reveals the last focused field before typing or submitting" {
+    let scene = ui.Scene.open<DialogMessage>(256, 800.0, 900.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    let last = fields.child("h").child("field")
+    for _ in 0..7 { dialog_input(mut scene, mut app, .Key { key: .Tab }) }
+    assert scene.focused() == last && field_in_view(scene, last)
+    dialog_input(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    assert scene.focused() == last && field_in_view(scene, last)
+    assert scene.scroll_of(fields) > 0.0
+    dialog_input(mut scene, mut app, .Commit { text: "Visible" })
+    assert app.spec.fields[7].value.value == "Visible" && field_in_view(scene, last)
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Accept && scene.focused() == opener()
+}
+
+test "the form thumb sits between the final field and cancel in both tab directions" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let last = panel.child("fields").child("h").child("field")
+    let cancel = panel.child("buttons").child("cancel")
+    let thumb = dialog_thumb(scene)
+    assert !thumb.is_none()
+    for _ in 0..7 { dialog_input(mut scene, mut app, .Key { key: .Tab }) }
+    assert scene.focused() == last
+    for id in [thumb, cancel] {
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+        assert scene.focused() == id && scene.focus_visible()
+    }
+    for id in [thumb, last] {
+        dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert scene.focused() == id && scene.focus_visible()
+    }
+    assert field_in_view(scene, last)
+}
+
+test "an entirely disabled form still has a keyboard scroll stop inside the dialog" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    for field in mut app.spec.fields { field.state.disabled = true }
+    open_dialog(mut scene, mut app)
+    let panel = dialog_panel(modal())
+    let fields = panel.child("fields")
+    let actions = panel.child("buttons")
+    let thumb = dialog_thumb(scene)
+    assert !thumb.is_none() && scene.focused() == actions.child("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == thumb && scene.focus_visible()
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert scene.scroll_of(fields) > 0.0
+    dialog_input(mut scene, mut app, .Key { key: .PageUp })
+    assert scene.scroll_of(fields) == 0.0
+    dialog_input(mut scene, mut app, .Key { key: .End })
+    assert scene.scroll_of(fields) == app.spec.field_scroll.maximum() && scene.scroll_of(fields) > 0.0
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    assert scene.scroll_of(fields) == 0.0
+    for id in [actions.child("cancel"), actions.child("accept"), thumb] {
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+        assert scene.focused() == id
+    }
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && app.background == 0 && scene.focused() == opener()
+}
+
+priv fn hide_before_focus_repair(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    open_dialog(mut scene, mut app)
+    let fields = dialog_panel(modal()).child("fields")
+    let r = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
+    let wheel = ui.Input.Wheel { x: r.x + 16.0, y: r.y + 16.0, dy: 86.0 }
+    scene.input_with(mut app, wheel, dialog_draw, dialog_update)
+    dialog_frame(mut scene, mut app)
+    let first = fields.child("a").child("field")
+    assert !field_in_view(scene, first)
+}
+
+test "an input queued before focus repair cannot edit the clipped field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    hide_before_focus_repair(mut scene, mut app)
+    scene.input_with(mut app, .Commit { text: "Hidden" }, dialog_draw, dialog_update)
+    assert app.spec.fields[0].value.value.is_empty()
+    assert app.outcome == .Pending
+}
+
+test "enter queued before focus repair cannot submit a clipped field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    hide_before_focus_repair(mut scene, mut app)
+    scene.input_with(mut app, .Key { key: .Enter }, dialog_draw, dialog_update)
+    assert app.outcome == .Pending && app.focus.active(modal())
+}
+
+test "reverse tab from a displaced field restores that field and its caret" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    scroll_past_first(mut scene, mut app, true)
+    assert scene.focused() == dialog_thumb(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    let first = dialog_panel(modal()).child("fields").child("a").child("field")
+    assert scene.focused() == first && field_in_view(scene, first)
+    assert app.spec.fields[0].value.selection.caret == 4
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == dialog_panel(modal()).child("fields").child("b").child("field")
+}
+
+priv fn leave_first_hidden(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    scroll_past_first(mut scene, mut app, true)
+    let fields = dialog_panel(modal()).child("fields")
+    let next = fields.child("f").child("field")
+    dialog_input(mut scene, mut app, .Focus { id: next })
+    assert scene.focused() == next && field_in_view(scene, next)
+    assert !field_in_view(scene, fields.child("a").child("field"))
+}
+
+test "an edit to a hidden field stays blocked after focus moves elsewhere" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    leave_first_hidden(mut scene, mut app)
+    let cmds = ui.Cmds.new<DialogMessage>()
+    let change = ui.FieldChange { operation: .Type, selection: app.spec.fields[0].value.selection, text: " stale" }
+    let event = DialogEvent.Edit { key: "a", change: move change }
+    assert app.spec.handle(mut cmds, modal(), move event) == .Pending
+    assert app.spec.fields[0].value.value == "Keep"
+    dialog_input(mut scene, mut app, .Commit { text: "Live" })
+    assert app.spec.fields[5].value.value == "Live"
+}
+
+test "a delayed enter from an earlier hidden field cannot submit the active form" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    leave_first_hidden(mut scene, mut app)
+    let cmds = ui.Cmds.new<DialogMessage>()
+    let first = dialog_panel(modal()).child("fields").child("a").child("field")
+    assert app.spec.handle(mut cmds, modal(), .SubmitField(first)) == .Pending
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Accept && scene.focused() == opener()
 }

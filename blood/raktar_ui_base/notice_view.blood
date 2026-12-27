@@ -23,8 +23,9 @@ priv fn notice_actions<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: 
 }
 
 pub fn notice_banner<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle,
-    selection: NoticeSelection, p: Palette, width: f32, send: |move NoticeEvent| -> Msg from {}) {
-    let height = v.height()
+    selection: NoticeSelection, p: Palette, width: f32, available_height: f32,
+    send: |move NoticeEvent| -> Msg from {}) {
+    let height = std.f32.min(v.height(), ui.nonneg_f32(available_height))
     notice_card(mut v, row, spec, selection, p, width, height, send)
 }
 

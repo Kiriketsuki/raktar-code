@@ -81,6 +81,7 @@ priv fn encode_claims(target: ProofTarget, jti: str, iat: i64, credential: Optio
     json.finish()
 }
 
+// Borrow the key through derivation and signing so only the caller needs to wipe it.
 pub fn sign_proof(
     key: [u8; 32], target: ProofTarget, jti: str, iat: i64, credential: Option<str>,
 ) -> str fails { ProofError } {
@@ -93,6 +94,7 @@ pub fn sign_proof(
     "${input}.${base64url(raw)}"
 }
 
+// The caller must wipe the borrowed key even if UUID generation fails.
 pub fn fresh_proof(
     key: [u8; 32], target: ProofTarget, iat: i64, credential: Option<str>,
 ) -> str needs { std.sys.Random } fails { std.os.Errno, ProofError } {

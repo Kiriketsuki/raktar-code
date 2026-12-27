@@ -42,6 +42,7 @@ A foreground request can fail even after a successful pipe connection. The prima
 The [window manager specification](https://specifications.freedesktop.org/wm/latest-single/) defines the state and focus requests.
 [Dragging and resizing](drag.blood) use toolkit events, `set_panel_origin` and `set_logical_size`.
 The toolkit keeps its pointer grab until release. The shell makes no second grab.
+The [hidden window test](window_tests.blood) checks X11 movement and a resize through the toolkit connection.
 The shell checks the length of each [RandR reply](https://xcb.freedesktop.org/manual/structxcb__randr__get__monitors__reply__t.html) before reading monitor data.
 It uses the toolkit display when RandR cannot supply monitors.
 

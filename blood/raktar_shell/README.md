@@ -50,6 +50,7 @@ Use `Slice2` for a server that accepts network access.
 The [address adapter](interfaces.blood) preserves interface order.
 `Discover` refreshes reachable addresses without changing the listener.
 A new external address alone never restarts the server.
+The shell probes ports on loopback. The child reports listener failures on its private diagnostic stream.
 An unavailable interface or failed network bind selects loopback for the next launch without overwriting the saved setting.
 
 Accept `Select` only from a confirmed local action.
@@ -62,9 +63,11 @@ The new process reads the saved mode and chooses a port again.
 Pass primary button input to `MainWindow.pointer` with the hit and click count on press.
 Forward movement, release and cancellation to the same method even outside the title bar.
 The X11 drag uses the press coordinates and the current client origin on the toolkit connection.
+
 On each geometry change, call `MainWindow.observe`. Poll `Placement.due` and submit `Save` after 500 ms without a change.
 On success, call `Placement.saved` with the bounds from that request.
 Windows keeps each monitor origin in desktop pixels and scales the offsets and size within that monitor.
+
 The shell hides its buttons on X11 when the window manager draws a title bar.
 On Wayland it uses a standard window. It hides the buttons when the compositor advertises the decoration manager.
 The shell restores a size that fits any reported output and ignores saved coordinates.

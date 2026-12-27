@@ -1,0 +1,93 @@
+namespace raktar_ui_requests
+
+test "the scroll box exposes the exact number of omitted units between the two retained parts" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 550.0, 640.0)
+    defer scene.close()
+    let head = std.text.repeat("a\n", 48_000)
+    let tail = std.text.repeat("b\n", 2_000)
+    let app = Example { src: source("${head}abc$tail")? }
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].detail.hidden_units == 3
+    let viewport = metrics(scene, app).viewport
+    let offset = 48_000.0 * LINE_HEIGHT
+    deliver(mut scene, mut app, .Wheel { x: viewport.x + 8.0, y: viewport.y + 8.0, dy: offset })
+    assert shows(scene, root(), "[3 UTF-16 code units hidden]")
+}
+
+test "a prompt that becomes short drops the scroll hint and recovers focus" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 550.0, 640.0)
+    defer scene.close()
+    let app = Example { src: source(long_prompt())? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .End)
+    assert shows(scene, root(), "last")
+    app.src.timeline.items[0].body.text = .Some("new")
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), SCROLL_HINT) && shows(scene, root(), "new")
+    assert scene.focused() == composer()
+    press(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+}
+
+test "independent scroll boxes keep their own positions through a redraw" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 900.0)
+    defer scene.close()
+    let app = Example { src: source(long_prompt())? }
+    app.src.timeline.items[0].body.reason = .Some(long_prompt())
+    refresh(mut scene, mut app)
+    let detail = row(app).child("detail")
+    let reason = row(app).child("reason")
+    let viewport = metrics(scene, app).viewport
+    deliver(mut scene, mut app, .Wheel { x: viewport.x + 8.0, y: viewport.y + 8.0, dy: 2_000.0 })
+    refresh(mut scene, mut app)
+    assert shows(scene, detail, "last") && !shows(scene, detail, "start")
+    assert shows(scene, reason, "start") && !shows(scene, reason, "last")
+}
+
+test "blur and send reveal held cards without an automatic click" {
+    for blur in [true, false] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 430.0, 520.0)
+        defer scene.close()
+        let app = Example { src: source()? }
+        editing(mut app.src, 100)
+        refresh(mut scene, mut app)
+        assert !shows(scene, root(), "Command")
+        if blur { app.src.focused = false }
+        else { sent(app.state.send(app.src)) }
+        refresh(mut scene, mut app)
+        assert shows(scene, root(), "Command") && shows(scene, window(), WARNING)
+        assert app.effects.is_empty()
+    }
+}
+
+test "a stale key event cannot follow a replacement card after the original ends" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 740.0)
+    defer scene.close()
+    let app = Example { src: two_cards()? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == approve(app)
+    app.src.timeline.items[0].status = .Interrupted
+    refresh(mut scene, mut app)
+    assert scene.focused() == composer()
+    press(mut scene, mut app, .Space)
+    assert app.effects.is_empty() && scene.control(approve(app, 1)) is .Some(_)
+}
+
+test "changing the hidden middle of an oversized command cancels a held approval" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 650.0, 630.0)
+    defer scene.close()
+    let head = std.text.repeat("a", 96_000)
+    let tail = std.text.repeat("b", 4_000)
+    let app = Example { src: source("${head}x$tail")? }
+    refresh(mut scene, mut app)
+    let r = bounds(scene, approve(app))
+    let x = r.x + 10.0
+    let y = r.y + 10.0
+    deliver(mut scene, mut app, .Down { x, y })
+    app.src.timeline.items[0].body.text = .Some("${head}y$tail")
+    refresh(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty() && scene.focused() == composer()
+}

@@ -1,0 +1,186 @@
+namespace raktar_ui_requests
+
+priv const CAPACITY: u64 = 512
+priv const PASSES: u64 = 10
+
+priv enum Message { Card(RequestEvent), Notice(raktar_ui_base.NoticeEvent), Composer }
+
+priv struct Example {
+    pub src: RequestSource,
+    pub state: Requests = Requests.new(),
+    pub effects: Vec<RequestEffect> = [],
+    pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    pub notices: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    pub selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+}
+
+priv fn window() -> ui.Id { ui.key("window") }
+priv fn root() -> ui.Id { window().child("timeline") }
+priv fn composer() -> ui.Id { window().child("composer") }
+priv fn stack() -> ui.Id { window().child("notices") }
+priv fn row(app: Example, i: u64 = 0) -> ui.Id { root().child(app.state.rows[i].key()) }
+priv fn approve(app: Example, i: u64 = 0) -> ui.Id { row(app, i).child("actions").child("approve") }
+priv fn decline(app: Example, i: u64 = 0) -> ui.Id { row(app, i).child("actions").child("decline") }
+priv fn box_id(app: Example) -> ui.Id { row(app).child("detail").child("scroll") }
+priv fn wrap(event: RequestEvent) -> Message { .Card(event.clone()) }
+
+priv fn draw(app: Example, mut v: ui.View<Message>) {
+    let width = v.width()
+    v.col("window", ui.Box.fill()) { mut v =>
+        requests(mut v, "timeline", app.state, width, app.palette, wrap)
+        composer_warning(mut v, "warning", app.state, app.palette)
+        raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Composer)
+        raktar_ui_base.notice_stack(mut v, "notices", app.notices, [], app.selection, app.palette,
+            48.0, |move event| .Notice(move event))
+    }
+}
+
+priv fn record(mut app: Example, move effect: Option<RequestEffect>) {
+    if effect is .Some(.Intent(.Notify(n))) { app.notices = app.notices.post(n) }
+    if move effect is .Some(item) { app.effects.push(move item) }
+}
+
+priv fn update(mut app: Example, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match move msg {
+        .Card(event) => {
+            let effect = app.state.handle(app.src, move event)
+            record(mut app, move effect)
+        },
+        .Notice(event) => {
+            if app.selection.handle(app.notices, move event) is .Some(.CloseNotice(id)) {
+                app.notices = app.notices.close(id)
+            }
+        },
+        .Composer => (),
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Example) {
+    let shell = ui.FakeShell {}
+    for _ in 0..PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.state.sync_scroll(mut scene, root()) { continue }
+        if app.selection.sync_scroll(mut scene, stack(), app.notices) { continue }
+        let .Some(input) = app.state.next_input(scene, root(), composer()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn refresh(mut scene: ui.Scene<Message>, mut app: Example) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.src)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn paint_cards(mut state: Requests, src: RequestSource) {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 900.0)
+    defer scene.close()
+    let app = Example { src: src.clone(), state: state.clone() }
+    refresh(mut scene, mut app)
+    state = move app.state
+}
+
+priv fn deliver(mut scene: ui.Scene<Message>, mut app: Example, move event: ui.Input) {
+    scene.input_with(mut app, event, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<Message>, mut app: Example, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    deliver(mut scene, mut app, .Key { key, mods })
+}
+
+priv fn bounds(scene: ui.Scene<Message>, id: ui.Id) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    rect
+}
+
+priv fn click(mut scene: ui.Scene<Message>, mut app: Example, id: ui.Id) {
+    let rect = bounds(scene, id)
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(parent) else { return false }
+    for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
+        if decl.text_len[i].to_u64() != text.len() { continue }
+        let start = decl.text_at[i].to_u64()
+        let same = true
+        for j in 0..text.len() {
+            if text.byte(j) != decl.bytes[start + j] { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+test "the scene shows a kind prompt and reason on each card and only a warning at the composer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 720.0, 800.0)
+    defer scene.close()
+    let app = Example { src: source("make test")? }
+    app.src.timeline.items[0].body.label = "Hidden title"
+    app.src.timeline.items[0].body.reason = .Some("Verify changes")
+    ask(mut app.src.timeline, "two", "move", "file_change")?
+    app.src.timeline.items[1].body.changed_files = ["../old", "new", "file.txt:hidden", "~/x"]
+    app.src.timeline.items[1].body.paths_unknown = true
+    refresh(mut scene, mut app)
+    assert shows(scene, row(app), "Command") && shows(scene, row(app), "make test")
+    assert shows(scene, row(app), "Verify changes") && !shows(scene, row(app), "Hidden title")
+    let second = row(app, 1)
+    for value in ["File change", "../old", "new", "file.txt:hidden", "~/x", "move", UNKNOWN_PATHS] {
+        assert shows(scene, second, value)
+    }
+    assert shows(scene, window().child("warning"), WARNING)
+    assert !shows(scene, composer(), "Approve") && !shows(scene, composer(), "Decline")
+}
+
+test "a held card and warning appear at the idle deadline and stay through the next edit" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 500.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    editing(mut app.src, 100)
+    app.src.timeline.now = 1_599
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "echo hello") && scene.rect_of(window().child("warning")) is .None
+    for now in [1_600i64, 1_601i64] {
+        app.src.timeline.now = now
+        if now == 1_601 { editing(mut app.src, now) }
+        refresh(mut scene, mut app)
+        assert shows(scene, root(), "echo hello") && shows(scene, window(), WARNING)
+    }
+}
+
+test "a stale notice replaces both actions and the connected state restores them" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 720.0, 540.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    app.src.timeline.requests[0].answer_state = .Unavailable
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), STALE)
+    assert scene.rect_of(approve(app)) is .None && scene.rect_of(decline(app)) is .None
+    app.src.timeline.requests[0].answer_state = .Live
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), STALE)
+    assert scene.a11y.speak(approve(app)).contains("Approve") && scene.a11y.speak(decline(app)).contains("Decline")
+}
+
+test "a final row shows its state and prompt without a stale notice or actions" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 400.0, 500.0)
+    defer scene.close()
+    let app = Example { src: source("build")? }
+    for name in ["Completed", "Cancelled", "Failed", "Interrupted"] {
+        app.src.timeline.items[0].status = match name {
+            "Completed" => .Completed, "Cancelled" => .Cancelled, "Failed" => .Failed, _ => .Interrupted,
+        }
+        refresh(mut scene, mut app)
+        assert shows(scene, root(), name) && shows(scene, root(), "build")
+        assert scene.rect_of(approve(app)) is .None && !shows(scene, root(), STALE)
+    }
+}

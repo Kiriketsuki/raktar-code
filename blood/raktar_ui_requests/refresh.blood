@@ -1,0 +1,107 @@
+namespace raktar_ui_requests
+
+priv struct Projection {
+    priv rows: Vec<RequestRow> = [],
+    priv pending: Vec<raktar_view.ApprovalInput> = [],
+}
+
+priv fn unchanged(state: Requests, input: raktar_view.ApprovalInput) -> bool {
+    for previous in state.pending {
+        if previous.request.request_id == input.request.request_id {
+            return previous.request == input.request && previous.body == input.body &&
+                previous.answering == input.answering && previous.visible == input.visible
+        }
+    }
+    false
+}
+
+priv fn retain_row(mut state: Requests, move row: RequestRow, same: bool) -> RequestRow {
+    for previous in state.rows {
+        if previous.id != row.id || previous.item_id != row.item_id { continue }
+        if same && previous.state == row.state && previous.actions == row.actions &&
+            previous.detail == row.detail && previous.reason == row.reason {
+            row.revision = previous.revision
+            row.detail_scroll = previous.detail_scroll
+            row.reason_scroll = previous.reason_scroll
+            return move row
+        }
+    }
+    // The native release uses the binding of the current frame. Never recycle an old target.
+    row.revision = serial(mut state)
+    move row
+}
+
+priv fn busy(state: Requests, key: raktar_view.ThreadKey, id: str) -> bool {
+    state.flights.any({ flight => flight.thread == key && flight.id == id })
+}
+
+priv fn project_item(mut state: Requests, src: RequestSource, i: u64, id: str,
+    typing: raktar_view.ApprovalTyping, mut out: Projection) {
+    let status = activity_state(src, i)
+    if status != .Waiting {
+        let row = activity_row(src, i, id, status)
+        out.rows.push(retain_row(mut state, move row, true))
+        return
+    }
+    let .Some(input) = matching(src, i, id) else { return }
+    let result = resolved(state, input)
+    if result != .Waiting {
+        let row = activity_row(src, i, id, result)
+        out.rows.push(retain_row(mut state, move row, true))
+        return
+    }
+    let showing = state.rows.any({ row => row.id == id && row.state == .Waiting })
+    input.visible = typing.show(showing)
+    input.answering = src.answering.contains(id) || busy(state, src.timeline.key, id)
+    if input.visible {
+        let same = unchanged(state, input)
+        let row = pending_row(src, i, input)
+        out.rows.push(retain_row(mut state, move row, same))
+    }
+    out.pending.push(move input)
+}
+
+priv fn retain_receipts(mut state: Requests, src: RequestSource) {
+    let kept: Vec<Flight> = []
+    for receipt in state.accepted {
+        if receipt.thread != src.timeline.key || src.timeline.requests.any({ record =>
+            record.thread_id == receipt.thread.thread_id && record.request_id == receipt.id && record.status == .Pending
+        }) {
+            kept.push(receipt.clone())
+        }
+    }
+    state.accepted = move kept
+}
+
+priv fn project(mut state: Requests, src: RequestSource, revealing: bool) {
+    if state.thread != .Some(src.timeline.key.clone()) {
+        state.rows = []
+        state.pending = []
+        state.painted = []
+        state.scroll = .None
+        state.thread = .Some(src.timeline.key.clone())
+    }
+    let out = Projection {}
+    if valid_source(src) {
+        let typing = raktar_view.ApprovalTyping {
+            focused: src.focused, changed_at: src.changed_at, now: src.timeline.now, sending: revealing,
+        }
+        let seen = Set.new<str>()
+        for i in activity_order(src) {
+            let .Some(id) = src.timeline.items[i].body.request_id else { continue }
+            if !valid_id(id) || !seen.insert(id.clone()) { continue }
+            project_item(mut state, src, i, id, typing, mut out)
+        }
+    }
+    state.rows = move out.rows
+    state.pending = move out.pending
+    state.summary = pending_summary(state, src)
+}
+
+pub fn Requests.refresh(mut state: Requests, src: RequestSource) {
+    let sending = state.batch is .Some(batch) && batch.initial.thread == src.timeline.key
+    // The row update can precede the reply. Keep earlier declines until this send finishes.
+    if !sending && valid_source(src) { retain_receipts(mut state, src) }
+    project(mut state, src, false)
+    observe_batch(mut state, src)
+}

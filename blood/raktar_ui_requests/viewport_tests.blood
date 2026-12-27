@@ -1,0 +1,110 @@
+namespace raktar_ui_requests
+
+priv fn long_prompt() -> str {
+    let middle = std.text.repeat("same\n", 48)
+    "start\n${middle}last"
+}
+
+priv fn metrics(scene: ui.Scene<Message>, app: Example) -> raktar_ui_base.ScrollMetrics {
+    raktar_ui_base.measure_scroll(scene, box_id(app))
+}
+
+test "a fifty line command has a bounded box and a hint and scrolls with keys and the wheel" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 600.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source(long_prompt())? }
+    refresh(mut scene, mut app)
+    let box = metrics(scene, app)
+    assert box.viewport.h > 0.0 && box.viewport.h <= 160.0 && box.maximum() > 0.0
+    assert shows(scene, root(), SCROLL_HINT) && shows(scene, root(), "start")
+    assert !shows(scene, root(), "last")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() != approve(app) && !scene.focused().is_none()
+    press(mut scene, mut app, .PageDown)
+    assert metrics(scene, app).offset == box.viewport.h
+    press(mut scene, mut app, .End)
+    assert metrics(scene, app).offset == box.maximum()
+    assert shows(scene, root(), "last") && shows(scene, root(), SCROLL_HINT)
+    press(mut scene, mut app, .Home)
+    assert metrics(scene, app).offset == 0.0
+    deliver(mut scene, mut app, .Wheel { x: box.viewport.x + 8.0, y: box.viewport.y + 8.0, dy: 60.0 })
+    assert metrics(scene, app).offset == 60.0 && app.effects.is_empty()
+}
+
+test "short text takes only the space it needs and has no scroll hint" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 400.0, 500.0)
+    defer scene.close()
+    let app = Example { src: source("read")? }
+    refresh(mut scene, mut app)
+    assert bounds(scene, row(app).child("detail")).h < 160.0
+    assert !shows(scene, root(), SCROLL_HINT)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == approve(app)
+}
+
+test "a long unbroken address wraps and reaches its end in a narrow window" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 238.0, 580.0)
+    defer scene.close()
+    let body = std.text.repeat("x", 2_000)
+    let app = Example { src: source("https://example.test/$body\nend", "file_read")? }
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), SCROLL_HINT)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .End)
+    assert shows(scene, root(), "end")
+    assert bounds(scene, approve(app)).right() <= 238.0
+    assert bounds(scene, decline(app)).right() <= 238.0
+}
+
+test "the scene can reach the retained tail of a cut command with bounded scene capacity" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 570.0, 640.0)
+    defer scene.close()
+    let head = std.text.repeat("a", 96_000)
+    let tail = std.text.repeat("b", 3_995)
+    let app = Example { src: source("${head}x$tail\nlast")? }
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].detail.hidden_units == 1
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .End)
+    assert shows(scene, root(), "last")
+    assert metrics(scene, app).offset == metrics(scene, app).maximum()
+    assert scene.control(approve(app)) is .Some(_)
+}
+
+test "the detail and reason use a distinct style for control names" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 550.0, 600.0)
+        defer scene.close()
+        let app = Example { src: source("left\rright")?, palette }
+        app.src.timeline.items[0].body.reason = .Some("left\rright")
+        refresh(mut scene, mut app)
+        for part in ["detail", "reason"] {
+            let body = row(app).child(part)
+            assert shows(scene, body, "left") && shows(scene, body, "\\r") && shows(scene, body, "right")
+            let line = body.child("line-0")
+            let decl = scene.slab.v.decl
+            let left = decl.find(line.child("span-0")).unwrap_or(ui.NO_NODE)
+            let mark = decl.find(line.child("span-1")).unwrap_or(ui.NO_NODE)
+            assert left != ui.NO_NODE && mark != ui.NO_NODE
+            assert decl.style[left.to_u64()] != decl.style[mark.to_u64()]
+        }
+    }
+}
+
+test "a narrow and a wide card keep the buttons apart and inside both palettes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 180.0, 650.0)
+    defer scene.close()
+    let app = Example { src: source("ok")? }
+    for width in [180.0f32, 300.0, 940.0] {
+        for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+            app.palette = palette
+            deliver(mut scene, mut app, .Resize { width, height: 650.0 })
+            refresh(mut scene, mut app)
+            let a = bounds(scene, approve(app))
+            let b = bounds(scene, decline(app))
+            assert a.x >= 0.0 && b.x >= 0.0 && a.right() <= width && b.right() <= width
+            assert a.right() <= b.x || a.bottom() <= b.y
+            assert b.bottom() <= bounds(scene, row(app)).bottom()
+        }
+    }
+}

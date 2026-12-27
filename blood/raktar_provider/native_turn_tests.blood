@@ -1,0 +1,180 @@
+namespace raktar_provider
+
+priv fn count_lines(log: str, word: str) -> u64 {
+    let count: u64 = 0
+    for line in log.split("\n") { if line.contains(word) { count += 1 } }
+    count
+}
+
+test "one worker reuses its conversation and applies changed setup before the prompt" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        let log = folder.join("trace")?
+        let provider = fixture_provider("basic")?
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        assert agent.worker.conversation.status == .Reserved
+        for i in 1..4 {
+            let input = turn_input(folder.path(), i)
+            input.model = "large"
+            if i < 3 { input.work_style = .PlanOnly }
+            agent.start(provider, "thread", input, mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed)
+            assert agent.worker.conversation.status == .Idle && agent.worker.conversation.native_id == .Some("s")
+            assert agent.worker.record.status == .Ready
+            assert agent.worker.record.report.snapshot_read && agent.worker.record.report.model_switch
+            assert agent.worker.record.report.mcp_tools && agent.worker.record.report.fork
+        }
+        assert (try agent.start(provider, "another", turn_input(folder.path(), 4), mut ports)) is .Err(.AnotherThread)
+        agent.close(mut ports)?
+        assert agent.worker.record.status == .Stopped
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "initialize") == 1 && count_lines(wire, "session/new") == 1
+        assert count_lines(wire, "session/prompt") == 3 && count_lines(wire, "session/close") == 1
+        assert count_lines(wire, "session/set_config_option") == 3
+        assert wire.contains(r#""clientCapabilities":{}"#)
+        assert wire.contains(r#""value":"large""#) && wire.contains(r#""value":"plan""#)
+        assert wire.contains(r#""value":"ask""#)
+    }
+}
+
+@timeout(secs: 90)
+test "one real peer handles each prompt outcome and bad updates do not break the turn" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        for scenario in ["max_tokens", "max_turn_requests", "refusal", "prompt-error", "cancelled",
+            "malformed-update", "final-reply", "stderr-flood", "mid-exit", "oversized"] {
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            start_scenario(scenario, folder.path(), mut agent, mut ports)?
+            let status = agent.worker.outcome()
+            if scenario is "malformed-update" | "final-reply" | "stderr-flood" {
+                assert status == .Some(.Completed)
+            } else if scenario == "cancelled" {
+                assert status == .Some(.Cancelled)
+            } else {
+                assert status == .Some(.Failed)
+                assert agent.worker.items.any({ item => item.item_type == .Error })
+            }
+            if scenario == "malformed-update" {
+                assert agent.worker.items.any({ item => item.body.text == .Some("beforeafter") })
+            }
+            if scenario == "prompt-error" {
+                assert agent.worker.items.any({ item => item.body.error_code == .Some("-32003") &&
+                    item.body.text == .Some("Turn failed") })
+            }
+            if scenario is "oversized" | "mid-exit" { assert agent.worker.record.status == .Ready }
+        }
+    }
+}
+
+test "early failures report the step and exit status without process text" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        for scenario in ["early-exit", "v2", "malformed-initialize"] {
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            start_scenario(scenario, folder.path(), mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Failed)
+            assert agent.worker.record.status == .Error
+            let note = agent.worker.record.last_error ?? ""
+            assert note.contains("open") && !note.contains("Startup failed")
+            if scenario == "early-exit" {
+                assert note.contains("3") && agent.worker.logs.len() == 1
+                assert agent.worker.logs[0].contains("3") && !agent.worker.logs[0].contains("Startup failed")
+            }
+        }
+    }
+}
+
+test "unlisted and refused models fail without a prompt and only opening setup retries" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        for scenario in ["model-error", "basic"] {
+            let log = folder.join(scenario)?
+            let provider = fixture_provider(scenario)?
+            provider.config.arguments.push("--log")
+            provider.config.arguments.push(log.clone())
+            let input = turn_input(folder.path(), 1)
+            input.model = if scenario == "basic" { "missing" } else { "large" }
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            agent.start(provider, "thread", input, mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Failed)
+            let message = agent.worker.record.last_error ?? ""
+            assert message.contains(input.model) && message.contains("new thread") && message.contains("agent")
+            let wire = std.sys.Fs.read_text(log)?
+            assert !wire.contains("session/prompt")
+            assert count_lines(wire, "initialize") == (if scenario == "basic" { 1 } else { 5 })
+        }
+    }
+}
+
+test "a stop cancels the turn and refuses a concurrent start" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        let provider = fixture_provider("wait")?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(folder.path(), 1)
+        agent.start(provider, "thread", input, mut ports)?
+        drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+        assert (try agent.start(provider, "thread", input, mut ports)) is .Err(.Busy)
+        agent.worker.stop(Time.now())?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Interrupted)
+        assert agent.worker.record.status == .Ready
+    }
+}
+
+test "complete stream activity comes from the peer and never stores held text" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        start_scenario("stream", folder.path(), mut agent, mut ports)?
+        assert agent.worker.items.any({ item => item.item_type == .Reasoning && item.body.streaming == .Some(false) })
+        assert agent.worker.items.any({ item => item.item_type == .Message &&
+            (item.body.text ?? "").contains("test.txt") && item.body.streaming == .Some(false) })
+    }
+}
+
+test "tool updates merge into a single item and plans keep their step states" {
+    provide { ProviderHost } {
+        let folder = peer_dir()?
+        defer folder.close()?
+        for scenario in ["tools", "plan"] {
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            start_scenario(scenario, folder.path(), mut agent, mut ports)?
+            let items = agent.worker.items
+            if scenario == "tools" {
+                assert items.len() == 9
+                assert items.any({ i => i.item_type == .Command && i.body.output is .Str("done") })
+                assert items.any({ i => i.item_type == .FileChange && i.body.changed_files == ["a.txt"] })
+                assert items.any({ i => i.item_type == .OtherToolCall && i.body.label == "Read thread" &&
+                    i.body.output is .Str("Ready") && i.status == .Completed })
+            } else {
+                assert items.len() == 1 && items[0].item_type == .Plan && items[0].status == .Running
+                assert items[0].body.steps.len() == 3 && items[0].body.steps[1].status == .Running
+            }
+        }
+    }
+}

@@ -94,6 +94,16 @@ jobs:
           set -euo pipefail
           blood lint --frozen
           git diff --exit-code -- package.lock
+      - name: Build and check the fake ACP agent on Linux
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Run Blood tests
         working-directory: blood
         env:
@@ -118,6 +128,7 @@ jobs:
           runtime_tests=80
           tool_key_tests=45
           acp_tests=306
+          provider_tests=120
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -139,8 +150,8 @@ jobs:
               echo "Blood executed ${executed:-no} tests. Expected at least $expected." >&2
               exit 1
             fi
-            if [ "${1:-}" = raktar_checks ] && [ "$executed" -ne "$expected" ]; then
-              echo "Blood ran $executed raktar_checks tests. Expected $expected." >&2
+            if [[ $1 == raktar_checks || $1 == raktar_provider ]] && [ "$executed" -ne "$expected" ]; then
+              echo "Blood ran $executed $1 tests. Expected $expected." >&2
               exit 1
             fi
           }
@@ -149,7 +160,7 @@ jobs:
           else
             # Count 129 guards, 19 parity tests, 29 approval tests and 30 archive tests.
             verification_tests=207
-            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests))
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + provider_tests))
             run_tests "$verification_tests" raktar_checks --slowest 24
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
@@ -157,6 +168,11 @@ jobs:
             run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$acp_tests" raktar_provider_acp
+            export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
+            run_tests "$provider_tests" raktar_provider
+            cat "$RAKTAR_PROVIDER_REPORT"
+            grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
+            unset RAKTAR_PROVIDER_REPORT
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
@@ -224,15 +240,6 @@ jobs:
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
           xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 68 }'
-      - name: Build and check the fake ACP agent on Linux
-        if: inputs.test_filter == ''
-        working-directory: blood
-        shell: pwsh
-        run: |
-          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
-          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -358,6 +365,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace lint failed' }
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
+      - name: Build and check the fake ACP agent on Windows
+        working-directory: blood
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Run Windows package tests
         working-directory: blood
         run: |
@@ -372,8 +388,8 @@ jobs:
             if ($executed -lt $ExpectedTests) {
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
-            if ($Package -eq 'raktar_checks' -and $executed -ne $ExpectedTests) {
-              throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
+            if ($Package -in 'raktar_checks','raktar_provider' -and $executed -ne $ExpectedTests) {
+              throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
             }
           }
           Test-BloodPackage raktar_checks 207 --slowest 24
@@ -384,6 +400,11 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_provider_acp 306
+          $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
+          Test-BloodPackage raktar_provider 119
+          $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
+          $report
+          if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78
@@ -409,13 +430,6 @@ jobs:
         env:
           BLOOD_UI_FORCE_WARP: "1"
         run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 68 }
-      - name: Build and check the fake ACP agent on Windows
-        working-directory: blood
-        run: |
-          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
-          ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood
         run: |

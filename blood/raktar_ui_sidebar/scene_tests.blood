@@ -1,0 +1,145 @@
+namespace raktar_ui_sidebar
+
+priv const SCENE_CAPACITY: u64 = 1_024
+priv const MAX_PASSES: u64 = 12
+priv const PROJECT: str = r#"{"project_id":"p","title":"Harbor","workspace_root":"/work","created_at":1,"updated_at":1}"#
+priv const THREAD: str = r#"{"thread_id":"a","project_id":"p","title":"Repair gate","status":"idle","provider_id":"agent","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
+
+priv fn machine(id: str) -> raktar_view.Environment {
+    raktar_view.Environment {
+        environment_id: id.clone(), display_name: "Machine $id", local: id == "local",
+        connection: .Connected, scopes: .Some([raktar_view.STATE_OPERATE]),
+    }
+}
+
+priv fn catalog(id: str = "local", count: u64 = 1) -> raktar_view.Catalog fails { std.json.Bad } {
+    let data = raktar_view.Catalog {
+        environment: machine(id), first_catalog: true, live: true,
+        projects: [std.json.decode(PROJECT)?],
+    }
+    for i in 0..count {
+        let row = raktar_view.CatalogThread { record: std.json.decode(THREAD)? }
+        row.record.thread_id = "$i"
+        row.record.created_at = (count - i).to_i64()
+        data.threads.push(move row)
+    }
+    data
+}
+
+priv fn key_at(id: str = "0", environment: str = "local") -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { thread_id: id.clone(), environment_id: environment.clone() }
+}
+
+priv fn draft(id: str, text: str, at: i64 = 0) -> raktar_view.Draft {
+    raktar_view.Draft {
+        draft_id: id.clone(), text: text.clone(), created_at: at,
+        project: raktar_view.ProjectKey { environment_id: "local", project_id: "p" },
+    }
+}
+
+priv struct Example {
+    pub side: Sidebar = Sidebar.new(),
+    pub source: SidebarSource = SidebarSource {},
+    pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    pub intents: Vec<raktar_view.ViewIntent> = [],
+    pub main_hits: u64 = 0,
+}
+
+priv enum Message { Side(SidebarEvent), Main }
+
+priv fn root() -> ui.Id { ui.key("window") }
+priv fn panel() -> ui.Id { root().child("body").child("layout").child("panel") }
+priv fn list() -> ui.Id { panel().child("list") }
+priv fn content() -> ui.Id { list().child("viewport").child("content") }
+priv fn header() -> ui.Id { panel().child("header").child("new") }
+priv fn settings() -> ui.Id { panel().child("footer").child("settings") }
+priv fn thumb() -> ui.Id { list().child("track").child("thumb") }
+priv fn item(key: raktar_view.ThreadKey) -> ui.Id { content().child(thread_key(key)) }
+priv fn thread_button(key: raktar_view.ThreadKey) -> ui.Id { item(key).child("open") }
+priv fn draft_item(id: str) -> ui.Id { content().child(draft_key(id)) }
+priv fn rename_id() -> ui.Id { item(key_at()).child("rename").child("field") }
+
+priv fn side_message(event: SidebarEvent) -> Message { .Side(event.clone()) }
+
+priv fn draw(app: Example, mut v: ui.View<Message>) {
+    sidebar(mut v, "window", app.side, app.palette, side_message, |mut v| {
+        raktar_ui_base.button(mut v, "main", "Main area", app.palette, .Main)
+    })
+}
+
+priv fn update(mut app: Example, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match move msg {
+        .Main => { app.main_hits += 1 },
+        .Side(ev) => {
+            let intents = app.side.handle(app.source, root(), mut cmds, move ev)
+            for intent in move intents { app.intents.push(move intent) }
+        },
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Example) {
+    let shell = ui.FakeShell {}
+    for _ in 0..MAX_PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.side.sync_scroll(mut scene, root()) { continue }
+        let .Some(input) = app.side.next_input(scene, root()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn refresh(mut scene: ui.Scene<Message>, mut app: Example) {
+    scene.prefer(.Instant)
+    app.side.refresh(app.source)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn send(mut scene: ui.Scene<Message>, mut app: Example, move input: ui.Input) {
+    scene.input_with(mut app, input, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<Message>, mut app: Example, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    send(mut scene, mut app, .Key { key, mods })
+}
+
+priv fn point(mut scene: ui.Scene<Message>, mut app: Example, x: f32, y: f32) {
+    send(mut scene, mut app, .Down { x, y })
+    send(mut scene, mut app, .Up { x, y })
+}
+
+priv fn bounds(scene: ui.Scene<Message>, id: ui.Id) -> ui.Rect {
+    let .Some(rect) = scene.rect_of(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    assert rect.h > 0.0 && rect.w > 0.0
+    rect
+}
+
+priv fn click(mut scene: ui.Scene<Message>, mut app: Example, id: ui.Id) {
+    let r = bounds(scene, id)
+    point(mut scene, mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "a wide sidebar has a fixed header and footer and one selected accessible thread" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example { palette }
+        app.source.catalogs = [catalog()?]
+        app.source.history = app.source.history.push(key_at().route())
+        refresh(mut scene, mut app)
+        let body = bounds(scene, panel())
+        assert body.x == 0.0 && body.w == 256.0 && body.h == 780.0
+        assert bounds(scene, header()).bottom() <= bounds(scene, list()).y
+        assert bounds(scene, settings()).y >= bounds(scene, list()).bottom()
+        assert scene.a11y.speak(header()).contains("New thread")
+        let speech = scene.a11y.speak(thread_button(key_at()))
+        assert speech.contains("Repair gate") && speech.contains("Harbor") && speech.contains("selected")
+        assert !speech.contains("Machine")
+        assert scene.rect_of(thumb()) is .None
+    }
+}

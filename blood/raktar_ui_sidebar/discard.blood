@@ -1,0 +1,98 @@
+namespace raktar_ui_sidebar
+
+priv fn saved_draft(source: SidebarSource, id: str) -> Option<raktar_view.Draft> {
+    for draft in source.drafts {
+        if draft.draft_id != id || draft.phase != .Saved { continue }
+        for project in raktar_view.project_entries(source.catalogs) {
+            if project.key == draft.project { return .Some(draft.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn unsent(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<raktar_view.ThreadText> {
+    if key.route() == source.history.current() || active_machine(source, key) is .None { return .None }
+    for entry in source.texts {
+        if key == entry.key && !entry.text.is_empty() { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn discardable(side: Sidebar, source: SidebarSource, key: raktar_view.ComposerKey)
+    -> Option<raktar_view.ComposerContent> {
+    match key {
+        .Draft(id) => {
+            for row in side.drafts {
+                if row.draft_id == id { return .Some(.Draft(saved_draft(source, id)?)) }
+            }
+        },
+        .Thread(thread) => {
+            for row in side.threads {
+                if row.key == thread && row.draft_mark { return .Some(.Thread(unsent(source, thread)?)) }
+            }
+        },
+    }
+    .None
+}
+
+priv fn discard_text(mut side: Sidebar, source: SidebarSource, key: raktar_view.ComposerKey)
+    -> Vec<raktar_view.ViewIntent> {
+    let .Some(value) = discardable(side, source, key) else { return [] }
+    let result = side.undo.remove(value, source.history, source.now)
+    side.undo = move result.buffer
+    side.banner = undo_notice(side)
+    let intents = [move result.write]
+    if result.history.current() != source.history.current() { intents.push(raktar_view.return_home()) }
+    intents
+}
+
+// Discarded text belongs to its original environment even after a live catalog replacement.
+priv fn can_restore(source: SidebarSource, value: raktar_view.ComposerContent) -> bool {
+    for catalog in source.catalogs {
+        let id = catalog.environment.environment_id
+        match value {
+            .Draft(draft) => {
+                if id != draft.project.environment_id { continue }
+                for project in catalog.projects {
+                    if project.project_id == draft.project.project_id { return project.deleted_at is .None }
+                }
+            },
+            .Thread(entry) => {
+                if id != entry.key.environment_id { continue }
+                for row in catalog.threads {
+                    if row.record.thread_id == entry.key.thread_id { return row.record.deleted_at is .None }
+                }
+            },
+        }
+    }
+    false
+}
+
+priv fn retained(buffer: raktar_view.DiscardUndoBuffer, source: SidebarSource) -> raktar_view.DiscardUndoBuffer {
+    let next = buffer.advance(source.now)
+    let entries: Vec<raktar_view.ComposerContent> = []
+    for value in move next.entries {
+        if can_restore(source, value) { entries.push(move value) }
+    }
+    raktar_view.DiscardUndoBuffer { entries, expires_at: next.expires_at }
+}
+
+priv fn restore_text(mut side: Sidebar, source: SidebarSource) -> Vec<raktar_view.ViewIntent> {
+    let current: Vec<raktar_view.ComposerContent> = []
+    for draft in source.drafts { current.push(.Draft(draft.clone())) }
+    for entry in source.texts { current.push(.Thread(entry.clone())) }
+    let result = retained(side.undo, source).restore(current, source.history, source.now)
+    side.undo = move result.buffer
+    side.banner = undo_notice(side)
+    if !result.conflicts.is_empty() {
+        result.writes.push(warning("undo-conflict", "New text prevented the app from restoring all discarded text."))
+    }
+    move result.writes
+}
+
+priv fn undo_notice(side: Sidebar) -> raktar_view.NoticeQueue {
+    let count = side.undo.entries.len()
+    if count == 0 { return raktar_view.NoticeQueue {} }
+    let message = if count == 1 { "Draft discarded" } else { "$count drafts discarded" }
+    raktar_view.NoticeQueue { notices: [raktar_view.Notice { id: "discarded", message, persistent: true }] }
+}

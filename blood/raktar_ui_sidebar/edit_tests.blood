@@ -1,0 +1,210 @@
+namespace raktar_ui_sidebar
+
+priv fn menu() -> ui.Id { root().child("menu").child("actions") }
+priv fn dialog_root() -> ui.Id { root().child("confirm") }
+priv fn dialog_buttons() -> ui.Id { raktar_ui_base.dialog_panel(dialog_root()).child("buttons") }
+
+priv fn open_menu(mut scene: ui.Scene<Message>, mut app: Example, key: raktar_view.ThreadKey) {
+    send(mut scene, mut app, .Focus { id: thread_button(key) })
+    press(mut scene, mut app, .F { n: 10 }, ui.Mods { shift: true })
+    assert scene.rect_of(menu()) is .Some(_)
+}
+
+priv fn start_rename(mut scene: ui.Scene<Message>, mut app: Example) {
+    send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+    press(mut scene, mut app, .F { n: 2 })
+    assert scene.focused() == rename_id()
+}
+
+test "f2 selects the full title and escape restores focus without a command" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    start_rename(mut scene, mut app)
+    assert app.side.editor.field.selected() == "Repair gate"
+    send(mut scene, mut app, .Commit { text: "Do not save" })
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(rename_id()) is .None && app.intents.is_empty()
+    assert scene.focused() == thread_button(key_at())
+    assert scene.a11y.speak(thread_button(key_at())).contains("Repair gate")
+}
+
+test "rename by double click commits once on enter or blur" {
+    for blur in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 2)?]
+        refresh(mut scene, mut app)
+        click(mut scene, mut app, thread_button(key_at()))
+        click(mut scene, mut app, thread_button(key_at()))
+        assert scene.focused() == rename_id()
+        app.intents.clear()
+        send(mut scene, mut app, .Commit { text: "   New title  " })
+        if blur { send(mut scene, mut app, .Focus { id: thread_button(key_at("1")) }) }
+        else { press(mut scene, mut app, .Enter) }
+        assert scene.rect_of(rename_id()) is .None
+        assert app.intents.len() == 1
+        assert app.intents[0] is .Dispatch(raktar_view.ServerCommand {
+            environment_id: "local", body: .RenameThread { thread_id: "0", title: "New title" },
+        })
+        if blur { assert scene.focused() == thread_button(key_at("1")) }
+        assert scene.a11y.speak(thread_button(key_at())).contains("Repair gate")
+    }
+}
+
+test "blank and overlong titles warn while unchanged text closes silently" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    for text in [" Repair gate ", "   ", std.text.repeat("a", 1_001), std.text.repeat("a", 1_000)] {
+        start_rename(mut scene, mut app)
+        send(mut scene, mut app, .Commit { text: text.clone() })
+        press(mut scene, mut app, .Enter)
+        assert scene.rect_of(rename_id()) is .None
+    }
+    assert app.intents.len() == 3
+    assert app.intents[0] is .Notify(raktar_view.Notice { message, .. }) && message.contains("blank")
+    assert app.intents[1] is .Notify(raktar_view.Notice { message, .. }) && message.contains("long")
+    assert app.intents[2] is .Dispatch(raktar_view.ServerCommand { body: .RenameThread { title, .. }, .. }) &&
+        title.len() == 1_000
+}
+
+test "scope loss closes a rename and disabled actions cannot change a held row" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    start_rename(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "Changed" })
+    app.source.catalogs[0].environment.scopes = .None
+    refresh(mut scene, mut app)
+    assert scene.rect_of(rename_id()) is .None && scene.focused() == thread_button(key_at())
+    for connected in [true, false] {
+        if !connected {
+            app.source.catalogs[0].environment.scopes = .Some([raktar_view.STATE_OPERATE])
+            app.source.catalogs[0].environment.connection = .Failed
+            refresh(mut scene, mut app)
+        }
+        press(mut scene, mut app, .F { n: 2 })
+        assert scene.rect_of(rename_id()) is .None
+        open_menu(mut scene, mut app, key_at())
+        for key in ["rename", "delete"] {
+            let id = menu().child(key)
+            assert scene.a11y.speak(id).contains("dimmed")
+            send(mut scene, mut app, .Activate { id })
+        }
+        press(mut scene, mut app, .Escape)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at())
+    }
+    assert app.intents.is_empty()
+}
+
+test "shift f10 offers only rename and delete and routes changes to the remote server" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?, catalog("remote")?]
+    app.source.catalogs[1].threads[0].record.status = .Running
+    refresh(mut scene, mut app)
+    let other = key_at("0", "remote")
+    open_menu(mut scene, mut app, other)
+    assert scene.focused() == menu().child("rename")
+    assert scene.a11y.speak(scene.focused()).contains("Rename")
+    press(mut scene, mut app, .Down)
+    assert scene.focused() == menu().child("delete")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == menu().child("rename")
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == item(other).child("rename").child("field")
+    send(mut scene, mut app, .Commit { text: "Harbor notes" })
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 1
+    assert app.intents[0] is .Dispatch(raktar_view.ServerCommand {
+        environment_id: "remote", body: .RenameThread { thread_id: "0", title: "Harbor notes" },
+    })
+}
+
+test "a secondary press anchors the menu at the pointer and escape closes the menu first" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let r = bounds(scene, thread_button(key_at()))
+    let x = r.x + 12.0
+    let y = r.y + 16.0
+    let .Some(event) = app.side.context_event(scene, root(), x, y) else {
+        assert false
+        return
+    }
+    ui.dispatch_with(mut scene, mut app, .Side(move event), draw, update)
+    settle(mut scene, mut app)
+    let m = bounds(scene, menu())
+    assert m.x == x && m.y == y
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(menu()) is .None && scene.rect_of(panel()) is .Some(_)
+    assert app.intents.is_empty() && scene.focused() == thread_button(key_at())
+}
+
+test "delete confirmation traps focus warns about history and rechecks access" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example { palette: raktar_ui_base.dark() }
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    for accept in [false, true] {
+        open_menu(mut scene, mut app, key_at())
+        click(mut scene, mut app, menu().child("delete"))
+        let dialog = raktar_ui_base.dialog_panel(dialog_root())
+        assert scene.a11y.speak(dialog.child("header").child("title")).contains("Delete")
+        assert app.side.confirmation.detail.contains("Repair gate")
+        assert app.side.confirmation.detail.contains("history")
+        assert scene.focused() == dialog_buttons().child("cancel")
+        send(mut scene, mut app, .Activate { id: header() })
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == dialog_buttons().child("accept")
+        if accept {
+            app.source.catalogs[0].environment.scopes = .None
+            press(mut scene, mut app, .Enter)
+        } else { press(mut scene, mut app, .Escape) }
+        assert app.intents.is_empty() && scene.rect_of(dialog_root()) is .None
+        assert scene.focused() == thread_button(key_at())
+    }
+}
+
+test "delete dispatches once with or without confirmation and defers navigation until success" {
+    for confirm in [true, false] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.side.confirm_delete = confirm
+        app.source.catalogs = [catalog()?, catalog("remote", 3)?]
+        let other = key_at("0", "remote")
+        app.source.history = app.source.history.push(other.route())
+        refresh(mut scene, mut app)
+        open_menu(mut scene, mut app, other)
+        click(mut scene, mut app, menu().child("delete"))
+        if confirm {
+            assert app.intents.is_empty()
+            click(mut scene, mut app, dialog_buttons().child("accept"))
+        }
+        assert app.intents.len() == 1 && scene.rect_of(dialog_root()) is .None
+        assert app.intents[0] is .Dispatch(raktar_view.ServerCommand {
+            environment_id: "remote", body: .DeleteThread("0"),
+        })
+        app.source.catalogs[1].threads[2].latest_person_message = .Some(9)
+        assert app.source.deleted(other, "p") == .Some(.Navigate { route: key_at("2", "remote").route(), change: .Replace })
+        app.source.catalogs[1].threads.clear()
+        assert app.source.deleted(other, "p") == .Some(raktar_view.return_home())
+        app.source.history = app.source.history.push(key_at().route())
+        assert app.source.deleted(other, "p") is .None
+    }
+}

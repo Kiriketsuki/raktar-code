@@ -1,0 +1,100 @@
+namespace raktar_ui_sidebar
+
+test "only live removal of the current thread by another client replaces its route" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    let remote = key_at("0", "remote")
+    app.source.history = app.source.history.push(remote.route())
+    app.source.catalogs = [catalog()?, catalog("remote", 2)?]
+    refresh(mut scene, mut app)
+    assert scene.control(thread_button(remote)) is .Some(_)
+    assert app.source.remote_removal(remote, true) is .None
+    app.source.catalogs[1].threads[0].record.retired = true
+    refresh(mut scene, mut app)
+    assert scene.control(thread_button(remote)) is .None && app.source.remote_removal(remote, true) is .None
+    app.source.catalogs[1].threads[0].record.deleted_at = .Some(42)
+    app.source.catalogs[1].live = false
+    refresh(mut scene, mut app)
+    assert app.source.remote_removal(remote, true) is .None
+    app.source.catalogs[1].live = true
+    assert app.source.remote_removal(remote, false) is .None
+    assert app.source.remote_removal(remote, true) == .Some(raktar_view.return_home())
+    assert app.source.deleted(remote, "p") == .Some(.Navigate { route: key_at("1", "remote").route(), change: .Replace })
+    app.source.catalogs[1].environment.connection = .Off
+    assert app.source.remote_removal(remote, true) is .None
+    app.source.catalogs.clear()
+    assert app.source.remote_removal(remote, true) is .None
+    app.source.history = app.source.history.push(key_at().route())
+    assert app.source.remote_removal(remote, true) is .None && app.intents.is_empty()
+}
+
+test "a rejected rename or delete leaves the title and supplies a copyable error reason" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].threads[0].record.status = .Running
+    refresh(mut scene, mut app)
+    start_rename(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "Another title" })
+    press(mut scene, mut app, .Enter)
+    open_menu(mut scene, mut app, key_at())
+    click(mut scene, mut app, menu().child("delete"))
+    click(mut scene, mut app, dialog_buttons().child("accept"))
+    assert app.intents.len() == 2
+    for operation in [SidebarFailure.Rename, .Delete, .Navigation] {
+        let result = operation.notice("Connection lost.")
+        assert result is .Notify(raktar_view.Notice { message, copy: .Reason("Connection lost."), .. }) &&
+            message.contains("Connection lost.")
+    }
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(thread_button(key_at())).contains("Repair gate")
+    assert has_text(scene, badge_id(key_at()), "Working")
+}
+
+test "an old menu event cannot delete a row after the menu closes" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.side.confirm_delete = false
+    app.source.catalogs = [catalog("local", 2)?]
+    refresh(mut scene, mut app)
+    open_menu(mut scene, mut app, key_at())
+    ui.dispatch_with(mut scene, mut app, .Side(.Delete(key_at("1"))), draw, update)
+    settle(mut scene, mut app)
+    assert app.intents.is_empty() && scene.rect_of(menu()) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    ui.dispatch_with(mut scene, mut app, .Side(.Delete(key_at())), draw, update)
+    settle(mut scene, mut app)
+    assert app.intents.is_empty() && scene.control(thread_button(key_at())) is .Some(_)
+}
+
+test "the main bar keeps the open project and thread when its environment switches off" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.history = app.source.history.push(key_at().route())
+    let bar = root().child("body").child("layout").child("work").child("bar")
+    for off in [false, true] {
+        if off { app.source.catalogs[0].environment.connection = .Off }
+        refresh(mut scene, mut app)
+        assert has_text(scene, bar.child("project"), "Harbor")
+        assert has_text(scene, bar.child("separator"), "/")
+        assert has_text(scene, bar.child("title"), "Repair gate")
+        assert bounds(scene, bar.child("tile")).x >= bounds(scene, panel()).right()
+        assert bounds(scene, bar.child("project")).right() <= bounds(scene, bar.child("separator")).x
+        assert bounds(scene, bar.child("separator")).right() <= bounds(scene, bar.child("title")).x
+        if off { assert scene.rect_of(thread_button(key_at())) is .None }
+    }
+    app.source.catalogs[0].environment.connection = .Connected
+    app.source.drafts = [draft("fresh", "")]
+    app.source.history = app.source.history.push(.Draft("fresh"))
+    app.side.draft_title = "Notes"
+    send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    refresh(mut scene, mut app)
+    assert has_text(scene, bar.child("title"), "Notes")
+    assert bounds(scene, bar.child("tile")).x >= bounds(scene, toggle_id()).right()
+    assert bounds(scene, bar.child("title")).right() <= 400.0
+}

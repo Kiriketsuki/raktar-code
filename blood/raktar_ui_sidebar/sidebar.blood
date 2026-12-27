@@ -1,0 +1,142 @@
+namespace raktar_ui_sidebar
+
+pub enum SidebarEvent {
+    Toggle(u64),
+    Dismiss,
+    NewThread,
+    Settings,
+    Open(raktar_view.ComposerKey),
+    Discard(raktar_view.ComposerKey),
+    Undo,
+    Notice(raktar_ui_base.NoticeEvent),
+    Scroll(raktar_ui_base.ScrollRequest),
+    Menu { key: raktar_view.ThreadKey, point: Option<(f32, f32)> = .None },
+    CloseMenu,
+    Focus(ui.Id),
+    Rename(raktar_view.ThreadKey),
+    Edit { key: raktar_view.ThreadKey, event: raktar_ui_base.RenameEvent },
+    Delete(raktar_view.ThreadKey),
+    Dialog(raktar_ui_base.DialogEvent),
+}
+
+priv struct RowMenu {
+    key: raktar_view.ThreadKey,
+    x: f32,
+    y: f32,
+    enabled: bool,
+}
+
+priv struct RowFocus {
+    key: str = "",
+    index: u64 = 0,
+    rect: ui.Rect = ui.Rect.zero(),
+}
+
+pub struct SidebarBindings {
+    pub toggle: Vec<str> = [],
+    pub create: Vec<str> = [],
+}
+
+pub struct Sidebar {
+    pub frame: raktar_view.SidebarState = raktar_view.SidebarState {},
+    pub available: bool = true,
+    pub confirm_delete: bool = true,
+    pub bindings: Option<SidebarBindings> = .None,
+    pub shortcuts: raktar_view.ShortcutContext = raktar_view.ShortcutContext { platform: .Windows },
+    pub draft_title: str = "New thread",
+    priv route: raktar_view.Route = .Home,
+    priv project: str = "",
+    priv title: str = "",
+    priv threads: Vec<raktar_view.ThreadRow> = [],
+    priv drafts: Vec<raktar_view.DraftRow> = [],
+    priv snapshot: Option<raktar_view.DraftSnapshot> = .None,
+    priv empty: str = "No projects yet",
+    priv can_create: bool = false,
+    priv rename: Option<raktar_view.RenameField> = .None,
+    priv editor: raktar_ui_base.RenameEditor = raktar_ui_base.RenameEditor { field: ui.TextField {}, active: false },
+    priv menu: Option<RowMenu> = .None,
+    priv deleting: Option<raktar_view.ThreadKey> = .None,
+    priv modals: raktar_ui_base.ModalStack = raktar_ui_base.ModalStack.new(),
+    priv confirmation: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Delete thread?", accept: "Delete", danger: true },
+    priv undo: raktar_view.DiscardUndoBuffer = raktar_view.DiscardUndoBuffer {},
+    priv banner: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    priv banner_style: raktar_ui_base.NoticeStyle = raktar_ui_base.NoticeStyle { id: "discarded", tone: .Info },
+    priv notice: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv request: Option<raktar_ui_base.ScrollRequest> = .None,
+    priv anchor: RowFocus = RowFocus {},
+    priv focused: ui.Id = ui.Id.none(),
+    priv pending: ui.Id = ui.Id.none(),
+    priv hint: raktar_ui_base.HintState = raktar_ui_base.HintState {},
+    priv hint_rect: ui.Rect = ui.Rect.zero(),
+}
+
+pub fn Sidebar.new() -> Sidebar { Sidebar {} }
+
+priv fn title_of(side: Sidebar, key: raktar_view.ThreadKey) -> Option<str> {
+    for row in side.threads {
+        if row.key == key { return .Some(row.title.clone()) }
+    }
+    .None
+}
+
+// The open view can outlive its sidebar row while the environment is switched off.
+priv fn update_bar(mut side: Sidebar, source: SidebarSource) {
+    side.project = ""
+    side.title = ""
+    let .Some(current) = current_project(source) else { return }
+    for catalog in source.catalogs {
+        if catalog.environment.environment_id != current.environment_id { continue }
+        side.project = catalog.project_title(current.project_id)
+        let .Some(key) = open_thread(side.route) else { return }
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id && row.available() {
+                side.title = row.record.title.clone()
+                return
+            }
+        }
+    }
+}
+
+priv fn reconcile_actions(mut side: Sidebar, source: SidebarSource) {
+    if side.rename is .Some(field) && (!side.available || !may_edit(source, field.key)) {
+        side.rename = .None
+        side.editor.active = false
+    }
+    if side.menu is .Some(menu) {
+        let key = menu.key.clone()
+        if !side.available || title_of(side, key) is .None { side.menu = .None }
+        else {
+            side.menu = .Some(RowMenu { key: key.clone(), x: menu.x, y: menu.y, enabled: may_edit(source, key) })
+        }
+    }
+    if side.deleting is .Some(key) && (!side.available || !may_edit(source, key)) {
+        side.confirmation.valid = false
+    }
+}
+
+pub fn Sidebar.refresh(mut side: Sidebar, source: SidebarSource) {
+    let projects = raktar_view.project_entries(source.catalogs)
+    let drafts = visible_drafts(source, projects)
+    side.route = source.history.current()
+    side.snapshot = opening_text(side.snapshot, side.route, drafts)
+    side.drafts = raktar_view.draft_rows(drafts, projects, side.snapshot)
+    side.threads = raktar_view.thread_rows(source.catalogs, open_thread(side.route), source.texts, source.now)
+    update_bar(mut side, source)
+    side.can_create = !projects.is_empty()
+    side.empty = raktar_view.sidebar_empty(side.threads, projects)
+    side.undo = retained(side.undo, source)
+    side.banner = undo_notice(side)
+    reconcile_actions(mut side, source)
+}
+
+priv fn layout_id(root: ui.Id) -> ui.Id { root.child("body").child("layout") }
+priv fn panel_id(root: ui.Id) -> ui.Id { layout_id(root).child("panel") }
+priv fn list_id(root: ui.Id) -> ui.Id { panel_id(root).child("list") }
+priv fn rows_id(root: ui.Id) -> ui.Id { list_id(root).child("viewport").child("content") }
+priv fn open_id(root: ui.Id, key: raktar_view.ThreadKey) -> ui.Id { rows_id(root).child(thread_key(key)).child("open") }
+priv fn toggle_target(root: ui.Id) -> ui.Id { layout_id(root).child("toggle").child("button").child("action") }
+priv fn create_target(root: ui.Id) -> ui.Id { panel_id(root).child("header").child("new") }
+priv fn settings_target(root: ui.Id) -> ui.Id { panel_id(root).child("footer").child("settings") }
+priv fn discard_target(row: ui.Id) -> ui.Id { row.child("tools").child("discard").child("action") }
+priv fn menu_target(root: ui.Id, key: str) -> ui.Id { root.child("menu").child("actions").child(key) }

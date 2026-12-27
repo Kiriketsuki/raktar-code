@@ -1,0 +1,68 @@
+namespace raktar_ui_sidebar
+
+priv fn check_cut(scene: ui.Scene<Message>, id: ui.Id, full: str, cluster: str) {
+    let decl = scene.slab.v.decl
+    let .Some(slot) = decl.find(id) else {
+        assert false
+        return
+    }
+    let index = slot.to_u64()
+    let len = decl.text_len[index].to_u64()
+    let start = decl.text_at[index].to_u64()
+    let suffix = "…"
+    assert len > suffix.len() && len < full.len()
+    let cut = len - suffix.len()
+    assert cut % cluster.len() == 0
+    for i in 0..cut { assert decl.bytes[start + i] == full.byte(i) }
+    for i in 0..suffix.len() { assert decl.bytes[start + cut + i] == suffix.byte(i) }
+}
+
+test "long labels end on grapheme boundaries without covering the draft controls" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    let cluster = "é"
+    let full = std.text.repeat(cluster, 250)
+    let data = catalog()?
+    data.projects[0].title = full.clone()
+    data.threads[0].record.title = full.clone()
+    data.environment.display_name = full.clone()
+    app.source.catalogs = [data]
+    app.source.drafts = [draft("active", full)]
+    app.source.texts = [raktar_view.ThreadText { key: key_at(), text: "Pending" }]
+    refresh(mut scene, mut app)
+    let thread = item(key_at())
+    let lines = thread.child("lines")
+    send(mut scene, mut app, .Focus { id: thread.child("open") })
+    check_cut(scene, lines.child("top").child("project"), full, cluster)
+    check_cut(scene, lines.child("title"), full, cluster)
+    check_cut(scene, lines.child("machine").child("name"), full, cluster)
+    assert bounds(scene, lines.child("machine").child("draft")).right() <= bounds(scene, discard_button(thread)).x
+    let draft_row = draft_item("active")
+    send(mut scene, mut app, .Focus { id: draft_row.child("open") })
+    check_cut(scene, draft_row.child("lines").child("title"), full, cluster)
+    assert bounds(scene, draft_row.child("lines").child("title")).right() <= bounds(scene, discard_button(draft_row)).x
+    start_rename(mut scene, mut app)
+    assert app.side.editor.field.selected() == full
+}
+
+test "the top bar fits the project beside the thread title and reserves room for the toggle" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.history = app.source.history.push(key_at().route())
+    refresh(mut scene, mut app)
+    let bar = root().child("body").child("layout").child("work").child("bar")
+    assert bounds(scene, bar.child("project")).w < 120.0
+    let full = std.text.repeat("w", 300)
+    app.source.catalogs[0].projects[0].title = full.clone()
+    app.source.catalogs[0].threads[0].record.title = full.clone()
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    check_cut(scene, bar.child("project"), full, "w")
+    check_cut(scene, bar.child("title"), full, "w")
+    assert bounds(scene, bar.child("tile")).x >= bounds(scene, toggle_id()).right()
+    assert bounds(scene, bar.child("title")).right() <= 400.0
+    assert bounds(scene, bar.child("separator")).right() < bounds(scene, bar.child("title")).x
+}

@@ -1,0 +1,171 @@
+namespace raktar_ui_sidebar
+
+priv fn one(intent: Option<raktar_view.ViewIntent>) -> Vec<raktar_view.ViewIntent> {
+    if intent is .Some(value) { return [value.clone()] }
+    []
+}
+
+priv fn warning(id: str, message: str) -> raktar_view.ViewIntent {
+    .Notify(raktar_view.Notice { id: id.clone(), message: message.clone() })
+}
+
+priv fn toggle_frame(mut side: Sidebar, root: ui.Id, width: u64) -> Vec<raktar_view.ViewIntent> {
+    if !side.available { return [] }
+    side.frame = side.frame.toggle(width, side.available)
+    if width < raktar_view.SIDEBAR_INLINE_MIN_WIDTH {
+        side.pending = if side.frame.overlay_open {
+            if side.can_create { create_target(root) } else { settings_target(root) }
+        } else { toggle_target(root) }
+        return []
+    }
+    if !side.frame.inline_open { side.pending = toggle_target(root) }
+    [.Persist(.SidebarOpen(side.frame.inline_open))]
+}
+
+priv fn navigate(mut side: Sidebar, intent: Option<raktar_view.ViewIntent>) -> Vec<raktar_view.ViewIntent> {
+    if intent is .None { return [] }
+    side.frame = side.frame.close_overlay()
+    one(intent)
+}
+
+priv fn open_row(side: Sidebar, source: SidebarSource, key: raktar_view.ComposerKey) -> Option<raktar_view.ViewIntent> {
+    match key {
+        .Thread(thread) => {
+            if active_machine(source, thread) is .None { return .None }
+            .Some(.Navigate { route: thread.route(), change: .Push })
+        },
+        .Draft(id) => {
+            for row in side.drafts {
+                if row.draft_id == id && saved_draft(source, id) is .Some(_) {
+                    return .Some(.Navigate { route: .Draft(id.clone()), change: .Push })
+                }
+            }
+            .None
+        },
+    }
+}
+
+priv fn start_edit(mut side: Sidebar, source: SidebarSource, root: ui.Id, key: raktar_view.ThreadKey) {
+    side.menu = .None
+    let .Some(machine) = active_machine(source, key) else { return }
+    let .Some(title) = title_of(side, key) else { return }
+    let .Editing(field) = raktar_view.RenameState.begin(key, title, machine) else { return }
+    side.editor = raktar_ui_base.RenameEditor.begin(field.text)
+    side.rename = .Some(field.clone())
+    side.pending = rows_id(root).child(thread_key(key)).child("rename").child("field")
+}
+
+priv fn edit_title(mut side: Sidebar, source: SidebarSource, root: ui.Id, key: raktar_view.ThreadKey,
+    move event: raktar_ui_base.RenameEvent) -> Vec<raktar_view.ViewIntent> {
+    let .Some(field) = side.rename.clone() else { return [] }
+    if field.key != key { return [] }
+    let blur = event is .Blur
+    let result = side.editor.apply(move event)
+    if result is .Pending { return [] }
+    side.rename = .None
+    if !blur { side.pending = open_id(root, key) }
+    let .Submit(text) = result else { return [] }
+    let .Some(machine) = active_machine(source, key) else { return [] }
+    match field.commit(text, machine) {
+        .Blank => [warning("rename-blank", "The thread title cannot be blank.")],
+        .TooLong => [warning("rename-limit", "The thread title is too long.")],
+        .Send(command) => one(command.intent(machine)),
+        .Closed | .Editing(_) => [],
+    }
+}
+
+priv fn request_delete<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
+    key: raktar_view.ThreadKey, confirm: bool) -> Vec<raktar_view.ViewIntent> {
+    side.menu = .None
+    let .Some(machine) = active_machine(source, key) else { return [] }
+    let .Some(title) = title_of(side, key) else { return [] }
+    match raktar_view.delete_thread(key, title, machine, confirm) {
+        .Confirm { .. } => {
+            let dialog = root.child("confirm")
+            side.confirmation.valid = true
+            side.confirmation.detail = "This will clear the conversation history of “$title”."
+            let initial = side.confirmation.initial_focus(dialog)
+            if side.modals.open(mut cmds, dialog, open_id(root, key), initial) {
+                side.deleting = .Some(key.clone())
+            }
+            []
+        },
+        .Send(command) => {
+            side.pending = open_id(root, key)
+            one(command.intent(machine))
+        },
+        .Closed => [],
+    }
+}
+
+priv fn confirm_action<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
+    move event: raktar_ui_base.DialogEvent) -> Vec<raktar_view.ViewIntent> {
+    let .Some(key) = side.deleting.clone() else { return [] }
+    let dialog = root.child("confirm")
+    let outcome = side.confirmation.handle(mut cmds, dialog, move event)
+    if outcome is .Pending || !side.modals.close(mut cmds, dialog, side.pending) { return [] }
+    side.pending = ui.Id.none()
+    side.deleting = .None
+    if outcome is .Dismiss { return [] }
+    request_delete(mut side, source, root, mut cmds, key, false)
+}
+
+priv fn show_menu(mut side: Sidebar, source: SidebarSource, root: ui.Id,
+    key: raktar_view.ThreadKey, point: Option<(f32, f32)>) {
+    let .Some(machine) = active_machine(source, key) else { return }
+    if point is .None && side.focused != open_id(root, key) { return }
+    let (x, y) = point ?? (side.anchor.rect.x, side.anchor.rect.bottom())
+    side.menu = .Some(RowMenu { key: key.clone(), x, y, enabled: machine.can_operate() })
+    if machine.can_operate() { side.pending = menu_target(root, "rename") }
+}
+
+priv fn menu_allows(menu: RowMenu, event: SidebarEvent) -> bool {
+    match event {
+        .CloseMenu | .Focus(_) => true,
+        .Rename(key) | .Delete(key) => menu.enabled && key == menu.key,
+        _ => false,
+    }
+}
+
+pub fn Sidebar.handle<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
+    move action: SidebarEvent) -> Vec<raktar_view.ViewIntent> {
+    if side.deleting is .Some(_) && !(action is .Dialog(_)) { return [] }
+    if side.menu is .Some(menu) && !menu_allows(menu, action) { return [] }
+    if side.menu is .None && (action is .Delete(_) || action is .Focus(_)) { return [] }
+    if !side.available && !(action is .Dialog(_)) { return [] }
+    match move action {
+        .Toggle(width) => return toggle_frame(mut side, root, width),
+        .Dismiss => {
+            side.frame = side.frame.close_overlay()
+            side.pending = toggle_target(root)
+        },
+        .NewThread => return navigate(mut side, next_draft(source)),
+        .Settings => return navigate(mut side, .Some(.OpenSettings { page: .Basic })),
+        .Open(key) => {
+            let intent = open_row(side, source, key)
+            return navigate(mut side, intent)
+        },
+        .Discard(key) => return discard_text(mut side, source, key),
+        .Undo => return restore_text(mut side, source),
+        .Notice(ev) => {
+            return one(side.notice.handle(side.banner, move ev))
+        },
+        .Scroll(request) => { side.request = .Some(request) },
+        .Menu { key, point } => show_menu(mut side, source, root, key, point),
+        .CloseMenu => {
+            if side.menu is .Some(menu) { side.pending = open_id(root, menu.key) }
+            side.menu = .None
+        },
+        .Focus(id) => {
+            if id == menu_target(root, "rename") || id == menu_target(root, "delete") { cmds.focus(id) }
+        },
+        .Rename(key) => start_edit(mut side, source, root, key),
+        .Edit { key, event } => return edit_title(mut side, source, root, key, move event),
+        .Delete(key) => {
+            let confirm = side.confirm_delete
+            return request_delete(mut side, source, root, mut cmds, key, confirm)
+        },
+        .Dialog(ev) => return confirm_action(mut side, source, root, mut cmds, move ev),
+    }
+    []
+}

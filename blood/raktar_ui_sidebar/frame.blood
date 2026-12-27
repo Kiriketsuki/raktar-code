@@ -1,0 +1,184 @@
+namespace raktar_ui_sidebar
+
+priv const BAR_HEIGHT: f32 = 48.0
+priv const TOGGLE_SPACE: f32 = 40.0
+priv const MENU_WIDTH: f32 = 156.0
+priv const MENU_HEIGHT: f32 = 84.0
+priv const LIST_MINIMUM: f32 = 80.0
+priv const SHADE: f32 = 0.42
+
+priv fn sidebar_keys<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, width: u64,
+    send: fn(SidebarEvent) -> Msg) {
+    let context = side.shortcuts
+    if !side.available || context.popup || context.composing || context.repeat { return }
+    let keys = active_bindings(side)
+    for key in keys.toggle {
+        let .Some(chord) = raktar_ui_base.native_shortcut(key, context.platform) else { continue }
+        v.key(chord.key, chord.mods, send(.Toggle(width)))
+    }
+    if side.can_create {
+        for key in keys.create {
+            let .Some(chord) = raktar_ui_base.native_shortcut(key, context.platform) else { continue }
+            v.key(chord.key, chord.mods, send(.NewThread))
+        }
+    }
+    if !context.settings && side.frame.overlay_open && width < raktar_view.SIDEBAR_INLINE_MIN_WIDTH {
+        v.key(.Escape, ui.Mods {}, send(.Dismiss))
+    }
+}
+
+priv fn toggle_button<Msg: std.Storable>(mut v: ui.View<Msg>, open: bool, width: u64, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg) {
+    let label = if open { "Hide sidebar" } else { "Show sidebar" }
+    let pad = ui.Insets.all(raktar_ui_base.SPACE_MEDIUM)
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("toggle", ui.Box { style, pad, w: .Fixed(BAR_HEIGHT), h: .Fixed(BAR_HEIGHT) }) { mut v =>
+        raktar_ui_base.icon_button(mut v, "button", label, if open { "‹" } else { "›" }, p, send(.Toggle(width)))
+    }
+}
+
+priv fn top_bar<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, p: raktar_ui_base.Palette, offset: f32) {
+    let pad = ui.Insets.all(raktar_ui_base.SPACE_MEDIUM)
+    if offset == 0.0 { pad.left += TOGGLE_SPACE }
+    let content = ui.nonneg_f32(v.width() - offset - pad.left - pad.right)
+    let box = ui.Box { h: .Fixed(BAR_HEIGHT), gap: raktar_ui_base.SPACE_MEDIUM, align: .Center, pad }
+    v.row("bar", box) { mut v =>
+        let title = if side.route is .Draft(_) { side.draft_title.clone() } else { side.title.clone() }
+        let room = content
+        if !side.project.is_empty() {
+            raktar_ui_base.letter_tile(mut v, "tile", side.project, p)
+            room -= raktar_ui_base.TILE_SIZE + box.gap
+            let font = raktar_ui_base.font(.Body)
+            if !title.is_empty() { room -= v.measure_text("/", font) + 2.0 * box.gap }
+            let limit = if title.is_empty() { room } else { room * PROJECT_SHARE }
+            let width = ui.nonneg_f32(std.f32.min(limit, v.measure_text(side.project, font)))
+            line(mut v, "project", side.project, .Body, p.muted, width, .Fixed(width))
+            room -= width
+            if !title.is_empty() {
+                let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(p.muted)), font })
+                v.text_box("separator", "/", .Hug, .Hug, style)
+                v.decorative()
+            }
+        }
+        if !title.is_empty() { line(mut v, "title", title, .Heading, p.text, room) }
+    }
+}
+
+priv fn undo_banner<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, width: f32, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg) {
+    if side.banner.notices.is_empty() { return }
+    let available = ui.nonneg_f32(v.height() - BAR_HEIGHT - BAR_HEIGHT - LIST_MINIMUM)
+    raktar_ui_base.notice_banner(mut v, side.banner.notices[0], side.banner_style, side.notice, p, width, available,
+        |move event| send(.Notice(move event)))
+}
+
+priv fn panel_view<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, width: f32, overlay: bool, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)), clip_children: true })
+    v.col("panel", ui.Box { w: .Fixed(width), h: .Fill, style }) { mut v =>
+        let pad = ui.Insets.all(raktar_ui_base.SPACE_MEDIUM)
+        let bar = ui.Box { h: .Fixed(BAR_HEIGHT), gap: raktar_ui_base.SPACE_MEDIUM, align: .Center, pad }
+        v.row("header", bar) { mut v =>
+            if !overlay { v.spacer("space", .Fixed(TOGGLE_SPACE - raktar_ui_base.SPACE_MEDIUM), .Hug) }
+            let action = raktar_ui_base.Button { kind: .Primary, fill: true, disabled: !side.can_create }
+            raktar_ui_base.button(mut v, "new", "New thread", p, send(.NewThread), action)
+        }
+        thread_list(mut v, side, width, p, send)
+        undo_banner(mut v, side, width, p, send)
+        v.row("footer", bar) { mut v =>
+            let subtle = raktar_ui_base.Button { kind: .Subtle }
+            raktar_ui_base.button(mut v, "settings", "Settings", p, send(.Settings), subtle)
+            if !side.undo.entries.is_empty() {
+                v.spacer("space", .Fill, .Hug)
+                raktar_ui_base.button(mut v, "undo", "Undo", p, send(.Undo))
+            }
+        }
+    }
+}
+
+priv fn dismiss_area<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, shade: f32, move event: Msg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, shade)) })
+    v.rect(key, ui.Box { h: .Fill, style })
+    v.on_click(move event)
+    v.decorative()
+}
+
+priv fn layout<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg, main: |mut ui.View<Msg>| -> ()) {
+    let width = v.width().to_u64()
+    let mode = side.frame.layout(width, side.available)
+    let overlay = mode is .Overlay { open: true, .. }
+    let offset = if mode is .Inline { open: true, width: size } { size.to_f32() } else { 0.0 }
+    let control = side.frame.show_control(width, side.available)
+    v.stack("layout", ui.Box.fill()) { mut v =>
+        sidebar_keys(mut v, side, width, send)
+        if control { toggle_button(mut v, offset > 0.0, width, p, send) }
+        v.col("work", ui.Box { h: .Fill, pad: ui.Insets { left: offset } }) { mut v =>
+            if overlay { v.describe(ui.DISABLED, "") }
+            if side.available { top_bar(mut v, side, p, offset) }
+            main(mut v)
+        }
+        if mode is .Overlay { open: true, width: size } {
+            // A press on unused panel space must not reach the dismiss target.
+            let edge = ui.Insets { left: size.to_f32() }
+            v.col("outside", ui.Box { h: .Fill, pad: edge }) { mut v =>
+                dismiss_area(mut v, "shade", SHADE, send(.Dismiss))
+                v.on_input(|move event| {
+                    if event.kind is .Down { .. } { return .Send(send(.Dismiss)) }
+                    .Pass
+                })
+            }
+        }
+        if mode is .Overlay { open: true, width: size } | .Inline { open: true, width: size } {
+            panel_view(mut v, side, size.to_f32(), overlay, p, send)
+        }
+    }
+}
+
+priv fn menu_keys<Msg: std.Storable>(mut v: ui.View<Msg>, other: ui.Id, send: fn(SidebarEvent) -> Msg) {
+    raktar_ui_base.tab_links(mut v, raktar_ui_base.TabLinks { before: other, after: other }, |id| send(.Focus(id)))
+    for key in [ui.KeyIn.Up, .Down] { v.on_key(key, ui.Mods {}, send(.Focus(other))) }
+}
+
+priv fn context_menu<Msg: std.Storable>(mut v: ui.View<Msg>, menu: RowMenu, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg) {
+    let left = std.f32.clamp(menu.x, 0.0, ui.nonneg_f32(v.width() - MENU_WIDTH))
+    let top = std.f32.clamp(menu.y, 0.0, ui.nonneg_f32(v.height() - MENU_HEIGHT))
+    let box = ui.Box {
+        style: v.style(ui.Style { overlay: true, blocks_input: false }), h: .Fill, pad: ui.Insets { left, top },
+    }
+    dismiss_area(mut v, "curtain", 0.0, send(.CloseMenu))
+    v.col("menu", box) { mut v =>
+        v.key(.Escape, ui.Mods {}, send(.CloseMenu))
+        let style = v.style(ui.Style {
+            bg: .Some(raktar_ui_base.color(p.raised)), border: .Some(raktar_ui_base.color(p.border)),
+            border_w: 1.0, radius: raktar_ui_base.RADIUS_PANEL, pad: ui.Insets.all(raktar_ui_base.SPACE_MEDIUM),
+        })
+        v.col("actions", ui.Box { style, w: .Fixed(MENU_WIDTH), gap: raktar_ui_base.SPACE_SMALL }) { mut v =>
+            let root = v.scope_id()
+            let button = raktar_ui_base.Button { kind: .Subtle, disabled: !menu.enabled, fill: true }
+            raktar_ui_base.button(mut v, "rename", "Rename", p, send(.Rename(menu.key.clone())), button)
+            menu_keys(mut v, root.child("delete"), send)
+            let danger = raktar_ui_base.Button { kind: .Danger, ..button }
+            raktar_ui_base.button(mut v, "delete", "Delete", p, send(.Delete(menu.key.clone())), danger)
+            menu_keys(mut v, root.child("rename"), send)
+        }
+    }
+}
+
+pub fn sidebar<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, side: Sidebar, p: raktar_ui_base.Palette,
+    send: fn(SidebarEvent) -> Msg, main: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box.fill()) { mut v =>
+        let root = v.scope_id()
+        let confirming = side.modals.active(root.child("confirm"))
+        let blocked = confirming || side.menu is .Some(_)
+        raktar_ui_base.modal_background(mut v, "body", blocked, |mut v| {
+            layout(mut v, side, p, send, main)
+        })
+        if !blocked { draw_hint(mut v, side, root, p) }
+        if side.menu is .Some(menu) { context_menu(mut v, menu, p, send) }
+        if confirming {
+            raktar_ui_base.dialog(mut v, "confirm", side.confirmation, p, |move event| send(.Dialog(move event)))
+        }
+    }
+}

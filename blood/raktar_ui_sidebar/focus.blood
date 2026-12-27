@@ -1,0 +1,139 @@
+namespace raktar_ui_sidebar
+
+priv fn row_names(side: Sidebar) -> Vec<str> {
+    let names: Vec<str> = []
+    for draft in side.drafts { names.push(draft_key(draft.draft_id)) }
+    for row in side.threads { names.push(thread_key(row.key)) }
+    names
+}
+
+priv fn in_row(row: ui.Id, id: ui.Id) -> bool {
+    id == row.child("open") || id == discard_target(row) || id == row.child("rename").child("field")
+}
+
+priv fn remember_row<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) {
+    let focused = scene.focused()
+    if focused.is_none() || side.menu is .Some(_) || side.deleting is .Some(_) { return }
+    let names = row_names(side)
+    for i in 0..names.len() {
+        let row = rows_id(root).child(names[i])
+        if !in_row(row, focused) { continue }
+        let rect = scene.rect_of(row).unwrap_or(ui.Rect.zero())
+        side.anchor = RowFocus { key: names[i].clone(), index: i, rect }
+        return
+    }
+    side.anchor = RowFocus {}
+}
+
+// Preserve positions in the whole list. Only enabled rows in the viewport can receive focus.
+priv fn replacement<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> ui.Id {
+    let parent = rows_id(root)
+    let controls: Vec<raktar_view.FocusControl> = []
+    for key in row_names(side) {
+        let id = parent.child(key).child("open")
+        let viewport = side.metrics.viewport
+        let enabled = scene.control(id) is .Some(_) || (side.deleting is .Some(_) &&
+            scene.rect_of(id) is .Some(rect) && rect.bottom() > viewport.y && rect.y < viewport.bottom())
+        controls.push(raktar_view.FocusControl { id: key.clone(), enabled })
+    }
+    let nearest = raktar_ui_base.nearest_focus(parent, controls, side.anchor.key, side.anchor.index, .Main)
+    if !nearest.is_none() { return nearest.child("open") }
+    if side.can_create { return create_target(root) }
+    settings_target(root)
+}
+
+priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let previous = side.focused
+    side.focused = scene.focused()
+    if side.menu is .None && side.deleting is .None && side.pending.is_none() {
+        remember_row(mut side, scene, root)
+        if side.focused.is_none() && !previous.is_none() {
+            let footer = panel_id(root).child("footer")
+            if previous == footer.child("undo") || previous == create_target(root) {
+                side.pending = settings_target(root)
+            } else if previous == list_id(root).child("track").child("thumb") {
+                side.pending = replacement(side, scene, root)
+            }
+        }
+    }
+    previous != side.focused
+}
+
+pub fn Sidebar.sync_scroll<Msg>(mut side: Sidebar, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let width = scene.rect_of(root).unwrap_or(ui.Rect.zero()).w
+    if !side.available || width >= raktar_view.SIDEBAR_INLINE_MIN_WIDTH.to_f32() {
+        side.frame = side.frame.close_overlay()
+    }
+    let hidden_action = scene.rect_of(panel_id(root)) is .None && (side.menu is .Some(_) || side.rename is .Some(_))
+    if hidden_action {
+        side.menu = .None
+        side.rename = .None
+        side.editor.active = false
+        side.pending = toggle_target(root)
+    }
+    let was = side.metrics
+    side.metrics = raktar_ui_base.measure_scroll(scene, list_id(root))
+    let focus_change = changed_focus(mut side, scene, root)
+    let hint_change = side.advance_hints(scene, 0)
+    let notice_change = side.notice.sync_scroll(mut scene, panel_id(root), side.banner)
+    let dialog = root.child("confirm")
+    let dialog_change = side.modals.active(dialog) && side.confirmation.sync_scroll(mut scene, dialog)
+    if !hidden_action && was == side.metrics && !focus_change && !hint_change && !dialog_change && !notice_change { return false }
+    scene.invalidate()
+    true
+}
+
+priv fn focus_if_live<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Input> {
+    if id.is_none() || id == scene.focused() || scene.control(id) is .None { return .None }
+    .Some(.Focus { id })
+}
+
+pub fn Sidebar.next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let dialog = root.child("confirm")
+    if side.modals.active(dialog) {
+        if !side.confirmation.valid {
+            side.pending = if scene.rect_of(panel_id(root)) is .None { toggle_target(root) }
+                else { replacement(side, scene, root) }
+            return .Some(.Key { key: .Escape })
+        }
+        return side.confirmation.focus_input(scene, dialog)
+    }
+    if side.request is .Some(request) {
+        side.request = .None
+        if request.area == list_id(root) && request.input(scene) is .Some(input) { return .Some(input) }
+    }
+    if side.notice.scroll_input(scene) is .Some(input) { return .Some(input) }
+    let target = side.pending
+    side.pending = ui.Id.none()
+    if focus_if_live(scene, target) is .Some(input) { return .Some(input) }
+    if side.menu is .Some(_) || side.anchor.key.is_empty() { return .None }
+    if scene.rect_of(panel_id(root)) is .None {
+        side.anchor = RowFocus {}
+        return focus_if_live(scene, toggle_target(root))
+    }
+    if scene.control(scene.focused()) is .Some(_) { return .None }
+    let next = replacement(side, scene, root)
+    focus_if_live(scene, next)
+}
+
+// The pinned desktop key enum has no Menu key. The shell forwards that press to this entry point.
+pub fn Sidebar.menu_key<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<SidebarEvent> {
+    if side.shortcuts.platform is .Mac || side.deleting is .Some(_) || side.menu is .Some(_) { return .None }
+    for row in side.threads {
+        let id = open_id(root, row.key)
+        if scene.focused() == id && scene.control(id) is .Some(_) { return .Some(.Menu { key: row.key.clone() }) }
+    }
+    .None
+}
+
+pub fn Sidebar.context_event<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id,
+    x: f32, y: f32) -> Option<SidebarEvent> {
+    if side.deleting is .Some(_) || side.menu is .Some(_) || !side.metrics.viewport.contains(x, y) { return .None }
+    for row in side.threads {
+        let id = open_id(root, row.key)
+        if scene.rect_of(id) is .Some(rect) && rect.contains(x, y) && scene.control(id) is .Some(_) {
+            return .Some(.Menu { key: row.key.clone(), point: .Some((x, y)) })
+        }
+    }
+    .None
+}

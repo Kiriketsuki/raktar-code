@@ -1,0 +1,44 @@
+namespace raktar_provider
+
+priv const UPDATE_LIMIT: u64 = 32
+
+priv struct EarlyUpdate {
+    id: str,
+    mode: Option<str> = .None,
+    options: Vec<raktar_provider_acp.ConfigOption> = [],
+}
+
+priv struct Early { updates: Vec<EarlyUpdate> = [] }
+
+priv fn Early.keep(mut early: Early, move incoming: EarlyUpdate) {
+    let previous = std.mem.take(mut early.updates)
+    let mode = incoming.mode.is_some()
+    let evict = previous.len() == UPDATE_LIMIT &&
+        !previous.any({ old => old.id == incoming.id && old.mode.is_some() == mode })
+    for old in move previous {
+        if evict {
+            evict = false
+            continue
+        }
+        if old.id != incoming.id || old.mode.is_some() != mode { early.updates.push(move old) }
+    }
+    early.updates.push(move incoming)
+}
+
+priv fn early_options(mut early: Early, id: str, move options: Vec<raktar_provider_acp.ConfigOption>) {
+    early.keep(EarlyUpdate { id: id.clone(), options: move options })
+}
+
+priv fn early_mode(mut early: Early, id: str, mode: str) {
+    early.keep(EarlyUpdate { id: id.clone(), mode: .Some(mode.clone()) })
+}
+
+priv fn early_apply(early: Early, mut session: Session, method: raktar_provider_acp.SessionMethod, first: bool, supplied: bool) {
+    if !first && (method != .Load || supplied) { return }
+    for change in early.updates {
+        if change.id != session.id { continue }
+        if change.mode is .Some(id) {
+            if first { session_set_mode(mut session, id) }
+        } else { session.options = change.options.clone() }
+    }
+}

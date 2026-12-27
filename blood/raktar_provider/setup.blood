@@ -1,0 +1,96 @@
+namespace raktar_provider
+
+priv fn Worker.requested(worker: Worker) -> Setup fails { ProviderError } {
+    let .Some(input) = worker.input else { fail ProviderError.InvalidTurn }
+    Setup { model: input.model.clone(), permission: input.permission_mode, style: input.work_style }
+}
+
+priv fn Worker.set_option(mut worker: Worker, phase: Phase, key: str, value: str) fails { ProviderError } {
+    let id = worker_next_id(mut worker)?
+    let line = raktar_provider_acp.set_config_option(id, worker.session.id, key, value) catch {
+        _ => fail ProviderError.Encoding,
+    }
+    worker.options_changed = false
+    worker.native_set = false
+    worker.target = value.clone()
+    worker_issue(mut worker, phase, move id, move line)
+}
+
+priv fn worker_setup(mut worker: Worker, now: Time) fails { ProviderError } {
+    let setup = worker.requested()?
+    let resend = raktar_provider_acp.is_copilot(provider_program(worker.provider))
+    let change = session_model(worker.session, setup.model, resend)
+    if change is .Missing {
+        worker_model_failure(mut worker, now)?
+        return
+    }
+    if worker.last_setup is .Some(old) {
+        if old == setup { return worker.prompt(now)? }
+    }
+    worker.last_setup = .None
+    match change {
+        .Keep => worker.setup_mode(now)?,
+        .Set { id, value } => worker.set_option(.SetModel, id, value)?,
+        .Native { value } => {
+            let id = worker_next_id(mut worker)?
+            let line = named_call(id, "session/set_model", "modelId", value, .Some(worker.session.id.clone()))?
+            worker.native_set = true
+            worker.target = value.clone()
+            worker_issue(mut worker, .SetModel, move id, move line)
+        },
+        .Missing => worker_model_failure(mut worker, now)?,
+    }
+}
+
+priv fn Worker.setup_mode(mut worker: Worker, now: Time) fails { ProviderError } {
+    let setup = worker.requested()?
+    match session_mode(mut worker.session, setup.style) {
+        .Keep => worker.prompt(now)?,
+        .Config { id, value } => worker.set_option(.SetMode, id, value)?,
+        .Native { value } => {
+            let id = worker_next_id(mut worker)?
+            let line = raktar_provider_acp.set_mode(id, worker.session.id, value) catch {
+                _ => fail ProviderError.Encoding,
+            }
+            worker.native_set = true
+            worker.target = value.clone()
+            worker_issue(mut worker, .SetMode, move id, move line)
+        },
+    }
+}
+
+priv fn worker_setup_result(mut worker: Worker, raw: str, now: Time) fails { ProviderError } {
+    let model = worker.phase == .SetModel
+    if worker.native_set {
+        if model {
+            if worker.session.models.take() is .Some(list) {
+                let updated = list.clone()
+                updated.current_id = worker.target.clone()
+                worker.session.models = .Some(move updated)
+            }
+        } else { session_set_mode(mut worker.session, worker.target) }
+    } else if !worker.options_changed {
+        let .Ok(reply) = try raktar_provider_acp.decode_session(.SetConfigOption, raw) else {
+            worker_setup_failure(mut worker, now, .InvalidReply)?
+            return
+        }
+        worker.session.options = reply.config_options.clone()
+    }
+    worker_update_report(mut worker)
+    if model { worker.setup_mode(now)? } else { worker.prompt(now)? }
+}
+
+priv fn Worker.prompt(mut worker: Worker, now: Time) fails { ProviderError } {
+    let .Some(input) = worker.input else { fail ProviderError.InvalidTurn }
+    let blocks = [raktar_provider_acp.PromptBlock.Text { text: input.message.text.clone() }]
+    let id = worker_next_id(mut worker)?
+    let line = raktar_provider_acp.prompt(id, worker.session.id, blocks) catch { _ => fail ProviderError.Encoding }
+    worker.last_setup = .Some(worker.requested()?)
+    // A stop before the mode reply must leave the saved mode available for the next setup.
+    if input.work_style == .NormalWork { worker.session.previous = .None }
+    worker.early_failure = false
+    worker_issue(mut worker, .Prompt, move id, move line)
+    worker.conversation.status = .Active
+    worker_publish(mut worker, now)
+    worker_set_turn(mut worker, .Running, now)
+}

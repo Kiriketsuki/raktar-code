@@ -1,0 +1,14 @@
+Package {
+    name: "raktar_provider"
+    version: "0.2.0"
+    caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler]
+    test_caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "raktar_provider_acp", caps: [] }
+        Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_paths", caps: [.Fs], allow_ffi: true }
+        Dep { name: "raktar_messages", caps: [] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

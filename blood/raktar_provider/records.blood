@@ -1,0 +1,141 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+pub enum WorkerStatus { Ready, Stopped, Error }
+
+@derive(Copy, Eq)
+pub enum ConversationStatus { Reserved, Idle, Active, Error }
+
+@derive(Copy, Eq)
+pub struct Time {
+    pub ms: u64,
+    pub wall: i64,
+}
+
+pub fn Time.now() -> Time needs { std.sys.Clock } {
+    Time { ms: raktar_host.now_ns() / 1_000_000, wall: raktar_host.unix_millis() }
+}
+
+@derive(Copy, Eq)
+pub struct Report {
+    pub many_conversations: bool = false,
+    pub model_switch: bool = false,
+    pub provider_switch: bool = true,
+    pub permission_switch: bool = false,
+    pub pending_across_restart: bool = false,
+    pub empty_conversation: bool = true,
+    pub snapshot_read: bool = false,
+    pub rollback_fresh: bool = true,
+    pub fork: bool = false,
+    pub fork_from_turn: bool = false,
+    pub native_id_exposed: bool = true,
+    pub native_turn_id: bool = false,
+    pub turn_start: bool = true,
+    pub turn_end: bool = true,
+    pub interrupt: bool = true,
+    pub native_resume: bool = false,
+    pub active_steering: bool = false,
+    pub steer_by_restart: bool = true,
+    pub queued_messages: bool = true,
+    pub strong_end_status: bool = true,
+    pub assistant_text: bool = true,
+    pub reasoning: bool = true,
+    pub tool_output: bool = true,
+    pub plan_text: bool = false,
+    pub message_completion: bool = true,
+    pub tool_item_ids: bool = true,
+    pub tool_start: bool = true,
+    pub tool_completion: bool = true,
+    pub tool_output_events: bool = true,
+    pub mcp_tools: bool = false,
+    pub dynamic_callbacks: bool = false,
+    pub command: bool = true,
+    pub file_read: bool = true,
+    pub file_change: bool = true,
+    pub patch: bool = false,
+    pub native_request_ids: bool = false,
+    pub live_callbacks: bool = true,
+    pub subagent_origin: bool = false,
+    pub plan_updates: bool = true,
+    pub todo_list: bool = true,
+    pub structured_questions: bool = true,
+    pub proposed_plan: bool = false,
+    pub plan_delta_ids: bool = false,
+    pub subagents: bool = false,
+    pub system_context: bool = false,
+    pub developer_context: bool = false,
+    pub synthetic_user: bool = true,
+    pub summaries: bool = true,
+    pub switch_briefings: bool = true,
+    pub delta_context: bool = true,
+    pub full_context: bool = true,
+    pub filesystem_checkpoint: bool = true,
+    pub nested_scopes: bool = true,
+    pub agent_rollback: bool = false,
+    pub rollback_snapshot: bool = true,
+    pub reads_snapshot: bool = false,
+    pub strong_conversation_id: bool = true,
+    pub strong_turn_id: bool = false,
+    pub strong_item_id: bool = false,
+    pub strong_request_id: bool = false,
+    pub client_policy: bool = true,
+}
+
+pub struct WorkerRecord {
+    pub id: str,
+    pub provider_id: str = "",
+    pub driver: str = raktar_messages.ACP_DRIVER,
+    pub folder: str = "",
+    pub status: WorkerStatus = .Stopped,
+    pub model: Option<str> = .None,
+    pub report: Report = Report {},
+    pub last_error: Option<str> = .None,
+    pub created_at: i64 = 0,
+    pub updated_at: i64 = 0,
+}
+
+pub struct Conversation {
+    pub id: str = "",
+    pub thread_id: str,
+    pub provider_id: str = "",
+    pub worker_id: Option<str> = .None,
+    pub native_id: Option<str> = .None,
+    pub status: ConversationStatus = .Reserved,
+}
+
+pub struct Turn {
+    pub id: str,
+    pub conversation_id: str,
+    pub ordinal: u64,
+    pub status: raktar_messages.TurnStatus,
+    pub started_at: i64,
+    pub completed_at: Option<i64> = .None,
+}
+
+/// Send this change to the core while the attempt is starting. The core places the notice before the user message.
+pub struct ConversationReplacement {
+    pub run_id: str,
+    pub attempt_id: str,
+    pub previous_id: str,
+    pub conversation_id: str,
+}
+
+pub enum Observation {
+    Worker(WorkerRecord),
+    Conversation(Conversation),
+    ConversationReplaced(ConversationReplacement),
+    Turn(Turn),
+    Activity(raktar_messages.ActivityItemRecord),
+    Request(raktar_messages.RequestRecord),
+    StopTimeout,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProviderError {
+    AnotherThread, AnotherConversation, Busy, StaleAnswer, InvalidTurn, InvalidProvider,
+    InvalidEntry, Unavailable, Encoding, Timeout, Closed, Cleanup,
+}
+
+pub bundle ProviderHost = {
+    raktar_paths.NativePaths, raktar_host.ProcessHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live,
+}

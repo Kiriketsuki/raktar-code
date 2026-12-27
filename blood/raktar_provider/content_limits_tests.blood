@@ -1,0 +1,52 @@
+namespace raktar_provider
+
+priv fn diff_detail(text: str) -> raktar_provider_acp.ToolContent {
+    .Diff { path: "main.txt", old_text: .None, new_text: text.clone(), meta: .None }
+}
+
+priv fn output_block(text: str) -> raktar_provider_acp.ToolContent {
+    .Content { block: raktar_provider_acp.ContentBlock { kind: .Text, text: text.clone(), meta: .None }, meta: .None }
+}
+
+test "a generic diff keeps its kind path and details up to the full display limit" {
+    let data = repeated("z", 9000)
+    let facts = ToolFacts { entries: [diff_detail(data)] }
+    assert tool_facts_output(facts, false) == "diff main.txt\n$data"
+    assert tool_facts_output(facts, true).is_empty()
+    facts.entries = [diff_detail(repeated("a", 300000))]
+    let cut = tool_facts_output(facts, false)
+    assert cut.len() == DISPLAY_BYTES && cut.starts_with("diff main.txt\n") && cut.ends_with(LATER)
+}
+
+test "a deletion keeps the old text with its path under the generic output byte limit" {
+    for size in [9000u64, 300000u64] {
+        let old = repeated("d", size)
+        let entry: raktar_provider_acp.ToolContent = .Diff {
+            path: "gone.txt", old_text: .Some(old.clone()), new_text: "", meta: .None,
+        }
+        let facts = ToolFacts { entries: [move entry] }
+        let text = tool_facts_output(facts, false)
+        assert text.starts_with("diff gone.txt\nddd") && !text.contains(EARLIER)
+        if size < DISPLAY_BYTES { assert text == "diff gone.txt\n$old" }
+        else { assert text.len() == DISPLAY_BYTES && text.ends_with(LATER) }
+        assert tool_facts_output(facts, true).is_empty()
+    }
+}
+
+test "text blocks share a single tail across generic diff details" {
+    let before = repeated("a", 5000)
+    let after = repeated("b", 5000)
+    let facts = ToolFacts { entries: [output_block(before), diff_detail("details"), output_block(after)] }
+    let tail = repeated("a", 2999)
+    assert tool_facts_output(facts, false) == "${EARLIER}$tail\ndiff main.txt\ndetails\n$after"
+    assert tool_facts_output(facts, true) == "${EARLIER}$tail\n$after"
+}
+
+test "outer content with an extra field keeps the entire record even with a nested result" {
+    let data = r#"{"content":"first","foo":1,"result":{"content":"nested"}}"#
+    assert raw_text(data, false) == data
+    let blank = r#"{"content":[],"foo":true,"result":{"content":"nested"}}"#
+    assert raw_text(blank, false) == blank
+    assert raw_text(r#"{"result":{"content":"nested"}}"#, false) == "nested"
+    assert raw_text(data, true) == "first"
+}

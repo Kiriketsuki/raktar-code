@@ -1,0 +1,63 @@
+namespace raktar_provider
+
+priv fn active_setup() -> Worker fails { raktar_provider_acp.ProtocolError } {
+    let worker = mock_worker()
+    worker.initialized = .Some(raktar_provider_acp.decode_initialize(r#"{"protocolVersion":1,"agentCapabilities":{}}"#)?)
+    worker.record.status = .Ready
+    worker.record.model = .Some("large")
+    worker.connected = true
+    worker.opened = true
+    worker.phase = .SetModel
+    worker.session.id = "s"
+    worker
+}
+
+test "a disconnect during model setup keeps its transport cause" {
+    let worker = active_setup()?
+    let ports = TestPorts {}
+    worker_lost(mut worker, .Disconnect, at(1), mut ports)?
+    assert worker.outcome() == .Some(.Failed) && worker.record.status == .Error
+    assert worker.outbound.is_empty() && worker.items.len() == 1
+    assert worker.items[0].body.error_code == .Some("transport")
+    let message = worker.items[0].body.text ?? ""
+    assert message.contains("connection failed") && message.contains("start the turn")
+    assert !message.contains("another model")
+    verify_records(worker.observations)?
+}
+
+test "an oversized line during model setup fails with the line bound and keeps the worker ready" {
+    let worker = active_setup()?
+    let ports = TestPorts {}
+    worker_lost(mut worker, .LineLimit, at(1), mut ports)?
+    assert worker.outcome() == .Some(.Failed) && worker.record.status == .Ready
+    assert worker.outbound.is_empty() && worker.items.len() == 1
+    assert worker.items[0].body.error_code == .Some("transport")
+    let message = worker.items[0].body.text ?? ""
+    assert message.contains("16 MiB") && !message.contains("another model")
+    verify_records(worker.observations)?
+}
+
+test "a bad model setup result does not claim that the agent refused the model" {
+    let worker = active_setup()?
+    worker_setup_result(mut worker, "[]", at(1))?
+    assert worker.outcome() == .Some(.Failed) && worker.outbound.is_empty()
+    assert worker.items[0].body.error_code != .Some("model-unavailable")
+    let message = worker.items[0].body.text ?? ""
+    assert message.contains("start the turn") && !message.contains("another model")
+    verify_records(worker.observations)?
+}
+
+test "a transport failure on the last opening attempt retains the cause" {
+    let worker = active_setup()?
+    let ports = TestPorts {}
+    worker.retryable = true
+    worker.starts = 4
+    worker_lost(mut worker, .Exit(.Code { value: 3 }), at(0), mut ports)?
+    assert worker.phase == .Launch && worker.items.is_empty()
+    worker.starts = 5
+    worker.phase = .SetModel
+    worker_lost(mut worker, .Disconnect, at(1), mut ports)?
+    assert worker.outcome() == .Some(.Failed) && worker.items.len() == 1
+    assert worker.items[0].body.error_code == .Some("transport")
+    assert worker.record.last_error is .Some(text) && text.contains("connection failed")
+}

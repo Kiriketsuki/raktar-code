@@ -1,0 +1,168 @@
+namespace raktar_provider
+
+test "an exit cancels pending requests and a failed connection expires them" {
+    provide { ProviderHost } {
+        for failed in [true, false] {
+            let worker = mock_worker()
+            let ports = TestPorts {}
+            worker.phase = .Prompt
+            worker.session.id = "s"
+            let request = permission(r#"{"toolCallId":"cmd","kind":"execute","title":"Run"}"#)?
+            worker_permission(mut worker, request, at(0), ports)?
+            assert worker.pending.len() == 1
+            let cause: Loss = if failed { .Disconnect } else { .Exit(.Code { value: 2 }) }
+            worker_lost(mut worker, cause, at(1), mut ports)?
+            assert worker.pending.is_empty() && worker.outcome() == .Some(.Failed)
+            let last: raktar_messages.RequestStatus = if failed { .Expired } else { .Cancelled }
+            assert worker.observations.any({ event => event is .Request(record) && record.status == last })
+            if failed { assert worker.items[0].status == .Failed }
+            else { assert worker.items[0].status == .Cancelled }
+            verify_records(worker.observations)?
+        }
+    }
+}
+
+priv fn permission(tool: str) -> raktar_provider_acp.PermissionRequest fails { raktar_provider_acp.ProtocolError } {
+    let options = r#"[{"optionId":"a","name":"Allow","kind":"allow_once"}]"#
+    let params = "{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$options}"
+    raktar_provider_acp.decode_permission(jsonrpc.Request {
+        id: jsonrpc.Id.int(1), method: "session/request_permission", params: .Some(move params),
+    })?
+}
+
+priv fn update(raw: str) -> raktar_provider_acp.SessionUpdate {
+    raktar_provider_acp.decode_update(jsonrpc.Notification {
+        method: "session/update", params: .Some("{\"sessionId\":\"s\",\"update\":$raw}"),
+    })
+}
+
+test "a permission request during close gets a cancellation and no card" {
+    provide { ProviderHost } {
+        let worker = mock_worker()
+        worker.opened = true
+        worker.connected = true
+        worker.session.id = "s"
+        worker.caps.session.close = true
+        worker_begin_close(mut worker, true, at(0))?
+        let request = permission(r#"{"toolCallId":"call","kind":"execute","title":"Run"}"#)?
+        worker_permission(mut worker, request, at(1), TestPorts {})?
+        assert worker.pending.is_empty() && worker.items.is_empty()
+        assert worker.outbound.len() == 2
+        assert worker.outbound[1].answer && worker.outbound[1].line.contains("cancelled")
+    }
+}
+
+test "provider modes are checked for each turn without editing the saved mode" {
+    let saved = raktar_messages.PermissionMode.RoutineActions
+    assert effective_mode(saved, local_modes()) == .AskFirst
+    assert saved == .RoutineActions
+    assert effective_mode(.AcceptEdits, [.Unrestricted]) == .AskFirst
+    assert effective_mode(.Unrestricted, [.AcceptEdits]) == .AskFirst
+    assert effective_mode(.Unrestricted, []) == .Unrestricted
+    assert effective_mode(.AcceptEdits, local_modes()) == .AcceptEdits
+}
+
+test "read operations and unrestricted operations still obey a sandbox denial" {
+    provide { ProviderHost } {
+        for kind in ["read", "search", "think", "execute", "other", "edit", "fetch"] {
+            let facts = ToolFacts { kind: kind.clone() }
+            assert decide(facts, "unused", .Unrestricted, false) == .Allow
+            assert decide(facts, "unused", .Unrestricted, true) == .Deny
+            assert decide(facts, "unused", .AskFirst, true) == .Deny
+            let readonly = kind is "read" | "search" | "think"
+            assert (decide(facts, "unused", .AskFirst, false) == .Allow) == readonly
+            assert (decide(facts, "unused", .AcceptEdits, false) == .Allow) == readonly
+        }
+    }
+}
+
+test "command read and edit cards use distinct request kinds" {
+    for kind in ["execute", "other", "think", "invalid", ""] { assert request_kind(kind) == .Command }
+    for kind in ["read", "search", "fetch"] { assert request_kind(kind) == .FileRead }
+    for kind in ["edit", "delete", "move"] { assert request_kind(kind) == .FileChange }
+}
+
+test "a checked field can block an edit but cannot supply the only changed path" {
+    let only = permission(r#"{"toolCallId":"t","kind":"edit","rawInput":{"newPath":"only"}}"#)?
+    let facts = ToolFacts {}
+    tool_facts_apply(mut facts, only.tool_call)
+    assert facts.paths.changed.is_empty()
+    assert facts.paths.checked == ["only"]
+    let deep = permission(r#"{"toolCallId":"t","rawInput":{"path":"a","ops":[{"filePath":"b","newPath":"c"}]}}"#)?
+    tool_facts_apply(mut facts, deep.tool_call)
+    assert facts.paths.changed == ["a"]
+    assert facts.paths.checked == ["only", "b", "c"]
+    let invalid = permission(r#"{"toolCallId":"t","rawInput":{"oldPath":[]}}"#)?
+    tool_facts_apply(mut facts, invalid.tool_call)
+    assert facts.paths.unknown
+}
+
+test "file lists keep changed paths in first seen order and stop at 256" {
+    let paths = Paths {}
+    for name in ["a", "b", "a", "~/secret", "https://domain/path", "", "c"] {
+        paths_add(mut paths, name, true)
+    }
+    assert paths.changed == ["a", "b", "c"]
+    assert paths.unknown
+    let bounded = Paths {}
+    for i in 0..256 { paths_add(mut bounded, "file-$i", true) }
+    assert bounded.changed.len() == 256 && !bounded.unknown
+    paths_add(mut bounded, "overflow", true)
+    assert bounded.unknown && bounded.changed.len() == 256 && bounded.changed[255] == "file-255"
+}
+
+test "the unreadable call limit sticks to a worker and includes the next turn" {
+    let marks = Marks {}
+    for i in 0..4096 { marks_add(mut marks, "call-$i") }
+    marks_add(mut marks, "call-0")
+    assert marks_has(marks, "call-4095") && !marks_has(marks, "other")
+    marks_add(mut marks, "call-4096")
+    assert marks_has(marks, "other") && marks.all
+}
+
+test "unsafe spellings fail before a filesystem lookup on each platform" {
+    for name in ["x:foo", "c:foo", "http:/x", "~foo", "a\0b", "  "] {
+        assert !known_path(name, false) && !known_path(name, true)
+    }
+    for name in [r"file\child", r"folder\a"] { assert !known_path(name, false) && known_path(name, true) }
+    for name in [r"folder.\a", r"file.txt:hidden", r"C:\file:ads", "a ", ".git./a"] {
+        assert !known_path(name, true)
+    }
+    assert known_path(r"C:\root\file", true)
+    assert known_path("a/../b", false)
+    for name in [".GIT", ".git. ", "Git~1", "git~1."] { assert protected_part(name) }
+    for name in [".github", ".gitignore", "git"] { assert !protected_part(name) }
+}
+
+test "a command item keeps its previous command when an update has none" {
+    let first = permission(r#"{"toolCallId":"t","kind":"execute","rawInput":{"command":"  ls  "}}"#)?
+    let next = permission(r#"{"toolCallId":"t","rawInput":{"args":"hello"}}"#)?
+    let facts = ToolFacts {}
+    tool_facts_apply(mut facts, first.tool_call)
+    assert facts.command == "ls"
+    assert tool_facts_card(facts).command == "  ls  "
+    tool_facts_apply(mut facts, next.tool_call)
+    assert facts.command == "ls"
+    assert tool_facts_card(facts).command.is_empty()
+}
+
+test "an edit cannot follow a dangling link or a path through an ordinary file" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let folder = case_folder(dir.path())?
+        std.sys.write_text(std.path.join(folder.project, "file"), "data")?
+        assert !inside_workspace(folder.project, "file/missing")
+        assert !inside_workspace(folder.project, "sub/../file")
+        assert !inside_workspace(folder.project, ".")
+        assert !inside_workspace(folder.project, ".git/config")
+        assert inside_workspace(folder.project, ".gitignore")
+        assert inside_workspace(folder.project, "missing/child")
+        let dangling = std.path.join(folder.project, "dangle")
+        if !case_link(dangling, std.path.join(folder.project, "missing"))? {
+            std.r#test.skip("The host refused the dangling link.")
+            return
+        }
+        assert !inside_workspace(folder.project, "dangle/file")
+    }
+}

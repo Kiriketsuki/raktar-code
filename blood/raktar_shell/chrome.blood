@@ -100,8 +100,31 @@ priv fn frame_drawn(extents: [u32]) -> bool {
     extents.len == 4 && extents[2] > std.num.max(extents[0], std.num.max(extents[1], extents[3]))
 }
 
+// Unicode White_Space includes separators that the ASCII trim operation leaves intact.
+priv fn title_space(scalar: u32) -> bool {
+    (scalar >= 0x09 && scalar <= 0x0d) || scalar == 0x20 || scalar == 0x85 ||
+        scalar == 0xa0 || scalar == 0x1680 || (scalar >= 0x2000 && scalar <= 0x200a) ||
+        scalar == 0x2028 || scalar == 0x2029 || scalar == 0x202f || scalar == 0x205f || scalar == 0x3000
+}
+
 priv fn title_part(text: str) -> str {
-    text.replace("\0", "").replace("\n", " ").replace("\r", " ").trim().clone()
+    let clean = ""
+    let offset = 0u64
+    let end = 0u64
+    for scalar in std.text.chars(text) {
+        let start = offset
+        offset += 1
+        while offset < text.len() && !text.is_char_boundary(offset) { offset += 1 }
+        let space = title_space(scalar)
+        if space && clean.len() == 0 { continue }
+        if scalar < 0x20 || (scalar >= 0x7f && scalar <= 0x9f) {
+            if space { clean.push(" ") }
+            continue
+        }
+        clean.push(text[start..offset])
+        if !space { end = clean.len() }
+    }
+    clean[0..end].clone()
 }
 
 pub fn window_title(app: str, project: Option<str>, thread: Option<str>) -> str {

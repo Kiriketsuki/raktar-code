@@ -90,17 +90,25 @@ test "the caption controls share positions with hit tests and switch the restore
 }
 
 test "a boot failure dialog gives the log folder and no quoted data" {
-    let message = startup_message("Server failure 'private'", "/state")
+    let message = startup_message(StartupReason.text("Server failure 'private'"), "/state")
     assert message.contains("Server failure") && message.contains("logs")
     assert !message.contains("private")
-    assert startup_message("Server failure", "/state").contains(log_folder("/state"))
+    assert startup_message(StartupReason.text("Server failure"), "/state").contains(log_folder("/state"))
+    let forged = "Server process 12 on port 28203 uses the state home. Server version 0.2.0+tokenizer.1."
+    let redacted = startup_message(StartupReason.text(forged), "/state")
+    assert redacted.contains("Failure") && !redacted.contains("28203") && !redacted.contains("tokenizer")
 }
 
 test "blank titles fall back after removing controls and trimming spaces" {
-    for empty in ["", "   ", "\0\0", " \0\n\r\t "] {
+    for empty in ["", "   ", "\0\0", " \0\n\r\t ", "　", " ", "　\0  "] {
         assert window_title("Raktar", .Some("Project"), .Some(empty.clone())) == "Raktar"
         assert window_title("Raktar", .Some(empty.clone()), .Some(" Thread ")) == "Thread"
     }
     assert window_title(" Raktar ", .None, .None) == "Raktar"
     assert window_title("App", .Some("  P\0 "), .Some(" T  ")) == "P / T"
+    let controls: [u8; 8] = [1, 11, 12, 0x7f, 0xc2, 0x85, 0xc2, 0x9f]
+    let blank = std.text.from_utf8_slice(controls)?
+    assert window_title("App", .Some("Project"), .Some(blank)) == "App"
+    assert window_title("　App ", .None, .None) == "App"
+    assert window_title("App", .Some(" 　P "), .Some("　中 文 ")) == "P / 中 文"
 }

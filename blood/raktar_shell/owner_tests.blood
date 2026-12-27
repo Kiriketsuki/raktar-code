@@ -78,11 +78,11 @@ test "a desktop timeout never reports a reused PID from a stale owner record" {
         let pid = std.sys.Process.pid()
         let record = Owner { pid: pid.to_u64(), port: 28202, started_at: 0 }
         std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
-        assert startup_error(.InUse, home.path()) == OTHER_OWNER
+        assert startup_error(.InUse, home.path()).description() == OTHER_OWNER
         let lock = raktar_host.acquire_home(home.path())?
         let live = startup_error(.InUse, home.path())
         lock.release()?
-        assert live.contains("process $pid on port 28202")
-        assert startup_error(.InUse, home.path()) == OTHER_OWNER
+        assert live.description().contains("process $pid on port 28202")
+        assert startup_error(.InUse, home.path()).description() == OTHER_OWNER
     }
 }

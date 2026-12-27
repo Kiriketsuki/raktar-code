@@ -43,8 +43,8 @@ pub fn WindowBoot.presented(mut boot: WindowBoot) -> bool {
 
 priv const ERROR_ICON: u32 = 0x10
 
-pub fn startup_message(reason: str, home: str) -> str {
-    let clean = safe_failure(reason)
+pub fn startup_message(reason: StartupReason, home: str) -> str {
+    let clean = reason.description()
     let folder = log_folder(home)
     "$clean\n\nLog folder\n$folder"
 }
@@ -65,7 +65,7 @@ priv fn linux_error(message: str) needs { std.sys.Process } fails { DesktopError
     fail .Unsupported
 }
 
-pub fn show_startup_error(reason: str, home: str)
+pub fn show_startup_error(reason: StartupReason, home: str)
     needs { ShellWin, std.sys.Process } fails { DesktopError } {
     let message = startup_message(reason, home)
     if std.os.target() is .Linux { return linux_error(message)? }

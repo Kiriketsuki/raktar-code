@@ -23,7 +23,9 @@ This lets Blood provide transitive services without adding native symbols or a d
    Use `EventKey` to match the environment, generation and request. Discard old replies before updating the display.
    The [worker tests](worker_tests.blood) show the request and reply sequence.
 5. Read migration counts and elapsed time from `Progress`. Use `startup_notice` to distinguish retryable failures from permanent refusals.
-   On a fatal failure, call `ShellLog.fatal` and `show_startup_error` with a fixed description.
+   On a fatal failure, call `ShellLog.fatal` with a fixed description.
+   Pass the reason from `Quit` or `startup_error` directly to `show_startup_error`.
+   This keeps the verified owner details separate from free text. Use `StartupReason.text` for other failure descriptions.
 6. On quit, stop accepting activations. Submit `Quit` to the worker.
    Pass the return value of `MainWindow.close` to `ServerWorker.close` to flush placement on the worker.
    After the server stops, close the log and primary.

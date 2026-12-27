@@ -1,5 +1,7 @@
 namespace raktar_ui_base
 
+priv const MAX_DIALOG_PASSES: u64 = 4
+
 priv enum DialogMessage { Start, Background, Modal(DialogEvent) }
 
 priv struct DialogModel {
@@ -43,21 +45,26 @@ priv fn dialog_update(mut app: DialogModel, move msg: DialogMessage,
 
 priv fn dialog_frame(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
     let shell = ui.FakeShell {}
-    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, dialog_draw)
-    if app.focus.active(modal()) && app.spec.sync_scroll(mut scene, modal()) {
+    for _ in 0..MAX_DIALOG_PASSES {
         let _ = scene.step_with(app, mut shell, ui.OutlineText {}, dialog_draw)
+        if !app.focus.active(modal()) || !app.spec.sync_scroll(mut scene, modal()) { return }
     }
+    assert false
+}
+
+priv fn settle_dialog(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    for _ in 0..MAX_DIALOG_PASSES {
+        dialog_frame(mut scene, mut app)
+        if !app.focus.active(modal()) { return }
+        let .Some(next) = app.spec.focus_input(scene, modal()) else { return }
+        scene.input_with(mut app, next, dialog_draw, dialog_update)
+    }
+    assert false
 }
 
 priv fn dialog_input(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel, move input: ui.Input) {
     scene.input_with(mut app, input, dialog_draw, dialog_update)
-    dialog_frame(mut scene, mut app)
-    if !app.focus.active(modal()) { return }
-    for _ in 0..2 {
-        let .Some(next) = app.spec.focus_input(scene, modal()) else { break }
-        scene.input_with(mut app, next, dialog_draw, dialog_update)
-        dialog_frame(mut scene, mut app)
-    }
+    settle_dialog(mut scene, mut app)
 }
 
 priv fn open_dialog(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {

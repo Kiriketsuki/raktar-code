@@ -61,8 +61,8 @@ Route `ScrollRequest.input` through the scene so the thumb and the wheel share o
 2. Call `ModalStack.open` with the dialog root, the opener and `Dialog.initial_focus`.
 3. Draw the active `dialog` last in the window stack. Pass validation and composition state with each field.
 4. Send each `DialogEvent` through `Dialog.handle`.
-5. After each layout, call `spec.sync_scroll(mut scene, root)`. It records which fields are visible. Draw the invalidated scene again if it returns true.
-6. Route each `spec.focus_input(scene, root)` through the scene. Repeat the layout and focus steps until the method returns `None`.
+5. After every layout, call `spec.sync_scroll(mut scene, root)`. If it returns true, draw again and repeat this step.
+6. Once the layout settles, call `spec.focus_input(scene, root)`. Route each input through the scene and repeat steps 5 and 6 until you get `None`.
 7. On acceptance or dismissal, call `ModalStack.close`. Pass a replacement target if the opener has gone away.
 
 Long instructions and long forms scroll separately above the action row.
@@ -73,6 +73,11 @@ The thumb remains reachable when every field is disabled.
 If scrolling hides the focused field, the thumb takes focus at that position in the Tab order.
 Shift with Tab returns to that field. Tab continues to the next field.
 Resizing the window reveals the active field. The dialog rejects edits and Enter submissions from hidden fields.
+
+If the active field disappears or becomes disabled, the nearest enabled field gets focus.
+At equal distances, the next field gets focus.
+If the original field returns before focus moves, it keeps focus and its caret.
+With no enabled fields, focus moves to the form thumb or the first available action if the form fits.
 
 ## Present notices and deliver intents
 
@@ -105,7 +110,7 @@ Dispatch a bounded batch and close the endpoint when the window closes.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) and Blood 0.0.23.
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
 Set `BLOOD_PKG_CACHE` to a fresh package cache before running `blood pkg fetch` in `blood/`.
-Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 82 }` in PowerShell 7.2 or later.
+Run `./test-ui.ps1 -Expected @{ raktar_ui_base = 97 }` in PowerShell 7.2 or later.
 
 The script checks the source digest, stages the pinned UI packages, runs native tests and removes its temporary workspace.
 For another native target, use `./prepare-ui.ps1 -Destination <new-directory>` after the fetch.

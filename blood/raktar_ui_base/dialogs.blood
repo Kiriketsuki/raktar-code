@@ -31,6 +31,8 @@ pub struct DialogField {
 pub struct FormFocus {
     priv displaced: ui.Id = ui.Id.none(),
     priv visible: Vec<ui.Id> = [],
+    priv active: Option<str> = .None,
+    priv index: u64 = 0,
 }
 
 pub struct Dialog {
@@ -148,12 +150,21 @@ pub fn Dialog.initial_focus(mut spec: Dialog, root: ui.Id) -> ui.Id {
 // A queued field event may arrive after the keyboard has moved to another control.
 priv fn measure_fields<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id) {
     spec.form_focus.visible.clear()
+    let focused = scene.focused()
+    if spec.form_focus.active is .Some(key) && !focused.is_none() && focused != form_field(root, key) {
+        spec.form_focus.active = .None
+    }
     let .Some(view) = scene.rect_of(dialog_panel(root).child("fields")) else { return }
     let top = view.y - FIELD_EDGE_TOLERANCE
     let bottom = view.bottom() + FIELD_EDGE_TOLERANCE
-    for field in spec.fields {
+    for i in 0..spec.fields.len() {
+        let field = spec.fields[i]
         if field.state.disabled { continue }
         let id = form_field(root, field.key)
+        if focused == id {
+            if spec.form_focus.active is .None { spec.form_focus.active = .Some(field.key.clone()) }
+            spec.form_focus.index = i
+        }
         let .Some(item) = scene.rect_of(id) else { continue }
         if item.h > 0.0 && item.y >= top && item.bottom() <= bottom {
             spec.form_focus.visible.push(id)
@@ -161,11 +172,34 @@ priv fn measure_fields<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id)
     }
 }
 
-// Respect deliberate scrolling. A resize instead keeps the active edit in view.
+// Wait for the last layout. A field can return or another field can disappear before focus moves.
+priv fn recover_field(spec: Dialog, root: ui.Id, focused: ui.Id) -> Option<ui.Id> {
+    if spec.guard is .Busy { return .None }
+    let .Some(key) = spec.form_focus.active else { return .None }
+    let previous = form_field(root, key)
+    if !focused.is_none() && focused != previous { return .None }
+    if enabled_field(spec, root, previous) {
+        return if focused.is_none() { .Some(previous) } else { .None }
+    }
+    let controls: Vec<raktar_view.FocusControl> = []
+    for field in spec.fields {
+        controls.push(raktar_view.FocusControl {
+            id: field.key.clone(), enabled: !field.state.disabled, modal: true,
+        })
+    }
+    let next = raktar_view.restore_focus(controls, key, spec.form_focus.index, .Modal)
+    if next is .Some(target) { return .Some(form_field(root, target)) }
+    let stops = dialog_stops(spec, root)
+    if stops.is_empty() { .None } else { .Some(stops[0]) }
+}
+
+// A resize keeps the active edit in view. Deliberate scrolling can move focus to the thumb.
 priv fn sync_form_focus<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.Id, resized: bool) {
     let focused = scene.focused()
     let thumb = form_thumb(root)
     let saved = spec.form_focus.displaced
+    // A redraw can occur between the request and the focus input.
+    if spec.focus is .Requested(id) && id == thumb && enabled_field(spec, root, saved) { return }
     spec.form_focus.displaced = ui.Id.none()
     if focused == thumb && enabled_field(spec, root, saved) {
         if !spec.form_focus.visible.contains(saved) { spec.form_focus.displaced = saved }
@@ -208,7 +242,7 @@ pub fn Dialog.focus_input<Msg>(mut spec: Dialog, scene: ui.Scene<Msg>, root: ui.
     let panel = dialog_panel(root)
     let fields = panel.child("fields")
     let target = match spec.focus {
-        .Idle => return .None,
+        .Idle => recover_field(spec, root, scene.focused())?,
         .Scroll(request) => {
             spec.focus = .Idle
             if request.area != fields && request.area != panel.child("header") { return .None }

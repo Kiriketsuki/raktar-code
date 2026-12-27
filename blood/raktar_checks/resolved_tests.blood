@@ -3,15 +3,68 @@ namespace raktar_checks
 const FAKE_IMPORT: str = r#"caps: [], test_caps: [], test_deps: [Dep { name: "raktar_fake_agent" }]"#
 const SAMPLE_VALUE: str = "pub fn sample() -> u64 { 1 }"
 
-@timeout(secs: 120)
-test "the live compiler reports only allowed production and test references" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let root = workspace_root(".")?
-        let temp = std.r#test.TempDir.with_prefix("workspace-report")?
-        let result = try inspect_resolved(temp.path(), root)
-        std.r#test.TempDir.close(move temp)?
-        if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
-    }
+priv fn check_live(part: CompilerPart)
+    needs { std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let root = workspace_root(".")?
+    let temp = std.r#test.TempDir.with_prefix("workspace-report")?
+    let result = try inspect_resolved(temp.path(), root, part)
+    std.r#test.TempDir.close(move temp)?
+    if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks dependencies and effects" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Dependencies)? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 1" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(0))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 2" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(1))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 3" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(2))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 4" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(3))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 5" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(4))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 6" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(5))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 7" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(6))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 8" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(7))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 9" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(8))? }
+}
+
+@timeout(secs: 60)
+test "the live compiler checks caller shard 10" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(9))? }
 }
 
 test "the compiler and guard accept pure methods with familiar names" {

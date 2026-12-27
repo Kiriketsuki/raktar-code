@@ -88,6 +88,12 @@ rc.exe /nologo /i . /fo "$work\raktar.res" "$work\version.rc"
 Link `raktar.res` into the app.
 Check the icon, original filename, file version and product version in the linked executable.
 
+Use `-CompileResource` on the Windows package command to run this step in a temporary directory.
+The command keeps `raktar.res` in `-WorkDir`, or in `-OutDir` when you omit `-WorkDir`.
+Use `-ResourceOut` for a separate `.res` path and `-RcPath` for a specific resource compiler.
+The command archives the supplied executables unchanged.
+After you link the resource, package the linked app again.
+
 ### Candidate archives
 
 Use the prefix `raktar-blood-` to keep candidates separate from release files.
@@ -119,6 +125,38 @@ Include the extension and omit the directory.
 Compute the digest over the finished archive.
 Check the filename before extraction.
 Compare the digest with `Get-FileHash -Algorithm SHA256` or run `sha256sum -c` on the checksum file.
+
+### Run the package commands
+
+Put only the programs for one target and slice in the programs directory.
+Keep the third-party licence file outside that directory.
+The commands read the root `LICENSE` and run the asset check for the target.
+Both commands default to Slice 1 and the candidate prefix.
+
+```powershell
+.\packaging\package-windows.ps1 -ProgramsDir build\windows -ThirdPartyLicenses build\windows-licences.txt -OutDir dist
+```
+
+```bash
+bash packaging/package-linux.sh --programs-dir build/linux --third-party-licenses build/linux-licences.txt --out-dir dist
+```
+
+| Windows | Linux | Use |
+| --- | --- | --- |
+| `-Slice 2` | `--slice 2` | Require the tool helper. |
+| `-Prefix release` | `--prefix release` | Rehearse the release name without publication. |
+| `-Tag v0.1.0` | `--tag v0.1.0` | Check a tag against the full version. |
+| `-WorkDir build\work` | `--work-dir build/work` | Put temporary files in a private directory under this path. |
+
+Keep the output and work directories outside the programs directory.
+The commands check the archive against the staged files and verify the checksum before they publish the files locally.
+The Blood checks limit the unpacked ZIP contents and the full uncompressed tar stream to one GiB each.
+
+Run `python packaging/test_packaging.py` on Windows with Git Bash and each available PowerShell version.
+Run `python3 packaging/test_packaging.py` on Linux for the Linux commands and display tests.
+The tests use synthetic programs and disposable directories.
+On a host with both shells and the native Blood toolchain, add `--blood blood` to test all four release archives.
+This test copies the archive checks into a temporary workspace and runs them with Blood 0.0.23.
 
 ## Stage 4. Rehearse both packages
 
@@ -160,6 +198,10 @@ printf '%s\n' "$highest" GLIBC_2.35 | sort -VC
 ```
 
 Stop if inspection fails, returns no version or reports a requirement above `GLIBC_2.35`.
+Run `bash packaging/check-linux-elf.sh build/linux/raktar build/linux/raktar-server` for Slice 1.
+Append `build/linux/raktar-tool-helper` for Slice 2.
+The command checks the ceiling and runs `ldd` on every program.
+Use `--max-glibc GLIBC_X.Y`, `--readelf <command>` and `--ldd <command>` to test other limits and tools.
 Run two clean containers with the same archive and separate proof helpers.
 Keep compilers and build libraries out of both containers.
 
@@ -243,17 +285,33 @@ Linux appends `#inode:<inode>`.
 
 ### `linux_package_proof`
 
-The [Linux helper](../crates/raktar-app/examples/linux_package_proof/main.rs) takes two positional arguments for `verify-package`.
+Use `bash packaging/linux-package-proof.sh` for Blood candidates.
+The proof needs Bash, Python 3.10 or later and Linux process information in `/proc`.
+Copy `linux_package_proof.py`, `linux_session.py`, `package_files.py` and `check_assets.py` beside the script in each clean image.
+Pass `--slice 2` to either command for Slice 2.
+The default is Slice 1.
+Add `--require-clean-root` to `run` to reject `cargo`, `rustc` or `blood` on `PATH`.
+
+```bash
+bash packaging/linux-package-proof.sh verify-package dist/raktar-blood-0.1.0-linux-x64.tar.gz unpacked
+bash packaging/linux-package-proof.sh run --mode startup --app-dir unpacked \
+  --check-bin helpers/window_picture_check --out-dir proof --work-dir work --require-clean-root
+```
+
+The verifier compares each unpacked file with the corresponding tar entry and checks all nine desktop keys.
+The runner deletes and recreates the disposable output and work directories.
+Keep them separate from each other, the app and the proof tools.
+The runner saves `summary.md` and `logs/` on success and failure.
+
+The [Rust helper](../crates/raktar-app/examples/linux_package_proof/main.rs) takes the same two positional arguments for `verify-package`.
 The `run` command requires all five flag and value pairs in either mode.
-Use separate disposable output and work directories.
-The helper deletes and recreates both directories.
 
 | Command and arguments | Result |
 | --- | --- |
-| `verify-package <archive.tar.gz> <app-dir>` | Check the entry list, executable bits, nonempty data files, `Icon` and `StartupWMClass`. Print `package_verified=true entries=6` for Slice 1. |
-| `run --mode <picture\|startup> --app-dir <dir> --check-bin <bin> --out-dir <dir> --work-dir <dir>` | Use the unpacked app and `window_picture_check`. Write logs and a summary. Picture mode also saves the PNG. |
+| `verify-package [--slice <1\|2>] <archive.tar.gz> <app-dir>` | Check the entry list, executable bits, nonempty files and desktop keys. Print `package_verified=true entries=6` for Slice 1. |
+| `run --mode <picture\|startup> --app-dir <dir> --check-bin <bin> --out-dir <dir> --work-dir <dir> [--slice <1\|2>] [--require-clean-root]` | Use the unpacked app and `window_picture_check`. Write logs and a summary. Picture mode also saves the PNG. |
 
-The current verifier accepts exactly six entries.
+The Rust verifier accepts exactly six entries.
 For Slice 2, require the seventh entry and its executable bit. Report `package_verified=true entries=7`.
 Both modes call `window-size` and `logs`.
 Picture mode also calls `welcome` and `colors` before shutdown.

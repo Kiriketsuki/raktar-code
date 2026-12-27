@@ -1,13 +1,10 @@
 """Validate the release inputs for both packaging commands."""
 
+import os
 from pathlib import Path
 import re
+import stat
 import sys
-
-try:
-    import tomllib
-except ImportError:
-    sys.exit("The packaging checks require Python 3.11 or later with tomllib.")
 
 
 ASSETS = Path(__file__).resolve().parent
@@ -17,10 +14,24 @@ SHARED = ("windows/raktar.ico", "linux/raktar-code.png", DESKTOP)
 MAX_VERSION_FIELD = 65535
 
 
+def plain_path(path, *, directory=False):
+    info = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    attributes = getattr(info, "st_file_attributes", 0)
+    if (not kind(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or path.resolve() != Path(os.path.abspath(path))):
+        raise ValueError(f"Use a plain {'directory' if directory else 'file'} for {path}.")
+    if not directory and not info.st_size:
+        raise ValueError(f"Empty file {path}.")
+    return info
+
+
 def read_version():
     # Read bytes to preserve the final LF and any invalid CR or NUL.
     try:
-        text = (ROOT / "VERSION").read_bytes().decode("ascii")
+        path = ROOT / "VERSION"
+        plain_path(path)
+        text = path.read_bytes().decode("ascii")
     except UnicodeDecodeError as error:
         raise ValueError("Use ASCII without a byte order mark in VERSION.") from error
     number = r"(?:0|[1-9][0-9]*)"
@@ -36,8 +47,15 @@ def read_version():
 
 
 def check_workspace_version(version):
+    # The clean Linux proof reads desktop entries without a build host TOML parser.
+    try:
+        import tomllib
+    except ImportError as error:
+        raise ValueError("The packaging checks require Python 3.11 or later with tomllib.") from error
     path = ROOT / "Cargo.toml"
-    if not path.exists():
+    try:
+        plain_path(path)
+    except FileNotFoundError:
         return
     try:
         with path.open("rb") as manifest:
@@ -53,8 +71,8 @@ def check_workspace_version(version):
 def check_assets():
     for asset in (*SHARED, "windows/raktar.rc", "windows/make-icon.ps1"):
         path = ASSETS / asset
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Missing or empty file packaging/{asset}.")
+        plain_path(path.parent, directory=True)
+        plain_path(path)
     originals = ROOT / "crates/raktar-app"
     if originals.exists():
         for asset in SHARED:
@@ -62,7 +80,7 @@ def check_assets():
                 raise ValueError(f"File packaging/{asset} differs from crates/raktar-app/{asset}.")
 
 
-def check_desktop_entry():
+def check_desktop_entry(data):
     expected = {
         "Type": "Application",
         "Version": "1.5",
@@ -75,10 +93,10 @@ def check_desktop_entry():
         "StartupWMClass": "raktar-code",
     }
     try:
-        text = (ASSETS / DESKTOP).read_bytes().decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ValueError("Use UTF-8 for raktar-code.desktop.") from error
-    if text.startswith("\ufeff") or "\r" in text or "\0" in text:
+    if "\ufeff" in text or "\r" in text or "\0" in text:
         raise ValueError("Use LF without a byte order mark, CR or NUL in raktar-code.desktop.")
     lines = [line for line in text.split("\n") if line and not line.startswith("#")]
     if not lines or lines[0] != "[Desktop Entry]":
@@ -148,7 +166,7 @@ def main(args):
     if args and args[1] != f"v{version}":
         raise ValueError(f"The release tag must equal v{version}.")
     check_assets()
-    check_desktop_entry()
+    check_desktop_entry((ASSETS / DESKTOP).read_bytes())
     check_windows_resource()
     print(f"Packaging assets match version {version}.")
 

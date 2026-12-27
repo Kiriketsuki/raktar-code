@@ -1,0 +1,123 @@
+namespace raktar_shell
+
+test "window creation refuses to open a desktop before a successful spawn" {
+    provide { ui.WindowHost, WindowNative, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.SystemEnv } {
+        let attempt = try open_main(WindowBoot {}, .Missing, false, "Raktar")
+        match move attempt {
+            .Ok(window) => {
+                window.release()
+                assert false
+            },
+            .Err(error) => assert error == .Order,
+        }
+    }
+}
+
+test "a native hidden window applies the restored title and keeps a pending first paint" {
+    provide { ShellHost } {
+        let home = std.test.TempDir.with_prefix("shell-native")?
+        defer home.close_quiet()
+        let .Some(primary) = acquire_desktop(home.path())? else { fail ShellError.InUse }
+        defer primary.close()?
+        let boot = WindowBoot {}
+        boot.observe(.Launched)
+        let graphical = std.os.target() is .Windows || std.sys.Env.var_non_empty("DISPLAY").is_some() ||
+            std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some()
+        let saved = bounds(4, 5, 500, 420)
+        let attempt = try open_main(boot, .Saved(saved), true, "Raktar")
+        match move attempt {
+            .Ok(window) => {
+                errdefer window.release()
+                assert window.surface.is_open() && window.boot.can_paint()
+                assert window.chrome.dark
+                assert window.surface.set_title("Project / Thread")
+                assert window.placement.normal.width >= raktar_device.MIN_WINDOW_WIDTH
+                assert window.placement.normal.height >= raktar_device.MIN_WINDOW_HEIGHT
+                assert !window.chrome.maximized
+                assert window.act(.Close)? == .CloseRequested
+                assert window.act(.None)? == .Ignored
+                assert !(window.activate(mut primary)?)
+                assert !window.observe(0)?
+                let applied = window.set_dark(false)
+                assert !window.chrome.dark
+                if std.os.target() is .Windows { assert applied }
+                // Keep the native test hidden but exercise the same geometry reads as a shown window.
+                assert window.boot.presented()
+                assert window.first_paint()? == .Ignored
+                let _ = window.observe(1)?
+                if window.native.backend == .X11 { check_hidden_drag(mut window)? }
+                assert !(window.activate(mut primary)?)
+                let _ = window.close()
+            },
+            .Err(error) => assert !graphical && error == .Closed,
+        }
+    }
+}
+
+test "Wayland tracks the observed size and maximized state without a saved position" {
+    let record = Placement { normal: bounds(0, 0, 500, 420), wayland: true }
+    assert record.changed(bounds(900, 200, 510, 430), 10)
+    assert record.normal == bounds(0, 0, 510, 430)
+    let max = bounds(123, 456, 1440, 900)
+    max.maximized = true
+    assert record.changed(max, 20)
+    assert record.normal.maximized && record.normal.width == 510 && record.normal.x == 0
+}
+
+test "Wayland acknowledges a second start as an app event without a focus request" {
+    provide { ShellHost } {
+        let home = std.test.TempDir.with_prefix("shell-wayland")?
+        defer home.close_quiet()
+        let .Some(first) = acquire_desktop(home.path())? else { fail ShellError.InUse }
+        defer first.close()?
+        let boot = WindowBoot.new()
+        boot.observe(.Launched)
+        boot.created()?
+        let window = MainWindow {
+            surface: ui.Window.headless(.Light), boot, native: NativeWindow { backend: .Wayland },
+            chrome: Chrome { backend: .Wayland }, placement: Placement { normal: bounds(0, 0, 500, 420), wayland: true },
+        }
+        defer window.release()
+        let thread = second_thread(home.path())?
+        let waiting = try wait_activation(mut first)
+        let early: Option<bool> = try window.activate(mut first)
+        let painted = window.boot.presented()
+        let event: Option<bool> = try window.activate(mut first)
+        let result = thread.join()
+        assert waiting is .Ok(true) && early == .Some(false) && painted
+        assert event == .Some(true) && result == .Raised
+        assert !window.activate(mut first)?
+    }
+}
+
+test "an absent Wayland state cannot erase a restored maximized flag" {
+    let normal = bounds(0, 0, 700, 480)
+    normal.maximized = true
+    let restored = Placement { normal, wayland: true }
+    let current = bounds(0, 0, 1280, 960)
+    assert !observe_wayland(mut restored, current, .None, 1)
+    assert restored.normal == normal && restored.due(std.u64.MAX) is .None
+    assert observe_wayland(mut restored, current, .Some(false), 2)
+    assert !restored.normal.maximized && restored.normal.width == 1280
+    assert !observe_wayland(mut restored, current, .None, 3)
+}
+
+test "Wayland saves toolkit resize events without a pixel readback" {
+    provide { WindowNative, ui.WindowHost } {
+        let window = MainWindow {
+            surface: ui.Window.headless(.Light), boot: WindowBoot { launched: true, exists: true, shown: true },
+            native: NativeWindow { backend: .Wayland }, chrome: Chrome { backend: .Wayland },
+            placement: Placement { normal: bounds(0, 0, 500, 420), wayland: true },
+        }
+        defer window.release()
+        assert window.observe(1, .None, .Some((790.0, 550.0)))?
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+        assert window.observe(2, .Some(true), .Some((1600.0, 900.0)))?
+        assert window.chrome.maximized && window.placement.normal.width == 790
+        assert !window.observe(3, .None, .Some((1440.0, 900.0)))?
+        assert window.observe(4, .Some(false))?
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+        assert (try window.observe(5, .None, .Some((0.0, 600.0)))) is .Err(.Display)
+        assert window.placement.normal == bounds(0, 0, 790, 550)
+    }
+}

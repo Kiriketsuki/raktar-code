@@ -181,8 +181,10 @@ test "recovery after a timeline action focuses the actual composer and accepts t
     assert draft.area.value() == "Next"
 }
 
+@derive(Copy)
 priv enum LinkedAction { Focus(ui.Id), Scroll(ScrollRequest), Toggle }
 
+@derive(Copy)
 priv struct LinkedModel {
     pub request: Option<ScrollRequest> = .None,
     pub sound: bool = false,

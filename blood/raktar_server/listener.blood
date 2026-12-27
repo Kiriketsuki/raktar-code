@@ -1,0 +1,121 @@
+namespace raktar_server
+
+priv linear struct Network {
+    listener: raktar_transport.Listener,
+    link: Link,
+}
+
+priv linear struct Peer {
+    connection: raktar_transport.Accepted,
+    link: Link,
+}
+
+priv fn close_network(move network: Network) needs { std.sys.Net } {
+    let Network { listener, link } = move network
+    listener.close()
+    release_link(move link)
+}
+
+priv fn accept_peer(mut jobs: Vec<std.sys.Thread<()>>, move peer: Peer) needs { Workers } {
+    match std.sys.Thread.spawn(move peer, std.sys.Thread.Options {}, serve_peer) {
+        .Ok(job) => jobs.push_linear(move job),
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let Peer { connection, link } = move arg
+            connection.close()
+            release_link(move link)
+            std.sys.Stdio.eprintln("The server could not start a connection.")
+        },
+    }
+}
+
+priv fn collect(move jobs: Vec<std.sys.Thread<()>>) -> Vec<std.sys.Thread<()>> {
+    let active = Vec.new_linear<std.sys.Thread<()>>()
+    for job in move jobs {
+        if job.is_finished() { job.join() } else { active.push_linear(move job) }
+    }
+    move active
+}
+
+priv fn join_connections(move jobs: Vec<std.sys.Thread<()>>) {
+    for job in move jobs { job.join() }
+}
+
+priv fn listen_loop(move network: Network) -> bool needs { Workers } {
+    defer close_network(move network)
+    let warnings = raktar_transport.initial_warnings()
+    let jobs = Vec.new_linear<std.sys.Thread<()>>()
+    defer join_connections(move jobs)
+    let id = 0u64
+    while !closed_switch(network.link.flag) {
+        jobs = collect(move jobs)
+        let .Ok(pending) = try network.listener.pending(POLL_NS) else {
+            fail_server_switch(network.link.flag)
+            return false
+        }
+        if !pending { continue }
+        let admission = try { raktar_transport.accept(network.listener, warnings)? } catch { _ => {
+            std.sys.Stdio.eprintln("The server could not inspect a connection.")
+            continue
+        } }
+        warnings = admission.state
+        if admission.warning is .Some(warning) {
+            std.sys.Stdio.eprintln("Refused ${warning.peer} to ${warning.local}. Suppressed ${warning.suppressed} warnings.")
+        }
+        let .Some(connection) = move admission.connection else { continue }
+        if closed_switch(network.link.flag) || jobs.len() >= CAPACITY {
+            connection.close()
+            continue
+        }
+        id += 1
+        accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id) })
+    }
+    true
+}
+
+priv fn start_network(move network: Network) -> std.sys.Thread<bool> needs { Workers } fails { raktar_runtime.Failure } {
+    match std.sys.Thread.spawn(move network, std.sys.Thread.Options {}, listen_loop) {
+        .Ok(thread) => move thread,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            close_network(move arg)
+            fail raktar_runtime.Failure.Listener
+        },
+    }
+}
+
+priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runtime.EarlyResponse,
+    host: HostFacts)
+    -> Running needs { Workers, AddressLookup } fails { raktar_runtime.Failure } {
+    let .Ok(uid) = try raktar_crypto.uuid_v4() else { fail raktar_runtime.Failure.Launch }
+    let .Ok(listener) = try raktar_transport.listen(.Two, launch.bind_host, launch.port.to_u16()) else {
+        fail raktar_runtime.Failure.Listener
+    }
+    let flag = new_switch()
+    errdefer release_switch(move flag)
+    let requests = std.sync.Channel.new<Call>(CAPACITY)
+    let link = Link { flag: share_switch(flag), requests: requests.sink(), early: early.clone(), variables: host.variables.clone() }
+    let thread = try { start_network(Network { listener, link })? } catch {
+        e => {
+            requests.close_drain(abandon)
+            fail e
+        },
+    }
+    let startup = raktar_engine.Startup {
+        root: launch.files.home.clone(), path: launch.files.database.clone(), environment_id: id.clone(),
+        source_id: uid.text(), now_ms: raktar_host.unix_millis(), pending_only: true,
+    }
+    let (port, bridge) = raktar_engine.store_channel(startup)
+    let backend = Backend { port, flag: share_switch(flag), requests, launch: launch.clone(), id: id.clone(), host: host.clone() }
+    match std.sys.Thread.spawn(move backend, std.sys.Thread.Options {}, serve_backend) {
+        .Ok(driver) => Running { flag, bridge: .Some(move bridge), listener: move thread, driver },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            fail_server_switch(flag)
+            let Backend { port, requests, flag: copy, .. } = move arg
+            port.release()
+            requests.close_drain(abandon)
+            release_switch(move copy)
+            bridge.release()
+            if !thread.join() { std.sys.Stdio.eprintln("The listener stopped during startup.") }
+            fail raktar_runtime.Failure.Database
+        },
+    }
+}

@@ -1,0 +1,104 @@
+namespace raktar_server
+
+priv fn repeat_label(key: raktar_tools.RepeatKey) -> str {
+    "${key.credential_id}:${std.Name.name(key.tool)}:${key.repeat_id}"
+}
+
+priv fn prior_call(gateway: Gateway, key: Option<raktar_tools.RepeatKey>) -> Option<raktar_tools.Prior> {
+    let .Some(id) = key else { return .None }
+    gateway.repeats.lookup_str(repeat_label(id))
+}
+
+priv fn remember(mut gateway: Gateway, intent: raktar_tools.CommandIntent, move outcome: raktar_tools.PriorOutcome) {
+    let .Some(key) = intent.key else { return }
+    let name = repeat_label(key)
+    if outcome is .Rejected(_) && gateway.repeats.lookup_str(name).is_some() { return }
+    gateway.repeats.insert(name, raktar_tools.Prior { key: key.clone(), target: intent.target.clone(), outcome })
+}
+
+priv fn call_work(mut service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent, move work: Decision)
+    -> raktar_engine.Response needs { Workers } fails { raktar_tools.Failure } {
+    let .Ok(request) = try build_work(service, move work) else { fail raktar_tools.endpoint_fault() }
+    match try work_service(mut service, move request) {
+        .Ok(result) => result,
+        .Err(.Decision(error)) => {
+            let reason = error.error.details.reason
+            let guard = service.keys.store.credential_filter()
+            if call.stop_warning(reason, .Some(move guard)) is .Some(warning) {
+                std.sys.Stdio.eprintln("Could not stop ${warning.thread_id} (${std.Name.name(warning.cause)}).")
+            }
+            let problem = tool_failure(reason)
+            if error.storable && !(reason is .PermissionLimitExceeded | .PolicyLimitExceeded) {
+                remember(mut service.gateway, intent, .Rejected(problem.clone()))
+            }
+            fail problem
+        },
+        .Err(_) => fail raktar_tools.endpoint_fault(),
+    }
+}
+
+priv fn submit_tool(mut service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent)
+    -> raktar_engine.Admission needs { Workers } fails { raktar_tools.Failure } {
+    let .Ok(id) = try fresh_id() else { fail raktar_tools.endpoint_fault() }
+    let cmd = raktar_messages.Command { command_id: id, body: intent.body.clone() }
+    let request = Decision.Admit(call.caller.credential_id.clone(), move cmd)
+    let .Admission(admission) = call_work(mut service, call, intent, move request)? else {
+        fail raktar_tools.endpoint_fault()
+    }
+    admission
+}
+
+priv fn commit_tool(mut service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent,
+    move admission: raktar_engine.Admission) -> std.json.Value needs { Workers } fails { raktar_tools.Failure } {
+    let .Command(outcome) = call_work(mut service, call, intent, .Commit(move admission))? else {
+        fail raktar_tools.endpoint_fault()
+    }
+    let .Some(reply) = outcome.reply else { fail raktar_tools.endpoint_fault() }
+    remember(mut service.gateway, intent, .Committed(reply.clone()))
+    raktar_tools.command_reply(intent, reply, tool_snapshot(service, call.intent)?)?
+}
+
+priv fn admit_tool(mut service: Service, client: u64, move call: raktar_tools.Call, move intent: raktar_tools.CommandIntent)
+    -> Reply needs { Workers } {
+    let admission = match try submit_tool(mut service, call, intent) {
+        .Ok(value) => value,
+        .Err(error) => return finish_tool(mut service, move call, .Err(move error)),
+    }
+    if !intent.continue_after_disconnect(false) {
+        return park(mut service.gateway, client, move call, .Write(move intent, move admission))
+    }
+    let outcome = try commit_tool(mut service, call, intent, move admission)
+    finish_tool(mut service, move call, move outcome)
+}
+
+priv fn withdraw_tool(mut service: Service, admission: raktar_engine.Admission) needs { Workers } {
+    if !((try work_service(mut service, .WithdrawCall(admission.clone()))) is .Ok(.Done)) {
+        service.log.fatal = true
+        std.sys.Stdio.eprintln("The server could not withdraw the message.")
+    }
+}
+
+priv fn check_write(service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent)
+    -> raktar_tools.Plan fails { raktar_tools.Failure } {
+    let data = tool_snapshot(service, call.intent)?
+    raktar_tools.recheck(intent, data, prior_call(service.gateway, intent.key))?
+}
+
+priv fn resolve_write(mut service: Service, move call: raktar_tools.Call, intent: raktar_tools.CommandIntent,
+    admission: raktar_engine.Admission, connected: bool) -> Reply needs { Workers } {
+    if !connected {
+        withdraw_tool(mut service, admission)
+        return abandon_tool(mut service.gateway, move call)
+    }
+    let check = try check_write(service, call, intent)
+    if check is .Ok(.Execute(_)) {
+        let result = try commit_tool(mut service, call, intent, admission.clone())
+        return finish_tool(mut service, move call, move result)
+    }
+    withdraw_tool(mut service, admission)
+    match move check {
+        .Ok(.Answer(value)) => finish_tool(mut service, move call, .Ok(move value)),
+        .Err(error) => finish_tool(mut service, move call, .Err(move error)),
+        _ => finish_tool(mut service, move call, .Err(raktar_tools.endpoint_fault())),
+    }
+}

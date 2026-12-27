@@ -1,0 +1,82 @@
+namespace raktar_server
+
+priv fn socket_proof(port: u16, pass: str) -> str needs { std.sys.Clock, std.sys.Random }
+    fails { raktar_crypto.ProofError, std.os.Errno } {
+    let key: [u8; 32] = [0; 32]
+    key[31] = 3
+    let target = raktar_crypto.ProofTarget { htm: "GET", htu: "ws://127.0.0.1:$port/v1/socket" }
+    raktar_crypto.fresh_proof(key, target, raktar_host.unix_seconds(), .Some(pass.clone()))?
+}
+
+priv fn refuse_socket(port: u16, pass: str, proof: str = "") needs { ClientHost } {
+    if move (try open_socket(port, pass, proof)) is .Ok(socket) {
+        socket.abort()
+        assert false
+    }
+}
+
+@timeout(secs: 90)
+test "02 B85 B90 a remote pass needs fresh proofs and revoke others closes every remote socket" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let local = desktop(port)?
+        let invitation = body("access-invitation-create", r#"{"scopes":["state-read"]}"#)?
+        let issued = reply(post(port, "/v1/access/invitations", invitation, local)?)?
+        let code = std.json.decode<raktar_sessions.InvitationReply>(issued.payload)?.invitation_code
+        let start = "/v1/session/remote-start"
+        let join = body("remote-session-start", "{\"invitation_code\":\"$code\"}")?
+        let grant = reply(signed_call(port, start, join, "", sign("POST", start)?)?)?
+        let token = std.json.decode<raktar_sessions.RemoteReply>(grant.payload)?.session_token
+        let path = "/v1/session/pass"
+        let proof = sign("POST", path, .Some(token.clone()))?
+        let ticket = reply(signed_call(port, path, body("connection-pass", "{}")?, token, proof)?)?
+        let pass = std.json.decode<raktar_sessions.PassReply>(ticket.payload)?.pass
+        refuse_socket(port, pass)
+        let first = socket_proof(port, pass)?
+        let one = open_socket(port, pass, first)?
+        defer one.abort()
+        refuse_socket(port, pass, first)
+        let two = open_socket(port, pass, socket_proof(port, pass)?)?
+        defer two.abort()
+        subscribe(mut one, "catalog", "initial", "{}")?
+        let _ = receive(mut one, .Snapshot, "catalog", "initial")?
+        let revoke = body("other-access-sessions-revoke", "{}")?
+        let _ = reply(post(port, "/v1/access/sessions/revoke-others", revoke, local)?)?
+        assert one.next_event(until())? is .Some(.Closed(_))
+        assert two.next_event(until())? is .Some(.Closed(_))
+        refuse_socket(port, pass, socket_proof(port, pass)?)
+        assert reply(get(port, "/v1/session/own", local)?)?.payload.contains("true")
+        stop_child(mut child, dir.path())?
+    }
+}
+
+priv fn abort_clients(move clients: Vec<raktar_transport.WebSocketClient>) needs { ClientHost } {
+    for socket in move clients { socket.abort() }
+}
+
+@timeout(secs: 120)
+test "02 B178 one session has 32 sockets and an explicit end closes them" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let local = desktop(port)?
+        let pass = pass_for(port, local)?
+        let sockets = Vec.new_linear<raktar_transport.WebSocketClient>()
+        defer abort_clients(move sockets)
+        for _ in 0..32 { sockets.push_linear(open_socket(port, pass)?) }
+        refuse_socket(port, pass)
+        let end = body("own-session-end", "{}")?
+        let _ = reply(post(port, "/v1/session/end", end, local)?)?
+        assert sockets[0].next_event(until())? is .Some(.Closed(_))
+        assert sockets[31].next_event(until())? is .Some(.Closed(_))
+        assert reply(get(port, "/v1/session/own", local)?)?.payload.contains("false")
+        stop_child(mut child, dir.path())?
+    }
+}

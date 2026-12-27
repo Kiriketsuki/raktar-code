@@ -1,0 +1,130 @@
+namespace raktar_server
+
+priv fn command_kind(name: str) -> str fails { raktar_wire.ErrorPayload } {
+    match name {
+        "project-create" => "create_project",
+        "server-settings-save" => "save_server_settings",
+        "server-settings-reset" => "reset_server_settings",
+        "keyboard-binding-save" => "save_keyboard_binding",
+        "keyboard-binding-reset" => "reset_keyboard_binding",
+        "local-agent-settings-update" => "save_provider_config",
+        "check-request" => "request_provider_check",
+        "create-thread" | "send-message" | "stop-thread" | "emergency-stop" | "retire-thread" |
+        "rename-thread" | "delete-thread" | "set-thread-permission-mode" | "edit-queued-message" |
+        "remove-queued-message" | "record-thread-visit" | "mark-thread-unread" | "answer-request" =>
+            name.replace("-", "_"),
+        _ => fail invalid(),
+    }
+}
+
+priv fn authorize_command(scopes: [raktar_wire.Scope], kind: str) fails { raktar_wire.ErrorPayload } {
+    match kind {
+        "save_server_settings" | "save_keyboard_binding" | "reset_keyboard_binding" =>
+            raktar_sessions.check_scope(scopes, .SettingsUpdate)?,
+        "reset_server_settings" => {
+            raktar_sessions.check_scope(scopes, .SettingsUpdate)?
+            raktar_sessions.check_scope(scopes, .ProvidersConfigure)?
+        },
+        "save_provider_config" => raktar_sessions.check_scope(scopes, .ProvidersConfigure)?,
+        "request_provider_check" => {
+            raktar_sessions.check_scope(scopes, .StateRead)?
+            raktar_sessions.check_scope(scopes, .StateOperate)?
+        },
+        _ => raktar_sessions.check_scope(scopes, .StateOperate)?,
+    }
+}
+
+priv fn command_data(kind: str, payload: str) -> raktar_messages.CommandBody fails { raktar_wire.ErrorPayload } {
+    let .Ok(doc) = try std.json.Doc.parse(payload) else { fail invalid() }
+    let root = doc.root()
+    if !root.is_object() || root.get("kind").is_some() { fail invalid() }
+    if kind == "reset_server_settings" {
+        if root.len() != 0 { fail invalid() }
+        return .ResetServerSettings
+    }
+    if kind == "save_provider_config" {
+        return .SaveProviderConfig { config: decode<raktar_messages.ProviderConfigInput>(payload)? }
+    }
+    let trimmed = payload.trim()
+    let tail = if root.len() == 0 { "}" } else { ",${trimmed[1..]}" }
+    decode<raktar_messages.CommandBody>("{\"kind\":\"$kind\"$tail")?
+}
+
+priv fn checked_input(scopes: [raktar_wire.Scope], input: raktar_wire.Envelope)
+    -> raktar_messages.Command fails { raktar_wire.ErrorPayload } {
+    let kind = command_kind(input.name)?
+    authorize_command(scopes, kind)?
+    let .Some(id) = input.id else { fail invalid() }
+    let raw = raktar_messages.Command { command_id: id.clone(), body: command_data(kind, input.payload)? }
+    try { raktar_messages.checked_command(raw)? } catch { _ => fail invalid() }
+}
+
+priv fn roots(view_: raktar_queries.Projections) -> Vec<str> {
+    let paths: Vec<str> = []
+    for project in view_.projects {
+        if project.deleted_at.is_none() { paths.push(project.workspace_root.clone()) }
+    }
+    paths
+}
+
+priv fn project_path(mut service: Service, cmd: raktar_messages.Command)
+    -> Option<str> needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let .CreateProject { title, workspace_root, create_folder, .. } = cmd.body else { return .None }
+    let prior = try { service.engine.record(cmd.command_id)? } catch { error => fail engine_error(error) }
+    if prior.is_some() { return .None }
+    let request = raktar_files.ProjectRequest {
+        title: title.clone(), workspace_root: workspace_root.clone(), create_folder,
+    }
+    let active = roots(projections(service)?)
+    let plan = try { raktar_files.prepare_project(service.folder, service.home, request, active)? } catch {
+        error => fail problem(if error is .DuplicateRoot { .Conflict } else { .InvalidRequest }, error.reason()),
+    }
+    .Some(plan.workspace_root)
+}
+
+priv fn committed(outcome: raktar_engine.Outcome) -> str {
+    let value = std.json.Writer.new()
+    value.begin_object()
+    value.field_u64("cursor", outcome.outcome_sequence)
+    value.field_bool("repeated", outcome.repeated)
+    if outcome.reply is .Some(reply) {
+        match reply {
+            .Project(record) => value.field("project", record),
+            .Thread(record) => {
+                value.field_str("thread_id", record.thread_id)
+                value.field("thread", record)
+            },
+            .ServerSettings(settings) => value.field("settings", settings),
+            .ProviderConfig(config) => value.field("config", config),
+            .KeyboardBindings(bindings) => value.field("bindings", bindings),
+            .ProviderCheck(results) => value.field("records", results),
+            _ => value.field("result", reply),
+        }
+    }
+    value.end_object()
+    value.finish()
+}
+
+priv fn perform_command(mut service: Service, caller: raktar_sessions.Principal, input: raktar_wire.Envelope)
+    -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let cmd = checked_input(caller.scopes, input)?
+    if cmd.body is .RequestProviderCheck(target) {
+        let prior = try { service.engine.record(cmd.command_id)? } catch { error => fail engine_error(error) }
+        if prior.is_none() { return start_check(mut service, caller, input, target)? }
+    }
+    commit_input(mut service, caller, input)?
+}
+
+priv fn commit_input(mut service: Service, caller: raktar_sessions.Principal, input: raktar_wire.Envelope)
+    -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let cmd = checked_input(caller.scopes, input)?
+    let path = project_path(mut service, cmd)?
+    let request = Decision.User(caller.access_session_id.clone(), cmd.clone(), move path)
+    let .Command(outcome) = decide(mut service, move request)? else { fail internal() }
+    if !outcome.repeated {
+        if cmd.body is .ResetServerSettings { std.sys.Stdio.eprintln("The server reset the saved settings.") }
+        if cmd.body is .SaveProviderConfig(_) | .ResetServerSettings { configure(mut service)? }
+        settings_changed(mut service, cmd.body)?
+    }
+    success(input.name, input.id, committed(outcome))
+}

@@ -1,0 +1,67 @@
+namespace raktar_server
+
+priv const LOCAL: str = "local"
+
+priv fn local_config(view_: raktar_queries.Projections) -> raktar_messages.ProviderConfig {
+    for config in view_.providers {
+        if config.provider_id == LOCAL { return config.clone() }
+    }
+    raktar_messages.ProviderConfig { provider_id: LOCAL, driver: raktar_messages.ACP_DRIVER }
+}
+
+priv fn environment_data(service: Service) -> raktar_streams.Environment
+    needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let view_ = projections(service)?
+    let settings = view_.settings.clone() ?? raktar_messages.ServerSettings {}
+    settings.problem = view_.settings_problem.clone()
+    let profile = card(service, settings)?
+    let platform = raktar_streams.Platform {
+        os: profile.platform.os, architecture: profile.platform.arch, machine_kind: profile.platform.machine_kind,
+    }
+    let public_profile = raktar_streams.EnvironmentProfile {
+        environment_id: profile.environment_id, display_name: profile.display_name, platform,
+        server_version: profile.server_version, protocol_version: profile.protocol_version,
+        migration_head: profile.migration_head, capabilities: profile.capabilities,
+    }
+    raktar_streams.Environment {
+        environment_profile: public_profile, server_settings: settings, provider_records: service.records.clone(),
+        local_agent_settings: local_config(view_), keyboard_bindings: view_.bindings, startup_report: service.startup.clone(),
+    }
+}
+
+priv fn announce(mut service: Service, change: raktar_streams.EnvironmentChange) {
+    for client in mut service.clients {
+        if client.closed { continue }
+        let registrations = client.subscriptions.clone()
+        for entry in registrations {
+            if entry.stream != .Environment { continue }
+            if (try client.streams.update_environment(entry.id, change)).is_err() {
+                client.closed = true
+                break
+            }
+        }
+    }
+}
+
+priv fn settings_changed(mut service: Service, body: raktar_messages.CommandBody)
+    needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    match body {
+        .SaveServerSettings(_) | .ResetServerSettings => {
+            let data = environment_data(service)?
+            announce(mut service, .Settings { settings: data.server_settings, profile: data.environment_profile })
+            if body is .ResetServerSettings {
+                announce(mut service, .Agent(data.local_agent_settings))
+                announce(mut service, .Bindings(data.keyboard_bindings))
+            }
+        },
+        .SaveKeyboardBinding { .. } | .ResetKeyboardBinding { .. } => {
+            let bindings = projections(service)?.bindings
+            announce(mut service, .Bindings(move bindings))
+        },
+        .SaveProviderConfig(_) => {
+            let config = local_config(projections(service)?)
+            announce(mut service, .Agent(move config))
+        },
+        _ => (),
+    }
+}

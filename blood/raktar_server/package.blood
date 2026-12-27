@@ -1,0 +1,27 @@
+Package {
+    name: "raktar_server"
+    version: "0.2.0"
+    entry: "raktar_server.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "raktar_runtime", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler, .Random], allow_ffi: true }
+        Dep { name: "raktar_engine", caps: [.Fs, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_streams", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "raktar_queries", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "raktar_sessions", caps: [.Fs] }
+        Dep { name: "raktar_wire" }
+        Dep { name: "raktar_transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_messages" }
+        Dep { name: "raktar_provider", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_onboarding", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_files", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_git", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_crypto", caps: [.Fs] }
+        Dep { name: "raktar_tool_keys", caps: [.Fs] }
+        Dep { name: "raktar_tools", caps: [.Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,46 @@
+namespace raktar_server
+
+priv const HTTP_PORT: u16 = 80
+priv const HTTPS_PORT: u16 = 443
+
+priv fn invalid() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .InvalidRequest, message: "The request is invalid." }
+}
+
+priv fn authority_end(host: str) -> u64 fails { raktar_wire.ErrorPayload } {
+    if host.starts_with("[") {
+        let .Ok(end) = try host.find("]") else { fail invalid() }
+        if (try std.sys.Ipv6Addr.parse(host[1..end])).is_err() { fail invalid() }
+        return end + 1
+    }
+    let end = host.find(":") ?? host.len()
+    if end == 0 { fail invalid() }
+    let name: [u8] = host[..end]
+    for c in name {
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { fail invalid() }
+    }
+    end
+}
+
+priv fn authority(tls: bool, host: str) -> str fails { raktar_wire.ErrorPayload } {
+    let end = authority_end(host)?
+    let name = std.text.ascii_lower_str(host[..end].clone())
+    if end == host.len() { return name }
+    let bytes: [u8] = host
+    if bytes[end] != ':' { fail invalid() }
+    for c in bytes[end + 1..bytes.len()] {
+        if !std.text.is_ascii_digit(c) { fail invalid() }
+    }
+    let port = try { std.num.parse_u16(host[end + 1..])? } catch { _ => fail invalid() }
+    if port == 0 { fail invalid() }
+    if port == (if tls { HTTPS_PORT } else { HTTP_PORT }) { return name }
+    "$name:$port"
+}
+
+priv fn proof_url(tls: bool, host: str, target: str, websocket: bool = false) -> str fails { raktar_wire.ErrorPayload } {
+    if !target.starts_with("/") { fail invalid() }
+    let end = std.num.min(target.find("?") ?? target.len(), target.find("#") ?? target.len())
+    let scheme = if websocket { if tls { "wss" } else { "ws" } } else { if tls { "https" } else { "http" } }
+    let address = authority(tls, host)?
+    "$scheme://$address${target[..end]}"
+}

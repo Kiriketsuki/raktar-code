@@ -1,0 +1,120 @@
+namespace raktar_server
+
+priv struct CheckRequest {
+    ticket: u64,
+    caller: raktar_sessions.Principal,
+    frame: raktar_wire.Envelope,
+}
+
+priv linear struct PendingCheck {
+    call: Call,
+    request: CheckRequest,
+}
+
+priv fn close_checks(move pending: Vec<PendingCheck>) {
+    for item in move pending {
+        let PendingCheck { call, .. } = move item
+        abandon(move call)
+    }
+}
+
+priv fn start_check(mut service: Service, caller: raktar_sessions.Principal, input: raktar_wire.Envelope,
+    target: Option<str>) -> Reply fails { raktar_wire.ErrorPayload } {
+    let scopes = ["state-read", "state-operate"]
+    let ticket = try { service.monitor.request(scopes, target)? } catch { _ => fail invalid() }
+    let wait = CheckRequest { ticket, caller: caller.clone(), frame: input.clone() }
+    Reply { check: .Some(move wait) }
+}
+
+priv fn finish_checks(mut service: Service, ticket: u64) needs { Workers } {
+    let waiting = std.mem.take(mut service.checks)
+    for item in move waiting {
+        if item.request.ticket != ticket {
+            service.checks.push_linear(move item)
+            continue
+        }
+        let PendingCheck { call, request } = move item
+        let reply = try { commit_input(mut service, request.caller, request.frame)? } catch {
+            error => failure(request.frame.name, request.frame.id, error),
+        }
+        answer(move call, move reply)
+    }
+}
+
+priv fn check_result(mut service: Service, publication: raktar_onboarding.Publication) needs { Workers } {
+    if publication.log is .Some(line) { std.sys.Stdio.eprintln(line) }
+    service.records = [publication.record.clone()]
+    if publication.changed {
+        let records = service.records.clone()
+        announce(mut service, .Providers(move records))
+    }
+    if publication.ticket != 0 { finish_checks(mut service, publication.ticket) }
+    if service.startup.is_none() {
+        let name = std.path.file_name(service.folder) ?? service.folder.clone()
+        let report = raktar_streams.StartupReport { start_folder: service.folder.clone(), start_folder_name: name }
+        service.startup = .Some(report.clone())
+        announce(mut service, .Startup(move report))
+    }
+}
+
+priv fn poll_checks(mut service: Service) needs { Workers, raktar_onboarding.Native } {
+    match try service.monitor.poll() {
+        .Ok(.Some(publication)) => check_result(mut service, publication),
+        .Ok(.None) => (),
+        .Err(_) => {
+            std.sys.Stdio.eprintln("The server could not close the provider check.")
+            service.log.fatal = true
+        },
+    }
+}
+
+priv fn launch_values(mut service: Service, config: raktar_messages.ProviderConfig)
+    -> Vec<raktar_provider.SensitiveValue> needs { raktar_engine.Storage } fails { raktar_wire.ErrorPayload } {
+    let result: Vec<raktar_provider.SensitiveValue> = []
+    if !config.variables.any({ entry => entry is .Sensitive { .. } }) { return result }
+    let values = try { service.engine.read_provider(config.provider_id)? } catch { error => fail engine_error(error) }
+    for value in values { result.push(.{ name: value.name.clone(), value: value.value.clone() }) }
+    result
+}
+
+priv fn check_settings(mut service: Service, config: raktar_messages.ProviderConfig)
+    -> raktar_messages.ProviderConfigInput needs { raktar_engine.Storage } fails { raktar_wire.ErrorPayload } {
+    let values = launch_values(mut service, config)?
+    let input = raktar_messages.ProviderConfigInput {
+        provider_id: config.provider_id.clone(), driver: config.driver.clone(), enabled: config.enabled,
+        display_name: config.display_name.clone(), accent_color: config.accent_color.clone(),
+        executable: config.executable.clone(), arguments: config.arguments.clone(), driver_config: config.driver_config.clone(),
+    }
+    for variable in config.variables {
+        match variable {
+            .Plain { name, value } => input.variables.push(.{
+                name: name.clone(), value: .Some(value.clone()), sensitive: false,
+            }),
+            .Sensitive { name, .. } => {
+                let resolved: Option<str> = .None
+                for value in values { if value.name == name { resolved = .Some(value.value.clone()) } }
+                if resolved.is_none() { fail internal() }
+                input.variables.push(.{ name: name.clone(), value: resolved, sensitive: true })
+            },
+        }
+    }
+    input
+}
+
+priv fn configure(mut service: Service) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let config = local_config(projections(service)?)
+    let input = check_settings(mut service, config)?
+    let publication = try { service.monitor.configure(input)? } catch { _ => fail internal() }
+    service.configure_agents = true
+    check_result(mut service, publication)
+}
+
+priv fn init_checks(mut service: Service) -> bool needs { Workers } {
+    let .Ok(record) = try service.monitor.snapshot(["state-read"]) else { return false }
+    service.records = [record]
+    if (try configure(mut service)).is_err() {
+        std.sys.Stdio.eprintln("The server could not load the local provider settings.")
+        return false
+    }
+    true
+}

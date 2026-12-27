@@ -1,0 +1,122 @@
+namespace raktar_server
+
+priv const MCP_INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#
+
+@timeout(secs: 90)
+test "22 B132 a loopback request must omit Origin and proxy fields and present one credential" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let prefix = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n"
+        let end = "Content-Length: 0\r\n\r\n"
+        assert raw_request(port, "${prefix}Origin:\r\n$end")?.status == 403
+        for extra in ["", "Forwarded:\r\n", "Authorization: Bearer fixture\r\nauthorization:\r\n"] {
+            let response = raw_request(port, "$prefix$extra$end")?
+            assert response.status == 401
+            let challenge = if extra == "Forwarded:\r\n" { r#"Bearer error="invalid_token""# } else { "Bearer" }
+            assert http.reply_header(response, "WWW-Authenticate")? == challenge
+            assert http.body_text(response)?.contains("invalid-tool-credential")
+        }
+        stop_child(mut child, dir.path())?
+    }
+}
+
+priv fn test_authorization(line: str) -> Option<str> {
+    let .Ok(value) = try std.json.Value.parse(line) else { return .None }
+    let entry = value.get_view("params")?.get_view("mcpServers")?.at_view(0)?
+    if entry.get_view("headers") is .Some(headers) {
+        return headers.at_view(0)?.get_view("value")?.as_str()
+    }
+    let vars = entry.get_view("env")?
+    for i in 0..vars.len() {
+        let pair = vars.at_view(i)?
+        if pair.get_view("name")?.as_str()? == "RAKTAR_TOOL_CREDENTIAL" {
+            let secret = pair.get_view("value")?.as_str()?
+            defer std.text.zeroize(mut secret)
+            return .Some("Bearer $secret")
+        }
+    }
+    .None
+}
+
+priv fn peer_header(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        let contents = std.sys.Fs.read_text(path) ?? ""
+        defer std.text.zeroize(mut contents)
+        if contents.contains("session/prompt") {
+            for line in contents.lines() {
+                if test_authorization(line) is .Some(header) { return header }
+            }
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail std.sys.io(.TimedOut, "peer admission")
+}
+
+priv fn mcp_post(port: u16, authorization: str, data: str, session: str = "") -> http.Reply
+    needs { ClientHost } fails { raktar_transport.ClientError } {
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:$port/mcp", method: .Post, body: data.clone(), timeout_ms: IO_MS,
+        headers: [
+            ("Authorization", authorization.clone()), ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+    }
+    if !session.is_empty() {
+        call.headers.push(("Mcp-Session-Id", session.clone()))
+        call.headers.push(("MCP-Protocol-Version", "2025-06-18"))
+    }
+    raktar_transport.request(call)?
+}
+
+priv fn mcp_call(port: u16, auth: str, session: str, name: str, args: str) -> str
+    needs { ClientHost } fails { raktar_transport.ClientError, std.Malformed } {
+    let params = "{\"name\":\"$name\",\"arguments\":$args}"
+    let data = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":$params}"
+    let reply = mcp_post(port, auth, data, session)?
+    assert reply.status == 200
+    let text = http.body_text(reply)?
+    assert text.contains("\"isError\":false") && text.contains("structuredContent")
+    text
+}
+
+@timeout(secs: 120)
+test "22 a live worker can read and wait through its endpoint and repeat a creation once" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let trace = std.test.TempDir.new()?
+        defer trace.close()?
+        let log = trace.join("frames")?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        register_project(port, token, dir.path())?
+        configure_peer(port, token, peer, ["--scenario", "wait", "--log", log.clone()])?
+        create_dialog(port, token)?
+        prompt(port, token)?
+        let auth = peer_header(log)?
+        defer std.text.zeroize(mut auth)
+        let init = mcp_post(port, auth, MCP_INIT)?
+        assert init.status == 200 && http.body_text(init)?.contains("2025-06-18")
+        let session = http.reply_header(init, "Mcp-Session-Id")?
+        let list = mcp_post(port, auth, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#, session)?
+        assert list.status == 200 && http.body_text(list)?.contains("wait_on_thread")
+        let target = r#"{"thread_id":"thread"}"#
+        let wait = r#"{"thread_id":"thread","wait_limit_ms":2}"#
+        assert mcp_call(port, auth, session, "wait_on_thread", wait)?.contains("\"timed_out\":true")
+        let messages = mcp_call(port, auth, session, "show_thread", target)?
+        assert messages.contains("Question") && !messages.contains("private-fixture")
+        let begin = r#"{"title":"Second","repeat_id":"create-once"}"#
+        let first = mcp_call(port, auth, session, "begin_thread", begin)?
+        assert first.contains("raktar://thread/") && first == mcp_call(port, auth, session, "begin_thread", begin)?
+        assert mcp_call(port, auth, session, "show_threads", "{}")?.contains("Second")
+        stop_child(mut child, dir.path())?
+    }
+}

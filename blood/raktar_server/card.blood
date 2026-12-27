@@ -1,0 +1,30 @@
+namespace raktar_server
+
+priv fn projections(service: Service) -> raktar_queries.Projections fails { raktar_wire.ErrorPayload } {
+    let generation = service.engine.generation()
+    defer generation.release()
+    try { raktar_queries.read_snapshot(generation.snapshot)? } catch { _ => fail internal() }
+}
+
+priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> raktar_runtime.EnvironmentProfile
+    needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let os = if std.os.target() is .Windows { "windows" } else { "linux" }
+    let caps = Map.new<str, std.json.Value>()
+    caps.insert("acp", .Bool(true))
+    caps.insert("remote_sessions", .Bool(true))
+    let source = raktar_runtime.ProfileSource {
+        environment_id: service.id.clone(), platform: .{ os, arch: "x86_64" }, server_version: service.version.clone(),
+        protocol_version: raktar_wire.PROTOCOL_VERSION, migration_head: .Some(raktar_runtime.MIGRATION_HEAD),
+        capabilities: caps,
+    }
+    let machine = raktar_runtime.Machine {
+        os: std.os.target(), hostname: .Some(service.machine.clone()), start_folder: service.folder.clone(),
+    }
+    let name = if settings.display_name.is_empty() { service.machine.clone() } else { settings.display_name.clone() }
+    try { raktar_runtime.profile(source, .Some(name), machine, { _, _ => .None })? } catch { _ => fail internal() }
+}
+
+priv fn environment_card(service: Service) -> str needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let settings = projections(service)?.settings ?? raktar_messages.ServerSettings {}
+    std.json.encode(card(service, settings)?)
+}

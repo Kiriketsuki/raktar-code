@@ -1,0 +1,39 @@
+namespace raktar_transport
+
+test "the server can inspect duplicate and empty request headers in wire order" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let client = http.Socket.from_fd(std.sys.Net.connect(listener.local, .None)?)?
+        defer client.close()
+        let server = accepted_client(listener)?.plain()?
+        defer server.close()
+        let text = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Flag:\r\nx-flag:  next\r\nContent-Length: 0\r\n\r\n"
+        client.write_all(text, test_deadline())?
+        let request = server.read_request(test_deadline())?
+        let headers = request.headers()?
+        assert headers.len() == 4
+        assert headers[1] == ("X-Flag", "") && headers[2] == ("x-flag", "next")
+    }
+}
+
+test "the server can stop an idle listener and detect a caller that left before a reply" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        assert !listener.pending(1_000_000)?
+        let client = std.sys.Net.connect(listener.local, .None)?
+        let connection = {
+            defer std.sys.Net.close_quiet(move client)
+            assert listener.pending(1_000_000_000)?
+            let result = accept(listener, initial_warnings())?
+            let .Some(link) = move result.connection else { fail std.sys.io(.Denied, "accept") }
+            let open = link.plain()?
+            errdefer open.close()
+            assert !open.disconnected(std.sys.Clock.now() + 1_000_000)?
+            move open
+        }
+        defer connection.close()
+        assert connection.disconnected(test_deadline())?
+    }
+}

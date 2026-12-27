@@ -1,0 +1,82 @@
+namespace raktar_server
+
+priv linear struct PendingAccess {
+    call: Call,
+    frame: raktar_wire.Envelope,
+    ticket: u64,
+}
+
+priv fn ordered_access(call: Call) -> bool {
+    let .Http(request) = call.operation else { return false }
+    if request.method != "POST" { return false }
+    let path = request.target[..request.target.find("?") ?? request.target.len()]
+    path == "/v1/session/remote-start" || path == "/v1/access/sessions/revoke-others"
+}
+
+priv fn enqueue_access(mut service: Service, request: Request, route: raktar_wire.RouteMatch, frame: raktar_wire.Envelope)
+    -> u64 needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let operation = access_request(service.launch, request, route, frame.payload)?
+    let work = raktar_engine.Work.Access(fresh_id()?, raktar_host.unix_millis(), move operation)
+    try { submit_service(mut service, move work)? } catch { error => fail engine_error(error) }
+}
+
+priv fn queued_reply(mut service: Service, frame: raktar_wire.Envelope, ticket: u64)
+    -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let out = try { result_service(mut service, ticket)? } catch { error => fail engine_error(error) }
+    let .Access(value) = out else { fail internal() }
+    success(frame.name, frame.id, response_payload(value)?)
+}
+
+priv fn finish_batch(mut service: Service, move pending: Vec<PendingAccess>) needs { Workers } {
+    for entry in move pending {
+        let PendingAccess { call, frame, ticket } = move entry
+        let reply = try { queued_reply(mut service, frame, ticket)? } catch {
+            error => failure(frame.name, frame.id, error),
+        }
+        answer(move call, move reply)
+    }
+}
+
+priv fn add_access(mut service: Service, mut pending: Vec<PendingAccess>, move call: Call) needs { Workers } {
+    let .Http(request) = call.operation else { return answer(move call, failure("unknown", .None, invalid())) }
+    let route = try { raktar_wire.match_route(request.method, request.target)? } catch {
+        error => return answer(move call, failure("unknown", .None, error)),
+    }
+    let frame = try { input_frame(request, route)? } catch {
+        error => return answer(move call, failure(route.operation, .None, error)),
+    }
+    match try enqueue_access(mut service, request, route, frame) {
+        .Ok(ticket) => pending.push_linear(PendingAccess { call, frame, ticket }),
+        .Err(error) => answer(move call, failure(frame.name, frame.id, error)),
+    }
+}
+
+priv fn unrelated(call: Call) -> bool {
+    match call.operation {
+        .Take | .Frame(_) | .Continue(_) | .Tools(_) => true,
+        .Http(request) => request.method == "GET" && request.proof.is_none() &&
+            !request.target.starts_with("/v1/socket"),
+        .Close => false,
+    }
+}
+
+// The engine must see a queued revoke before it commits a competing start.
+priv fn deliver_batch(mut service: Service, requests: std.sync.Channel<Call>, move first: Call) needs { Workers, AddressLookup } {
+    if !ordered_access(first) { return deliver(mut service, move first) }
+    let pending = Vec.new_linear<PendingAccess>()
+    let later = Vec.new_linear<Call>()
+    let count = std.num.min(requests.len(), CAPACITY - 1)
+    add_access(mut service, mut pending, move first)
+    for _ in 0..count {
+        let .Ok(call) = requests.try_recv() else { break }
+        if ordered_access(call) {
+            add_access(mut service, mut pending, move call)
+        } else {
+            let skip = unrelated(call)
+            later.push_linear(move call)
+            if !skip { break }
+        }
+    }
+    finish_batch(mut service, move pending)
+    for call in move later { deliver(mut service, move call) }
+}

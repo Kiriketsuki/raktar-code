@@ -1,0 +1,104 @@
+namespace raktar_server
+
+priv struct Reservation {
+    owner: raktar_provider.Owner,
+    id: str,
+    claim: str,
+    acquired: bool = false,
+    attached: bool = false,
+}
+
+priv linear struct Keys {
+    environment: str,
+    store: raktar_tool_keys.CredentialStore,
+    reservations: Vec<Reservation> = [],
+}
+
+priv fn new_keys(id: str) -> Keys {
+    Keys { environment: id.clone(), store: raktar_tool_keys.CredentialStore.new() }
+}
+
+priv fn close_keys(move keys: Keys) {
+    let Keys { store, .. } = move keys
+    store.close()
+}
+
+priv fn reading(now: raktar_provider.Time) -> raktar_tool_keys.ClockReading {
+    raktar_tool_keys.ClockReading { wall_ms: now.wall, mono_ms: now.ms }
+}
+
+priv fn matches_owner(left: raktar_provider.Owner, right: raktar_provider.Owner) -> bool {
+    left.worker_id == right.worker_id && left.thread_id == right.thread_id && left.provider_id == right.provider_id
+}
+
+priv fn reserve(mut keys: Keys, owner: raktar_provider.Owner, attempt: str, now: raktar_provider.Time)
+    needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    for entry in keys.reservations {
+        if matches_owner(entry.owner, owner) && keys.store.refresh_live(entry.id, reading(now)) { return }
+    }
+    let issued = try {
+        keys.store.issue_or_reuse(keys.environment, owner.thread_id, owner.provider_id, reading(now), .Claim(attempt.clone()))?
+    } catch { _ => fail internal() }
+    keys.reservations.push(Reservation { owner: owner.clone(), id: issued.credential_id, claim: attempt.clone() })
+}
+
+priv fn release_unclaimed(mut keys: Keys, attempt: str) {
+    for entry in keys.reservations {
+        if entry.claim == attempt && !entry.acquired {
+            let _ = keys.store.release_claim(entry.owner.thread_id, entry.id, entry.claim)
+        }
+    }
+    keys.reservations.retain { entry => entry.acquired || entry.claim != attempt }
+}
+
+impl raktar_provider.Ports for Keys {
+    fn acquire(mut keys: Self, owner: raktar_provider.Owner, now: raktar_provider.Time) -> Option<raktar_provider.Lease> {
+        for entry in mut keys.reservations {
+            if !matches_owner(entry.owner, owner) || entry.acquired { continue }
+            let .Some(secret) = keys.store.injection_secret(entry.id, reading(now)) else { return .None }
+            entry.acquired = true
+            return .Some(raktar_provider.Lease { id: entry.id.clone(), secret: secret.expose().to_owned() })
+        }
+        .None
+    }
+
+    fn attach(mut keys: Self, owner: raktar_provider.Owner, id: str, now: raktar_provider.Time) -> bool {
+        for entry in mut keys.reservations {
+            if entry.id != id || !matches_owner(entry.owner, owner) || !entry.acquired { continue }
+            let start = raktar_tool_keys.WorkerStart { claim_id: entry.claim, worker_id: owner.worker_id }
+            if (try keys.store.promote_claim_to_worker(owner.thread_id, id, reading(now), start)).is_err() { return false }
+            entry.attached = true
+            return true
+        }
+        false
+    }
+
+    fn refresh(mut keys: Self, owner: raktar_provider.Owner, id: str, now: raktar_provider.Time) -> bool {
+        for entry in keys.reservations {
+            if entry.id == id && matches_owner(entry.owner, owner) && entry.acquired {
+                return keys.store.refresh_live(id, reading(now))
+            }
+        }
+        false
+    }
+
+    fn release(mut keys: Self, owner: raktar_provider.Owner, id: str, _reason: raktar_provider.Release) {
+        for i in 0..keys.reservations.len() {
+            if keys.reservations[i].id != id || !matches_owner(keys.reservations[i].owner, owner) { continue }
+            let .Ok(entry) = try keys.reservations.swap_remove(i) else { return }
+            if entry.attached {
+                let _ = keys.store.release_worker(owner.thread_id, id, owner.worker_id)
+            } else {
+                let _ = keys.store.release_claim(owner.thread_id, id, entry.claim)
+            }
+            return
+        }
+    }
+
+    fn deny(keys: Self, owner: raktar_provider.Owner, _request: raktar_provider.Card) -> bool {
+        for entry in keys.reservations {
+            if entry.attached && matches_owner(entry.owner, owner) { return false }
+        }
+        true
+    }
+}

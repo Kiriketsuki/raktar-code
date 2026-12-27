@@ -73,8 +73,11 @@ jobs:
             exit 1
           fi
           echo "$install_dir" >> "$GITHUB_PATH"
-          echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux" >> "$GITHUB_ENV"
-          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux" >> "$GITHUB_ENV"
+          {
+            echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux"
+            echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux"
+            echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-pkgs-linux"
+          } >> "$GITHUB_ENV"
       - name: Show the Blood version
         run: blood --version
       - name: Fetch locked Blood packages
@@ -164,8 +167,60 @@ jobs:
             run_tests "$stream_tests" raktar_streams
             run_tests "$value_tests" raktar_values
             run_tests "$engine_tests" raktar_engine
-            run_tests "$expected_tests"
+            # Native UI tests use the pinned host packages in a separate workspace.
+            targets=()
+            for manifest in */package.blood; do
+              package=${manifest%/*}
+              if [ "$package" != raktar_ui_base ]; then
+                targets+=("$package")
+              fi
+            done
+            run_tests "$expected_tests" "${targets[@]}"
           fi
+      - name: Prepare the Linux native UI toolchain
+        if: inputs.test_filter == ''
+        run: |
+          set -euo pipefail
+          command -v pwsh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
+            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth xclip xdotool unzip
+          zip="$RUNNER_TEMP/wgpu.zip"
+          url=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
+          curl -fsSL --retry 3 --proto '=https' "$url/wgpu-linux-x86_64-release.zip" -o "$zip"
+          sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          echo "$sha  $zip" | sha256sum -c -
+          unzip -q "$zip" 'include/webgpu/*.h' lib/libwgpu_native.so -d "$RUNNER_TEMP/wgpu"
+          sudo install -d /usr/local/include/webgpu
+          sudo install -m 644 "$RUNNER_TEMP"/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo install -m 755 "$RUNNER_TEMP/wgpu/lib/libwgpu_native.so" /usr/local/lib/
+          sudo ldconfig
+          # Blood clears CPATH. Give Clang the D-Bus include directories directly.
+          cat > "$RUNNER_TEMP/ui-clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          read -ra flags <<< "$(pkg-config --cflags dbus-1)"
+          exec clang-19 --ld-path=/usr/bin/ld.lld-19 -Wno-unused-command-line-argument \
+            -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/ui-clang"
+      - name: Run native UI tests on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        env:
+          BLOOD_CC: ${{ runner.temp }}/ui-clang
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          unset WAYLAND_DISPLAY
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114 }'
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -278,6 +333,7 @@ jobs:
           New-Item -ItemType Directory -Path $db, $cache | Out-Null
           "BLOOD_DB=$db" >> $env:GITHUB_ENV
           "BLOOD_CACHE_DIR=$cache" >> $env:GITHUB_ENV
+          "BLOOD_PKG_CACHE=$env:RUNNER_TEMP\blood-pkgs-windows" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
       - name: Show the Blood version
         run: blood --version
@@ -344,6 +400,11 @@ jobs:
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
           Test-BloodPackage raktar_engine 83
+      - name: Run native UI tests on Windows
+        working-directory: blood
+        env:
+          BLOOD_UI_FORCE_WARP: "1"
+        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114 }
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

@@ -1,0 +1,146 @@
+namespace raktar_ui_base
+
+pub const SCROLLBAR_WIDTH: f32 = 6.0
+priv const MIN_THUMB: f32 = 20.0
+priv const LINE_STEP: f32 = 24.0
+
+@derive(Copy, Eq)
+pub struct ScrollMetrics {
+    pub viewport: ui.Rect = ui.Rect.zero(),
+    pub content: f32 = 0.0,
+    pub offset: f32 = 0.0,
+}
+
+@derive(Copy, Eq)
+pub enum ScrollStep { Back, Forward, PageUp, PageDown, Home, End, Fraction(f32) }
+
+@derive(Copy, Eq)
+pub struct ScrollRequest {
+    pub area: ui.Id,
+    pub step: ScrollStep,
+}
+
+pub fn ScrollMetrics.maximum(m: ScrollMetrics) -> f32 {
+    ui.nonneg_f32(m.content - m.viewport.h)
+}
+
+pub fn ScrollMetrics.thumb(m: ScrollMetrics) -> Option<ui.Rect> {
+    let r = m.viewport
+    let maximum = m.maximum()
+    if maximum <= 0.0 || r.h <= 0.0 || r.w < SCROLLBAR_WIDTH { return .None }
+    let minimum = std.f32.min(MIN_THUMB, r.h * 0.5)
+    let height = std.f32.max(minimum, r.h * (r.h / m.content))
+    let fraction = ui.clamp01(m.offset / maximum)
+    let y = r.y + fraction * (r.h - height)
+    .Some(ui.Rect.new(r.right() - SCROLLBAR_WIDTH, y, SCROLLBAR_WIDTH, height))
+}
+
+pub fn measure_scroll<Msg>(scene: ui.Scene<Msg>, area: ui.Id) -> ScrollMetrics {
+    let id = area.child("viewport")
+    let viewport = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    let content = scene.rect_of(id.child("content")).unwrap_or(ui.Rect.zero())
+    ScrollMetrics { viewport, content: content.h, offset: scene.scroll_of(id) }
+}
+
+// A native scroll column may contain several children. Its live range includes each child and gap.
+priv fn viewport_metrics<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> ScrollMetrics {
+    let .Some(r) = scene.rect_of(id) else { return ScrollMetrics {} }
+    let .Some(range) = scene.scroll_range(r.x + r.w * 0.5, r.y + r.h * 0.5) else { return ScrollMetrics {} }
+    if range.key != id.bits || range.most <= 0.0 { return ScrollMetrics {} }
+    ScrollMetrics { viewport: r, content: range.most + r.h, offset: scene.scroll_of(id) }
+}
+
+pub fn reveal_input<Msg>(scene: ui.Scene<Msg>, viewport: ui.Id, target: ui.Id) -> Option<ui.Input> {
+    let r = scene.rect_of(viewport)?
+    let item = scene.rect_of(target)?
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    let range = scene.scroll_range(x, y)?
+    if range.key != viewport.bits || range.most <= 0.0 { return .None }
+    let dy = if item.y < r.y { item.y - r.y }
+        else if item.bottom() > r.bottom() { item.bottom() - r.bottom() }
+        else { return .None }
+    .Some(.Wheel { x, y, dy })
+}
+
+priv fn destination(m: ScrollMetrics, step: ScrollStep) -> f32 {
+    let requested = match step {
+        .Back => m.offset - LINE_STEP,
+        .Forward => m.offset + LINE_STEP,
+        .PageUp => m.offset - m.viewport.h,
+        .PageDown => m.offset + m.viewport.h,
+        .Home => 0.0,
+        .End => m.maximum(),
+        .Fraction(value) => ui.clamp01(value) * m.maximum(),
+    }
+    std.f32.clamp(requested, 0.0, m.maximum())
+}
+
+// Recheck the live route before sending a wheel event. A modal can now cover this area.
+pub fn ScrollRequest.input<Msg>(request: ScrollRequest, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    let m = measure_scroll(scene, request.area)
+    scroll_input(scene, request.area.child("viewport"), m, request.step)
+}
+
+priv fn scroll_input<Msg>(scene: ui.Scene<Msg>, viewport: ui.Id, m: ScrollMetrics,
+    step: ScrollStep) -> Option<ui.Input> {
+    let r = m.viewport
+    if m.maximum() <= 0.0 || r.h <= 0.0 || r.w <= 0.0 { return .None }
+    let x = r.right() - SCROLLBAR_WIDTH * 0.5
+    let y = r.y + r.h * 0.5
+    let .Some(range) = scene.scroll_range(x, y) else { return .None }
+    if range.key != viewport.bits { return .None }
+    let dy = destination(m, step) - m.offset
+    if dy == 0.0 { .None } else { .Some(.Wheel { x, y, dy }) }
+}
+
+// Register after any control-specific keys. The first local binding keeps precedence.
+pub fn scroll_keys<Msg>(mut v: ui.View<Msg>, area: ui.Id, send: |ScrollRequest| -> Msg) {
+    let first = v.decl.keys.len()
+    let mods = ui.Mods {}
+    for key in [ui.KeyIn.Left, .Up] { v.on_key(key, mods, send(ScrollRequest { area, step: .Back })) }
+    for key in [ui.KeyIn.Right, .Down] { v.on_key(key, mods, send(ScrollRequest { area, step: .Forward })) }
+    v.on_key(.PageUp, mods, send(ScrollRequest { area, step: .PageUp }))
+    v.on_key(.PageDown, mods, send(ScrollRequest { area, step: .PageDown }))
+    v.on_key(.Home, mods, send(ScrollRequest { area, step: .Home }))
+    v.on_key(.End, mods, send(ScrollRequest { area, step: .End }))
+    bind_action(mut v, first)
+}
+
+priv fn thumb_button<Msg>(mut v: ui.View<Msg>, area: ui.Id, label: str, m: ScrollMetrics, p: Palette,
+    send: |ScrollRequest| -> Msg) {
+    let .Some(thumb) = m.thumb() else { return }
+    v.spacer("gap", .Fixed(0.0), .Fixed(thumb.y - m.viewport.y))
+    let style = v.style(ui.Style {
+        pad: ui.Insets.zero(), radius: SCROLLBAR_WIDTH * 0.5,
+        color: .Some(ui.Color.clear()), bg: .Some(color(p.pressed)),
+        border: .Some(color(p.muted)), border_w: 1.5,
+        hover_bg: .Some(color(p.primary)), pressed_bg: .Some(color(p.selected)),
+        focus_for: v.scope_id().child("thumb"),
+    })
+    v.button_box("thumb", label, .Fixed(thumb.w), .Fixed(thumb.h), style,
+        send(ScrollRequest { area, step: .PageDown }))
+    scroll_keys(mut v, area, send)
+    v.on_drag(|event| {
+        let dy = if event.kind is .Cancel { 0.0 } else { event.dy }
+        let y = event.rect.y - m.viewport.y + dy
+        let travel = m.viewport.h - event.rect.h
+        if travel <= 0.0 { return .None }
+        .Some(send(ScrollRequest { area, step: .Fraction(ui.clamp01(y / travel)) }))
+    })
+}
+
+pub fn scrollable<Msg>(mut v: ui.View<Msg>, key: str, label: str, metrics: ScrollMetrics, p: Palette,
+    send: |ScrollRequest| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box.fill()) { mut v =>
+        v.scroll("viewport", ui.Box.fill()) { mut v =>
+            v.col("content", ui.Box { pad: ui.Insets { right: SCROLLBAR_WIDTH + SPACE_SMALL } }, body)
+        }
+        if metrics.thumb() is .Some(_) {
+            let area = v.scope_id()
+            v.col("track", ui.Box { h: .Fill, align: .End }) { mut v =>
+                thumb_button(mut v, area, label, metrics, p, send)
+            }
+        }
+    }
+}

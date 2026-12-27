@@ -1,0 +1,64 @@
+namespace raktar_ui_base
+
+priv const INTENT_TAG: u32 = 1
+
+pub struct IntentEvent {
+    pub endpoint: ui.inbox.Endpoint,
+    pub ticket: ui.inbox.Ticket,
+    pub intent: raktar_view.ViewIntent,
+}
+
+// Only the UI thread owns the table and payloads. Workers receive tickets by value.
+pub struct IntentInbox {
+    priv table: ui.inbox.TicketTable,
+    priv intents: Map<u64, raktar_view.ViewIntent> = Map.new<u64, raktar_view.ViewIntent>(),
+}
+
+pub fn IntentInbox.new(windows: u32, capacity: u32) -> IntentInbox {
+    IntentInbox { table: ui.inbox.TicketTable.new(windows, capacity) }
+}
+
+pub fn IntentInbox.open(mut inbox: IntentInbox) -> Option<ui.inbox.Endpoint> {
+    inbox.table.open_endpoint()
+}
+
+pub fn IntentInbox.reserve(mut inbox: IntentInbox, endpoint: ui.inbox.Endpoint)
+    -> Result<ui.inbox.Ticket, ui.inbox.ReserveError> {
+    inbox.table.reserve(endpoint)
+}
+
+// The producer must finish even after cancellation to release its reserved slot.
+pub fn IntentInbox.cancel(mut inbox: IntentInbox, ticket: ui.inbox.Ticket) -> bool {
+    inbox.table.cancel(ticket)
+}
+
+pub fn IntentInbox.complete(mut inbox: IntentInbox, ticket: ui.inbox.Ticket,
+    move intent: raktar_view.ViewIntent) -> ui.inbox.FinishStatus {
+    let status = inbox.table.finish(ticket, .Ready { tag: INTENT_TAG, payload_id: ticket.raw() })
+    if status is .Accepted { inbox.intents.insert(ticket.raw(), move intent) }
+    status
+}
+
+pub fn IntentInbox.close(mut inbox: IntentInbox, endpoint: ui.inbox.Endpoint) -> u32 {
+    let dropped: Vec<ui.inbox.Completed> = []
+    let affected = inbox.table.close_endpoint(endpoint, mut dropped)
+    for event in dropped {
+        let removed = inbox.intents.remove(event.ticket.raw())
+        assert removed is .Some(_)
+    }
+    affected
+}
+
+pub fn IntentInbox.dispatch<Msg>(mut inbox: IntentInbox, mut cmds: ui.Cmds<Msg>, limit: u32,
+    wrap: |move IntentEvent| -> Msg) -> u32 {
+    let completed: Vec<ui.inbox.Completed> = []
+    let count = inbox.table.drain(mut completed, limit)
+    for event in completed {
+        let .Some(intent) = inbox.intents.remove(event.ticket.raw()) else {
+            assert false
+            continue
+        }
+        cmds.send(wrap(IntentEvent { endpoint: event.endpoint, ticket: event.ticket, intent: move intent }))
+    }
+    count
+}

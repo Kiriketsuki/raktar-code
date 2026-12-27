@@ -1,0 +1,494 @@
+namespace raktar_ui_base
+
+priv fn expect_active_field(scene: ui.Scene<DialogMessage>, key: str) {
+    let fields = dialog_panel(modal()).child("fields")
+    let target = fields.child(key).child("field")
+    assert scene.focused() == target
+    let viewport = scene.rect_of(fields).unwrap_or(ui.Rect.zero())
+    let rect = scene.rect_of(target).unwrap_or(ui.Rect.zero())
+    assert rect.h > 0.0 && rect.y >= viewport.y - 0.001
+    assert rect.bottom() <= viewport.bottom() + 0.001
+}
+
+priv fn refresh_form(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    scene.invalidate()
+    settle_dialog(mut scene, mut app)
+    assert app.focus.active(modal()) && app.outcome == .Pending
+}
+
+test "the pending transfer to the thumb survives every redraw before focus moves" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    hide_before_focus_repair(mut scene, mut app)
+    for _ in 0..3 {
+        scene.invalidate()
+        dialog_frame(mut scene, mut app)
+    }
+    settle_dialog(mut scene, mut app)
+    assert scene.focused() == dialog_thumb(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    expect_active_field(scene, "b")
+}
+
+test "wheel and page scrolling keep forward tab next to the original field" {
+    for page in [false, true] {
+        let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+        defer scene.close()
+        let app = many_fields()
+        scroll_past_first(mut scene, mut app, page)
+        refresh_form(mut scene, mut app)
+        assert scene.focused() == dialog_thumb(scene)
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+        expect_active_field(scene, "b")
+        dialog_input(mut scene, mut app, .Commit { text: "Next" })
+        assert app.spec.fields[0].value.value == "Keep" && app.spec.fields[1].value.value == "Next"
+    }
+}
+
+test "reverse tab after a wheel redraw returns to the original field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    scroll_past_first(mut scene, mut app, false)
+    refresh_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    expect_active_field(scene, "a")
+    assert app.spec.fields[0].value.selection.caret == 4
+}
+
+test "home after a wheel redraw restores the displaced field and caret" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    scroll_past_first(mut scene, mut app, false)
+    refresh_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    expect_active_field(scene, "a")
+    dialog_input(mut scene, mut app, .Commit { text: " safe" })
+    assert app.spec.fields[0].value.value == "Keep safe"
+}
+
+test "disabling the active field gives the next enabled field immediate keyboard input" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    expect_active_field(scene, "a")
+    app.spec.fields[0].state.disabled = true
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "b")
+    dialog_input(mut scene, mut app, .Commit { text: "Live" })
+    assert app.spec.fields[0].value.value.is_empty() && app.spec.fields[1].value.value == "Live"
+    app.spec.fields[0].state.disabled = false
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "b")
+}
+
+test "removing the first field keeps focus at its old position" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let removed = app.spec.fields.remove(0)?
+    assert removed.key == "a"
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "b")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    expect_active_field(scene, "c")
+}
+
+test "a disabled middle field chooses the nearest enabled field with forward ties" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    for _ in 0..3 { dialog_input(mut scene, mut app, .Key { key: .Tab }) }
+    expect_active_field(scene, "d")
+    app.spec.fields[3].state.disabled = true
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "e")
+    for i in 4..8 { app.spec.fields[i].state.disabled = true }
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "c")
+}
+
+test "removing the last field selects its nearest enabled predecessor" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    for _ in 0..7 { dialog_input(mut scene, mut app, .Key { key: .Tab }) }
+    expect_active_field(scene, "h")
+    let removed = app.spec.fields.pop()?
+    assert removed.key == "h"
+    app.spec.fields[6].state.disabled = true
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "f")
+}
+
+test "disabling all fields focuses the thumb before the next page key" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    for field in mut app.spec.fields { field.state.disabled = true }
+    refresh_form(mut scene, mut app)
+    let thumb = dialog_thumb(scene)
+    assert !thumb.is_none() && scene.focused() == thumb
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert app.spec.field_scroll.offset > 0.0 && scene.focused() == thumb
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && scene.focused() == opener()
+}
+
+test "disabling every field in a form that fits sends focus to cancel" {
+    let scene = ui.Scene.open<DialogMessage>(256, 800.0, 900.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    for field in mut app.spec.fields { field.state.disabled = true }
+    refresh_form(mut scene, mut app)
+    assert dialog_thumb(scene).is_none()
+    assert scene.focused() == dialog_panel(modal()).child("buttons").child("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Dismiss && scene.focused() == opener()
+}
+
+test "an action keeps focus when fields change behind it" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    let cancel = dialog_panel(modal()).child("buttons").child("cancel")
+    dialog_input(mut scene, mut app, .Focus { id: cancel })
+    assert scene.focused() == cancel
+    app.spec.fields.clear()
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == cancel
+}
+
+test "recovery follows the final layout if the next field also becomes disabled" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    app.spec.fields[0].state.disabled = true
+    scene.invalidate()
+    dialog_frame(mut scene, mut app)
+    app.spec.fields[1].state.disabled = true
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "c")
+}
+
+test "a field restored before focus delivery keeps its caret" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Commit { text: "Name" })
+    app.spec.fields[0].state.disabled = true
+    scene.invalidate()
+    dialog_frame(mut scene, mut app)
+    app.spec.fields[0].state.disabled = false
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "a")
+    assert app.spec.fields[0].value.selection.caret == 4
+}
+
+test "recovery reveals an enabled field outside the viewport before editing" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    for i in 0..7 { app.spec.fields[i].state.disabled = true }
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "h")
+    dialog_input(mut scene, mut app, .Commit { text: "Last" })
+    assert app.spec.fields[7].value.value == "Last" && app.spec.field_scroll.offset > 0.0
+}
+
+test "a busy form restores its active field only after controls become available" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    open_dialog(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    expect_active_field(scene, "b")
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Commit { text: "Unavailable" })
+    assert app.spec.fields[1].value.value.is_empty()
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    expect_active_field(scene, "b")
+}
+
+priv fn save_dialog(fields: u64) -> DialogModel {
+    let app = DialogModel { spec: Dialog { title: "Edit settings", accept: "Save" } }
+    for key in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        if app.spec.fields.len() == fields { break }
+        app.spec.fields.push(DialogField { key: key.clone(), label: key.clone() })
+    }
+    move app
+}
+
+priv fn dialog_action(key: str) -> ui.Id { dialog_panel(modal()).child("buttons").child(key) }
+
+priv fn tab_to_save(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    open_dialog(mut scene, mut app)
+    for _ in 0..app.spec.fields.len() + 1 {
+        if scene.focused() == dialog_action("cancel") { break }
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+    }
+    assert scene.focused() == dialog_action("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == dialog_action("accept")
+}
+
+priv fn disable_save(fields: u64) {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(fields)
+    tab_to_save(mut scene, mut app)
+    app.spec.valid = false
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel") && scene.focus_visible()
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Dismiss && scene.focused() == opener() && app.background == 0
+}
+
+test "disabling Save in a confirmation lets Enter press Cancel immediately" {
+    disable_save(0)
+}
+
+test "disabling Save in a one field dialog moves focus to Cancel" {
+    disable_save(1)
+}
+
+test "disabling Save in a scrolling form moves focus to Cancel" {
+    disable_save(8)
+}
+
+test "a busy confirmation restores its previous action when ready" {
+    let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    open_dialog(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    assert scene.focused().is_none()
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Pending && app.background == 0
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == dialog_action("accept")
+}
+
+test "a busy form remembers Save even after the field list changes" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(8)
+    tab_to_save(mut scene, mut app)
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    assert scene.focused().is_none()
+    app.spec.fields.clear()
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("accept")
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == dialog_action("cancel")
+}
+
+test "a confirmation that opens busy gets a first stop when ready" {
+    let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    app.spec.guard = .Busy
+    open_dialog(mut scene, mut app)
+    assert scene.focused().is_none()
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+}
+
+test "a busy confirmation falls back to Cancel if Save no longer applies" {
+    let scene = ui.Scene.open<DialogMessage>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    tab_to_save(mut scene, mut app)
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    app.spec.valid = false
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Dismiss
+}
+
+priv fn focus_long_header(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    for _ in 0..22 { app.spec.detail.push("Please check these changes before saving. ") }
+    tab_to_save(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.a11y.speak(scene.focused()).contains("Scroll dialog text")
+}
+
+priv fn expect_live_action(scene: ui.Scene<DialogMessage>) {
+    let id = scene.focused()
+    assert id == dialog_action("cancel") || id == dialog_action("accept")
+    assert scene.control(id) is .Some(_) && scene.focus_visible()
+}
+
+test "shortening a focused header moves focus to a live button" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    focus_long_header(mut scene, mut app)
+    app.spec.detail = ""
+    refresh_form(mut scene, mut app)
+    assert dialog_thumb(scene).is_none()
+    expect_live_action(scene)
+    let active = scene.focused()
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    expect_live_action(scene)
+    assert scene.focused() != active
+}
+
+test "a larger window replaces the focused header thumb with a live action" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    focus_long_header(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Resize { width: 900.0, height: 1200.0 })
+    assert dialog_thumb(scene).is_none()
+    expect_live_action(scene)
+    dialog_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.outcome == .Dismiss && scene.focused() == opener()
+}
+
+test "when Save and the focused header thumb vanish together Cancel remains usable" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    focus_long_header(mut scene, mut app)
+    app.spec.detail = "Short"
+    app.spec.valid = false
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outcome == .Dismiss
+}
+
+test "a disabled Save selects its previous action even with a scrollable header" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(1)
+    app.spec.detail = delete_prompt().spec.title.clone()
+    tab_to_save(mut scene, mut app)
+    app.spec.valid = false
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == dialog_action("cancel")
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.a11y.speak(scene.focused()).contains("Scroll dialog text")
+}
+
+test "the form thumb keeps a live stop when the entire field list disappears" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(8)
+    open_dialog(mut scene, mut app)
+    for _ in 0..8 { dialog_input(mut scene, mut app, .Key { key: .Tab }) }
+    assert scene.a11y.speak(scene.focused()).contains("Scroll dialog fields")
+    app.spec.fields.clear()
+    refresh_form(mut scene, mut app)
+    assert dialog_thumb(scene).is_none()
+    expect_live_action(scene)
+}
+
+test "a header thumb can recover after the dialog becomes ready again" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(0)
+    focus_long_header(mut scene, mut app)
+    let id = scene.focused()
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    assert scene.focused().is_none()
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == id
+    dialog_input(mut scene, mut app, .Key { key: .PageDown })
+    assert app.spec.header_scroll.offset > 0.0
+}
+
+priv fn resume_paged_form(mut scene: ui.Scene<DialogMessage>, mut app: DialogModel) {
+    scroll_past_first(mut scene, mut app, true)
+    let thumb = dialog_thumb(scene)
+    assert !thumb.is_none() && scene.focused() == thumb
+    app.spec.guard = .Busy
+    refresh_form(mut scene, mut app)
+    assert scene.focused().is_none()
+    app.spec.guard = .Ready
+    refresh_form(mut scene, mut app)
+    assert scene.focused() == thumb
+}
+
+test "Tab after a busy interval continues from the displaced field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    resume_paged_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab })
+    expect_active_field(scene, "b")
+}
+
+test "reverse Tab after a busy interval restores the displaced field and caret" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    resume_paged_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    expect_active_field(scene, "a")
+    assert app.spec.fields[0].value.selection.caret == 4
+}
+
+test "Home after a busy interval lets typing continue in the original field" {
+    let scene = ui.Scene.open<DialogMessage>(256, 400.0, 360.0)
+    defer scene.close()
+    let app = many_fields()
+    resume_paged_form(mut scene, mut app)
+    dialog_input(mut scene, mut app, .Key { key: .Home })
+    expect_active_field(scene, "a")
+    dialog_input(mut scene, mut app, .Commit { text: " safe" })
+    assert app.spec.fields[0].value.value == "Keep safe"
+}
+
+test "every keyboard stop can resume after a busy interval" {
+    let scene = ui.Scene.open<DialogMessage>(384, 400.0, 360.0)
+    defer scene.close()
+    let app = save_dialog(8)
+    app.spec.detail = delete_prompt().spec.title.clone()
+    open_dialog(mut scene, mut app)
+    let first = scene.focused()
+    let seen: Vec<ui.Id> = []
+    // Each field, both thumbs and both actions must occur once.
+    let expected = app.spec.fields.len() + 4
+    for _ in 0..expected {
+        let current = scene.focused()
+        assert !current.is_none() && !seen.contains(current)
+        seen.push(current)
+        app.spec.guard = .Busy
+        refresh_form(mut scene, mut app)
+        assert scene.focused().is_none()
+        app.spec.guard = .Ready
+        refresh_form(mut scene, mut app)
+        assert scene.focused() == current && scene.control(current) is .Some(_)
+        dialog_input(mut scene, mut app, .Key { key: .Tab })
+    }
+    assert scene.focused() == first
+}

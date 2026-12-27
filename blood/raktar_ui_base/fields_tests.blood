@@ -1,0 +1,146 @@
+namespace raktar_ui_base
+
+priv enum FieldMessage { Change(ui.FieldChange), Rename(RenameEvent), Next }
+
+priv struct Form {
+    pub name: ui.TextField = ui.TextField {},
+    pub editor: RenameEditor = RenameEditor.begin("Old title"),
+    pub error: str = "",
+    pub disabled: bool = false,
+    pub composing: bool = false,
+    pub updates: u64 = 0,
+    pub outcome: RenameOutcome = .Pending,
+}
+
+priv fn form_draw(form: Form, mut v: ui.View<FieldMessage>) {
+    v.col("form", ui.Box { gap: SPACE_MEDIUM, pad: ui.Insets.all(SPACE_MEDIUM) }) { mut v =>
+        let state = FieldState { error: form.error.clone(), disabled: form.disabled }
+        text_input(mut v, "name", "Project name", form.name, dark(), state, |move change| .Change(move change))
+        let rename = FieldState { composing: form.composing }
+        inline_rename(mut v, "rename", "Rename project", form.editor, dark(), rename,
+            |move ev| .Rename(move ev))
+        button(mut v, "next", "Next", dark(), .Next)
+    }
+}
+
+priv fn form_update(mut form: Form, move msg: FieldMessage, move cmds: ui.Cmds<FieldMessage>) -> ui.Cmds<FieldMessage> {
+    match move msg {
+        .Next => (),
+        .Change(change) => {
+            if form.name.apply_change(change) is .Changed { form.updates += 1 }
+        },
+        .Rename(event) => {
+            let result = form.editor.apply(move event)
+            if !(result is .Pending) {
+                form.updates += 1
+                form.outcome = move result
+            }
+        },
+    }
+    move cmds
+}
+
+priv fn form_frame(mut scene: ui.Scene<FieldMessage>, form: Form) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(form, mut shell, ui.OutlineText {}, form_draw)
+}
+
+priv fn form_input(mut scene: ui.Scene<FieldMessage>, mut form: Form, move event: ui.Input) {
+    scene.input_with(mut form, event, form_draw, form_update)
+    form_frame(mut scene, form)
+}
+
+test "fields use the text cursor before focus and retain a mark after a click" {
+    let scene = ui.Scene.open<FieldMessage>(96, 480.0, 360.0)
+    defer scene.close()
+    let form = Form {}
+    form_frame(mut scene, form)
+    let input = ui.key("form").child("name").child("field")
+    let r = scene.rect_of(input).unwrap_or(ui.Rect.zero())
+    let x = r.x + 12.0
+    let y = r.y + 12.0
+    form_input(mut scene, mut form, .Move { x, y })
+    assert scene.focused().is_none() && pointer_cursor(scene) is .Text
+    form_input(mut scene, mut form, .Down { x, y })
+    form_input(mut scene, mut form, .Up { x, y })
+    assert scene.focused() == input && scene.focus_visible()
+    assert scene.slab.shown.focus_anchor != ui.NO_NODE
+    form_input(mut scene, mut form, .Move { x: 450.0, y: 340.0 })
+    assert pointer_cursor(scene) is .Default
+}
+
+test "single line fields retain the native selection history and visible validation" {
+    let scene = ui.Scene.open<FieldMessage>(96, 480.0, 360.0)
+    defer scene.close()
+    let form = Form { error: "Choose another name" }
+    form_frame(mut scene, form)
+    let name = ui.key("form").child("name")
+    let input = name.child("field")
+    assert scene.a11y.speak(input).contains("Project name, text field")
+    assert scene.a11y.speak(name.child("error")) == "Choose another name, text"
+    let .Some(index) = scene.slab.shown.find(input) else {
+        assert false
+        return
+    }
+    assert scene.slab.shown.style[index].border == .Some(color(dark().danger))
+    form_input(mut scene, mut form, .Key { key: .Tab })
+    assert scene.focused() == input
+    form_input(mut scene, mut form, .Commit { text: "Zoë\nChen" })
+    assert form.name.value == "Zoë Chen" && form.updates == 1
+    form_input(mut scene, mut form, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert form.name.selected() == "Zoë Chen"
+    form_input(mut scene, mut form, .Commit { text: "É" })
+    assert form.name.value == "É"
+    form_input(mut scene, mut form, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert form.name.value == "Zoë Chen"
+}
+
+test "disabled text fields are dimmed and receive neither focus nor edits" {
+    let scene = ui.Scene.open<FieldMessage>(96, 480.0, 360.0)
+    defer scene.close()
+    let form = Form { disabled: true }
+    form_frame(mut scene, form)
+    let name = ui.key("form").child("name")
+    let field = name.child("field")
+    assert scene.a11y.speak(field).contains("dimmed")
+    assert scene.rect_of(name.child("error")) is .None
+    form_input(mut scene, mut form, .Focus { id: field })
+    form_input(mut scene, mut form, .Commit { text: "Ignored" })
+    assert scene.focused() != field && form.name.value.is_empty()
+    form_input(mut scene, mut form, .Key { key: .Tab })
+    assert scene.focused() == ui.key("form").child("rename").child("field")
+}
+
+test "rename starts selected and commits only once on enter or blur" {
+    for blur in [false, true] {
+        let scene = ui.Scene.open<FieldMessage>(96, 480.0, 360.0)
+        defer scene.close()
+        let form = Form {}
+        form_frame(mut scene, form)
+        assert form.editor.field.selected() == "Old title"
+        let name = ui.key("form").child("rename").child("field")
+        form_input(mut scene, mut form, .Focus { id: name })
+        form_input(mut scene, mut form, .Commit { text: "New" })
+        form_input(mut scene, mut form, .Key { key: if blur { .Tab } else { .Enter } })
+        assert form.outcome == .Submit("New") && !form.editor.active
+        assert form.editor.apply(.Blur) == .Pending && form.updates == 1
+    }
+}
+
+test "rename ignores composition keys and escape cancels without submitting" {
+    let scene = ui.Scene.open<FieldMessage>(96, 480.0, 360.0)
+    defer scene.close()
+    let form = Form { composing: true }
+    form_frame(mut scene, form)
+    let name = ui.key("form").child("rename").child("field")
+    form_input(mut scene, mut form, .Focus { id: name })
+    form_input(mut scene, mut form, .Key { key: .Enter })
+    form_input(mut scene, mut form, .Key { key: .Escape })
+    assert form.editor.active && form.updates == 0
+    form.composing = false
+    scene.invalidate()
+    form_frame(mut scene, form)
+    form_input(mut scene, mut form, .Key { key: .Escape })
+    assert form.outcome == .Cancel && !form.editor.active
+    assert form.editor.apply(.Blur) == .Pending
+}

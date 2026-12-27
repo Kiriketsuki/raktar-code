@@ -20,7 +20,8 @@ test "an early automatic draft keeps the welcome mark pending until every catalo
     redraw(mut scene, mut app)
     let key = raktar_view.ProjectKey { environment_id: "local", project_id: "b" }
     assert app.page.gate() == .App && app.page.next_intent() == .Some(.NewDraft { project: key, change: .Replace })
-    app.page.history = app.page.history.after_draft(.Replace, "automatic")
+    let visit = app.page.history.visit()
+    app.page.history = app.page.history.after_draft(.Replace, "automatic", visit)
     app.page.input.on_home = false
     assert app.page.next_intent() is .None
     app.page.catalogs[1].first_catalog = true

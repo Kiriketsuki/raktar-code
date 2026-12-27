@@ -2,6 +2,10 @@ namespace raktar_ui_welcome
 
 priv fn open_picker_project(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
     app.page.history = app.page.history.push(.Draft("source"))
+    open_from_picker(mut scene, mut app)
+}
+
+priv fn open_from_picker(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
     let cmds = ui.Cmds.new<LandingEvent>()
     app.page.open_project(mut cmds, root(), ui.key("draft-picker"))
     redraw(mut scene, mut app)
@@ -59,7 +63,7 @@ test "a picker creation reuses the empty draft of the target project" {
     app.page.drafts = [raktar_view.Draft { draft_id: "saved", project: key.clone(), text: "", created_at: 1 }]
     reply(mut scene, mut app, .Created(key))
     assert app.sent.len() == 3 && app.sent[2] == .Navigate { route: .Draft("saved"), change: .Push }
-    assert app.page.history.apply(app.sent[2]).entries == [.Home, .Draft("source"), .Draft("saved")]
+    assert app.page.history.apply(app.sent[2]).snapshot().entries == [.Home, .Draft("source"), .Draft("saved")]
 }
 
 test "a late picker success cannot override navigation back home or to another draft" {

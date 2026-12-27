@@ -10,7 +10,7 @@ priv fn page_keys<Msg>(mut v: ui.View<Msg>, send: |move LandingEvent| -> Msg fro
 priv fn setup_actions<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
     send: |move LandingEvent| -> Msg from {}) {
     let actions = agent_actions(page.provider)
-    let busy = page.saving is .Some(_)
+    let busy = page.save is .Saving(_)
     if actions.without_agent {
         let quiet = raktar_ui_base.Button { kind: .Subtle, fill: true, disabled: busy }
         raktar_ui_base.button(mut v, "without", "Start without an agent", p, send(.WithoutAgent), quiet)

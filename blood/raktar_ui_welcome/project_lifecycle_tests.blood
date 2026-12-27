@@ -73,11 +73,11 @@ test "the folder chooser restores browse and rejects a folder without state oper
     let next = app.page.project.ticket
     reply(mut scene, mut app, .Folder { ticket: next, result: .Chosen("/read/only") })
     assert app.sent.len() == 2 && app.page.project.step.path == "~"
-    let notice = panel().child("refusal")
+    let notice = refusal_card()
     let text = on_screen(scene, notice, 400.0, 360.0)
     let hint = on_screen(scene, panel().child("hint"), 400.0, 360.0)
     let actions = on_screen(scene, cancel(), 400.0, 360.0)
-    assert hint.bottom() <= text.y && text.bottom() <= actions.y
+    assert text.bottom() <= hint.y && hint.bottom() <= actions.y
     assert app.page.project.banner.queue.notices[0].message.contains("cannot add")
 }
 

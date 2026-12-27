@@ -42,6 +42,24 @@ priv fn canvas<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette) -> ui.Box {
 pub struct Banner {
     pub queue: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
     pub selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    priv pending: Vec<str> = [],
+}
+
+priv fn timed_notice(id: str, message: str, move copy: raktar_view.NoticeCopy = .None) -> Banner {
+    let row = raktar_view.Notice { id: id.clone(), message: message.clone(), copy: move copy }
+    let queue = raktar_view.NoticeQueue { notices: [row] }
+    let pending = raktar_ui_base.announcements(raktar_view.NoticeQueue {}, queue)
+    Banner { queue, pending }
+}
+
+priv fn tick_banner<Msg>(mut banner: Banner, scene: ui.Scene<Msg>, parent: ui.Id,
+    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>) {
+    if banner.queue.notices.is_empty() { return }
+    banner.queue = raktar_ui_base.notice_tick(banner.queue, scene, parent, elapsed_ms, active, pointer)
+    if banner.queue.notices.is_empty() {
+        banner.selection = raktar_ui_base.NoticeSelection.new()
+        banner.pending = []
+    }
 }
 
 priv fn explanation(id: str, text: str, copy: str) -> Banner {
@@ -64,6 +82,7 @@ priv fn notice_event(mut banner: Banner, move input: raktar_ui_base.NoticeEvent)
     if intent is .CloseNotice(id) {
         banner.queue = banner.queue.close(id)
         banner.selection = raktar_ui_base.NoticeSelection.new()
+        banner.pending = []
         return .None
     }
     .Some(move intent)

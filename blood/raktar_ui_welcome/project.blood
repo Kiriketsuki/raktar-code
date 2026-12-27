@@ -6,7 +6,7 @@ pub struct ProjectDialog {
     pub banner: Banner = Banner {},
     pub ticket: u64 = 0,
     pub composing: bool = false,
-    priv origin: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
+    priv origin: u64 = 0,
     priv spec: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Add project", accept: "Add" },
     priv pending: Option<raktar_view.ProjectKey> = .None,
     priv missing: bool = false,
@@ -91,12 +91,12 @@ priv fn refresh_choices(mut page: Landing) {
 }
 
 pub fn Landing.project_active(page: Landing, root: ui.Id) -> bool {
-    page.modals.active(root.child("project")) && page.project.origin == page.history
+    page.modals.active(root.child("project")) && page.project.origin == page.history.visit()
 }
 
 priv fn retire_project(mut page: Landing, root: ui.Id) {
     let dialog = root.child("project")
-    if !page.modals.active(dialog) || page.project.origin == page.history { return }
+    if !page.modals.active(dialog) || page.project.origin == page.history.visit() { return }
     // The opener belongs to the old route. Leave focus on the new route.
     let obsolete = ui.Cmds.new<LandingEvent>()
     page.close_project(mut obsolete, dialog)
@@ -106,11 +106,14 @@ pub fn Landing.open_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root
     let dialog = root.child("project")
     retire_project(mut page, root)
     if page.history.current() is .Unknown(_) | .Thread { .. } { return }
-    if page.project.step.open { return }
+    if page.gate() != .App || page.project.step.open { return }
+    if page.home_visit != page.history.visit() { page.refresh_home(0) }
+    if page.opening is .Some(_) { return }
+    if page.history.current() == .Home { remember_skip(mut page) }
     let step = raktar_view.AddProjectStep.new(machines(page))
     let sequence = page.project.ticket
     let current = page.project.current.clone()
-    page.project = ProjectDialog { step, ticket: sequence, current, origin: page.history.clone() }
+    page.project = ProjectDialog { step, ticket: sequence, current, origin: page.history.visit() }
     if page.project.step.selected is .Some(_) { page.project.reset_path() }
     let initial = page.initial_project_focus(dialog)
     if !page.modals.open(mut cmds, dialog, opener, initial) {
@@ -145,7 +148,7 @@ priv fn Landing.back<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id
 
 priv fn ProjectDialog.refuse(mut form: ProjectDialog, reason: str) {
     form.pending = .None
-    form.banner = explanation("refusal", "No project was added. $reason", reason)
+    form.banner = timed_notice("refusal", "No project was added. $reason", .Reason(reason.clone()))
 }
 
 priv fn refusal_reason(reason: raktar_view.ProjectRefusal) -> str {
@@ -187,7 +190,7 @@ priv fn Landing.project_draft<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, ro
         return .Some(.NewDraft { project: key.clone(), change: .Push })
     }
     page.home = .OpenDraft(key.clone())
-    page.next_intent()
+    open_home_draft(mut page)
 }
 
 priv fn Landing.apply_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,

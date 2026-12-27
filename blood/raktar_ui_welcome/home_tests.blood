@@ -78,7 +78,7 @@ priv fn unknown_route(width: f32, height: f32, p: raktar_ui_base.Palette) {
     click(mut scene, mut app, id)
     assert app.sent == [raktar_view.return_home(), raktar_view.return_home()]
     let next = app.page.history.apply(app.sent[0])
-    assert next.current() == .Home && next.entries.len() == 2
+    assert next.current() == .Home && next.snapshot().entries.len() == 2
 }
 
 test "an unknown route returns home by replacing history at either window size" {

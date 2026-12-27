@@ -207,14 +207,14 @@ priv fn refusal_layout(w: f32, h: f32, p: raktar_ui_base.Palette) {
     for _ in 0..50 { reason.push("The folder is read only. ") }
     let project = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
     reply(mut scene, mut app, .Rejected { project, reason: reason.clone() })
-    let banner = panel().child("refusal")
+    let banner = refusal_card()
     let text = banner.child("message")
     let copy = banner.child("actions").child("copy")
     let message = on_screen(scene, text, w, h)
     let button = on_screen(scene, copy, w, h)
     let field = on_screen(scene, path_field(), w, h)
     let actions = on_screen(scene, cancel(), w, h)
-    assert field.bottom() <= message.y && message.bottom() <= button.y && button.bottom() <= actions.y
+    assert message.bottom() <= button.y && button.bottom() <= field.y && field.bottom() <= actions.y
     assert scene.focused() == path_field() && app.page.project.step.path == "/work/dock"
     deliver(mut scene, mut app, .Focus { id: raktar_ui_base.area_field(text) })
     press(mut scene, mut app, .PageDown)
@@ -227,7 +227,7 @@ priv fn refusal_layout(w: f32, h: f32, p: raktar_ui_base.Palette) {
     assert scene.focused() == path_field()
 }
 
-test "server refusals scroll within the space between the field and the action row" {
+test "long server refusals scroll above the form and leave every action visible" {
     for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
         refusal_layout(400.0, 360.0, p)
         refusal_layout(1100.0, 780.0, p)

@@ -43,6 +43,7 @@ Reserve the empty `TITLE_BAR_HEIGHT` strip on the welcome screen for the window 
 Set `remember` when the device supports the welcome mark.
 Report each save result with `welcome_saved`.
 A failed Start save leaves the gate open for another attempt.
+Only another Start action can retry that save, even after the notice closes or a new project arrives.
 A failed automatic save lets the person continue.
 If Home skips setup before the last catalog arrives, keep the same `Landing` when Home opens a draft.
 Continue to call `next_intent` on catalog changes so the window can save the mark when all catalogs arrive.
@@ -67,10 +68,18 @@ v.stack("app", ui.Box.fill()) { mut v =>
 
 This example uses `ui.key("app").child("landing")` as the root ID.
 The window draws draft and thread routes itself.
-Apply navigation with `RouteHistory.apply`.
-Apply `RouteHistory.after_draft` with the requested history change when the new draft is ready.
-For a picker request, ignore the result if the person has since left the original route.
-Report draft errors with `draft_failed` and the original project key.
+Keep the same `LandingHistory` for the lifetime of the window.
+Apply each navigation intent with `page.history = page.history.apply(intent)` before the next event.
+Use `push` or `replace` for direct navigation.
+Use `page.history.snapshot()` for a view reducer that needs a `RouteHistory`.
+Apply each returned history with `page.history = page.history.update(next)`.
+Record each transition even if the window draws no frame between two route changes.
+
+Keep `visit = page.history.visit()` with each new draft request.
+On success, set `page.history = page.history.after_draft(change, id, visit)`.
+On failure, call `page.draft_failed(key, reason, .Some(visit))` with the original project key.
+Omit the visit only for a synchronous failure.
+Home keeps its requested project through catalog updates and retries until the draft opens or the person navigates away.
 
 ## Add project
 
@@ -98,20 +107,21 @@ For the startup banner, use the error root for `banner.sync_scroll`.
 Route `banner.selection.scroll_input` after each input.
 The landing loop handles these steps for the project banner.
 
-After a failed Start save, send each message from `page.take_announcements()` to the window accessibility service.
+After a failed Start save or a folder refusal, send each message from `page.take_announcements()` to the window accessibility service.
 Call `page.tick_notices(scene, root, elapsed_ms, active, pointer)` with the window state and pointer position in logical pixels.
 Draw again when the timer expires.
 The five second timer pauses when the window loses focus or the pointer or keyboard focus rests on the notice.
-Dismissal and a new Start request both clear the notice.
+The folder refusal appears above the form. Closing the notice keeps the entered path.
+Starting a new request clears the previous error.
 
-Use the error root or `raktar_ui_base.dialog_panel(root.child("project"))` as the parent for `notice_tick`.
+For the persistent startup diagnostic, use the error root as the parent for `notice_tick`.
 Keep the returned queue on the banner.
 Announce new messages with `raktar_ui_base.announcements`.
-Call `banner.copied` only after the clipboard write succeeds.
+For either diagnostic or folder errors, call `banner.copied` only after the clipboard write succeeds.
 
 ## Native tests
 
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 Fetch the workspace dependencies into fresh stores.
-From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 44 }`.
+From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 63 }`.
 The scene tests cover light and dark palettes at 400 by 360 and 1100 by 780 logical pixels.

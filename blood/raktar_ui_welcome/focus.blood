@@ -14,7 +14,7 @@ priv fn Landing.setup_stops<Msg>(page: Landing, scene: ui.Scene<Msg>, root: ui.I
     let ids: Vec<ui.Id> = []
     if can_refresh(page) { ids.push(card.child("refresh")) }
     if actions.open_providers && local_index(page) is .Some(_) { ids.push(card.child("configure")) }
-    if page.saving is .None {
+    if !(page.save is .Saving(_)) {
         if actions.without_agent { ids.push(column.child("without")) }
         if actions.primary { ids.push(column.child("start")) }
     }
@@ -30,13 +30,40 @@ priv fn Landing.setup_stops<Msg>(page: Landing, scene: ui.Scene<Msg>, root: ui.I
     ids
 }
 
-priv fn ProjectDialog.stops<Msg>(form: ProjectDialog, scene: ui.Scene<Msg>, panel: ui.Id) -> Vec<ui.Id> {
+priv fn Landing.page_stops<Msg>(page: Landing, scene: ui.Scene<Msg>, root: ui.Id) -> Vec<ui.Id> {
+    let main = root.child("main")
+    let gate = page.gate()
+    if gate == .Welcome { return page.setup_stops(scene, root) }
+    if gate is .SettingsRecovery | .ConnectionRecovery { return [main.child("recovery").child("retry")] }
+    if gate != .App { return [] }
+    let route = page.history.current()
+    if route is .Unknown(_) { return [main.child("unknown").child("return")] }
+    if route != .Home { return [] }
+    if page.home is .Empty { return [main.child("home").child("add")] }
+    if page.home is .DraftFailure { .. } { return [main.child("home").child("retry")] }
+    []
+}
+
+priv fn Landing.wait_for_control(page: Landing, area: ui.Id, focused: ui.Id, stops: Vec<ui.Id>) -> bool {
+    if page.focused.is_none() || (!focused.is_none() && focused != page.focused) { return false }
+    if stops.contains(page.focused) || stops.contains(page.requested) || page.history.current() != .Home { return false }
+    let gate = page.gate()
+    if gate is .Pending | .SettingsRetry { return true }
+    if gate == .App { return page.home is .OpenDraft(_) | .Waiting }
+    if gate != .Welcome { return false }
+    let column = area.child("viewport").child("content").child("column")
+    if page.focused == column.child("provider").child("refresh") { return page.provider.checking }
+    page.save is .Saving(_) && (page.focused == column.child("start") || page.focused == column.child("without"))
+}
+
+priv fn ProjectDialog.stops<Msg>(form: ProjectDialog, scene: ui.Scene<Msg>, dialog: ui.Id) -> Vec<ui.Id> {
     let ids: Vec<ui.Id> = []
     if busy(form) { return ids }
+    let panel = raktar_ui_base.dialog_panel(dialog)
     let buttons = panel.child("buttons")
     if form.step.selected is .Some(_) {
         let row = panel.child("fields")
-        let card = panel.child("refusal")
+        let card = refusal_parent(dialog).child("refusal")
         let text = card.child("message")
         let actions = card.child("actions")
         let controls = [row.child("path").child("field"), row.child("add"),
@@ -85,7 +112,7 @@ pub fn Landing.sync_scroll<Msg>(mut page: Landing, mut scene: ui.Scene<Msg>, roo
         sync_guard(mut page)
         let panel = raktar_ui_base.dialog_panel(dialog)
         let changed = page.project.spec.sync_scroll(mut scene, dialog)
-        let banner = page.project.banner.sync_scroll(mut scene, panel)
+        let banner = page.project.banner.sync_scroll(mut scene, refusal_parent(dialog))
         let metrics = raktar_ui_base.measure_scroll(scene, panel.child("choices"))
         if metrics == page.project.scroll { return changed || banner }
         page.project.scroll = metrics
@@ -104,6 +131,39 @@ priv fn Landing.restore(page: Landing, stops: Vec<ui.Id>, initial: ui.Id) -> ui.
         if page.stops[i] == page.focused && stops.contains(page.stops[i - 1]) { return page.stops[i - 1] }
     }
     initial
+}
+
+priv fn visible_choice<Msg>(scene: ui.Scene<Msg>, id: ui.Id, viewport: ui.Rect) -> bool {
+    let .Some(row) = scene.rect_of(id) else { return false }
+    scene.control(id) is .Some(_) && row.bottom() > viewport.y && row.y < viewport.bottom()
+}
+
+priv fn Landing.restore_choice<Msg>(mut page: Landing, scene: ui.Scene<Msg>, panel: ui.Id,
+    stops: Vec<ui.Id>) {
+    if page.project.step.selected is .Some(_) || page.project.step.choices.is_empty() { return }
+    if stops.contains(page.requested) || stops.contains(scene.focused()) || stops.contains(page.focused) { return }
+    let area = panel.child("choices")
+    if page.focused.is_none() || page.focused == thumb(area) || !page.stops.contains(page.focused) { return }
+    let .Some(viewport) = scene.rect_of(area.child("viewport")) else { return }
+    let list = choice_list(panel)
+    let rows: Vec<raktar_view.FocusControl> = []
+    let position = 0u64
+    let next = 0u64
+    // The chooser keeps its order. Leave disabled slots for lost rows to measure the original distances.
+    for id in page.stops {
+        if id == page.focused { position = rows.len() }
+        let row = raktar_view.FocusControl { id: "", enabled: false, modal: true }
+        if next < page.project.step.choices.len() {
+            let name = page.project.step.choices[next].environment_id
+            if list.child(name) == id {
+                row.id = name.clone()
+                row.enabled = visible_choice(scene, id, viewport)
+                next += 1
+            }
+        }
+        rows.push(row)
+    }
+    page.requested = raktar_ui_base.nearest_focus(list, rows, "", position, .Modal)
 }
 
 priv fn Landing.request_target(mut page: Landing, stops: Vec<ui.Id>, focused: ui.Id, area: ui.Id,
@@ -132,21 +192,23 @@ pub fn Landing.focus_input<Msg>(mut page: Landing, scene: ui.Scene<Msg>, root: u
     if modal {
         let panel = raktar_ui_base.dialog_panel(dialog)
         area = panel.child("choices")
-        stops = page.project.stops(scene, panel)
+        stops = page.project.stops(scene, dialog)
         fallback = page.project.spec.focus_input(scene, dialog)
         if busy(page.project) {
             page.requested = page.focused
             return .None
         }
+        page.restore_choice(scene, panel, stops)
     } else {
-        let gate = page.gate()
-        let retry = root.child("main").child("recovery").child("retry")
-        if gate == .SettingsRetry && page.focused == retry && (focused.is_none() || focused == retry) {
-            page.requested = retry
+        stops = page.page_stops(scene, root)
+        if page.wait_for_control(area, focused, stops) {
+            page.requested = page.focused
+            page.stops = move stops
             return .None
         }
-        if gate is .SettingsRecovery | .ConnectionRecovery { stops.push(retry) }
-        if gate == .Welcome { stops = page.setup_stops(scene, root) }
+        if page.requested == page.focused && !focused.is_none() && focused != page.focused {
+            page.requested = ui.Id.none()
+        }
     }
     page.request_target(stops, focused, area, modal, fallback)
     page.stops = move stops

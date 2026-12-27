@@ -4,6 +4,7 @@ import gzip
 import os
 import re
 import stat
+import struct
 import tarfile
 import zipfile
 
@@ -16,11 +17,14 @@ DESKTOP = "raktar-code.desktop"
 ICON = "raktar-code.png"
 MAX_RELEASE_BYTES = 1 << 30
 CHUNK = 1 << 16
+ZIP_END = struct.Struct("<4s4H2IH")
+ZIP_CENTRAL_BYTES = 46
 BLOCK = tarfile.BLOCKSIZE
 TAR_END = bytes(BLOCK)
 TAR_NAME = slice(0, 100)
 TAR_MODE = slice(100, 108)
 TAR_SIZE = slice(124, 136)
+TAR_CHECKSUM = slice(148, 156)
 TAR_MAGIC = slice(257, 262)
 TAR_PREFIX = slice(345, 500)
 PROGRAM_MODE = 0o755
@@ -84,6 +88,21 @@ def compare_entry(stream, size, path):
             size -= count
 
 
+def check_zip_directory(raw, entries, comment):
+    # The ZIP reader tolerates trailing bytes and adjusts offsets for self-extracting archives.
+    start = raw.tell()
+    end = raw.seek(-ZIP_END.size - len(comment), os.SEEK_END)
+    signature, disk, first_disk, count, total, size, offset, length = ZIP_END.unpack(raw.read(ZIP_END.size))
+    if signature != b"PK\x05\x06" or length != len(comment):
+        raise ValueError("Invalid ZIP end record.")
+    if disk or first_disk or count != total or total != len(entries):
+        raise ValueError("Invalid ZIP disk or entry count.")
+    expected = sum(ZIP_CENTRAL_BYTES + len(entry.orig_filename.encode("ascii")) + len(entry.extra)
+                   + len(entry.comment) for entry in entries)
+    if offset != start or offset + size != end or size != expected:
+        raise ValueError("Invalid ZIP directory span.")
+
+
 def verify_zip(path, files):
     with zipfile.ZipFile(path) as archive, path.open("rb") as raw:
         entries = archive.infolist()
@@ -92,7 +111,7 @@ def verify_zip(path, files):
             mode = entry.external_attr >> 16
             if not stat.S_ISREG(mode) or entry.external_attr & stat.FILE_ATTRIBUTE_DIRECTORY:
                 raise ValueError(f"Expected a regular ZIP entry for {entry.filename}.")
-            if entry.extra or entry.flag_bits or entry.compress_type != zipfile.ZIP_DEFLATED:
+            if entry.volume or entry.extra or entry.flag_bits or entry.compress_type != zipfile.ZIP_DEFLATED:
                 raise ValueError(f"Unexpected ZIP metadata for {entry.filename}.")
             # This writer never streams descriptors or leaves gaps between local records.
             header = entry.FileHeader()
@@ -103,6 +122,7 @@ def verify_zip(path, files):
                 compare_entry(member, entry.file_size, files[entry.filename])
         if raw.tell() != archive.start_dir:
             raise ValueError("Invalid ZIP directory offset.")
+        check_zip_directory(raw, entries, archive.comment)
 
 
 def tar_header(header):
@@ -113,9 +133,13 @@ def tar_header(header):
         raise ValueError(f"Expected a regular tar entry for {entry.name}.")
     if header[TAR_NAME] != entry.name.encode("ascii").ljust(TAR_NAME.stop, b"\0"):
         raise ValueError("Invalid tar entry name.")
-    for field in (header[TAR_MODE], header[TAR_SIZE]):
+    checksum = header[TAR_CHECKSUM]
+    for field in (header[TAR_MODE], header[TAR_SIZE], checksum):
         if not re.fullmatch(rb" *[0-7]+[\0 ]*", field):
-            raise ValueError("Invalid tar mode or size.")
+            raise ValueError("Invalid tar mode, size or checksum.")
+    # The tar reader also accepts a signed sum. The package requires unsigned bytes.
+    if entry.chksum != sum(header) - sum(checksum) + len(checksum) * ord(" "):
+        raise ValueError("Invalid tar checksum.")
     return entry
 
 

@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 import zlib
 
-from check_assets import ASSETS, ROOT, plain_path, read_version
+from check_assets import ASSETS, ROOT, SHARED, plain_path, read_version
 from package_files import (
     DATA_MODE, DESKTOP, ICON, LICENSES, PROGRAM_MODE, PROGRAMS, check_files, directory_files,
     file_names, program_names, verify_tar, verify_zip,
@@ -50,9 +50,15 @@ def arguments():
 
 
 def inputs(args, windows):
+    notices = args.third_party_licenses
+    if notices.resolve().is_relative_to(args.programs_dir.resolve()):
+        raise ValueError("Keep the third-party licence file outside the programs directory.")
     files = directory_files(args.programs_dir, program_names(windows, args.slice))
     files["LICENSE"] = ROOT / "LICENSE"
-    files[LICENSES] = args.third_party_licenses
+    assets = (ASSETS / name for name in SHARED)
+    if any(os.path.samefile(notices, source) for source in (*files.values(), *assets)):
+        raise ValueError("Use a separate third-party licence file.")
+    files[LICENSES] = notices
     if not windows:
         files[DESKTOP] = ASSETS / "linux" / DESKTOP
         files[ICON] = ASSETS / "linux" / ICON
@@ -185,6 +191,8 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         main()
     except (OSError, ValueError, EOFError, subprocess.CalledProcessError, tarfile.TarError,

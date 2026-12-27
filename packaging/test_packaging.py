@@ -208,6 +208,41 @@ class PackageTests(Fixture):
                 self.build(status=None)
                 path.write_bytes(data)
 
+    def test_notice_aliases(self):
+        alias = self.notices
+        self.notices = self.programs / ("raktar.exe" if self.windows else "raktar")
+        with self.subTest(case="program"):
+            self.assertIn(b"outside the programs directory", self.build(status=1).stderr)
+        self.notices = self.programs / "notices.txt"
+        self.notices.write_bytes(b"Third-party licences\n")
+        with self.subTest(case="inside"):
+            self.assertIn(b"outside the programs directory", self.build(status=1).stderr)
+        self.notices.unlink()
+        self.make_programs(self.windows, 2)
+        self.notices = alias
+        assets = (self.source / "linux" / DESKTOP, self.source / "linux" / ICON, self.source / "windows/raktar.ico")
+        for source in (*self.programs.iterdir(), self.root / "LICENSE", *assets):
+            with self.subTest(link=source.name):
+                alias.unlink()
+                alias.hardlink_to(source)
+                result = self.build(self.option("slice"), "2", status=1)
+                self.assertIn(b"separate third-party licence file", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_redirected_unicode(self):
+        self.out /= "\u96ea"
+        path = package_path(self.out, self.windows, False)
+        with self.subTest(caller="shell"):
+            self.build()
+            self.check_contents(path, 1)
+        with self.subTest(caller="cp1252"):
+            target = "windows" if self.windows else "linux"
+            cmd = [sys.executable, "-s", "-B", self.source / "package_archive.py", target,
+                   "--programs-dir", self.programs, "--third-party-licenses", self.notices, "--out-dir", self.out]
+            result = self.invoke(cmd, env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"})
+            self.assertIn(str(path).encode("utf-8"), result.stdout)
+            self.check_contents(path, 1)
+
     def test_linked_programs_directory(self):
         target = self.programs
         self.programs = self.root / "linked"
@@ -243,6 +278,21 @@ class PackageTests(Fixture):
 
 
 class WindowsTests(PackageTests):
+    @unittest.skipUnless(os.name == "nt", "Windows directory arguments")
+    def test_trailing_separators(self):
+        command = r"""
+$paths = @{ ProgramsDir = 'app files\'
+            OutDir = 'out files\'
+            WorkDir = 'work files\' }
+. ./packaging/package-windows.ps1 @paths -ThirdPartyLicenses 'notices.txt' -Prefix release
+if ((Get-PackageDirectoryArgument 'C:\') -cne 'C:\') { throw 'Changed the drive root.' }
+if ((Get-PackageDirectoryArgument '\\host\share name\') -cne '\\host\share name') { throw 'Changed the share root.' }
+if ((Get-PackageDirectoryArgument 'mixed path/\/') -cne 'mixed path') { throw 'Kept trailing separators.' }
+"""
+        self.invoke([self.shell, "-NoProfile", "-NonInteractive", "-Command", command])
+        self.assertTrue(self.work.is_dir())
+        self.check_contents(package_path(self.out, True, True), 1)
+
     def test_resource_compiler(self):
         sdk = Path(os.environ.get("ProgramFiles(x86)", "")) / "Windows Kits/10/bin"
         compilers = sorted(sdk.glob("*/x64/rc.exe"))
@@ -282,7 +332,7 @@ class WindowsTests(PackageTests):
         original = path.read_bytes()
         with zipfile.ZipFile(path) as archive:
             directory = archive.start_dir
-        for offset in (0, 14, 30, directory + 38):
+        for offset in (0, 14, 30, directory + 34, directory + 38):
             with self.subTest(offset=offset):
                 data = bytearray(original)
                 data[offset] ^= stat.FILE_ATTRIBUTE_DIRECTORY
@@ -290,8 +340,55 @@ class WindowsTests(PackageTests):
                 with self.assertRaises((ValueError, zipfile.BadZipFile)):
                     verify_zip(path, files)
 
+    def test_zip_directory_end(self):
+        from package_files import verify_zip
+        self.build()
+        path = package_path(self.out, True, False)
+        files = {file.name: file for file in self.programs.iterdir()}
+        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.notices})
+        plain = path.read_bytes()
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.comment = b"release"
+        verify_zip(path, files)
+        original = path.read_bytes()
+        end = original.rindex(b"PK\x05\x06")
+        for offsets in ((4,), (6,), (8,), (10,), (8, 10), (12,), (16,), (20,)):
+            with self.subTest(offsets=offsets):
+                data = bytearray(original)
+                for offset in offsets:
+                    data[end + offset] ^= 1
+                path.write_bytes(data)
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    verify_zip(path, files)
+        for data, at in ((original, end), (original, len(original)), (plain, len(plain))):
+            with self.subTest(extra=at):
+                path.write_bytes(data[:at] + b"X" + data[at:])
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    verify_zip(path, files)
+
 
 class LinuxTests(PackageTests):
+    def test_tar_checksum(self):
+        self.build()
+        self.install_data()
+        path = package_path(self.out, False, False)
+        data = bytearray(gzip.decompress(path.read_bytes()))
+        self.assertEqual(data[154:156], b"\0 ")
+        data[155] = ord("X")
+        path.write_bytes(gzip.compress(data))
+        with self.subTest(case="after NUL"):
+            self.verify(path, status=1)
+        data[511] = 255
+        data[148:156] = b" " * 8
+        unsigned = sum(data[:512])
+        data[148:156] = b"%06o\0 " % (unsigned - 256)
+        path.write_bytes(gzip.compress(data))
+        with self.subTest(case="signed sum"):
+            self.verify(path, status=1)
+        data[148:156] = b" %05o\0 " % unsigned
+        path.write_bytes(gzip.compress(data))
+        self.verify(path)
+
     def test_verify_both_slices_and_repeated_flags(self):
         for number in (1, 2):
             with self.subTest(number=number):

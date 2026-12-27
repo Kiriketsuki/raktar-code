@@ -15,6 +15,14 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Get-PackageDirectoryArgument([string]$Path) {
+    # A final backslash can escape the closing quote in Windows PowerShell.
+    $root = [System.IO.Path]::GetPathRoot($Path)
+    $trimmed = $Path.TrimEnd([char[]]'\/')
+    if ($trimmed.Length -lt $root.Length) { return $root }
+    return $trimmed
+}
+
 $assets = @{}
 if ($PSBoundParameters.ContainsKey('Tag')) { $assets.Tag = $Tag }
 & (Join-Path $PSScriptRoot 'check-assets.ps1') @assets
@@ -25,11 +33,12 @@ $python = Get-Command python, python3 -CommandType Application -ErrorAction Sile
 if (-not $python) { throw 'The package command requires Python 3.11 or later.' }
 
 $arguments = @(
-    'windows', '--programs-dir', $ProgramsDir, '--third-party-licenses', $ThirdPartyLicenses,
-    '--out-dir', $OutDir, '--slice', $Slice, '--prefix', $Prefix
+    'windows', '--programs-dir', (Get-PackageDirectoryArgument $ProgramsDir),
+    '--third-party-licenses', $ThirdPartyLicenses, '--out-dir', (Get-PackageDirectoryArgument $OutDir),
+    '--slice', $Slice, '--prefix', $Prefix
 )
 if ($assets.ContainsKey('Tag')) { $arguments += @('--tag', $Tag) }
-if ($WorkDir) { $arguments += @('--work-dir', $WorkDir) }
+if ($WorkDir) { $arguments += @('--work-dir', (Get-PackageDirectoryArgument $WorkDir)) }
 if ($CompileResource) { $arguments += '--compile-resource' }
 if ($RcPath) { $arguments += @('--rc-path', $RcPath) }
 if ($ResourceOut) { $arguments += @('--resource-out', $ResourceOut) }

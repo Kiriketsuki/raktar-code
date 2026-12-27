@@ -197,7 +197,7 @@ jobs:
             targets=()
             for manifest in */package.blood; do
               package=${manifest%/*}
-              if [ "$package" != raktar_ui_base ] && [ "$package" != raktar_shell ]; then
+              if [ "$package" != raktar_ui_base ] && [ "$package" != raktar_shell ] && [ "$package" != raktar_ui_welcome ]; then
                 targets+=("$package")
               fi
             done
@@ -246,7 +246,7 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 125 }'
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 125; raktar_ui_welcome = 69 }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -437,7 +437,7 @@ jobs:
         working-directory: blood
         env:
           BLOOD_UI_FORCE_WARP: "1"
-        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 124 }
+        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 124; raktar_ui_welcome = 69 }
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood
         run: |

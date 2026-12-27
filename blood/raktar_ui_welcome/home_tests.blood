@@ -1,0 +1,89 @@
+namespace raktar_ui_welcome
+
+priv fn target() -> raktar_view.ProjectKey {
+    raktar_view.ProjectKey { environment_id: "far", project_id: "dock" }
+}
+
+test "home waits for its catalog and shows one add action for an empty project list" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs[0].live = false
+    app.page.catalogs[0].first_catalog = false
+    app.page.refresh_home(4_999)
+    redraw(mut scene, mut app)
+    assert scene.rect_of(home().child("add")) is .None
+    assert app.page.next_intent() is .None
+    app.page.catalogs[0].first_catalog = true
+    app.page.refresh_home(5_000)
+    redraw(mut scene, mut app)
+    for _ in 0..3 {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == home().child("add")
+    }
+    assert scene.a11y.speak(scene.focused()).contains("Add project")
+}
+
+test "home opens the chosen draft once and ignores a late result after navigation" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.home = .OpenDraft(target())
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(home().child("title")).contains("draft")
+    assert scene.rect_of(home().child("add")) is .None
+    let expected = raktar_view.ViewIntent.NewDraft { project: target(), change: .Replace }
+    assert app.page.next_intent() == .Some(expected.clone())
+    assert app.page.next_intent() is .None
+    app.page.draft_failed(target(), "Draft storage is busy.")
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(home().child("title")).contains("project")
+    assert scene.a11y.speak(home().child("detail")).contains("Draft storage is busy.")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == home().child("retry")
+    press(mut scene, mut app, .Space)
+    assert app.sent == [expected]
+    app.page.history = app.page.history.push(.Thread { environment_id: "far", thread_id: "t" })
+    assert app.page.next_intent() is .None
+    app.page.draft_failed(target(), "Expired")
+    redraw(mut scene, mut app)
+    assert scene.rect_of(home().child("retry")) is .None
+    assert app.page.history.current() is .Thread { thread_id: "t", .. }
+}
+
+test "home reuses a saved empty draft in the selected environment" {
+    let app = fixture(true)
+    app.page.home = .OpenDraft(target())
+    app.page.drafts = [raktar_view.Draft { draft_id: "found", project: target(), text: "", created_at: 1 }]
+    assert app.page.next_intent() == .Some(.Navigate { route: .Draft("found"), change: .Replace })
+    assert app.page.next_intent() is .None
+}
+
+priv fn unknown_route(width: f32, height: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.palette = p
+    app.page.history = app.page.history.push(.Unknown("private-route"))
+    redraw(mut scene, mut app)
+    let missing = main_area().child("unknown")
+    let label = scene.a11y.speak(missing.child("title"))
+    assert label.contains("Page not found") && !label.contains("private-route")
+    assert scene.rect_of(gate()) is .None
+    let id = missing.child("return")
+    let _ = on_screen(scene, id, width, height)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id && scene.focus_visible()
+    press(mut scene, mut app, .Enter)
+    click(mut scene, mut app, id)
+    assert app.sent == [raktar_view.return_home(), raktar_view.return_home()]
+    let next = app.page.history.apply(app.sent[0])
+    assert next.current() == .Home && next.snapshot().entries.len() == 2
+}
+
+test "an unknown route returns home by replacing history at either window size" {
+    for p in [raktar_ui_base.dark(), raktar_ui_base.light()] {
+        unknown_route(400.0, 360.0, p)
+        unknown_route(1100.0, 780.0, p)
+    }
+}

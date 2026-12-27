@@ -1,0 +1,100 @@
+namespace raktar_ui_welcome
+
+test "an open environment list drops lost rows and keeps the original order" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs.push(catalog("b"))
+    app.page.catalogs.push(catalog("a"))
+    app.page.catalogs[1].environment.pinned = true
+    open_form(mut scene, mut app)
+    let list = panel().child("choices").child("viewport").child("content")
+    assert scene.focused() == list.child("b")
+    app.page.catalogs[1].environment.connection = .Reconnecting
+    app.page.catalogs[2].environment.pinned = true
+    app.page.catalogs.push(catalog("c"))
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    assert scene.rect_of(list.child("b")) is .None && scene.rect_of(list.child("c")) is .None
+    assert scene.focused() == list.child("local")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == list.child("a")
+    reply(mut scene, mut app, .Choose("b"))
+    assert app.page.project.step.selected is .None
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == path_field() && scene.rect_of(browse()) is .None
+    replace_path(mut scene, mut app, "/far/dock")
+    app.page.project.folder_missing("a", "/far/dock", true)
+    redraw(mut scene, mut app)
+    assert scene.rect_of(panel().child("hint")) is .None
+    press(mut scene, mut app, .Enter)
+    assert app.sent == [create_intent("a", "/far/dock", "dock", true)]
+}
+
+test "the environment chooser scrolls to the next row before it moves keyboard focus" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    for n in 10..28 { app.page.catalogs.push(catalog("env-$n")) }
+    open_form(mut scene, mut app)
+    let area = panel().child("choices")
+    let list = area.child("viewport").child("content")
+    let top = scene.rect_of(panel().child("title")).unwrap_or(ui.Rect.zero()).bottom()
+    let bottom = scene.rect_of(cancel()).unwrap_or(ui.Rect.zero()).y
+    for n in 10..28 {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == list.child("env-$n")
+        let bounds = on_screen(scene, scene.focused(), 400.0, 360.0)
+        assert bounds.y >= top && bounds.bottom() <= bottom
+    }
+    assert scene.scroll_of(area.child("viewport")) > 0.0
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == area.child("track").child("thumb")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == cancel()
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == list.child("local")
+    assert scene.scroll_of(area.child("viewport")) == 0.0
+}
+
+test "the folder chooser restores browse and rejects a folder without state operate scope" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs[0].environment.scopes = .Some(["state-read"])
+    open_form(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == browse()
+    press(mut scene, mut app, .Enter)
+    let ticket = app.page.project.ticket
+    reply(mut scene, mut app, .Folder { ticket, result: .Cancelled })
+    assert scene.focused() == browse()
+    press(mut scene, mut app, .Space)
+    let next = app.page.project.ticket
+    reply(mut scene, mut app, .Folder { ticket: next, result: .Chosen("/read/only") })
+    assert app.sent.len() == 2 && app.page.project.step.path == "~"
+    let notice = refusal_card()
+    let text = on_screen(scene, notice, 400.0, 360.0)
+    let hint = on_screen(scene, panel().child("hint"), 400.0, 360.0)
+    let actions = on_screen(scene, cancel(), 400.0, 360.0)
+    assert text.bottom() <= hint.y && hint.bottom() <= actions.y
+    assert app.page.project.banner.queue.notices[0].message.contains("cannot add")
+}
+
+test "the first draft can retry when project creation precedes the catalog update" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    let key = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+    reply(mut scene, mut app, .Created(key.clone()))
+    assert app.sent.len() == 2 && app.sent[1] == .NewDraft { project: key.clone(), change: .Replace }
+    app.page.refresh_home(0)
+    assert app.page.next_intent() is .None
+    app.page.draft_failed(key, "Cannot save this draft.")
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(home().child("detail")).contains("Cannot save")
+    click(mut scene, mut app, home().child("retry"))
+    assert app.sent.len() == 3 && app.sent[2] == app.sent[1]
+}

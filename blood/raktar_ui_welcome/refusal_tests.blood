@@ -1,0 +1,88 @@
+namespace raktar_ui_welcome
+
+priv fn refusal_card() -> ui.Id { dialog_id().child("center").child("notices").child("refusal") }
+
+priv fn reject_folder(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/dock")
+    press(mut scene, mut app, .Enter)
+    reply(mut scene, mut app, .Rejected { project: created_project(), reason: "Storage is full." })
+}
+
+priv fn timed_refusal(w: f32, h: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, w, h)
+    defer scene.close()
+    let app = fixture(true)
+    app.palette = p
+    reject_folder(mut scene, mut app)
+    let card = refusal_card()
+    let bounds = on_screen(scene, card, w, h)
+    assert bounds.w <= raktar_view.NOTICE_MAX_WIDTH.to_f32()
+    assert bounds.y == TITLE_BAR_HEIGHT + GAP && bounds.right() == w - PAD
+    let dialog = on_screen(scene, panel(), w, h)
+    assert bounds.bottom() <= dialog.y
+    let timeout = raktar_view.NOTICE_TIMEOUT_MS
+    assert !app.page.project.banner.queue.notices[0].persistent
+    advance_notice(mut scene, mut app, timeout, false)
+    advance_notice(mut scene, mut app, timeout, true, .Some((bounds.x + 1.0, bounds.y + 1.0)))
+    let dismiss = card.child("actions").child("dismiss")
+    deliver(mut scene, mut app, .Focus { id: dismiss })
+    advance_notice(mut scene, mut app, timeout, true)
+    assert scene.focused() == dismiss
+    assert app.page.project.banner.queue.notices[0].remaining_ms == timeout
+    deliver(mut scene, mut app, .Focus { id: path_field() })
+    advance_notice(mut scene, mut app, timeout - 1, true)
+    assert scene.rect_of(card) is .Some(_)
+    advance_notice(mut scene, mut app, 1, true)
+    assert app.page.project.banner.queue.notices.is_empty() && scene.rect_of(card) is .None
+    assert app.page.project.step.path == "/dock" && scene.focused() == path_field()
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && app.sent[1] == app.sent[0]
+}
+
+test "a folder refusal stays within its width and expires after five active seconds" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        timed_refusal(400.0, 360.0, p)
+        timed_refusal(1100.0, 780.0, p)
+    }
+}
+
+test "folder refusals announce once per failure and retain the reason for copying" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    reject_folder(mut scene, mut app)
+    let message = "No project was added. Storage is full."
+    assert app.page.take_announcements() == [message.clone()]
+    assert app.page.take_announcements().is_empty()
+    click(mut scene, mut app, refusal_card().child("actions").child("copy"))
+    assert app.sent[1] == .Copy { target: .Notice("refusal"), text: "Storage is full." }
+    click(mut scene, mut app, refusal_card().child("actions").child("dismiss"))
+    assert scene.focused() == path_field() && app.page.project.step.path == "/dock"
+    press(mut scene, mut app, .Enter)
+    reply(mut scene, mut app, .Rejected { project: created_project(), reason: "Storage is full." })
+    assert app.page.take_announcements() == [message]
+    assert app.page.project.banner.queue.notices[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
+}
+
+test "Tab reaches the refusal actions and keyboard dismissal returns to the editable path" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    reject_folder(mut scene, mut app)
+    let actions = refusal_card().child("actions")
+    for _ in 0..6 {
+        if scene.focused() == actions.child("copy") { break }
+        press(mut scene, mut app, .Tab)
+    }
+    assert scene.focused() == actions.child("copy") && scene.focus_visible()
+    press(mut scene, mut app, .Enter)
+    assert app.sent[1] == .Copy { target: .Notice("refusal"), text: "Storage is full." }
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == actions.child("dismiss")
+    press(mut scene, mut app, .Enter)
+    assert scene.rect_of(refusal_card()) is .None && scene.focused() == path_field()
+    assert app.page.project.step.path == "/dock" && app.sent.len() == 2
+    press(mut scene, mut app, .Escape)
+    assert !app.page.modals.active(dialog_id()) && scene.focused() == home().child("add")
+}

@@ -116,11 +116,12 @@ priv fn update_thread(mut book: Streams, i: u64, id: str, text: str) -> Applied 
     change
 }
 
-priv fn reload(mut book: Streams, i: u64, now: u64) -> Signal fails { Failure } {
+priv fn reload(mut book: Streams, i: u64, now: u64, reason: Failure = .InvalidReply) -> Signal fails { Failure } {
+    let active = book.feeds[i].state.id.is_some()
     unsubscribe(mut book, i)?
     book.feeds[i].fresh = true
-    subscribe(mut book, i, now)?
-    .Interrupted { topic: book.feeds[i].topic.clone(), reason: .InvalidReply }
+    if active { subscribe(mut book, i, now)? }
+    .Interrupted { topic: book.feeds[i].topic.clone(), reason }
 }
 
 priv fn update(mut book: Streams, i: u64, text: str, now: u64) -> Signal fails { Failure } {
@@ -135,6 +136,7 @@ priv fn update(mut book: Streams, i: u64, text: str, now: u64) -> Signal fails {
     match result {
         .Applied => .Changed(topic),
         .Ignored => .Ignored,
+        .Refresh => reload(mut book, i, now, .Cancelled)?,
         .Deleted => {
             let .Thread(id) = topic else { fail .InvalidReply }
             .Deleted(id)

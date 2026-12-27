@@ -126,19 +126,34 @@ pub fn Supervisor.take(mut client: Supervisor, ticket: u64) -> Option<Outcome> {
     .None
 }
 
-priv fn same_history(jobs: [Job], thread: str) -> bool {
-    for job in jobs {
-        if job.page is .Some(page) && page.thread == thread { return true }
+priv fn history_index(jobs: [Job], thread: str) -> Option<u64> {
+    for i in 0..jobs.len {
+        if jobs[i].page is .Some(page) && page.thread == thread { return .Some(i) }
     }
-    false
+    .None
+}
+
+// History has no timeout. A request for the old page must not block its replacement.
+priv fn cancel_history(mut jobs: Vec<Job>, mut completed: Vec<Completed>, thread: str) {
+    let .Some(i) = history_index(jobs, thread) else { return }
+    if jobs[i].work is .Call(ticket) {
+        completed.push(Completed { ticket, result: .Failed(Refusal { reason: .Cancelled }) })
+        remove_at(mut jobs, i)
+    }
+}
+
+priv fn history_feed(book: Streams, thread: str) -> u64 fails { Failure } {
+    let .Some(i) = feed_index(book, .Thread(thread.clone())) else { fail .Cancelled }
+    if book.feeds[i].fresh { fail .Cancelled }
+    i
 }
 
 priv fn attach_history(client: Supervisor, thread: str, token: str) -> PageRequest fails { Failure } {
-    if same_history(client.jobs, thread) || same_history(client.waiting, thread) { fail .Duplicate }
-    let status = client.streams.status(.Thread(thread.clone()))
+    if history_index(client.jobs, thread).is_some() || history_index(client.waiting, thread).is_some() { fail .Duplicate }
     let .Some(p) = page_index(client.streams, thread) else { fail .InvalidRequest }
+    let i = history_feed(client.streams, thread)?
     if client.streams.pages[p].older_page_token != .Some(token.clone()) { fail .InvalidRequest }
-    PageRequest { thread: thread.clone(), token: token.clone(), generation: status.generation }
+    PageRequest { thread: thread.clone(), token: token.clone(), generation: client.streams.feeds[i].state.generation }
 }
 
 pub fn Supervisor.submit(mut client: Supervisor, call: Call, now: Time) -> u64 fails { Failure } {
@@ -161,12 +176,16 @@ pub fn Supervisor.older(mut client: Supervisor, thread: str, now: Time) -> u64 f
     client.submit(.History { thread_id: thread.clone(), cursor }, now)?
 }
 
-priv fn complete_call(mut client: Supervisor, job: Job, payload: str) fails { Failure } {
+priv fn complete_call(mut client: Supervisor, job: Job, payload: str, now: u64) fails { Failure } {
     let result = decode_output(job.request, payload)?
     if job.page is .Some(loading) && result is .History(page) {
-        let status = client.streams.status(.Thread(loading.thread.clone()))
-        if status.generation != loading.generation { fail .Cancelled }
+        let i = history_feed(client.streams, loading.thread)?
+        if client.streams.feeds[i].state.generation != loading.generation { fail .Cancelled }
         let .Some(p) = page_index(client.streams, loading.thread) else { fail .Cancelled }
+        if crossed_anchor(client.streams.pages[p], page) {
+            let _ = reload(mut client.streams, i, now, .Cancelled)?
+            fail .Cancelled
+        }
         if !prepend(mut client.streams.pages[p], loading.token, page)? { fail .Cancelled }
     }
     finish(mut client, job, .Done(result))

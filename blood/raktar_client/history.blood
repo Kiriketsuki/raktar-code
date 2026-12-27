@@ -16,6 +16,25 @@ priv fn before_boundary(page: ThreadPage, row: raktar_messages.ActivityItemRecor
     position(row.ordinal, row.item_id, oldest.ordinal, oldest.id) is .Less
 }
 
+// The server groups the whole timeline before it finds the anchor. An unseen run can shift notice slots.
+priv fn crosses_run(page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> bool {
+    let .Some(edge) = page.boundary else { return false }
+    let .Some(first) = edge.grouped else { return false }
+    edge.standalone.is_some() && row.run_id.is_some() && row.run_id != first.run_id
+}
+
+// The byte limit can split the rows that moved before the anchor across several replies.
+priv fn crossed_anchor(page: ThreadPage, older: HistoryPage) -> bool {
+    let .Some(edge) = page.boundary else { return false }
+    let other = if edge.anchor_in_run { edge.standalone.clone() } else { edge.grouped.clone() }
+    let .Some(first) = other else { return false }
+    let order = run_order(page.projection.runs)
+    for key in older.range {
+        if key.run_id.is_some() != edge.anchor_in_run && !precedes(key, first, order) { return true }
+    }
+    false
+}
+
 priv fn in_order(rows: [raktar_messages.ActivityItemRecord], order: Map<str, u64>) -> bool {
     let edge = Boundary {}
     let i = rows.len
@@ -91,15 +110,18 @@ priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage) -> bool fa
     true
 }
 
-priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) {
+priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> Applied {
     let hidden = page.has_older_items && !page.projection.items.any({ item => item.item_id == row.item_id })
+    let before = hidden && before_boundary(page, row)
+    let known = hidden && row.item_type == .Plan && page.projection.plans.any({ item => item.item_id == row.item_id })
+    if before && !known && crosses_run(page, row) { return .Refresh }
     if row.item_type == .Plan {
-        let known = page.projection.plans.any({ item => item.item_id == row.item_id })
         update_item(mut page.projection.plans, row, page.projection.runs)
-        if hidden && (known || before_boundary(page, row)) { return }
-    } else if hidden && (before_boundary(page, row) || page.deferred.any({ item => item.item_id == row.item_id })) {
+        if known || before { return .Applied }
+    } else if before || (hidden && page.deferred.any({ item => item.item_id == row.item_id })) {
         update_item(mut page.deferred, row, page.projection.runs)
-        return
+        return .Applied
     }
     update_item(mut page.projection.items, row, page.projection.runs)
+    .Applied
 }

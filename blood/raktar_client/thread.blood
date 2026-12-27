@@ -20,7 +20,7 @@ pub struct ThreadPage {
 }
 
 @derive(Copy, Eq)
-priv enum Applied { Applied, Ignored, Deleted, Mismatch }
+priv enum Applied { Applied, Ignored, Deleted, Mismatch, Refresh }
 
 @derive(std.Json)
 priv struct ThreadUpdate {
@@ -182,7 +182,6 @@ priv fn apply_event(mut page: ThreadPage, envelope: raktar_messages.EventEnvelop
         .ActivityItemUpdated(row) => {
             if row.thread_id != id { fail .Mismatch }
             update_activity(mut page, row)
-            .Applied
         },
         .ActivityTextAppended(row) => apply_text(mut page, .ActivityItem, row.item_id, row.offset, row.text,
             .Some(row.complete), .Some(envelope.occurred_at)),
@@ -270,6 +269,6 @@ priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failur
         let .Ok(value) = try raktar_wire.TextUpdate.decode(text) else { fail .InvalidReply }
         apply_chunk(mut page, value.text_chunk)
     }
-    if changed != .Mismatch { page.cursor = update.cursor }
+    if !(changed is .Mismatch | .Refresh) { page.cursor = update.cursor }
     changed
 }

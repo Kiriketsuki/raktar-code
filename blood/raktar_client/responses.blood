@@ -33,7 +33,7 @@ priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
         },
         .Renew => renew_token(mut client, payload, now)?,
         .Own => accept_own(mut client, payload, now)?,
-        .Call(_) => complete_call(mut client, job, payload)?,
+        .Call(_) => complete_call(mut client, job, payload, now.ms)?,
     }
 }
 

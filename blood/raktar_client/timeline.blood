@@ -8,6 +8,7 @@ priv struct RowKey {
 
 // A page can start inside a run. Only rows in the same sequence have comparable positions.
 priv struct Boundary {
+    anchor_in_run: bool = false
     grouped: Option<RowKey> = .None
     standalone: Option<RowKey> = .None
     earliest: Option<RowKey> = .None
@@ -65,6 +66,7 @@ priv fn advance_edge(mut edge: Boundary, key: RowKey, order: Map<str, u64>) -> b
 priv fn checked_boundary(keys: [RowKey], order: Map<str, u64>, next: Boundary = Boundary {})
     -> Boundary fails { Failure } {
     let edge = next.clone()
+    if keys.len > 0 { edge.anchor_in_run = keys[0].run_id.is_some() }
     let seen = Set.new<str>()
     let i = keys.len
     while i > 0 {

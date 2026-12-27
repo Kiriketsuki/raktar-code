@@ -114,6 +114,10 @@ priv fn received(mut client: Supervisor, id: u64, text: str, now: Time)
                 failed_route(mut client, reason, now)
             }
         },
+        .Ok(.Interrupted { topic: .Thread(thread), reason: .Cancelled }) => {
+            cancel_history(mut client.jobs, mut client.results, thread)
+            cancel_history(mut client.waiting, mut client.results, thread)
+        },
         .Ok(_) => {},
         .Err(reason) => failed_route(mut client, reason, now),
     }

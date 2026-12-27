@@ -1,0 +1,145 @@
+namespace raktar_provider
+
+// Send the request without reading its reply. Stop must happen between these two operations.
+priv fn send_setup(mut agent: Agent) needs { ProviderHost } fails { ProviderError } {
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while !agent.worker.outbound.is_empty() {
+        if limit.is_expired() || agent.write_failed { fail ProviderError.Timeout }
+        agent_flush(mut agent)
+    }
+}
+
+priv fn read_setup_reply(mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    let received = agent.received
+    while agent.received == received {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        agent.poll(READ_NS, mut ports)?
+    }
+}
+
+priv fn stopped_restore(sent: bool, scenario: str) -> str
+    needs { ProviderHost } fails { NotFound, ProviderError, std.sys.IoError, Malformed }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("trace")?
+    let provider = fixture_provider(scenario)?
+    provider.config.arguments.push("--log")
+    provider.config.arguments.push(log.clone())
+    let ports = TestPorts {}
+    let agent = Agent.new("w", "thread", .None)
+    defer agent.dispose(mut ports)?
+    for i in 1..4 {
+        let input = turn_input(dir.path(), i)
+        if i != 2 { input.work_style = .PlanOnly }
+        agent.start(provider, "thread", input, mut ports)?
+        if i == 2 {
+            if agent.worker.phase != .SetMode { fail NotFound {} }
+            if sent { send_setup(mut agent)? }
+            agent.worker.stop(Time.now())?
+            if agent.worker.outcome() != .Some(.Interrupted) { fail NotFound {} }
+            if sent { read_setup_reply(mut agent, mut ports)? }
+        } else {
+            finish_turn(mut agent, mut ports)?
+            if agent.worker.outcome() != .Some(.Completed) { fail NotFound {} }
+        }
+    }
+    agent.close(mut ports)?
+    std.sys.Fs.read_text(log)?
+}
+
+test "a stop before the first write drops the mode restoration before the next plan prompt" {
+    provide { ProviderHost } {
+        for scenario in ["basic", "legacy"] {
+            let wire = stopped_restore(false, scenario)?
+            assert count_lines(wire, "session/prompt") == 2
+            assert count_lines(wire, "session/set_") == 1
+            assert !wire.contains(r#""ask""#) && wire.contains(r#""plan""#)
+        }
+    }
+}
+
+test "a mode restoration acknowledged after stop cannot leave the next plan prompt in normal mode" {
+    provide { ProviderHost } {
+        for scenario in ["basic", "legacy"] {
+            let wire = stopped_restore(true, scenario)?
+            assert count_lines(wire, "session/prompt") == 2
+            assert count_lines(wire, "session/set_") == 3
+            let parts = wire.split(r#""plan""#)
+            assert parts.len() == 3 && parts[1].contains(r#""ask""#)
+            assert count_lines(parts[1], "session/prompt") == 1 && count_lines(parts[2], "session/prompt") == 1
+        }
+    }
+}
+
+test "a stop during a partial mode write keeps the line intact and repeats plan selection" {
+    let worker = mock_worker()
+    worker.connected = true
+    worker.opened = true
+    let option = selection("mode", "mode", 2)
+    option.choices = [choice("ask"), choice("plan")]
+    option.current_value = .Some("plan")
+    worker.session = Session { id: "s", options: [move option], previous: .Some("ask") }
+    worker_setup(mut worker, at(0))?
+    assert worker.phase == .SetMode && worker.outbound.len() == 1
+    worker.outbound[0].sent = 1
+    worker.stop(at(1))?
+    let next = turn_input("/project", 2)
+    next.work_style = .PlanOnly
+    worker.input = .Some(move next)
+    worker_setup(mut worker, at(2))?
+    assert worker.outbound.len() == 2 && worker.outbound[0].sent == 1
+    assert worker.outbound[0].line.contains(r#""ask""#)
+    assert worker.phase == .SetMode && worker.outbound[1].line.contains(r#""plan""#)
+}
+
+test "a sent model change stopped before its reply cannot hide a switch back to the old model" {
+    let worker = mock_worker()
+    worker.connected = true
+    worker.opened = true
+    worker.session = Session { id: "s", options: [selection("model", "model", 2)] }
+    let first = turn_input("/project", 1)
+    first.model = "v1"
+    worker.input = .Some(move first)
+    worker_setup(mut worker, at(0))?
+    assert worker.phase == .SetModel && worker.target == "v1"
+    worker.outbound = []
+    worker.stop(at(1))?
+    let next = turn_input("/project", 2)
+    next.model = "v0"
+    worker.input = .Some(move next)
+    worker_setup(mut worker, at(2))?
+    assert worker.phase == .SetModel && worker.target == "v0"
+}
+
+test "a missing folder does not spend the first real launch attempts" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("launches")?
+        let folder = dir.join("project")?
+        let provider = fixture_provider("model-error")?
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.worker.starts == 0
+        assert agent.pid().is_none() && !std.sys.Fs.exists(log)?
+        std.sys.Fs.create_dir(folder)?
+        let next = turn_input(folder, 2)
+        next.model = "large"
+        agent.start(provider, "thread", next, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Failed) && agent.worker.starts == 5
+        assert agent.worker.turn is .Some(turn) && turn.ordinal == 2
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "initialize") == 5 && count_lines(wire, "session/set_config_option") == 5
+        assert !wire.contains("session/prompt")
+    }
+}

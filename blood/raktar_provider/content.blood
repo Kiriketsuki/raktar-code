@@ -1,0 +1,60 @@
+namespace raktar_provider
+
+// Only text blocks share a tail. Details keep their position and use the display byte limit.
+priv struct ContentPart {
+    value: str,
+    start: Option<u64> = .None,
+    end: u64 = 0,
+}
+
+priv struct ContentOutput {
+    parts: Vec<ContentPart> = [],
+    units: u64 = 0,
+}
+
+priv fn ContentOutput.text(mut output: ContentOutput, raw: str) {
+    let clean = trimmed(raw)
+    if clean.is_empty() { return }
+    if output.units != 0 { output.units += 1 }
+    let start = output.units
+    output.units += raktar_messages.utf16_length(clean)
+    let value = if raktar_messages.utf16_length(raw) > TAIL_UNITS { clean } else { raw.clone() }
+    output.parts.push(ContentPart { value, start: .Some(start), end: output.units })
+}
+
+priv fn ContentOutput.detail(mut output: ContentOutput, move value: str) {
+    if !value.is_empty() { output.parts.push(ContentPart { value }) }
+}
+
+priv fn ContentOutput.join(move output: ContentOutput) -> str {
+    let cut = output.units.saturating_sub(TAIL_UNITS)
+    let lines: Vec<str> = []
+    for part in move output.parts {
+        if cut > 0 && part.start is .Some(start) {
+            if part.end < cut { continue }
+            let clean = trimmed(part.value)
+            if start <= cut { lines.push(marked_tail(clean, tail_start(clean, part.end - cut))) }
+            else { lines.push(move clean) }
+        } else { lines.push(move part.value) }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn content_text(entries: [raktar_provider_acp.ToolContent], command: bool) -> str {
+    let output = ContentOutput {}
+    for entry in entries {
+        match entry {
+            .Content { block, .. } => {
+                if block.kind == .Text { output.text(block.text) }
+                else { output.detail(block.text.clone()) }
+            },
+            .Diff { path, old_text, new_text, .. } => if !command {
+                if new_text.is_empty() && old_text is .Some(deleted) { output.detail("diff $path\n$deleted") }
+                else { output.detail("diff $path\n$new_text") }
+            },
+            .Terminal { id, .. } => if !command { output.detail("terminal $id") },
+            .Unknown { raw, .. } => if !command { output.detail(raw.clone()) },
+        }
+    }
+    output.join()
+}

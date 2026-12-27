@@ -1,0 +1,151 @@
+namespace raktar_provider
+
+priv fn worker_next_id(mut worker: Worker) -> jsonrpc.Id fails { ProviderError } {
+    worker.ids.next() catch { _ => fail ProviderError.Encoding }
+}
+
+priv fn worker_issue(mut worker: Worker, phase: Phase, move id: jsonrpc.Id, move line: str) {
+    worker.phase = phase
+    worker.waiting = .Some(move id)
+    worker.deadline = .None
+    worker.outbound.push(Outbound { line: move line, call: true })
+}
+
+priv fn worker_initialize(mut worker: Worker) fails { ProviderError } {
+    worker.connected = true
+    let id = worker_next_id(mut worker)?
+    let info = raktar_provider_acp.PeerInfo { name: "raktar-code", version: "0.2.0" }
+    let line = raktar_provider_acp.initialize(id, info) catch { _ => fail ProviderError.Encoding }
+    worker_issue(mut worker, .Initialize, move id, move line)
+}
+
+// Authentication and the legacy model call use the same JSON-RPC framing as the ACP codec.
+priv fn named_call(id: jsonrpc.Id, method: str, key: str, value: str, session: Option<str>) -> str fails { ProviderError } {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    if session is .Some(name) { writer.field_str("sessionId", name) }
+    writer.field_str(key, value)
+    writer.end_object()
+    try {
+        let request = jsonrpc.Request.with_params_raw(id.clone(), method.clone(), writer.finish())?
+        let line = jsonrpc.encode_request(request)?
+        line.push("\n")
+        line
+    } catch { _ => fail ProviderError.Encoding }
+}
+
+priv fn worker_handshake(mut worker: Worker, raw: str, now: Time) fails { ProviderError } {
+    let .Ok(reply) = try raktar_provider_acp.decode_initialize(raw) else {
+        worker_connection_error(mut worker, "The agent did not return a valid version one reply.", now)?
+        return
+    }
+    worker.caps = reply.capabilities
+    worker.initialized = .Some(reply)
+    worker.record.status = .Ready
+    worker.conversation.worker_id = .Some(worker.record.id.clone())
+    worker_update_report(mut worker)
+    worker_publish(mut worker, now)
+    let auth = provider_auth_method(worker.provider)
+    if auth.is_empty() { return worker_open_session(mut worker, now)? }
+    let id = worker_next_id(mut worker)?
+    let line = named_call(id, "authenticate", "methodId", auth, .None)?
+    worker_issue(mut worker, .Authenticate, move id, move line)
+}
+
+priv fn worker_open_session(mut worker: Worker, now: Time) fails { ProviderError } {
+    worker.first = !worker.attempted
+    worker.attempted = true
+    worker.early = Early {}
+    worker.fallback = false
+    let .Some(previous) = worker.conversation.native_id else { return worker_open_new(mut worker)? }
+    let method = worker.caps.reactivation()
+    if method == .New {
+        worker.fallback = true
+        return worker_open_new(mut worker)?
+    }
+    let session = previous.clone()
+    let id = worker_next_id(mut worker)?
+    let servers = worker_servers(worker)?
+    let cwd = worker.record.folder
+    let line = try {
+        if method == .Load { raktar_provider_acp.load_session(id, session, cwd, servers)? }
+        else { raktar_provider_acp.resume_session(id, session, cwd, servers)? }
+    } catch { _ => fail ProviderError.Encoding }
+    worker_issue(mut worker, if method == .Load { .Load } else { .Resume }, move id, move line)
+    worker.early_failure = false
+}
+
+priv fn worker_open_new(mut worker: Worker) fails { ProviderError } {
+    worker.early = Early {}
+    let servers = worker_servers(worker)?
+    let id = worker_next_id(mut worker)?
+    let line = raktar_provider_acp.new_session(id, worker.record.folder, [], servers) catch {
+        _ => fail ProviderError.Encoding,
+    }
+    worker_issue(mut worker, .New, move id, move line)
+}
+
+priv fn Phase.session_method(phase: Phase) -> raktar_provider_acp.SessionMethod {
+    match phase {
+        .Load => .Load,
+        .Resume => .Resume,
+        _ => .New,
+    }
+}
+
+// A new process can reuse the native session ID. Use the attempt and launch for the logical ID.
+priv fn replacement_id(previous: str, attempt: str, launch: u64) -> str {
+    let serial = launch
+    loop {
+        let suffix = ":conversation:$serial"
+        let base = prefix_units(attempt, raktar_messages.MAX_ID_UNITS - suffix.len())
+        let id = "$base$suffix"
+        if id != previous { return id }
+        serial += 1
+    }
+}
+
+priv fn worker_replace_conversation(mut worker: Worker) fails { ProviderError } {
+    let .Some(input) = move worker.input.take() else { fail ProviderError.InvalidTurn }
+    let previous = worker.conversation.id.clone()
+    let id = replacement_id(previous, input.attempt_id, worker.starts)
+    worker.observations.push(.ConversationReplaced(ConversationReplacement {
+        run_id: input.run_id.clone(), attempt_id: input.attempt_id.clone(),
+        previous_id: move previous, conversation_id: id.clone(),
+    }))
+    worker.conversation.id = id.clone()
+    input.conversation_id = move id
+    worker.input = .Some(move input)
+    worker.fallback = false
+}
+
+priv fn worker_session_result<P: ?Discard + Ports>(mut worker: Worker, raw: str, now: Time, mut ports: P) fails { ProviderError } {
+    let method = worker.phase.session_method()
+    let .Ok(reply) = try raktar_provider_acp.decode_session(method, raw) else {
+        worker_connection_error(mut worker, "The session reply was invalid.", now)?
+        return
+    }
+    let id = if reply.session_id is .Some(value) { value.clone() } else { worker.conversation.native_id.clone() ?? "" }
+    if worker.lease is .Some(lease) && id.contains(lease.secret) {
+        worker_connection_error(mut worker, "The session reply was invalid.", now)?
+        return
+    }
+    if !attach_claim(mut worker, now, mut ports) {
+        return worker_connection_error(mut worker, "The tool credential is no longer valid.", now)?
+    }
+    let session = Session {
+        id: id.clone(), models: reply.models.clone(), modes: reply.modes.clone(),
+        options: reply.config_options.clone(), previous: worker.session.previous.take(),
+    }
+    early_apply(worker.early, mut session, method, worker.first, reply.has_config_options)
+    worker.early = Early {}
+    worker.session = move session
+    worker.conversation.native_id = .Some(id)
+    worker.conversation.status = .Idle
+    worker.opened = true
+    worker.last_setup = .None
+    if worker.fallback { worker_replace_conversation(mut worker)? }
+    worker_update_report(mut worker)
+    worker_publish(mut worker, now)
+    worker_setup(mut worker, now)?
+}

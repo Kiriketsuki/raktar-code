@@ -1,0 +1,72 @@
+namespace raktar_provider
+
+priv fn case_field(node: std.json.DocNode, key: str) -> std.json.DocNode from { node } fails { NotFound } {
+    node.get(key) ?? fail NotFound {}
+}
+
+priv fn case_text(node: std.json.DocNode, key: str) -> str fails { NotFound } {
+    case_field(node, key)?.as_str() ?? fail NotFound {}
+}
+
+priv struct Expected {
+    result: str,
+    check_card: bool = false,
+    command: str = "",
+    title: str = "",
+}
+
+priv fn expected_messages(turn: std.json.DocNode, key: str, mut checks: Vec<Expected>) -> u64 fails { NotFound } {
+    let .Some(messages) = turn.get(key) else { return 0 }
+    let count: u64 = 0
+    let it = messages.elems()
+    while it.next(messages) is .Some(message) {
+        let copies = if message.get("times") is .Some(n) { n.as_u64() ?? fail NotFound {} } else { 1u64 }
+        count += copies
+        let .Some(expect) = message.get("expect") else { continue }
+        let check = Expected { result: expect.as_str() ?? fail NotFound {} }
+        if message.get("card") is .Some(card) {
+            check.check_card = true
+            if card.get("title") is .Some(title) { check.title = title.as_str() ?? fail NotFound {} }
+            if card.get("command") is .Some(text) { check.command = text.as_str() ?? fail NotFound {} }
+        }
+        for _ in 0..copies { checks.push(check.clone()) }
+    }
+    count
+}
+
+priv fn check_card(name: str, check: Expected, card: Card) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(check.result == "ask", "Unexpected card in $name.")
+    if !check.check_card { return }
+    std.r#test.assert_msg(card.command == check.command && card.title == check.title, "Card mismatch in $name.")
+}
+
+priv fn check_wire(name: str, path: str, checks: [Expected], cards: Set<str>)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, Malformed, NotFound }
+{
+    let count: u64 = 0
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        let root = frame.root()
+        if root.get("method").is_some() { continue }
+        let id = case_text(root, "id")?
+        std.r#test.assert_msg(count < checks.len(), "Extra answer in $name.")
+        count += 1
+        let check = checks[count - 1]
+        std.r#test.assert_msg(id == "permission-$count", "Wrong request id in $name.")
+        std.r#test.assert_msg(cards.contains(id) == (check.result == "ask"), "Wrong card count in $name.")
+        if check.result == "error" {
+            std.r#test.assert_msg(root.get("error").is_some(), "Missing error in $name.")
+            continue
+        }
+        let result = case_field(case_field(root, "result")?, "outcome")?
+        let outcome = case_text(result, "outcome")?
+        if check.result == "cancelled" {
+            std.r#test.assert_msg(outcome == "cancelled", "Missing cancellation in $name.")
+        } else {
+            let allow = outcome == "selected" && case_text(result, "optionId")? == "allow"
+            std.r#test.assert_msg(allow, "Wrong selection in $name.")
+        }
+    }
+    std.r#test.assert_msg(count == checks.len(), "Missing reply in $name.")
+}

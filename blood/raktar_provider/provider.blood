@@ -1,0 +1,95 @@
+namespace raktar_provider
+
+@derive(Eq)
+pub struct SensitiveValue {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct Provider {
+    pub config: raktar_messages.ProviderConfig,
+    pub modes: Vec<raktar_messages.PermissionMode> = [.AskFirst, .AcceptEdits, .Unrestricted],
+    pub sensitive: Vec<SensitiveValue> = [],
+    pub endpoint: Option<Endpoint> = .None,
+}
+
+pub fn provider_by_id(providers: [Provider], id: str) -> Option<view Provider> {
+    for provider in providers {
+        if provider.config.provider_id == id { return .Some(provider) }
+    }
+    .None
+}
+
+pub fn Provider.changed(provider: Provider, next: Provider) -> bool {
+    let normal = next.config.clone()
+    normal.display_name = provider.config.display_name.clone()
+    normal.accent_color = provider.config.accent_color.clone()
+    normal != provider.config || provider.sensitive != next.sensitive ||
+        provider.endpoint != next.endpoint || provider.modes != next.modes
+}
+
+priv fn provider_program(provider: Provider) -> str {
+    if provider.config.driver_config is .Some(driver) {
+        if driver.executable_override is .Some(value) { return trimmed(value) }
+        if driver.executable is .Some(value) { return trimmed(value) }
+        if driver.local_command is .Some(command) && provider.config.executable.is_empty() { return trimmed(command) }
+    }
+    trimmed(provider.config.executable)
+}
+
+priv fn provider_arguments(provider: Provider) -> Vec<str> {
+    if provider.config.driver_config is .Some(driver) && !driver.arguments.is_empty() {
+        return driver.arguments.clone()
+    }
+    provider.config.arguments.clone()
+}
+
+priv fn provider_auth_method(provider: Provider) -> str {
+    if provider.config.driver_config is .Some(driver) && driver.auth_method_id is .Some(id) { return trimmed(id) }
+    ""
+}
+
+priv fn Provider.variable(provider: Provider, entry: raktar_messages.ProviderVariable)
+    -> raktar_host.Variable fails { ProviderError }
+{
+    match entry {
+        .Plain { name, value } => raktar_host.Variable { name: name.clone(), value: value.clone() },
+        .Sensitive { name, .. } => {
+            for input in provider.sensitive {
+                if input.name == name { return raktar_host.Variable { name: name.clone(), value: input.value.clone() } }
+            }
+            fail ProviderError.InvalidProvider
+        },
+    }
+}
+
+priv fn provider_command(provider: Provider, folder: str) -> raktar_host.SpawnSpec
+    needs { std.sys.Env, std.sys.Fs } fails { ProviderError }
+{
+    let exe = provider_program(provider)
+    if exe.is_empty() || exe.contains("\0") { fail .InvalidProvider }
+    let program = if std.path.is_abs_in(std.path.host_flavor(), exe) { exe.clone() } else {
+        let .Some(found) = std.sys.which(exe, .BinaryOnly) else { fail ProviderError.Unavailable }
+        found
+    }
+    let env: Vec<raktar_host.Variable> = []
+    for variable in provider.config.variables {
+        let value = provider.variable(variable)?
+        if (try raktar_messages.checked_variable_name(value.name)).is_err() { fail .InvalidProvider }
+        env.push(move value)
+    }
+    let spec = raktar_host.SpawnSpec {
+        program, arguments: provider_arguments(provider), working_folder: folder.clone(), environment: move env,
+    }
+    if (try raktar_host.validate(spec)).is_err() { fail .InvalidProvider }
+    spec
+}
+
+priv fn provider_valid(provider: Provider) -> bool {
+    let config = provider.config
+    if !config.enabled || !(config.driver_state() is .Valid) { return false }
+    if (try raktar_messages.checked_provider_id(config.provider_id)).is_err() { return false }
+    if config.display_name is .Some(name) && trimmed(name).is_empty() { return false }
+    if config.accent_color is .Some(color) && trimmed(color).is_empty() { return false }
+    true
+}

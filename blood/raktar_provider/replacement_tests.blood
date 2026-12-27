@@ -1,0 +1,118 @@
+namespace raktar_provider
+
+priv fn replacement_count(events: [Observation]) -> u64 {
+    let n: u64 = 0
+    for event in events { if event is .ConversationReplaced(_) { n += 1 } }
+    n
+}
+
+priv fn replacement_before_turn(events: [Observation], input: raktar_messages.StartTurn, id: str) -> bool {
+    let replaced = false
+    for event in events {
+        if event is .ConversationReplaced(change) {
+            if change.run_id != input.run_id || change.attempt_id != input.attempt_id { return false }
+            if change.previous_id != input.conversation_id || change.conversation_id != id { return false }
+            replaced = true
+        }
+        if event is .Conversation(row) && row.id == id && !replaced { return false }
+        if event is .Turn(turn) { return replaced && turn.conversation_id == id && turn.status == .Running }
+    }
+    false
+}
+
+test "a fallback changes the logical conversation before the turn and leaves notice placement to the core" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .Some("prior"))
+        defer agent.dispose(mut ports)?
+        let provider = fixture_provider("reactivation-error")?
+        let input = turn_input(dir.path(), 1)
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        let current = agent.worker.conversation.id.clone()
+        assert current != input.conversation_id && current != "s" && current != "prior"
+        assert raktar_messages.checked_id(current)? == current
+        assert agent.worker.turn is .Some(turn) && turn.conversation_id == current
+        let first = agent.worker.take_observations()
+        assert replacement_count(first) == 1 && replacement_before_turn(first, input, current)
+        assert !first.any({ event => event is .Activity(item) && item.item_type == .Notice })
+        let next = turn_input(dir.path(), 2)
+        next.conversation_id = current.clone()
+        agent.start(provider, "thread", next, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed) && agent.worker.conversation.id == current
+        assert agent.worker.conversation.native_id == .Some("s")
+        assert replacement_count(agent.worker.observations) == 0
+    }
+}
+
+test "a replacement on a live worker precedes the turn even if the new peer reuses its native id" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("trace")?
+        let script = """
+        {
+          "calls":{"session/load":{"error":{"code":-32000,"message":"private history"}}},
+          "turns":[{"after":[{"exit":0}]}]
+        }
+        """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let prior = "conversation"
+        for i in 1..4 {
+            let input = turn_input(dir.path(), i)
+            input.conversation_id = prior.clone()
+            agent.start(provider, "thread", input, mut ports)?
+            finish_turn(mut agent, mut ports)?
+            drive(mut agent, mut ports, { w => !w.connected })?
+            let events = agent.worker.take_observations()
+            let current = agent.worker.conversation.id.clone()
+            assert agent.worker.conversation.native_id == .Some("s")
+            if i == 1 { assert current == prior && replacement_count(events) == 0 }
+            else {
+                assert current != prior && replacement_count(events) == 1
+                assert replacement_before_turn(events, input, current)
+            }
+            assert !events.any({ e => e is .Activity(item) && item.item_type == .Notice })
+            assert !agent.worker.logs.any({ line => line.contains("private history") })
+            prior = move current
+        }
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/load") == 2 && count_lines(wire, "session/new") == 3
+    }
+}
+
+test "a refused resume supplies the core with one bounded replacement id before the first turn" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("trace")?
+        let script = """
+        {"calls":{
+          "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}},
+          "session/resume":{"error":{"code":-32000,"message":"private history"}}
+        }}
+        """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .Some("history"))
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        input.attempt_id = repeated("a", raktar_messages.MAX_ID_UNITS)
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        let current = agent.worker.conversation.id.clone()
+        let events = agent.worker.take_observations()
+        assert replacement_count(events) == 1 && replacement_before_turn(events, input, current)
+        assert current != input.conversation_id && raktar_messages.checked_id(current)? == current
+        agent.close(mut ports)?
+        let wire = std.sys.Fs.read_text(log)?
+        assert count_lines(wire, "session/resume") == 1 && count_lines(wire, "session/new") == 1
+    }
+}

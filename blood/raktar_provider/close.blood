@@ -1,0 +1,104 @@
+namespace raktar_provider
+
+priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time) fails { ProviderError } {
+    worker_cancel_requests(mut worker, .Closed, false, now)?
+    if worker.busy() { worker_finish(mut worker, .Interrupted, now)? }
+    let writing = worker.outbound.any({ frame => frame.answer || frame.sent != 0 })
+    worker.phase = .Closing
+    if !live || !worker.connected || !worker.opened || writing || !worker.caps.session.close {
+        worker_disconnect(mut worker)
+        return
+    }
+    worker.outbound = []
+    let id = worker_next_id(mut worker)?
+    let line = raktar_provider_acp.close_session(id, worker.session.id) catch { _ => fail ProviderError.Encoding }
+    worker_issue(mut worker, .Closing, move id, move line)
+    worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
+}
+
+priv fn worker_closed<P: ?Discard + Ports>(mut worker: Worker, now: Time, mut ports: P) {
+    worker_disconnect(mut worker)
+    worker_release(mut worker, .Closed, mut ports)
+    worker.phase = .Closed
+    worker.record.status = .Stopped
+    worker.conversation.worker_id = .None
+    worker_publish(mut worker, now)
+}
+
+priv fn agent_begin_close(mut agent: Agent) needs { ProviderHost } fails { ProviderError } {
+    if agent.worker.phase is .Closing | .Closed { return }
+    let live = !agent.children.is_empty() && !agent.write_failed && (try agent.children[0].try_wait()) is .Ok(.None)
+    worker_begin_close(mut agent.worker, live, Time.now())?
+}
+
+pub fn Agent.close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError }
+{
+    agent.finish_close(mut ports) catch { _ => fail ProviderError.Cleanup }
+}
+
+priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    if agent.worker.phase == .Closed { return }
+    agent_begin_close(mut agent)?
+    while agent.worker.connected {
+        agent_flush(mut agent)
+        agent_read(mut agent, IO_QUANTUM_NS, mut ports)?
+        worker_tick(mut agent.worker, Time.now(), mut ports)?
+    }
+    worker_closed(mut agent.worker, Time.now(), mut ports)
+    agent_reap(mut agent)?
+}
+
+pub fn Agent.dispose<P: ?Discard + Ports>(move agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError }
+{
+    let result = try agent.close(mut ports)
+    let Agent { children, worker, .. } = move agent
+    worker_release(mut worker, .Closed, mut ports)
+    let cleanup: Option<std.sys.IoError> = .None
+    children.drain_with({ move child =>
+        if (try child.dispose()) is .Err(error) { cleanup = .Some(error.clone()) }
+    })
+    if cleanup.is_some() { fail ProviderError.Cleanup }
+    if result is .Err(error) { fail error }
+}
+
+// A settings edit replaces the worker. Published IDs and undelivered observations still belong to the thread.
+priv fn worker_replace(mut worker: Worker) {
+    let next = Worker.new(worker.record.id, worker.conversation.thread_id, worker.conversation.native_id.clone())
+    next.item_count = worker.item_count
+    next.request_count = worker.request_count
+    next.turn_count = worker.turn_count
+    next.observations = std.mem.take(mut worker.observations)
+    next.logs = std.mem.take(mut worker.logs)
+    worker = move next
+}
+
+pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut ports: P)
+    needs { ProviderHost } fails { ProviderError }
+{
+    if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
+    let now = Time.now()
+    let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
+    if starting {
+        let input = agent.worker.input.clone()
+        let count = agent.worker.starts
+        agent.worker.input = .None
+        agent.close(mut ports)?
+        if input is .Some(turn) {
+            worker_replace(mut agent.worker)
+            let thread = agent.worker.conversation.thread_id.clone()
+            worker_start(mut agent.worker, next, thread, turn, Time.now(), mut ports)?
+            agent.worker.starts = count
+        }
+        return
+    }
+    if agent.worker.busy() {
+        worker_close_tools(mut agent.worker, .Interrupted, now)
+        worker_cancel_requests(mut agent.worker, .Closed, false, now)?
+        worker_fail_turn(mut agent.worker, "Provider settings changed. Start the turn again.", .None, now)?
+    }
+    agent.close(mut ports)?
+}

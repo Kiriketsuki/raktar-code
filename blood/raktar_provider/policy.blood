@@ -1,0 +1,145 @@
+namespace raktar_provider
+
+pub fn local_modes() -> Vec<raktar_messages.PermissionMode> { [.AskFirst, .AcceptEdits, .Unrestricted] }
+
+pub fn effective_mode(saved: raktar_messages.PermissionMode, supported: [raktar_messages.PermissionMode])
+    -> raktar_messages.PermissionMode
+{
+    if supported.is_empty() { return saved }
+    for mode in supported { if mode == saved { return saved } }
+    .AskFirst
+}
+
+priv fn request_kind(kind: str) -> raktar_messages.RequestKind {
+    match kind {
+        "edit" | "delete" | "move" => .FileChange,
+        "read" | "search" | "fetch" => .FileRead,
+        _ => .Command,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Decision { Allow, Deny, Ask }
+
+priv fn decide(facts: ToolFacts, root: str, mode: raktar_messages.PermissionMode, denied: bool) -> Decision
+    needs { std.sys.Fs, raktar_paths.NativePaths }
+{
+    if denied { return .Deny }
+    if mode == .Unrestricted || facts.kind is "read" | "search" | "think" { return .Allow }
+    if mode == .AcceptEdits && request_kind(facts.kind) == .FileChange && paths_confined(facts.paths, root) {
+        return .Allow
+    }
+    .Ask
+}
+
+pub struct Card {
+    pub kind: raktar_messages.RequestKind,
+    pub command: str = "",
+    pub title: str = "",
+    pub files: Vec<str> = [],
+    pub checked: Vec<str> = [],
+    pub unknown: bool = false,
+}
+
+pub fn Card.prompt(card: Card) -> str {
+    if !card.command.is_empty() { return card.command.clone() }
+    if !card.title.is_empty() { return card.title.clone() }
+    "The agent gave no text."
+}
+
+priv struct ToolFacts {
+    title: str = "",
+    kind: str = "",
+    name: str = "",
+    meta: str = "",
+    command: str = "",
+    input: str = "",
+    raw: Option<str> = .None,
+    entries: Vec<raktar_provider_acp.ToolContent> = [],
+    paths: Paths = Paths {},
+    status: raktar_messages.ActivityItemStatus = .Running,
+}
+
+priv fn patch_text(previous: str, patch: std.FieldPatch<str>) -> str {
+    match patch {
+        .Unchanged => previous.clone(),
+        .Set { value } => value.clone(),
+        .Clear => "",
+    }
+}
+
+priv fn tool_facts_apply(mut facts: ToolFacts, call: raktar_provider_acp.ToolCall) {
+    facts.title = patch_text(facts.title, call.title)
+    facts.kind = patch_text(facts.kind, call.kind)
+    if call.invalid_kind { facts.kind = "" }
+    if call.name is .Some(value) { facts.name = value.clone() }
+    if call.meta is .Some(value) { facts.meta = value.clone() }
+    if call.raw_input is .Some(value) { facts.input = value.clone() }
+    if call.raw_output.is_some() { facts.raw = call.raw_output.clone() }
+    if call.content is .Some(value) { facts.entries = value.clone() }
+    if call.status is .Some(status) {
+        facts.status = match status {
+            "completed" => .Completed,
+            "failed" => .Failed,
+            "cancelled" => .Cancelled,
+            "pending" => .Pending,
+            "in_progress" => .Running,
+            _ => facts.status,
+        }
+    }
+    paths_include(mut facts.paths, call)
+    let command = command_text(facts.input, facts.kind, facts.title, true)
+    if !command.is_empty() { facts.command = move command }
+}
+
+priv fn tool_facts_card(facts: ToolFacts) -> Card {
+    let kind = request_kind(facts.kind)
+    let command = if kind == .Command { command_text(facts.input, facts.kind, facts.title, false) } else { "" }
+    let title = if command.is_empty() { facts.title.clone() } else { "" }
+    Card {
+        kind, command: move command, title: move title, files: facts.paths.changed.clone(),
+        checked: facts.paths.checked.clone(), unknown: facts.paths.unknown,
+    }
+}
+
+priv fn tool_facts_output(facts: ToolFacts, command: bool) -> str {
+    if facts.raw is .Some(raw) {
+        let text = raw_text(raw, command)
+        if !command || !text.is_empty() { return display_text(text) }
+    }
+    display_text(content_text(facts.entries, command))
+}
+
+priv fn tool_facts_item_type(facts: ToolFacts, endpoint: str) -> raktar_messages.ActivityItemType {
+    if !endpoint.is_empty() { return .OtherToolCall }
+    match facts.kind {
+        "execute" => .Command,
+        "edit" | "delete" | "move" => .FileChange,
+        "search" => .Search,
+        "fetch" => .WebSearch,
+        _ => .OtherToolCall,
+    }
+}
+
+priv fn tool_facts_item_body(facts: ToolFacts, endpoint: str, files: Vec<str>) -> raktar_messages.ActivityBody {
+    let item_type = tool_facts_item_type(facts, endpoint)
+    let label = if !endpoint.is_empty() { tool_label(endpoint) } else if !facts.title.is_empty() {
+        facts.title.clone()
+    } else if !facts.name.is_empty() { facts.name.clone() } else { facts.kind.clone() }
+    let body = raktar_messages.ActivityBody { label, maker: .Agent, paths_unknown: facts.paths.unknown }
+    if item_type == .FileChange { body.changed_files = files.clone() }
+    let command = item_type == .Command
+    if command || item_type == .OtherToolCall {
+        let input = if command { display_text(facts.command) } else { input_text(facts.input) }
+        let output = tool_facts_output(facts, command)
+        if !input.is_empty() { body.input = .Str(move input) }
+        if !output.is_empty() { body.output = .Str(move output) }
+    }
+    if !endpoint.is_empty() {
+        let details = std.json.object()
+        details.push("name", std.json.Value.Str("raktar-code.$endpoint"))
+        details.push("icon", std.json.Value.Str(TOOL_ICON))
+        body.detail = std.json.ObjectBuilder.finish(move details)
+    }
+    body
+}

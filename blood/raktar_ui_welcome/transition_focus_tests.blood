@@ -1,0 +1,146 @@
+namespace raktar_ui_welcome
+
+test "Home Retry keeps keyboard focus through each failed draft request" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.home = .OpenDraft(target())
+    let request = raktar_view.ViewIntent.NewDraft { project: target(), change: .Replace }
+    assert app.page.next_intent() == .Some(request.clone())
+    app.page.draft_failed(target(), "Please retry.")
+    redraw(mut scene, mut app)
+    let retry = home().child("retry")
+    press(mut scene, mut app, .Tab)
+    for i in 1..4 {
+        assert scene.focused() == retry && scene.focus_visible()
+        press(mut scene, mut app, .Enter)
+        redraw(mut scene, mut app)
+        assert scene.rect_of(retry) is .None
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == i && app.sent[i - 1] == request
+        app.page.draft_failed(target(), "Still busy.")
+        redraw(mut scene, mut app)
+        assert scene.focused() == retry && scene.focus_visible()
+    }
+}
+
+test "a sole Start control regains focus after a failed save during a provider refresh" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = fixture()
+        app.palette = p
+        app.page.remember = true
+        app.page.provider = ready_agent()
+        app.page.provider.checking = true
+        app.page.provider.refreshing = true
+        redraw(mut scene, mut app)
+        let start = column().child("start")
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == start
+        press(mut scene, mut app, .Enter)
+        redraw(mut scene, mut app)
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == 1
+        app.page.welcome_saved(false)
+        redraw(mut scene, mut app)
+        assert scene.focused() == start && scene.focus_visible()
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == 2 && app.sent[1] == .Persist(.FinishWelcome)
+    }
+}
+
+test "Refresh regains keyboard focus unless the person has moved to another action" {
+    for move_focus in [false, true] {
+        let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = fixture()
+        app.page.provider = ready_agent()
+        redraw(mut scene, mut app)
+        let refresh = provider().child("refresh")
+        let start = column().child("start")
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == refresh
+        press(mut scene, mut app, .Enter)
+        redraw(mut scene, mut app)
+        if move_focus { press(mut scene, mut app, .Tab) }
+        app.page.provider = ready_agent()
+        redraw(mut scene, mut app)
+        let expected = if move_focus { start } else { refresh }
+        assert scene.focused() == expected && scene.focus_visible()
+        press(mut scene, mut app, .Enter)
+        if move_focus { assert app.page.input.done && app.sent.len() == 1 }
+        else { assert app.sent.len() == 2 && app.sent[0] == app.sent[1] }
+    }
+}
+
+priv fn lose_neighbors(w: f32, h: f32, p: raktar_ui_base.Palette, previous: bool) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, w, h)
+    defer scene.close()
+    let app = fixture(true)
+    app.palette = p
+    for name in ["a", "b", "c", "d", "e", "f"] { app.page.catalogs.push(catalog(name)) }
+    open_form(mut scene, mut app)
+    let list = panel().child("choices").child("viewport").child("content")
+    for _ in 0..4 { press(mut scene, mut app, .Tab) }
+    assert scene.focused() == list.child("d")
+    app.page.catalogs[4].environment.connection = .Reconnecting
+    let neighbor = if previous { 5u64 } else { 3u64 }
+    app.page.catalogs[neighbor].environment.connection = .Off
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    let next = if previous { "c" } else { "e" }
+    assert scene.focused() == list.child(next) && scene.focus_visible()
+    let _ = on_screen(scene, scene.focused(), w, h)
+    press(mut scene, mut app, .Enter)
+    assert app.page.project.step.selected == .Some(next.clone()) && scene.focused() == path_field()
+}
+
+test "the nearest remaining environment receives focus after two adjacent rows disappear" {
+    for previous in [false, true] {
+        lose_neighbors(400.0, 360.0, raktar_ui_base.dark(), previous)
+        lose_neighbors(1100.0, 780.0, raktar_ui_base.light(), previous)
+    }
+}
+
+test "the chooser keeps focus in view when a scrolled row and its predecessor disconnect" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    for n in 10..28 { app.page.catalogs.push(catalog("env-$n")) }
+    open_form(mut scene, mut app)
+    let viewport = panel().child("choices").child("viewport")
+    let list = viewport.child("content")
+    for _ in 0..12 { press(mut scene, mut app, .Tab) }
+    assert scene.focused() == list.child("env-21") && scene.scroll_of(viewport) > 0.0
+    for row in mut app.page.catalogs {
+        if row.environment.environment_id == "env-20" || row.environment.environment_id == "env-21" {
+            row.environment.connection = .Failed
+        }
+    }
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    assert scene.focused() == list.child("env-22") && scene.focus_visible()
+    let bounds = on_screen(scene, viewport, 400.0, 360.0)
+    let row = on_screen(scene, scene.focused(), 400.0, 360.0)
+    assert row.y >= bounds.y && row.bottom() <= bounds.bottom()
+}
+
+test "composition hides the missing folder note and restores it with the enabled action" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/pending")
+    app.page.project.folder_missing("local", "/pending", true)
+    for composing in [false, true, false] {
+        app.page.project.composing = composing
+        redraw(mut scene, mut app)
+        let note = panel().child("hint")
+        assert scene.a11y.speak(submit()).contains("dimmed") == composing
+        assert scene.a11y.speak(submit()).contains("Create") == !composing
+        if composing { assert scene.rect_of(note) is .None }
+        else { assert scene.a11y.speak(note).contains("create") }
+    }
+    assert app.sent.is_empty()
+}

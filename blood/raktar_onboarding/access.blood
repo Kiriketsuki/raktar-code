@@ -1,0 +1,43 @@
+namespace raktar_onboarding
+
+priv const READ_SCOPE: str = "state-read"
+priv const OPERATE_SCOPE: str = "state-operate"
+priv const FORBIDDEN: u16 = 403
+priv const BAD_REQUEST: u16 = 400
+
+@derive(Eq, Show)
+pub enum RequestError {
+    Denied { required_scope: str },
+    InvalidRequest,
+}
+
+pub fn RequestError.http_status(error: RequestError) -> u16 {
+    if error is .Denied { .. } { FORBIDDEN } else { BAD_REQUEST }
+}
+
+pub fn RequestError.tag(error: RequestError) -> str {
+    if error is .Denied { .. } { "scope-denied" } else { "invalid-request" }
+}
+
+priv fn has_scope(scopes: [str], name: str) -> bool {
+    for scope in scopes {
+        if scope == name { return true }
+    }
+    false
+}
+
+pub fn missing_scope(scopes: [str]) -> Option<str> {
+    if !has_scope(scopes, READ_SCOPE) { return .Some(READ_SCOPE) }
+    if !has_scope(scopes, OPERATE_SCOPE) { return .Some(OPERATE_SCOPE) }
+    .None
+}
+
+priv fn validate_request(scopes: [str], target: Option<str>, provider: str) fails { RequestError } {
+    if missing_scope(scopes) is .Some(required_scope) {
+        fail .Denied { required_scope: required_scope.clone() }
+    }
+    if target is .Some(id) {
+        let .Ok(value) = try raktar_messages.checked_provider_id(id) else { fail .InvalidRequest }
+        if value != provider { fail .InvalidRequest }
+    }
+}

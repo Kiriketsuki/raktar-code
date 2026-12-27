@@ -1,0 +1,159 @@
+namespace raktar_onboarding
+
+priv fn after_start() -> State fails { RequestError } {
+    let state = State.start(Settings.check(input_for("peer"))?, .None, 10)
+    let _ = state.finish(ready_with("1.0"), 0, 11)
+    state
+}
+
+priv fn small_list() -> Outcome {
+    .Ready { version: "1", models: raktar_provider_acp.ChoiceList { current_id: "a", available: [choice("a", "A")] } }
+}
+
+test "startup shows the saved record until the new check publishes a result" {
+    let old = prior_result()
+    let state = State.start(Settings.check(input_for("peer"))?, .Some(std.json.encode(old)), 20)
+    assert state.snapshot(["state-read"])? == old && state.cache_until == 0
+    assert state.due(0) && !state.reusable(0)
+    let update = state.finish(ready_with("2"), 1, 21)
+    assert update.changed && update.record.version == .Some("2") && update.record.checked_at == 21
+    assert state.snapshot(["state-read"])? == update.record
+    let restarted = State.start(Settings.check(input_for("peer"))?, .Some(std.json.encode(update.record)), 22)
+    assert restarted.cache_until == 0 && restarted.due(2) && !restarted.reusable(2)
+}
+
+test "the periodic timer checks detection every five minutes and reuses a multi-model success for fifteen" {
+    let state = after_start()?
+    assert state.cache_until == 900 * SECOND && state.next_periodic == 300 * SECOND
+    assert !state.due(300 * SECOND - 1) && state.due(300 * SECOND)
+    assert state.reusable(300 * SECOND)
+    let hit = state.reuse(300 * SECOND)
+    assert !hit.changed && hit.record.checked_at == 11
+    assert state.due(600 * SECOND) && state.reusable(600 * SECOND)
+    let _ = state.reuse(600 * SECOND)
+    assert state.due(900 * SECOND) && !state.reusable(900 * SECOND)
+}
+
+test "a shorter periodic interval reuses a one-model result only until its cache deadline" {
+    let state = State.start(Settings.check(input_for("peer"))?, .None, 10)
+    assert (try state.set_period(0, 0)) is .Err(.InvalidRequest)
+    assert state.period == 300 * SECOND
+    state.set_period(10 * SECOND, 0)?
+    let _ = state.finish(small_list(), 0, 15)
+    for tick in [10u64, 20u64] {
+        assert state.due(tick * SECOND) && state.reusable(tick * SECOND)
+        let hit = state.reuse(tick * SECOND)
+        assert !hit.changed && hit.record.checked_at == 15
+    }
+    assert state.due(30 * SECOND) && !state.reusable(30 * SECOND)
+    let _ = state.finish(small_list(), 30 * SECOND, 16)
+    assert state.cache_until == 90 * SECOND
+}
+
+test "zero and one model caches double from thirty seconds to five minutes" {
+    let state = State.start(Settings.check(input_for("peer"))?, .None, 10)
+    let now: u64 = 0
+    for span in [30u64, 60u64, 120u64, 240u64, 300u64, 300u64] {
+        let result = if span == 30 { Outcome.Ready { version: "1", models: empty_choices() } } else { small_list() }
+        let _ = state.finish(result, now, 20)
+        assert state.cache_until == now + span * SECOND
+        now += 300 * SECOND
+        assert state.due(now) && !state.reusable(now)
+    }
+    let _ = state.finish(ready_with("2"), now, 30)
+    assert state.cache_until == now + 900 * SECOND
+    let _ = state.request(["state-read", "state-operate"], .None)?
+    let _ = state.finish(small_list(), now, 31)
+    assert state.cache_until == now + 30 * SECOND
+}
+
+test "one periodic detection failure keeps ready and a second publishes error at thirty seconds" {
+    let state = after_start()?
+    let old = state.record.clone()
+    assert state.due(300 * SECOND)
+    let first = state.finish(.Missing, 300 * SECOND, 40)
+    assert !first.changed && first.record == old && state.record == old
+    assert !state.due(330 * SECOND - 1) && state.due(330 * SECOND)
+    let second = state.finish(.Missing, 330 * SECOND, 41)
+    assert second.changed && second.record.status == .Error && !second.record.found
+    assert state.next_periodic == 630 * SECOND && state.cache_until == 0
+}
+
+test "recovery resets the periodic failure streak and manual failures publish immediately" {
+    let state = after_start()?
+    assert state.due(300 * SECOND)
+    let _ = state.finish(.Missing, 300 * SECOND, 40)
+    assert state.due(330 * SECOND)
+    let _ = state.finish(ready_with("2"), 330 * SECOND, 41)
+    assert state.due(630 * SECOND)
+    assert !state.finish(.Missing, 630 * SECOND, 42).changed
+    let _ = state.request(["state-operate", "state-read"], .None)?
+    let manual = state.finish(.Missing, 631 * SECOND, 43)
+    assert manual.changed && manual.record.status == .Error
+}
+
+test "three untargeted callers share a ticket and each targeted caller waits for its own result" {
+    let state = after_start()?
+    let scopes = ["state-read", "state-operate"]
+    let first = state.request(scopes, .None)?
+    assert state.request(scopes, .None)? == first && state.request(scopes, .None)? == first
+    assert !state.reusable(1) && state.queue.is_empty()
+    let second = state.request(scopes, .Some("local"))?
+    let third = state.request(scopes, .Some("local"))?
+    assert first != second && second != third && state.queue.len() == 2
+    let one = state.finish(ready_with("2"), 2, 22)
+    assert one.ticket == first && one.record.version == .Some("2")
+    assert state.due(3) && !state.reusable(3)
+    let two = state.finish(ready_with("3"), 3, 23)
+    assert two.ticket == second && two.record.version == .Some("3")
+    assert state.due(4) && !state.reusable(4)
+    let three = state.finish(ready_with("4"), 4, 24)
+    assert three.ticket == third && three.record.version == .Some("4") && !state.due(5)
+}
+
+test "an untargeted call waits behind a targeted or automatic check" {
+    let state = State.start(Settings.check(input_for("peer"))?, .None, 1)
+    let scopes = ["state-operate", "state-read"]
+    let targeted = state.request(scopes, .Some("local"))?
+    assert state.finish(ready_with("1"), 0, 2).ticket == 0
+    let fresh = state.request(scopes, .None)?
+    assert state.finish(ready_with("2"), 1, 3).ticket == targeted
+    assert state.finish(ready_with("3"), 2, 4).ticket == fresh
+}
+
+test "settings changes bypass success and disabling preserves the time of the last result" {
+    let state = after_start()?
+    let settings = Settings.check(input_for("new"))?
+    let _ = state.configure(settings, 31)
+    assert state.due(1) && !state.reusable(1) && state.cache_until == 0
+    let input = input_for("new")
+    input.enabled = false
+    let disabled = state.configure(Settings.check(input)?, 32)
+    assert disabled.record.status == .Disabled && disabled.record.checked_at == 11
+    assert disabled.changed && !state.due(999 * SECOND)
+    let checking_again = state.configure(settings, 33)
+    assert checking_again.record.status == .Warning && !checking_again.record.found && state.due(3)
+}
+
+test "a blank handshake version after re-enabling keeps the last known version" {
+    let state = after_start()?
+    let input = input_for("peer")
+    input.enabled = false
+    let disabled = state.configure(Settings.check(input)?, 42)
+    assert disabled.record.version == .Some("1.0")
+    input.enabled = true
+    let reset = state.configure(Settings.check(input)?, 43)
+    assert reset.changed && reset.record.status == .Warning
+    let ready = state.finish(ready_with(" "), 5, 44)
+    assert ready.record.status == .Ready && ready.record.version == .Some("1.0")
+}
+
+test "failures never cache warnings or remove an accepted multi-model list" {
+    let state = after_start()?
+    let initial = state.record.models.clone()
+    for i in 1..3 {
+        let _ = state.request(["state-read", "state-operate"], .None)?
+        let result = state.finish(.Attention, i, 21)
+        assert result.record.models == initial && state.cache_until == 0
+    }
+}

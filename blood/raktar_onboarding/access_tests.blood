@@ -1,0 +1,35 @@
+namespace raktar_onboarding
+
+test "a check asks for read before operate with no configure requirement" {
+    assert missing_scope([]) == .Some("state-read")
+    assert missing_scope(["state-operate"]) == .Some("state-read")
+    assert missing_scope(["providers-configure", "state-read"]) == .Some("state-operate")
+    assert missing_scope(["state-operate", "state-read"]) == .None
+    let denied = RequestError.Denied { required_scope: "state-read" }
+    assert denied.http_status() == 403 && denied.tag() == "scope-denied"
+    assert RequestError.InvalidRequest.tag() == "invalid-request"
+}
+
+test "a refused request yields no ticket and changes no record or pending work" {
+    let state = State.start(Settings.check(input_for("peer"))?, .None, 42)
+    let before = state.snapshot(["state-read"])?
+    assert (try state.snapshot(["state-operate"])) is .Err(.Denied { required_scope: "state-read" })
+    assert (try state.request([], .None)) is .Err(.Denied { required_scope: "state-read" })
+    assert (try state.request(["state-operate"], .None)) is .Err(.Denied { required_scope: "state-read" })
+    assert (try state.request(["state-read"], .None)) is .Err(.Denied { required_scope: "state-operate" })
+    assert state.snapshot(["state-read"])? == before && state.queue.is_empty()
+}
+
+test "client provider ids use the configured id bounds before queueing" {
+    let scopes = ["state-read", "state-operate"]
+    let input = input_for("peer")
+    let id = copies("A", 64)
+    input.provider_id = id.clone()
+    let state = State.start(Settings.check(input)?, .None, 1)
+    for bad in ["${id}x", "", "not valid", "unknown", "_id", "5"] {
+        assert (try state.request(scopes, .Some(bad.clone()))) is .Err(.InvalidRequest)
+    }
+    assert state.queue.is_empty()
+    let ticket = state.request(scopes, .Some(" $id "))?
+    assert ticket > 0 && state.queue.len() == 1
+}

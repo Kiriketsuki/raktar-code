@@ -1,0 +1,101 @@
+namespace raktar_ui_welcome
+
+priv const ICON_SIZE: f32 = 56.0
+priv const ICON_TYPE: f32 = 32.0
+priv const ICON_FG: u32 = 0xffffff
+priv const ICON_BG: u32 = 0x116550
+priv const TRACK_WIDTH: f32 = 240.0
+priv const TRACK_HEIGHT: f32 = 6.0
+
+@derive(Copy, Eq)
+pub struct Migration {
+    pub step: u64 = 0,
+    pub total: u64 = 0,
+    pub elapsed_ms: u64 = 0,
+    pub long_step: bool = false,
+}
+
+priv fn identity<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette) {
+    let icon = v.style(ui.Style {
+        color: .Some(raktar_ui_base.color(ICON_FG)), bg: .Some(raktar_ui_base.color(ICON_BG)),
+        radius: raktar_ui_base.RADIUS_PANEL, font: ui.Font.aligned(ICON_TYPE, ui.FACE_BOLD, .Center),
+    })
+    v.text_box("icon", "R", .Fixed(ICON_SIZE), .Fixed(ICON_SIZE), icon)
+    v.decorative()
+    centered(mut v, "name", "Raktar Code", p.text, .Title)
+}
+
+priv fn progress_bar<Msg>(mut v: ui.View<Msg>, fraction: f32, p: raktar_ui_base.Palette) {
+    let track = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.pressed)), radius: TRACK_HEIGHT * 0.5 })
+    let fill = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.success)), radius: TRACK_HEIGHT * 0.5 })
+    let width = std.f32.min(TRACK_WIDTH, ui.nonneg_f32(v.width() - PAD * 2.0))
+    v.row("track", ui.Box { style: track, w: .Fixed(width), h: .Fixed(TRACK_HEIGHT) }) { mut v =>
+        v.rect("done", ui.Box { style: fill, w: .Fixed(width * fraction), h: .Fill })
+    }
+}
+
+pub fn boot<Msg>(mut v: ui.View<Msg>, key: str, p: raktar_ui_base.Palette,
+    progress: Option<Migration> = .None) {
+    let bounds = canvas(mut v, p)
+    v.col(key, bounds) { mut v =>
+        identity(mut v, p)
+        let .Some(report) = progress else {
+            centered(mut v, "connecting", "Starting the local server", p.muted, .Body)
+            return
+        }
+        let time = duration(report.elapsed_ms)
+        let step = report.step
+        let total = report.total
+        let known = step > 0 && step <= total
+        let status = if known { "Database step $step / $total" } else { "Preparing the database" }
+        centered(mut v, "progress", "$status   $time", p.text, .Body)
+        if known { progress_bar(mut v, step.to_f32() / total.to_f32(), p) }
+        if report.long_step {
+            centered(mut v, "long", "This step can take several minutes.", p.muted, .Caption)
+        }
+    }
+}
+
+pub enum StartupEvent { Quit, Retry, Notice(raktar_ui_base.NoticeEvent) }
+
+@derive(Eq)
+pub enum StartupAction { Quit, Retry, Intent(raktar_view.ViewIntent) }
+
+pub struct StartupError {
+    pub title: str,
+    pub banner: Banner,
+}
+
+pub fn StartupError.new(title: str, reason: str, logs: str) -> StartupError {
+    let text = if logs.is_empty() { reason.clone() } else { "$reason\nLogs in $logs" }
+    StartupError { title: title.clone(), banner: explanation("diagnostic", text, text) }
+}
+
+pub fn StartupError.handle(mut error: StartupError, move event: StartupEvent) -> Option<StartupAction> {
+    match move event {
+        .Quit => .Some(.Quit),
+        .Retry => .Some(.Retry),
+        .Notice(input) => {
+            let effect = error.banner.selection.handle(error.banner.queue, move input)?
+            .Some(.Intent(move effect))
+        },
+    }
+}
+
+pub fn startup_error<Msg>(mut v: ui.View<Msg>, key: str, error: StartupError, p: raktar_ui_base.Palette,
+    send: |move StartupEvent| -> Msg from {}) {
+    let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - 2.0 * PAD))
+    let height = ui.nonneg_f32(v.height() - 2.0 * (PAD + ROW + GAP))
+    let bounds = canvas(mut v, p)
+    v.col(key, bounds) { mut v =>
+        v.describe_dialog()
+        v.key(.Escape, ui.Mods {}, send(.Quit))
+        centered(mut v, "title", error.title, p.danger, .Title)
+        show_banner(mut v, error.banner, p, width, height, false, |move e| send(.Notice(move e)))
+        let actions = ui.Box { w: .Fixed(width), h: .Fixed(ROW), gap: GAP, justify: .End }
+        v.row("actions", actions) { mut v =>
+            raktar_ui_base.button(mut v, "quit", "Quit", p, send(.Quit))
+            raktar_ui_base.button(mut v, "retry", "Retry", p, send(.Retry), raktar_ui_base.Button { kind: .Primary })
+        }
+    }
+}

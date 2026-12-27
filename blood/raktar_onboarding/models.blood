@@ -1,0 +1,88 @@
+namespace raktar_onboarding
+
+priv const MAX_MODELS: u64 = 256
+priv const MODEL_NAME_UNITS: u64 = 160
+priv const SUPPLEMENTARY: u32 = 0x10000
+priv const DEFAULT_ID: str = "default"
+
+priv fn trim_and_cut(text: str, limit: u64) -> str {
+    let value = raktar_messages.trim_text(text)
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < value.len() {
+        let scalar = std.text.decode_char(value, at)
+        units += if scalar.c < SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if units > limit { return value[..at].clone() }
+        at += scalar.len
+    }
+    value
+}
+
+priv fn default_models() -> Vec<raktar_messages.ModelEntry> {
+    [raktar_messages.ModelEntry { id: DEFAULT_ID, name: "Default", is_default: true }]
+}
+
+priv fn empty_choices() -> raktar_provider_acp.ChoiceList {
+    raktar_provider_acp.ChoiceList { current_id: "", available: [] }
+}
+
+priv fn option_models(options: [raktar_provider_acp.ConfigOption]) -> Option<raktar_provider_acp.ChoiceList> {
+    let .Some(option) = raktar_provider_acp.model_option(options) else { return .None }
+    .Some(raktar_provider_acp.ChoiceList {
+        current_id: option.current_value.clone() ?? "", available: option.choices.clone(),
+    })
+}
+
+priv fn valid_id(id: str) -> bool {
+    !id.is_empty() && raktar_messages.utf16_length(id) <= raktar_messages.MAX_MODEL_UNITS &&
+        raktar_messages.trim_text(id) == id
+}
+
+priv fn model_entry(choice: raktar_provider_acp.Choice, current: str) -> raktar_messages.ModelEntry {
+    let name = trim_and_cut(choice.name, MODEL_NAME_UNITS)
+    raktar_messages.ModelEntry {
+        id: choice.id.clone(), name: if name.is_empty() { choice.id.clone() } else { name },
+        is_default: choice.id == current,
+    }
+}
+
+priv fn marked_id(models: [raktar_messages.ModelEntry]) -> Option<str> {
+    for model in models {
+        if model.is_default { return .Some(model.id.clone()) }
+    }
+    .None
+}
+
+pub fn selected_id(models: [raktar_messages.ModelEntry]) -> str {
+    if models.is_empty() { return DEFAULT_ID }
+    marked_id(models) ?? models[0].id.clone()
+}
+
+priv fn normalize(
+    choices: [raktar_provider_acp.Choice], current: str, earlier: [raktar_messages.ModelEntry],
+) -> Vec<raktar_messages.ModelEntry> {
+    let models: Vec<raktar_messages.ModelEntry> = []
+    let seen: Set<str> = Set.new()
+    for choice in choices {
+        // Once full, only the first occurrence of a missing current id can change the result.
+        if models.len() == MAX_MODELS {
+            if current.is_empty() || seen.contains(current) { break }
+            if choice.id != current { continue }
+            if valid_id(current) { models[MAX_MODELS - 1] = model_entry(choice, current) }
+            break
+        }
+        if valid_id(choice.id) && seen.insert(choice.id.clone()) {
+            models.push(model_entry(choice, current))
+        }
+    }
+    if models.is_empty() { return default_models() }
+    if marked_id(models).is_none() && marked_id(earlier) is .Some(old) {
+        for i in 0..models.len() {
+            if models[i].id == old {
+                models[i].is_default = true
+                break
+            }
+        }
+    }
+    models
+}

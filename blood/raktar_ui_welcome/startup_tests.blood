@@ -1,0 +1,180 @@
+namespace raktar_ui_welcome
+
+priv struct BootFixture {
+    pub palette: raktar_ui_base.Palette,
+    pub progress: Option<Migration> = .None,
+}
+
+priv fn draw_boot(app: BootFixture, mut v: ui.View<bool>) {
+    boot(mut v, "boot", app.palette, app.progress)
+}
+
+priv fn on_screen<Msg>(scene: ui.Scene<Msg>, id: ui.Id, width: f32, height: f32) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    assert rect.x >= 0.0 && rect.y >= 0.0 && rect.right() <= width && rect.bottom() <= height
+    rect
+}
+
+test "boot shows the app identity before any migration report" {
+    let scene = ui.Scene.open<bool>(64, 400.0, 360.0)
+    defer scene.close()
+    let app = BootFixture { palette: raktar_ui_base.light() }
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_boot)
+    let root = ui.key("boot")
+    let icon = on_screen(scene, root.child("icon"), 400.0, 360.0)
+    assert icon.h == icon.w
+    assert scene.a11y.speak(root.child("name")).contains("Raktar Code")
+    assert scene.rect_of(root.child("progress")) is .None
+}
+
+priv fn migration_layout(width: f32, height: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<bool>(80, width, height)
+    defer scene.close()
+    let report = Migration { step: 3, total: 12, elapsed_ms: 185_999, long_step: true }
+    let app = BootFixture { palette: p, progress: .Some(report) }
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_boot)
+    let root = ui.key("boot")
+    let icon = on_screen(scene, root.child("icon"), width, height)
+    let text = on_screen(scene, root.child("progress"), width, height)
+    let note = on_screen(scene, root.child("long"), width, height)
+    assert icon.bottom() <= text.y && text.bottom() <= note.y
+    let status = scene.a11y.speak(root.child("progress"))
+    assert status.contains("3 / 12") && status.contains("3 min 05 s")
+    let track = root.child("track")
+    let bar = on_screen(scene, track, width, height)
+    let fill = on_screen(scene, track.child("done"), width, height)
+    assert fill.w == bar.w * 0.25
+}
+
+test "migration progress fits both window sizes in both palettes" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        migration_layout(400.0, 360.0, p)
+        migration_layout(1100.0, 780.0, p)
+    }
+}
+
+test "a first start has no invented step and an invalid count cannot overflow the track" {
+    let scene = ui.Scene.open<bool>(80, 400.0, 360.0)
+    defer scene.close()
+    let app = BootFixture { palette: raktar_ui_base.dark(), progress: .Some(Migration {}) }
+    let shell = ui.FakeShell {}
+    let root = ui.key("boot")
+    for report in [Migration {}, Migration { step: 8, total: 4 }] {
+        app.progress = .Some(report)
+        scene.invalidate()
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_boot)
+        assert scene.a11y.speak(root.child("progress")).contains("0 s")
+        assert scene.rect_of(root.child("track")) is .None
+        assert scene.rect_of(root.child("long")) is .None
+    }
+}
+
+priv struct FailureFixture {
+    pub palette: raktar_ui_base.Palette,
+    pub error: StartupError,
+    pub sent: Vec<StartupAction> = [],
+}
+
+priv fn failure_fixture(p: raktar_ui_base.Palette, long: bool) -> FailureFixture {
+    let detail = "Cannot open the database.\r\nRead only."
+    if long {
+        for _ in 0..80 { detail.push(" A folder is read only.") }
+    }
+    FailureFixture { palette: p, error: StartupError.new("Startup failed", detail, "/home/rk/logs") }
+}
+
+priv fn failure_draw(app: FailureFixture, mut v: ui.View<StartupEvent>) {
+    startup_error(mut v, "error", app.error, app.palette, |move e| move e)
+}
+
+priv fn failure_update(mut app: FailureFixture, move msg: StartupEvent,
+    move cmds: ui.Cmds<StartupEvent>) -> ui.Cmds<StartupEvent> {
+    if app.error.handle(move msg) is .Some(effect) { app.sent.push(move effect) }
+    move cmds
+}
+
+priv fn failure_frame(mut scene: ui.Scene<StartupEvent>, mut app: FailureFixture) {
+    let shell = ui.FakeShell {}
+    for _ in 0..4 {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, failure_draw)
+        if !app.error.banner.sync_scroll(mut scene, ui.key("error")) { return }
+    }
+    assert false
+}
+
+priv fn failure_input(mut scene: ui.Scene<StartupEvent>, mut app: FailureFixture, move input: ui.Input) {
+    scene.input_with(mut app, input, failure_draw, failure_update)
+    if app.error.banner.selection.scroll_input(scene) is .Some(wheel) {
+        scene.input_with(mut app, wheel, failure_draw, failure_update)
+    }
+    failure_frame(mut scene, mut app)
+}
+
+priv fn failure_actions(width: f32, height: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<StartupEvent>(512, width, height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let app = failure_fixture(p, true)
+    failure_frame(mut scene, mut app)
+    let root = ui.key("error")
+    let buttons = root.child("actions")
+    assert scene.a11y.speak(root).contains("dialog")
+    assert scene.a11y.speak(root.child("title")).contains("Startup failed")
+    let message = root.child("diagnostic").child("message")
+    let copy = root.child("diagnostic").child("actions").child("copy")
+    let details = on_screen(scene, message, width, height)
+    let button = on_screen(scene, copy, width, height)
+    assert details.bottom() <= button.y
+    for key in ["quit", "retry"] {
+        let id = buttons.child(key)
+        let r = on_screen(scene, id, width, height)
+        assert button.bottom() <= r.y && scene.control(id) is .Some(_)
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        failure_input(mut scene, mut app, .Down { x, y })
+        failure_input(mut scene, mut app, .Up { x, y })
+    }
+    assert app.sent == [StartupAction.Quit, .Retry]
+    failure_input(mut scene, mut app, .Focus { id: buttons.child("quit") })
+    failure_input(mut scene, mut app, .Key { key: .Enter })
+    failure_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == buttons.child("retry") && scene.focus_visible()
+    failure_input(mut scene, mut app, .Key { key: .Space })
+    assert app.sent == [StartupAction.Quit, .Retry, .Quit, .Retry]
+}
+
+test "long startup errors keep quit and retry reachable by keyboard and pointer" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        failure_actions(400.0, 360.0, p)
+        failure_actions(1100.0, 780.0, p)
+    }
+}
+
+test "fatal diagnostics name the log folder and copy exact details or a selection" {
+    let scene = ui.Scene.open<StartupEvent>(192, 400.0, 360.0)
+    defer scene.close()
+    let app = failure_fixture(raktar_ui_base.dark(), false)
+    failure_frame(mut scene, mut app)
+    let card = ui.key("error").child("diagnostic")
+    let copy = card.child("actions").child("copy")
+    let field = raktar_ui_base.area_field(card.child("message"))
+    failure_input(mut scene, mut app, .Activate { id: copy })
+    let raw = "Cannot open the database.\r\nRead only.\nLogs in /home/rk/logs"
+    assert app.sent[0] == .Intent(.Copy { target: .Notice("diagnostic"), text: raw.clone() })
+    assert scene.a11y.speak(copy).contains("Copy details")
+    app.error.banner.copied("diagnostic")
+    scene.invalidate()
+    failure_frame(mut scene, mut app)
+    assert scene.a11y.speak(copy).contains("Copied")
+    failure_input(mut scene, mut app, .Focus { id: field })
+    let keys: [u32; 2] = ['a', 'c']
+    for ch in keys {
+        failure_input(mut scene, mut app, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+    }
+    assert app.sent[1] == .Intent(.Copy { target: .Other("diagnostic"), text: raw.replace("\r\n", "\n") })
+    failure_input(mut scene, mut app, .Key { key: .Escape })
+    assert app.sent[2] == .Quit
+}

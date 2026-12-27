@@ -1,0 +1,40 @@
+namespace raktar_ui_welcome
+
+// Replacing two routes between frames can restore the same entries with a different owner.
+pub struct LandingHistory {
+    priv routes: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
+    priv generation: u64 = 0,
+}
+
+pub fn LandingHistory.current(history: LandingHistory) -> raktar_view.Route {
+    history.routes.current()
+}
+
+pub fn LandingHistory.visit(history: LandingHistory) -> u64 { history.generation }
+
+pub fn LandingHistory.snapshot(history: LandingHistory) -> raktar_view.RouteHistory {
+    history.routes.clone()
+}
+
+pub fn LandingHistory.update(history: LandingHistory, move routes: raktar_view.RouteHistory) -> LandingHistory {
+    let visit = if history.routes == routes { history.generation } else { history.generation.saturating_add(1) }
+    LandingHistory { routes: move routes, generation: visit }
+}
+
+pub fn LandingHistory.apply(history: LandingHistory, intent: raktar_view.ViewIntent) -> LandingHistory {
+    history.update(history.routes.apply(intent))
+}
+
+pub fn LandingHistory.push(history: LandingHistory, route: raktar_view.Route) -> LandingHistory {
+    history.update(history.routes.push(route))
+}
+
+pub fn LandingHistory.replace(history: LandingHistory, route: raktar_view.Route) -> LandingHistory {
+    history.update(history.routes.replace(route))
+}
+
+pub fn LandingHistory.after_draft(history: LandingHistory, change: raktar_view.HistoryChange,
+    id: str, visit: u64) -> LandingHistory {
+    if history.generation != visit { return history.clone() }
+    history.update(history.routes.after_draft(change, id))
+}

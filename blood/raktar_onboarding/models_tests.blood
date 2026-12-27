@@ -1,0 +1,115 @@
+namespace raktar_onboarding
+
+priv fn copies(text: str, count: u64) -> str {
+    let value: str = ""
+    for _ in 0..count { value.push(text) }
+    value
+}
+
+priv fn choice(id: str, name: str) -> raktar_provider_acp.Choice {
+    raktar_provider_acp.Choice { id: id.clone(), name: name.clone(), description: .None }
+}
+
+priv fn entry(id: str, name: str, selected: bool) -> raktar_messages.ModelEntry {
+    raktar_messages.ModelEntry { id: id.clone(), name: name.clone(), is_default: selected }
+}
+
+priv fn many_choices() -> Vec<raktar_provider_acp.Choice> {
+    let choices: Vec<raktar_provider_acp.Choice> = []
+    for i in 0..260 { choices.push(choice("m$i", "Model $i")) }
+    choices
+}
+
+test "the first valid id keeps its position and name" {
+    let model = copies("𐐀", 64)
+    let choices = [
+        choice("", "Blank"), choice("small", "  Small "), choice("small", "Other"),
+        choice("m ", "Space"), choice("\tm", "Tab"), choice(model, "Exact"),
+        choice("${model}a", "Long"), choice("large", "  "),
+    ]
+    let models = normalize(choices, "large", [])
+    assert models == [entry("small", "Small", false), entry(model, "Exact", false), entry("large", "large", true)]
+    assert selected_id(models) == "large"
+}
+
+test "model ids reject exactly the settings trim characters at either end" {
+    let edges = std.json.decode<str>(r#""\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff""#)?
+    let kept = std.json.decode<str>(r#""\u0085a\u0085""#)?
+    let choices: Vec<raktar_provider_acp.Choice> = []
+    let at: u64 = 0
+    while at < edges.len() {
+        let end = at + std.text.decode_char(edges, at).len
+        let edge = edges[at..end].clone()
+        choices.push(choice("${edge}x", "Left"))
+        choices.push(choice("x$edge", "Right"))
+        at = end
+    }
+    choices.push(choice(kept, "${edges}Kept$edges"))
+    choices.push(choice("a b", "In name"))
+    assert normalize(choices, "", []) == [entry(kept, "Kept", false), entry("a b", "In name", false)]
+}
+
+test "trim names before the UTF-16 cut and never retain half a character" {
+    let full = copies("文", 160)
+    let exact = copies("𐐀", 80)
+    let short = copies("x", 159)
+    let choices = [
+        choice("a", full), choice("b", " $full! "), choice("c", "  $exact!"), choice("d", "${short}𐐀z"),
+    ]
+    let models = normalize(choices, "b", [])
+    assert models == [entry("a", full, false), entry("b", full, true), entry("c", exact, false), entry("d", short, false)]
+}
+
+test "keep 256 distinct models and replace only the last with a late current model" {
+    let choices = many_choices()
+    choices.push(choice("m258", "Last occurrence"))
+    let models = normalize(choices, "m258", [entry("m0", "Old", true)])
+    assert models.len() == 256 && models[0].id == "m0" && !models[0].is_default
+    assert models[254].id == "m254" && models[255] == entry("m258", "Model 258", true)
+    assert selected_id(models) == "m258"
+}
+
+test "an invalid or unmatched current id falls back only to a retained earlier default" {
+    let choices = many_choices()
+    choices.push(choice(" m1", "Invalid"))
+    for current in ["", " m1", "unknown"] {
+        let inside = normalize(choices, current, [entry("m4", "Old", true)])
+        assert inside[4].is_default && selected_id(inside) == "m4"
+        let outside = normalize(choices, current, [entry("m256", "Old", true)])
+        assert outside.len() == 256 && outside[255].id == "m255"
+        for model in outside { assert !model.is_default }
+        assert selected_id(outside) == "m0"
+    }
+}
+
+test "count accepted models before applying the last slot rule" {
+    let items: Vec<raktar_provider_acp.Choice> = [choice("m0", "First"), choice("", "Blank"), choice(" x", "Invalid")]
+    for i in 0..256 { items.push(choice("m$i", "Item")) }
+    let models = normalize(items, "m255", [])
+    assert models.len() == 256 && models[0].name == "First" && models[255].is_default
+    assert selected_id(models) == "m255"
+}
+
+test "a missing list and an entirely invalid list have one default choice" {
+    let empty = normalize([], "missing", [entry("old", "Old", true)])
+    assert empty == [entry("default", "Default", true)]
+    assert normalize([choice("", "x"), choice(" y", "Y")], "", []) == empty
+    assert selected_id(empty) == "default"
+}
+
+test "the shared ACP decoder flattens groups and selects the first usable model option" {
+    let reply = """
+        {"sessionId":"s","configOptions":[
+            {"id":"mode","type":"select","category":"mode","options":[]},
+            {"id":" ","type":"select","category":"model","options":[]},
+            {"id":"toggle","type":"boolean","category":"model"},
+            {"id":"pick","type":"select","category":"model","currentValue":"c","options":[
+                {"value":"a","name":"A"},{"group":"letters","options":[{"value":"b"},{"value":"c"}]}]},
+            {"id":"later","type":"select","category":"model","options":[]}]}
+        """
+    let parsed = raktar_provider_acp.decode_session(.New, reply)?
+    let list = option_models(parsed.config_options) ?? empty_choices()
+    assert normalize(list.available, list.current_id, []) == [
+        entry("a", "A", false), entry("b", "b", false), entry("c", "c", true),
+    ]
+}

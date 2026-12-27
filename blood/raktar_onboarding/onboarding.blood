@@ -1,0 +1,146 @@
+namespace raktar_onboarding
+
+pub linear struct Onboarding {
+    priv location: Location,
+    priv state: State,
+    priv exchange: Exchange,
+    priv child: Option<raktar_host.Child>,
+}
+
+pub fn Onboarding.start(folder: str, home: str, settings: Settings, saved: Option<str>) -> Onboarding
+    needs { std.sys.Env, std.sys.Clock } fails { RequestError }
+{
+    let location = Location {
+        os: std.os.target(), folder: folder.clone(), home: home.clone(),
+        path: std.sys.Env.var("PATH") ?? "", extensions: std.sys.Env.var("PATHEXT") ?? DEFAULT_EXTENSIONS,
+    }
+    if !location.absolute(folder) || folder.contains("\0") { fail .InvalidRequest }
+    location.folder = std.path.normalize_in(location.flavor(), folder)
+    Onboarding {
+        location, state: State.start(settings, saved, raktar_host.unix_millis()),
+        exchange: Exchange { probe: Probe.new(0) }, child: .None,
+    }
+}
+
+pub fn Onboarding.name(monitor: Onboarding) -> str { monitor.state.settings.name() }
+
+pub fn Onboarding.set_period_ns(mut monitor: Onboarding, interval: u64)
+    needs { std.sys.Clock } fails { RequestError }
+{
+    monitor.state.set_period(interval, raktar_host.now_ns())?
+}
+
+pub fn Onboarding.snapshot(monitor: Onboarding, scopes: [str])
+    -> raktar_messages.ProviderCheckResult fails { RequestError }
+{
+    monitor.state.snapshot(scopes)?
+}
+
+pub fn Onboarding.capabilities(monitor: Onboarding) -> Option<raktar_provider_acp.AgentCapabilities> {
+    monitor.state.capabilities
+}
+
+pub fn Onboarding.request(mut monitor: Onboarding, scopes: [str], target: Option<str>) -> u64 fails { RequestError } {
+    monitor.state.request(scopes, target)?
+}
+
+priv fn child_pid(monitor: Onboarding) -> Option<u64> {
+    match monitor.child {
+        .Some(child) => .Some(child.pid()),
+        .None => .None,
+    }
+}
+
+pub fn Onboarding.configure(mut monitor: Onboarding, input: raktar_messages.ProviderConfigInput) -> Publication
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { RequestError, std.sys.IoError }
+{
+    let settings = Settings.check(input)?
+    if settings.id != monitor.state.settings.id { fail RequestError.InvalidRequest }
+    if same_settings(monitor.state.settings, settings) {
+        return Publication { ticket: AUTOMATIC, record: monitor.state.record.clone(), changed: false }
+    }
+    if move monitor.child.take() is .Some(child) { cancel_peer(move child)? }
+    monitor.state.configure(settings, raktar_host.unix_millis())
+}
+
+pub fn Onboarding.stop(move monitor: Onboarding)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
+{
+    let Onboarding { child, .. } = move monitor
+    if move child is .Some(live) { cancel_peer(move live)? }
+}
+
+priv fn Onboarding.complete(mut monitor: Onboarding, outcome: Outcome) -> Publication needs { std.sys.Clock } {
+    monitor.state.finish(outcome, raktar_host.now_ns(), raktar_host.unix_millis())
+}
+
+priv fn Onboarding.install(mut monitor: Onboarding, move child: raktar_host.Child)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError }
+{
+    let old = std.mem.replace(mut monitor.child, .Some(move child))
+    if move old is .Some(previous) { cancel_peer(move previous)? }
+}
+
+priv fn Onboarding.launch(mut monitor: Onboarding) -> Option<Publication>
+    needs { Native } fails { std.sys.IoError }
+{
+    let search = provider_candidates(monitor.location, monitor.state.settings)
+    loop {
+        let program = match next_candidate(mut search) {
+            .Found(file) => file,
+            .Disabled => return .Some(monitor.complete(.Disabled)),
+            .Unconfigured => return .Some(monitor.complete(.Unconfigured)),
+            .Batch => return .Some(monitor.complete(.Batch)),
+            .Missing => return .Some(monitor.complete(.Missing)),
+        }
+        let now = raktar_host.now_ns()
+        if monitor.state.reusable(now) && monitor.state.program == program {
+            return .Some(monitor.state.reuse(now))
+        }
+        let spec = raktar_host.SpawnSpec {
+            program: program.clone(), working_folder: monitor.location.folder.clone(),
+            arguments: monitor.state.settings.arguments.clone(), environment: monitor.state.settings.environment.clone(),
+        }
+        let child = match try start_peer(spec) {
+            .Ok(live) => move live,
+            .Err(.Batch) => return .Some(monitor.complete(.Batch)),
+            .Err(.Missing) => continue,
+            .Err(.Session) => return .Some(monitor.complete(.Attention)),
+        }
+        monitor.exchange = Exchange { probe: Probe.new(now) }
+        monitor.install(move child)?
+        monitor.state.program = program
+        return .None
+    }
+}
+
+priv fn Onboarding.drive(mut monitor: Onboarding, move child: raktar_host.Child) -> Option<Publication>
+    needs { Native } fails { std.sys.IoError }
+{
+    if (try exchange_step(mut monitor.exchange, mut child, monitor.location.folder)) is .Err(_) {
+        monitor.exchange.disconnected(raktar_host.now_ns())
+    }
+    if monitor.exchange.probe.phase != .Done {
+        monitor.install(move child)?
+        return .None
+    }
+    let status = close_peer(move child)?
+    let outcome = monitor.exchange.probe.outcome.take() ?? Outcome.Attention
+    let result = monitor.complete(outcome)
+    if outcome is .Ready { .. } {
+        monitor.state.capabilities = .Some(monitor.exchange.probe.capabilities)
+    } else if status is .Some(exit) && (monitor.exchange.lost_peer || !(exit is .Code(0))) {
+        result.log = .Some(exit_line(monitor.state.settings.id, monitor.exchange.failed_at, exit))
+    }
+    .Some(result)
+}
+
+pub fn Onboarding.poll(mut monitor: Onboarding) -> Option<Publication>
+    needs { Native } fails { std.sys.IoError }
+{
+    if monitor.state.take_completed() is .Some(reply) { return .Some(reply) }
+    if move monitor.child.take() is .Some(child) { return monitor.drive(move child)? }
+    let now = raktar_host.now_ns()
+    if !monitor.state.due(now) { return .None }
+    monitor.launch()?
+}

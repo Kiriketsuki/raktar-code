@@ -1,0 +1,117 @@
+namespace raktar_onboarding
+
+priv fn live_options(items: str) -> str {
+    let model = options(items)
+    "{\"sessionId\":\"s\",\"configOptions\":$model}"
+}
+
+priv fn send_options(items: str, delay: u64) -> str {
+    let list = options(items)
+    let change = "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$list}"
+    let params = "{\"sessionId\":\"other\",\"update\":$change}"
+    "{\"delayMs\":$delay,\"method\":\"session/update\",\"params\":$params}"
+}
+
+priv fn session_script(result: str, before: str, after: str) -> str {
+    let call = "{\"result\":$result,\"messages\":[$before],\"after\":[$after]}"
+    "{\"calls\":{\"session/new\":$call}}"
+}
+
+@timeout(secs: 150)
+test "the real session filters invalid ids and retains the last current model" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let short = copies("n", 159)
+        let long = copies("𐐀", 65)
+        let items = r#"[{"value":"\ufeffbad"},{"value":""},{"value":" x "},"#
+        items.push("{\"value\":\"$long\"},{\"value\":\"first\",\"name\":\" ${short}𐐀\"}")
+        items.push(r#",{"value":"first","name":"duplicate"}"#)
+        for i in 0..260 { items.push(",{\"value\":\"m$i\"}") }
+        items.push("]")
+        let reply = live_options(items).replace(r#""options":"#, r#""currentValue":"m259","options":"#)
+        let input = scripted(peer, root, session_script(reply, "", ""))?
+        let result = run_live(root, input)?
+        assert result.record.status == .Ready && result.record.models.len() == 256
+        assert result.record.models[0] == entry("first", short, false)
+        assert result.record.models[255] == entry("m259", "m259", true)
+    }
+}
+
+@timeout(secs: 180)
+test "real updates with another session id replace options before and after the reply" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let reply = live_options(ONE)
+        let change = send_options(TWO, 0)
+        let single = send_options(ONE, 100)
+        let many = send_options(THREE, 100)
+        let before = session_script(reply, change, "")
+        let after = session_script(reply, "", "$single,$many")
+        let replaced = run_live(root, scripted(peer, root, before)?)?
+        assert replaced.record.status == .Ready && replaced.record.models[1].id == "two"
+        let delayed = run_live(root, scripted(peer, root, after)?)?
+        assert delayed.record.status == .Ready && delayed.record.models.len() == 3
+        assert delayed.record.models[2].id == "z"
+        let duplicates = send_options(r#"[{"value":"x"},{"value":"x"}]"#, 0)
+        let raw = session_script(reply, "", "$duplicates,$many")
+        let result = run_live(root, scripted(peer, root, raw)?)?
+        assert result.record.models == [entry("x", "x", false)]
+    }
+}
+
+@timeout(secs: 180)
+test "a real update can remove all choices without shortening the five second wait" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let script = session_script(live_options(ONE), "", send_options("", 100))
+        let started = raktar_host.now_ns()
+        let result = run_live(root, scripted(peer, root, script)?)?
+        assert raktar_host.now_ns() - started >= 5 * SECOND
+        assert result.record.status == .Ready && result.record.models == [entry("default", "Default", true)]
+    }
+}
+
+@timeout(secs: 180)
+test "a live agent can withhold the delete response for only five seconds" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let input = scripted(peer, root, r#"{"calls":{"session/delete":{"silent":true}}}"#)?
+        let started = raktar_host.now_ns()
+        let result = run_live(root, input)?
+        let elapsed = raktar_host.now_ns() - started
+        assert result.record.status == .Ready && elapsed >= 5 * SECOND && elapsed < 15 * SECOND
+    }
+}
+
+@timeout(secs: 180)
+test "a real late session consumes the remaining handshake budget during the model wait" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let script = session_script(live_options(ONE), r#"{"delayMs":57000}"#, "")
+        let input = scripted(peer, root, script)?
+        let log = dir.join("late.jsonl")?
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let started = raktar_host.now_ns()
+        let result = run_live(root, input)?
+        assert raktar_host.now_ns() - started >= 60 * SECOND
+        assert result.record.status == .Warning && result.record.found
+        assert (result.record.message ?? "").contains("60 seconds")
+        assert std.sys.Fs.read_text(log)?.contains("session/delete")
+    }
+}

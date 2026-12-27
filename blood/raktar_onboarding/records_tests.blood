@@ -1,0 +1,136 @@
+namespace raktar_onboarding
+
+priv fn ready_with(version: str) -> Outcome {
+    .Ready {
+        version: version.clone(),
+        models: raktar_provider_acp.ChoiceList {
+            current_id: "b", available: [choice("a", "A"), choice("b", "B")],
+        },
+    }
+}
+
+priv fn sign_in_with(name: str) -> Outcome {
+    .SignIn { methods: [raktar_provider_acp.AuthMethod { id: "", name: name.clone(), description: .None }] }
+}
+
+priv fn prior_result() -> raktar_messages.ProviderCheckResult {
+    let result = checking("local", 1)
+    result.status = .Ready
+    result.found = true
+    result.version = .Some("1.0")
+    result.models = [entry("a", "A", false), entry("b", "B", true)]
+    result
+}
+
+test "early failures identify the step and preserve a wide exit code or a signal" {
+    let code = exit_line("local", .Initialize, .Code(3221225786))
+    let signal = exit_line("local", .Open, .Signal(15))
+    assert code.contains("local") && code.contains("initialize") && code.contains("3221225786")
+    assert signal.contains("session/new") && signal.contains("signal 15")
+    assert code.lines().len() == 1 && signal.lines().len() == 1
+}
+
+test "all local records expose three permission modes in the same order" {
+    let settings = Settings.check(input_for("peer"))?
+    let record = checking("local", 9)
+    let modes: Vec<raktar_messages.PermissionMode> = [.AskFirst, .AcceptEdits, .Unrestricted]
+    assert record.permission_modes == .Some(modes.clone())
+    assert record.checked_at == 9 && record.provider_id == "local"
+    assert record.status == .Warning && !record.found && record.sign_in_status == .Unknown
+    let outcomes: Vec<Outcome> = [
+        .Disabled, .Unconfigured, .Missing, .Batch, ready_with("2"), .Attention, .Timeout, sign_in_with("Login"),
+    ]
+    for outcome in outcomes {
+        let result = report(settings, record, outcome, 22)
+        assert result.permission_modes == .Some(modes.clone())
+        assert result.provider_id == "local" && !result.models.is_empty()
+    }
+}
+
+test "each detection failure names a safe cause and supplies a default model" {
+    let settings = Settings.check(input_for("private path"))?
+    let old = prior_result()
+    let empty = report(settings, old, .Unconfigured, 2)
+    assert empty.status == .Warning && !empty.found && (empty.message ?? "").contains("local executable")
+    assert empty.models == [entry("default", "Default", true)] && empty.checked_at == 2
+    let disabled = report(settings, old, .Disabled, 3)
+    assert disabled.status == .Disabled && !disabled.found && (disabled.message ?? "").contains("disabled")
+    let missing = report(settings, old, .Missing, 4)
+    assert missing.status == .Error && !missing.found && (missing.message ?? "").contains("PATH")
+    let batch = report(settings, old, .Batch, 5)
+    assert batch.status == .Error && !batch.found && (batch.message ?? "").contains("underlying executable")
+    for record in [empty, disabled, missing, batch] {
+        assert !std.json.encode(record).contains("private path")
+    }
+}
+
+test "a ready version uses trimmed UTF-16 units and a blank version keeps the last value" {
+    let settings = Settings.check(input_for("peer"))?
+    let old = prior_result()
+    let full = copies("𐐀", 64)
+    let mark = std.json.decode<str>(r#""\ufeff""#)?
+    for text in [" $full ", "${mark}${full}x"] {
+        let result = report(settings, old, ready_with(text), 12)
+        assert result.status == .Ready && result.found && result.checked_at == 12
+        assert result.sign_in_status == .Unknown && result.version == .Some(full.clone())
+    }
+    assert report(settings, old, ready_with(" ${mark}"), 13).version == .Some("1.0")
+    let short = copies("x", 127)
+    assert report(settings, old, ready_with("${short}𐐀"), 14).version == .Some(short)
+}
+
+test "a failed test session keeps the accepted list and reports a safe retry" {
+    let settings = Settings.check(input_for("peer"))?
+    let old = prior_result()
+    let warning = report(settings, old, .Attention, 22)
+    assert warning.found && warning.status == .Warning && warning.sign_in_status == .Unknown
+    assert warning.models == old.models && (warning.message ?? "").contains("test session")
+    let timeout = report(settings, old, .Timeout, 23)
+    assert timeout.found && timeout.status == .Warning && timeout.sign_in_status == .Unknown
+    assert timeout.models == old.models && (timeout.message ?? "").contains("60 seconds")
+    assert (timeout.message ?? "").contains("retry")
+    old.models = [entry("a", "A", true)]
+    assert report(settings, old, .Attention, 24).models == [entry("default", "Default", true)]
+}
+
+test "sign-in adds one default beside earlier choices and does not start authentication" {
+    let settings = Settings.check(input_for("peer"))?
+    let old = prior_result()
+    let result = report(settings, old, sign_in_with("Device code"), 7)
+    assert result.found && result.status == .Warning && result.sign_in_status == .Unauthenticated
+    assert (result.message ?? "").contains("Device code")
+    assert result.models.len() == 3 && selected_id(result.models) == "default"
+    assert result.models[1].id == "a" && result.models[2].id == "b"
+    let again = report(settings, result, sign_in_with(""), 8)
+    assert again.models == result.models && again.sign_in_status == .Unauthenticated
+    assert report(settings, again, ready_with("2"), 9).models == old.models
+}
+
+test "a full list leaves room for the default entry during sign-in" {
+    let settings = Settings.check(input_for("peer"))?
+    let old = prior_result()
+    old.models = normalize(many_choices(), "m259", [])
+    let result = report(settings, old, sign_in_with("Sign in"), 7)
+    assert result.models.len() == 256 && result.models[0] == entry("default", "Default", true)
+    assert result.models[1].id == "m0" && result.models[255].id == "m254"
+    assert report(settings, result, sign_in_with(""), 8).models == result.models
+}
+
+test "an agent cannot echo sensitive settings through public fields" {
+    let input = input_for("peer")
+    let value = variable("PRIVATE_COLOR", "violet-test-value")
+    value.sensitive = true
+    input.variables = [value]
+    let settings = Settings.check(input)?
+    let leaked = Outcome.Ready {
+        version: "violet-test-value",
+        models: raktar_provider_acp.ChoiceList {
+            current_id: "x", available: [choice("x", "violet-test-value"), choice("violet-test-value", "bad")],
+        },
+    }
+    let old = prior_result()
+    let ready = report(settings, old, leaked, 7)
+    let refused = report(settings, old, sign_in_with("use violet-test-value"), 8)
+    assert !std.json.encode(ready).contains("violet-test-value")
+    assert !std.json.encode(refused).contains("violet-test-value")
+}

@@ -1,0 +1,207 @@
+namespace raktar_provider_acp
+
+test "a remote error retains the code and clean message and drops data" {
+    let reader = FrameDecoder.new()
+    let line = r#"{"jsonrpc":"2.0","id":"r","error":{"code":-32005,"message":"Stop","data":{"detail":"hidden"}}}"#
+    let frames = reader.feed("$line\n")
+    assert frames.len() == 1
+    assert frames[0] is .Error { id: .Str { value: "r" }, error: AgentError { code: "-32005", message: "Stop", kind: .Other } }
+}
+
+priv fn remote_error(code: str) -> Frame fails { std.NotFound } {
+    let reader = FrameDecoder.new()
+    let line = """
+        {"jsonrpc":"2.0","id":"a","error":{"data":{"code":10,"message":"hidden"},"code": $code ,"message":"Stop"}}
+        """
+    let frames = reader.feed("$line\n")
+    frames.pop()?
+}
+
+test "remote error codes can exceed the signed integer range" {
+    for raw in ["2147483648", "-2147483649", "-9223372036854775809", "4294935296"] {
+        let frame = remote_error(raw)?
+        assert frame is .Error { id: .Str { value: "a" }, error: AgentError { message: "Stop", kind: .Other, .. } }
+        if frame is .Error { error, .. } {
+            assert error.code == raw
+        }
+    }
+}
+
+test "framing preserves signed zero and recognizes the authentication code" {
+    let frame = remote_error("-0")?
+    assert frame is .Error { error: AgentError { code: "-0", .. }, .. }
+    assert remote_error("-32000")? is .Error { error: AgentError { kind: .AuthRequired, .. }, .. }
+}
+
+test "a wide code keeps the error message rules and the original response id" {
+    let reader = FrameDecoder.new()
+    let line = """
+        {"jsonrpc":"2.0","id":null,"error":{"message":"Please sign in example","code":2147483648,"data":{"code":-32000}}}
+        """
+    let frames = reader.feed_with_credential("$line\r\n", "example")
+    assert frames.len() == 1
+    assert frames[0] is .Error { id: .Null, error: AgentError {
+        code: "2147483648", message: "Please sign in [redacted]", kind: .AuthRequired,
+    } }
+}
+
+test "the code limit counts the sign and retains only the first 128 characters" {
+    let digits = "7".repeat(129)
+    for raw in [digits.clone(), "-$digits"] {
+        let frame = remote_error(raw)?
+        assert frame is .Error { id: .Str { value: "a" }, error: AgentError { message: "Stop", kind: .Other, .. } }
+        if frame is .Error { error, .. } {
+            assert error.code == raw[..128]
+        }
+    }
+}
+
+test "a wide error code does not relax other JSON or RPC checks" {
+    let digits = "7".repeat(129)
+    for raw in [
+        "01", "1.5", "1e20", "2147483648.0", "+2147483648", r#""2147483648""#, "null", "true", "[]", "${digits}e1",
+    ] {
+        assert remote_error(raw)? is .Malformed { .. }
+    }
+    let reader = FrameDecoder.new()
+    for line in [
+        r#"{"jsonrpc":"1.0","id":2,"error":{"code":2147483648,"message":"x"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"result":0,"error":{"code":2147483648,"message":"x"}}"#,
+        r#"{"jsonrpc":"2.0","id":{},"error":{"code":2147483648,"message":"x"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"error":{"code":2147483648,"message":false}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"error":{"code":2147483648,"code":2,"message":"x"}}"#,
+    ] {
+        assert reader.feed("$line\n")[0] is .Malformed { .. }
+    }
+}
+
+test "sign in errors use the ACP code or an explicit requirement" {
+    assert classify_error(-32000, "Required") is .AuthRequired
+    for reason in ["Sign-in required", "Please sign in", "Authentication required", "Not authenticated", "Login required"] {
+        assert classify_error(-32603, reason) is .AuthRequired
+    }
+    assert classify_error(-32603, "Unable to load session") is .Other
+    assert classify_error(-32603, "Could not load sign-in history") is .Other
+}
+
+test "a tool entry refusal differs from a missing session" {
+    for reason in ["Unsupported mcpServers", "MCP server rejected", "Invalid mcp_servers entry", "Refused raktar-code tool endpoint"] {
+        assert classify_error(-32602, reason) is .InjectionRefused
+    }
+    assert classify_error(-32602, "Unknown sessionId") is .Other
+    assert classify_error(-32602, "Missing folder") is .Other
+}
+
+test "incoming diagnostics remove the injected value and common credential forms" {
+    let reader = FrameDecoder.new()
+    let line = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid mcpServers example Bearer abc Basic def sk-demo"}}"#
+    let frames = reader.feed_with_credential("$line\n", "example")
+    assert frames[0] is .Error { .. }
+    if frames[0] is .Error { error, .. } {
+        assert error.kind is .InjectionRefused && error.code == "-32602"
+        for value in ["example", "abc", "def", "sk-demo"] { assert !error.message.contains(value) }
+    }
+    let dirty = "access_token=a1 apiKey:b2 authorization=c3 credential=d4 password=e5 secret=f6 token=g7"
+    let clean = clean_message(dirty, "")
+    for value in ["a1", "b2", "c3", "d4", "e5", "f6", "g7"] { assert !clean.contains(value) }
+    assert !clean_message(r#"{"api_key":"two words"}"#, "").contains("words")
+}
+
+test "safe diagnostics preserve tabs line ends and the public part of an address" {
+    let dirty = "bad\0value\tat https://u:p@example.org:123/a?secret=one#hidden\nnext"
+    let clean = clean_message(dirty, "")
+    assert clean == "bad value\tat https://example.org:123/a\nnext"
+    assert !clean_message("invalid https://?abc", "").contains("abc")
+    assert clean_message(" \t ", "") == "The turn failed."
+}
+
+test "a diagnostic cut keeps whole grapheme clusters" {
+    let start = "x".repeat(4094)
+    let full = "${start}émore"
+    assert clean_message(full, "") == "$start…"
+    assert clean_message("x".repeat(4096), "").len() == 4096
+}
+
+test "auth and tool failures keep their meaning across common word forms" {
+    for text in ["AUTH_REQUIRED", "Sign in to continue", "Authentication is required", "Please log in first"] {
+        assert classify_error(-32603, text) is .AuthRequired
+    }
+    for text in ["MCP injection refused", "Unsupported MCP transport", "MCP servers are disabled"] {
+        assert classify_error(-32602, text) is .InjectionRefused
+    }
+    assert classify_error(-32000, "Sign in to configure MCP servers") is .AuthRequired
+    assert classify_error(-32603, "Session not found before MCP server setup") is .Other
+}
+
+test "quoted values and compound keys do not expose part of a credential" {
+    for input in [
+        "Authorization: Bearer \"first second\"",
+        "Authorization=Basic 'first second'",
+        "API  Key: \"first second\"",
+        "BASIC: \"first second\"",
+        "access-token=\"first second\"",
+        "水 key: ok password='first second'",
+    ] {
+        let clean = clean_message(input, "")
+        assert clean.contains("[redacted]") && !clean.contains("first") && !clean.contains("second")
+    }
+}
+
+test "an apostrophe in a web address cannot expose private parts" {
+    for url in [
+        "https://O'Brien:private@example.org:123/a?q=one#hidden",
+        "https://O'B,rien:private@example.org:123/a?keyword=one#hidden",
+        "https://name:p'ass@example.org:123/a?q=one#hidden",
+        "https://example.org:123/a?name=O'Brien&key=private#hidden",
+        "https://example.org:123/a#O'Brien",
+    ] {
+        assert clean_message("at $url today", "") == "at https://example.org:123/a today"
+    }
+    assert clean_message("https://example.org/O'Brien?q=private", "") == "https://example.org/O'Brien"
+}
+
+test "an unreadable web address gets one mark for the whole address" {
+    for url in ["https://?O'Brien#hidden", "https://a'b:private@example.org:bad/a?q=one#hidden"] {
+        assert clean_message("at $url today", "") == "at [redacted] today"
+    }
+}
+
+test "quoted field names can contain spaces and punctuation" {
+    for name in ["client secret key", "credentials.value", "client.API-key.id", "api key", "access_token.value"] {
+        let input = "\"$name\" : \"first \\\"second\\\" third\", next"
+        assert clean_message(input, "") == "\"$name\" : [redacted], next"
+        assert clean_message("'$name'=private next", "") == "'$name'=[redacted] next"
+    }
+    assert clean_message("credentials.value=private next", "") == "credentials.value=[redacted] next"
+    assert clean_message("client secret key=private next", "") == "client secret key=[redacted] next"
+    assert clean_message("password=O'Brien next", "") == "password=[redacted] next"
+}
+
+test "authorization schemes accept Unicode spaces before their values" {
+    for scheme in ["Bearer", "Basic"] {
+        for space in ["\u{00a0}", "\u{2003}", "\u{202f}"] {
+            let prefix = "$scheme$space"
+            assert clean_message("${prefix}private next", "") == "${prefix}[redacted] next"
+            assert clean_message("Authorization: $prefix'first second' next", "") == "Authorization: [redacted] next"
+        }
+    }
+}
+
+test "field values cannot expose a second part of the same credential" {
+    assert clean_message("bad Basic: private next", "") == "bad Basic: [redacted] next"
+    assert clean_message("Bearer : private next", "") == "Bearer : [redacted] next"
+    assert clean_message("secret=https://a,b:private@example.org/path?q=hidden next", "") == "secret=[redacted] next"
+    let input = r#"{"client secret key":"first second","public":"keep","credentials.value":"third"}"#
+    assert clean_message(input, "") == r#"{"client secret key":[redacted],"public":"keep","credentials.value":[redacted]}"#
+}
+
+test "an endpoint name alone does not make a session error a refusal" {
+    for name in ["mcpServers", "MCP server", "mcp_servers"] {
+        assert classify_error(-32602, "Unknown sessionId before $name setup") is .Other
+        assert classify_error(-32602, "Invalid sessionId before $name setup") is .Other
+        assert classify_error(-32603, "Failed to resume session with $name") is .Other
+        assert classify_error(-32602, "Unknown field $name") is .InjectionRefused
+        assert classify_error(-32602, "Unsupported $name") is .InjectionRefused
+        assert classify_error(-32602, "$name entry rejected") is .InjectionRefused
+    }
+}

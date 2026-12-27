@@ -1,0 +1,88 @@
+namespace raktar_provider_acp
+
+priv fn check_request(wire: str, method: str) -> str fails { jsonrpc.Error } {
+    assert wire.ends_with("\n")
+    assert !wire[..wire.len() - 1].contains("\n")
+    let frame = jsonrpc.parse_message(wire)?
+    assert frame is .Request { .. }
+    if frame is .Request { request } {
+        assert request.method == method
+        assert request.id == jsonrpc.Id.int(7)
+        if request.params is .Some(raw) { return raw.clone() }
+    }
+    fail jsonrpc.Error { kind: .InvalidRequest, message: "Missing request parameters" }
+}
+
+test "initialize offers only version one with no file or terminal calls" {
+    let info = PeerInfo { name: "raktar-code", version: "0.2.0" }
+    let wire = initialize(jsonrpc.Id.int(7), info)?
+    let body = check_request(wire, "initialize")?
+    let params = std.json.Cursor.new(body)
+    assert params.field("protocolVersion")?.as_u64()? == 1
+    assert params.field("clientInfo")?.field("name")?.as_str()? == "raktar-code"
+    assert params.field("clientInfo")?.field("version")?.as_str()? == "0.2.0"
+    assert params.field("clientCapabilities")?.kind()? is .Object
+    assert params.field("clientCapabilities")?.get_field("fs")? is .None
+    assert params.field("clientCapabilities")?.get_field("terminal")? is .None
+}
+
+test "initialize reads identity methods and all session and tool capabilities" {
+    let raw = """
+        {
+          "protocolVersion": 1, "agentInfo": {"name":"peer","version":"5"},
+          "authMethods":[{"id":"open","name":"Open","description":"In a browser"}],
+          "agentCapabilities": {
+            "loadSession": true,
+            "sessionCapabilities":{"load":{},"resume":{},"fork":{},"close":{},"delete":{}},
+            "mcpCapabilities":{"http":true,"acp":true}
+          }
+        }
+        """
+    let reply = decode_initialize(raw)?
+    assert reply.agent_info is .Some(PeerInfo { name: "peer", version: "5" })
+    assert reply.auth_methods.len() == 1
+    assert reply.auth_methods[0].id == "open" && reply.auth_methods[0].name == "Open"
+    assert reply.auth_methods[0].description == .Some("In a browser")
+    let caps = reply.capabilities
+    assert caps.load_session && caps.session.load && caps.session.resume && caps.session.fork
+    assert caps.session.close && caps.session.delete
+    assert caps.mcp.http && caps.mcp.acp
+    assert caps.reactivation() is .Load
+}
+
+test "the reply shape decides the version before the number" {
+    for version in ["0", "2", "42", "-1", "1.5", "999999999999999999999999"] {
+        let reply = decode_initialize("{\"protocolVersion\":$version,\"agentCapabilities\":{}}")?
+        assert reply.protocol_version == version
+        assert reply.agent_info is .None && reply.auth_methods.is_empty()
+        assert !reply.capabilities.mcp.http && !reply.capabilities.session.close
+        assert reply.capabilities.reactivation() is .New
+    }
+    let both = r#"{"protocolVersion":1,"agentCapabilities":{},"info":{"name":"peer","version":"2"}}"#
+    assert (try decode_initialize(both)) is .Err(ProtocolError.VersionTwo)
+    let v2 = r#"{"info":{"name":"peer","version":"2"}}"#
+    assert (try decode_initialize(v2)) is .Err(ProtocolError.VersionTwo)
+}
+
+test "a partial info object does not make a version two reply" {
+    let raw = r#"{"protocolVersion":2,"info":{"name":"test","version":2},"agentCapabilities":{"sessionCapabilities":{"resume":true,"close":false}}}"#
+    let caps = decode_initialize(raw)?.capabilities
+    assert caps.reactivation() is .Resume && !caps.session.close
+    let old = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}"#
+    assert decode_initialize(old)?.capabilities.reactivation() is .Load
+    let modern = r#"{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"load":{},"resume":{}}}}"#
+    assert decode_initialize(modern)?.capabilities.reactivation() is .Load
+}
+
+test "initialize rejects malformed results without exposing their contents" {
+    for raw in [
+        "null", "[]", "{", "{}", r#"{"protocolVersion":"1"}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":[]}"#,
+        r#"{"protocolVersion":1,"agentInfo":{"name":123}}"#,
+        r#"{"protocolVersion":1,"authMethods":[{}]}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":"yes"}}"#,
+        r#"{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":1}}}"#,
+    ] {
+        assert (try decode_initialize(raw)) is .Err(ProtocolError.InvalidInitialize)
+    }
+}

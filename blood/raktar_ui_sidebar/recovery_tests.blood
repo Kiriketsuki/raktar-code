@@ -1,0 +1,194 @@
+namespace raktar_ui_sidebar
+
+priv fn typed_rename(mut scene: ui.Scene<Message>, mut app: Example) {
+    start_rename(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "  Revised title  " })
+}
+
+priv fn expect_one_rename(app: Example) {
+    let sent = 0u64
+    for intent in app.intents {
+        if intent is .Persist(.SidebarOpen(_)) { continue }
+        assert intent is .Dispatch(raktar_view.ServerCommand {
+            environment_id: "local", body: .RenameThread { thread_id: "0", title: "Revised title" },
+        })
+        sent += 1
+    }
+    assert sent == 1
+}
+
+test "hiding the sidebar by shortcut commits the pending rename exactly once" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    typed_rename(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    assert scene.focused() == toggle_id() && scene.rect_of(panel()) is .None
+    assert app.intents.len() == 2
+    expect_one_rename(app)
+    toggle_sidebar(mut scene, mut app)
+    assert scene.rect_of(rename_id()) is .None
+    expect_one_rename(app)
+}
+
+test "resize commits the title before returning focus to the toggle" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    typed_rename(mut scene, mut app)
+    send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+    assert scene.rect_of(panel()) is .None && scene.focused() == toggle_id()
+    expect_one_rename(app)
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Resize { width: 1100.0, height: 780.0 })
+    assert scene.rect_of(rename_id()) is .None
+    expect_one_rename(app)
+}
+
+test "opening another row menu commits the original title before another rename" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 3)?]
+    refresh(mut scene, mut app)
+    typed_rename(mut scene, mut app)
+    secondary_menu(mut scene, mut app, key_at("2"))
+    expect_one_rename(app)
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == item(key_at("2")).child("rename").child("field")
+    assert app.side.editor.field.selected() == "Repair gate"
+    send(mut scene, mut app, .Commit { text: "Do not save" })
+    press(mut scene, mut app, .Escape)
+    expect_one_rename(app)
+}
+
+test "escape and loss of edit access suppress any later blur commit" {
+    for cancel in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        typed_rename(mut scene, mut app)
+        if cancel { press(mut scene, mut app, .Escape) }
+        else { app.source.catalogs[0].environment.scopes = .None }
+        send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+        refresh(mut scene, mut app)
+        assert app.intents.is_empty() && scene.focused() == toggle_id()
+    }
+}
+
+test "f2 reveals a clipped top row and enter cannot open its neighbor" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 9)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    send(mut scene, mut app, .Wheel { x: 32.0, y: 84.0, dy: 56.0 })
+    let before = metrics(scene)
+    assert before.offset == 56.0 && bounds(scene, thread_button(key_at())).y < before.viewport.y
+    send(mut scene, mut app, .Focus { id: thread_button(key_at()) })
+    press(mut scene, mut app, .F { n: 2 })
+    assert scene.focused() == rename_id() && app.side.editor.field.selected() == "Repair gate"
+    let field = bounds(scene, rename_id())
+    assert field.y >= before.viewport.y && field.bottom() <= before.viewport.bottom()
+    send(mut scene, mut app, .Commit { text: "Revised title" })
+    press(mut scene, mut app, .Enter)
+    expect_one_rename(app)
+    assert scene.focused() == thread_button(key_at())
+}
+
+test "f2 reveals a partially visible row at the bottom of the drawer" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog("local", 12)?]
+    refresh(mut scene, mut app)
+    toggle_sidebar(mut scene, mut app)
+    let key = key_at("3")
+    let vp = metrics(scene).viewport
+    assert bounds(scene, thread_button(key)).bottom() > vp.bottom()
+    send(mut scene, mut app, .Focus { id: thread_button(key) })
+    press(mut scene, mut app, .F { n: 2 })
+    let field = item(key).child("rename").child("field")
+    assert scene.focused() == field && bounds(scene, field).bottom() <= vp.bottom()
+    assert metrics(scene).offset > 0.0
+    press(mut scene, mut app, .Escape)
+    assert app.intents.is_empty() && scene.focused() == thread_button(key)
+}
+
+test "the opening draft preview survives a hidden environment until navigation" {
+    for original in ["First line", ""] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        app.source.drafts = [draft("edit", original)]
+        app.source.history = app.source.history.push(.Draft("edit"))
+        refresh(mut scene, mut app)
+        app.source.drafts[0].text = "New text"
+        app.source.catalogs[0].environment.connection = .Off
+        refresh(mut scene, mut app)
+        let row = draft_item("edit")
+        assert scene.rect_of(row) is .None
+        app.source.drafts[0].text = "Later edit"
+        app.source.catalogs[0].environment.connection = .Connected
+        refresh(mut scene, mut app)
+        let title = row.child("lines").child("title")
+        if original.is_empty() { assert scene.rect_of(row) is .None }
+        else { assert has_text(scene, title, original) }
+        app.source.history = app.source.history.push(.Home)
+        refresh(mut scene, mut app)
+        assert has_text(scene, title, "Later edit")
+    }
+}
+
+test "resizing a focused header or footer to a closed drawer focuses the toggle" {
+    for target in [header(), settings()] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog()?]
+        refresh(mut scene, mut app)
+        send(mut scene, mut app, .Focus { id: target })
+        assert scene.focused() == target
+        send(mut scene, mut app, .Resize { width: 400.0, height: 360.0 })
+        assert scene.rect_of(panel()) is .None && scene.focused() == toggle_id()
+        press(mut scene, mut app, .Enter)
+        assert scene.focused() == header() && scene.rect_of(panel()) is .Some(_)
+        assert app.main_hits == 0 && app.intents.is_empty()
+    }
+}
+
+test "page keys scroll from rename while home and end stay with the field" {
+    for down in [true, false] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 12)?]
+        refresh(mut scene, mut app)
+        toggle_sidebar(mut scene, mut app)
+        if !down {
+            send(mut scene, mut app, .Focus { id: thumb() })
+            press(mut scene, mut app, .End)
+        }
+        let key = if down { key_at() } else { key_at("11") }
+        send(mut scene, mut app, .Focus { id: thread_button(key) })
+        press(mut scene, mut app, .F { n: 2 })
+        let field = item(key).child("rename").child("field")
+        assert scene.focused() == field
+        let before = metrics(scene)
+        press(mut scene, mut app, .Home)
+        press(mut scene, mut app, .End)
+        assert metrics(scene).offset == before.offset && scene.focused() == field
+        press(mut scene, mut app, if down { .PageDown } else { .PageUp })
+        let delta = if down { before.viewport.h } else { -before.viewport.h }
+        assert metrics(scene).offset == before.offset + delta
+        assert app.intents.is_empty() && scene.control(scene.focused()) is .Some(_)
+    }
+}

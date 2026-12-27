@@ -38,7 +38,7 @@ test "a hard desktop exit releases activation and closes the private server stre
             let .Some(primary) = acquire_desktop(home)? else { fail ShellError.InUse }
             defer primary.close()?
             let log = start_log(home, "1.0.0")?
-            defer { let _ = log.close() }
+            defer { let _ = finish_test_log(move log) }
             let server = local_server(slow_peer(home))?
             defer server.dispose()?
             assert server.start([])? is .Launched

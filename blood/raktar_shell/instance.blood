@@ -54,7 +54,7 @@ priv fn activation_pause(limit: raktar_host.Deadline) needs { std.sys.Clock } {
     raktar_host.sleep_ns(std.num.min(POLL_CHANNEL_NS, limit.remaining_ns()))
 }
 
-// A secondary returns None only after the primary has brought the window forward.
+// A secondary returns None only after the primary accepts the activation.
 pub fn claim_instance(home: str, limit: raktar_host.Deadline) -> Option<Primary>
     needs { ActivationHost, std.sys.Env } fails { ShellError } {
     claim_channel(home, endpoint_for(home)?, limit)?

@@ -1,0 +1,76 @@
+namespace raktar_shell
+
+priv const WL_TIMEOUT_NS: u64 = 100_000_000
+priv const WL_RETRY_NS: u64 = 1_000_000
+priv const WL_CHUNK: u64 = 4096
+
+priv fn wayland_path() -> str needs { std.sys.Env } fails { WindowError } {
+    // Never read the connection inherited by the toolkit.
+    if std.sys.Env.var_non_empty("WAYLAND_SOCKET").is_some() { fail .Display }
+    let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    if name.contains("\0") { fail .Display }
+    if std.path.is_abs_in(.Posix, name) { return name }
+    let .Some(runtime) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { fail .Display }
+    if !std.path.is_abs_in(.Posix, runtime) || name.contains("/") { fail .Display }
+    std.path.join_in(.Posix, runtime, name)
+}
+
+priv fn send_wayland(fd: std.os.Fd, bytes: [u8], limit: raktar_host.Deadline)
+    needs { std.os.Libc, std.sys.Clock } fails { WindowError } {
+    let sent = 0u64
+    while sent < bytes.len {
+        if limit.is_expired() { fail .Display }
+        match try std.os.send(fd, bytes[sent..]) {
+            .Ok(0) => fail .Display,
+            .Ok(count) => sent += count,
+            .Err(e) if e.code == std.os.EAGAIN => raktar_host.sleep_ns(std.num.min(WL_RETRY_NS, limit.remaining_ns())),
+            .Err(_) => fail .Display,
+        }
+    }
+}
+
+priv fn read_wayland(fd: std.os.Fd, mut stream: WaylandStream, mut registry: WaylandRegistry,
+    callback: u32, limit: raktar_host.Deadline) needs { std.os.Libc, std.sys.Clock } fails { WindowError } {
+    if feed_wayland(mut stream, mut registry, [], callback)? { return }
+    let block: Vec<u8> = []
+    block.resize_u8(WL_CHUNK, 0)
+    while !limit.is_expired() {
+        match try std.os.recv(fd, mut block[0..WL_CHUNK]) {
+            .Ok(0) => fail .Display,
+            .Ok(count) => {
+                if feed_wayland(mut stream, mut registry, block[0..count], callback)? { return }
+            },
+            .Err(e) if e.code == std.os.EAGAIN => raktar_host.sleep_ns(std.num.min(WL_RETRY_NS, limit.remaining_ns())),
+            .Err(_) => fail .Display,
+        }
+    }
+    fail .Display
+}
+
+priv fn query_wayland(fd: std.os.Fd, limit: raktar_host.Deadline)
+    -> WaylandRegistry needs { std.os.Libc, std.sys.Clock } fails { WindowError } {
+    let stream = WaylandStream {}
+    let registry = WaylandRegistry {}
+    let intro = wayland_requests()
+    send_wayland(fd, intro.view_of(), limit)?
+    read_wayland(fd, mut stream, mut registry, WL_GLOBALS_DONE, limit)?
+    if registry.outputs.is_empty() { return registry }
+    let (bindings, callback) = bind_outputs(mut registry)
+    if (try send_wayland(fd, bindings.view_of(), limit)).is_err() ||
+        (try read_wayland(fd, mut stream, mut registry, callback, limit)).is_err() {
+        // The completed registry still tells us who draws the title bar.
+        return WaylandRegistry { decorations: registry.decorations }
+    }
+    registry
+}
+
+priv fn wayland_snapshot() -> WaylandRegistry
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env } fails { WindowError } {
+    let limit = raktar_host.Deadline.after(WL_TIMEOUT_NS)
+    let path = wayland_path()?
+    if path.len() > std.os.UNIX_PATH_MAX { fail .Display }
+    let .Ok(fd) = try std.os.unix_connect_nonblocking(path) else { fail .Display }
+    defer std.os.close_quiet(move fd)
+    if !same_user(fd) { fail .Display }
+    query_wayland(fd, limit)?
+}

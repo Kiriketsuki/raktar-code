@@ -155,11 +155,28 @@ pub fn ShellLog.fatal(mut log: ShellLog, description: str) -> Flush needs { std.
     await_receipt(log.replies, log.next, limit)
 }
 
-// Join on the shutdown worker after the UI has closed.
-pub fn ShellLog.close(move log: ShellLog) -> LogTotals {
+// Blood requires the caller to retain a thread until it finishes or the process exits.
+pub linear struct PendingLog { priv worker: std.sys.Thread<LogTotals> }
+
+pub fn PendingLog.poll(move pending: PendingLog) -> Result<LogTotals, PendingLog> {
+    if !pending.worker.is_finished() { return .Err(move pending) }
+    let PendingLog { worker } = move pending
+    .Ok(worker.join())
+}
+
+pub fn ShellLog.close(move log: ShellLog) -> Result<LogTotals, PendingLog> {
     let ShellLog { writer, worker, replies, .. } = move log
     writer.sink.close()
     writer.release()
-    defer replies.release()
-    worker.join()
+    replies.release()
+    let pending = PendingLog { worker: move worker }
+    pending.poll()
+}
+
+// Use only at the app exit point after all other resources have closed.
+pub fn PendingLog.exit(move pending: PendingLog, code: u8) needs { std.sys.Process } {
+    let PendingLog { worker } = move pending
+    while !worker.is_finished() { std.sys.Process.exit(code) }
+    let _ = worker.join()
+    std.sys.Process.exit(code)
 }

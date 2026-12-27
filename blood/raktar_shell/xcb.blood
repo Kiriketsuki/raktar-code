@@ -27,9 +27,6 @@ priv extern service Xcb {
     fn focus(display: u64, revert: u8, window: u32, time: u32) -> u32 = "xcb_set_input_focus_checked";
     fn focused(display: u64) -> u32 = "xcb_get_input_focus";
     fn focused_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_get_input_focus_reply";
-    fn pointer(display: u64, root: u32) -> u32 = "xcb_query_pointer";
-    fn pointer_reply(display: u64, cookie: u32, error: u64) -> u64 = "xcb_query_pointer_reply";
-    fn ungrab(display: u64, time: u32) -> u32 = "xcb_ungrab_pointer_checked";
     fn send(display: u64, propagate: u8, window: u32, mask: u32, @ptr event: [u32]) -> u32 = "xcb_send_event_checked";
     fn check(display: u64, cookie: u32) -> u64 = "xcb_request_check";
     fn monitors(display: u64, root: u32, active: u8) -> u32 = "xcb_randr_get_monitors";

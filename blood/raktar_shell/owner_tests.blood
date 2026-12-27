@@ -4,6 +4,8 @@ test "only a live valid owner is named in a refusal" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let home = std.test.TempDir.with_prefix("shell-owner")?
         defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
         let path = home.join("owner.json")?
         let generic = "Another server uses the state home."
         assert owner_error(home.path()) == generic
@@ -42,5 +44,45 @@ test "a live lock gets time to close but a stale owner record does not delay sta
         let check = raktar_host.acquire_home(home.path())?
         check.release()?
         assert ACTIVATION_NS == 15_000_000_000
+    }
+}
+
+test "the owner record accepts build metadata while a server holds the lock" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("shell-version")?
+        defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
+        let pid = std.sys.Process.pid()
+        let record = Owner { pid: pid.to_u64(), port: 28201, started_at: 0, server_version: .Some("0.2.0+build.1") }
+        std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+        let text = owner_error(home.path())
+        assert text.contains("process $pid on port 28201") && text.contains("version 0.2.0+build.1")
+        let extended = "0.2.0+"
+        extended.push("build".repeat(16))
+        record.server_version = .Some(extended.clone())
+        std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+        assert owner_error(home.path()).contains(extended)
+        for bad in ["bad\ntext", "bad\rtext", "bad\ttext", "bad\0text"] {
+            record.server_version = .Some(bad.clone())
+            std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+            assert owner_error(home.path()) == OTHER_OWNER
+        }
+    }
+}
+
+test "a desktop timeout never reports a reused PID from a stale owner record" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("shell-stale")?
+        defer home.close_quiet()
+        let pid = std.sys.Process.pid()
+        let record = Owner { pid: pid.to_u64(), port: 28202, started_at: 0 }
+        std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+        assert startup_error(.InUse, home.path()) == OTHER_OWNER
+        let lock = raktar_host.acquire_home(home.path())?
+        let live = startup_error(.InUse, home.path())
+        lock.release()?
+        assert live.contains("process $pid on port 28202")
+        assert startup_error(.InUse, home.path()) == OTHER_OWNER
     }
 }

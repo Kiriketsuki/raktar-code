@@ -6,6 +6,7 @@ pub linear struct MainWindow {
     pub chrome: Chrome,
     pub boot: WindowBoot,
     priv native: NativeWindow,
+    priv drag: Option<Drag> = .None,
     priv raising: bool = false,
 }
 
@@ -20,9 +21,10 @@ priv fn hidden_window(title: str, dark: bool) -> ui.Window needs { ui.WindowHost
     if dark { ui.Window.open(w, h, title, .Dark, mode) } else { ui.Window.open(w, h, title, .Light, mode) }
 }
 
-priv fn initial_placement(native: NativeWindow, mut surface: ui.Window, saved: raktar_device.PlacementResult)
+priv fn initial_placement(native: NativeWindow, mut surface: ui.Window, saved: raktar_device.PlacementResult,
+    registry: WaylandRegistry)
     -> Placement needs { ui.WindowHost, WindowNative } fails { WindowError } {
-    let screens = screens_for(native, surface)?
+    let screens = screens_for(native, surface, registry)?
     let wayland = native.backend == .Wayland
     let .Ok(normal) = try restore_placement(saved, screens, wayland) else { fail .Display }
     if std.os.target() is .Windows {
@@ -35,7 +37,8 @@ priv fn initial_placement(native: NativeWindow, mut surface: ui.Window, saved: r
 }
 
 pub fn open_main(boot: WindowBoot, saved: raktar_device.PlacementResult, dark: bool, app: str)
-    -> MainWindow needs { ui.WindowHost, WindowNative, std.sys.Process, std.sys.Clock } fails { WindowError } {
+    -> MainWindow needs { ui.WindowHost, WindowNative, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Env }
+    fails { WindowError } {
     let startup = boot
     startup.created()?
     let pid = std.sys.Process.pid()
@@ -47,9 +50,14 @@ pub fn open_main(boot: WindowBoot, saved: raktar_device.PlacementResult, dark: b
     errdefer surface.close()
     let native = attach(surface, title, pid)?
     errdefer release_native(move native)
-    let placement = initial_placement(native, mut surface, saved)?
+    // If a second registry connection is unavailable, keep the active toolkit display.
+    let registry = WaylandRegistry {}
+    if native.backend == .Wayland { registry = wayland_snapshot() ?? WaylandRegistry {} }
+    let placement = initial_placement(native, mut surface, saved, registry)?
     if !surface.set_title(window_title(app, .None, .None)) { fail .Native }
-    let chrome = Chrome { backend: native.backend, dark }
+    let chrome = Chrome {
+        backend: native.backend, dark, maximized: placement.normal.maximized, manager_frame: wayland_server_frame(registry),
+    }
     MainWindow { surface, placement, chrome, boot: startup, native: move native }
 }
 
@@ -66,7 +74,9 @@ pub fn MainWindow.first_paint(mut window: MainWindow)
     if !window.surface.is_open() { fail .Closed }
     if !window.boot.presented() { return .Ignored }
     window.surface.set_visible(true)
-    if window.placement.normal.maximized { return window.act(.Maximize)? }
+    if window.native.backend != .Wayland && window.placement.normal.maximized {
+        return window.act(.Maximize)?
+    }
     .Applied
 }
 
@@ -86,6 +96,11 @@ priv fn request_focus(mut window: MainWindow) -> bool needs { WindowNative } fai
 pub fn MainWindow.activate(mut window: MainWindow, mut primary: Primary)
     -> bool needs { ActivationHost, WindowNative } fails { WindowError, ShellError } {
     if window.boot.can_paint() || !primary.pending_activation()? { return false }
+    // A Wayland activation is an app event. The compositor owns native focus.
+    if window.native.backend == .Wayland {
+        primary.acknowledge(true)?
+        return true
+    }
     let focused = match try request_focus(mut window) {
         .Ok(value) => value,
         .Err(error) => {
@@ -105,7 +120,7 @@ pub fn MainWindow.set_dark(mut window: MainWindow, dark: bool) -> bool needs { u
     if dark { window.surface.set_theme(.Dark) } else { window.surface.set_theme(.Light) }
 }
 
-priv fn linux_observation(mut window: MainWindow, maximized: Option<bool>)
+priv fn linux_observation(mut window: MainWindow)
     -> raktar_device.WindowPlacement needs { ui.WindowHost, WindowNative } fails { WindowError } {
     let scale = backing_scale(window.surface)?
     let size = window.surface.pixel_size()
@@ -118,8 +133,6 @@ priv fn linux_observation(mut window: MainWindow, maximized: Option<bool>)
         let .Some((x, y)) = window.surface.panel_origin() else { fail .Display }
         observed.x = checked_pixel(x)?
         observed.y = checked_pixel(y)?
-    } else if maximized is .Some(value) {
-        window.chrome.maximized = value
     }
     observed.maximized = window.chrome.maximized
     observed
@@ -132,7 +145,12 @@ pub fn MainWindow.observe(mut window: MainWindow, now: u64, wayland_maximized: O
         let .Some(rect) = current_windows(window.native.handle)? else { return false }
         rect
     } else {
-        linux_observation(mut window, wayland_maximized)?
+        linux_observation(mut window)?
+    }
+    if window.native.backend == .Wayland {
+        let changed = observe_wayland(mut window.placement, area, wayland_maximized, now)
+        window.chrome.maximized = window.placement.normal.maximized
+        return changed
     }
     window.chrome.maximized = area.maximized
     window.placement.changed(area, now)

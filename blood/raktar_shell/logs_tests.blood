@@ -1,5 +1,17 @@
 namespace raktar_shell
 
+// Tests keep the process alive to inspect the completed files.
+priv fn finish_test_log(move log: ShellLog) -> LogTotals {
+    let outcome = log.close()
+    match move outcome {
+        .Ok(totals) => totals,
+        .Err(pending) => {
+            let PendingLog { worker } = move pending
+            worker.join()
+        },
+    }
+}
+
 test "failure text ends before quotes and never splits a scalar" {
     assert safe_failure("Copy failed \"private\" text") == "Copy failed"
     assert safe_failure("Cannot read 'secret'") == "Cannot read"
@@ -15,6 +27,7 @@ test "failure text ends before quotes and never splits a scalar" {
 test "only structured server fields and known failure prefixes enter the log" {
     let message = server_text(r#"{"level":"warn","component":"store","event":"busy","prompt":"private"}"#)
     assert message == "warn store busy"
+    assert server_text(r#"{"level":"warn","component":"a+b","event":"busy"}"#) == UNKNOWN_SERVER
     assert server_text(r#"{"level":"error","component":"x","event":"a\nb"}"#) == "Server diagnostic"
     for line in ["prompt text", "file contents", "some tool output", "Authorization: Bearer secret"] {
         assert server_text(line) == "Server diagnostic"
@@ -99,7 +112,7 @@ test "the disk worker flushes a fatal line and releases the queue" {
         let log = start_log(home.path(), "0.2.0")?
         assert log.writer.note(.Started)
         let status = log.fatal("App failure 'not for the log'")
-        let totals = log.close()
+        let totals = finish_test_log(move log)
         assert status is .Written | .Timeout
         assert totals.errors == 0 && totals.written == 2
         let contents = std.sys.Fs.read_text(log_path(std.path.join(home.path(), "logs"), 0))?
@@ -115,7 +128,7 @@ test "the disk worker acknowledges an unwritable log without stopping the app" {
         let log = start_log(home.path(), "0.2.0")?
         assert log.fatal("App failure") is .Failed | .Timeout
         assert log.writer.note(.ClockFallback)
-        let totals = log.close()
+        let totals = finish_test_log(move log)
         assert totals.errors >= 2 && totals.written == 0
         assert std.sys.Fs.read_text(home.join("logs")?)? == "occupied"
     }
@@ -134,5 +147,88 @@ test "the fatal wait has one quarter second budget even with stale receipts" {
         assert await_receipt(replies, 2, raktar_host.Deadline.after(FLUSH_NS)) is .Written
         assert replies.try_send(Receipt { id: 3, written: false }) is .Ok
         assert await_receipt(replies, 3, raktar_host.Deadline.after(FLUSH_NS)) is .Failed
+    }
+}
+
+test "a build metadata suffix survives rotation and does not disable logging" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("shell-log-version")?
+        defer home.close_quiet()
+        let files = open_files(home.path(), "0.2.0+build.1", 80, 2)?
+        append_record(mut files, LogRecord { text: "server started" })?
+        rotate(mut files)?
+        for index in 0u64..2 {
+            let text = std.sys.Fs.read_text(log_path(files.folder, index))?
+            assert text.starts_with("Raktar Code 0.2.0+build.1 ")
+        }
+        assert (try open_files(home.path(), "bad\ntext", 80, 2)).is_err()
+    }
+}
+
+priv fn blocked_writer(move gate: std.sync.Channel<()>) -> LogTotals {
+    defer gate.release()
+    let _ = gate.recv_timeout(2_000_000_000)
+    LogTotals { written: 1 }
+}
+
+priv fn stalled_log(move gate: std.sync.Channel<()>, input: std.sync.Channel<LogRecord>) -> ShellLog
+    needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(move gate, std.sys.Thread.Options {}, blocked_writer) {
+        .Ok(worker) => ShellLog {
+            writer: log_writer(input), replies: std.sync.Channel.new<Receipt>(1), worker: move worker,
+        },
+        .Err(std.sys.Thread.SpawnError { arg, error }) => {
+            arg.release()
+            fail error
+        },
+    }
+}
+
+test "a stalled disk worker cannot extend shutdown or restart a fatal deadline" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live } {
+        for fatal in [false, true] {
+            let input = std.sync.Channel.new<LogRecord>(1)
+            defer input.release()
+            let gate = std.sync.Channel.new<()>(1)
+            let release = gate.sink()
+            defer release.release()
+            let log = stalled_log(move gate, input)?
+            if fatal { assert log.fatal("App failure") is .Timeout }
+            let start = raktar_host.now_ns()
+            let closed = log.close()
+            let elapsed = raktar_host.now_ns() - start
+            release.close()
+            match move closed {
+                .Err(pending) => {
+                    let PendingLog { worker } = move pending
+                    let totals = worker.join()
+                    assert totals.written == 1
+                },
+                .Ok(_) => assert false,
+            }
+            assert elapsed < FLUSH_NS
+        }
+    }
+}
+
+test "process exit keeps the requested status with a pending disk writer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, raktar_host.ProcessHost, std.sys.Clock.Live } {
+        if std.sys.Env.var(PRIMARY_ROLE) == .Some("true") {
+            let input = std.sync.Channel.new<LogRecord>(1)
+            defer input.release()
+            let gate = std.sync.Channel.new<()>(1)
+            let log = stalled_log(move gate, input)?
+            let closed = log.close()
+            match move closed {
+                .Ok(_) => assert false,
+                .Err(pending) => pending.exit(7),
+            }
+        } else {
+            let home = std.test.TempDir.with_prefix("shell-log-exit")?
+            defer home.close_quiet()
+            let child = raktar_host.spawn(desktop_peer(home.path())?)?
+            defer child.dispose()?
+            assert child.wait_until(raktar_host.Deadline.after(PEER_WAIT))? is .Code(7)
+        }
     }
 }

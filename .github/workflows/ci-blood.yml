@@ -103,7 +103,7 @@ jobs:
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 59 store tests and 45 tool key tests.
           # The sessions package adds 68 tests.
-          # The host package adds 54 tests on Linux. The path package adds 57.
+          # The host package adds 55 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
@@ -111,7 +111,7 @@ jobs:
           # The view package adds 238 tests.
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
-          host_tests=54
+          host_tests=55
           git_tests=62
           store_tests=59
           runtime_tests=80
@@ -218,7 +218,7 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 93 }'
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 118 }'
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -383,7 +383,7 @@ jobs:
           Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
           Test-BloodPackage raktar_sessions 68
-          Test-BloodPackage raktar_host 62
+          Test-BloodPackage raktar_host 63
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
           Test-BloodPackage raktar_transport 42
@@ -401,7 +401,7 @@ jobs:
         working-directory: blood
         env:
           BLOOD_UI_FORCE_WARP: "1"
-        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 93 }
+        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_shell = 117 }
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

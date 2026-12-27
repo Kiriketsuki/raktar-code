@@ -24,7 +24,7 @@ test "a free title bar drag moves and a double click toggles maximize" {
     assert chrome.light_symbols()
 }
 
-test "X11 honors a manager title bar and Wayland retains its own controls" {
+test "Linux hides custom buttons when the manager supplies a title bar" {
     let chrome = Chrome { backend: .X11 }
     assert chrome.button_gap() > 0
     chrome.manager_frame = true
@@ -32,6 +32,9 @@ test "X11 honors a manager title bar and Wayland retains its own controls" {
     assert chrome.hit(900, 600, 899, 8, false) == .Drag
     assert chrome.hit(900, 600, 0, 500, false) == .Content
     chrome.backend = .Wayland
+    assert chrome.button_gap() == 0 && chrome.controls(900).is_empty()
+    assert chrome.hit(900, 600, 880, 20, false) == .Drag
+    chrome.manager_frame = false
     assert chrome.button_gap() > 0
     assert chrome.hit(900, 600, 880, 20, false).action(1) == .Close
     assert frame_drawn([4, 4, 32, 4])
@@ -49,7 +52,6 @@ test "all edges resize except when maximized and then the outer corner closes" {
     for i in 0u64..points.len() {
         let (x, y) = points[i]
         assert chrome.hit(900, 600, x, y, false).action(1) == .Resize(edges[i])
-        assert x11_direction(.Resize(edges[i])) == i.to_u32()
         assert windows_hit(.Resize(edges[i])) > 0
     }
     chrome.maximized = true
@@ -92,4 +94,13 @@ test "a boot failure dialog gives the log folder and no quoted data" {
     assert message.contains("Server failure") && message.contains("logs")
     assert !message.contains("private")
     assert startup_message("Server failure", "/state").contains(log_folder("/state"))
+}
+
+test "blank titles fall back after removing controls and trimming spaces" {
+    for empty in ["", "   ", "\0\0", " \0\n\r\t "] {
+        assert window_title("Raktar", .Some("Project"), .Some(empty.clone())) == "Raktar"
+        assert window_title("Raktar", .Some(empty.clone()), .Some(" Thread ")) == "Thread"
+    }
+    assert window_title(" Raktar ", .None, .None) == "Raktar"
+    assert window_title("App", .Some("  P\0 "), .Some(" T  ")) == "P / T"
 }

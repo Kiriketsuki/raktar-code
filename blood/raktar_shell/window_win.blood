@@ -2,6 +2,7 @@ namespace raktar_shell
 
 priv const MONITOR_BYTES: u32 = 40
 priv const PRIMARY_DISPLAY: u32 = 1
+priv const NEAREST_MONITOR: u32 = 2
 priv const NORMAL_DPI: f32 = 96.0
 priv const WINDOW_STYLE: i32 = -16
 priv const CAPTION: u64 = 0x00c00000
@@ -38,7 +39,7 @@ priv extern service WindowWin {
     fn update_style(handle: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
     fn position(handle: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
     fn window_rect(handle: u64, mut rect: NativeRect) -> i32 = "GetWindowRect";
-    fn dpi(handle: u64) -> u32 = "GetDpiForWindow";
+    fn nearest(handle: u64, flag: u32) -> u64 = "MonitorFromWindow";
     fn iconic(handle: u64) -> i32 = "IsIconic";
     fn zoomed(handle: u64) -> i32 = "IsZoomed";
     fn valid(handle: u64) -> i32 = "IsWindow";
@@ -68,7 +69,7 @@ priv fn monitors() -> Vec<u64> needs { WindowWin } fails { WindowError } {
     handles
 }
 
-priv fn monitor_data(handle: u64) -> (raktar_device.WindowPlacement, f32, bool)
+priv fn monitor_data(handle: u64) -> MonitorMap
     needs { WindowWin } fails { WindowError } {
     let info = MonitorInfo {}
     if WindowWin.monitor(handle, mut info) == 0 { fail .Display }
@@ -76,14 +77,14 @@ priv fn monitor_data(handle: u64) -> (raktar_device.WindowPlacement, f32, bool)
     let vertical = 0u32
     if WindowWin.resolution(handle, 0, mut dpi, mut vertical) != 0 { fail .Display }
     let scale = dpi.to_f32() / NORMAL_DPI
-    (logical_rect(info.work, scale)?, scale, (info.flags & PRIMARY_DISPLAY) != 0)
+    MonitorMap { work: info.work, scale, primary: (info.flags & PRIMARY_DISPLAY) != 0 }
 }
 
 priv fn windows_displays() -> Vec<raktar_device.WindowPlacement> needs { WindowWin } fails { WindowError } {
     let work: Vec<raktar_device.WindowPlacement> = []
     for handle in monitors()? {
-        let (area, _, primary) = monitor_data(handle)?
-        add_display(mut work, area, primary)?
+        let screen = monitor_data(handle)?
+        add_display(mut work, monitor_logical(screen, screen.work)?, screen.primary)?
     }
     work
 }
@@ -100,15 +101,15 @@ priv fn place_windows(handle: u64, placement: raktar_device.WindowPlacement)
     needs { WindowWin } fails { WindowError } {
     let style = WindowWin.style(handle, WINDOW_STYLE)
     if style == 0 || WindowWin.update_style(handle, WINDOW_STYLE, style & ~CAPTION) == 0 { fail .Native }
-    let scale = WindowWin.dpi(handle).to_f32() / NORMAL_DPI
+    let selected = monitor_data(WindowWin.nearest(handle, NEAREST_MONITOR))?
     for monitor in monitors()? {
-        let (area, dpi, _) = monitor_data(monitor)?
-        if placement.fits(area) {
-            scale = dpi
+        let screen = monitor_data(monitor)?
+        if placement.fits(monitor_logical(screen, screen.work)?) {
+            selected = screen
             break
         }
     }
-    let rect = physical_rect(placement, scale)?
+    let rect = monitor_physical(selected, placement)?
     let width = rect.right - rect.left
     let height = rect.bottom - rect.top
     if WindowWin.position(handle, 0, rect.left, rect.top, width, height, FRAME_UPDATE) == 0 { fail .Native }
@@ -119,7 +120,8 @@ priv fn current_windows(handle: u64) -> Option<raktar_device.WindowPlacement>
     if WindowWin.iconic(handle) != 0 { return .None }
     let rect = NativeRect {}
     if WindowWin.window_rect(handle, mut rect) == 0 { fail .Closed }
-    let area = logical_rect(rect, WindowWin.dpi(handle).to_f32() / NORMAL_DPI)?
+    let screen = monitor_data(WindowWin.nearest(handle, NEAREST_MONITOR))?
+    let area = monitor_logical(screen, rect)?
     area.maximized = WindowWin.zoomed(handle) != 0
     .Some(area)
 }

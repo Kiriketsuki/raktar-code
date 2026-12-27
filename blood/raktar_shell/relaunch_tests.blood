@@ -6,8 +6,10 @@ test "an explicit network selection saves once and relaunches after the child ex
         let home = std.test.TempDir.with_prefix("shell-relaunch")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
-        let server = local_server(reporting_peer(home.path()))?
+        defer { let _ = finish_test_log(move log) }
+        let config = reporting_peer(home.path())
+        config.policy = .Slice2
+        let server = local_server(config)?
         defer server.dispose()?
         assert server.start(network())? is .Launched
         assert next_event(mut server, mut log.writer)? is .Migration
@@ -30,10 +32,11 @@ test "a failed network bind falls back for only the next launch" {
         let store = raktar_device.DeviceStore { directory: home.path().clone() }
         store.save_exposure(.Network)?
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let spec = peer(home.path(),
             "read line; echo 'The server could not start the listener.' >&2; exit 1",
             "[void][Console]::ReadLine(); [Console]::Error.WriteLine('The server could not start the listener.'); exit 1")
+        spec.policy = .Slice2
         let server = local_server(spec)?
         defer server.dispose()?
         assert server.start(network())? is .Launched
@@ -48,5 +51,43 @@ test "a failed network bind falls back for only the next launch" {
         assert server.start(network())? is .Launched
         assert server.binding.running == .Network
         assert next_event(mut server, mut log.writer)? is .Ended
+    }
+}
+
+test "the default server cannot sign or encode an exposed launch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-policy")?
+        defer home.close_quiet()
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        server.port = 28173
+        server.binding = raktar_addresses.shell_binding(.Network, network())
+        assert (try signed_message(server, 100)) is .Err(.Launch)
+        let exposed = raktar_launch.signed_launch(server.secret, home.path(), server.binding.host, 28173, 100, .Slice2)?
+        assert (try frame(.LocalLaunch(exposed), server.config.policy)) is .Err(.Launch)
+    }
+}
+
+test "the first slice uses a loopback session and keeps the saved exposure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-local")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_exposure(.Network)?
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert server.start(network())? is .Launched
+        assert server.binding.host == "127.0.0.1" && server.binding.saved == .Network
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert next_event(mut server, mut log.writer)? is .Ready
+        assert server.session()? is .Some(session) && session.host == "127.0.0.1"
+        assert (try server.select_mode(.Loopback, [], .LocalConfirmed)) is .Err(.ExposureUnavailable)
+        assert store.load_exposure()? is .Network
+        assert server.request_stop(false)? is .SendStop
+        assert next_event(mut server, mut log.writer)? is .Stopped
     }
 }

@@ -66,6 +66,7 @@ The desktop calls `Child.capture_stderr` after spawning its own server, before t
 It calls `Child.take_stderr` to collect a bounded batch of diagnostic lines.
 The [diagnostic buffer](diagnostics.blood) holds 128 lines and at most 4096 bytes per line.
 It marks truncated lines and counts dropped lines on the next accepted line.
+After the final batch, `Child.take_stderr_drops` returns and clears any count that had no following line.
 Keep capture off for agents. The [capture tests](diagnostics_tests.blood) check both paths.
 
 Drive timeouts by reading, writing, waiting or calling `try_wait`.

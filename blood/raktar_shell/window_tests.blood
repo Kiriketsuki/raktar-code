@@ -1,7 +1,7 @@
 namespace raktar_shell
 
 test "window creation refuses to open a desktop before a successful spawn" {
-    provide { ui.WindowHost, WindowNative, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { ui.WindowHost, WindowNative, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.SystemEnv } {
         let attempt = try open_main(WindowBoot {}, .Missing, false, "Raktar")
         match move attempt {
             .Ok(window) => {
@@ -45,6 +45,7 @@ test "a native hidden window applies the restored title and keeps a pending firs
                 assert window.boot.presented()
                 assert window.first_paint()? == .Ignored
                 let _ = window.observe(1)?
+                if window.native.backend == .X11 { check_hidden_drag(mut window)? }
                 assert !(window.activate(mut primary)?)
                 let _ = window.close()
             },
@@ -61,4 +62,42 @@ test "Wayland tracks the observed size and maximized state without a saved posit
     max.maximized = true
     assert record.changed(max, 20)
     assert record.normal.maximized && record.normal.width == 510 && record.normal.x == 0
+}
+
+test "Wayland acknowledges a second start as an app event without a focus request" {
+    provide { ShellHost } {
+        let home = std.test.TempDir.with_prefix("shell-wayland")?
+        defer home.close_quiet()
+        let .Some(first) = acquire_desktop(home.path())? else { fail ShellError.InUse }
+        defer first.close()?
+        let boot = WindowBoot.new()
+        boot.observe(.Launched)
+        boot.created()?
+        let window = MainWindow {
+            surface: ui.Window.headless(.Light), boot, native: NativeWindow { backend: .Wayland },
+            chrome: Chrome { backend: .Wayland }, placement: Placement { normal: bounds(0, 0, 500, 420), wayland: true },
+        }
+        defer window.release()
+        let thread = second_thread(home.path())?
+        let waiting = try wait_activation(mut first)
+        let early: Option<bool> = try window.activate(mut first)
+        let painted = window.boot.presented()
+        let event: Option<bool> = try window.activate(mut first)
+        let result = thread.join()
+        assert waiting is .Ok(true) && early == .Some(false) && painted
+        assert event == .Some(true) && result == .Raised
+        assert !window.activate(mut first)?
+    }
+}
+
+test "an absent Wayland state cannot erase a restored maximized flag" {
+    let normal = bounds(0, 0, 700, 480)
+    normal.maximized = true
+    let restored = Placement { normal, wayland: true }
+    let current = bounds(0, 0, 1280, 960)
+    assert !observe_wayland(mut restored, current, .None, 1)
+    assert restored.normal == normal && restored.due(std.u64.MAX) is .None
+    assert observe_wayland(mut restored, current, .Some(false), 2)
+    assert !restored.normal.maximized && restored.normal.width == 1280
+    assert !observe_wayland(mut restored, current, .None, 3)
 }

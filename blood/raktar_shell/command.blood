@@ -5,6 +5,7 @@ pub enum ServerBuild { Packaged, Development { output: str } }
 pub struct ServerConfig {
     pub home: str,
     pub command: raktar_host.SpawnSpec,
+    pub policy: raktar_launch.BindPolicy = .Slice1,
     pub fixed: Option<u16> = .None,
     pub device: Option<raktar_device.DeviceStore> = .None,
 }

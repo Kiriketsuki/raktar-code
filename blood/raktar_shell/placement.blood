@@ -67,6 +67,13 @@ pub fn Placement.changed(mut record: Placement, observed: raktar_device.WindowPl
     true
 }
 
+priv fn observe_wayland(mut record: Placement, size: raktar_device.WindowPlacement,
+    reported: Option<bool>, now: u64) -> bool {
+    let observed = size
+    observed.maximized = reported ?? record.normal.maximized
+    record.changed(observed, now)
+}
+
 pub fn Placement.due(record: Placement, now: u64) -> Option<raktar_device.WindowPlacement> {
     let .Some(limit) = record.pending else { return .None }
     if limit.remaining_at(now) != 0 { return .None }

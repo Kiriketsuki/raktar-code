@@ -68,7 +68,7 @@ test "private launch and migration messages precede session access and a gracefu
         let home = std.test.TempDir.with_prefix("shell-peer")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let server = local_server(reporting_peer(home.path()))?
         defer server.dispose()?
         assert server.start([])? is .Launched
@@ -99,7 +99,7 @@ test "a crashed peer rescans the port and signs a new launch from the same secre
         let home = std.test.TempDir.with_prefix("shell-rescan")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let spec = peer(home.path(), "read line; exit 1", "[void][Console]::ReadLine(); exit 1")
         let server = local_server(spec)?
         defer server.dispose()?
@@ -124,7 +124,7 @@ test "both startup refusals pass through a real process without a restart" {
         let home = std.test.TempDir.with_prefix("shell-refuse")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         for code in [10u32, 11] {
             let config = peer(home.path(), "read line; exit $code", "[void][Console]::ReadLine(); exit $code")
             let server = local_server(config)?

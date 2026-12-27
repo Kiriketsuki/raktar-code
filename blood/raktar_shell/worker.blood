@@ -48,6 +48,7 @@ priv fn handle_request(mut server: LocalServer, mut writer: LogSink, request: Se
         .Quit => server.shutdown(mut writer)?,
         .Select { mode, request: consent } => {
             if consent is .Remote { fail ShellError.NotLocal }
+            if server.config.policy == .Slice1 { fail ShellError.ExposureUnavailable }
             let interfaces: Vec<raktar_addresses.Interface> = []
             if needs_addresses(server.binding, mode, consent) { interfaces = local_interfaces() ?? [] }
             server.select_mode(mode, interfaces, consent)?

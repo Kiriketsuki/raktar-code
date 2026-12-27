@@ -1,0 +1,104 @@
+namespace raktar_shell
+
+@derive(Copy)
+priv struct Drag {
+    action: WindowAction,
+    start: raktar_device.WindowPlacement,
+    press_x: f32,
+    press_y: f32,
+    zoom: f32,
+}
+
+priv fn resize(start: raktar_device.WindowPlacement, edge: Edge, dx: i32, dy: i32, zoom: f32)
+    -> raktar_device.WindowPlacement fails { WindowError } {
+    let next = start
+    let width = checked_pixel(raktar_device.MIN_WINDOW_WIDTH.to_f32() * zoom)?
+    let height = checked_pixel(raktar_device.MIN_WINDOW_HEIGHT.to_f32() * zoom)?
+    if edge is .West | .NorthWest | .SouthWest {
+        next.width = std.num.max(width, start.width - dx)
+        next.x = start.x + start.width - next.width
+    } else if edge is .East | .NorthEast | .SouthEast {
+        next.width = std.num.max(width, start.width + dx)
+    }
+    if edge is .North | .NorthWest | .NorthEast {
+        next.height = std.num.max(height, start.height - dy)
+        next.y = start.y + start.height - next.height
+    } else if edge is .South | .SouthWest | .SouthEast {
+        next.height = std.num.max(height, start.height + dy)
+    }
+    next
+}
+
+// The toolkit reports client points. The origin can move between two motion events.
+priv fn drag_target(drag: Drag, left: f32, top: f32, x: f32, y: f32)
+    -> raktar_device.WindowPlacement fails { WindowError } {
+    let dx = checked_pixel(left - drag.start.x.to_f32() + (x - drag.press_x) * drag.zoom)?
+    let dy = checked_pixel(top - drag.start.y.to_f32() + (y - drag.press_y) * drag.zoom)?
+    let next = drag.start
+    match drag.action {
+        .Move => {
+            next.x += dx
+            next.y += dy
+        },
+        .Resize(edge) => next = resize(drag.start, edge, dx, dy, drag.zoom)?,
+        _ => fail .Order,
+    }
+    if !sane(next) { fail .Display }
+    next
+}
+
+priv fn start_drag(mut window: MainWindow, action: WindowAction, x: f32, y: f32)
+    -> WindowResult needs { ui.WindowHost } fails { WindowError } {
+    if window.chrome.maximized { return .Ignored }
+    if !window.surface.is_open() { fail .Closed }
+    let .Some((left, top)) = window.surface.panel_origin() else { fail .Display }
+    let size = window.surface.pixel_size()
+    let scale = backing_scale(window.surface)?
+    let start = raktar_device.WindowPlacement {
+        x: checked_pixel(left)?, y: checked_pixel(top)?, maximized: false,
+        width: checked_pixel(size.w.to_f32() / scale)?, height: checked_pixel(size.h.to_f32() / scale)?,
+    }
+    if !sane(start) || !x.is_finite() || !y.is_finite() { fail .Display }
+    let zoom = window.surface.ui_scale()
+    if !zoom.is_finite() || zoom < MIN_SCALE || zoom > MAX_SCALE { fail .Display }
+    window.drag = .Some(Drag { action, start, press_x: x, press_y: y, zoom })
+    .Applied
+}
+
+priv fn update_drag(mut window: MainWindow, x: f32, y: f32)
+    -> WindowResult needs { ui.WindowHost } fails { WindowError } {
+    let .Some(drag) = window.drag.take() else { return .Ignored }
+    if window.chrome.maximized { return .Ignored }
+    let .Some((left, top)) = window.surface.panel_origin() else { fail .Display }
+    let next = drag_target(drag, left, top, x, y)?
+    if drag.action is .Resize(_) {
+        let width = checked_pixel(next.width.to_f32() / drag.zoom)?
+        let height = checked_pixel(next.height.to_f32() / drag.zoom)?
+        window.surface.set_logical_size(width.to_u32(), height.to_u32())
+    }
+    if next.x != checked_pixel(left)? || next.y != checked_pixel(top)? {
+        if !window.surface.set_panel_origin(next.x.to_f32(), next.y.to_f32()) { fail .Native }
+    }
+    window.drag = .Some(drag)
+    .Applied
+}
+
+// Forward primary button events, motion and cancellation. Hit testing applies only to the press.
+pub fn MainWindow.pointer(mut window: MainWindow, event: ui.Input, hit: Hit = .Content, clicks: u32 = 1)
+    -> WindowResult needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    match event {
+        .Down { x, y } => {
+            window.drag = .None
+            let action = hit.action(clicks)
+            if action == .None { return .Ignored }
+            if window.native.backend == .X11 && (action is .Move | .Resize(_)) {
+                return start_drag(mut window, action, x, y)?
+            }
+            window.act(action)?
+        },
+        .Move { x, y } => update_drag(mut window, x, y)?,
+        // A queued release can still contain the last motion in the previous client coordinates.
+        .Up { .. } | .Cancel => if window.drag.take().is_some() { .Applied } else { .Ignored },
+        _ => .Ignored,
+    }
+}

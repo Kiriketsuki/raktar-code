@@ -26,6 +26,8 @@ test "startup notices distinguish a live owner and incompatible state from a del
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let home = std.test.TempDir.with_prefix("shell-notice")?
         defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
         let pid = std.sys.Process.pid()
         let record = "{\"pid\":$pid,\"port\":28173,\"started_at\":0}"
         std.sys.write_text(home.join("owner.json")?, record)?
@@ -47,7 +49,7 @@ test "the supervisor retries in the background and a quit during backoff cancels
         let home = std.test.TempDir.with_prefix("shell-drive")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let config = peer(home.path(), "read line; exit 1", "[void][Console]::ReadLine(); exit 1")
         let server = local_server(config)?
         defer server.dispose()?
@@ -76,9 +78,10 @@ test "a device directory distinct from the state home controls both launch and r
         let store = raktar_device.DeviceStore { directory: prefs.path().clone() }
         store.save_exposure(.Network)?
         let config = reporting_peer(home.path())
+        config.policy = .Slice2
         config.device = .Some(store.clone())
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let server = local_server(config)?
         defer server.dispose()?
         assert server.start(network())? is .Launched
@@ -99,7 +102,7 @@ test "a live child receives a stop request during ordinary shutdown" {
         let home = std.test.TempDir.with_prefix("shell-quit")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let server = local_server(reporting_peer(home.path()))?
         defer server.dispose()?
         assert server.launch(mut log.writer)? is .Launched
@@ -108,5 +111,43 @@ test "a live child receives a stop request during ordinary shutdown" {
         assert server.state.phase == .Idle
         assert server.advance(mut log.writer)? is .None
         assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}
+
+test "the server exit line reports drops after the last diagnostic" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-final-drops")?
+        defer home.close_quiet()
+        let config = peer(home.path(),
+            r#"
+                IFS= read -r launch || exit 20
+                i=0
+                while [ "$i" -lt 133 ]
+                do
+                    echo x >&2
+                    i=$((i+1))
+                done
+                exit 1
+            "#, r#"
+                [void][Console]::ReadLine()
+                1..133 | ForEach-Object { [Console]::Error.WriteLine('x') }
+                exit 1
+            "#)
+        let server = local_server(config)?
+        defer server.dispose()?
+        let input = std.sync.Channel.new<LogRecord>(140)
+        defer input.release()
+        let writer = log_writer(input)
+        defer writer.release()
+        assert server.start([])? is .Launched
+        assert server.children[0].wait_until(raktar_host.Deadline.after(PEER_WAIT))? is .Code(1)
+        assert server.advance(mut writer)? is .Ended
+        for _ in 0..128 {
+            assert input.try_recv() is .Ok(record) && record.missing == 0 && record.text == UNKNOWN_SERVER
+        }
+        assert input.try_recv() is .Ok(last) && last.text == "Server ended" && last.missing == 5
+        assert writer.note(.Started)
+        assert input.try_recv() is .Ok(next) && next.missing == 0
     }
 }

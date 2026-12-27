@@ -17,23 +17,41 @@ priv fn checked_pixel(value: f32) -> i32 fails { WindowError } {
     value.round().to_i32()
 }
 
+// Keep desktop origins in pixels. Only distances inside a monitor use its scale.
+@derive(Copy)
+priv struct MonitorMap { work: NativeRect, scale: f32, primary: bool = false }
+
 priv fn logical_rect(area: NativeRect, scale: f32) -> raktar_device.WindowPlacement fails { WindowError } {
+    let desktop = MonitorMap { work: NativeRect {}, scale }
+    monitor_logical(desktop, area)?
+}
+
+priv fn monitor_logical(screen: MonitorMap, area: NativeRect)
+    -> raktar_device.WindowPlacement fails { WindowError } {
+    let scale = screen.scale
     if scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
-    let x = checked_pixel(area.left.to_f32() / scale)?
-    let y = checked_pixel(area.top.to_f32() / scale)?
+    let left = screen.work.left.to_f32()
+    let top = screen.work.top.to_f32()
+    let x = checked_pixel(left + (area.left.to_f32() - left) / scale)?
+    let y = checked_pixel(top + (area.top.to_f32() - top) / scale)?
     let width = checked_pixel((area.right.to_f32() - area.left.to_f32()) / scale)?
     let height = checked_pixel((area.bottom.to_f32() - area.top.to_f32()) / scale)?
     if width <= 0 || height <= 0 { fail .Display }
     raktar_device.WindowPlacement { x, y, width, height, maximized: false }
 }
 
-priv fn physical_rect(p: raktar_device.WindowPlacement, scale: f32) -> NativeRect fails { WindowError } {
+priv fn monitor_physical(screen: MonitorMap, p: raktar_device.WindowPlacement)
+    -> NativeRect fails { WindowError } {
+    let scale = screen.scale
     if !sane(p) || scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
+    let left = screen.work.left.to_f32()
+    let top = screen.work.top.to_f32()
+    let x = left + (p.x.to_f32() - left) * scale
+    let y = top + (p.y.to_f32() - top) * scale
     NativeRect {
-        left: checked_pixel(p.x.to_f32() * scale)?,
-        top: checked_pixel(p.y.to_f32() * scale)?,
-        right: checked_pixel((p.x + p.width).to_f32() * scale)?,
-        bottom: checked_pixel((p.y + p.height).to_f32() * scale)?,
+        left: checked_pixel(x)?, top: checked_pixel(y)?,
+        right: checked_pixel(x + p.width.to_f32() * scale)?,
+        bottom: checked_pixel(y + p.height.to_f32() * scale)?,
     }
 }
 

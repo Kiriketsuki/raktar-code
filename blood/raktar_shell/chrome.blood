@@ -27,7 +27,7 @@ pub struct Chrome {
 }
 
 pub fn Chrome.button_gap(chrome: Chrome) -> i32 {
-    if chrome.backend == .X11 && chrome.manager_frame { 0 } else { BUTTON_WIDTH * BUTTONS }
+    if chrome.backend != .Windows && chrome.manager_frame { 0 } else { BUTTON_WIDTH * BUTTONS }
 }
 
 pub fn Chrome.light_symbols(chrome: Chrome) -> bool { chrome.dark }
@@ -100,13 +100,19 @@ priv fn frame_drawn(extents: [u32]) -> bool {
     extents.len == 4 && extents[2] > std.num.max(extents[0], std.num.max(extents[1], extents[3]))
 }
 
+priv fn title_part(text: str) -> str {
+    text.replace("\0", "").replace("\n", " ").replace("\r", " ").trim().clone()
+}
+
 pub fn window_title(app: str, project: Option<str>, thread: Option<str>) -> str {
-    let title = app.clone()
-    if thread is .Some(name) && name.len() > 0 {
-        title = name.clone()
-        if project is .Some(prefix) && prefix.len() > 0 { title = "$prefix / $name" }
+    let clean = title_part(app)
+    if thread is .Some(value) {
+        let name = title_part(value)
+        if name.len() > 0 {
+            let prefix = if project is .Some(label) { title_part(label) } else { "" }
+            clean = if prefix.len() > 0 { "$prefix / $name" } else { name }
+        }
     }
-    let clean = title.replace("\0", "").replace("\n", " ").replace("\r", " ")
     let end = std.num.min(MAX_TITLE, clean.len())
     while end > 0 && !clean.is_char_boundary(end) { end -= 1 }
     clean[0..end].clone()

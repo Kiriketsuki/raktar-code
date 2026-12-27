@@ -5,15 +5,16 @@ pub enum ExposureRequest { Remote, Unconfirmed, LocalConfirmed }
 
 @derive(Copy, Eq)
 pub enum ShellError {
-    InvalidPort, NoPort, ProbeFailed, Preference, NotLocal, Confirm, NoUsableAddress(u16),
+    InvalidPort, NoPort, ProbeFailed, Preference, NotLocal, ExposureUnavailable, Confirm, NoUsableAddress(u16),
     InUse, Lock, InvalidPath, Launch, Transport, InvalidPhase, PeerTimeout, Interfaces, Display, QueueFull,
 }
 
 pub fn load_binding(store: raktar_device.DeviceStore, interfaces: [raktar_addresses.Interface],
-    bind_failed: bool) -> raktar_addresses.Binding needs { std.sys.Fs } fails { ShellError } {
+    bind_failed: bool, policy: raktar_launch.BindPolicy = .Slice1)
+    -> raktar_addresses.Binding needs { std.sys.Fs } fails { ShellError } {
     let .Ok(mode) = try store.load_exposure() else { fail .Preference }
     let saved: raktar_addresses.ExposureMode = if mode is .Network { .Network } else { .Loopback }
-    if bind_failed { return raktar_addresses.shell_binding(saved, []) }
+    if policy == .Slice1 || bind_failed { return raktar_addresses.shell_binding(saved, []) }
     raktar_addresses.shell_binding(saved, interfaces)
 }
 
@@ -32,9 +33,11 @@ priv fn needs_addresses(binding: raktar_addresses.Binding, selected: raktar_addr
 pub fn change_exposure(
     store: raktar_device.DeviceStore, current: raktar_addresses.Binding, selected: raktar_addresses.ExposureMode,
     port: u16, interfaces: [raktar_addresses.Interface], request: ExposureRequest,
+    policy: raktar_launch.BindPolicy = .Slice1,
 ) -> bool needs { std.sys.Fs } fails { ShellError } {
     if request is .Remote { fail .NotLocal }
     let .Some(number) = raktar_addresses.Port.check(port) else { fail .InvalidPort }
+    if policy == .Slice1 { fail .ExposureUnavailable }
     if current.saved == selected && current.running == selected { return false }
     if request is .Unconfirmed { fail .Confirm }
     let .Ok(change) = try raktar_addresses.select_exposure(current, selected, number, interfaces)

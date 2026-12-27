@@ -5,7 +5,8 @@ test "scaled displays preserve negative origins and round to the nearest logical
     assert logical_rect(area, 1.5)? == bounds(-1440, -60, 1440, 900)
     assert (try logical_rect(area, 0.0)) is .Err(.Display)
     assert (try logical_rect(NativeRect {}, 1.0)) is .Err(.Display)
-    assert physical_rect(bounds(-1440, -60, 1440, 900), 1.5)? == area
+    let desktop = MonitorMap { work: NativeRect {}, scale: 1.5 }
+    assert monitor_physical(desktop, bounds(-1440, -60, 1440, 900))? == area
 }
 
 test "invalid window handles cannot move or raise another app" {
@@ -68,4 +69,28 @@ test "the X11 host rejects an unavailable display without opening a window" {
             .Err(error) => assert error == .Closed,
         }
     }
+}
+
+test "mixed DPI monitors keep separate origins and round trip their local window offsets" {
+    let main = MonitorMap { work: NativeRect { right: 1920, bottom: 1080 }, scale: 1.0 }
+    let right = MonitorMap { work: NativeRect { left: 1920, top: 40, right: 5760, bottom: 2200 }, scale: 2.0 }
+    let first = monitor_logical(main, main.work)?
+    let second = monitor_logical(right, right.work)?
+    assert first == bounds(0, 0, 1920, 1080) && second == bounds(1920, 40, 1920, 1080)
+    let pixels = NativeRect { left: 2040, top: 120, right: 3240, bottom: 1020 }
+    let saved = monitor_logical(right, pixels)?
+    assert saved == bounds(1980, 80, 600, 450)
+    assert !saved.fits(first) && saved.fits(second)
+    let restored = restore_placement(.Saved(saved), [first, second], false)?
+    assert monitor_physical(right, restored)? == pixels
+    assert monitor_physical(main, bounds(1020, 60, 600, 450))? != pixels
+}
+
+test "a scaled monitor left of the primary keeps its negative origin" {
+    let left = MonitorMap { work: NativeRect { left: -3840, top: -240, right: 0, bottom: 1920 }, scale: 2.0 }
+    assert monitor_logical(left, left.work)? == bounds(-3840, -240, 1920, 1080)
+    let saved = bounds(-3500, -210, 1100, 780)
+    let pixels = monitor_physical(left, saved)?
+    assert pixels.left == -3160 && pixels.top == -180
+    assert monitor_logical(left, pixels)? == saved
 }

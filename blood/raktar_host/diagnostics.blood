@@ -55,3 +55,10 @@ pub fn Child.capture_stderr(mut child: Child) {
 pub fn Child.take_stderr(mut child: Child) -> Vec<DiagnosticLine> {
     take_diagnostics(mut child.diagnostics)
 }
+
+// The last batch can fill the queue before another line carries the drop count.
+pub fn Child.take_stderr_drops(mut child: Child) -> u64 {
+    let count = child.diagnostics.dropped
+    child.diagnostics.dropped = 0
+    count
+}

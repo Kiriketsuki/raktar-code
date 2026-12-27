@@ -29,6 +29,7 @@ pub fn startup_error(error: ShellError, home: str) -> str needs { std.sys.Fs, st
         .ProbeFailed => "The app could not check the server port.",
         .InvalidPath => "The app could not find a valid startup path.",
         .Preference => "The app could not read the saved exposure mode.",
+        .ExposureUnavailable => "This version supports local access only.",
         .Display => "The app could not open the main display.",
         _ => "The app could not start the local server.",
     }
@@ -63,7 +64,8 @@ pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> Shell
     needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     // If enumeration fails, treat every external interface as unavailable for this launch.
-    let interfaces = local_interfaces() ?? []
+    let interfaces: Vec<raktar_addresses.Interface> = []
+    if server.config.policy == .Slice2 { interfaces = local_interfaces() ?? [] }
     let event = server.start(interfaces)?
     record_event(mut writer, event, server.binding)
     event

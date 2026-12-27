@@ -24,7 +24,7 @@ test "one worker owns the child and delivers its launch, progress, session and s
         let home = std.test.TempDir.with_prefix("shell-worker")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let worker = supervise(reporting_peer(home.path()), log.writer)?
         defer worker.close()?
         let first = next_reply(mut worker, .Launch)?
@@ -49,6 +49,8 @@ test "one worker owns the child and delivers its launch, progress, session and s
         assert next_reply(mut worker, .Discover)?.addresses.is_empty()
         let denied = try next_reply(mut worker, .Select { mode: .Network, request: .Remote })
         assert denied is .Err(.NotLocal)
+        let local = try next_reply(mut worker, .Select { mode: .Network, request: .LocalConfirmed })
+        assert local is .Err(.ExposureUnavailable)
         assert next_reply(mut worker, .Quit)?.event is .Stopped
         assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
     }
@@ -60,7 +62,7 @@ test "a worker writes placement off the UI thread and reports a startup refusal"
         let home = std.test.TempDir.with_prefix("shell-worker-refusal")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let config = peer(home.path(), "read line; exit 11", "[void][Console]::ReadLine(); exit 11")
         let worker = supervise(config, log.writer)?
         defer worker.close()?
@@ -88,7 +90,7 @@ test "a full inbox cannot prevent the last placement from reaching the device on
         let home = std.test.TempDir.with_prefix("shell-worker-placement")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let worker = supervise(reporting_peer(home.path()), log.writer)?
         let accepted = true
         for id in 0u64..REQUEST_LIMIT.to_u64() {
@@ -109,7 +111,7 @@ test "closing the inbox asks a live server to stop even without a quit command" 
         let home = std.test.TempDir.with_prefix("shell-worker-close")?
         defer home.close_quiet()
         let log = start_log(home.path(), "1.0.0")?
-        defer { let _ = log.close() }
+        defer { let _ = finish_test_log(move log) }
         let worker = supervise(reporting_peer(home.path()), log.writer)?
         let launched = try next_reply(mut worker, .Launch)
         worker.close()?

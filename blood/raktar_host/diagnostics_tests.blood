@@ -41,3 +41,28 @@ test "diagnostics count dropped lines and skip the tail of a long line" {
     let rest = take_diagnostics(mut buffer)
     assert rest.len() == 2 && rest[0].dropped == 3 && rest[1].dropped == 0
 }
+
+test "a final full stderr batch reports all remaining drops exactly once" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let script = script_spec(
+            r#"
+                i=0
+                while [ "$i" -lt 133 ]
+                do
+                    echo x >&2
+                    i=$((i+1))
+                done
+            "#,
+            r#"1..133 | ForEach-Object { [Console]::Error.WriteLine('x') }"#,
+        )
+        let child = spawn(script)?
+        defer child.dispose()?
+        child.capture_stderr()
+        assert child.read_control_within(TEST_WAIT_NS)? is .Closed
+        assert child.wait_until(Deadline.after(TEST_WAIT_NS))? is .Code(0)
+        let _ = child.drain_stderr()?
+        assert child.take_stderr().len() == STDERR_LINE_COUNT
+        assert child.take_stderr_drops() == 5
+        assert child.take_stderr_drops() == 0
+    }
+}

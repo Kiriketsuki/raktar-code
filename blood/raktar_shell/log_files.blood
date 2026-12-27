@@ -48,7 +48,7 @@ priv fn rotate(mut files: LogFiles) needs { std.sys.Fs } fails { std.sys.IoError
 priv fn open_files(home: str, version: str, size: u64, count: u64) -> LogFiles
     needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = log_folder(home)
-    if !label_ok(version) || count == 0 { fail std.sys.io(.Invalid, folder) }
+    if !label_ok(version, true) || count == 0 { fail std.sys.io(.Invalid, folder) }
     if (try std.sys.Fs.create_dir_mode(folder, LOG_DIR_MODE)) is .Err(e) {
         if !(e.kind is .Exists) { fail e }
     }

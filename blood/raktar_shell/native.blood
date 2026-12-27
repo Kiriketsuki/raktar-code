@@ -39,9 +39,13 @@ priv fn perform_native(native: NativeWindow, action: WindowAction) -> WindowResu
     .Applied
 }
 
-priv fn screens_for(native: NativeWindow, window: ui.Window) -> Vec<raktar_device.WindowPlacement>
-    needs { WindowNative, ui.WindowHost } fails { WindowError } {
+priv fn screens_for(native: NativeWindow, window: ui.Window, registry: WaylandRegistry)
+    -> Vec<raktar_device.WindowPlacement> needs { WindowNative, ui.WindowHost } fails { WindowError } {
     if std.os.target() is .Windows { return windows_displays()? }
+    if native.backend == .Wayland {
+        let active: Option<raktar_device.WindowPlacement> = try visible_area(window)
+        return wayland_screens(registry, active)?
+    }
     if native.backend == .X11 {
         match try x11_displays(native, backing_scale(window)?) {
             .Ok(areas) => return areas.clone(),

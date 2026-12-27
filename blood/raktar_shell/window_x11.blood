@@ -9,23 +9,6 @@ priv const ADD_STATE: u32 = 1
 priv const TOGGLE_STATE: u32 = 2
 priv const FOCUS_OFFSET: u64 = 8
 priv const REVERT_TO_POINTER_ROOT: u8 = 1
-priv const ROOT_POINTER: u64 = 16
-priv const LEFT_BUTTON: u32 = 1
-
-priv fn x11_direction(action: WindowAction) -> u32 {
-    match action {
-        .Resize(.NorthWest) => 0,
-        .Resize(.North) => 1,
-        .Resize(.NorthEast) => 2,
-        .Resize(.East) => 3,
-        .Resize(.SouthEast) => 4,
-        .Resize(.South) => 5,
-        .Resize(.SouthWest) => 6,
-        .Resize(.West) => 7,
-        .Move => 8,
-        _ => 11,
-    }
-}
 
 priv fn client_message(xid: u32, atom: u32, data: [u32; 5]) -> [u32; 8] {
     [CLIENT_MESSAGE | (DATA_FORMAT << 8), xid, atom, data[0], data[1], data[2], data[3], data[4]]
@@ -36,18 +19,6 @@ priv fn x_send(native: NativeWindow, name: str, data: [u32; 5])
     let atom = x_atom(native.display, name)?
     let event = client_message(native.xid, atom, data)
     x_check(native.display, Xcb.send(native.display, 0, native.root, SUBSTRUCTURE, event))?
-}
-
-priv fn x_drag(native: NativeWindow, action: WindowAction) needs { Xcb, AdapterLinux } fails { WindowError } {
-    let display = native.display
-    let reply = Xcb.pointer_reply(display, Xcb.pointer(display, native.root), 0)
-    if reply == 0 { fail .Native }
-    defer Xcb.free(reply)
-    let point = x_bytes(reply + ROOT_POINTER, WORD_BYTES)?
-    let x = std.bytes.load_i16_le(point, 0).to_i32().to_u32()
-    let y = std.bytes.load_i16_le(point, 2).to_i32().to_u32()
-    x_check(display, Xcb.ungrab(display, 0))?
-    x_send(native, "_NET_WM_MOVERESIZE", [x, y, x11_direction(action), LEFT_BUTTON, APP_SOURCE])?
 }
 
 priv fn maximized_message(action: WindowAction, horizontal: u32, vertical: u32) -> [u32; 5] {
@@ -80,7 +51,6 @@ priv fn x11_action(native: NativeWindow, action: WindowAction)
     let display = native.display
     if display == 0 || native.root == 0 || native.xid == 0 { fail .Closed }
     match action {
-        .Move | .Resize(_) => x_drag(native, action)?,
         .Minimize => x_send(native, "WM_CHANGE_STATE", [ICONIC_STATE, 0, 0, 0, 0])?,
         .Toggle | .Maximize => {
             let horizontal = x_atom(display, "_NET_WM_STATE_MAXIMIZED_HORZ")?

@@ -1,0 +1,120 @@
+namespace raktar_ui_welcome
+
+pub const TITLE_BAR_HEIGHT: f32 = 40.0
+
+// Resolve the active viewport when the window handles the key.
+priv fn page_keys<Msg>(mut v: ui.View<Msg>, send: |move LandingEvent| -> Msg from {}) {
+    raktar_ui_base.scroll_keys(mut v, ui.Id.none(), |r| send(.Page(r.step)))
+}
+
+priv fn setup_actions<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}) {
+    let actions = agent_actions(page.provider)
+    let busy = page.saving is .Some(_)
+    if page.failed_save { label(mut v, "failure", "Could not save setup. Please try again.", p.danger) }
+    if actions.without_agent {
+        let quiet = raktar_ui_base.Button { kind: .Subtle, fill: true, disabled: busy }
+        raktar_ui_base.button(mut v, "without", "Start without an agent", p, send(.WithoutAgent), quiet)
+        page_keys(mut v, send)
+    }
+    let primary = raktar_ui_base.Button { kind: .Primary, fill: true, disabled: busy || !actions.primary }
+    let title = if busy { "Saving" } else { "Start" }
+    raktar_ui_base.button(mut v, "start", title, p, send(.Start), primary)
+    page_keys(mut v, send)
+}
+
+priv fn tab_keys<Msg>(mut v: ui.View<Msg>, send: |move LandingEvent| -> Msg) {
+    v.key(.Tab, ui.Mods {}, send(.Tab(false)))
+    v.key(.Tab, ui.Mods { shift: true }, send(.Tab(true)))
+}
+
+priv fn setup_column<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}) {
+    let inset = std.f32.max(PAD, (v.width() - PAGE_WIDTH) * 0.5)
+    let side = ui.Insets { left: inset, right: inset - raktar_ui_base.SCROLLBAR_WIDTH - raktar_ui_base.SPACE_SMALL,
+        top: PAD, bottom: PAD }
+    v.col("column", ui.Box { gap: PAD, pad: side }) { mut v =>
+        label(mut v, "title", "Welcome to Raktar Code", p.text, .Title)
+        provider_card(mut v, page, p, send)
+        setup_actions(mut v, page, p, send)
+    }
+}
+
+priv fn welcome<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    v.col("welcome", ui.Box.fill()) { mut v =>
+        // The shell owns the drag region and window buttons.
+        v.spacer("bar", .Fill, .Fixed(TITLE_BAR_HEIGHT))
+        tab_keys(mut v, send)
+        raktar_ui_base.scrollable(mut v, "body", "Scroll setup", page.scroll, p, scroll, |mut v| {
+            setup_column(mut v, page, p, send)
+        })
+    }
+}
+
+priv fn recovery<Msg>(mut v: ui.View<Msg>, gate: raktar_view.WelcomeGate, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg) {
+    let lost = gate is .ConnectionRecovery
+    let busy = gate is .SettingsRetry
+    let title = if lost { "Startup data did not arrive" } else { "Could not read local settings" }
+    let action = if lost { "Reload" } else if busy { "Retrying" } else { "Retry" }
+    let bounds = canvas(mut v, p)
+    v.col("recovery", bounds) { mut v =>
+        centered(mut v, "title", title, p.danger, .Heading)
+        let spec = raktar_ui_base.Button { kind: .Primary, disabled: busy }
+        raktar_ui_base.button(mut v, "retry", action, p, send(.Recover), spec)
+    }
+}
+
+priv fn home_page<Msg>(mut v: ui.View<Msg>, view: raktar_view.HomeView, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg) {
+    let bounds = canvas(mut v, p)
+    let primary = raktar_ui_base.Button { kind: .Primary }
+    v.col("home", bounds) { mut v =>
+        match view {
+            .Waiting => centered(mut v, "title", "Loading projects", p.muted, .Heading),
+            .OpenDraft(_) => centered(mut v, "title", "Opening your draft", p.text, .Heading),
+            .Empty => {
+                identity(mut v, p)
+                centered(mut v, "title", "Choose a folder for your first project.", p.muted, .Body)
+                raktar_ui_base.button(mut v, "add", "Add project", p, send(.Add), primary)
+            },
+            .DraftFailure { reason, .. } => {
+                centered(mut v, "title", "Your project is still here", p.text, .Title)
+                centered(mut v, "detail", reason, p.danger, .Body)
+                raktar_ui_base.button(mut v, "retry", "Retry", p, send(.RetryDraft), primary)
+            },
+        }
+    }
+}
+
+priv fn missing_page<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette, send: |move LandingEvent| -> Msg) {
+    let bounds = canvas(mut v, p)
+    v.col("unknown", bounds) { mut v =>
+        centered(mut v, "title", "Page not found", p.text, .Title)
+        let primary = raktar_ui_base.Button { kind: .Primary }
+        raktar_ui_base.button(mut v, "return", "Return home", p, send(.ReturnHome), primary)
+    }
+}
+
+pub fn landing<Msg>(mut v: ui.View<Msg>, key: str, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    if page.history.current() is .Thread { .. } | .Draft(_) { return }
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.canvas)) })
+    v.stack(key, ui.Box { style, h: .Fill }) { mut v =>
+        let active = page.modals.active(v.scope_id().child("project"))
+        raktar_ui_base.modal_background(mut v, "main", active, |mut v| {
+            if page.history.current() is .Unknown(_) { missing_page(mut v, p, send) }
+            else {
+                let state = page.gate()
+                match state {
+                    .App => home_page(mut v, page.home, p, send),
+                    .Welcome => welcome(mut v, page, p, send, scroll),
+                    .Pending => boot(mut v, "pending", p),
+                    _ => recovery(mut v, state, p, send),
+                }
+            }
+        })
+        if active { project_dialog(mut v, page, p, send, scroll) }
+    }
+}

@@ -1,0 +1,278 @@
+namespace raktar_ui_welcome
+
+pub struct ProjectDialog {
+    pub step: raktar_view.AddProjectStep = raktar_view.AddProjectStep { choices: [], open: false },
+    pub current: Option<raktar_view.ProjectFolder> = .None,
+    pub banner: Banner = Banner {},
+    pub ticket: u64 = 0,
+    pub composing: bool = false,
+    priv spec: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Add project", accept: "Add" },
+    priv pending: Option<raktar_view.ProjectKey> = .None,
+    priv missing: bool = false,
+    priv scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+}
+
+priv fn busy(form: ProjectDialog) -> bool {
+    form.pending is .Some(_) || form.step.dialog_open
+}
+
+priv fn ProjectDialog.reset_path(mut form: ProjectDialog) {
+    let field = raktar_ui_base.DialogField { key: "path", label: "Folder path" }
+    field.value.set(form.step.path)
+    form.spec.fields = [move field]
+    form.composing = false
+    form.missing = false
+    form.banner = Banner {}
+}
+
+pub fn ProjectDialog.folder_missing(mut form: ProjectDialog, environment_id: str, path: str, missing: bool) {
+    if form.step.open && form.step.selected == .Some(environment_id.clone()) && form.step.path == path {
+        form.missing = missing
+    }
+}
+
+priv fn selected_index(page: Landing) -> Option<u64> {
+    let .Some(id) = page.project.step.selected else { return .None }
+    for i in 0..page.catalogs.len() {
+        if page.catalogs[i].environment.environment_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn project_field(page: Landing) -> raktar_view.ProjectField {
+    let form = page.project
+    let .Some(i) = selected_index(page) else {
+        return raktar_view.ProjectField {
+            show: false, enabled: false, needs_project: false, scope_denied: false,
+            folder_dialog: false, create_note: false,
+        }
+    }
+    raktar_view.add_project_field(page.catalogs[i].environment, form.step.path, form.current, form.missing)
+}
+
+priv fn sync_guard(mut page: Landing) {
+    let valid = project_field(page).enabled
+    let busy = busy(page.project)
+    let composing = page.project.composing
+    page.project.spec.valid = valid
+    page.project.spec.guard = if busy { .Busy } else if composing { .Composing } else { .Ready }
+    for field in mut page.project.spec.fields {
+        field.state.disabled = busy
+        field.state.composing = composing
+    }
+}
+
+priv fn choice_list(panel: ui.Id) -> ui.Id { panel.child("choices").child("viewport").child("content") }
+
+priv fn first_choice(form: ProjectDialog, root: ui.Id) -> ui.Id {
+    let panel = raktar_ui_base.dialog_panel(root)
+    if form.step.open_environments() { return panel.child("environments") }
+    choice_list(panel).child(form.step.choices[0].environment_id)
+}
+
+priv fn Landing.initial_project_focus(mut page: Landing, root: ui.Id) -> ui.Id {
+    sync_guard(mut page)
+    let initial = page.project.spec.initial_focus(root)
+    if page.project.step.selected is .Some(_) { return initial }
+    page.project.spec.focus = .Idle
+    first_choice(page.project, root)
+}
+
+priv fn machines(page: Landing) -> Vec<raktar_view.Environment> {
+    let rows: Vec<raktar_view.Environment> = []
+    for catalog in page.catalogs { rows.push(catalog.environment.clone()) }
+    rows
+}
+
+priv fn refresh_choices(mut page: Landing) {
+    if !page.project.step.open || page.project.step.selected is .Some(_) { return }
+    page.project.step = page.project.step.retain_connected(machines(page))
+}
+
+pub fn Landing.open_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id, opener: ui.Id) {
+    let dialog = root.child("project")
+    if page.project.step.open { return }
+    let step = raktar_view.AddProjectStep.new(machines(page))
+    let sequence = page.project.ticket
+    let current = page.project.current.clone()
+    page.project = ProjectDialog { step, ticket: sequence, current }
+    if page.project.step.selected is .Some(_) { page.project.reset_path() }
+    let initial = page.initial_project_focus(dialog)
+    if !page.modals.open(mut cmds, dialog, opener, initial) {
+        page.project.step.open = false
+        return
+    }
+    page.requested = initial
+}
+
+priv fn Landing.close_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id) {
+    if !page.modals.close(mut cmds, root) { return }
+    page.project.step.open = false
+    page.project.step.dialog_open = false
+    page.project.pending = .None
+    page.project.banner = Banner {}
+    page.requested = ui.Id.none()
+    page.revealing = ui.Id.none()
+}
+
+priv fn Landing.back<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id) {
+    let previous = page.project.step.back()
+    if !previous.open {
+        page.close_project(mut cmds, root)
+        return
+    }
+    page.project.step = move previous
+    refresh_choices(mut page)
+    page.project.spec.fields = []
+    page.project.banner = Banner {}
+    page.requested = page.initial_project_focus(root)
+}
+
+priv fn ProjectDialog.refuse(mut form: ProjectDialog, reason: str) {
+    form.pending = .None
+    form.banner = explanation("refusal", "No project was added. $reason", reason)
+}
+
+priv fn refusal_reason(reason: raktar_view.ProjectRefusal) -> str {
+    match reason {
+        .WrongPlatform => "Choose a folder for this platform.",
+        .TrailingSpace => "The folder name ends in a space.",
+        .InvalidPath => "Enter a valid folder path.",
+        .NoProject => "A relative path needs an open project.",
+        .Offline => "Reconnect the environment.",
+        .NoScope => "This connection cannot add projects.",
+    }
+}
+
+priv fn Landing.create_project(mut page: Landing, key: raktar_view.ProjectKey,
+    path: str, title: str, create_folder: bool) -> Option<raktar_view.ViewIntent> {
+    let index = selected_index(page)?
+    if key.project_id.is_empty() {
+        page.project.refuse("The project identifier is missing.")
+        return .None
+    }
+    let command = raktar_view.ServerCommand {
+        environment_id: key.environment_id.clone(), body: .CreateProject {
+            project_id: key.project_id.clone(), title: title.clone(), workspace_root: path.clone(), create_folder,
+        },
+    }
+    let intent = command.intent(page.catalogs[index].environment)?
+    page.project.pending = .Some(key.clone())
+    page.project.banner = Banner {}
+    .Some(move intent)
+}
+
+priv fn Landing.project_draft<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    key: raktar_view.ProjectKey) -> Option<raktar_view.ViewIntent> {
+    page.close_project(mut cmds, root)
+    if page.history.current() != .Home { return .None }
+    page.home = .OpenDraft(key.clone())
+    page.next_intent()
+}
+
+priv fn Landing.apply_project<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    action: raktar_view.ProjectAction, id: str) -> Option<raktar_view.ViewIntent> {
+    match action {
+        .Refused(reason) => {
+            page.project.refuse(refusal_reason(reason))
+            .None
+        },
+        .Create { environment_id, path, title, create_folder } => {
+            let key = raktar_view.ProjectKey { environment_id: environment_id.clone(), project_id: id.clone() }
+            page.create_project(key, path, title, create_folder)
+        },
+        .OpenThread(key) => {
+            page.close_project(mut cmds, root)
+            .Some(.Navigate { route: key.route(), change: .Push })
+        },
+        .OpenDraft(key) => page.project_draft(mut cmds, root, key),
+    }
+}
+
+priv fn Landing.browse_folder(mut page: Landing) -> Option<raktar_view.ViewIntent> {
+    let i = selected_index(page)?
+    if busy(page.project) || page.project.composing || !page.catalogs[i].environment.local ||
+        page.catalogs[i].environment.connection != .Connected { return .None }
+    let result = page.project.step.browse()
+    let intent = result.intent?
+    page.project.ticket = page.project.ticket.wrapping_add(1)
+    page.project.step = result.step.clone()
+    .Some(intent.clone())
+}
+
+priv fn Landing.folder_reply<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    ticket: u64, result: FolderResult, project_id: str) -> Option<raktar_view.ViewIntent> {
+    if page.project.ticket != ticket || !page.project.step.dialog_open { return .None }
+    let .Some(i) = selected_index(page) else {
+        page.project.step.dialog_open = false
+        page.project.refuse(refusal_reason(.Offline))
+        return .None
+    }
+    let value: Option<str> = if result is .Chosen(path) { .Some(path.clone()) } else { .None }
+    let choice = page.project.step.chosen(value, page.catalogs[i], page.project.current)
+    page.project.step = choice.step.clone()
+    if result is .Failed(reason) { page.project.refuse(reason) }
+    let action = choice.action?
+    page.apply_project(mut cmds, root, action, project_id)
+}
+
+priv fn Landing.dialog_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    move event: raktar_ui_base.DialogEvent, project_id: str) -> Option<raktar_view.ViewIntent> {
+    sync_guard(mut page)
+    let outcome = page.project.spec.handle(mut cmds, root, move event)
+    if outcome is .Dismiss {
+        page.back(mut cmds, root)
+        return .None
+    }
+    let index = selected_index(page)?
+    let path = page.project.spec.fields[0].value.value.clone()
+    if path != page.project.step.path {
+        page.project.step.path = path.clone()
+        page.project.missing = false
+        page.project.banner = Banner {}
+    }
+    if outcome != .Accept || !project_field(page).enabled { return .None }
+    let action = raktar_view.add_project(page.catalogs[index], path, page.project.current, false)
+    page.apply_project(mut cmds, root, action, project_id)
+}
+
+priv fn project_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, parent: ui.Id,
+    move event: LandingEvent, id: str) -> Option<raktar_view.ViewIntent> {
+    let root = parent.child("project")
+    match move event {
+        .Dialog(input) => return page.dialog_event(mut cmds, root, move input, id),
+        .SubmitPath => {
+            let field = raktar_ui_base.dialog_panel(root).child("fields").child("path").child("field")
+            return page.dialog_event(mut cmds, root, .SubmitField(field), id)
+        },
+        .Browse => return page.browse_folder(),
+        .Folder { ticket, result } => return page.folder_reply(mut cmds, root, ticket, result, id),
+        .Choose(target) => {
+            if page.project.step.selected is .Some(_) { return .None }
+            refresh_choices(mut page)
+            page.project.step = page.project.step.choose(target)
+            if page.project.step.selected is .Some(_) {
+                page.project.reset_path()
+                page.requested = page.initial_project_focus(root)
+            }
+        },
+        .Environments if page.project.step.open_environments() => {
+            page.close_project(mut cmds, root)
+            return .Some(.OpenSettings { page: .Environments })
+        },
+        .Notice(input) => {
+            let queue = page.project.banner.queue
+            let intent = page.project.banner.selection.handle(queue, move input)?
+            if intent is .CloseNotice(_) { page.project.banner = Banner {} }
+            else { return .Some(move intent) }
+        },
+        .Created(key) if page.project.pending == .Some(key.clone()) => {
+            return page.project_draft(mut cmds, root, key)
+        },
+        .Rejected { project, reason } if page.project.pending == .Some(project.clone()) => {
+            page.project.refuse(reason)
+        },
+        _ => {},
+    }
+    .None
+}

@@ -1,0 +1,207 @@
+namespace raktar_ui_welcome
+
+priv fn missing_agent() -> AgentStatus {
+    let agent = raktar_view.ProviderOption {
+        provider_id: "acp", name: "Local assistant", status: .Error,
+        message: "The executable is missing.", sign_in: .Unknown,
+    }
+    AgentStatus { record: .Some(agent), found: false, checked_at: .Some(10) }
+}
+
+priv fn ready_agent() -> AgentStatus {
+    let agent = raktar_view.ProviderOption {
+        provider_id: "acp", name: "Local assistant", status: .Ready,
+        message: "The ready check passed.", sign_in: .Authenticated,
+    }
+    AgentStatus { record: .Some(agent), version: .Some("1.2.3"), found: true }
+}
+
+priv fn provider() -> ui.Id { column().child("provider") }
+
+test "the gate waits for local settings and prevents a second retry until the read ends" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.input.settings = .Pending
+    redraw(mut scene, mut app)
+    assert scene.rect_of(home()) is .None && scene.rect_of(gate()) is .None
+    app.page.input.settings = .Failed
+    redraw(mut scene, mut app)
+    let retry = main_area().child("recovery").child("retry")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == retry
+    press(mut scene, mut app, .Enter)
+    assert app.page.input.settings is .Retrying
+    assert scene.a11y.speak(retry).contains("dimmed")
+    deliver(mut scene, mut app, .Activate { id: retry })
+    assert app.sent == [raktar_view.ViewIntent.ReloadSettings]
+    app.page.input.settings = .Loaded(50)
+    redraw(mut scene, mut app)
+    assert scene.rect_of(gate()) is .Some(_)
+}
+
+test "reload clears stale startup evidence after four seconds" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.input.local_live = false
+    app.page.input.now = 3_999
+    redraw(mut scene, mut app)
+    let retry = main_area().child("recovery").child("retry")
+    assert scene.rect_of(retry) is .None
+    app.page.input.now = 4_000
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(retry).contains("Reload")
+    click(mut scene, mut app, retry)
+    assert app.sent == [raktar_view.ViewIntent.ReloadStartup]
+    assert app.page.input.startup is .None && app.page.input.settings is .Pending
+    assert scene.rect_of(retry) is .None
+}
+
+test "the checking note keeps start disabled and allows setup without an agent" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(provider().child("status")).contains("Checking")
+    let start = column().child("start")
+    assert scene.a11y.speak(start).contains("dimmed")
+    deliver(mut scene, mut app, .Activate { id: start })
+    assert app.sent.is_empty() && !app.page.input.done
+    click(mut scene, mut app, column().child("without"))
+    assert scene.rect_of(home().child("add")) is .Some(_)
+    assert app.sent.is_empty() && app.page.input.done
+}
+
+priv fn provider_layout(w: f32, h: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, w, h)
+    defer scene.close()
+    let app = fixture()
+    app.palette = p
+    app.page.provider = missing_agent()
+    app.page.input.now = 15_010
+    redraw(mut scene, mut app)
+    let bar = on_screen(scene, gate().child("bar"), w, h)
+    let title = on_screen(scene, column().child("title"), w, h)
+    let status = on_screen(scene, provider().child("status"), w, h)
+    assert bar.bottom() <= title.y && title.bottom() <= status.y
+    assert scene.a11y.speak(provider().child("name")).contains("Local assistant")
+    assert scene.a11y.speak(provider().child("status")).contains("Missing")
+    assert scene.a11y.speak(provider().child("message")).contains("executable")
+    assert scene.a11y.speak(provider().child("checked")).contains("15 s")
+    let configure = provider().child("configure")
+    let refresh = provider().child("refresh")
+    for target in [refresh, configure, column().child("without")] {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == target
+        let bounds = on_screen(scene, target, w, h)
+        assert bounds.y >= bar.bottom()
+        if target == configure { press(mut scene, mut app, .Space) }
+    }
+    assert app.sent == [raktar_view.ViewIntent.OpenSettings { page: .Providers, target: .Some(.One("local")) }]
+    app.page.provider = ready_agent()
+    redraw(mut scene, mut app)
+    assert scene.rect_of(configure) is .None && scene.rect_of(column().child("without")) is .None
+    assert scene.a11y.speak(provider().child("status")).contains("Ready")
+    assert scene.a11y.speak(provider().child("version")).contains("1.2.3")
+    assert scene.a11y.speak(provider().child("sign-in")).contains("Signed in")
+    assert scene.focused() == column().child("start")
+    press(mut scene, mut app, .Enter)
+    assert scene.rect_of(home().child("add")) is .Some(_)
+}
+
+test "a provider update restores focus to start at both sizes and in both themes" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        provider_layout(400.0, 360.0, p)
+        provider_layout(1100.0, 780.0, p)
+    }
+}
+
+test "a long provider message scrolls with the column while the title bar stays fixed" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    let message = ""
+    for _ in 0..40 { message.push("The executable is missing. ") }
+    app.page.provider = AgentStatus { found: true, record: .Some(raktar_view.ProviderOption {
+        provider_id: "acp", name: "", status: .Warning, sign_in: .Unauthenticated, message,
+    }) }
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(provider().child("name")).contains("Local agent")
+    assert scene.a11y.speak(provider().child("sign-in")).contains("Sign in")
+    let area = gate().child("body")
+    let bar = scene.rect_of(gate().child("bar"))
+    let thumb = area.child("track").child("thumb")
+    assert scene.control(thumb) is .Some(_)
+    deliver(mut scene, mut app, .Focus { id: thumb })
+    press(mut scene, mut app, .End)
+    let offset = scene.scroll_of(area.child("viewport"))
+    assert offset > 0.0 && bar == scene.rect_of(gate().child("bar"))
+    let start = on_screen(scene, column().child("start"), 400.0, 360.0)
+    let skip = on_screen(scene, column().child("without"), 400.0, 360.0)
+    assert skip.bottom() <= start.y
+    press(mut scene, mut app, .Home)
+    assert scene.scroll_of(area.child("viewport")) == 0.0
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == provider().child("refresh")
+    assert scene.scroll_of(area.child("viewport")) > 0.0
+}
+
+test "refresh dispatches once to the local agent and rechecks connection and scope" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.provider = missing_agent()
+    redraw(mut scene, mut app)
+    let refresh = provider().child("refresh")
+    click(mut scene, mut app, refresh)
+    let check = raktar_view.ServerCommand {
+        environment_id: "local", body: .RequestProviderCheck { provider_id: .Some("acp") },
+    }
+    assert app.sent == [raktar_view.ViewIntent.Dispatch(check)]
+    assert scene.a11y.speak(refresh).contains("dimmed")
+    deliver(mut scene, mut app, .Activate { id: refresh })
+    app.page.provider = ready_agent()
+    app.page.catalogs[0].environment.scopes = .None
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Activate { id: refresh })
+    app.page.catalogs[0].environment = machine("local")
+    app.page.catalogs[0].environment.connection = .Reconnecting
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Activate { id: refresh })
+    assert app.sent.len() == 1
+}
+
+test "a disabled agent has no configuration shortcut and no primary start" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.provider.record = .Some(raktar_view.ProviderOption { provider_id: "acp", name: "", status: .Disabled })
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(provider().child("status")).contains("Disabled")
+    assert scene.rect_of(provider().child("configure")) is .None
+    assert scene.a11y.speak(column().child("start")).contains("dimmed")
+}
+
+test "a failed device save leaves the gate open for a retry" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.remember = true
+    app.page.provider = ready_agent()
+    redraw(mut scene, mut app)
+    let id = column().child("start")
+    click(mut scene, mut app, id)
+    deliver(mut scene, mut app, .Activate { id })
+    assert app.sent == [raktar_view.ViewIntent.Persist(.FinishWelcome)]
+    assert !app.page.input.done
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(column().child("failure")).contains("try again")
+    click(mut scene, mut app, id)
+    assert app.sent.len() == 2
+    app.page.welcome_saved(true)
+    redraw(mut scene, mut app)
+    assert app.page.input.done && scene.rect_of(gate()) is .None
+    assert scene.rect_of(home().child("add")) is .Some(_)
+}

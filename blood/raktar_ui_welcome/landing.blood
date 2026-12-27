@@ -1,0 +1,173 @@
+namespace raktar_ui_welcome
+
+pub enum FolderResult { Cancelled, Chosen(str), Failed(str) }
+
+pub enum LandingEvent {
+    ReturnHome,
+    RetryDraft,
+    Recover,
+    Configure,
+    Refresh,
+    Start,
+    WithoutAgent,
+    Add,
+    Choose(str),
+    Environments,
+    Browse,
+    SubmitPath,
+    Dialog(raktar_ui_base.DialogEvent),
+    Notice(raktar_ui_base.NoticeEvent),
+    Folder { ticket: u64, result: FolderResult },
+    Created(raktar_view.ProjectKey),
+    Rejected { project: raktar_view.ProjectKey, reason: str },
+    Scroll(raktar_ui_base.ScrollRequest),
+    Page(raktar_ui_base.ScrollStep),
+    Tab { reverse: bool },
+    Ignore,
+}
+
+pub struct Landing {
+    pub input: raktar_view.WelcomeInput,
+    pub catalogs: Vec<raktar_view.Catalog>,
+    pub history: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
+    pub drafts: Vec<raktar_view.Draft> = [],
+    pub home: raktar_view.HomeView = .Waiting,
+    pub provider: AgentStatus = AgentStatus {},
+    pub remember: bool = false,
+    pub modals: raktar_ui_base.ModalStack = raktar_ui_base.ModalStack.new(),
+    pub project: ProjectDialog = ProjectDialog {},
+    priv opening: Option<raktar_view.ProjectKey> = .None,
+    priv saving: Option<raktar_view.WelcomeExit> = .None,
+    priv failed_save: bool = false,
+    priv scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv request: Option<raktar_ui_base.ScrollRequest> = .None,
+    priv stops: Vec<ui.Id> = [],
+    priv focused: ui.Id = ui.Id.none(),
+    priv requested: ui.Id = ui.Id.none(),
+    priv revealing: ui.Id = ui.Id.none(),
+}
+
+pub fn Landing.new(input: raktar_view.WelcomeInput, catalogs: Vec<raktar_view.Catalog>, elapsed_ms: i64) -> Landing {
+    Landing { input: input.clone(), catalogs: catalogs.clone(), home: raktar_view.home_view(catalogs, elapsed_ms) }
+}
+
+pub fn Landing.gate(page: Landing) -> raktar_view.WelcomeGate {
+    if page.history.current() != .Home { return .App }
+    raktar_view.welcome_gate(page.input, page.catalogs)
+}
+
+pub fn Landing.refresh_home(mut page: Landing, elapsed_ms: i64) {
+    refresh_choices(mut page)
+    let next = raktar_view.home_view(page.catalogs, elapsed_ms)
+    // The create acknowledgement can arrive before its first catalog row.
+    if page.history.current() == .Home && page.opening is .Some(_) && next is .Empty | .Waiting { return }
+    if next is .OpenDraft(key) {
+        if page.home is .DraftFailure { project, .. } && project == key { return }
+        if page.opening != .Some(key.clone()) { page.opening = .None }
+    } else { page.opening = .None }
+    page.home = move next
+}
+
+// Poll after a route or data change. Drawing never dispatches work.
+pub fn Landing.next_intent(mut page: Landing) -> Option<raktar_view.ViewIntent> {
+    if page.history.current() != .Home {
+        page.opening = .None
+        return .None
+    }
+    if page.gate() != .App || page.project.step.open { return .None }
+    if page.remember && page.saving is .None && raktar_view.should_mark_welcome(page.input, page.catalogs) {
+        page.saving = .Some(.Skip)
+        return .Some(.Persist(.FinishWelcome))
+    }
+    let .OpenDraft(project) = page.home else { return .None }
+    if page.opening == .Some(project.clone()) { return .None }
+    let intent = page.home.intent(page.history, page.drafts)?
+    page.opening = .Some(project.clone())
+    .Some(move intent)
+}
+
+pub fn Landing.draft_failed(mut page: Landing, key: raktar_view.ProjectKey, reason: str) {
+    if page.opening != .Some(key.clone()) { return }
+    page.opening = .None
+    if page.history.current() == .Home && page.home == .OpenDraft(key.clone()) {
+        page.home = .DraftFailure { project: key.clone(), reason: reason.clone() }
+    }
+}
+
+pub fn Landing.welcome_saved(mut page: Landing, saved: bool) {
+    let .Some(exit) = page.saving else { return }
+    page.saving = .None
+    page.failed_save = raktar_view.finish_welcome(exit, saved) is .RetryStart
+    if !page.failed_save { page.input.done = true }
+}
+
+priv fn start(mut page: Landing, without: bool) -> Option<raktar_view.ViewIntent> {
+    let actions = agent_actions(page.provider)
+    if page.saving is .Some(_) || (if without { !actions.without_agent } else { !actions.primary }) {
+        return .None
+    }
+    page.failed_save = false
+    if !page.remember {
+        page.input.done = true
+        return .None
+    }
+    page.saving = .Some(.Start)
+    .Some(.Persist(.FinishWelcome))
+}
+
+priv fn gate_action(mut page: Landing, event: LandingEvent) -> Option<raktar_view.ViewIntent> {
+    if event is .Recover {
+        let result = page.input.recover(page.catalogs)
+        page.input = result.input.clone()
+        return result.intent.clone()
+    }
+    if page.gate() != .Welcome { return .None }
+    match event {
+        .Start => start(mut page, false),
+        .WithoutAgent => start(mut page, true),
+        .Configure => {
+            if !agent_actions(page.provider).open_providers { return .None }
+            let local = local_index(page)?
+            let id = page.catalogs[local].environment.environment_id
+            .Some(.OpenSettings { page: .Providers, target: .Some(.One(id.clone())) })
+        },
+        .Refresh => refresh_agent(mut page),
+        _ => .None,
+    }
+}
+
+pub fn Landing.handle<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
+    move event: LandingEvent, project_id: str) -> Option<raktar_view.ViewIntent> {
+    if event is .Ignore { return .None }
+    if event is .Scroll(request) {
+        page.request = .Some(request)
+        return .None
+    }
+    if event is .Page(step) {
+        let dialog = root.child("project")
+        let area = if page.modals.active(dialog) { raktar_ui_base.dialog_panel(dialog).child("choices") }
+            else { setup_body(root) }
+        page.request = .Some(raktar_ui_base.ScrollRequest { area, step })
+        return .None
+    }
+    if event is .Tab(reverse) {
+        cycle(mut page, reverse)
+        return .None
+    }
+    if page.modals.active(root.child("project")) {
+        return project_event(mut page, mut cmds, root, move event, project_id)
+    }
+    let route = page.history.current()
+    if route is .Unknown(_) && event is .ReturnHome { return .Some(raktar_view.return_home()) }
+    if route != .Home { return .None }
+    if page.gate() != .App { return gate_action(mut page, event) }
+    if event is .Add && page.home is .Empty {
+        let opener = root.child("main").child("home").child("add")
+        page.open_project(mut cmds, root, opener)
+    }
+    if event is .RetryDraft && page.home is .DraftFailure { project, .. } {
+        page.home = .OpenDraft(project.clone())
+        return page.next_intent()
+    }
+    .None
+}

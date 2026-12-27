@@ -1,0 +1,143 @@
+namespace raktar_ui_welcome
+
+priv fn setup_body(root: ui.Id) -> ui.Id {
+    root.child("main").child("welcome").child("body")
+}
+
+priv fn thumb(area: ui.Id) -> ui.Id { area.child("track").child("thumb") }
+
+priv fn Landing.setup_stops(page: Landing, area: ui.Id) -> Vec<ui.Id> {
+    let column = area.child("viewport").child("content").child("column")
+    let card = column.child("provider")
+    let actions = agent_actions(page.provider)
+    let ids: Vec<ui.Id> = []
+    if can_refresh(page) { ids.push(card.child("refresh")) }
+    if actions.open_providers && local_index(page) is .Some(_) { ids.push(card.child("configure")) }
+    if page.saving is .None {
+        if actions.without_agent { ids.push(column.child("without")) }
+        if actions.primary { ids.push(column.child("start")) }
+    }
+    if page.scroll.thumb() is .Some(_) { ids.push(thumb(area)) }
+    ids
+}
+
+priv fn ProjectDialog.stops<Msg>(form: ProjectDialog, scene: ui.Scene<Msg>, panel: ui.Id) -> Vec<ui.Id> {
+    let ids: Vec<ui.Id> = []
+    if busy(form) { return ids }
+    let buttons = panel.child("buttons")
+    if form.step.selected is .Some(_) {
+        let row = panel.child("fields")
+        let card = panel.child("refusal")
+        let text = card.child("message")
+        let actions = card.child("actions")
+        let controls = [row.child("path").child("field"), row.child("add"),
+            raktar_ui_base.area_field(text), thumb(text.child("editor")),
+            actions.child("copy"), actions.child("dismiss"), buttons.child("browse")]
+        for id in controls {
+            if scene.control(id) is .Some(_) { ids.push(id) }
+        }
+    } else if form.step.open_environments() {
+        ids.push(panel.child("environments"))
+        return ids
+    } else {
+        // Native Tab skips clipped rows. Include them so the next pass can reveal the target.
+        for machine in form.step.choices { ids.push(choice_list(panel).child(machine.environment_id)) }
+        if form.scroll.thumb() is .Some(_) { ids.push(thumb(panel.child("choices"))) }
+    }
+    if !form.composing { ids.push(buttons.child("cancel")) }
+    ids
+}
+
+priv fn cycle(mut page: Landing, reverse: bool) {
+    let count = page.stops.len()
+    if count == 0 { return }
+    for i in 0..count {
+        if page.stops[i] != page.focused { continue }
+        let next = if reverse { (i + count - 1) % count } else { (i + 1) % count }
+        page.requested = page.stops[next]
+        return
+    }
+    page.requested = if reverse { page.stops[count - 1] } else { page.stops[0] }
+}
+
+pub fn Landing.scroll_input<Msg>(mut page: Landing, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    if page.request is .Some(request) {
+        page.request = .None
+        return request.input(scene)
+    }
+    page.project.banner.selection.scroll_input(scene)
+}
+
+pub fn Landing.sync_scroll<Msg>(mut page: Landing, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let dialog = root.child("project")
+    if page.modals.active(dialog) {
+        sync_guard(mut page)
+        let panel = raktar_ui_base.dialog_panel(dialog)
+        let changed = page.project.spec.sync_scroll(mut scene, dialog)
+        let banner = page.project.banner.sync_scroll(mut scene, panel)
+        let metrics = raktar_ui_base.measure_scroll(scene, panel.child("choices"))
+        if metrics == page.project.scroll { return changed || banner }
+        page.project.scroll = metrics
+    } else {
+        let metrics = raktar_ui_base.measure_scroll(scene, setup_body(root))
+        if metrics == page.scroll { return false }
+        page.scroll = metrics
+    }
+    scene.invalidate()
+    true
+}
+
+priv fn Landing.restore(page: Landing, stops: Vec<ui.Id>, initial: ui.Id) -> ui.Id {
+    for i in 1..page.stops.len() {
+        if page.stops[i] == page.focused && stops.contains(page.stops[i - 1]) { return page.stops[i - 1] }
+    }
+    initial
+}
+
+pub fn Landing.focus_input<Msg>(mut page: Landing, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let dialog = root.child("project")
+    let modal = page.modals.active(dialog)
+    let focused = scene.focused()
+    let area = setup_body(root)
+    let stops: Vec<ui.Id> = []
+    let fallback: Option<ui.Input> = .None
+    if modal {
+        let panel = raktar_ui_base.dialog_panel(dialog)
+        area = panel.child("choices")
+        stops = page.project.stops(scene, panel)
+        fallback = page.project.spec.focus_input(scene, dialog)
+        if busy(page.project) {
+            page.requested = page.focused
+            return .None
+        }
+    } else if page.gate() == .Welcome {
+        stops = page.setup_stops(area)
+    }
+    if !stops.contains(page.requested) {
+        page.requested = ui.Id.none()
+        if !stops.is_empty() && !stops.contains(focused) {
+            if modal {
+                page.requested = page.restore(stops, stops[0])
+                if page.project.step.selected is .Some(_) && fallback is .Some(.Focus(id)) && stops.contains(id) {
+                    page.requested = id
+                }
+            } else if !page.focused.is_none() && !stops.contains(page.focused) {
+                let start = area.child("viewport").child("content").child("column").child("start")
+                page.requested = if stops.contains(start) { start } else { page.restore(stops, stops[0]) }
+            }
+        }
+    }
+    page.stops = move stops
+    page.focused = focused
+    let id = page.requested
+    if id.is_none() { return .None }
+    if id != thumb(area) && id != page.revealing {
+        if raktar_ui_base.reveal_input(scene, area.child("viewport"), id) is .Some(wheel) {
+            page.revealing = id
+            return .Some(move wheel)
+        }
+    }
+    page.revealing = ui.Id.none()
+    page.requested = ui.Id.none()
+    if id == focused || scene.control(id) is .None { .None } else { .Some(.Focus { id }) }
+}

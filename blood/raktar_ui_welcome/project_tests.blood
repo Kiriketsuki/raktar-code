@@ -1,0 +1,270 @@
+namespace raktar_ui_welcome
+
+priv fn create_intent(environment: str, path: str, title: str, create: bool) -> raktar_view.ViewIntent {
+    let command = raktar_view.ServerCommand {
+        environment_id: environment.clone(), body: .CreateProject {
+            project_id: "next", workspace_root: path.clone(), title: title.clone(), create_folder: create,
+        },
+    }
+    .Dispatch(command)
+}
+
+priv fn form_layout(width: f32, height: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, width, height)
+    defer scene.close()
+    let app = fixture(true)
+    app.palette = p
+    open_form(mut scene, mut app)
+    assert app.page.project.step.path == "~"
+    assert scene.focused() == path_field()
+    let field = on_screen(scene, path_field(), width, height)
+    let add = on_screen(scene, submit(), width, height)
+    assert field.right() <= add.x && field.y == add.y
+    let buttons = [submit(), browse(), cancel(), path_field()]
+    for id in buttons {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == id && scene.focus_visible()
+        let _ = on_screen(scene, id, width, height)
+    }
+    for id in [cancel(), browse(), submit(), path_field()] {
+        press(mut scene, mut app, .Tab, true)
+        assert scene.focused() == id
+    }
+    deliver(mut scene, mut app, .Activate { id: home().child("add") })
+    assert app.sent.is_empty() && scene.focused() == path_field()
+    press(mut scene, mut app, .Escape)
+    assert !app.page.modals.active(dialog_id()) && scene.focused() == home().child("add")
+    press(mut scene, mut app, .Space)
+    click(mut scene, mut app, cancel())
+    assert !app.page.modals.active(dialog_id()) && app.sent.is_empty()
+}
+
+test "the add dialog traps focus around the field and its actions and restores the opener" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        form_layout(400.0, 360.0, p)
+        form_layout(1100.0, 780.0, p)
+    }
+}
+
+test "an outside click closes the add dialog without sending the path" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/work/dock")
+    deliver(mut scene, mut app, .Down { x: 3.0, y: 3.0 })
+    deliver(mut scene, mut app, .Up { x: 3.0, y: 3.0 })
+    assert !app.page.modals.active(dialog_id()) && app.sent.is_empty()
+    assert scene.focused() == home().child("add")
+    press(mut scene, mut app, .Enter)
+    assert app.page.project.step.path == "~"
+}
+
+test "a text that is not a path hides add and a relative path explains the missing project" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    for text in ["", "dock", " C:\\dock ", ".."] {
+        replace_path(mut scene, mut app, text)
+        assert scene.rect_of(submit()) is .None
+        press(mut scene, mut app, .Enter)
+        assert app.sent.is_empty()
+    }
+    let note = panel().child("hint")
+    assert scene.a11y.speak(note).contains("open project")
+    replace_path(mut scene, mut app, "./dock")
+    assert scene.a11y.speak(submit()).contains("dimmed")
+    assert scene.a11y.speak(note).contains("open project")
+    press(mut scene, mut app, .Enter)
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty() && scene.focused() == browse()
+}
+
+test "only an enabled local path shows the create folder note" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/new")
+    app.page.project.folder_missing("local", "/new", true)
+    redraw(mut scene, mut app)
+    let note = panel().child("hint")
+    assert scene.a11y.speak(note).contains("create")
+    assert scene.a11y.speak(submit()).contains("Create")
+    replace_path(mut scene, mut app, "/existing")
+    app.page.project.folder_missing("local", "/new", true)
+    redraw(mut scene, mut app)
+    assert !scene.a11y.speak(submit()).contains("Create")
+    assert !scene.a11y.speak(note).contains("create")
+    app.page.catalogs[0].environment.scopes = .None
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(submit()).contains("dimmed")
+    assert scene.a11y.speak(note).contains("cannot add")
+    press(mut scene, mut app, .Enter)
+    app.page.catalogs[0].environment = machine("local")
+    app.page.catalogs[0].environment.connection = .Reconnecting
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert scene.a11y.speak(submit()).contains("dimmed") && app.sent.is_empty()
+}
+
+test "enter and add use the same command and a busy form cannot send it twice" {
+    for keyboard in [true, false] {
+        let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = fixture(true)
+        open_form(mut scene, mut app)
+        replace_path(mut scene, mut app, " /work/dock/ ")
+        if keyboard { press(mut scene, mut app, .Enter) }
+        else { click(mut scene, mut app, submit()) }
+        assert app.sent == [create_intent("local", "/work/dock", "dock", true)]
+        press(mut scene, mut app, .Enter)
+        press(mut scene, mut app, .Escape)
+        deliver(mut scene, mut app, .Activate { id: submit() })
+        assert app.sent.len() == 1 && app.page.modals.active(dialog_id())
+        let wrong = raktar_view.ProjectKey { environment_id: "far", project_id: "next" }
+        reply(mut scene, mut app, .Created(wrong))
+        assert app.sent.len() == 1 && app.page.modals.active(dialog_id())
+        let key = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+        reply(mut scene, mut app, .Created(key.clone()))
+        assert app.sent[1] == .NewDraft { project: key.clone(), change: .Replace }
+        assert !app.page.modals.active(dialog_id())
+        reply(mut scene, mut app, .Created(key))
+        assert app.sent.len() == 2
+    }
+}
+
+test "composition and modified enter never submit or close the form" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    app.page.project.composing = true
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    press(mut scene, mut app, .Escape)
+    assert app.page.modals.active(dialog_id()) && app.sent.is_empty()
+    app.page.project.composing = false
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter, true)
+    deliver(mut scene, mut app, .Key { key: .Enter, mods: ui.Mods { opt: true } })
+    assert app.page.modals.active(dialog_id()) && app.sent.is_empty()
+}
+
+test "browse sends one folder request and a chosen folder needs no extra submit" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "~/typed")
+    click(mut scene, mut app, browse())
+    let first = app.page.project.ticket
+    assert app.sent == [raktar_view.ViewIntent.FolderDialog { environment_id: "local", start: .None }]
+    assert scene.a11y.speak(browse()).contains("dimmed")
+    deliver(mut scene, mut app, .Activate { id: browse() })
+    reply(mut scene, mut app, .Folder { ticket: first, result: .Cancelled })
+    assert app.sent.len() == 1 && app.page.project.step.path == "~/typed"
+    click(mut scene, mut app, browse())
+    reply(mut scene, mut app, .Folder { ticket: first, result: .Chosen("/old") })
+    assert app.sent.len() == 2 && app.page.project.step.dialog_open
+    let ticket = app.page.project.ticket
+    reply(mut scene, mut app, .Folder { ticket, result: .Chosen("/chosen/dock") })
+    assert app.sent[2] == create_intent("local", "/chosen/dock", "dock", false)
+    assert app.page.project.step.path == "~/typed"
+}
+
+test "folder dialog errors keep the typed path and let the person submit it" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/work/typed")
+    for result in [FolderResult.Chosen("C:\\dock"), .Chosen("/end "), .Failed("No desktop service.")] {
+        click(mut scene, mut app, browse())
+        let ticket = app.page.project.ticket
+        reply(mut scene, mut app, .Folder { ticket, result: result.clone() })
+        assert app.page.modals.active(dialog_id()) && app.page.project.step.path == "/work/typed"
+        let row = app.page.project.banner.queue.notices[0]
+        assert row.message.contains("No project") && row.copy is .Reason(_)
+    }
+    assert app.sent.len() == 3
+    assert app.page.project.banner.queue.copy_text("refusal") == .Some("No desktop service.")
+    deliver(mut scene, mut app, .Focus { id: path_field() })
+    press(mut scene, mut app, .Enter)
+    assert app.sent[3] == create_intent("local", "/work/typed", "typed", true)
+}
+
+priv fn refusal_layout(w: f32, h: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, w, h)
+    defer scene.close()
+    let app = fixture(true)
+    app.palette = p
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/work/dock")
+    press(mut scene, mut app, .Enter)
+    let reason = ""
+    for _ in 0..50 { reason.push("The folder is read only. ") }
+    let project = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+    reply(mut scene, mut app, .Rejected { project, reason: reason.clone() })
+    let banner = panel().child("refusal")
+    let text = banner.child("message")
+    let copy = banner.child("actions").child("copy")
+    let message = on_screen(scene, text, w, h)
+    let button = on_screen(scene, copy, w, h)
+    let field = on_screen(scene, path_field(), w, h)
+    let actions = on_screen(scene, cancel(), w, h)
+    assert field.bottom() <= message.y && message.bottom() <= button.y && button.bottom() <= actions.y
+    assert scene.focused() == path_field() && app.page.project.step.path == "/work/dock"
+    deliver(mut scene, mut app, .Focus { id: raktar_ui_base.area_field(text) })
+    press(mut scene, mut app, .PageDown)
+    assert scene.scroll_of(text) > 0.0
+    click(mut scene, mut app, copy)
+    assert app.sent[1] == .Copy { target: .Notice("refusal"), text: reason }
+    assert app.page.modals.active(dialog_id())
+    click(mut scene, mut app, banner.child("actions").child("dismiss"))
+    assert scene.rect_of(banner) is .None
+    assert scene.focused() == path_field()
+}
+
+test "server refusals scroll within the space between the field and the action row" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        refusal_layout(400.0, 360.0, p)
+        refusal_layout(1100.0, 780.0, p)
+    }
+}
+
+test "a remote project uses its own platform and escape returns to the environment list" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    let far = catalog("far")
+    far.environment.windows = true
+    app.page.catalogs.push(far)
+    open_form(mut scene, mut app)
+    assert scene.a11y.speak(scene.focused()).contains("Machine local")
+    press(mut scene, mut app, .Tab)
+    assert scene.a11y.speak(scene.focused()).contains("Machine far")
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == path_field() && scene.rect_of(browse()) is .None
+    replace_path(mut scene, mut app, "C:\\dock")
+    assert scene.control(submit()) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert app.page.modals.active(dialog_id()) && scene.rect_of(path_field()) is .None
+    press(mut scene, mut app, .Escape)
+    assert !app.page.modals.active(dialog_id()) && app.sent.is_empty()
+}
+
+test "without a connected environment the add step opens environment settings" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs[0].environment.connection = .Failed
+    open_form(mut scene, mut app)
+    assert scene.rect_of(path_field()) is .None && scene.rect_of(cancel()) is .None
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == panel().child("environments")
+    press(mut scene, mut app, .Enter)
+    assert app.sent == [raktar_view.ViewIntent.OpenSettings { page: .Environments }]
+    assert !app.page.modals.active(dialog_id())
+}

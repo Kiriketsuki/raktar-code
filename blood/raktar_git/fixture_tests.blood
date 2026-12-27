@@ -1,0 +1,64 @@
+namespace raktar_git
+
+priv const FIXTURE_WAIT_NS: u64 = 15_000_000_000
+
+priv fn fixture(folder: str, args: [str]) -> str
+    needs { GitHost } fails { std.sys.IoError, raktar_host.HostError }
+{
+    let executable = std.sys.which("git", .BinaryOnly) ?? { fail std.sys.io(.NotFound, "Git fixture") }
+    let spec = raktar_host.SpawnSpec {
+        program: executable,
+        arguments: [
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false",
+            "-c", "core.hooksPath=.git/no-hooks", "-c", "core.fsmonitor=false",
+            "-c", "safe.bareRepository=explicit",
+        ],
+        working_folder: folder.clone(),
+        timeout_ns: .Some(FIXTURE_WAIT_NS),
+    }
+    for arg in args { spec.arguments.push(arg.clone()) }
+    let child = raktar_host.spawn(spec)?
+    defer child.dispose()?
+    child.close_stdin()?
+    let output: str = ""
+    loop {
+        match child.read_stdout_within(FIXTURE_WAIT_NS)? {
+            .Closed => break,
+            .Message(text) => output.push(text),
+            .Timeout => fail std.sys.io(.TimedOut, "Git fixture"),
+        }
+    }
+    assert child.wait_until(raktar_host.Deadline.after(FIXTURE_WAIT_NS))? is .Code(0)
+    output
+}
+
+priv fn init_repo(folder: str) needs { GitHost } fails { std.sys.IoError, raktar_host.HostError } {
+    let _ = fixture(folder, ["init", "-q", "-b", "topic/branch"])?
+    let _ = fixture(folder, ["config", "core.autocrlf", "false"])?
+}
+
+priv fn commit_all(folder: str) needs { GitHost } fails { std.sys.IoError, raktar_host.HostError } {
+    let _ = fixture(folder, ["add", "--all"])?
+    let _ = fixture(folder, ["commit", "-q", "-m", "fixture"])?
+}
+
+priv fn project(folder: str) -> Workspace {
+    Workspace { folder: folder.clone(), roots: [folder.clone()] }
+}
+
+priv fn remote(folder: str) -> Workspace {
+    Workspace { folder: folder.clone(), session: .Remote, roots: [folder.clone()] }
+}
+
+priv fn diff(name: str) -> DiffRequest { DiffRequest { file_path: name.clone() } }
+
+priv fn assert_empty(value: FileDiff) {
+    assert value.file_change.is_none() && value.patch.is_empty() && !value.is_truncated
+}
+
+priv fn assert_outside(value: RepositoryState) {
+    assert !value.is_repository && value.repository_root.is_none() && value.branch_name.is_none()
+    assert !value.has_working_tree_changes && value.changed_files.is_empty()
+    assert value.added_lines == 0 && value.removed_lines == 0
+}

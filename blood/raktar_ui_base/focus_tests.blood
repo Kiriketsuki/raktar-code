@@ -1,0 +1,262 @@
+namespace raktar_ui_base
+
+priv fn modes() -> Vec<Choice> {
+    [
+        Choice { key: "one", label: "First" },
+        Choice { key: "two", label: "Second", disabled: true },
+        Choice { key: "three", label: "Third" },
+    ]
+}
+
+priv enum Navigation { Choose(ChoiceEvent), Shortcut(str), Other }
+
+priv struct NavigationModel {
+    pub current: str = "three",
+    pub action: str = "",
+    pub list: bool = false,
+    pub settings: bool = false,
+}
+
+priv fn draw_choices(app: NavigationModel, mut v: ui.View<Navigation>) {
+    let root = v.open_col("nav", ui.Box { h: .Fill, gap: SPACE_MEDIUM })
+    let parent = v.scope_id()
+    let before = parent.child("before")
+    let after = parent.child("after")
+    let group = ChoiceGroup {
+        choices: modes(), selected: app.current.clone(), tab: TabLinks { before, after },
+    }
+    let entry = group.tab_stop(parent.child("group"))
+    button(mut v, "before", "Previous", light(), .Other)
+    tab_links(mut v, TabLinks { after: entry }, |id| .Choose(ChoiceEvent { target: id }))
+    if app.list {
+        choice_list(mut v, "group", group, light(), |move event| .Choose(move event))
+    } else {
+        segments(mut v, "group", group, light(), |move event| .Choose(move event))
+    }
+    button(mut v, "after", "Next", light(), .Other)
+    tab_links(mut v, TabLinks { before: entry }, |id| .Choose(ChoiceEvent { target: id }))
+    let context = raktar_view.ShortcutContext { platform: .Windows, settings: app.settings }
+    default_shortcuts(mut v, context, |action| .Shortcut(action.clone()))
+    v.end(move root)
+}
+
+priv fn navigate(mut app: NavigationModel, move msg: Navigation,
+    move cmds: ui.Cmds<Navigation>) -> ui.Cmds<Navigation> {
+    match move msg {
+        .Choose(event) => {
+            cmds.focus(event.target)
+            if event.selection is .Some(key) { app.current = key.clone() }
+        },
+        .Shortcut(action) => { app.action = move action },
+        .Other => (),
+    }
+    move cmds
+}
+
+priv fn navigation_frame(mut scene: ui.Scene<Navigation>, app: NavigationModel) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_choices)
+}
+
+priv fn navigate_with(mut scene: ui.Scene<Navigation>, mut app: NavigationModel,
+    key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    scene.input_with(mut app, .Key { key, mods }, draw_choices, navigate)
+    navigation_frame(mut scene, app)
+}
+
+test "a segmented control takes one tab stop and arrows select only enabled choices" {
+    let scene = ui.Scene.open<Navigation>(128, 400.0, 320.0)
+    defer scene.close()
+    let app = NavigationModel {}
+    navigation_frame(mut scene, app)
+    let root = ui.key("nav")
+    let group = root.child("group")
+    navigate_with(mut scene, mut app, .Tab)
+    assert scene.focused() == root.child("before")
+    navigate_with(mut scene, mut app, .Tab)
+    assert scene.focused() == group.child("three")
+    navigate_with(mut scene, mut app, .Right)
+    assert app.current == "one" && scene.focused() == group.child("one")
+    navigate_with(mut scene, mut app, .Right)
+    assert app.current == "three" && scene.focused() == group.child("three")
+    navigate_with(mut scene, mut app, .Left)
+    assert app.current == "one"
+    navigate_with(mut scene, mut app, .Tab)
+    assert scene.focused() == root.child("after")
+    navigate_with(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == group.child("one")
+    navigate_with(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == root.child("before")
+}
+
+test "list roving preserves selection until activation and honors home and end" {
+    let scene = ui.Scene.open<Navigation>(128, 400.0, 320.0)
+    defer scene.close()
+    let app = NavigationModel { list: true }
+    navigation_frame(mut scene, app)
+    let group = ui.key("nav").child("group")
+    scene.input_with(mut app, .Focus { id: group.child("one") }, draw_choices, navigate)
+    navigate_with(mut scene, mut app, .Up)
+    assert scene.focused() == group.child("three")
+    navigate_with(mut scene, mut app, .Down)
+    assert scene.focused() == group.child("one") && app.current == "three"
+    navigate_with(mut scene, mut app, .End)
+    assert scene.focused() == group.child("three")
+    navigate_with(mut scene, mut app, .Home)
+    assert scene.focused() == group.child("one")
+    navigate_with(mut scene, mut app, .Enter)
+    assert app.current == "one"
+    assert scene.a11y.speak(group.child("one")).contains("selected")
+    assert scene.a11y.speak(group.child("two")).contains("dimmed")
+}
+
+test "empty and disabled groups have no tab stop and stale selection has a fallback" {
+    let root = ui.key("choices")
+    assert ChoiceGroup { choices: [] }.tab_stop(root).is_none()
+    let locked = Choice { key: "one", label: "First", disabled: true }
+    assert ChoiceGroup { choices: [locked] }.tab_stop(root).is_none()
+    let group = ChoiceGroup { choices: modes(), selected: "missing" }
+    assert group.tab_stop(root) == root.child("one")
+    let controls: Vec<raktar_view.FocusControl> = [
+        raktar_view.FocusControl { id: "first" },
+        raktar_view.FocusControl { id: "locked", enabled: false },
+        raktar_view.FocusControl { id: "near" },
+        raktar_view.FocusControl { id: "dialog", modal: true },
+    ]
+    assert nearest_focus(root, controls, "missing", 1, .Main) == root.child("near")
+    assert nearest_focus(root, controls, "first", 1, .Modal) == root.child("dialog")
+    assert nearest_focus(root, controls, "gone", 2, .Timeline) == root.child("composer").child("editor").child("field")
+    assert nearest_focus(root, controls, "first", 2, .Timeline) == root.child("first")
+}
+
+test "shortcuts map the platform primary modifier and refuse invalid chords" {
+    for platform in [raktar_view.Platform.Windows, .Linux, .Mac] {
+        let .Some(chord) = native_shortcut("Primary+Shift+O", platform) else {
+            assert false
+            return
+        }
+        assert chord.key == .Char { ch: 111u32 }
+        assert chord.mods == ui.Mods { cmd: true, shift: true }
+    }
+    assert native_shortcut("Control+Alt+F2", .Mac) == .Some(Shortcut {
+        key: .F { n: 2u8 }, mods: ui.Mods { ctrl: true, opt: true },
+    })
+    for text in ["", "Ctrl++", "UnknownKey", "Primary+F0", "Alt+F99", "Command+Z"] {
+        assert native_shortcut(text, .Windows) is .None
+    }
+}
+
+test "native shortcuts use the view context in settings and the main window" {
+    for settings in [false, true] {
+        let scene = ui.Scene.open<Navigation>(128, 400.0, 320.0)
+        defer scene.close()
+        let app = NavigationModel { settings }
+        navigation_frame(mut scene, app)
+        navigate_with(mut scene, mut app, .Char { ch: 110u32 }, ui.Mods { cmd: true })
+        assert app.action == if settings { "" } else { "new_thread" }
+        navigate_with(mut scene, mut app, .Char { ch: 98u32 }, ui.Mods { cmd: true })
+        assert app.action == "sidebar_show_hide"
+    }
+}
+
+priv fn draw_timeline(draft: Draft, mut v: ui.View<ui.InputEvent>) {
+    v.col("thread", ui.Box.fill()) { mut v =>
+        multi_line(mut v, "composer", "Message", draft.area, light(), draft.spec, FieldState {}, |move ev| move ev)
+    }
+}
+
+test "recovery after a timeline action focuses the actual composer and accepts typing" {
+    let scene = ui.Scene.open<ui.InputEvent>(128, 400.0, 360.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let draft = Draft { spec: AreaSpec { width: 400.0, mode: .Composer } }
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, draw_timeline)
+    let thread = ui.key("thread")
+    let id = nearest_focus(thread, [], "approve", 1, .Timeline)
+    scene.input_with(mut draft, .Focus { id }, draw_timeline, draft_edit)
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, draw_timeline)
+    assert scene.focused() == thread.child("composer").child("editor").child("field")
+    assert draft.area.focused
+    scene.input_with(mut draft, .Commit { text: "Next" }, draw_timeline, draft_edit)
+    assert draft.area.value() == "Next"
+}
+
+@derive(Copy)
+priv enum LinkedAction { Focus(ui.Id), Scroll(ScrollRequest), Toggle }
+
+@derive(Copy)
+priv struct LinkedModel {
+    pub request: Option<ScrollRequest> = .None,
+    pub sound: bool = false,
+}
+
+priv fn draw_linked(app: LinkedModel, mut v: ui.View<LinkedAction>) {
+    v.col("linked", ui.Box.fill()) { mut v =>
+        let parent = v.scope_id()
+        let before = parent.child("sound").child("action")
+        let after = parent.child("pin").child("action")
+        let group = ChoiceGroup { choices: modes(), selected: "three", tab: TabLinks { before, after } }
+        let entry = group.tab_stop(parent.child("group"))
+        toggle(mut v, "sound", "Sound", app.sound, light(), .Toggle)
+        tab_links(mut v, TabLinks { after: entry }, |id| .Focus(id))
+        scroll_keys(mut v, parent, |request| .Scroll(request))
+        segments(mut v, "group", group, light(), |move event| .Focus(event.target))
+        icon_button(mut v, "pin", "Pin", "+", light(), .Toggle)
+        tab_links(mut v, TabLinks { before: entry }, |id| .Focus(id))
+        scroll_keys(mut v, parent, |request| .Scroll(request))
+    }
+}
+
+priv fn update_linked(mut app: LinkedModel, move msg: LinkedAction,
+    move cmds: ui.Cmds<LinkedAction>) -> ui.Cmds<LinkedAction> {
+    match msg {
+        .Toggle => { app.sound = !app.sound },
+        .Focus(id) => cmds.focus(id),
+        .Scroll(request) => { app.request = .Some(request) },
+    }
+    move cmds
+}
+
+priv fn linked_input(mut scene: ui.Scene<LinkedAction>, mut app: LinkedModel, move event: ui.Input) {
+    scene.input_with(mut app, event, draw_linked, update_linked)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+}
+
+test "tab from a switch and reverse tab from an icon reach the selected segment" {
+    let scene = ui.Scene.open<LinkedAction>(128, 400.0, 360.0)
+    defer scene.close()
+    let app = LinkedModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+    let root = ui.key("linked")
+    let entry = root.child("group").child("three")
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == root.child("sound").child("action")
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == entry
+    linked_input(mut scene, mut app, .Key { key: .Tab })
+    assert scene.focused() == root.child("pin").child("action")
+    linked_input(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == entry
+    assert !app.sound
+}
+
+test "switch and icon forward page keys from the focused action" {
+    let scene = ui.Scene.open<LinkedAction>(128, 400.0, 360.0)
+    defer scene.close()
+    let app = LinkedModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_linked)
+    let root = ui.key("linked")
+    for key in ["sound", "pin"] {
+        let target = root.child(key).child("action")
+        linked_input(mut scene, mut app, .Focus { id: target })
+        assert scene.focused() == target
+        linked_input(mut scene, mut app, .Key { key: .PageDown })
+        assert app.request == .Some(ScrollRequest { area: root, step: .PageDown })
+        linked_input(mut scene, mut app, .Key { key: .PageUp })
+        assert app.request == .Some(ScrollRequest { area: root, step: .PageUp })
+        assert !app.sound
+    }
+}

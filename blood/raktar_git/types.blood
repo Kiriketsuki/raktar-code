@@ -1,0 +1,72 @@
+namespace raktar_git
+
+pub bundle GitHost = {
+    raktar_paths.NativePaths, raktar_host.ProcessHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live,
+    SystemGit,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReadError { FolderNotAllowed, PathOutsideFolder, PathOutsideRepository, IndexLocked, GitError }
+
+pub fn ReadError.reason(error: ReadError) -> str {
+    match error {
+        .FolderNotAllowed => "folder-not-allowed",
+        .PathOutsideFolder => "path-outside-folder",
+        .PathOutsideRepository => "path-outside-repository",
+        .IndexLocked => "index-locked",
+        .GitError => "git-error",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SessionKind { Local, Remote }
+
+pub struct Workspace {
+    pub folder: str,
+    pub session: SessionKind = .Local,
+    pub roots: Vec<str> = [],
+    pub start_folder: Option<str> = .None,
+}
+
+pub struct DiffRequest {
+    pub file_path: str,
+    pub previous_path: Option<str> = .None,
+    pub ignore_white_space: bool = false,
+}
+
+@derive(Eq)
+pub struct ChangedFile {
+    pub path: str,
+    pub added_lines: u64 = 0,
+    pub removed_lines: u64 = 0,
+}
+
+@derive(Eq)
+pub struct RepositoryState {
+    pub is_repository: bool = false,
+    pub repository_root: Option<str> = .None,
+    pub branch_name: Option<str> = .None,
+    pub has_working_tree_changes: bool = false,
+    pub changed_files: Vec<ChangedFile> = [],
+    pub added_lines: u64 = 0,
+    pub removed_lines: u64 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChangeKind { Added, Deleted, Changed, Renamed }
+
+@derive(Eq)
+pub struct FileChange {
+    pub path: str,
+    pub previous_path: Option<str> = .None,
+    pub change_kind: ChangeKind,
+    pub added_lines: u64 = 0,
+    pub removed_lines: u64 = 0,
+}
+
+@derive(Eq)
+pub struct FileDiff {
+    pub file_change: Option<FileChange> = .None,
+    pub patch: str = "",
+    pub is_truncated: bool = false,
+}

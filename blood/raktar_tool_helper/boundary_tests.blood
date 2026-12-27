@@ -1,0 +1,64 @@
+namespace raktar_tool_helper
+
+test "05 B67 drop only the session that received HTTP 404" {
+    let state = Session { id: "old", version: "2025-06-18" }
+    let sent = state.headers(inspect(PING)?)?
+    state.id = "next"
+    state.expire(sent)
+    assert state.id == "next"
+    state.expire(state.headers(inspect(PING)?)?)
+    assert state.id.is_empty() && state.version.is_empty()
+}
+
+test "05 B67 reject ambiguous response headers before a partial update" {
+    let state = Session { id: "current", version: "2025-06-18" }
+    for fields in ["Mcp-Session-Id: a\r\nMCP-SESSION-ID: b\r\n",
+        "Mcp-Session-Id: a\r\nMCP-Protocol-Version: 2026-07-28\r\nmcp-protocol-version: 2025-06-18\r\n"] {
+        assert (try state.accept(http.from_fetch_headers(fields)?)) is .Err(_)
+        assert state.id == "current" && state.version == "2025-06-18"
+    }
+}
+
+test "22 B6 only read the target at the correct depth in dense parameters" {
+    let data = "0,".repeat(1_048_576)
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"name":"other","items":["#
+    let tail = r#"0]},"n\u0061me":"show_threads","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+    let frame = inspect("$prefix$data$tail")?
+    assert frame.target == .Some("show_threads") && frame.version == "2026-07-28"
+    assert inspect(r#"{"jsonrpc":"2.0","method":"ping","params":[1,2]}"#)?.target is .None
+    assert inspect(r#"{"jsonrpc":"2.0","id":2,"result":42}"#)?.version == ""
+}
+
+test "05 B68 compare escaped string ids without conflating text and integer ids" {
+    let request = inspect(r#"{"jsonrpc":"2.0","i\u0064":"\u0037","method":"initialize"}"#)?
+    let answer = inspect(r#"{"jsonrpc":"2.0","id":"7","result":{"protocol\u0056ersion":"2026-07-28"}}"#)?
+    assert answer.answers(request) && !answer.answers(inspect(PING)?)
+    let state = Session { id: "previous" }
+    state.answer(request, answer)
+    assert state.id.is_empty() && state.version == "2026-07-28"
+}
+
+test "05 B68 reject bad UTF-8 in a data field and accept a split byte order mark" {
+    let stream = Events {}
+    let at = 0u64
+    assert stream.next([0xefu8, 0xbbu8], mut at)? is .None
+    at = 0
+    let line = std.bytes.Bytes.new()
+    line.push_byte(0xbf)
+    line.push_str("data:$OK\n\n")
+    assert stream.next(line.view_of(), mut at)? == .Some(OK)
+    at = 0
+    line.clear()
+    line.push_str("data: ")
+    line.push_byte(0xff)
+    line.push_byte('\n')
+    assert (try stream.next(line.view_of(), mut at)) is .Err(.Invalid)
+}
+
+test "05 B69 a broken response after the final result cannot cause a second answer" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let tail = "$OK\n{"
+        loopback_reply("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n$tail")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "$OK\n"
+    }
+}

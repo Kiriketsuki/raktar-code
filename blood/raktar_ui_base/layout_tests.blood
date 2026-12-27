@@ -1,0 +1,134 @@
+namespace raktar_ui_base
+
+@derive(Copy)
+priv enum LayoutEvent { Width(f32), Close }
+
+@derive(Copy)
+priv struct LayoutModel {
+    pub width: f32 = 200.0,
+    pub closed: bool = false,
+}
+
+priv fn draw_layout(model: LayoutModel, mut v: ui.View<LayoutEvent>) {
+    let p = dark()
+    let split = SplitPane {
+        width: model.width, minimum: 140.0, maximum: 320.0, reserve: 180.0,
+        bounds: ui.Rect.new(0.0, 0.0, v.width(), v.height()),
+    }
+    v.stack("root", ui.Box.fill()) { mut v =>
+        split_pane(mut v, "split", split, p, |width| .Width(width), |mut v| {
+            panel_header(mut v, "header", "Projects", p, |mut v| {
+                icon_button(mut v, "close", "Close panel", "x", p, .Close)
+            })
+            letter_tile(mut v, "tile", "Harbor Lights", p)
+        }, |mut v| {
+            badge(mut v, "status", "Ready", .Success, p)
+        })
+        tooltip(mut v, "hint", "Close panel", p, ui.Rect.new(462.0, 260.0, 28.0, 32.0))
+    }
+}
+
+priv fn resize_panel(mut model: LayoutModel, move event: LayoutEvent,
+    move cmds: ui.Cmds<LayoutEvent>) -> ui.Cmds<LayoutEvent> {
+    match event {
+        .Width(width) => { model.width = width },
+        .Close => { model.closed = true },
+    }
+    move cmds
+}
+
+test "split panes share the width and support bounded keyboard and pointer resizing" {
+    let scene = ui.Scene.open<LayoutEvent>(96, 500.0, 300.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let model = LayoutModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, draw_layout)
+    let root = ui.key("root").child("split")
+    let divider = root.child("divider")
+    let r = scene.rect_of(divider).unwrap_or(ui.Rect.zero())
+    assert r.x == 200.0 && r.h == 300.0 && r.w > 0.0
+    assert scene.rect_of(root.child("main")).unwrap_or(ui.Rect.zero()).x == r.right()
+    scene.input_with(mut model, .Move { x: r.x + 2.0, y: 120.0 }, draw_layout, resize_panel)
+    assert pointer_cursor(scene, divider) is .ResizeEW
+    scene.input_with(mut model, .Down { x: r.x + 2.0, y: 120.0 }, draw_layout, resize_panel)
+    scene.input_with(mut model, .Move { x: 292.0, y: 120.0 }, draw_layout, resize_panel)
+    scene.input_with(mut model, .Up { x: 292.0, y: 120.0 }, draw_layout, resize_panel)
+    assert model.width == 290.0
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, draw_layout)
+    scene.input_with(mut model, .Focus { id: divider }, draw_layout, resize_panel)
+    scene.input_with(mut model, .Key { key: .End }, draw_layout, resize_panel)
+    assert model.width == 500.0 - r.w - 180.0
+    scene.input_with(mut model, .Key { key: .Home }, draw_layout, resize_panel)
+    assert model.width == 140.0
+    assert SplitPane { bounds: ui.Rect.new(0.0, 0.0, 50.0, 10.0) }.constrain(150.0) == 0.0
+}
+
+test "a panel exposes a heading and a named button without reading decorative tiles twice" {
+    let scene = ui.Scene.open<LayoutEvent>(96, 500.0, 300.0)
+    defer scene.close()
+    let model = LayoutModel {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, draw_layout)
+    let side = ui.key("root").child("split").child("side")
+    assert scene.a11y.speak(side.child("header").child("title")) == "Projects, heading"
+    let close = side.child("header").child("close").child("action")
+    assert scene.a11y.speak(close) == "Close panel, button"
+    let tile = side.child("tile")
+    assert scene.a11y.speak(tile).is_empty()
+    let box = scene.rect_of(tile).unwrap_or(ui.Rect.zero())
+    assert box.w == TILE_SIZE && box.h == TILE_SIZE
+    let hint = ui.key("root").child("hint").child("label")
+    let shown = scene.rect_of(hint).unwrap_or(ui.Rect.zero())
+    assert shown.w > 0.0 && shown.right() <= 500.0 && shown.bottom() <= 260.0
+    scene.input_with(mut model, .Activate { id: close }, draw_layout, resize_panel)
+    assert model.closed
+}
+
+priv fn narrow_hint(model: LayoutModel, mut v: ui.View<LayoutEvent>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        let label = "Show the project list and open the last active project"
+        let anchor = ui.Rect.new(model.width, 220.0, 20.0, CONTROL_HEIGHT)
+        tooltip(mut v, "hint", label, light(), anchor)
+    }
+}
+
+test "wide hints wrap above controls at the bottom of a narrow window" {
+    let scene = ui.Scene.open<LayoutEvent>(32, 170.0, 260.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(LayoutModel { width: 150.0 }, mut shell, ui.OutlineText {}, narrow_hint)
+    let id = ui.key("root").child("hint").child("label")
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.x >= 0.0 && rect.right() <= 170.0
+    assert rect.y >= 0.0 && rect.bottom() <= 220.0 && rect.h > CONTROL_HEIGHT
+}
+
+test "hint delay belongs to one target and keyboard focus opens it immediately" {
+    let one = ui.key("one")
+    let two = ui.key("two")
+    let waiting = HintState {}.advance(.Hover(one), 599)
+    assert !waiting.visible(one)
+    assert waiting.advance(.Hover(one), 1).visible(one)
+    assert !waiting.advance(.Hover(two), 1).visible(two)
+    let focused = waiting.advance(.Keyboard(two), 0)
+    assert focused.visible(two) && !focused.visible(one)
+    assert !focused.advance(.Away, 0).visible(two)
+    assert !focused.advance(.Hover(two), 0).visible(two)
+}
+
+test "letter tiles preserve Unicode initials and a stable color across repeated draws" {
+    for p in [light(), dark()] {
+        let tile = tile_style("Harbor Lights", p)
+        assert tile == tile_style("  harbor LIGHTS  ", p)
+        assert tile.signs == "HL"
+        assert tile_style("Harbor Light Works", p).signs == "HW"
+        assert tile_style("map7 tools", p).signs == "M7"
+        assert tile_style("élan-vital", p).signs == "ÉV"
+        assert tile_style("東京", p).signs == "東"
+        assert tile_style("---", p).signs == "RK"
+        for index in 0..raktar_view.TILE_PALETTE_SIZE {
+            assert ui.tokens.meets_aa(p.text, tile_fill(p, index))
+        }
+    }
+}

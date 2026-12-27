@@ -1,0 +1,73 @@
+namespace raktar_ui_base
+
+pub const HINT_DELAY_MS: u64 = 600
+priv const HINT_WIDTH: f32 = 240.0
+
+@derive(Copy, Eq)
+pub enum HintTrigger { Away, Hover(ui.Id), Keyboard(ui.Id), Both { focus: ui.Id, hover: ui.Id } }
+
+@derive(Copy, Eq)
+pub struct HintState {
+    pub trigger: HintTrigger = .Away,
+    pub elapsed_ms: u64 = 0,
+}
+
+pub fn HintState.advance(state: HintState, trigger: HintTrigger, elapsed_ms: u64) -> HintState {
+    if trigger is .Away { return HintState {} }
+    let prior = if state.trigger == trigger { state.elapsed_ms } else { 0u64 }
+    HintState { trigger, elapsed_ms: prior.saturating_add(elapsed_ms) }
+}
+
+pub fn HintState.visible(state: HintState, id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    match state.trigger {
+        .Away => false,
+        .Keyboard(owner) => owner == id,
+        .Hover(owner) => owner == id && state.elapsed_ms >= HINT_DELAY_MS,
+        .Both { focus, hover } => if state.elapsed_ms >= HINT_DELAY_MS { hover == id } else { focus == id },
+    }
+}
+
+pub fn hint_trigger<Msg>(scene: ui.Scene<Msg>) -> HintTrigger {
+    let focus = scene.focused()
+    let hover = scene.hovered()
+    if scene.focus_visible() && !focus.is_none() {
+        if hover.is_none() || hover == focus { return .Keyboard(focus) }
+        return .Both { focus, hover }
+    }
+    if hover.is_none() { .Away } else { .Hover(hover) }
+}
+
+pub fn pointer_cursor<Msg>(scene: ui.Scene<Msg>, divider: ui.Id = ui.Id.none()) -> ui.PointerCursor {
+    let over = scene.hovered()
+    if over.is_none() || scene.control(over) is .None { return .Default }
+    if over == divider { return .ResizeEW }
+    if scene.a11y.node(over) is .Some(node) {
+        if node.role is .TextField { return .Text }
+    }
+    .Pointer
+}
+
+// Place the hint in the outer window stack so that panel clipping cannot hide it.
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, anchor: ui.Rect) {
+    let needed = v.measure_text(label, font(.Caption)) + 2.0 * SPACE_MEDIUM
+    let width = std.f32.min(needed, std.f32.min(HINT_WIDTH, v.width()))
+    let left = std.f32.clamp(anchor.x, 0.0, ui.nonneg_f32(v.width() - width))
+    let below = anchor.bottom() + SPACE_SMALL
+    let above = below + CONTROL_HEIGHT > v.height() || (needed > width && anchor.y > v.height() - below)
+    let bottom = ui.nonneg_f32(v.height() - anchor.y + SPACE_SMALL)
+    let box = ui.Box {
+        style: v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true }),
+        pad: if above { ui.Insets { left, bottom } } else { ui.Insets { left, top: below } },
+        h: .Fill, justify: if above { .End } else { .Start },
+    }
+    v.col(key, box) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style {
+            bg: .Some(color(p.raised)), color: .Some(color(p.text)), font: font(.Caption),
+            border: .Some(color(p.border)), border_w: 1.0, radius: RADIUS_SMALL,
+            pad: ui.Insets.xy(SPACE_MEDIUM, SPACE_SMALL),
+        })
+        v.text_box("label", label, .Fixed(width), .Hug, style)
+    }
+}

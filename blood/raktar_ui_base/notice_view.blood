@@ -1,0 +1,102 @@
+namespace raktar_ui_base
+
+priv fn notice_actions<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle, p: Palette,
+    send: |move NoticeEvent| -> Msg from {}) {
+    let has_remedy = resolve_notice(spec.remedy) is .Some(_)
+    if !has_remedy && row.copy is .None && !spec.dismissible { return }
+    v.row("actions", ui.Box { gap: SPACE_SMALL, justify: .End }) { mut v =>
+        if has_remedy {
+            let label = if spec.remedy is .SwitchOn { "Switch on" } else { "Retry" }
+            let remedy = NoticeEvent.Resolve { id: row.id.clone(), remedy: spec.remedy.clone() }
+            button(mut v, "remedy", label, p, send(move remedy), Button { kind: .Primary })
+        }
+        if !(row.copy is .None) {
+            let copy = if row.copy is .UnsentText { "Copy text" } else { "Copy details" }
+            let label = if row.copied_ms > 0 { "Copied" } else { copy }
+            button(mut v, "copy", label, p, send(.Copy(row.id.clone())))
+        }
+        if spec.dismissible {
+            let quiet = Button { kind: .Subtle }
+            button(mut v, "dismiss", "Dismiss", p, send(.Dismiss(row.id.clone())), quiet)
+        }
+    }
+}
+
+pub fn notice_banner<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle,
+    selection: NoticeSelection, p: Palette, width: f32, available_height: f32,
+    send: |move NoticeEvent| -> Msg from {}) {
+    let height = std.f32.min(v.height(), ui.nonneg_f32(available_height))
+    notice_card(mut v, row, spec, selection, p, width, height, send)
+}
+
+priv fn notice_message<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, selection: NoticeSelection,
+    p: Palette, width: f32, limit: f32, send: |move NoticeEvent| -> Msg from {}) {
+    let spec = AreaSpec { mode: .Selectable, width }
+    let area = if matches_notice(selection, row) { selection.area.clone() } else { notice_text(row.message) }
+    let text = area.document.text()
+    let rows = spec.lines(text)
+    let height = area_height(spec, rows.len())
+    let box = ui.Box { w: .Fixed(width), max_h: limit }
+    let group = if height > limit { v.open_scroll("message", box) } else { v.open_col("message", box) }
+    defer v.end(move group)
+    let viewport = v.scope_id()
+    let metrics = notice_metrics(selection, viewport)
+    v.stack("editor", ui.Box.fixed(width, height)) { mut v =>
+        area_surface(mut v, "Notice", area, p, spec, FieldState {}, |move input| {
+            send(.Select { id: row.id.clone(), input: move input })
+        })
+        if height > limit {
+            let up = ScrollRequest { area: viewport, step: .PageUp }
+            let down = ScrollRequest { area: viewport, step: .PageDown }
+            v.on_key(.PageUp, ui.Mods {}, send(.Scroll { id: row.id.clone(), request: up }))
+            v.on_key(.PageDown, ui.Mods {}, send(.Scroll { id: row.id.clone(), request: down }))
+        }
+        area_rows(mut v, area, text, rows, spec, FieldState {}, p)
+        if height > limit && metrics.thumb() is .Some(_) {
+            // The track lives in the editor. Cancel the content offset to keep it on the viewport.
+            let pad = ui.Insets { top: metrics.offset }
+            v.col("track", ui.Box { align: .End, h: .Fill, pad }) { mut v =>
+                thumb_button(mut v, viewport, "Scroll notice", metrics, p, |request| {
+                    send(.Scroll { id: row.id.clone(), request })
+                })
+            }
+        }
+    }
+}
+
+priv fn notice_card<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, spec: NoticeStyle,
+    selection: NoticeSelection, p: Palette, width: f32, height: f32, send: |move NoticeEvent| -> Msg from {}) {
+    let shell = v.style(ui.Style {
+        bg: .Some(color(p.raised)), border_w: 1.0, border: .Some(color(p.ink(spec.tone))),
+        radius: RADIUS_PANEL, pad: ui.Insets.all(SPACE_MEDIUM),
+    })
+    let bounds = ui.Box { style: shell, w: .Fixed(width), gap: SPACE_SMALL }
+    v.col(row.id, bounds) { mut v =>
+        let reserved = 2.0 * SPACE_MEDIUM + SPACE_SMALL + CONTROL_HEIGHT
+        let inner = ui.nonneg_f32(width - 2.0 * SPACE_MEDIUM)
+        notice_message(mut v, row, selection, p, inner, std.f32.max(1.0, height - reserved), send)
+        notice_actions(mut v, row, spec, p, send)
+    }
+}
+
+pub fn notice_stack<Msg>(mut v: ui.View<Msg>, key: str, queue: raktar_view.NoticeQueue,
+    styles: Vec<NoticeStyle>, selection: NoticeSelection, p: Palette, top: f32,
+    send: |move NoticeEvent| -> Msg from {}) {
+    if queue.notices.is_empty() { return }
+    let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - SPACE_LARGE))
+    let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pad = ui.Insets { top: ui.nonneg_f32(top) + SPACE_MEDIUM, right: SPACE_MEDIUM }
+    let box = ui.Box { style: overlay, pad, gap: SPACE_MEDIUM, align: .End }
+    v.col(key, box) { mut v =>
+        let count = std.num.min(queue.notices.len(), raktar_view.MAX_VISIBLE_NOTICES)
+        // Leave one gap beneath each card, including the last one.
+        let height = ui.nonneg_f32(v.height() - pad.top) / count.to_f32() - SPACE_MEDIUM
+        for i in 0..count {
+            let spec = for style in styles {
+                if style.id == queue.notices[i].id { break style.clone() }
+            } else { NoticeStyle { id: queue.notices[i].id.clone() } }
+            spec.dismissible = true
+            notice_card(mut v, queue.notices[i], spec, selection, p, width, height, send)
+        }
+    }
+}

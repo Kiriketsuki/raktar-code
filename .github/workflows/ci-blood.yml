@@ -130,7 +130,7 @@ jobs:
           tool_key_tests=45
           acp_tests=306
           provider_tests=120
-          onboarding_tests=102
+          onboarding_tests=111
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -404,7 +404,7 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_provider_acp 306
-          Test-BloodPackage raktar_onboarding 102
+          Test-BloodPackage raktar_onboarding 111
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
           Test-BloodPackage raktar_provider 119
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT

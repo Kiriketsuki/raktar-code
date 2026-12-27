@@ -1,0 +1,88 @@
+namespace raktar_onboarding
+
+priv fn change_field(mut bytes: Vec<u8>, offset: u64, value: u32) {
+    let encoded: Vec<u8> = []
+    encoded.push_u32_le(value)
+    for i in 0..4 { bytes[offset + i] = encoded[i] }
+}
+
+priv fn accepts_image(bytes: Vec<u8>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("/peer.exe", bytes)?
+    windows_candidate("/peer.exe")
+}
+
+test "Windows detection requires the minimum optional header for each PE format" {
+    provide { std.sys.MemFs } {
+        assert accepts_image(image_sample(TestImage {}))?
+        assert accepts_image(image_sample(TestImage { magic: 0x020b, optional: 112 }))?
+        assert accepts_image(image_sample(TestImage { magic: 0x020b, optional: 240 }))?
+        for sample in [
+            TestImage { magic: 0x0107 },
+            TestImage { magic: 0, optional: 240 },
+            TestImage { optional: 95 },
+            TestImage { magic: 0x020b, optional: 111 },
+            TestImage { sections: 0 },
+        ] {
+            assert !accepts_image(image_sample(sample))?
+        }
+        let missing = image_sample(TestImage {})
+        missing[84] = 0
+        assert !accepts_image(missing)?
+        missing[85] = 255
+        assert !accepts_image(missing)?
+    }
+}
+
+test "Windows header size covers the entire section table and fits the file" {
+    provide { std.sys.MemFs } {
+        let sample = image_sample(TestImage { sections: 2 })
+        let size_field: u64 = 64 + 24 + 60
+        let table_end: u32 = 64 + 24 + 96 + 2 * 40
+        change_field(mut sample, size_field, table_end)
+        assert accepts_image(sample)?
+        for size in [0u32, table_end - 1, sample.len().to_u32() + 1, 0xffffffffu32] {
+            change_field(mut sample, size_field, size)
+            assert !accepts_image(sample)?
+        }
+        let exaggerated = image_sample(TestImage {})
+        exaggerated[70] = 255
+        exaggerated[71] = 255
+        assert !accepts_image(exaggerated)?
+    }
+}
+
+test "Windows checks every raw section including the final batch without wrapping offsets" {
+    provide { std.sys.MemFs } {
+        let sample = image_sample(TestImage { sections: 65 })
+        let last: u64 = 64 + 24 + 96 + 64 * 40
+        assert accepts_image(sample)?
+        provide { IncompleteHeader(last, false) } { assert !windows_candidate("/peer.exe") }
+        provide { IncompleteHeader(last, true) } { assert !windows_candidate("/peer.exe") }
+        for size in [513u32, 0xffffffffu32] {
+            change_field(mut sample, last + 16, size)
+            assert !accepts_image(sample)?
+        }
+        change_field(mut sample, last + 16, 512)
+        change_field(mut sample, last + 20, 0xfffffff0)
+        assert !accepts_image(sample)?
+        change_field(mut sample, last + 16, 0)
+        assert accepts_image(sample)?
+        change_field(mut sample, 64 + 24 + 96 + 40 + 20, 0xffffffff)
+        assert !accepts_image(sample)?
+    }
+}
+
+test "Windows rejects images cut after COFF or inside optional headers sections and data" {
+    provide { std.sys.MemFs } {
+        for sample in [TestImage { offset: 120 }, TestImage { offset: 120, magic: 0x020b, optional: 240 }] {
+            let full = image_sample(sample)
+            assert accepts_image(full)?
+            let table = 144 + sample.optional.to_u64()
+            for end in [144u64, 156u64, table - 1, table + 20, table + 39, 511u64, 512u64, full.len() - 1] {
+                let truncated = full.clone()
+                truncated.truncate(end)
+                assert !accepts_image(truncated)?
+            }
+        }
+    }
+}

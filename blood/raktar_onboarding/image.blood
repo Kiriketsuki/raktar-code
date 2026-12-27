@@ -5,11 +5,68 @@ priv const DOS_MAGIC: u16 = 0x5a4d
 priv const PE_POINTER: u64 = 60
 priv const PE_HEADER_BYTES: u64 = 24
 priv const PE_SIGNATURE: u32 = 0x00004550
+priv const COFF_SECTION_COUNT: u64 = 6
+priv const COFF_OPTIONAL_SIZE: u64 = 20
 priv const COFF_CHARACTERISTICS: u64 = 22
 priv const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002
 priv const IMAGE_FILE_DLL: u16 = 0x2000
+priv const PE32_MAGIC: u16 = 0x010b
+priv const PE32_PLUS_MAGIC: u16 = 0x020b
+priv const PE32_MIN_BYTES: u64 = 96
+priv const PE32_PLUS_MIN_BYTES: u64 = 112
+priv const OPTIONAL_PREFIX_BYTES: u64 = 64
+priv const SIZE_OF_HEADERS: u64 = 60
+priv const SECTION_BYTES: u64 = 40
+priv const SECTION_BLOCK_BYTES: u64 = 64 * SECTION_BYTES
+priv const RAW_SIZE: u64 = 16
+priv const RAW_POINTER: u64 = 20
 
-// One open file keeps the size and both header reads on the same image.
+priv fn raw_data_fits(block: [u8], file_size: u64) -> bool {
+    let at: u64 = 0
+    while at < block.len {
+        let size = std.bytes.load_u32_le(block, at + RAW_SIZE).to_u64()
+        let start = std.bytes.load_u32_le(block, at + RAW_POINTER).to_u64()
+        if size > 0 && start + size > file_size { return false }
+        at += SECTION_BYTES
+    }
+    true
+}
+
+priv fn check_sections(fd: std.os.Fd, start: u64, end: u64, file_size: u64) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let block = std.bytes.Bytes.new()
+    let at = start
+    while at < end {
+        let size = std.num.min(SECTION_BLOCK_BYTES, end - at)
+        block.clear()
+        if std.sys.Fs.read_at(fd, at, size, mut block)? != size { return false }
+        if !raw_data_fits(block.view_of(), file_size) { return false }
+        at += size
+    }
+    true
+}
+
+priv fn check_optional_header(fd: std.os.Fd, pe: [u8], opt: u64, file_size: u64) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    // Widen each field before computing offsets so a large value cannot wrap into the file.
+    let count = std.bytes.load_u16_le(pe, COFF_SECTION_COUNT).to_u64()
+    let size = std.bytes.load_u16_le(pe, COFF_OPTIONAL_SIZE).to_u64()
+    let table = opt + size
+    let end = table + count * SECTION_BYTES
+    if count == 0 || size < PE32_MIN_BYTES || end > file_size { return false }
+    let prefix = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, opt, OPTIONAL_PREFIX_BYTES, mut prefix)? != OPTIONAL_PREFIX_BYTES { return false }
+    let magic = std.bytes.load_u16_le(prefix.view_of(), 0)
+    if magic != PE32_MAGIC && magic != PE32_PLUS_MAGIC { return false }
+    if magic == PE32_PLUS_MAGIC && size < PE32_PLUS_MIN_BYTES { return false }
+    let headers = std.bytes.load_u32_le(prefix.view_of(), SIZE_OF_HEADERS).to_u64()
+    if headers < end || headers > file_size { return false }
+    check_sections(fd, table, end, file_size)?
+}
+
+// One open file keeps the size and all header reads on the same image.
 priv fn read_windows_image(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close(move fd)?
@@ -24,7 +81,8 @@ priv fn read_windows_image(path: str) -> bool needs { std.sys.Fs } fails { std.s
     if std.sys.Fs.read_at(fd, at, PE_HEADER_BYTES, mut header)? != PE_HEADER_BYTES { return false }
     if std.bytes.load_u32_le(header.view_of(), 0) != PE_SIGNATURE { return false }
     let flags = std.bytes.load_u16_le(header.view_of(), COFF_CHARACTERISTICS)
-    (flags & IMAGE_FILE_EXECUTABLE_IMAGE) != 0 && (flags & IMAGE_FILE_DLL) == 0
+    if (flags & IMAGE_FILE_EXECUTABLE_IMAGE) == 0 || (flags & IMAGE_FILE_DLL) != 0 { return false }
+    check_optional_header(fd, header.view_of(), at + PE_HEADER_BYTES, file.len)?
 }
 
 priv fn windows_candidate(path: str) -> bool needs { std.sys.Fs } {

@@ -1,0 +1,134 @@
+namespace raktar_onboarding
+
+test "Windows looks up the exact name then applies custom provider extensions in order" {
+    let input = input_for("agent")
+    input.variables = [variable("Path", r"C:\peers"), variable("PathExt", ".BIN;.EXE")]
+    let location = sample_location(.Windows, r"C:\unused").for_provider(Settings.check(input)?)
+    provide { FixtureFiles([
+        r"C:\peers\agent.bin", r"C:\peers\other.bin", r"C:\peers\other.bin.exe",
+        r"C:\peers\other.exe", r"C:\peers\host", r"C:\peers\host.bin",
+    ]) } {
+        assert location.find("agent") == .Found(r"C:\peers\agent.bin")
+        assert location.find("agent.bin") == .Found(r"C:\peers\agent.bin")
+        assert location.find("other.bin") == .Found(r"C:\peers\other.bin")
+        assert location.find("other") == .Found(r"C:\peers\other.bin")
+        assert location.find("host") == .Found(r"C:\peers\host")
+        location.extensions = ".EXE;.BIN"
+        assert location.find("other") == .Found(r"C:\peers\other.exe")
+        assert location.find("other.bin") == .Found(r"C:\peers\other.bin")
+    }
+}
+
+test "Windows searches one folder at a time and keeps exact matches with an empty extension list" {
+    let location = sample_location(.Windows, r"C:\first;C:\last")
+    provide { FixtureFiles([
+        r"C:\first\agent.bin", r"C:\last\agent", r"C:\last\agent.exe",
+        r"C:\first\run.cmd", r"C:\first\run.bin", r"C:\first\wrap.proxy.bat",
+    ]) } {
+        location.extensions = ".EXE;.BIN"
+        assert location.find("agent") == .Found(r"C:\first\agent.bin")
+        location.extensions = ""
+        assert location.find("agent") == .Found(r"C:\last\agent")
+        assert location.find("agent.bin") == .Found(r"C:\first\agent.bin")
+        location.extensions = ".CmD;.BIN;.proxy.BAT"
+        assert location.find("run") is .Batch && location.find("wrap") is .Batch
+        location.extensions = ".BIN;.CMD"
+        assert location.find("run") == .Found(r"C:\first\run.bin")
+    }
+}
+
+test "Windows extensions cannot add folders, streams, wildcard characters or control bytes" {
+    let location = sample_location(.Windows, r"C:\apps")
+    location.extensions = "BIN;.;.dir\\tool;.dir/tool;.a:stream;.*;.?;.a|b;.v.;\t.a\0b; .PE-X ;.exe"
+    provide { FixtureFiles([
+        r"C:\apps\peerbin", r"C:\apps\peer.", r"C:\apps\peer.dir\tool", r"C:\apps\peer.dir/tool",
+        r"C:\apps\peer.a:stream", r"C:\apps\peer.*", r"C:\apps\peer.?", r"C:\apps\peer.a|b",
+        r"C:\apps\peer.v.", "C:\\apps\\peer.a\0b", r"C:\apps\peer.pe-x", r"C:\apps\peer.exe",
+    ]) } {
+        assert location.find("peer") == .Found(r"C:\apps\peer.pe-x")
+    }
+}
+
+priv fn fragment_ends(image: [u8]) -> Vec<u64> {
+    let pe = std.bytes.load_u32_le(image, 60).to_u64()
+    let opt = pe + 24
+    let optional = std.bytes.load_u16_le(image, pe + 20).to_u64()
+    let sections = std.bytes.load_u16_le(image, pe + 6).to_u64()
+    let table = opt + optional
+    let ends: Vec<u64> = [144u64, opt + optional / 2, table + sections * 20]
+    if opt != 144 { ends.push(opt) }
+    for i in 0..sections {
+        let at = table + i * 40
+        let size = std.bytes.load_u32_le(image, at + 16).to_u64()
+        if size == 0 { continue }
+        let raw = std.bytes.load_u32_le(image, at + 20).to_u64()
+        ends.push(raw + size / 2)
+        return ends
+    }
+    []
+}
+
+@timeout(secs: 150)
+test "a truncated program cannot hide the intact peer in a later PATH folder" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let first = dir.join("first")?
+        let last = dir.join("last")?
+        std.sys.Fs.create_dir(first)?
+        std.sys.Fs.create_dir(last)?
+        let fragment = std.path.join(first, "peer.exe")
+        let intact = std.path.join(last, "peer.exe")
+        let windows = std.os.target() is .Windows
+        let image = if windows { std.sys.Fs.read(peer)? } else { image_sample(TestImage { offset: 120 }) }
+        if windows { std.sys.Fs.write(intact, image)? }
+        else { std.sys.Fs.symlink(peer, intact)? }
+        let separator = if windows { ";" } else { ":" }
+        let input = scenario("peer.exe", "basic")
+        input.variables = [variable("PATH", "$first$separator$last")]
+        let base = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+        let location = base.for_provider(Settings.check(input)?)
+        let cuts = fragment_ends(image.view_of())
+        assert cuts.len() >= 4
+        for end in cuts {
+            let partial = image.clone()
+            partial.truncate(end)
+            std.sys.Fs.write(fragment, partial)?
+            assert resolves_to(location, "peer.exe", intact)
+            assert !windows_candidate(fragment) && location.find(fragment) is .Missing
+        }
+        assert run_live(root, input)?.record.status == .Ready
+    }
+}
+
+@timeout(secs: 150)
+test "the provider can run a peer by its exact bin name or a configured Windows extension" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let windows = std.os.target() is .Windows
+        let image: Vec<u8> = if windows { std.sys.Fs.read(peer)? } else { [] }
+        let base = Location { os: std.os.target(), folder: root.clone(), home: root.clone(), path: "" }
+        for file in ["agent.bin", "other.bin", "other.bin.exe", "other.exe"] {
+            let path = dir.join(file)?
+            if windows { std.sys.Fs.write(path, image)? }
+            else { std.sys.Fs.symlink(peer, path)? }
+        }
+        for name in ["agent", "agent.bin", "other.bin", "other"] {
+            let input = scenario(name, "basic")
+            input.variables = [variable("PATH", root), variable("PATHEXT", ".BIN;.EXE")]
+            let location = base.for_provider(Settings.check(input)?)
+            if !windows && !name.ends_with(".bin") {
+                assert location.find(name) is .Missing
+                continue
+            }
+            let expected = if name.starts_with("agent") { dir.join("agent.bin")? } else { dir.join("other.bin")? }
+            assert resolves_to(location, name, expected)
+            assert run_live(root, input)?.record.status == .Ready
+        }
+    }
+}

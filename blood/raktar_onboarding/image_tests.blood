@@ -1,20 +1,58 @@
 namespace raktar_onboarding
 
-priv fn image_sample(offset: u32, flags: u16) -> Vec<u8> {
+@derive(Copy)
+priv struct TestImage {
+    offset: u32 = 64,
+    flags: u16 = 0x0002,
+    magic: u16 = 0x010b,
+    optional: u16 = 96,
+    sections: u16 = 1,
+}
+
+priv fn pad_image(mut data: Vec<u8>, end: u64) {
+    while data.len() < end { data.push(0) }
+}
+
+priv fn image_sample(sample: TestImage) -> Vec<u8> {
+    let start = sample.offset.to_u64()
+    let opt = start + 24
+    let table = opt + sample.optional.to_u64()
+    let count = sample.sections.to_u64()
+    let headers = (table + count * 40 + 511) / 512 * 512
     let data = Vec.filled<u8>(60, 0)
     data[0] = 'M'
     data[1] = 'Z'
-    data.push_u32_le(offset)
-    while data.len() < offset.to_u64() { data.push(0) }
+    data.push_u32_le(sample.offset)
+    pad_image(mut data, start)
     data.push_str("PE\0\0")
-    for _ in 0..18 { data.push(0) }
-    data.push_u16_le(flags)
+    data.push_u16_le(if sample.magic == 0x020b { 0x8664 } else { 0x014c })
+    data.push_u16_le(sample.sections)
+    pad_image(mut data, start + 20)
+    data.push_u16_le(sample.optional)
+    data.push_u16_le(sample.flags)
+    data.push_u16_le(sample.magic)
+    pad_image(mut data, opt + 32)
+    data.push_u32_le(4096)
+    data.push_u32_le(512)
+    pad_image(mut data, opt + 56)
+    data.push_u32_le(((count + 1) * 4096).to_u32())
+    data.push_u32_le(headers.to_u32())
+    for i in 0..count {
+        pad_image(mut data, table + i * 40)
+        data.push_str(".text\0\0\0")
+        data.push_u32_le(512)
+        data.push_u32_le(((i + 1) * 4096).to_u32())
+        data.push_u32_le(512)
+        data.push_u32_le((headers + i * 512).to_u32())
+    }
+    pad_image(mut data, headers + count * 512)
     data
 }
 
 priv layer HeaderReads: std.sys.Fs needs { std.sys.Fs } {
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
-        if !((at == 0 && len == 64) || (at == 512 && len == 24)) {
+        if !((at == 0 && len == 64) || (at == 512 && len == 24)
+            || (at == 536 && len == 64) || (at == 632 && len == 40)) {
             fail std.sys.io(.Invalid, "unexpected header read")
         }
         std.sys.Fs.read_at(fd, at, len, mut into)?
@@ -35,13 +73,13 @@ test "Windows detection reads the DOS and PE headers through ordinary file links
     provide { Native } {
         provide { std.sys.MemFs } {
             std.sys.Fs.make_dir_all("/images")?
-            std.sys.Fs.write("/images/peer.bin", image_sample(512, 0x0022))?
+            std.sys.Fs.write("/images/peer.bin", image_sample(TestImage { offset: 512, flags: 0x0022 }))?
             std.sys.Fs.symlink("/images/peer.bin", "/images/link.exe")?
             provide { HeaderReads } {
                 assert windows_candidate("/images/peer.bin")
                 assert windows_candidate("/images/link.exe")
             }
-            for at in [0u64, 512u64] {
+            for at in [0u64, 512u64, 536u64, 632u64] {
                 provide { IncompleteHeader(at, false) } { assert !windows_candidate("/images/peer.bin") }
                 provide { IncompleteHeader(at, true) } { assert !windows_candidate("/images/peer.bin") }
             }
@@ -56,10 +94,10 @@ test "Windows image checks require an executable image and exclude libraries" {
         defer std.r#test.TempDir.close(move dir)?
         let file = dir.join("image.exe")?
         for flags in [0x2002u16, 0x2000u16, 0x0020u16, 0u16] {
-            std.sys.Fs.write(file, image_sample(64, flags))?
+            std.sys.Fs.write(file, image_sample(TestImage { flags }))?
             assert !windows_candidate(file)
         }
-        std.sys.Fs.write(file, image_sample(64, 0x0002))?
+        std.sys.Fs.write(file, image_sample(TestImage {}))?
         assert windows_candidate(file)
     }
 }
@@ -69,7 +107,7 @@ test "Windows image checks reject short reads invalid signatures and out of rang
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close(move dir)?
         let file = dir.join("image.exe")?
-        let valid = image_sample(64, 0x0002)
+        let valid = image_sample(TestImage {})
         for length in [0u64, 1u64, 63u64, 64u64, 87u64] {
             let short = valid.clone()
             short.truncate(length)

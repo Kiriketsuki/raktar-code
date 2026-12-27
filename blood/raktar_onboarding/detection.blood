@@ -2,6 +2,7 @@ namespace raktar_onboarding
 
 priv const DEFAULT_EXTENSIONS: str = ".COM;.EXE;.BAT;.CMD"
 priv const EXECUTE_BITS: u16 = 0o111
+priv const FIRST_PRINTABLE: u8 = 0x20
 
 @derive(Eq)
 priv enum Detection { Found(str), Disabled, Unconfigured, Missing, Batch }
@@ -101,33 +102,34 @@ priv fn Location.anchor(location: Location, path: str) -> Option<str> {
     .Some(std.path.normalize_in(flavor, value))
 }
 
-priv fn windows_suffix(path: str) -> str {
-    let parts = path.replace("/", "\\").split("\\")
-    let leaf = parts[parts.len() - 1]
-    let .Ok(dot) = try leaf.rfind(".") else { return "" }
-    std.text.ascii_lower_str(leaf[dot..].clone())
+// A configured extension must stay in the same filename.
+priv fn safe_extension(ext: str) -> bool {
+    if !ext.starts_with(".") || ext.ends_with(".") { return false }
+    for i in 1..ext.len() {
+        let byte = ext.byte(i)
+        if byte < FIRST_PRINTABLE || byte == '/' || byte == '\\' || byte == ':' { return false }
+        if byte == '<' || byte == '>' || byte == '"' || byte == '|' || byte == '?' || byte == '*' { return false }
+    }
+    true
 }
 
-priv fn try_windows(path: str, extensions: str, explicit: bool) -> Detection needs { Executables } {
-    let suffix = windows_suffix(path)
-    if suffix == ".cmd" || suffix == ".bat" { return .Batch }
-    let binary = suffix == ".com" || suffix == ".exe"
-    if (explicit || binary) && Executables.available(path) { return .Found(path.clone()) }
-    if binary { return .Missing }
+priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables } {
+    if std.sys.win_is_batch_extension(path) { return .Batch }
+    if Executables.available(path) { return .Found(path.clone()) }
     for extension in extensions.split(";") {
         let ext = std.text.ascii_lower_str(extension.trim())
-        if !(ext is ".exe" | ".com" | ".cmd" | ".bat") { continue }
+        if !safe_extension(ext) { continue }
         let candidate = "$path$ext"
         if !Executables.available(candidate) { continue }
-        if ext == ".cmd" || ext == ".bat" { return .Batch }
+        if std.sys.win_is_batch_extension(candidate) { return .Batch }
         return .Found(candidate)
     }
     .Missing
 }
 
-priv fn Location.candidate(location: Location, path: str, explicit: bool) -> Detection needs { Executables } {
+priv fn Location.candidate(location: Location, path: str) -> Detection needs { Executables } {
     let .Some(candidate) = location.anchor(path) else { return .Missing }
-    if location.os is .Windows { return try_windows(candidate, location.extensions, explicit) }
+    if location.os is .Windows { return try_windows(candidate, location.extensions) }
     if Executables.available(candidate) { .Found(candidate.clone()) } else { .Missing }
 }
 
@@ -136,7 +138,7 @@ pub fn Location.find(location: Location, executable: str) -> Detection needs { E
     if program.is_empty() || program.contains("\0") { return .Missing }
     let windows = location.os is .Windows
     if windows && std.sys.win_is_batch_extension(program) { return .Batch }
-    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program, true) }
+    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program) }
     if location.path.is_empty() { return .Missing }
     let separator = if windows { ";" } else { ":" }
     for entry in location.path.split(separator) {
@@ -146,7 +148,7 @@ pub fn Location.find(location: Location, executable: str) -> Detection needs { E
         } else {
             std.path.join_in(location.flavor(), entry, program)
         }
-        let result = location.candidate(file, false)
+        let result = location.candidate(file)
         if !(result is .Missing) { return result }
     }
     .Missing

@@ -30,14 +30,15 @@ The saved record stays visible until the first result.
 The ready check sends no tools, file access, terminal access or sign-in request.
 For sign-in failures, the record names the first safe method or uses a safe method ID if no name is safe.
 
-On Windows, detection checks an explicit path before it tries the extensions in `PATHEXT`.
-It reads only the DOS and PE headers to skip invalid programs and libraries.
-It reports batch files separately.
+On Windows, detection checks the exact filename in each folder before it tries the extensions in `PATHEXT` in order.
+It ignores extensions that would change the folder or select a file stream.
+It reads the PE headers and section table in small blocks.
+It skips truncated programs and libraries and reports batch files separately.
 
 ## Tests
 
 Run `blood test raktar_onboarding` from `blood/`.
 Set `RAKTAR_ONBOARDING_PEER` to the absolute path of the test peer to reuse one build.
-CI builds `raktar_fake_agent.main` separately for this purpose.
+The provider and onboarding tests share one build of `raktar_fake_agent.main` in CI.
 The native tests include a real 60-second timeout.
 The clock tests cover exact deadlines without waiting.

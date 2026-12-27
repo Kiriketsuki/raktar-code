@@ -105,7 +105,7 @@ jobs:
           # The sessions package adds 73 tests.
           # Run the ACP tests separately and in the workspace.
           # The host package adds 50 tests on Linux. The path package adds 57.
-          # The transport package adds 47 tests.
+          # The transport package adds 48 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
           # The device package adds 139 tests.
@@ -124,7 +124,7 @@ jobs:
           query_tests=77
           tool_tests=91
           file_tests=61
-          transport_tests=47
+          transport_tests=48
           device_tests=139
           client_tests=263
           view_tests=238
@@ -397,7 +397,7 @@ jobs:
           Test-BloodPackage raktar_host 58
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
-          Test-BloodPackage raktar_transport 47
+          Test-BloodPackage raktar_transport 48
           Test-BloodPackage raktar_tool_helper 60
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132

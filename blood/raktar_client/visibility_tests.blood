@@ -287,3 +287,44 @@ test "moving an answer between runs can expose a sibling in its original run" {
     assert thread_change(mut page, move_answer)? == .Refresh
     assert std.json.encode(page) == std.json.encode(data)
 }
+
+priv fn stopped_stream(status: raktar_messages.ActivityItemStatus) -> ServerOrder {
+    let first = user_starts(1)
+    let start = first.projection.items[0].clone()
+    let large = plan_row("large", 4, "x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    large.item_type = .Reasoning
+    large.run_id = .Some("run-1")
+    large.status = .Completed
+    first.projection.items = [large]
+    let original = final_history([start.clone(), growing_blank(3)])
+    let stopped = empty_answer(3, "run-1")
+    stopped.status = status
+    stopped.updated_at = 10
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101
+    let older = final_history([start, empty_answer(2, "run-1"), stopped.clone()])
+    ServerOrder { first, updates: [stopped], original, replacement, older }
+}
+
+test "a stopped blank stream reveals an earlier blank even when the old history reply arrives last" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let states: Vec<raktar_messages.ActivityItemStatus> = [.Interrupted, .Failed, .Cancelled, .Completed]
+        for status in states {
+            let order = stopped_stream(status)
+            drive_order(order, 1)?
+            drive_order(order, 0)?
+        }
+    }
+}
+
+test "a stopped blank stays visible beside a real answer unless the blank completed" {
+    let states: Vec<raktar_messages.ActivityItemStatus> = [.Interrupted, .Failed, .Cancelled]
+    for status in states {
+        let page = plain_run()
+        page.projection.items.push(answered(2, "run-1"))
+        let stopped = empty_answer(3, "run-1")
+        stopped.status = status
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(stopped.clone()))?)? == .Applied
+        assert positions(page) == [0u64, 2u64, 3u64] && page.projection.items[2] == stopped
+    }
+}

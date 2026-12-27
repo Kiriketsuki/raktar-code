@@ -198,8 +198,9 @@ priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemR
     let next = response_kind(row)
     // Only the server still has siblings hidden by an answer that just disappeared.
     if prior == .Answer && (moved || next != .Answer) { return .Refresh }
-    if hidden && next == .Blank && prior == .Other { return .Refresh }
-    if page.has_older_items { page.live_run_change = true }
+    if hidden && prior == .Other && (next is .Blank | .Stopped) { return .Refresh }
+    let same_position = visible is .Some(i) && page.projection.items[i].ordinal == row.ordinal && !moved
+    if page.has_older_items && (!same_position || prior != next) { page.live_run_change = true }
     place_activity(mut page, row, hidden)
     if (moved || prior != next) && next != .Other { filter_responses(mut page, row.run_id) }
     .Applied

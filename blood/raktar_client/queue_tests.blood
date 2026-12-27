@@ -55,9 +55,14 @@ test "a removal after a queued edit leaves no start behind" {
     let removed = raktar_messages.QueueRemoval { run_id: "run-1", message_id: "m-row-1" }
     assert thread_change(mut page, event_text(101, .ActivityItemUpdated(edited_start()))?)? == .Applied
     assert thread_change(mut page, event_text(102, .QueuedMessageRemoved(removed))?)? == .Applied
-    assert thread_change(mut page, event_text(103, .RunStatusChanged(removed_run()))?)? == .Applied
-    assert page.projection.runs[0].queued_message.is_none() && page.cursor.sequence == 103
-    assert page.projection.items.is_empty()
+    let change = event_text(103, .RunStatusChanged(removed_run()))?
+    assert thread_change(mut page, change)? == .Refresh
+    assert page.projection.runs[0].queued_message.is_none() && page.cursor.sequence == 102
+    assert page.projection.runs[0].status == .Queued && page.projection.items.is_empty()
+    page.projection.runs = [removed_run()]
+    page.cursor.sequence = 103
+    let fresh = read_thread("t", std.json.encode(page))?
+    assert thread_change(mut fresh, change)? == .Ignored && fresh.projection.items.is_empty()
 }
 
 test "after removal a late update to the cancelled start cannot add it back" {
@@ -123,4 +128,61 @@ test "restarting a recovered run asks for the position of its retained start" {
     run.completed_at = .None
     assert thread_change(mut page, event_text(101, .RunStatusChanged(run))?)? == .Refresh
     assert std.json.encode(page) == before
+}
+
+priv fn restore_notices(count: u64, fresh: bool, edited: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    let replacement = queued_page()?
+    replacement.projection.runs = [removed_run()]
+    for i in 0..count {
+        let notice = notice_at(i)
+        notice.item_id = "conversation:${i}:run-1"
+        notice.run_id = .Some("run-1")
+        notice.status = .Completed
+        replacement.projection.items.push(notice)
+    }
+    let first = queued_page()?
+    let events: Vec<raktar_messages.DomainEvent> = []
+    if !fresh {
+        let start = edited_start()
+        start.ordinal = count
+        start.body.text = .Some("Original")
+        first.projection.runs = plain_run().projection.runs.clone()
+        first.projection.runs[0].status = .Starting
+        first.projection.runs[0].completed_at = .None
+        first.projection.items = replacement.projection.items.clone()
+        first.projection.items.push(start)
+        events.push(.RunRecovered(recovered_run()))
+    }
+    if edited {
+        events.push(.QueuedMessageEdited(.{ run_id: "run-1", message_id: "m-row-1", text: "Edited" }))
+        events.push(.ActivityItemUpdated(edited_start()))
+    }
+    events.push(.QueuedMessageRemoved(.{ run_id: "run-1", message_id: "m-row-1" }))
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let stream = thread_stream(client)?
+    for i in 0..events.len() {
+        send_thread_frame(mut client, stream, .Update, event_text(101 + i, events[i])?, 6)?
+        let held = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert held.projection.items.is_empty() && held.cursor.sequence == 101 + i
+    }
+    replacement.cursor.sequence = 101 + events.len()
+    let change = event_text(replacement.cursor.sequence, .RunStatusChanged(removed_run()))?
+    send_thread_frame(mut client, stream, .Update, change, 7)?
+    assert thread_stream(client)? != stream
+    read_replacement(mut client, ServerOrder {
+        first, updates: [], original: final_history([]), replacement, older: final_history([]),
+    })?
+}
+
+test "removing a recovered run restores conversation notices on existing and fresh subscriptions" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for count in 1..=2 {
+            for fresh in [false, true] {
+                for edited in [false, true] { restore_notices(count, fresh, edited)? }
+            }
+        }
+    }
 }

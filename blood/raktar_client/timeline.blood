@@ -66,14 +66,19 @@ priv fn position(a: u64, left: str, b: u64, right: str) -> Ordering {
 }
 
 @derive(Copy, Eq)
-priv enum ResponseKind { Other, Blank, Answer }
+priv enum ResponseKind { Other, Blank, Stopped, Answer }
 
 // The server assigns positions before it hides completed blanks in a run with an answer.
 priv fn response_kind(row: raktar_messages.ActivityItemRecord) -> ResponseKind {
     if row.item_type != .Message || row.body.role != .Some(.Assistant) { return .Other }
     if row.body.streaming == .Some(true) { return .Answer }
     if row.body.text is .Some(text) && !raktar_messages.trim_text(text).is_empty() { return .Answer }
-    if row.status == .Completed { .Blank } else { .Other }
+    // A stopped stream can reveal earlier blanks. The server hides only completed blanks.
+    match row.status {
+        .Completed => .Blank,
+        .Interrupted | .Failed | .Cancelled => .Stopped,
+        _ => .Other,
+    }
 }
 
 priv fn collect_answers(rows: [raktar_messages.ActivityItemRecord], run: Option<str>, mut answered: Set<str>) {

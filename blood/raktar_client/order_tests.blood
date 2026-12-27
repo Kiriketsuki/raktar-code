@@ -303,3 +303,77 @@ test "a second live notice keeps its server position relative to the first notic
         drive_order(inserted_notice(true), 0)?
     }
 }
+
+priv fn reply_over_notice() -> (ThreadPage, HistoryPage) {
+    let first = user_starts(11)
+    let starts = move first.projection.items
+    first.projection.items = []
+    for i in 1..11 {
+        starts[i].ordinal = i + 1
+        first.projection.items.push(starts[i].clone())
+    }
+    let row = crossing_reply(12)
+    row.run_id = .Some("run-11")
+    first.projection.items.push(row)
+    (first, final_history([starts[0].clone(), notice_at(1)]))
+}
+
+priv fn grow_over_notice(chunks: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, older) = reply_over_notice()
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let stream = thread_stream(client)?
+    let ticket = client.older("t", at(5))?
+    let call = http_job(mut client, at(5))?
+    let row = first.projection.items[10].clone()
+    let text = row.body.text.clone() ?? fail Failure.InvalidReply
+    for i in 0..4 {
+        let offset = raktar_wire.utf16_units(text)
+        text.push("𐐷")
+        row.body.text = .Some(text.clone())
+        let update = if chunks {
+            std.json.encode(raktar_wire.TextUpdate {
+                cursor: .{ sequence: 101 + i },
+                text_chunk: .{ target_kind: .Message, target_id: "answer-12", offset, chunk: "𐐷", recorded_at: "10" },
+            })
+        } else { event_text(101 + i, .ActivityItemUpdated(row.clone()))? }
+        send_thread_frame(mut client, stream, .Update, update, 6)?
+    }
+    reply(mut client, call, std.json.encode(older), at(7))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert page.cursor.sequence == 104 && !page.has_older_items && page.older_page_token.is_none()
+    let expected = older.items.clone()
+    for start in first.projection.items { expected.push(start.clone()) }
+    expected[12] = row
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(8))?.is_none()
+}
+
+test "full text updates to a visible reply let the first history request load an older notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_over_notice(false)?
+    }
+}
+
+test "text chunks on a visible reply let the first history request load an older notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_over_notice(true)?
+    }
+}
+
+test "ordinary text growth cannot erase a previous change in position or blank visibility" {
+    for moved in [false, true] {
+        let (first, older) = reply_over_notice()
+        let row = first.projection.items[10].clone()
+        if moved { row.ordinal = 13 } else { first.projection.items[10] = empty_answer(12, "run-11") }
+        let page = read_thread("t", std.json.encode(first))?
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Applied
+        assert thread_change(mut page, delta(102, 5, "answer-12"))? == .Applied
+        assert !prepend(mut page, "previous", older)?
+        assert page.has_older_items && page.older_page_token == .Some("previous")
+    }
+}

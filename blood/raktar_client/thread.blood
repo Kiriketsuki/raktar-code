@@ -98,8 +98,8 @@ priv fn update_run(mut page: ThreadPage, row: raktar_messages.RunRecord) -> Appl
         if old.run_id != row.run_id { continue }
         let moved = old.ordinal != row.ordinal
         let removed = !omits_start(old) && omits_start(row)
-        // A recovered start stays in storage. Its new position is available only when the run restarts.
-        if omits_start(old) && !omits_start(row) { return .Refresh }
+        // Leaving the queue can restore notices even when removal keeps the start hidden.
+        if omits_start(old) && (old.status != row.status || !omits_start(row)) { return .Refresh }
         if moved || removed {
             if has_standalone(page) || (removed && run_anchors_history(page, row.run_id)) { return .Refresh }
             if page.has_older_items { page.live_run_change = true }

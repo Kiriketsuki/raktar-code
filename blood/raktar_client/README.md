@@ -59,11 +59,14 @@ Call `take(ticket)` to collect the outcome once. A missing outcome means the req
 A late reply can move a notice across the history token or change its place among the visible rows.
 The server assigns positions before it hides blank answers. The client records which rows came from history.
 It requests a fresh snapshot when a new notice joins run rows.
-It does the same when history reveals a notice after a live run update.
+An update can change row order or hide a reply. If history then reveals a notice, the client requests a fresh snapshot.
 
-A new answer hides completed blanks in the same run. If an edit can reveal a hidden answer, the client requests a fresh snapshot.
-Ordinary text updates to known answers keep the current snapshot.
-Read a queued message from its run record. Its start stays hidden while the run waits and after removal from the queue.
+An answer with text or an active stream hides completed blank replies in the same run.
+If the stream ends with only white space, a fresh snapshot can reveal those replies.
+Ordinary text updates to visible answers keep the current snapshot and any pending history request.
+
+Read a queued message from its run record. The queue hides all rows for the run.
+After removal, a fresh snapshot restores conversation notices and keeps the start hidden.
 
 Each history request belongs to one snapshot. A replacement cancels the old request even when both snapshots have the same token.
 The ticket returns `Cancelled`. Call `older` again after the replacement arrives.

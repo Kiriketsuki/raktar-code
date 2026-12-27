@@ -106,12 +106,14 @@ priv fn push_row(mut client: Supervisor, stream: str, row: raktar_messages.Activ
     send_thread_frame(mut client, stream, .Update, data, 6)?
 }
 
-priv fn finish_shift(mut client: Supervisor, shift: HistoryShift, ticket: u64)
+priv fn finish_shift(mut client: Supervisor, shift: HistoryShift, ticket: u64, before_notice: bool)
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
     let topic = Topic.Thread("t")
     let outcome = client.take(ticket) ?? fail Failure.InvalidReply
     if client.streams.status(topic).phase == .WaitingForSnapshot {
-        assert outcome is .Failed(e) && e.reason == .Cancelled
+        // A later refresh cannot cancel a reply that finished before both socket events.
+        if before_notice { assert outcome is .Done(.History(_)) }
+        else { assert outcome is .Failed(e) && e.reason == .Cancelled }
         let next = subscription(client.streams, topic)?
         assert next.cursor.is_none() && next.stream_text && next.wait_for_marker
         assert next_action(mut client, at(8))? is .Some(.Send(_))
@@ -154,7 +156,7 @@ priv fn check_shift(shift: HistoryShift, http_first: bool, before_notice: bool =
         seq += 1
     }
     if !http_first { reply(mut client, call, data, at(7))? }
-    finish_shift(mut client, shift, ticket)?
+    finish_shift(mut client, shift, ticket, before_notice)?
     assert client.streams.status(.Environment).id == environment
 }
 
@@ -253,11 +255,26 @@ test "a late reply can exhaust the slots after a notice on an intermediate histo
     assert thread_change(mut page, event_text(101, .ActivityItemUpdated(notice))?)? == .Applied
     let last = crossing_reply(13)
     last.run_id = .Some("run-11")
-    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(last))?)? == .Applied
+    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(last.clone()))?)? == .Refresh
+    assert page.cursor.sequence == 101
+    let next = page.clone()
+    next.cursor.sequence = 102
+    next.projection.items.push(last.clone())
+    let fresh = read_thread("t", std.json.encode(next))?
     let partial = HistoryPage { items: [crossing_reply(12)], next_cursor: .Some("earlier"), has_older_items: true }
-    let before = positions(page)
-    assert !prepend(mut page, "previous", partial)?
-    assert positions(page) == before && page.older_page_token == .Some("previous") && page.cursor.sequence == 102
+    let before = positions(fresh)
+    assert !prepend(mut fresh, "previous", partial)?
+    assert positions(fresh) == before && fresh.older_page_token == .Some("previous") && fresh.cursor.sequence == 102
+    let corrected = shift.replacement.clone()
+    corrected.cursor.sequence = 103
+    corrected.projection.items.push(last)
+    let confirmed = read_thread("t", std.json.encode(corrected))?
+    assert prepend(mut confirmed, "previous", partial)?
+    let root = final_history([shift.old_history.items[0].clone()])
+    assert prepend(mut confirmed, "earlier", root)?
+    let expected = shift.expected.clone()
+    expected.push(13)
+    assert positions(confirmed) == expected && !confirmed.has_older_items
 }
 
 test "a blank answer hidden after grouping cannot force the same history request to refresh forever" {

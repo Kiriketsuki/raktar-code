@@ -130,7 +130,7 @@ test "an older notice stays hidden when the visible page contains only run rows"
     assert page.projection.items[0] == updated && positions(page) == [2u64, 8u64, 9u64]
 }
 
-test "a hidden run update waits for history when only a notice is visible" {
+test "a hidden run update needs a new snapshot when only a notice is visible" {
     let data = two_runs()
     let notice = free_notice()
     notice.ordinal = 10
@@ -139,11 +139,15 @@ test "a hidden run update waits for history when only a notice is visible" {
     let changed = late_reply()
     changed.body.text = .Some("Later")
     changed.updated_at = 30
-    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(changed.clone()))?)? == .Applied
-    assert positions(page) == [10u64]
-    let history = HistoryPage { items: [late_reply()], next_cursor: .None, has_older_items: false }
-    assert prepend(mut page, "previous", history)?
-    assert page.projection.items[0] == changed && positions(page) == [3u64, 10u64]
+    let event = event_text(10, .ActivityItemUpdated(changed.clone()))?
+    assert thread_change(mut page, event)? == .Refresh
+    assert positions(page) == [10u64] && page.cursor.sequence == 9
+    data.cursor.sequence = 10
+    let fresh = read_thread("t", std.json.encode(data))?
+    let history = HistoryPage { items: [changed.clone()], next_cursor: .None, has_older_items: false }
+    assert prepend(mut fresh, "previous", history)?
+    assert fresh.projection.items[0] == changed && positions(fresh) == [3u64, 10u64]
+    assert thread_change(mut fresh, event)? == .Ignored
 }
 
 test "history checks a group that spans a skipped activity and retains the next page token" {

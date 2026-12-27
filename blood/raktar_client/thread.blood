@@ -13,6 +13,7 @@ pub struct Projection {
 pub struct ThreadPage {
     priv boundary: Option<Boundary> = .None
     priv deferred: Vec<raktar_messages.ActivityItemRecord> = []
+    priv older_loaded: Set<str> = Set.new<str>()
     pub cursor: raktar_wire.Cursor
     pub projection: Projection
     pub older_page_token: Option<str> = .None
@@ -45,22 +46,21 @@ priv fn matches_target(row: raktar_messages.ActivityItemRecord, kind: raktar_wir
     }
 }
 
-priv fn append_delta(mut rows: Vec<raktar_messages.ActivityItemRecord>, kind: raktar_wire.TextTargetKind,
-    id: str, offset: u64, chunk: str, finished: Option<bool>, updated: Option<i64>) -> bool {
-    for i in 0..rows.len() {
-        if !matches_target(rows[i], kind, id) { continue }
-        let text = rows[i].body.text.clone() ?? ""
-        if raktar_wire.utf16_units(text) != offset { return false }
-        text.push(chunk)
-        rows[i].body.text = .Some(text)
-        if updated is .Some(time) { rows[i].updated_at = time }
-        if finished is .Some(done) {
-            rows[i].body.streaming = .Some(!done)
-            if done && rows[i].status == .Running { rows[i].status = .Completed }
+priv fn text_target(page: ThreadPage, kind: raktar_wire.TextTargetKind, id: str)
+    -> Option<raktar_messages.ActivityItemRecord> {
+    if kind is .Plan | .ActivityItem {
+        for plan in page.projection.plans {
+            if plan.item_id == id { return .Some(plan.clone()) }
         }
-        return true
+        if kind == .Plan { return .None }
     }
-    false
+    for row in page.projection.items {
+        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    }
+    for row in page.deferred {
+        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    }
+    .None
 }
 
 priv fn apply_chunk(mut page: ThreadPage, chunk: raktar_wire.TextChunk) -> Applied {
@@ -71,21 +71,17 @@ priv fn apply_chunk(mut page: ThreadPage, chunk: raktar_wire.TextChunk) -> Appli
 
 priv fn apply_text(mut page: ThreadPage, target: raktar_wire.TextTargetKind, id: str, offset: u64,
     text: str, finished: Option<bool>, updated: Option<i64>) -> Applied {
-    if target is .Plan | .ActivityItem {
-        for i in 0..page.projection.plans.len() {
-            if page.projection.plans[i].item_id != id { continue }
-            if !append_delta(mut page.projection.plans, .Plan, id, offset, text, finished, updated) { return .Mismatch }
-            // A plan can be present in the projection before its history page arrives.
-            for row in mut page.projection.items {
-                if row.item_id == id { row = page.projection.plans[i].clone() }
-            }
-            return .Applied
-        }
-        if target == .Plan { return .Mismatch }
+    let .Some(row) = text_target(page, target, id) else { return .Mismatch }
+    let body = row.body.text.clone() ?? ""
+    if raktar_wire.utf16_units(body) != offset { return .Mismatch }
+    body.push(text)
+    row.body.text = .Some(body)
+    if updated is .Some(time) { row.updated_at = time }
+    if finished is .Some(done) {
+        row.body.streaming = .Some(!done)
+        if done && row.status == .Running { row.status = .Completed }
     }
-    let applied = append_delta(mut page.projection.items, target, id, offset, text, finished, updated)
-    if applied { return .Applied }
-    if append_delta(mut page.deferred, target, id, offset, text, finished, updated) { .Applied } else { .Mismatch }
+    update_activity(mut page, row)
 }
 
 priv fn update_run(mut held: Projection, row: raktar_messages.RunRecord) fails { Failure } {

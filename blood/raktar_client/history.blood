@@ -16,13 +16,23 @@ priv fn before_boundary(page: ThreadPage, row: raktar_messages.ActivityItemRecor
     position(row.ordinal, row.item_id, oldest.ordinal, oldest.id) is .Less
 }
 
-// An unseen earlier run can take a new slot even when the snapshot held only one kind of row.
-priv fn unplaced_run(page: ThreadPage, row: raktar_messages.ActivityItemRecord, before: bool) -> bool {
-    if row.run_id.is_none() { return false }
-    let .Some(edge) = page.boundary else { return false }
-    if edge.grouped is .Some(first) { return before && row.run_id != first.run_id }
-    // With only notices, an older edit stays hidden. A later reply can displace a different run into view.
-    !before
+priv fn has_standalone(page: ThreadPage) -> bool {
+    if page.boundary is .Some(edge) && edge.standalone.is_some() { return true }
+    page.projection.items.any({ item => item.run_id.is_none() })
+}
+
+// History can contain a row before its socket event. Its presence cannot prove the original run positions.
+priv fn needs_server_order(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) -> bool {
+    if row.run_id.is_none() || !has_standalone(page) { return false }
+    if page.older_loaded.contains(row.item_id) { return true }
+    if visible is .Some(i) { return response_kind(page.projection.items[i]) != response_kind(row) }
+    // A snapshot also includes plans outside its first page.
+    if row.item_type == .Plan {
+        for plan in page.projection.plans {
+            if plan.item_id == row.item_id && plan.ordinal == row.ordinal && plan.run_id == row.run_id { return false }
+        }
+    }
+    true
 }
 
 // A new notice can arrive between the snapshot and the history response.
@@ -83,6 +93,7 @@ priv fn merge_older(mut page: ThreadPage, older: HistoryPage, order: Map<str, u6
         if incoming.contains(row.item_id) { fail .InvalidReply }
     }
     for row in items {
+        let _ = page.older_loaded.insert(row.item_id.clone())
         if row.item_type == .Plan { update_item(mut page.projection.plans, row, page.projection.runs) }
     }
     let held = move page.deferred
@@ -128,10 +139,13 @@ priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage, confirmed:
 }
 
 priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> Applied {
-    let hidden = page.has_older_items && !page.projection.items.any({ item => item.item_id == row.item_id })
+    let visible: Option<u64> = for i in 0..page.projection.items.len() {
+        if page.projection.items[i].item_id == row.item_id { break .Some(i) }
+    } else { .None }
+    if needs_server_order(page, row, visible) { return .Refresh }
+    let hidden = page.has_older_items && visible.is_none()
     let before = hidden && before_boundary(page, row)
     let known = hidden && row.item_type == .Plan && page.projection.plans.any({ item => item.item_id == row.item_id })
-    if hidden && !known && unplaced_run(page, row, before) { return .Refresh }
     if row.item_type == .Plan {
         update_item(mut page.projection.plans, row, page.projection.runs)
         if known || before { return .Applied }

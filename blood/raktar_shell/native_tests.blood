@@ -1,0 +1,99 @@
+namespace raktar_shell
+
+test "scaled displays preserve negative origins and round to the nearest logical pixel" {
+    let area = NativeRect { left: -2160, top: -90, right: 0, bottom: 1260 }
+    assert logical_rect(area, 1.5)? == bounds(-1440, -60, 1440, 900)
+    assert (try logical_rect(area, 0.0)) is .Err(.Display)
+    assert (try logical_rect(NativeRect {}, 1.0)) is .Err(.Display)
+    let desktop = MonitorMap { work: NativeRect {}, scale: 1.5 }
+    assert monitor_physical(desktop, bounds(-1440, -60, 1440, 900))? == area
+}
+
+test "invalid window handles cannot move or raise another app" {
+    provide { WindowNative } {
+        let kind = if std.os.target() is .Windows { Backend.Windows } else { Backend.X11 }
+        let missing = NativeWindow { backend: kind }
+        defer release_native(move missing)
+        for action in [WindowAction.Move, .Resize(.North), .Toggle, .Maximize, .Minimize, .Raise] {
+            assert (try perform_native(missing, action)) is .Err(.Closed)
+        }
+    }
+}
+
+test "the shell starts a child before any window and shows the first paint just once" {
+    let boot = WindowBoot.new()
+    assert !boot.can_paint()
+    assert (try boot.created()) is .Err(.Order)
+    assert !boot.presented()
+    boot.observe(.Launched)
+    boot.created()?
+    assert boot.can_paint()
+    assert boot.presented()
+    assert !boot.presented()
+    assert !boot.ready
+    boot.observe(.Ready { version: 1 })
+    assert boot.ready
+    boot.observe(.Ended { retry_ms: 500, notify: false })
+    assert !boot.ready
+    assert (try boot.created()) is .Err(.Order)
+}
+
+test "a closed toolkit window cannot receive clipboard or placement operations" {
+    provide { ui.WindowHost } {
+        let empty = ui.Window.headless(.Light)
+        assert !empty.is_open()
+        assert (try copy_text(empty, "test")) is .Err(.Clipboard)
+        assert paste_text(empty) is .None
+        assert (try visible_area(empty)) is .Err(.Display)
+    }
+}
+
+@target(os: "windows")
+test "Win32 enumerates physical work areas and rejects a missing hidden title" {
+    provide { WindowNative } {
+        let displays = windows_displays()?
+        assert !displays.is_empty()
+        assert displays[0].width > 0 && displays[0].height > 0
+        assert (try windows_handle("raktar-shell-missing-test-window", 0)) is .Err(.Closed)
+    }
+}
+
+@target(os: "linux")
+test "the X11 host rejects an unavailable display without opening a window" {
+    provide { WindowNative } {
+        let missing = NativeWindow { backend: .X11 }
+        defer release_native(move missing)
+        assert (try x11_dimensions(missing)) is .Err(.Closed)
+        match try x11_attach("raktar-shell-missing-test-window", 0) {
+            .Ok(native) => {
+                release_native(move native)
+                assert false
+            },
+            .Err(error) => assert error == .Closed,
+        }
+    }
+}
+
+test "mixed DPI monitors keep separate origins and round trip their local window offsets" {
+    let main = MonitorMap { work: NativeRect { right: 1920, bottom: 1080 }, scale: 1.0 }
+    let right = MonitorMap { work: NativeRect { left: 1920, top: 40, right: 5760, bottom: 2200 }, scale: 2.0 }
+    let first = monitor_logical(main, main.work)?
+    let second = monitor_logical(right, right.work)?
+    assert first == bounds(0, 0, 1920, 1080) && second == bounds(1920, 40, 1920, 1080)
+    let pixels = NativeRect { left: 2040, top: 120, right: 3240, bottom: 1020 }
+    let saved = monitor_logical(right, pixels)?
+    assert saved == bounds(1980, 80, 600, 450)
+    assert !saved.fits(first) && saved.fits(second)
+    let restored = restore_placement(.Saved(saved), [first, second], false)?
+    assert monitor_physical(right, restored)? == pixels
+    assert monitor_physical(main, bounds(1020, 60, 600, 450))? != pixels
+}
+
+test "a scaled monitor left of the primary keeps its negative origin" {
+    let left = MonitorMap { work: NativeRect { left: -3840, top: -240, right: 0, bottom: 1920 }, scale: 2.0 }
+    assert monitor_logical(left, left.work)? == bounds(-3840, -240, 1920, 1080)
+    let saved = bounds(-3500, -210, 1100, 780)
+    let pixels = monitor_physical(left, saved)?
+    assert pixels.left == -3160 && pixels.top == -180
+    assert monitor_logical(left, pixels)? == saved
+}

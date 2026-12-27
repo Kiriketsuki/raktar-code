@@ -1,0 +1,142 @@
+namespace raktar_shell
+
+@derive(Copy, Eq)
+pub enum DesktopError { InvalidTarget, Open, Dialog, Unsupported, Clipboard }
+
+@derive(Copy, Eq)
+pub enum Picker { File, Folder }
+
+@derive(Copy)
+priv enum Helper { Zenity, KDialog }
+
+priv const DIALOG_OUTPUT: u64 = 65_536
+priv const DIALOG_NS: u64 = 600_000_000_000
+priv const SHOW_NORMAL: i32 = 1
+priv const EXECUTE_ERROR_MAX: i64 = 32
+
+@target(os: "windows")
+priv extern service ShellWin {
+    fn open(parent: u64, @ptr verb: [u16], @ptr path: [u16], parameters: u64,
+        directory: u64, show: i32) -> i64 = "ShellExecuteW";
+    fn error(parent: u64, @ptr message: [u16], @ptr title: [u16], flags: u32) -> i32 = "MessageBoxW";
+}
+
+pub bundle DesktopHost = { ui.desktop.DesktopSys, ui.desktop.Host.Live, ShellWin }
+
+priv fn safe_path(path: str) -> bool {
+    absolute(path) && !path.contains("\r") && !path.contains("\n")
+}
+
+priv fn run_open(command: std.sys.Command) needs { std.sys.Process } fails { DesktopError } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, reset_sigpipe: true, own_group: false, detached: true,
+    }
+    let .Ok(child) = try std.sys.spawn_io(command, options) else { fail .Open }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child: held, .. }) => {
+            held.abort()
+            fail .Open
+        },
+    }
+}
+
+priv fn linux_opener(target: str) -> std.sys.Command {
+    std.sys.Command {
+        program: "/usr/bin/xdg-open", args: [target.clone()], cwd: "/",
+        stdout: .Null, stderr: .Null, timeout_ns: 0,
+    }
+}
+
+pub fn open_url(url: str) needs { ui.desktop.Host, std.sys.Process } fails { DesktopError } {
+    let .Ok(parsed) = try std.url.parse_view(url) else { fail .InvalidTarget }
+    if !parsed.scheme.eq_ignore_ascii_case("https") && !parsed.scheme.eq_ignore_ascii_case("http") {
+        fail .InvalidTarget
+    }
+    if !parsed.userinfo.is_empty() || parsed.host.is_empty() || url.contains("\r") || url.contains("\n") ||
+        url.contains("\0") || (try ui.desktop.validate_open_url(url)).is_err() { fail .InvalidTarget }
+    let linux = std.os.target() is .Linux
+    match try ui.desktop.open_url(url) {
+        .Ok(_) => (),
+        .Err(.Unsupported) if linux => run_open(linux_opener(url))?,
+        .Err(.Unsupported) => fail .Unsupported,
+        .Err(_) => fail .Open,
+    }
+}
+
+pub fn reveal_path(path: str) needs { ui.desktop.Host, std.sys.Process } fails { DesktopError } {
+    if !safe_path(path) { fail .InvalidTarget }
+    let linux = std.os.target() is .Linux
+    match try ui.desktop.reveal_file(path) {
+        .Ok(_) => (),
+        .Err(.Unsupported) if linux => {
+            let folder = std.path.parent_in(.Posix, path) ?? path.clone()
+            run_open(linux_opener(folder))?
+        },
+        .Err(.Unsupported) => fail .Unsupported,
+        .Err(_) => fail .Open,
+    }
+}
+
+pub fn open_path(path: str) needs { ShellWin, std.sys.Process } fails { DesktopError } {
+    if !safe_path(path) { fail .InvalidTarget }
+    if std.os.target() is .Linux { return run_open(linux_opener(path))? }
+    let verb = std.sys.utf8_to_utf16_nul("open")
+    let target = std.sys.utf8_to_utf16_nul(path)
+    if ShellWin.open(0, verb, target, 0, 0, SHOW_NORMAL) <= EXECUTE_ERROR_MAX { fail .Open }
+}
+
+priv fn editor_command(program: str, options: [str], path: str) -> std.sys.Command fails { DesktopError } {
+    if !safe_path(path) || !safe_path(program) { fail .InvalidTarget }
+    if std.os.target() is .Windows && std.sys.win_is_batch_extension(program) { fail .InvalidTarget }
+    let args: Vec<str> = []
+    for flag in options {
+        if flag.contains("\0") { fail .InvalidTarget }
+        args.push(flag.clone())
+    }
+    args.push(path.clone())
+    let .Ok(cwd) = try std.path.parent_in(std.path.host_flavor(), program) else { fail .InvalidTarget }
+    std.sys.Command { program: program.clone(), args, cwd, stdout: .Null, stderr: .Null, timeout_ns: 0 }
+}
+
+pub fn open_editor(program: str, options: [str], path: str)
+    needs { std.sys.Process } fails { DesktopError } {
+    run_open(editor_command(program, options, path)?)?
+}
+
+// Call after the old server, window and activation channel have closed.
+pub fn relaunch(arguments: [str]) needs { std.sys.Process } fails { DesktopError } {
+    let .Ok(program) = try std.sys.Process.self_path() else { fail .Open }
+    let .Ok(cwd) = try std.path.parent_in(std.path.host_flavor(), program) else { fail .Open }
+    for argument in arguments {
+        if argument.contains("\0") { fail .InvalidTarget }
+    }
+    let command = std.sys.Command {
+        program, args: arguments.to_vec(), cwd, stdout: .Null, stderr: .Null, timeout_ns: 0,
+    }
+    run_open(command)?
+}
+
+pub fn copy_text(window: ui.Window, text: str) needs { ui.WindowHost } fails { DesktopError } {
+    if text.contains("\0") { fail .InvalidTarget }
+    if !window.clipboard_write(text) { fail .Clipboard }
+}
+
+pub fn paste_text(window: ui.Window) -> Option<str> needs { ui.WindowHost } {
+    window.clipboard_read()
+}
+
+pub fn copy_files(paths: [str]) needs { ui.desktop.Host } fails { DesktopError } {
+    for path in paths {
+        if !safe_path(path) { fail .InvalidTarget }
+    }
+    if (try ui.desktop.clipboard_write_files(paths)).is_err() { fail .Clipboard }
+}
+
+pub fn paste_files() -> Vec<str> needs { ui.desktop.Host } fails { DesktopError } {
+    let .Ok(files) = try ui.desktop.clipboard_read_files() else { fail .Clipboard }
+    for path in files {
+        if !safe_path(path) { fail .InvalidTarget }
+    }
+    files
+}

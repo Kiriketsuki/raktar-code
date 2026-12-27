@@ -1,0 +1,61 @@
+namespace raktar_shell
+
+priv fn picker_command(kind: Picker, helper: Helper) -> std.sys.Command {
+    let folder = kind == .Folder
+    let program = if helper is .Zenity { "/usr/bin/zenity" } else { "/usr/bin/kdialog" }
+    let args: Vec<str> = []
+    if helper is .Zenity {
+        args.push("--file-selection")
+        if folder { args.push("--directory") }
+    } else {
+        args.push(if folder { "--getexistingdirectory" } else { "--getopenfilename" })
+    }
+    std.sys.Command { program, args, cwd: "/", stdout: .Capture, stderr: .Null, timeout_ns: DIALOG_NS }
+}
+
+priv fn picker_result(status: std.sys.Exit, output: str, incomplete: bool)
+    -> Option<str> fails { DesktopError } {
+    if incomplete { fail .Dialog }
+    if status is .Code(1) { return .None }
+    if !(status is .Code(0)) { fail .Dialog }
+    let path = output.strip_suffix("\n") ?? output.clone()
+    if !std.path.is_abs_in(.Posix, path) || path.contains("\r") || path.contains("\n") || path.contains("\0") {
+        fail .Dialog
+    }
+    .Some(path)
+}
+
+pub fn linux_picker(kind: Picker) -> Option<str> needs { std.sys.Process } fails { DesktopError } {
+    for helper in [Helper.Zenity, Helper.KDialog] {
+        let reply = match try std.sys.run_bytes(picker_command(kind, helper), DIALOG_OUTPUT) {
+            .Ok(result) => result,
+            .Err(e) if e.kind is .NotFound => continue,
+            .Err(_) => fail .Dialog,
+        }
+        if reply.spawn is .Some(e) {
+            if e.kind is .NotFound { continue }
+            fail .Dialog
+        }
+        let .Ok(output) = try std.text.from_utf8_slice(reply.stdout) else { fail .Dialog }
+        return picker_result(reply.status, output, reply.truncated || reply.timed_out)?
+    }
+    fail .Unsupported
+}
+
+pub fn pick(kind: Picker) -> Option<str>
+    needs { ui.desktop.Host, std.sys.Process } fails { DesktopError } {
+    let options = ui.desktop.OpenFileOptions {
+        can_choose_files: kind == .File, can_choose_directories: kind == .Folder,
+    }
+    let linux = std.os.target() is .Linux
+    match try ui.desktop.open_files(options) {
+        .Ok(.None) => .None,
+        .Ok(.Some(paths)) => {
+            if paths.len() != 1 || !safe_path(paths[0]) { fail .InvalidTarget }
+            .Some(paths[0].clone())
+        },
+        .Err(.Unsupported) if linux => linux_picker(kind)?,
+        .Err(.Unsupported) => fail .Unsupported,
+        .Err(_) => fail .Dialog,
+    }
+}

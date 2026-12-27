@@ -1,0 +1,27 @@
+namespace raktar_shell
+
+test "a scan checks every port in order through the last one" {
+    let next = 28_173u32
+    let found = scan_port(.None, { p =>
+        assert p.to_u32() == next
+        next += 1
+        p == 65_535
+    })?
+    assert found == 65_535 && next == 65_536
+    assert (try scan_port(.None, { _ => false })) is .Err(.NoPort)
+}
+
+test "a fixed port skips probing and zero is invalid" {
+    assert scan_port(.Some(1), { _ => false })? == 1
+    assert (try scan_port(.Some(0), { _ => true })) is .Err(.InvalidPort)
+}
+
+test "a new scan recovers the first free port after a launch race" {
+    provide { std.sys.Net.Live } {
+        let first = choose_port(.None)?
+        let socket = std.sys.Net.listen(std.sys.SocketAddr.localhost(first), std.sys.ListenOptions { reuse_addr: false })?
+        defer std.sys.Net.close(move socket)?
+        assert choose_port(.None)? > first
+        assert choose_port(.Some(first))? == first
+    }
+}

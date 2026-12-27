@@ -1,0 +1,83 @@
+namespace raktar_shell
+
+priv fn wanted(key: EventKey) -> bool {
+    key.environment == 19 && key.generation == 4 && key.request == 1
+}
+
+priv fn key_for(request: u64) -> EventKey {
+    EventKey { environment: 19, generation: 4, request }
+}
+
+priv fn send_from_worker(move sender: Delivery<ShellEvent>) -> bool {
+    sender.post(.Ready { version: 7 })
+}
+
+test "only the UI drains a worker result and the slot can then be reused" {
+    provide { std.sys.Threads.Live } {
+        let inbox = new_inbox<ShellEvent>(1)?
+        defer inbox.close()
+        let sender = inbox.reserve(key_for(1))?
+        let ticket = sender.ticket
+        let worker = match std.sys.Thread.spawn(move sender, std.sys.Thread.Options {}, send_from_worker) {
+            .Ok(thread) => thread,
+            .Err(error) => {
+                error.arg.release()
+                fail ShellError.Transport
+            },
+        }
+        assert worker.join()
+        assert inbox.active() == 1
+        let results = inbox.drain(wanted, 1)
+        assert results.len() == 1 && results[0].key == key_for(1)
+        assert results[0].value is .Ready(7)
+        assert inbox.drain(wanted, 1).is_empty() && inbox.active() == 0
+        let next = inbox.reserve(key_for(1))?
+        assert next.ticket != ticket
+        assert next.post(.Stopped)
+        assert inbox.drain(wanted, 1)[0].value is .Stopped
+    }
+}
+
+test "a bounded inbox rejects excess work and cancellation wins over late results" {
+    let inbox = new_inbox<str>(1)?
+    defer inbox.close()
+    let sender = inbox.reserve(key_for(1))?
+    let ticket = sender.ticket
+    let full = try inbox.reserve(key_for(2))
+    match move full {
+        .Ok(extra) => {
+            extra.release()
+            assert false
+        },
+        .Err(error) => assert error is .QueueFull,
+    }
+    assert inbox.cancel(ticket)
+    assert !inbox.cancel(ticket)
+    assert sender.post("cancelled")
+    assert inbox.drain(wanted, 2).is_empty() && inbox.active() == 0
+}
+
+test "a stale environment generation or request cannot update the window" {
+    let inbox = new_inbox<str>(4)?
+    defer inbox.close()
+    let old_environment = key_for(1)
+    old_environment.environment -= 1
+    let old_generation = key_for(1)
+    old_generation.generation -= 1
+    for key in [old_environment, old_generation, key_for(2), key_for(1)] {
+        let sender = inbox.reserve(key)?
+        assert sender.post("result")
+    }
+    assert inbox.drain(wanted, 3).is_empty()
+    assert inbox.active() == 1
+    assert inbox.drain(wanted, 1)[0].value == "result"
+    assert inbox.active() == 0
+}
+
+test "closing an inbox rejects a producer that outlives the window" {
+    let inbox = new_inbox<u64>(1)?
+    let queued = try inbox.reserve(key_for(1))
+    inbox.close()
+    let .Ok(late) = move queued else { fail ShellError.Transport }
+    assert !late.post(1)
+}

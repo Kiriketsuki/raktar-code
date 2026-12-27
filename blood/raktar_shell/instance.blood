@@ -1,0 +1,120 @@
+namespace raktar_shell
+
+pub bundle ActivationHost = {
+    std.sys.SystemFs, std.sys.Clock.Live,
+    std.sys.Net.Live, std.os.Libc, ActivationWin,
+}
+
+priv const ACTIVATE: u8 = 'A'
+priv const ACCEPTED: u8 = 'Y'
+priv const DECLINED: u8 = 'N'
+priv const CHANNEL_NS: u64 = 1_000_000_000
+priv const POLL_CHANNEL_NS: u64 = 5_000_000
+priv const NAME_BYTES: u64 = 16
+
+pub linear struct Primary {
+    priv guard: std.sys.Fs.Lock,
+    priv endpoint: str,
+    priv listener: Vec<std.os.Fd>,
+    priv client: Vec<std.os.Fd>,
+    priv pipe: u64 = 0,
+    priv connected: bool = false,
+    priv awaiting: bool = false,
+    priv replied: bool = false,
+    priv expires: raktar_host.Deadline = raktar_host.Deadline { end_ns: 0 },
+}
+
+// Device and file identifiers survive alternate spellings and directory links.
+priv fn endpoint_for(home: str) -> str needs { ActivationHost, std.sys.Env } fails { ShellError } {
+    if !absolute(home) { fail .InvalidPath }
+    let native = std.path.OsPath.from_str(home)
+    let .Ok(dir) = try std.sys.Fs.stat_follow_os(native) else { fail .InvalidPath }
+    if !(dir.kind is .Dir) || dir.file_id() is .None { fail .InvalidPath }
+    let key = "${dir.dev}.${dir.inode_hi}.${dir.inode}"
+    let digest = std.crypto.sha256(key)
+    let id = std.enc.hex_str(digest[0..NAME_BYTES])
+    if std.os.target() is .Windows { return "\\\\.\\pipe\\raktar-$id" }
+    unix_endpoint(id)?
+}
+
+priv fn open_primary(move guard: std.sys.Fs.Lock, endpoint: str) -> Primary
+    needs { ActivationHost } fails { ShellError } {
+    errdefer guard.release()
+    if std.os.target() is .Windows {
+        let pipe = listen_windows(endpoint)?
+        return Primary { guard: move guard, endpoint: endpoint.clone(), listener: Vec.new(), client: Vec.new(), pipe }
+    }
+    let fd = listen_unix(endpoint)?
+    let listener: Vec<std.os.Fd> = Vec.new()
+    listener.push(move fd)
+    Primary { guard: move guard, endpoint: endpoint.clone(), listener: move listener, client: Vec.new() }
+}
+
+priv fn activation_pause(limit: raktar_host.Deadline) needs { std.sys.Clock } {
+    raktar_host.sleep_ns(std.num.min(POLL_CHANNEL_NS, limit.remaining_ns()))
+}
+
+// A secondary returns None only after the primary accepts the activation.
+pub fn claim_instance(home: str, limit: raktar_host.Deadline) -> Option<Primary>
+    needs { ActivationHost, std.sys.Env } fails { ShellError } {
+    claim_channel(home, endpoint_for(home)?, limit)?
+}
+
+priv fn claim_channel(home: str, endpoint: str, limit: raktar_host.Deadline) -> Option<Primary>
+    needs { ActivationHost } fails { ShellError } {
+    let path = std.path.join(home, "desktop")
+    loop {
+        let .Ok(attempt) = try std.sys.Fs.try_lock_path(path) else { fail .Lock }
+        match move attempt {
+            .Some(guard) => return .Some(open_primary(move guard, endpoint)?),
+            .None => (),
+        }
+        if limit.is_expired() { fail .InUse }
+        let budget = limit.earlier(raktar_host.Deadline.after(CHANNEL_NS))
+        let active = if std.os.target() is .Windows {
+            request_windows(endpoint, budget)?
+        } else {
+            request_unix(endpoint, budget)?
+        }
+        if active { return .None }
+        activation_pause(limit)
+    }
+}
+
+pub fn Primary.pending_activation(mut primary: Primary) -> bool
+    needs { ActivationHost } fails { ShellError } {
+    if primary.awaiting { return true }
+    let ready = if std.os.target() is .Windows {
+        pending_windows(mut primary)?
+    } else {
+        pending_unix(mut primary)?
+    }
+    primary.awaiting = ready
+    ready
+}
+
+pub fn Primary.acknowledge(mut primary: Primary, focused: bool)
+    needs { ActivationHost } fails { ShellError } {
+    if !primary.awaiting { fail .InvalidPhase }
+    primary.awaiting = false
+    let answer = if focused { ACCEPTED } else { DECLINED }
+    if std.os.target() is .Windows {
+        answer_windows(mut primary, answer)?
+    } else {
+        answer_unix(mut primary, answer)?
+    }
+}
+
+pub fn Primary.close(move primary: Primary) needs { ActivationHost } fails { ShellError } {
+    let Primary { guard, endpoint, listener, client, pipe, .. } = move primary
+    defer guard.release()
+    let failed = false
+    client.drain_with({ move fd => if (try std.sys.Net.close(move fd)).is_err() { failed = true } })
+    listener.drain_with({ move fd => if (try std.sys.Net.close(move fd)).is_err() { failed = true } })
+    if std.os.target() is .Windows {
+        if ActivationWin.close(pipe) == 0 { failed = true }
+    } else if (try remove_socket(endpoint)).is_err() {
+        failed = true
+    }
+    if failed { fail .Transport }
+}

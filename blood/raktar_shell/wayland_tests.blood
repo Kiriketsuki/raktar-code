@@ -1,0 +1,192 @@
+namespace raktar_shell
+
+priv fn wl_test_event(mut bytes: std.bytes.Bytes, object: u32, opcode: u32, words: [u32]) {
+    bytes.push_u32_le(object)
+    bytes.push_u32_le(((8 + words.len.to_u32() * 4) << 16) | opcode)
+    for word in words { bytes.push_u32_le(word) }
+}
+
+priv fn wl_test_global(mut bytes: std.bytes.Bytes, name: u32, interface_name: str, version: u32) {
+    let size = interface_name.len() + 1
+    let padded = ((size + 3) / 4) * 4
+    bytes.push_u32_le(2)
+    bytes.push_u32_le((20 + padded.to_u32()) << 16)
+    bytes.push_u32_le(name)
+    bytes.push_u32_le(size.to_u32())
+    bytes.push_str(interface_name)
+    bytes.resize(bytes.len() + padded - interface_name.len(), 0)
+    bytes.push_u32_le(version)
+}
+
+test "Wayland binds each output and waits for its own synchronization reply" {
+    let stream = WaylandStream {}
+    let registry = WaylandRegistry {}
+    let globals = std.bytes.Bytes.new()
+    wl_test_global(mut globals, 13, "wl_output", 4)
+    wl_test_global(mut globals, 19, "wl_output", 1)
+    wl_test_event(mut globals, 3, 0, [900])
+    let bytes = globals.view_of()
+    for at in 0u64..bytes.len {
+        let done = feed_wayland(mut stream, mut registry, bytes[at..at + 1], 3)?
+        assert done == (at + 1 == bytes.len)
+    }
+    let (packet, callback) = bind_outputs(mut registry)
+    assert callback == 6 && packet.len() == 84
+    let data = packet.view_of()
+    assert std.bytes.load_u32_le(data, 0) == 2 && std.bytes.load_u32_le(data, 4) == (36u32 << 16)
+    assert std.bytes.load_u32_le(data, 8) == 13 && std.bytes.load_u32_le(data, 12) == 10
+    assert std.bytes.eq(data[16..26], "wl_output\0")
+    assert std.bytes.load_u32_le(data, 28) == 2 && std.bytes.load_u32_le(data, 32) == 4
+    assert std.bytes.load_u32_le(data, 64) == 1 && std.bytes.load_u32_le(data, 68) == 5
+    assert std.bytes.load_u32_le(data, 72) == 1 && std.bytes.load_u32_le(data, 80) == callback
+    let intro = wayland_requests()
+    assert intro.len() == 24 && std.bytes.load_u32_le(intro.view_of(), 4) == (12u32 << 16) + 1
+}
+
+test "Wayland preserves a size that fits only a rotated secondary output" {
+    let stream = WaylandStream {}
+    let registry = WaylandRegistry {}
+    let globals = std.bytes.Bytes.new()
+    wl_test_global(mut globals, 3, "wl_output", 2)
+    wl_test_global(mut globals, 9, "wl_output", 3)
+    wl_test_event(mut globals, 3, 0, [1])
+    assert feed_wayland(mut stream, mut registry, globals.view_of(), 3)?
+    let (_, callback) = bind_outputs(mut registry)
+    let modes = std.bytes.Bytes.new()
+    wl_test_event(mut modes, 1, 1, [3])
+    wl_test_event(mut modes, 4, 1, [1, 800, 600, 60000])
+    wl_test_event(mut modes, 4, 1, [2, 3840, 2160, 30000])
+    wl_test_event(mut modes, 4, 2, [])
+    wl_test_event(mut modes, 5, 0, [0, 0, 1, 2, 0, 2, 65, 2, 66, 1])
+    wl_test_event(mut modes, 5, 1, [3, 1800, 3200, 60000])
+    wl_test_event(mut modes, 5, 3, [2])
+    wl_test_event(mut modes, 5, 2, [])
+    wl_test_event(mut modes, callback, 0, [2])
+    assert feed_wayland(mut stream, mut registry, modes.view_of(), callback)?
+    let work = wayland_screens(registry, .Some(bounds(50, 20, 800, 600)))?
+    assert work.len() == 2 && work[1] == bounds(0, 0, 1600, 900)
+    let saved = bounds(3000, 10, 1100, 780)
+    saved.maximized = true
+    let restored = restore_placement(.Saved(saved), work, true)?
+    assert restored.width == 1100 && restored.height == 780 && restored.maximized
+    assert restored.x == 0 && restored.y == 0
+}
+
+test "Wayland layer surfaces do not control main window decorations" {
+    let stream = WaylandStream {}
+    let registry = WaylandRegistry {}
+    let globals = std.bytes.Bytes.new()
+    wl_test_global(mut globals, 2, "zwlr_layer_shell_v1", 3)
+    assert !feed_wayland(mut stream, mut registry, globals.view_of(), 3)?
+    assert !wayland_server_frame(registry)
+    globals.clear()
+    wl_test_global(mut globals, 7, "zxdg_decoration_manager_v1", 1)
+    assert !feed_wayland(mut stream, mut registry, globals.view_of(), 3)?
+    assert wayland_server_frame(registry)
+    globals.clear()
+    wl_test_event(mut globals, 2, 1, [7])
+    wl_test_event(mut globals, 3, 0, [5])
+    assert feed_wayland(mut stream, mut registry, globals.view_of(), 3)?
+    assert !wayland_server_frame(registry)
+}
+
+test "Wayland rejects malformed events and falls back when no output remains" {
+    let registry = WaylandRegistry {}
+    for header in [4u32, 9, 10] {
+        let stream = WaylandStream {}
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(2)
+        data.push_u32_le(header << 16)
+        assert (try feed_wayland(mut stream, mut registry, data.view_of(), 3)) is .Err(.Display)
+    }
+    let stream = WaylandStream {}
+    let bad = std.bytes.Bytes.new()
+    wl_test_event(mut bad, 2, 0, [10, 70000, 1, 0])
+    assert (try feed_wayland(mut stream, mut registry, bad.view_of(), 3)) is .Err(.Display)
+    let input = std.bytes.Bytes.new()
+    let valid = WaylandStream {}
+    wl_test_global(mut input, 99, "wl_output", 2)
+    wl_test_event(mut input, 2, 1, [99])
+    wl_test_event(mut input, 3, 0, [41])
+    assert feed_wayland(mut valid, mut registry, input.view_of(), 3)?
+    let (query, _) = bind_outputs(mut registry)
+    assert query.len() == 12
+    assert (try wayland_screens(registry, .None)) is .Err(.Display)
+    let fallback = bounds(0, 0, 900, 675)
+    assert wayland_screens(registry, .Some(fallback))?[0] == fallback
+}
+
+@target(os: "linux")
+test "a Wayland query uses a private socket and stops at the shared deadline" {
+    provide { std.os.Libc, std.sys.Clock.Live } {
+        let (client, compositor) = std.os.unix_pair_nonblocking()?
+        defer std.os.close(move client)?
+        defer std.os.close(move compositor)?
+        let messages = std.bytes.Bytes.new()
+        wl_test_global(mut messages, 42, "wl_output", 2)
+        wl_test_global(mut messages, 12, "zxdg_decoration_manager_v1", 1)
+        wl_test_event(mut messages, 3, 0, [8])
+        wl_test_event(mut messages, 4, 1, [1, 1600, 1200, 60000])
+        wl_test_event(mut messages, 4, 2, [])
+        wl_test_event(mut messages, 5, 0, [9])
+        assert std.os.send(compositor, messages.view_of())? == messages.len()
+        let registry = query_wayland(client, raktar_host.Deadline.after(1_000_000_000))?
+        assert wayland_server_frame(registry)
+        let work = wayland_screens(registry, .None)?
+        assert work.len() == 1 && work[0] == bounds(0, 0, 1600, 1200)
+        let sent: Vec<u8> = []
+        sent.resize_u8(128, 0)
+        let received = 0u64
+        while received < 72 {
+            let n = std.os.recv(compositor, mut sent[received..128])?
+            assert n > 0
+            received += n
+        }
+        assert received == 72
+        assert std.bytes.load_u32_le(sent, 32) == 42
+        let limit = raktar_host.Deadline.after(2_000_000)
+        assert (try query_wayland(client, limit)) is .Err(.Display)
+        assert limit.is_expired()
+    }
+}
+
+test "a blocked Wayland probe cannot grow its buffer beyond the read limit" {
+    let stream = WaylandStream {}
+    let registry = WaylandRegistry {}
+    let packet = std.bytes.Bytes.new()
+    packet.resize(WL_BYTE_LIMIT + 1, 0)
+    assert (try feed_wayland(mut stream, mut registry, packet.view_of(), 3)) is .Err(.Display)
+    assert stream.bytes.len() == 0
+}
+
+test "display discovery never touches the inherited toolkit socket" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/42")
+        assert wayland_path()? == "/run/user/42/wayland-0"
+        std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-9")
+        assert wayland_path()? == "/run/user/42/wayland-9"
+        std.sys.Env.Test.set("WAYLAND_DISPLAY", "../elsewhere")
+        assert (try wayland_path()) is .Err(.Display)
+        std.sys.Env.Test.set("WAYLAND_DISPLAY", "/run/absolute")
+        assert wayland_path()? == "/run/absolute"
+        std.sys.Env.Test.set("WAYLAND_SOCKET", "7")
+        assert (try wayland_path()) is .Err(.Display)
+    }
+}
+
+test "invalid output geometry and scale never contribute a display" {
+    let output = WaylandOutput { name: 1, version: 2 }
+    let body = std.bytes.Bytes.new()
+    body.resize(40, 0)
+    body.put_u32_le(20, 100)
+    assert (try output_event(mut output, 0, body.view_of())) is .Err(.Display)
+    body.truncate(4)
+    assert (try output_event(mut output, 3, body.view_of())) is .Err(.Display)
+    body.put_u32_le(0, 17)
+    assert (try output_event(mut output, 3, body.view_of())) is .Err(.Display)
+    body.resize(16, 0)
+    body.put_u32_le(0, 1)
+    body.put_u32_le(4, std.u32.MAX)
+    body.put_u32_le(8, 600)
+    assert (try output_event(mut output, 1, body.view_of())) is .Err(.Display)
+}

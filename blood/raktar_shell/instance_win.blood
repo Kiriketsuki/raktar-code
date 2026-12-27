@@ -1,0 +1,150 @@
+namespace raktar_shell
+
+priv const PIPE_ACCESS: u32 = 0x00080003
+priv const LOCAL_NOWAIT: u32 = 0x00000009
+priv const FILE_DUPLEX: u32 = 0xc0000000
+priv const IDENTIFY_ONLY: u32 = 0x00110000
+priv const PIPE_OPEN: u32 = 3
+priv const PIPE_BUFFER: u32 = 64
+priv const PIPE_LISTENING: u32 = 536
+priv const PIPE_CONNECTED: u32 = 535
+priv const PIPE_CLOSED: u32 = 232
+priv const PIPE_GONE: u32 = 233
+priv const PIPE_BROKEN: u32 = 109
+priv const PIPE_NOWAIT: u32 = 1
+priv const SECURITY_SIZE: u32 = 24
+priv const SDDL_REVISION: u32 = 1
+priv const INVALID_HANDLE: u64 = 18_446_744_073_709_551_615
+
+@repr(C)
+@derive(Copy)
+priv struct PipeSecurity { size: u32 = SECURITY_SIZE, descriptor: u64, inherit: i32 = 0 }
+
+@target(os: "windows")
+priv shareable extern service ActivationWin {
+    fn security(@ptr text: [u16], revision: u32, mut descriptor: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW";
+    fn free(pointer: u64) -> u64 = "LocalFree";
+    fn create(@ptr name: [u16], access: u32, mode: u32, max: u32, output: u32,
+        input: u32, timeout: u32, attributes: PipeSecurity) -> u64 = "CreateNamedPipeW";
+    fn connect(handle: u64, state: u64) -> i32 = "ConnectNamedPipe";
+    fn disconnect(handle: u64) -> i32 = "DisconnectNamedPipe";
+    fn open(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32,
+        flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn mode(pipe: u64, mut flags: u32, count: u64, timeout: u64) -> i32 = "SetNamedPipeHandleState";
+    fn server(pipe: u64, mut pid: u32) -> i32 = "GetNamedPipeServerProcessId";
+    fn allow(pid: u32) -> i32 = "AllowSetForegroundWindow";
+    fn peek(pipe: u64, buf: u64, size: u32, read: u64, mut ready: u32, left: u64) -> i32 = "PeekNamedPipe";
+    fn read(pipe: u64, @ptr mut buf: [u8], size: u32, mut n: u32, event: u64) -> i32 = "ReadFile";
+    fn write(pipe: u64, @ptr buf: [u8], size: u32, mut n: u32, event: u64) -> i32 = "WriteFile";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn error() -> u32 = "GetLastError";
+}
+
+priv fn listen_windows(endpoint: str) -> u64 needs { ActivationWin } fails { ShellError } {
+    // Deny remote clients and grant access only to the owner of the pipe.
+    let dacl = std.sys.utf8_to_utf16_nul("D:P(A;;GA;;;OW)")
+    let address = 0u64
+    if ActivationWin.security(dacl, SDDL_REVISION, mut address, 0) == 0 { fail .Transport }
+    let attrs = PipeSecurity { descriptor: address }
+    let name = std.sys.utf8_to_utf16_nul(endpoint)
+    let pipe = ActivationWin.create(name, PIPE_ACCESS, LOCAL_NOWAIT, 1, PIPE_BUFFER, PIPE_BUFFER, 0, attrs)
+    let released = ActivationWin.free(address)
+    if pipe == INVALID_HANDLE { fail .Transport }
+    if released != 0 {
+        close_pipe(pipe)?
+        fail .Transport
+    }
+    pipe
+}
+
+priv fn close_pipe(pipe: u64) needs { ActivationWin } fails { ShellError } {
+    if ActivationWin.close(pipe) == 0 { fail .Transport }
+}
+
+priv fn pipe_send(pipe: u64, byte: u8) -> bool needs { ActivationWin } {
+    let sent = 0u32
+    ActivationWin.write(pipe, [byte], 1, mut sent, 0) != 0 && sent == 1
+}
+
+@derive(Copy)
+priv enum Input { Wait, Closed, Byte(u8) }
+
+priv fn pipe_read(pipe: u64) -> Input needs { ActivationWin } fails { ShellError } {
+    let available = 0u32
+    if ActivationWin.peek(pipe, 0, 0, 0, mut available, 0) == 0 {
+        match ActivationWin.error() {
+            PIPE_CLOSED | PIPE_BROKEN | PIPE_GONE => return .Closed,
+            _ => fail .Transport,
+        }
+    }
+    if available == 0 { return .Wait }
+    let buf: [u8; 1] = [0]
+    let read = 0u32
+    if ActivationWin.read(pipe, mut buf[0..1], 1, mut read, 0) == 0 || read == 0 { return .Closed }
+    .Byte(buf[0])
+}
+
+priv fn request_windows(endpoint: str, limit: raktar_host.Deadline) -> bool
+    needs { ActivationWin, std.sys.Clock } fails { ShellError } {
+    let name = std.sys.utf8_to_utf16_nul(endpoint)
+    let pipe = ActivationWin.open(name, FILE_DUPLEX, 0, 0, PIPE_OPEN, IDENTIFY_ONLY, 0)
+    if pipe == INVALID_HANDLE { return false }
+    defer close_pipe(pipe)?
+    let flags = PIPE_NOWAIT
+    if ActivationWin.mode(pipe, mut flags, 0, 0) == 0 { return false }
+    let pid = 0u32
+    if ActivationWin.server(pipe, mut pid) == 0 || pid == 0 { return false }
+    // A background process may lack permission. The primary can still restore its window.
+    let _ = ActivationWin.allow(pid)
+    if !pipe_send(pipe, ACTIVATE) { return false }
+    while !limit.is_expired() {
+        match pipe_read(pipe)? {
+            .Wait => activation_pause(limit),
+            .Byte(value) => return value == ACCEPTED,
+            .Closed => return false,
+        }
+    }
+    false
+}
+
+priv fn reset_pipe(mut primary: Primary) needs { ActivationWin } fails { ShellError } {
+    primary.connected = false
+    primary.replied = false
+    if ActivationWin.disconnect(primary.pipe) == 0 && ActivationWin.error() != PIPE_GONE { fail .Transport }
+}
+
+priv fn pending_windows(mut primary: Primary) -> bool
+    needs { ActivationWin, std.sys.Clock } fails { ShellError } {
+    if !primary.connected {
+        if ActivationWin.connect(primary.pipe, 0) == 0 {
+            match ActivationWin.error() {
+                PIPE_LISTENING => return false,
+                PIPE_CONNECTED => (),
+                PIPE_CLOSED => {
+                    reset_pipe(mut primary)?
+                    return false
+                },
+                _ => fail .Transport,
+            }
+        }
+        primary.connected = true
+        primary.expires = raktar_host.Deadline.after(CHANNEL_NS)
+    }
+    let expired = primary.expires.is_expired()
+    match pipe_read(primary.pipe)? {
+        .Byte(ACTIVATE) if !primary.replied => return true,
+        .Wait if !expired => return false,
+        _ => reset_pipe(mut primary)?,
+    }
+    false
+}
+
+priv fn answer_windows(mut primary: Primary, byte: u8) needs { ActivationWin, std.sys.Clock } fails { ShellError } {
+    // Disconnecting immediately discards unread bytes. Wait for the client to close instead.
+    if pipe_send(primary.pipe, byte) {
+        primary.replied = true
+        primary.expires = raktar_host.Deadline.after(CHANNEL_NS)
+    } else {
+        reset_pipe(mut primary)?
+    }
+}

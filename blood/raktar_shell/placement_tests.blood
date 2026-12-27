@@ -1,0 +1,93 @@
+namespace raktar_shell
+
+priv fn bounds(x: i32, y: i32, width: i32, height: i32) -> raktar_device.WindowPlacement {
+    raktar_device.WindowPlacement { x, y, width, height, maximized: false }
+}
+
+test "defaults center inside the primary work area and respect minimum dimensions" {
+    let display = bounds(0, 40, 1920, 1040)
+    assert restore_placement(.Missing, [display], false)? == bounds(410, 170, 1100, 780)
+    assert restore_placement(.Invalid, [bounds(-900, 20, 900, 720)], false)? == bounds(-900, 20, 900, 720)
+    let tiny = restore_placement(.Missing, [bounds(0, 0, 240, 180)], false)?
+    assert tiny.width == 400 && tiny.height == 360 && tiny.x == 0 && tiny.y == 0
+    assert (try restore_placement(.Missing, [], false)) is .Err(.Display)
+    assert (try restore_placement(.Missing, [bounds(1, 2, 0, 0)], false)) is .Err(.Display)
+}
+
+test "saved normal bounds fit a single display with at most one pixel of drift" {
+    let displays = [bounds(0, 0, 1920, 1040), bounds(-1440, -60, 1440, 900)]
+    let saved = bounds(-1441, -61, 1100, 780)
+    saved.maximized = true
+    let restored = restore_placement(.Saved(saved), displays, false)?
+    assert restored.x == -1440 && restored.y == -60 && restored.maximized
+    assert restored.width == 1100 && restored.height == 780
+    let right = restore_placement(.Saved(bounds(821, 261, 1100, 780)), displays, false)?
+    assert right.x == 820 && right.y == 260
+    for off in [bounds(-1442, 0, 1100, 780), bounds(-400, 0, 800, 600), bounds(2000, 0, 800, 600)] {
+        assert restore_placement(.Saved(off), displays, false)? == bounds(410, 130, 1100, 780)
+    }
+}
+
+test "Wayland restores only a size that fits and the maximized state" {
+    let saved = bounds(6000, 4000, 1000, 750)
+    saved.maximized = true
+    let placement = restore_placement(.Saved(saved), [bounds(0, 0, 800, 600), bounds(800, 0, 1280, 800)], true)?
+    assert placement.width == 1000 && placement.height == 750 && placement.maximized
+    assert placement.x == 0 && placement.y == 0
+    assert restore_placement(.Saved(saved), [bounds(0, 0, 800, 600)], true)? == bounds(0, 0, 800, 600)
+}
+
+test "a debounced device write preserves the premaximized rectangle and flushes on quit" {
+    provide { std.sys.MemFs } {
+        let store = device()
+        let screens = [bounds(0, 0, 1600, 900)]
+        let changes = load_placement(store, screens, false)?
+        let normal = bounds(40, 50, 900, 610)
+        assert changes.changed(normal, 10)
+        assert !changes.changed(normal, 1000)
+        assert !changes.save_due(store, 500_000_009)?
+        assert store.load_placement() is .Missing
+        assert changes.save_due(store, 500_000_010)?
+        assert store.load_placement() == .Saved(normal)
+        let maximized = screens[0]
+        maximized.maximized = true
+        assert changes.changed(maximized, 600_000_000)
+        assert !changes.save_due(store, 600_000_001)?
+        changes.flush(store)?
+        let saved = normal
+        saved.maximized = true
+        assert store.load_placement() == .Saved(saved)
+        assert !changes.save_due(store, std.u64.MAX)?
+        let restored = load_placement(store, screens, false)?
+        assert restored.normal == saved
+    }
+}
+
+test "a UI placement snapshot stays pending until the matching save succeeds" {
+    let first = bounds(30, 40, 500, 420)
+    let second = bounds(80, 90, 600, 500)
+    let changes = Placement { normal: bounds(0, 0, 900, 720), wayland: false }
+    assert changes.due(std.u64.MAX) is .None
+    assert changes.changed(first, 0)
+    assert changes.due(499_999_999) is .None
+    assert changes.due(500_000_000) == .Some(first)
+    assert changes.changed(second, 500_000_001)
+    assert !changes.saved(first)
+    assert changes.due(std.u64.MAX) == .Some(second)
+    assert changes.saved(second)
+    assert changes.due(std.u64.MAX) is .None
+}
+
+test "failed saves stay pending and minimized geometry cannot replace normal bounds" {
+    provide { std.sys.MemFs } {
+        let changes = load_placement(device(), [bounds(0, 0, 1600, 900)], false)?
+        assert !changes.changed(bounds(-32000, -32000, 0, 0), 10)
+        let normal = bounds(0, 0, 1200, 800)
+        assert changes.changed(normal, 50)
+        std.sys.write_text("/occupied", "file")?
+        let invalid = raktar_device.DeviceStore { directory: "/occupied" }
+        assert (try changes.flush(invalid)) is .Err(.Preference)
+        assert changes.save_due(device(), 500_000_050)?
+        assert device().load_placement() == .Saved(normal)
+    }
+}

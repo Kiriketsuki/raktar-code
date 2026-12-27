@@ -125,7 +125,7 @@ jobs:
           view_tests=238
           stream_tests=65
           value_tests=45
-          engine_tests=83
+          engine_tests=89
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + 50 + 57 + git_tests + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
           run_tests() {
             local expected=$1
@@ -399,7 +399,7 @@ jobs:
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
-          Test-BloodPackage raktar_engine 83
+          Test-BloodPackage raktar_engine 89
       - name: Run native UI tests on Windows
         working-directory: blood
         env:

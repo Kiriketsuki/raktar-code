@@ -225,3 +225,139 @@ test "a start behind a desktop replacement cannot move ahead of an earlier revok
         assert writer.record("others")?.is_some() && writer.record("join")?.is_none()
     }
 }
+
+priv fn access_read(caller: raktar_sessions.Credentials, own: bool) -> AccessRequest {
+    if own { return .Own(caller.clone()) }
+    .Authenticate(caller.clone(), "GET")
+}
+
+priv fn read_between(
+    mut writer: Engine, manager: raktar_sessions.Credentials, read: AccessRequest, start_first: bool, mut log: Trace,
+) needs { Storage } fails { EngineError } {
+    let invitation = invite(mut writer, manager, mut log, 6)?
+    let join = join_request(invitation.invitation_code)?
+    let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+    let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(manager.clone())) }
+    let inbox = Inbox.new(3)?
+    defer inbox.release()
+    let port = inbox.sender()
+    defer port.release()
+    assert port.send(if start_first { start.clone() } else { revoke.clone() }).is_ok()
+    assert port.send(Submission { ticket: 3, request: .Access("read", NOW_MS, read.clone()) }).is_ok()
+    assert port.send(if start_first { revoke } else { start }).is_ok()
+    inbox.close()
+    writer.serve(mut inbox, mut log)
+    assert log.answers.len() == 3
+}
+
+priv fn check_local_read(root: str, start_first: bool, own: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let manager = local(mut writer, mut log)?
+    let before = log.generations.len()
+    read_between(mut writer, manager, access_read(manager, own), start_first, mut log)?
+    assert writer.access.sessions.len() == 1 && writer.access.proofs.len() == 1
+    assert writer.access.invitations[0].status is .Spent && log.updates.len() == 3
+    assert log.generations.len() == before + 2 && writer.record("read")?.is_none()
+    let id = writer.access.sessions[0].access_session_id
+    for (ticket, reply) in log.answers {
+        if ticket == 1 { assert reply is .Err(.Access(error)) && error.contains("revoked-access") }
+        if ticket == 2 { assert reply is .Ok(.Access(.End(end))) && end.ended_count == 0 }
+        if ticket == 3 && own { assert reply is .Ok(.Access(.Own(info))) && info.authenticated }
+        if ticket == 3 && !own { assert reply is .Ok(.Access(.Principal(user))) && user.access_session_id == id }
+    }
+}
+
+priv fn remote_reader(mut writer: Engine, manager: raktar_sessions.Credentials, mut log: Trace)
+    -> raktar_sessions.Credentials fails { EngineError } {
+    let invitation = invite(mut writer, manager, mut log)?
+    let input = raktar_sessions.RemoteStart {
+        invitation_code: invitation.invitation_code, proof: .Some(reader_start_proof()), url: JOIN_URL,
+    }
+    let start = AccessRequest.Join(input, fresh_session(7)?, .Ordered)
+    let .Remote(reply) = writer.apply_access("reader", NOW_MS, move start, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    raktar_sessions.Credentials { session_token: reply.session_token, proof: .Some(reader_own_proof()), url: READER_URL }
+}
+
+priv fn check_remote_read(root: str, start_first: bool, own: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let manager = local(mut writer, mut log)?
+    let remote = remote_reader(mut writer, manager, mut log)?
+    let id = writer.access.sessions[1].access_session_id.clone()
+    read_between(mut writer, manager, access_read(remote, own), start_first, mut log)?
+    let (ticket, reply) = log.answers[1]
+    assert ticket == 3 && writer.access.sessions[1].status is .Revoked
+    if start_first {
+        assert log.answers[0].1 is .Ok(.Access(.Remote(_)))
+        if own { assert reply is .Ok(.Access(.Own(info))) && info.authenticated }
+        if !own { assert reply is .Ok(.Access(.Principal(user))) && user.access_session_id == id }
+        assert log.answers[2].1 is .Ok(.Access(.End(end))) && end.ended_count == 2
+        assert writer.access.invitations[1].status is .Spent
+        assert writer.access.proofs.len() == 3 && writer.record("read")?.is_some()
+    } else {
+        assert log.answers[0].1 is .Ok(.Access(.End(end))) && end.ended_count == 1
+        if own { assert reply is .Ok(.Access(.Own(info))) && !info.authenticated }
+        if !own { assert reply is .Err(.Access(error)) && error.contains("revoked-access") }
+        assert log.answers[2].1 is .Err(.Access(_)) && writer.access.invitations[1].status is .Revoked
+        assert writer.access.proofs.len() == 1 && writer.record("read")?.is_none()
+    }
+}
+
+test "a local session read cannot hide a queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), true, true)?
+    }
+}
+
+test "a local session read cannot hide a queued start from a revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), false, true)?
+    }
+}
+
+test "local authentication cannot hide a queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), true, false)?
+    }
+}
+
+test "local authentication cannot hide a queued start from a revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), false, false)?
+    }
+}
+
+test "a remote session read with a proof preserves queue order between a start and a revoke" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            check_remote_read(dir.path(), first, true)?
+        }
+    }
+}
+
+test "remote authentication with a proof preserves queue order between a start and a revoke" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            check_remote_read(dir.path(), first, false)?
+        }
+    }
+}

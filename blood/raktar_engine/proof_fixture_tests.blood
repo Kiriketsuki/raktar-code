@@ -30,3 +30,19 @@ priv fn socket_proof() -> str {
     let signature = "LuV61uk7v9bBPFOaziJuc_6whq-jjel1vvxb3r3ORc70-qnSTD2xuvh8NwxS5fytA2szKdp6qs97a-f_I3hhNw"
     "$PROOF_HEADER.$payload.$signature"
 }
+
+// The read proof is bound to the session from Draw(7) at NOW_MS.
+priv const READER_HEADER: str = "eyJhbGciOiJFUzI1NiIsInR5cCI6ImRwb3Arand0IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiWHpKLW4yd3hId0xKRlZXaXpaa054QkdDT2F0emVIdkoxVTBndDF5ZGNHdyIsInkiOiJUQkJCOWNWbVlzUnZWTVZVUzEwZVdaUy1kLUUyZS1UZWhxUzJ0a1R2Y0lrIn19"
+priv const READER_URL: str = "https://example.test/v1/session/own"
+
+priv fn reader_start_proof() -> str {
+    let payload = "eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLnRlc3QvdjEvc2Vzc2lvbi9yZW1vdGUtc3RhcnQiLCJqdGkiOiJyZWFkZXItc3RhcnQiLCJpYXQiOjEyMzR9"
+    let signature = "u5iAzjjg5uXGux5Fi-lyt0lW-63NRYOVfpy6WNSE-U0d7Ldgz7xihRHqh4bniV5wYDaFJNZRRh8wMhp8TaxHjQ"
+    "$READER_HEADER.$payload.$signature"
+}
+
+priv fn reader_own_proof() -> str {
+    let payload = "eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL2V4YW1wbGUudGVzdC92MS9zZXNzaW9uL293biIsImp0aSI6InJlYWRlci1vd24iLCJpYXQiOjEyMzQsImF0aCI6IjNFdjRESGRIUFJNUG9ONkd1a0FZX3BpN0lVQUY1cVdKSFJLNmtVUnZub0UifQ"
+    let signature = "x-ZM7HtGyV-yqIwqlGZkxpN5xWVi1rwNo3FvUmT1XbcA2igmAWZl2iF291zlrwpB9p1JHXI_xU155sO9qRbXEw"
+    "$READER_HEADER.$payload.$signature"
+}

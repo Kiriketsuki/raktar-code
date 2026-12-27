@@ -32,13 +32,17 @@ priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool
     end.reply.is_ok()
 }
 
-// A refused revoke without a proof cannot change access. Other access requests must run in order.
+// A read can spend a proof. A refused revoke without a proof leaves access unchanged.
 priv fn access_boundary(engine: Engine, item: Work) -> bool {
     let .Access(_, at, request) = item else { return false }
-    let .RevokeOthers(caller) = request else { return true }
-    if caller.proof.is_some() { return true }
-    let seconds = std.i64.div_floor(at, MS_PER_SECOND)
-    raktar_sessions.other_access_sessions_revoke(engine.access.clone(), seconds, caller).reply.is_ok()
+    match request {
+        .Own(caller) | .Authenticate(caller, _) => caller.proof.is_some(),
+        .RevokeOthers(caller) if caller.proof.is_none() => {
+            let seconds = std.i64.div_floor(at, MS_PER_SECOND)
+            raktar_sessions.other_access_sessions_revoke(engine.access.clone(), seconds, caller).reply.is_ok()
+        },
+        _ => true,
+    }
 }
 
 priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails { EngineError } {

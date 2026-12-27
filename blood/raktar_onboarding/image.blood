@@ -75,12 +75,9 @@ priv fn valid_block(block: [u8], layout: ImageLayout, mut mapped: bool) -> bool 
         if size > 0 {
             let start = std.bytes.load_u32_le(block, at + RAW_POINTER).to_u64()
             if start < layout.headers || start + size > layout.file_size { return false }
-            if layout.entry == 0 {
+            if layout.entry == 0 || (layout.entry >= address && layout.entry < address + size) {
                 let flags = std.bytes.load_u32_le(block, at + SECTION_FLAGS)
                 if (flags & IMAGE_SCN_MEM_EXECUTE) != 0 { mapped = true }
-            } else if layout.entry >= address && layout.entry < address + span {
-                let offset = layout.entry - address
-                if offset < size && start + offset < layout.file_size { mapped = true }
             }
         }
         at += SECTION_BYTES

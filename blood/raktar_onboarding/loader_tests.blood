@@ -125,6 +125,58 @@ priv fn install_earlier_peer(files: PeerFolders) needs { std.sys.Fs } fails { st
     }
 }
 
+priv fn make_entry_data(mut image: Vec<u8>) -> bool {
+    let pe = std.bytes.load_u32_le(image.view_of(), 60).to_u64()
+    let count = std.bytes.load_u16_le(image.view_of(), pe + 6).to_u64()
+    let table = pe + 24 + std.bytes.load_u16_le(image.view_of(), pe + 20).to_u64()
+    let entry = std.bytes.load_u32_le(image.view_of(), pe + 24 + 16).to_u64()
+    if entry == 0 { return false }
+    for i in 0..count {
+        let at = table + i * 40
+        let address = std.bytes.load_u32_le(image.view_of(), at + 12).to_u64()
+        let size = std.bytes.load_u32_le(image.view_of(), at + 16).to_u64()
+        if entry < address || entry >= address + size { continue }
+        let flags = std.bytes.load_u32_le(image.view_of(), at + 36)
+        if (flags & 0x20000000) == 0 { return false }
+        change_field(mut image, at + 36, 0x40000040)
+        return true
+    }
+    false
+}
+
+@timeout(secs: 150)
+test "an entry point in a data section invalidates the cached PATH choice" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let files = peer_folders(root)?
+        install_earlier_peer(files)?
+        let log = dir.join("periodic.jsonl")?
+        let input = files.input.clone()
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+        defer monitor.stop()?
+        monitor.set_period_ns(1)?
+        let ready = wait_result(mut monitor)?
+        assert ready.record.status == .Ready
+        assert raktar_paths.same_path_in(std.os.target(), monitor.state.program, files.earlier)
+        assert wait_result(mut monitor)?.record == ready.record
+        assert std.sys.Fs.read_text(log)?.lines().len() == 3
+        let image = console_image(files)?
+        if !(std.os.target() is .Windows) { change_field(mut image, 144 + 16, 4096) }
+        assert make_entry_data(mut image)
+        // Unlink the first name before writing so the intact peer keeps its contents.
+        std.sys.Fs.remove(files.earlier)?
+        check_rejected_peer(files, image)?
+        assert monitor.state.cache_until > raktar_host.now_ns()
+        assert wait_result(mut monitor)?.record.status == .Ready
+        assert raktar_paths.same_path_in(std.os.target(), monitor.state.program, files.later)
+        assert std.sys.Fs.read_text(log)?.lines().len() == 6
+    }
+}
+
 @timeout(secs: 150)
 test "a running peer keeps its protocol and sign in failures without a second launch" {
     provide { Native } {

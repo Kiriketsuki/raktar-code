@@ -103,7 +103,7 @@ test "Windows can find the mapped entry point after a section block boundary" {
     }
 }
 
-test "Windows requires executable raw bytes when the entry point is zero" {
+test "Windows requires executable raw bytes at both zero and nonzero entry points" {
     provide { std.sys.SystemEnv, std.sys.MemFs } {
         let image = image_sample(TestImage {})
         assert accepts_image(image)?
@@ -112,6 +112,12 @@ test "Windows requires executable raw bytes when the entry point is zero" {
         change_field(mut image, SAMPLE_TABLE + 36, 0x60000020)
         change_field(mut image, SAMPLE_TABLE + 16, 0)
         assert !accepts_image(image)?
+        let pair = image_sample(TestImage { sections: 2 })
+        change_field(mut pair, SAMPLE_TABLE + 36, 0x40000040)
+        change_field(mut pair, SAMPLE_OPTIONAL + 16, 8192)
+        assert accepts_image(pair)?
+        change_field(mut pair, SAMPLE_OPTIONAL + 16, 4096)
+        assert !accepts_image(pair)?
     }
 }
 

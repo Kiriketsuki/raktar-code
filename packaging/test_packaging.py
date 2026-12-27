@@ -759,7 +759,10 @@ class BloodTests(Fixture):
 
 
 def load_tests(loader, tests, pattern):
+    import test_archive_parity
+
     suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromModule(test_archive_parity))
     for shell in POWERSHELL:
         case = type(Path(shell).stem + "Tests", (WindowsTests,), {"shell": shell})
         suite.addTests(loader.loadTestsFromTestCase(case))

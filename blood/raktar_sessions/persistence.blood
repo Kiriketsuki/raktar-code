@@ -1,0 +1,145 @@
+namespace raktar_sessions
+
+priv const ACCESS_VERSION: u64 = 1
+
+// Socket counts belong to this process. The proof ledger has its own expiry index.
+@derive(std.Json)
+priv struct StoredAccess {
+    version: u64
+    revision: u64
+    sessions: Vec<StoredSession>
+    tokens: Vec<StoredToken>
+    passes: Vec<StoredToken>
+    invitations: Vec<StoredInvitation>
+}
+
+@derive(std.Json)
+priv struct StoredSession {
+    record: SessionRecord
+    status: SessionStatus
+    jkt: Option<str>
+}
+
+@derive(std.Json)
+priv struct StoredToken {
+    digest: Vec<u8>
+    id: str
+    expires_at: i64
+}
+
+@derive(std.Json)
+priv struct StoredInvitation {
+    digest: Vec<u8>
+    record: InvitationRecord
+    status: InvitationStatus
+}
+
+priv fn stored_token(digest: [u8; 32], id: str, expires_at: i64) -> StoredToken {
+    StoredToken { digest: [byte for byte in digest], id: id.clone(), expires_at }
+}
+
+priv fn stored_session(session: Session) -> StoredSession {
+    let record = session_record(session, "")
+    record.connected = false
+    StoredSession { record, status: session.status, jkt: session.jkt.clone() }
+}
+
+pub fn encode_access(state: AccessState) -> str {
+    let invitations: Vec<StoredInvitation> = []
+    for item in state.invitations {
+        invitations.push(StoredInvitation {
+            digest: [byte for byte in item.digest], record: item.record.clone(), status: item.status,
+        })
+    }
+    std.json.encode(StoredAccess {
+        version: ACCESS_VERSION, revision: state.revision,
+        sessions: [stored_session(s) for s in state.sessions],
+        tokens: [stored_token(t.digest, t.access_session_id, t.expires_at) for t in state.tokens],
+        passes: [stored_token(p.digest, p.access_session_id, p.expires_at) for p in state.passes],
+        invitations,
+    })
+}
+
+@derive(Copy)
+pub struct InvalidAccess {}
+
+priv fn checked_digest(bytes: Vec<u8>, mut seen: Set<str>) -> [u8; 32] fails { InvalidAccess } {
+    if bytes.len() != 32 || !seen.insert(raktar_crypto.base64url(bytes)) { fail InvalidAccess {} }
+    let digest: [u8; 32] = [0; 32]
+    for i in 0..bytes.len() { digest[i] = bytes[i] }
+    digest
+}
+
+priv fn valid_scopes(scopes: [raktar_wire.Scope]) -> bool {
+    let seen: Vec<raktar_wire.Scope> = []
+    for scope in scopes {
+        if seen.contains(scope) { return false }
+        seen.push(scope)
+    }
+    !seen.is_empty()
+}
+
+priv fn restore_session(move saved: StoredSession) -> Session fails { InvalidAccess } {
+    let row = saved.record
+    if row.access_session_id.is_empty() || !valid_scopes(row.scopes) || row.expires_at <= row.issued_at {
+        fail InvalidAccess {}
+    }
+    if saved.jkt is .Some(key) && key.is_empty() { fail InvalidAccess {} }
+    if row.kind != (if saved.jkt.is_none() { LOCAL_KIND } else { REMOTE_KIND }) { fail InvalidAccess {} }
+    Session {
+        access_session_id: row.access_session_id, jkt: saved.jkt, scopes: row.scopes,
+        issued_at: row.issued_at, expires_at: row.expires_at, status: saved.status, label: row.label,
+        device_kind: row.device_kind, operating_system: row.operating_system,
+        ip_address: row.ip_address, last_connected_at: row.last_connected_at,
+    }
+}
+
+priv fn restore_credentials(mut state: AccessState, saved: StoredAccess) fails { InvalidAccess } {
+    let seen = Set.new<str>()
+    for token in saved.tokens {
+        if session_index(state, token.id).is_none() { fail InvalidAccess {} }
+        state.tokens.push(SessionToken {
+            digest: checked_digest(token.digest, mut seen)?, access_session_id: token.id.clone(),
+            expires_at: token.expires_at,
+        })
+    }
+    for pass in saved.passes {
+        let .Some(index) = session_index(state, pass.id) else { fail InvalidAccess {} }
+        let session = state.sessions[index]
+        state.passes.push(ConnectionPass {
+            digest: checked_digest(pass.digest, mut seen)?, access_session_id: pass.id.clone(),
+            expires_at: pass.expires_at, scopes: session.scopes.clone(), jkt: session.jkt.clone(),
+        })
+    }
+    let ids = Set.new<str>()
+    for item in saved.invitations {
+        let row = item.record
+        if row.invitation_id.is_empty() || !valid_scopes(row.scopes) || !ids.insert(row.invitation_id.clone()) {
+            fail InvalidAccess {}
+        }
+        let .Ok(end) = try deadline(row.created_at, INVITATION_SECONDS) else { fail InvalidAccess {} }
+        if end != row.expires_at { fail InvalidAccess {} }
+        state.invitations.push(Invitation {
+            digest: checked_digest(item.digest, mut seen)?, record: row.clone(), status: item.status,
+        })
+    }
+}
+
+pub fn decode_access(text: str, now_seconds: i64) -> AccessState fails { InvalidAccess } {
+    let .Ok(saved) = try std.json.decode<StoredAccess>(text) else { fail InvalidAccess {} }
+    if saved.version != ACCESS_VERSION || saved.revision == 0 { fail InvalidAccess {} }
+    let state = AccessState { revision: saved.revision }
+    let ids = Set.new<str>()
+    let local_active = false
+    for row in saved.sessions {
+        if !ids.insert(row.record.access_session_id.clone()) { fail InvalidAccess {} }
+        let session = restore_session(row.clone())?
+        if session.jkt.is_none() && session.status_at(now_seconds) is .Active {
+            if local_active { fail InvalidAccess {} }
+            local_active = true
+        }
+        state.sessions.push(session)
+    }
+    restore_credentials(mut state, saved)?
+    restart(move state, now_seconds)
+}

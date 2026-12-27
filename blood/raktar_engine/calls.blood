@@ -1,0 +1,227 @@
+namespace raktar_engine
+
+/// Admission binds a credential record ID and the original checked choices. It contains no credential secret.
+pub struct Admission {
+    priv plan: raktar_core.CallPlan,
+    priv ticket: u64 = 0,
+    priv key: Option<raktar_store.RepeatKey>,
+    priv logical: raktar_store.Command,
+}
+
+priv fn call_target(state: raktar_core.CoreState, body: raktar_messages.CommandBody)
+    -> (str, str) fails { EngineError } {
+    match body {
+        .ToolCreateThread { project_id, caller, .. } => {
+            if project_id is .Some(id) { return ("project", checked_id(id)?) }
+            let id = checked_id(caller.thread_id)?
+            for thread in state.threads {
+                if thread.thread_id == id { return ("project", thread.project_id.clone()) }
+            }
+            ("project", id)
+        },
+        .ToolSendMessage { thread_id, .. } | .ToolStopThread { thread_id, .. } => ("thread", checked_id(thread_id)?),
+        _ => fail EngineError.InvalidRequest,
+    }
+}
+
+priv fn repeat_key(plan: raktar_core.CallPlan, credential_id: str)
+    -> Option<raktar_store.RepeatKey> fails { EngineError } {
+    let result = try { raktar_core.repeat_key(plan, credential_id)? } catch { e => fail EngineError.Decision(e) }
+    let .Some(key) = result else { return .None }
+    .Some(store_key(key.credential_id, key.operation, key.repeat_id))
+}
+
+priv fn store_key(credential_id: str, kind: raktar_core.CallKind, id: str) -> raktar_store.RepeatKey {
+    let operation = match kind {
+        .Create => "create",
+        .Send => "send",
+        .Stop => "stop",
+    }
+    raktar_store.RepeatKey { credential_id: credential_id.clone(), operation, repeat_id: id.clone() }
+}
+
+// Ignore invalid repeat IDs until the normal admission check reports the input error.
+priv fn requested_key(input: raktar_messages.Command, credential_id: str) -> Option<raktar_store.RepeatKey> {
+    let .Ok(checked) = try raktar_messages.checked_command(input) else { return .None }
+    match checked.body {
+        .ToolCreateThread { caller, .. } => .Some(store_key(credential_id, .Create, caller.repeat_id?)),
+        .ToolSendMessage { caller, .. } => .Some(store_key(credential_id, .Send, caller.repeat_id?)),
+        .ToolStopThread { caller, .. } => .Some(store_key(credential_id, .Stop, caller.repeat_id?)),
+        _ => .None,
+    }
+}
+
+priv fn refuse_admission(
+    engine: Engine, logical: raktar_store.Command, input: raktar_messages.Command, credential_id: str,
+    error: raktar_core.DecisionError,
+) -> EngineError {
+    let .Some(key) = requested_key(input, credential_id) else { return refuse(engine.db, logical, error) }
+    if active_group(engine, key).is_some() { return .Decision(error.clone()) }
+    match try read_reservation(engine.db, key) {
+        .Err(problem) => problem.clone(),
+        .Ok(.Some(_)) => .Decision(error.clone()),
+        .Ok(.None) => refuse(engine.db, logical, error, .Some(raktar_store.RepeatReservation {
+            key, target: logical.target.clone(), reply: logical.command_id.clone(),
+        })),
+    }
+}
+
+priv fn read_reservation(db: Database, key: raktar_store.RepeatKey)
+    -> Option<raktar_store.RepeatRecord> fails { EngineError } {
+    let .Repeat(stored) = exchange(db, .ReadRepeat(key.clone()))? else { fail EngineError.InvalidRecord }
+    stored
+}
+
+priv fn check_call_id(mut engine: Engine, logical: raktar_store.Command) -> bool fails { EngineError } {
+    let .Some(saved) = engine.record(logical.command_id)? else { return false }
+    if saved.status == "rejected" {
+        let _ = repeat(mut engine, logical, saved)?
+        fail .InvalidRecord
+    }
+    if saved.command_name != logical.command_name { fail conflict() }
+    if logical.target_kind != "project" && (saved.target_kind != logical.target_kind || saved.target != logical.target) {
+        fail conflict()
+    }
+    true
+}
+
+// A joined create checks all submitted fields. It cannot add a first message when it collects the result.
+priv fn joined_create(engine: Engine, input: raktar_messages.Command, credential: str) -> Option<raktar_messages.Command> {
+    if engine.groups.is_empty() { return .None }
+    let .ToolCreateThread {
+        caller, project_id, title, provider_id, model, permission_mode, work_style, first_message: .Some(_),
+    } = input.body else { return .None }
+    let key = requested_key(input, credential)?
+    if active_group(engine, key).is_none() { return .None }
+    .Some(raktar_messages.Command {
+        command_id: input.command_id.clone(),
+        body: .ToolCreateThread {
+            caller: caller.clone(), project_id: project_id.clone(), title: title.clone(), provider_id: provider_id.clone(),
+            model: model.clone(), permission_mode, work_style, first_message: .None,
+        },
+    })
+}
+
+pub fn Engine.admit(mut engine: Engine, credential_id: str, input: raktar_messages.Command, facts_: raktar_core.DecisionFacts)
+    -> Admission fails { EngineError } {
+    if checked_id(credential_id)? != credential_id { fail .InvalidRequest }
+    let id = checked_id(input.command_id)?
+    let (kind, name) = call_target(engine.state, input.body)?
+    let logical = raktar_store.Command {
+        command_id: id, target_kind: kind, target: name, command_name: command_name(input.body), accepted_at: facts_.now,
+    }
+    let known = check_call_id(mut engine, logical)?
+    let plan = try {
+        if joined_create(engine, input, credential_id) is .Some(check) {
+            raktar_core.admit_call(engine.state, check, facts_)?
+        } else {
+            raktar_core.admit_call(engine.state, input, facts_)?
+        }
+    } catch {
+        e => {
+            if e.storable && !known { fail refuse_admission(engine, logical, input, credential_id, e) }
+            fail EngineError.Decision(e)
+        },
+    }
+    let key = repeat_key(plan, credential_id)?
+    enroll(mut engine, Admission { plan, key, logical }, facts_)?
+}
+
+priv fn previous_call(mut engine: Engine, call: Admission)
+    -> Option<raktar_messages.CommandRecord> fails { EngineError } {
+    let .Some(key) = call.key else { return .None }
+    let .Some(winner) = read_reservation(engine.db, key)? else { return .None }
+    let .Some(saved) = engine.record(winner.stored_reply)? else { fail EngineError.InvalidRecord }
+    if saved.command_name != call.logical.command_name { fail .InvalidRecord }
+    let record = domain_record(saved)?
+    // The first message targets the new thread. Its repeat key still names the requested project.
+    record.target_kind = target_kind(call.logical.target_kind)?
+    record.target = winner.target
+    .Some(record)
+}
+
+// Recheck the waiter against current limits. Its reply still comes from the original concurrent call.
+priv fn check_waiter(
+    mut engine: Engine, call: Admission, supplied: raktar_core.DecisionFacts, result: Result<Outcome, EngineError>,
+) fails { EngineError } {
+    match result {
+        .Ok(_) => {},
+        .Err(.Decision(error)) if error.storable => {},
+        .Err(_) => return,
+    }
+    let .Some(record) = previous_call(mut engine, call)? else {
+        if result.is_err() { return }
+        fail EngineError.InvalidRecord
+    }
+    let input = current_facts(engine, supplied, .None)?
+    let check = try { raktar_core.repeat_call(engine.state, call.plan, record, input)? } catch {
+        e => fail EngineError.Decision(e),
+    }
+    if !check.events.is_empty() { fail .InvalidRecord }
+}
+
+priv fn reservation(call: Admission) -> Option<raktar_store.RepeatReservation> {
+    let .Some(key) = call.key else { return .None }
+    .Some(raktar_store.RepeatReservation {
+        key: key.clone(), target: call.logical.target.clone(), reply: call.logical.command_id.clone(),
+    })
+}
+
+priv fn decide_call(
+    engine: Engine, call: Admission, previous: Option<raktar_messages.CommandRecord>, input: raktar_core.DecisionFacts,
+) -> raktar_core.DecisionOutcome fails { EngineError } {
+    if previous is .Some(record) {
+        return try { raktar_core.repeat_call(engine.state, call.plan, record, input)? } catch {
+            e => fail EngineError.Decision(e),
+        }
+    }
+    try { raktar_core.commit_call(engine.state, call.plan, input)? } catch {
+        e => fail refuse(engine.db, call.logical, e, reservation(call)),
+    }
+}
+
+priv fn actual_command(call: Admission, decision: raktar_core.DecisionOutcome, now: i64) -> raktar_store.Command {
+    let cmd = call.logical.clone()
+    cmd.accepted_at = now
+    if decision.reply is .Some(.ToolCreateThread { thread_id, .. }) {
+        cmd.target_kind = "thread"
+        cmd.target = thread_id.clone()
+    }
+    cmd
+}
+
+priv fn execute_call<O: ?Discard + Observer>(
+    mut engine: Engine, call: Admission, facts_: raktar_core.DecisionFacts, mut observer: O,
+) -> Outcome fails { EngineError } {
+    let ordinary = engine.record(call.logical.command_id)?
+    let previous = previous_call(mut engine, call)?
+    if ordinary is .Some(record) {
+        if previous is .None || !(previous is .Some(old) && old.command_id == record.command_id) { fail conflict() }
+    }
+    let input = current_facts(engine, facts_, .None)?
+    let decision = decide_call(engine, call, previous, input)?
+    let old_id: Option<str> = .None
+    if previous is .Some(old) {
+        if decision.events.is_empty() {
+            return Outcome { repeated: true, outcome_sequence: old.outcome_sequence, reply: decision.reply }
+        }
+        old_id = .Some(old.command_id.clone())
+    }
+    let cmd = actual_command(call, decision, input.now)
+    let batch = prepare_batch(engine, cmd, decision)?
+    if call.key is .Some(key) {
+        link(mut batch, .Remember {
+            key: key.clone(), target: call.logical.target.clone(), reply: cmd.command_id.clone(),
+        }, old_id)?
+    }
+    let saved = commit(mut engine, move batch)?
+    install(mut engine, move decision, move saved, mut observer)?
+}
+
+pub fn Engine.call<O: ?Discard + Observer>(
+    mut engine: Engine, credential_id: str, command_: raktar_messages.Command,
+    facts_: raktar_core.DecisionFacts, mut observer: O,
+) -> Outcome fails { EngineError } {
+    let admitted = engine.admit(credential_id, command_, facts_)?
+    engine.commit_call(move admitted, facts_, mut observer)?
+}

@@ -1,0 +1,24 @@
+namespace raktar_engine
+
+test "server callbacks retain snapshots and decode committed event pages without opening the database" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let handles = writer.generation()
+        defer handles.release()
+        let pinned = handles.share()
+        defer pinned.release()
+        let input = decision_facts(3, "now")
+        input.providers.push(provider_facts("local"))
+        let _ = writer.command(project(), input, mut log)?
+        let filter = event_range()
+        filter.stream = .Some("p")
+        let events = writer.events(move filter)?
+        assert events.events.len() == 1 && events.events[0].event_type == "project_created"
+        assert pinned.snapshot.cursor.latest_sequence == 0
+        assert provider_directory(dir.path())? == raktar_values.values_directory(dir.path())?
+    }
+}

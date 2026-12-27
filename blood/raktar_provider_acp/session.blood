@@ -1,0 +1,136 @@
+namespace raktar_provider_acp
+
+pub struct Choice {
+    pub id: str,
+    pub name: str,
+    pub description: Option<str>,
+}
+
+pub struct ChoiceList {
+    pub current_id: str,
+    pub available: Vec<Choice>,
+}
+
+pub struct ConfigOption {
+    pub id: str,
+    pub name: str,
+    pub category: Option<str>,
+    pub description: Option<str>,
+    pub option_type: str,
+    pub current_value: Option<str>,
+    pub choices: Vec<Choice>,
+}
+
+pub struct SessionReply {
+    pub session_id: Option<str>,
+    pub models: Option<ChoiceList>,
+    pub modes: Option<ChoiceList>,
+    pub config_options: Vec<ConfigOption>,
+    pub has_config_options: bool,
+}
+
+pub fn decode_session(method: SessionMethod, raw: str) -> SessionReply fails { ProtocolError } {
+    let doc = document(raw)?
+    let root = doc.root()
+    if !root.is_object() { fail ProtocolError.InvalidReply }
+    let session_id = optional_text(root, "sessionId")?
+    if method == .New && session_id is .None { fail ProtocolError.InvalidReply }
+    let options = optional_array(root, "configOptions")?
+    SessionReply {
+        session_id: move session_id,
+        models: choice_list(root, false)?,
+        modes: choice_list(root, true)?,
+        config_options: if options is .Some(list) { config_options(list)? } else { [] },
+        has_config_options: options is .Some(_),
+    }
+}
+
+priv fn choice_list(root: std.json.DocNode, modes: bool) -> Option<ChoiceList> fails { ProtocolError } {
+    let key = if modes { "modes" } else { "models" }
+    let .Some(data) = field(root, key) else { return .None }
+    let current = if modes { "currentModeId" } else { "currentModelId" }
+    let available_key = if modes { "availableModes" } else { "availableModels" }
+    let id_key = if modes { "id" } else { "modelId" }
+    let current_id = optional_text(data, current)? ?? ""
+    if modes {
+        current_id = trimmed(current_id).to_owned()
+        if current_id.is_empty() { return .None }
+    }
+    let .Some(list) = optional_array(data, available_key)? else { fail ProtocolError.InvalidReply }
+    let available: Vec<Choice> = []
+    let it = list.elems()
+    while it.next(list) is .Some(node) {
+        let choice = read_choice(node, id_key)?
+        if modes {
+            choice.id = trimmed(choice.id).to_owned()
+            choice.name = trimmed(choice.name).to_owned()
+            if choice.id.is_empty() || choice.name.is_empty() { continue }
+        }
+        available.push(move choice)
+    }
+    if modes && available.is_empty() { return .None }
+    .Some(ChoiceList { current_id: move current_id, available: move available })
+}
+
+priv fn read_choice(node: std.json.DocNode, key: str) -> Choice fails { ProtocolError } {
+    Choice {
+        id: require_text(node, key)?,
+        name: optional_text(node, "name")? ?? "",
+        description: optional_text(node, "description")?,
+    }
+}
+
+priv fn read_choices(list: std.json.DocNode) -> Vec<Choice> fails { ProtocolError } {
+    let choices: Vec<Choice> = []
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        if optional_array(item, "options")? is .Some(group) {
+            let members = group.elems()
+            while members.next(group) is .Some(member) {
+                choices.push(read_choice(member, "value")?)
+            }
+        } else {
+            choices.push(read_choice(item, "value")?)
+        }
+    }
+    choices
+}
+
+priv fn config_options(list: std.json.DocNode) -> Vec<ConfigOption> fails { ProtocolError } {
+    if !list.is_array() { fail ProtocolError.InvalidReply }
+    let options: Vec<ConfigOption> = []
+    let it = list.elems()
+    while it.next(list) is .Some(option) {
+        let kind = require_text(option, "type")?
+        let choices: Vec<Choice> = []
+        if kind == "select" {
+            let .Some(items) = optional_array(option, "options")? else { fail ProtocolError.InvalidReply }
+            choices = read_choices(items)?
+        }
+        options.push(ConfigOption {
+            id: require_text(option, "id")?,
+            name: optional_text(option, "name")? ?? "",
+            category: optional_text(option, "category")?,
+            description: optional_text(option, "description")?,
+            current_value: if kind == "select" { optional_text(option, "currentValue")? } else { raw_field(option, "currentValue") },
+            option_type: move kind,
+            choices: move choices,
+        })
+    }
+    options
+}
+
+pub fn model_option(options: [ConfigOption]) -> Option<view ConfigOption> {
+    for option in options {
+        if option.category is .Some("model") && option.option_type == "select" && !trimmed(option.id).is_empty() {
+            return .Some(option)
+        }
+    }
+    .None
+}
+
+pub fn is_plan_mode(id: str) -> bool {
+    let start = if (try id.rfind("#")) is .Ok(at) { at + 1 } else { 0 }
+    let leaf: view str = id[start..]
+    leaf == "plan" || leaf == "architect"
+}

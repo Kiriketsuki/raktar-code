@@ -1,0 +1,115 @@
+namespace raktar_provider_acp
+
+priv const TICK: str = r#"{"jsonrpc":"2.0","method":"tick"}"#
+
+test "a frame waits for all bytes of a split UTF8 character" {
+    let reader = FrameDecoder.new()
+    assert reader.feed(r#"{"jsonrpc":"2.0","method":"#).is_empty()
+    assert reader.feed(b"\"\xe6").is_empty()
+    assert reader.feed(b"\xb0").is_empty()
+    let frames = reader.feed(b"\xb4\"}\r\n")
+    assert frames.len() == 1
+    assert frames[0] is .Notification { notification: jsonrpc.Notification { method: "水", .. } }
+}
+
+test "one chunk can finish a reply and start another line before EOF" {
+    let reader = FrameDecoder.new()
+    let last = r#"{"jsonrpc":"2.0","id":9,"result":{"stopReason":"end_turn"}}"#
+    let frames = reader.feed("$TICK\n$last\r\n{")
+    assert frames.len() == 2
+    assert frames[0] is .Notification { .. }
+    assert frames[1] is .Result { id: .Int { value: 9 }, raw: r#"{"stopReason":"end_turn"}"# }
+    assert reader.finish() == 1
+    assert reader.feed("}\n")[0] is .Closed
+}
+
+test "EOF drops even a valid message without a line end" {
+    let reader = FrameDecoder.new()
+    assert reader.feed(TICK).is_empty()
+    assert reader.finish() == TICK.len()
+    assert reader.finish() == 0
+}
+
+priv fn limit_line() -> std.bytes.Bytes {
+    let line = std.bytes.Bytes.with_capacity(MAX_LINE_BYTES + 2)
+    line.push_str(TICK)
+    line.resize(MAX_LINE_BYTES, ' ')
+    line
+}
+
+test "sixteen MiB excludes LF and a split CRLF" {
+    assert MAX_LINE_BYTES == 16_777_216
+    let reader = FrameDecoder.new()
+    let line = limit_line()
+    assert reader.feed(line).is_empty()
+    assert reader.feed("\r").is_empty()
+    assert reader.feed("\n")[0] is .Notification { .. }
+    line.push_byte('\n')
+    assert reader.feed(line)[0] is .Notification { .. }
+    assert reader.finish() == 0
+}
+
+test "one extra byte fails at once and leaves earlier frames intact" {
+    let reader = FrameDecoder.new()
+    let chunk = std.bytes.Bytes.new()
+    chunk.push_str("$TICK\n")
+    chunk.resize(chunk.len() + MAX_LINE_BYTES + 1, 'x')
+    let frames = reader.feed(chunk)
+    assert frames.len() == 2
+    assert frames[0] is .Notification { .. }
+    assert frames[1] is .LineLimit
+    assert reader.feed("\n")[0] is .Closed
+    assert reader.finish() == 0
+}
+
+test "a CR at the limit counts as data unless LF follows" {
+    let reader = FrameDecoder.new()
+    let line = limit_line()
+    assert reader.feed(line).is_empty()
+    assert reader.feed("\r").is_empty()
+    assert reader.feed("x")[0] is .LineLimit
+}
+
+test "bad JSON and invalid RPC envelopes have distinct errors" {
+    let reader = FrameDecoder.new()
+    let frames = reader.feed("{\n{}\n$TICK\n")
+    assert frames.len() == 3
+    assert frames[0] is .Malformed { code: -32700 }
+    assert frames[1] is .Malformed { code: -32600 }
+    assert frames[2] is .Notification { .. }
+    assert reader.feed(b"\"\xff\"\n")[0] is .Malformed { code: -32700 }
+}
+
+test "incoming request ids never take an outgoing id" {
+    let ids = RequestIds.new()
+    let reader = FrameDecoder.new()
+    assert ids.next()? == jsonrpc.Id.int(1)
+    for id in [jsonrpc.Id.str("2"), jsonrpc.Id.null(), jsonrpc.Id.int(2)] {
+        let request = jsonrpc.Request.new(id.clone(), "session/request_permission")
+        let wire = jsonrpc.encode_request(request)?
+        let frames = reader.feed("$wire\n")
+        assert frames[0] is .Request { .. }
+        if frames[0] is .Request { request: incoming } { assert incoming.id == id }
+    }
+    assert ids.next()? == jsonrpc.Id.int(2)
+}
+
+test "request allocation stops before an id can lose precision" {
+    let ids = RequestIds { next_id: MAX_REQUEST_ID }
+    assert ids.next()? == jsonrpc.Id.int(MAX_REQUEST_ID)
+    assert (try ids.next()) is .Err(ProtocolError.IdExhausted)
+}
+
+test "the limit counts bytes even when the final character spans several chunks" {
+    let reader = FrameDecoder.new()
+    let prefix = std.bytes.Bytes.new()
+    prefix.push_str(r#"{"jsonrpc":"2.0","method":""#)
+    prefix.resize(MAX_LINE_BYTES - 5, 'a')
+    assert reader.feed(prefix).is_empty()
+    assert reader.feed(b"\xe6\xb0").is_empty()
+    let frames = reader.feed(b"\xb4\"}\r\n")
+    assert frames.len() == 1 && frames[0] is .Notification { .. }
+    assert reader.feed(prefix).is_empty()
+    assert reader.feed(b"\xe6\xb0\xb4\"}").is_empty()
+    assert reader.feed(" ")[0] is .LineLimit
+}

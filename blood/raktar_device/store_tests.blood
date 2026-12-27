@@ -85,6 +85,23 @@ test "bad JSON and damaged entry graphs are corrupt even when decryption succeed
     }
 }
 
+test "the store rejects a reported tailnet class on public HTTP and HTTPS hosts" {
+    provide { std.sys.MemFs, SecureBackend.Memory } {
+        let store = device().load_environments()?
+        for address in ["http://198.51.100.20", "https://198.51.100.20"] {
+            let forged = entry("one")?
+            let route = reported_tailnet_route(address, "token-local")
+            assert !valid_route(route, parse_address(address)?)
+            forged.routes.push(move route)
+            assert !valid_entry(forged)
+            assert (try store.put_entry(forged)) is .Err(.InvalidRecord)
+            damaged_json(std.json.encode(StoredEnvironments { entries: [forged] }))?
+            let loaded = device().load_environments()?
+            assert loaded.status() is .Issue(.Corrupt) && loaded.entries.is_empty()
+        }
+    }
+}
+
 test "new damage after a ready load requires a fresh recovery handle" {
     provide { std.sys.MemFs, SecureBackend.Memory } {
         let initial = device().load_environments()?.put_entry(entry("one")?)?

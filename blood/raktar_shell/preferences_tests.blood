@@ -1,0 +1,98 @@
+namespace raktar_shell
+
+priv fn locale(all: str, time: str, lang: str) -> LinuxClock {
+    LinuxClock {
+        lc_all: .Text(all.clone()), lc_time: .Text(time.clone()), lang: .Text(lang.clone()),
+    }
+}
+
+test "Linux clock names select the first set variable and the preferred regional hour form" {
+    for name in ["de_DE.UTF-8@euro", "fr_CA", "de", "en_GB", "wa_BE", "de_ZZ", "zh_CN", "fr", "de-DE"] {
+        let result = clock_choice(locale("", name, "en_US"))
+        assert result.format == .Hour24 && !result.warn
+    }
+    for name in ["en_CA", "en", "en_ZZ", "en_US", "ar_EG", "en_US@variant", "en_001"] {
+        let result = clock_choice(locale(name, "de_DE", "de_DE"))
+        assert result.format == .Hour12 && !result.warn
+    }
+    assert clock_choice(locale("", "", "de_DE")).format == .Hour24
+    assert clock_choice(locale("en_GB", "en_CA", "fr_CA")).format == .Hour24
+}
+
+test "C and POSIX pass through only in LC_TIME and never give a warning" {
+    for name in ["C", "C.UTF-8", "POSIX", "POSIX.UTF-8"] {
+        let all = clock_choice(locale(name, "de", "de"))
+        assert all.format == .Hour12 && !all.warn
+        let lang = clock_choice(locale("", "", name))
+        assert lang.format == .Hour12 && !lang.warn
+        let time = clock_choice(locale("", name, "de_DE"))
+        assert time.format == .Hour24 && !time.warn
+        let alone = clock_choice(locale("", name, ""))
+        assert alone.format == .Hour12 && !alone.warn
+    }
+}
+
+test "invalid or missing locales give one warning without exposing the value" {
+    for name in ["en_USA", "  ", "_DE", "en_", "x", "zz_ZZ", "en_1X", "de__DE"] {
+        let result = clock_choice(locale(name, "de", "de"))
+        assert result.warn && result.format == .Hour12
+    }
+    let invalid = locale("", "", "de")
+    invalid.lc_time = .Unreadable
+    let result = clock_choice(invalid)
+    assert result.warn && result.format == .Hour12
+    assert clock_choice(LinuxClock {}).warn
+    let queue = std.sync.Channel.new<LogRecord>(2)
+    defer queue.release()
+    let writer = log_writer(queue)
+    defer writer.release()
+    let preference = clock_choice(locale("private data", "", ""))
+    assert clock_warning(preference, mut writer)
+    let message = queue.recv()?
+    assert message.text.contains("clock") && !message.text.contains("private")
+}
+
+test "GNOME overrides the locale only for an exact session name and a timely answer" {
+    let input = locale("", "", "de_DE")
+    input.desktop = "Ubuntu:gNoMe:Other"
+    input.gnome = .Some("'12h'\n")
+    assert clock_choice(input).format == .Hour12
+    input.desktop = "BadGNOME:GNOME-extra"
+    assert clock_choice(input).format == .Hour24
+    input.desktop = "GNOME"
+    input.gnome = .None
+    assert clock_choice(input).format == .Hour24
+    input.gnome = .Some("unrecognized")
+    assert clock_choice(input).format == .Hour24
+    input.gnome = .Some("'24h'")
+    input.lang = .Text("en_US")
+    assert clock_choice(input).format == .Hour24
+    assert SETTINGS_TIMEOUT_NS == 2_000_000_000
+}
+
+test "system appearance and clock choices resolve independently of explicit device settings" {
+    let prefs = raktar_device.DevicePreferences.defaults()
+    let system = SystemPreferences { dark: true, clock: .Hour24 }
+    assert system.resolve(prefs) == system
+    prefs.appearance_mode = .Light
+    assert !system.resolve(prefs).dark && system.resolve(prefs).clock == .Hour24
+    prefs.appearance_mode = .Dark
+    prefs.clock_format = .Hour12
+    assert system.resolve(prefs).dark && system.resolve(prefs).clock == .Hour12
+    assert linux_dark(.Some("'prefer-dark'"), .None, .None)
+    assert !linux_dark(.Some("'prefer-light'"), .Some("Adwaita-dark"), .None)
+    assert linux_dark(.None, .Some("Adwaita:dark"), .None)
+    assert linux_dark(.None, .None, .Some("(<uint32 1>,)"))
+    assert !linux_dark(.None, .None, .None)
+}
+
+test "the native system preference reader always provides a concrete answer" {
+    provide { PreferenceHost, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let queue = std.sync.Channel.new<LogRecord>(2)
+        defer queue.release()
+        let writer = log_writer(queue)
+        defer writer.release()
+        let current = read_preferences(mut writer)
+        assert current.clock is .Hour12 | .Hour24
+    }
+}

@@ -1,0 +1,102 @@
+namespace raktar_shell
+
+priv const BOUND: i32 = 1_000_000
+
+@derive(Copy)
+pub struct Placement {
+    pub normal: raktar_device.WindowPlacement,
+    priv wayland: bool,
+    priv pending: Option<raktar_host.Deadline> = .None,
+}
+
+priv fn sane(p: raktar_device.WindowPlacement) -> bool {
+    p.x >= -BOUND && p.x <= BOUND && p.y >= -BOUND && p.y <= BOUND &&
+        p.width > 0 && p.width <= BOUND && p.height > 0 && p.height <= BOUND
+}
+
+priv fn centered(screen: raktar_device.WindowPlacement, wayland: bool) -> raktar_device.WindowPlacement {
+    let width = std.num.clamp(screen.width, raktar_device.MIN_WINDOW_WIDTH, raktar_device.DEFAULT_WINDOW_WIDTH)
+    let height = std.num.clamp(screen.height, raktar_device.MIN_WINDOW_HEIGHT, raktar_device.DEFAULT_WINDOW_HEIGHT)
+    let x = if wayland { 0 } else { screen.x + std.num.max(0, screen.width - width) / 2 }
+    let y = if wayland { 0 } else { screen.y + std.num.max(0, screen.height - height) / 2 }
+    raktar_device.WindowPlacement { x, y, width, height, maximized: false }
+}
+
+priv fn fit(saved: raktar_device.WindowPlacement, screen: raktar_device.WindowPlacement,
+    wayland: bool) -> Option<raktar_device.WindowPlacement> {
+    let rect = saved
+    if wayland {
+        rect.x = screen.x
+        rect.y = screen.y
+    }
+    if !rect.fits(screen) { return .None }
+    rect.width = std.num.min(rect.width, screen.width)
+    rect.height = std.num.min(rect.height, screen.height)
+    rect.x = if wayland { 0 } else { std.num.clamp(rect.x, screen.x, screen.x + screen.width - rect.width) }
+    rect.y = if wayland { 0 } else { std.num.clamp(rect.y, screen.y, screen.y + screen.height - rect.height) }
+    .Some(rect)
+}
+
+// The first entry is the primary work area. Never restore a rectangle across a seam.
+pub fn restore_placement(saved: raktar_device.PlacementResult, screens: [raktar_device.WindowPlacement],
+    wayland: bool) -> raktar_device.WindowPlacement fails { ShellError } {
+    if screens.len == 0 || !sane(screens[0]) { fail .Display }
+    if saved is .Saved(p) {
+        for screen in screens {
+            if fit(p, screen, wayland) is .Some(restored) { return restored }
+        }
+    }
+    centered(screens[0], wayland)
+}
+
+pub fn load_placement(store: raktar_device.DeviceStore, screens: [raktar_device.WindowPlacement], wayland: bool)
+    -> Placement needs { std.sys.Fs } fails { ShellError } {
+    Placement { normal: restore_placement(store.load_placement(), screens, wayland)?, wayland }
+}
+
+pub fn Placement.changed(mut record: Placement, observed: raktar_device.WindowPlacement, now: u64) -> bool {
+    let next = if observed.maximized { record.normal } else { observed }
+    next.maximized = observed.maximized
+    if record.wayland {
+        next.x = 0
+        next.y = 0
+    }
+    if next == record.normal || !next.fits(next) { return false }
+    record.normal = next
+    record.pending = .Some(raktar_host.Deadline.from_start(now, raktar_device.PLACEMENT_SAVE_DELAY_MS * MS_NS))
+    true
+}
+
+priv fn observe_wayland(mut record: Placement, size: raktar_device.WindowPlacement,
+    reported: Option<bool>, now: u64) -> bool {
+    let observed = size
+    observed.maximized = reported ?? record.normal.maximized
+    record.changed(observed, now)
+}
+
+pub fn Placement.due(record: Placement, now: u64) -> Option<raktar_device.WindowPlacement> {
+    let .Some(limit) = record.pending else { return .None }
+    if limit.remaining_at(now) != 0 { return .None }
+    .Some(record.normal)
+}
+
+// A reply to an earlier save must not clear a more recent move or resize.
+pub fn Placement.saved(mut record: Placement, written: raktar_device.WindowPlacement) -> bool {
+    if record.normal != written || record.pending is .None { return false }
+    record.pending = .None
+    true
+}
+
+pub fn Placement.save_due(mut record: Placement, store: raktar_device.DeviceStore, now: u64)
+    -> bool needs { std.sys.Fs } fails { ShellError } {
+    if record.due(now) is .None { return false }
+    record.flush(store)?
+    true
+}
+
+pub fn Placement.flush(mut record: Placement, store: raktar_device.DeviceStore)
+    needs { std.sys.Fs } fails { ShellError } {
+    if record.pending is .None { return }
+    if (try store.save_placement(record.normal)).is_err() { fail .Preference }
+    record.pending = .None
+}

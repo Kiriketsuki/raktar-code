@@ -1,0 +1,169 @@
+namespace raktar_shell
+
+priv const MONITOR_BYTES: u32 = 40
+priv const PRIMARY_DISPLAY: u32 = 1
+priv const NEAREST_MONITOR: u32 = 2
+priv const NORMAL_DPI: f32 = 96.0
+priv const WINDOW_STYLE: i32 = -16
+priv const CAPTION: u64 = 0x00c00000
+priv const FRAME_UPDATE: u32 = 0x34
+priv const MINIMIZE: i32 = 6
+priv const MAXIMIZE: i32 = 3
+priv const RESTORE: i32 = 9
+priv const NONCLIENT_DOWN: u32 = 0x00a1
+priv const LOW_WORD: i32 = 0xffff
+
+@repr(C)
+@derive(Copy)
+priv struct MonitorInfo {
+    size: u32 = MONITOR_BYTES,
+    rect: NativeRect = NativeRect {},
+    work: NativeRect = NativeRect {},
+    flags: u32 = 0,
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ScreenPoint { x: i32 = 0, y: i32 = 0 }
+
+@target(os: "windows")
+priv extern service WindowWin {
+    @c_symbol("raktar_shell_monitor")
+    fn monitor_callback() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>;
+    fn enumerate(dc: u64, clip: u64, callback: std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>, data: u64) -> i32 = "EnumDisplayMonitors";
+    fn monitor(handle: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW";
+    fn resolution(handle: u64, mode: u32, mut x: u32, mut y: u32) -> i32 = "GetDpiForMonitor";
+    fn find(class_name: u64, @ptr name: [u16]) -> u64 = "FindWindowW";
+    fn owner(handle: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn style(handle: u64, index: i32) -> u64 = "GetWindowLongPtrW";
+    fn update_style(handle: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn position(handle: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn window_rect(handle: u64, mut rect: NativeRect) -> i32 = "GetWindowRect";
+    fn nearest(handle: u64, flag: u32) -> u64 = "MonitorFromWindow";
+    fn iconic(handle: u64) -> i32 = "IsIconic";
+    fn zoomed(handle: u64) -> i32 = "IsZoomed";
+    fn valid(handle: u64) -> i32 = "IsWindow";
+    fn show(handle: u64, command: i32) -> i32 = "ShowWindow";
+    fn raise(handle: u64) -> i32 = "SetForegroundWindow";
+    fn point(mut point: ScreenPoint) -> i32 = "GetCursorPos";
+    fn capture() -> u64 = "GetCapture";
+    fn release() -> i32 = "ReleaseCapture";
+    fn post(handle: u64, message: u32, target: u64, position: u64) -> i32 = "PostMessageW";
+}
+
+@target(os: "windows")
+@c_fn("raktar_shell_monitor")
+pub fn display_callback(monitor: u64, _dc: u64, _rect: u64, data: u64) -> i32 {
+    if data == 0 || monitor == 0 { return 0 }
+    let handles = std.hot.box_take<Vec<u64>>(data)
+    handles.push(monitor)
+    std.hot.box_put<Vec<u64>>(data, move handles)
+    1
+}
+
+priv fn monitors() -> Vec<u64> needs { WindowWin } fails { WindowError } {
+    let id = std.hot.box_new<Vec<u64>>([])
+    let ok = WindowWin.enumerate(0, 0, WindowWin.monitor_callback(), id)
+    let handles = std.hot.box_into_inner<Vec<u64>>(id)
+    if ok == 0 || handles.is_empty() { fail .Display }
+    handles
+}
+
+priv fn monitor_data(handle: u64) -> MonitorMap
+    needs { WindowWin } fails { WindowError } {
+    let info = MonitorInfo {}
+    if WindowWin.monitor(handle, mut info) == 0 { fail .Display }
+    let dpi = 0u32
+    let vertical = 0u32
+    if WindowWin.resolution(handle, 0, mut dpi, mut vertical) != 0 { fail .Display }
+    let scale = dpi.to_f32() / NORMAL_DPI
+    MonitorMap { work: info.work, scale, primary: (info.flags & PRIMARY_DISPLAY) != 0 }
+}
+
+priv fn windows_displays() -> Vec<raktar_device.WindowPlacement> needs { WindowWin } fails { WindowError } {
+    let work: Vec<raktar_device.WindowPlacement> = []
+    for handle in monitors()? {
+        let screen = monitor_data(handle)?
+        add_display(mut work, monitor_logical(screen, screen.work)?, screen.primary)?
+    }
+    work
+}
+
+priv fn windows_handle(title: str, pid: u32) -> u64 needs { WindowWin } fails { WindowError } {
+    let handle = WindowWin.find(0, std.sys.utf8_to_utf16_nul(title))
+    if handle == 0 { fail .Closed }
+    let owner = 0u32
+    if WindowWin.owner(handle, mut owner) == 0 || owner != pid || pid == 0 { fail .Closed }
+    handle
+}
+
+priv fn place_windows(handle: u64, placement: raktar_device.WindowPlacement)
+    needs { WindowWin } fails { WindowError } {
+    let style = WindowWin.style(handle, WINDOW_STYLE)
+    if style == 0 || WindowWin.update_style(handle, WINDOW_STYLE, style & ~CAPTION) == 0 { fail .Native }
+    let selected = monitor_data(WindowWin.nearest(handle, NEAREST_MONITOR))?
+    for monitor in monitors()? {
+        let screen = monitor_data(monitor)?
+        if placement.fits(monitor_logical(screen, screen.work)?) {
+            selected = screen
+            break
+        }
+    }
+    let rect = monitor_physical(selected, placement)?
+    let width = rect.right - rect.left
+    let height = rect.bottom - rect.top
+    if WindowWin.position(handle, 0, rect.left, rect.top, width, height, FRAME_UPDATE) == 0 { fail .Native }
+}
+
+priv fn current_windows(handle: u64) -> Option<raktar_device.WindowPlacement>
+    needs { WindowWin } fails { WindowError } {
+    if WindowWin.iconic(handle) != 0 { return .None }
+    let rect = NativeRect {}
+    if WindowWin.window_rect(handle, mut rect) == 0 { fail .Closed }
+    let screen = monitor_data(WindowWin.nearest(handle, NEAREST_MONITOR))?
+    let area = monitor_logical(screen, rect)?
+    area.maximized = WindowWin.zoomed(handle) != 0
+    .Some(area)
+}
+
+priv fn windows_hit(action: WindowAction) -> u64 {
+    match action {
+        .Move => 2,
+        .Resize(.West) => 10,
+        .Resize(.East) => 11,
+        .Resize(.North) => 12,
+        .Resize(.NorthWest) => 13,
+        .Resize(.NorthEast) => 14,
+        .Resize(.South) => 15,
+        .Resize(.SouthWest) => 16,
+        .Resize(.SouthEast) => 17,
+        _ => 0,
+    }
+}
+
+priv fn windows_drag(handle: u64, action: WindowAction) needs { WindowWin } fails { WindowError } {
+    let point = ScreenPoint {}
+    if WindowWin.point(mut point) == 0 { fail .Native }
+    if WindowWin.capture() == handle && WindowWin.release() == 0 { fail .Native }
+    let position = (point.x & LOW_WORD).to_u64() | ((point.y & LOW_WORD).to_u64() << 16)
+    if WindowWin.post(handle, NONCLIENT_DOWN, windows_hit(action), position) == 0 { fail .Native }
+}
+
+priv fn windows_action(handle: u64, action: WindowAction) needs { WindowWin } fails { WindowError } {
+    if handle == 0 || WindowWin.valid(handle) == 0 { fail .Closed }
+    // ShowWindow returns the previous visibility, not the success of the call.
+    match action {
+        .Toggle => {
+            let command = if WindowWin.zoomed(handle) == 0 { MAXIMIZE } else { RESTORE }
+            let _ = WindowWin.show(handle, command)
+        },
+        .Maximize => { let _ = WindowWin.show(handle, MAXIMIZE) },
+        .Minimize => { let _ = WindowWin.show(handle, MINIMIZE) },
+        .Raise => {
+            if WindowWin.iconic(handle) != 0 { let _ = WindowWin.show(handle, RESTORE) }
+            if WindowWin.raise(handle) == 0 { fail .Native }
+        },
+        .Move | .Resize(_) => windows_drag(handle, action)?,
+        _ => fail .Unsupported,
+    }
+}

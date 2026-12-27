@@ -1,0 +1,191 @@
+namespace raktar_shell
+
+test "the desktop and server share one startup limit and release the home after refusal" {
+    provide { ActivationHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("shell-entry")?
+        defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        let limit = raktar_host.Deadline.after(2_000_000)
+        let result = try acquire_until(home.path(), limit)
+        let unlocked = try lock.release()
+        match move result {
+            .Ok(.Some(primary)) => {
+                primary.close()?
+                assert false
+            },
+            .Ok(.None) => assert false,
+            .Err(error) => assert error == .InUse && limit.is_expired(),
+        }
+        assert unlocked.is_ok()
+        let .Some(primary) = acquire_desktop(home.path())? else { fail ShellError.InUse }
+        primary.close()?
+    }
+}
+
+test "startup notices distinguish a live owner and incompatible state from a delayed start" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("shell-notice")?
+        defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
+        let pid = std.sys.Process.pid()
+        let record = "{\"pid\":$pid,\"port\":28173,\"started_at\":0}"
+        std.sys.write_text(home.join("owner.json")?, record)?
+        let owned = startup_notice(.Owned, home.path())
+        assert owned is .Quit(reason) && reason.description().contains("process $pid")
+        assert startup_notice(.Incompatible, home.path()) is .Quit(reason) && reason.description().contains("database")
+        assert startup_notice(.StartupTimeout, home.path()) is .KeepWaiting
+        assert startup_notice(.Ended { retry_ms: 500, notify: false }, home.path()) is .None
+        assert startup_notice(.Ended { retry_ms: 2000, notify: true }, home.path()) is .KeepWaiting
+        assert startup_notice(.Ready { version: 1 }, home.path()) is .None
+        assert startup_error(.InUse, home.path()).description().contains("process $pid")
+        assert startup_error(.NoPort, home.path()).description().contains("port")
+    }
+}
+
+test "the owner exit dialog keeps live details when a version contains a diagnostic marker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("shell-owned-dialog")?
+        defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
+        let pid = std.sys.Process.pid()
+        let record = Owner {
+            pid: pid.to_u64(), port: 28203, started_at: 12345,
+            server_version: .Some("0.2.0+tokenizer.1"), service_manager: .Some(true),
+        }
+        std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+        let .Quit(reason) = startup_notice(.Owned, home.path()) else { fail ShellError.InUse }
+        let message = startup_message(reason, home.path())
+        assert message.contains("process $pid on port 28203")
+        assert message.contains("version 0.2.0+tokenizer.1")
+        assert message.contains("service manager") && message.contains(log_folder(home.path()))
+        assert !message.contains("started_at")
+    }
+}
+
+test "the in use dialog keeps the owner and version after an activation timeout" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let home = std.test.TempDir.with_prefix("shell-in-use-dialog")?
+        defer home.close_quiet()
+        let lock = raktar_host.acquire_home(home.path())?
+        defer lock.release()?
+        let pid = std.sys.Process.pid()
+        for version in ["0.2.0+tokenizer.1", "0.2.0+secret.2"] {
+            let record = Owner { pid: pid.to_u64(), port: 28204, started_at: 0, server_version: .Some(version.clone()) }
+            std.sys.write_text(home.join("owner.json")?, std.json.encode(record))?
+            let message = startup_message(startup_error(.InUse, home.path()), home.path())
+            assert message.contains("process $pid on port 28204")
+            assert message.contains("version $version") && message.contains(log_folder(home.path()))
+        }
+    }
+}
+
+test "the supervisor retries in the background and a quit during backoff cancels the next launch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-drive")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let config = peer(home.path(), "read line; exit 1", "[void][Console]::ReadLine(); exit 1")
+        let server = local_server(config)?
+        defer server.dispose()?
+        assert server.launch(mut log.writer)? is .Launched
+        let limit = raktar_host.Deadline.after(PEER_WAIT)
+        let launches = 1u64
+        while server.state.failures < 2 && !limit.is_expired() {
+            let event = server.advance(mut log.writer)?
+            if event is .Launched { launches += 1 }
+            assert !(event is .Rescan)
+            raktar_host.sleep_ns(5_000_000)
+        }
+        assert server.state.failures == 2 && launches == 2
+        assert server.shutdown(mut log.writer)? is .Stopped
+        assert server.advance(mut log.writer)? is .None
+    }
+}
+
+test "a device directory distinct from the state home controls both launch and relaunch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-state")?
+        defer home.close_quiet()
+        let prefs = std.test.TempDir.with_prefix("shell-device")?
+        defer prefs.close_quiet()
+        let store = raktar_device.DeviceStore { directory: prefs.path().clone() }
+        store.save_exposure(.Network)?
+        let config = reporting_peer(home.path())
+        config.policy = .Slice2
+        config.device = .Some(store.clone())
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let server = local_server(config)?
+        defer server.dispose()?
+        assert server.start(network())? is .Launched
+        assert server.binding.saved == .Network
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert next_event(mut server, mut log.writer)? is .Ready
+        assert server.select_mode(.Loopback, network(), .LocalConfirmed)? is .SendStop
+        assert next_event(mut server, mut log.writer)? is .Relaunch
+        assert store.load_exposure()? is .Loopback
+        assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}
+
+test "a live child receives a stop request during ordinary shutdown" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-quit")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert server.launch(mut log.writer)? is .Launched
+        assert next_event(mut server, mut log.writer)? is .Migration
+        assert server.shutdown(mut log.writer)? is .Stopped
+        assert server.state.phase == .Idle
+        assert server.advance(mut log.writer)? is .None
+        assert std.sys.Fs.read_text(home.join("stopped.txt")?)?.trim() == "stopped"
+    }
+}
+
+test "the server exit line reports drops after the last diagnostic" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
+        let home = std.test.TempDir.with_prefix("shell-final-drops")?
+        defer home.close_quiet()
+        let config = peer(home.path(),
+            r#"
+                IFS= read -r launch || exit 20
+                i=0
+                while [ "$i" -lt 133 ]
+                do
+                    echo x >&2
+                    i=$((i+1))
+                done
+                exit 1
+            "#, r#"
+                [void][Console]::ReadLine()
+                1..133 | ForEach-Object { [Console]::Error.WriteLine('x') }
+                exit 1
+            "#)
+        let server = local_server(config)?
+        defer server.dispose()?
+        let input = std.sync.Channel.new<LogRecord>(140)
+        defer input.release()
+        let writer = log_writer(input)
+        defer writer.release()
+        assert server.start([])? is .Launched
+        assert server.children[0].wait_until(raktar_host.Deadline.after(PEER_WAIT))? is .Code(1)
+        assert server.advance(mut writer)? is .Ended
+        for _ in 0..128 {
+            assert input.try_recv() is .Ok(record) && record.missing == 0 && record.text == UNKNOWN_SERVER
+        }
+        assert input.try_recv() is .Ok(last) && last.text == "Server ended" && last.missing == 5
+        assert writer.note(.Started)
+        assert input.try_recv() is .Ok(next) && next.missing == 0
+    }
+}

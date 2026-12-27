@@ -14,7 +14,8 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
     if current.started {
         observe(mut service, .TurnEnded(current.run.clone(), move state))?
     } else {
-        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), "The agent did not start a turn."))?
+        let reason = current.start_error.take() ?? "The agent did not start a turn."
+        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), move reason))?
     }
     current.ended = true
     schedule(mut service, thread)
@@ -31,15 +32,29 @@ priv fn pending_request(mut service: Service, run: str, request: raktar_messages
     fail internal()
 }
 
+priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_provider.Conversation)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if current.ended { return }
+    let .Some(native) = row.native_id else { return }
+    let binding = raktar_engine.ProviderConversation {
+        thread_id: row.thread_id.clone(), provider_id: row.provider_id.clone(),
+        conversation_id: row.id.clone(), native_id: native.clone(),
+    }
+    let id = fresh_id()?
+    let now = raktar_host.unix_millis()
+    try {
+        service.engine.save_conversation(id, now, current.id, binding, mut service.log)?
+    } catch { error => fail engine_error(error) }
+    flush(mut service)
+}
+
 priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
     messages: [raktar_provider.Observation], items: [raktar_messages.ActivityItemRecord])
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     for message in messages {
         match message {
             .Worker(_) => (),
-            .Conversation(row) => {
-                if row.native_id is .Some(id) { service.conversations.insert(thread.clone(), id.clone()) }
-            },
+            .Conversation(row) => save_conversation(mut service, current, row)?,
             .ConversationReplaced(row) => {
                 observe(mut service, .ConversationReplaced(
                     row.run_id.clone(), row.attempt_id.clone(), row.conversation_id.clone(),
@@ -47,6 +62,9 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
             },
             .Turn(turn) => worker_event(mut service, thread, mut current, turn)?,
             .Activity(item) => {
+                if !current.started && item.item_type == .Error && item.attempt_id == .Some(current.id.clone()) {
+                    current.start_error = item.body.text.clone()
+                }
                 if current.started && !current.ended && item.item_type != .Request {
                     observe(mut service, .Activity(item.clone()))?
                 }
@@ -71,6 +89,8 @@ priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bo
     let thread = agent.worker.conversation.thread_id.clone()
     let .Some(current) = service.attempts.lookup_str(thread) else { return false }
     let poll: Option<()> = try agent.poll(0, mut service.keys)
+    let logs = std.mem.take(mut agent.worker.logs)
+    for line in logs { std.sys.Stdio.eprintln(line) }
     let messages = agent.worker.take_observations()
     apply_observations(mut service, mut current, thread, messages, agent.worker.items)?
     if poll.is_none() || agent.worker.phase == .Closed || agent.worker.record.status == .Error {

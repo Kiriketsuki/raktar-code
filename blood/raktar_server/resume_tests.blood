@@ -62,3 +62,28 @@ test "02 bad socket input closes its own connection and leaves another subscript
         stop_child(mut child, dir.path())?
     }
 }
+
+@timeout(secs: 90)
+test "01 02 a socket disconnect can race with shutdown and the next server can use the home" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let first = launch_server(dir.path(), port)?
+        defer first.dispose()?
+        let token = desktop(port)?
+        let _ = {
+            let socket = open_socket(port, pass_for(port, token)?)?
+            defer socket.abort()
+            subscribe(mut socket, "access", "last")?
+            let _ = receive(mut socket, .Snapshot, "access", "last")?
+        }
+        stop_child(mut first, dir.path())?
+        let next = test_port()?
+        let second = launch_server(dir.path(), next, false)?
+        defer second.dispose()?
+        let own = reply(get(next, "/v1/session/own", token)?)?
+        assert own.payload.contains("\"authenticated\":true")
+        stop_child(mut second, dir.path())?
+    }
+}

@@ -5,7 +5,31 @@ priv enum Decision {
     Signal(raktar_engine.Observation),
     Claim(str, str),
     Admit(str, raktar_messages.Command),
-    Commit(raktar_engine.Admission),
+    Commit(raktar_engine.Admission, Option<str>),
+}
+
+priv fn receiver(body: raktar_messages.CommandBody) -> Option<str> {
+    match body {
+        .SendMessage { thread_id, .. } | .ToolSendMessage { thread_id, .. } => .Some(thread_id.clone()),
+        _ => .None,
+    }
+}
+
+priv fn planned_conversation(service: Service, request: Decision) -> str
+    needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    let target: Option<str> = match request {
+        .User(_, cmd, _) | .Admit(_, cmd) => receiver(cmd.body),
+        .Commit(_, thread) => thread.clone(),
+        _ => .None,
+    }
+    let .Some(thread) = target else { return fresh_id()? }
+    if active_agent(service, thread) is .Some(i) {
+        let current = service.agents[i].worker.conversation.id
+        if !current.is_empty() { return current.clone() }
+    }
+    let saved = try { service.engine.conversation(thread)? } catch { error => fail engine_error(error) }
+    if saved is .Some(row) { return row.conversation_id.clone() }
+    fresh_id()?
 }
 
 priv fn build_work(service: Service, move decision: Decision) -> raktar_engine.Work
@@ -15,7 +39,7 @@ priv fn build_work(service: Service, move decision: Decision) -> raktar_engine.W
     facts.message_id = fresh_id()?
     facts.run_id = fresh_id()?
     facts.attempt_id = fresh_id()?
-    facts.conversation_id = fresh_id()?
+    facts.conversation_id = planned_conversation(service, decision)?
     facts.windows_paths = std.os.target() is .Windows
     for record in service.records {
         let provider = raktar_engine.provider_facts(record.provider_id)
@@ -35,7 +59,7 @@ priv fn build_work(service: Service, move decision: Decision) -> raktar_engine.W
         .Signal(item) => .Observe(move item, move facts),
         .Claim(thread, owner) => .Claim(move thread, move owner, move facts),
         .Admit(id, cmd) => .Admit(move id, move cmd, move facts),
-        .Commit(admission) => .CommitCall(move admission, move facts),
+        .Commit(admission, _) => .CommitCall(move admission, move facts),
     }
 }
 

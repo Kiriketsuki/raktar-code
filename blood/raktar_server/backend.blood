@@ -20,6 +20,7 @@ priv struct Client {
 priv struct Journal {
     ready: bool = false,
     fatal: bool = false,
+    writer_closed: bool = false,
     generation: i64 = -1,
     changes: Vec<raktar_engine.Publication> = [],
     warnings: Vec<raktar_engine.Warning> = [],
@@ -47,7 +48,7 @@ impl raktar_engine.Observer for Journal {
 
 impl raktar_engine.Responses for Journal {
     fn respond(mut log: Self, ticket: u64, move result: Result<raktar_engine.Response, raktar_engine.EngineError>) {
-        if result is .Err(.WorkerUnavailable) { log.fatal = true }
+        if result is .Err(.WorkerUnavailable) { log.writer_closed = true }
         log.replies.insert(ticket, move result)
     }
 }
@@ -70,7 +71,6 @@ priv linear struct Service {
     gateway: Gateway,
     endpoint: raktar_provider.Endpoint,
     attempts: Map<str, Attempt> = Map.new<str, Attempt>(),
-    conversations: Map<str, str> = Map.new<str, str>(),
     due: Vec<str> = [],
     configure_agents: bool = false,
     checks: Vec<PendingCheck>,
@@ -141,7 +141,9 @@ priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers
     for index in 0..service.clients.len() {
         if service.clients[index].id != client { continue }
         let .Ok(entry) = try service.clients.swap_remove(index) else { break }
-        if (try access(mut service, .Close(entry.grant.access_session_id))) is .Err(_) { service.log.fatal = true }
+        if (try access(mut service, .Close(entry.grant.access_session_id))) is .Err(error) {
+            if !service.log.writer_closed || error.tag != .Unavailable { service.log.fatal = true }
+        }
         break
     }
     Reply {}
@@ -174,6 +176,8 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
         poll_checks(mut service)
         work_tick(mut service)
         if service.log.fatal { return false }
+        // Stop closes the bridge to wake a pending writer request. A lost writer during service is a failure.
+        if service.log.writer_closed { return get_switch(flag).stop.is_some() }
         if raktar_host.now_ns() >= check {
             let _ = service.keys.store.expire_idle(reading(raktar_provider.Time.now()))
             let expired = service.engine.expired_sockets(raktar_host.unix_millis())
@@ -183,7 +187,13 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
             check = raktar_host.now_ns() + 100_000_000
         }
         match requests.recv_timeout(POLL_NS) {
-            .Ok(call) => deliver_batch(mut service, requests, move call),
+            .Ok(call) => {
+                if closed_switch(flag) {
+                    abandon(move call)
+                    break
+                }
+                deliver_batch(mut service, requests, move call)
+            },
             .Err(.Closed) => break,
             .Err(.Timeout) => continue,
         }

@@ -86,10 +86,24 @@ priv fn await_ready(mut child: raktar_host.Child, fresh: bool)
 }
 
 priv fn stop_child(mut child: raktar_host.Child, home: str)
-    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, raktar_host.HostError } {
+    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
     let limit = raktar_host.Shutdown.start()
     send_line(mut child, r#"{"kind":"stop_request"}"#)?
-    assert child.wait_until(limit.end)? is .Code(0)
+    let status = child.wait_until(limit.end)?
+    if !(status is .Code(0)) {
+        let _ = child.drain_stderr()?
+        for line in child.take_stderr() {
+            let data = line.bytes.to_str() ?? ""
+            if data.starts_with("The server could not") || data.starts_with("The writer could not") {
+                std.sys.Stdio.eprintln(data)
+            }
+        }
+        match status {
+            .Code(value) => std.sys.Stdio.eprintln("Server exit code $value."),
+            .Signal(number) => std.sys.Stdio.eprintln("Server signal $number."),
+        }
+        assert false
+    }
     assert !std.sys.Fs.exists(std.path.join(home, "owner.json"))?
     let lock = raktar_host.acquire_home(home)?
     lock.release()?
@@ -103,6 +117,7 @@ priv fn launch_server(home: str, port: u16, fresh: bool = true) -> raktar_host.C
     }
     let child = raktar_host.spawn(raktar_host.SpawnSpec { program, working_folder: home.clone() })?
     errdefer { try { child.dispose()? } catch { _ => assert false } }
+    child.capture_stderr()
     send_line(mut child, launch_line(home, port)?)?
     await_ready(mut child, fresh)?
     move child

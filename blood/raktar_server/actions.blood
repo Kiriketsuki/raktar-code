@@ -5,6 +5,7 @@ priv struct Attempt {
     id: str,
     started: bool = false,
     ended: bool = false,
+    start_error: Option<str> = .None,
 }
 
 priv fn schedule(mut service: Service, thread: str) {
@@ -40,27 +41,34 @@ priv fn provider_for(mut service: Service, id: str) -> raktar_provider.Provider
     raktar_provider.Provider { config, sensitive, modes, endpoint: .Some(service.endpoint.clone()) }
 }
 
-priv fn get_worker(mut service: Service, thread: str) -> raktar_provider.Agent
+priv fn get_worker(mut service: Service, thread: str, mut input: raktar_messages.StartTurn) -> raktar_provider.Agent
     needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
     if active_agent(service, thread) is .Some(i) {
         let .Ok(found) = try service.agents.swap_remove(i) else { fail internal() }
+        if !found.worker.conversation.id.is_empty() { input.conversation_id = found.worker.conversation.id.clone() }
         return move found
     }
     let id = fresh_id()?
-    let native = service.conversations.lookup_str(thread)
-    raktar_provider.Agent.new(id, thread, move native)
+    let saved = try { service.engine.conversation(thread)? } catch { error => fail engine_error(error) }
+    if saved is .Some(row) && row.provider_id == input.provider_id {
+        input.conversation_id = row.conversation_id.clone()
+        return raktar_provider.Agent.new(id, thread, .Some(row.native_id.clone()))
+    }
+    raktar_provider.Agent.new(id, thread, .None)
 }
 
 priv fn start_turn(mut service: Service, thread: str, turn: raktar_messages.StartTurn)
     needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
     let provider = provider_for(mut service, turn.provider_id)?
-    let agent = get_worker(mut service, thread)?
+    // A queued attempt can precede the first session or a replacement conversation.
+    let input = turn.clone()
+    let agent = get_worker(mut service, thread, mut input)?
     defer service.agents.push_linear(move agent)
     let owner = raktar_provider.Owner {
         worker_id: agent.worker.record.id.clone(), thread_id: thread.clone(), provider_id: turn.provider_id.clone(),
     }
     reserve(mut service.keys, owner, turn.attempt_id, raktar_provider.Time.now())?
-    let result = try agent.start(provider, thread, turn, mut service.keys)
+    let result = try agent.start(provider, thread, input, mut service.keys)
     release_unclaimed(mut service.keys, turn.attempt_id)
     if result.is_err() { fail problem(.Unavailable, "provider-not-usable") }
     service.attempts.insert(thread.clone(), Attempt { run: turn.run_id.clone(), id: turn.attempt_id.clone() })

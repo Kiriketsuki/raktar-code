@@ -50,7 +50,8 @@ priv fn submit_tool(mut service: Service, call: raktar_tools.Call, intent: rakta
 
 priv fn commit_tool(mut service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent,
     move admission: raktar_engine.Admission) -> std.json.Value needs { Workers } fails { raktar_tools.Failure } {
-    let .Command(outcome) = call_work(mut service, call, intent, .Commit(move admission))? else {
+    let request = Decision.Commit(move admission, receiver(intent.body))
+    let .Command(outcome) = call_work(mut service, call, intent, move request)? else {
         fail raktar_tools.endpoint_fault()
     }
     let .Some(reply) = outcome.reply else { fail raktar_tools.endpoint_fault() }

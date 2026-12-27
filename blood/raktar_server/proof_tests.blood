@@ -9,6 +9,8 @@ test "02 B63 normalize the observed authority and keep the signed path bytes" {
 }
 
 test "02 B89 keep nondefault ports and omit the socket pass from the signed address" {
+    assert proof_url(false, "HOST:80", "/v1/socket?pass=secret", true)? == "ws://host/v1/socket"
+    assert proof_url(true, "HOST:443", "/v1/socket?pass=secret", true)? == "wss://host/v1/socket"
     assert proof_url(false, "HOST:443", "/v1/socket?pass=secret")? == "http://host:443/v1/socket"
     assert proof_url(true, "HOST:80", "/v1/socket?pass=secret")? == "https://host:80/v1/socket"
     assert proof_url(false, "LOCALHOST:28173", "/v1/socket")? == "http://localhost:28173/v1/socket"

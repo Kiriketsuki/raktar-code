@@ -2,6 +2,7 @@
 
 The desktop app starts one server for each state home.
 The server locks the home and opens the database once.
+The writer saves the private provider session ID so a thread can resume after a restart.
 It answers HTTP requests with status 503 until the writer finishes recovery.
 The app can send commands after the readiness report.
 

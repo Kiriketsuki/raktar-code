@@ -41,3 +41,43 @@ test "a desktop start verified at the launch boundary uses the same replacement 
         assert log.closed == [opened.access_session_id] && log.updates.len() == 4
     }
 }
+
+test "05 B15 only the current attempt can store a private conversation across restart" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let binding = ProviderConversation {
+            thread_id: "t", provider_id: "local", conversation_id: "conversation", native_id: "opaque session",
+        }
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            setup(mut writer, mut log)?
+            let published = log.generations.len()
+            let events = log.events.len()
+            assert writer.conversation("t")?.is_none()
+            assert (try writer.save_conversation("old", 4, "stale", binding, mut log)) is .Err(.InvalidRequest)
+            let other = binding.clone()
+            other.provider_id = "other"
+            assert (try writer.save_conversation("bad", 4, "attempt-3", other, mut log)) is .Err(.InvalidRequest)
+            let mismatch = binding.clone()
+            mismatch.conversation_id = "unrelated"
+            assert (try writer.save_conversation("wrong", 4, "attempt-3", mismatch, mut log)) is .Err(.InvalidRequest)
+            writer.save_conversation("saved", 4, "attempt-3", binding, mut log)?
+            writer.save_conversation("same", 5, "attempt-3", binding, mut log)?
+            assert writer.conversation("t")? == .Some(binding.clone()) && writer.conversation("another")?.is_none()
+            assert log.generations.len() == published + 1 && log.events.len() == events
+            let .Some(saved) = writer.record("saved")? else { fail EngineError.InvalidRecord }
+            assert saved.stored_reply == .Some("{}") && writer.record("same")?.is_none()
+        }
+        let after = Trace {}
+        let reopened = open(boot(dir.path(), 6), mut after)?
+        defer reopened.close(mut after)?
+        assert reopened.conversation("t")? == .Some(binding.clone())
+        let changed = binding.clone()
+        changed.native_id = "late"
+        assert (try reopened.save_conversation("late", 7, "attempt-3", changed, mut after)) is .Err(.InvalidRequest)
+        assert reopened.conversation("t")? == .Some(binding.clone())
+    }
+}

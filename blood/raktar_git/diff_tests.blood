@@ -1,0 +1,251 @@
+namespace raktar_git
+
+test "renames use the old content only when the request supplies a literal previous path" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("a[1]")?, "start\none\ntwo\nthree\nfour\nfive\nold\n")?
+        std.sys.write_text(dir.join("a1")?, "other file\n")?
+        commit_all(dir.path())?
+        let _ = fixture(dir.path(), ["mv", "a[1]", "new"])?
+        let _ = fixture(dir.path(), ["config", "diff.renames", "false"])?
+        std.sys.write_text(dir.join("new")?, "start\none\ntwo\nthree\nfour\nfive\nnew\n")?
+        std.sys.write_text(dir.join("a1")?, "unexpected\n")?
+        let workspace = project(dir.path())
+        let rename = DiffRequest { file_path: "new", previous_path: .Some("a[1]") }
+        let result = Git.system().file_diff(workspace, rename)?
+        assert result.file_change == .Some(FileChange {
+            path: "new", previous_path: .Some("a[1]"), change_kind: .Renamed, added_lines: 1, removed_lines: 1,
+        })
+        assert result.patch.contains("rename from a[1]\nrename to new\n")
+        assert result.patch.contains("-old\n+new\n") && !result.patch.contains("unexpected")
+        let added = Git.system().file_diff(workspace, diff("new"))?
+        assert added.file_change == .Some(FileChange { path: "new", change_kind: .Added, added_lines: 7 })
+        assert !added.patch.contains("rename from")
+        let state = Git.system().repository_state(workspace)?
+        assert state.changed_files.len() == 2
+        assert state.changed_files[1] == ChangedFile { path: "new", added_lines: 1, removed_lines: 1 }
+    }
+}
+
+test "an unrelated previous name never adds a second file to the patch" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("first")?, "old\n")?
+        std.sys.write_text(dir.join("second")?, "old\n")?
+        commit_all(dir.path())?
+        std.sys.write_text(dir.join("first")?, "one\n")?
+        std.sys.write_text(dir.join("second")?, "two\n")?
+        let both = DiffRequest { file_path: "second", previous_path: .Some("first") }
+        let result = Git.system().file_diff(project(dir.path()), both)?
+        assert result.file_change == .Some(FileChange { path: "second", change_kind: .Changed, added_lines: 1, removed_lines: 1 })
+        assert result.patch.contains("+two\n") && !result.patch.contains("first")
+    }
+}
+
+test "white space can be ignored without hiding ordinary edits" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "a b\n")?
+        commit_all(dir.path())?
+        let workspace = project(dir.path())
+        assert_empty(Git.system().file_diff(workspace, diff("doc"))?)
+        std.sys.write_text(file, "a  b\n")?
+        let show = Git.system().file_diff(workspace, diff("doc"))?
+        assert show.patch.contains("-a b\n+a  b\n") && show.file_change.is_some()
+        let ignored = DiffRequest { file_path: "doc", ignore_white_space: true }
+        assert_empty(Git.system().file_diff(workspace, ignored)?)
+        std.sys.write_text(file, "a c\n")?
+        assert Git.system().file_diff(workspace, ignored)?.patch.contains("+a c\n")
+    }
+}
+
+test "binary changes have a notice and no line counts or hunks" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let file = dir.join("binary")?
+        std.sys.write_text(file, "abc\0def")?
+        commit_all(dir.path())?
+        std.sys.write_text(file, "abcd\0def")?
+        let workspace = project(dir.path())
+        let result = Git.system().file_diff(workspace, diff("binary"))?
+        assert result.file_change == .Some(FileChange { path: "binary", change_kind: .Changed })
+        assert result.patch.contains("Binary files a/binary and b/binary differ")
+        assert !result.patch.contains("@@")
+        let state = Git.system().repository_state(workspace)?
+        assert state.changed_files.len() == 1 && state.changed_files[0] == ChangedFile { path: "binary" }
+        assert state.added_lines == 0 && state.removed_lines == 0
+    }
+}
+
+test "literal names exclude siblings and folders even after a directory is removed" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let sub = dir.join("sub")?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.write_text(dir.join("sub/b[1].txt")?, "first\n")?
+        std.sys.write_text(dir.join("sub/b1.txt")?, "second\n")?
+        commit_all(dir.path())?
+        std.sys.write_text(dir.join("sub/b[1].txt")?, "wanted\n")?
+        std.sys.write_text(dir.join("sub/b1.txt")?, "other\n")?
+        let workspace = project(dir.path())
+        let result = Git.system().file_diff(workspace, diff("sub/b[1].txt"))?
+        assert result.patch.contains("+wanted\n") && !result.patch.contains("other")
+        assert_empty(Git.system().file_diff(workspace, diff("sub"))?)
+        assert_empty(Git.system().file_diff(workspace, diff("sub/missing"))?)
+        std.sys.Fs.remove_tree(sub)?
+        assert_empty(Git.system().file_diff(workspace, diff("sub"))?)
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "literal glob and pathspec signs only select their own files" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let names = ["*", "?", ":magic", "file\tname\nmore", "C:local", "x\\y"]
+        for name in names { std.sys.write_text(dir.join(name)?, "original\n")? }
+        commit_all(dir.path())?
+        for name in names { std.sys.write_text(dir.join(name)?, "edit $name\n")? }
+        for name in names {
+            let result = Git.system().file_diff(remote(dir.path()), diff(name))?
+            assert result.file_change is .Some(change) && change.path == name
+            assert result.patch.split("diff --git").len() == 2
+        }
+    }
+}
+
+test "ignored untracked files do not appear in either read" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join(".gitignore")?, "*.skip\n")?
+        commit_all(dir.path())?
+        std.sys.write_text(dir.join("x.skip")?, "ignored\n")?
+        let workspace = project(dir.path())
+        assert !Git.system().repository_state(workspace)?.has_working_tree_changes
+        assert_empty(Git.system().file_diff(workspace, diff("x.skip"))?)
+        std.sys.write_text(dir.join("-n")?, "option\n")?
+        let added = Git.system().file_diff(workspace, diff("-n"))?
+        assert added.file_change == .Some(FileChange { path: "-n", change_kind: .Added, added_lines: 1 })
+        assert added.patch.contains("+++ b/-n\n")
+    }
+}
+
+test "real patches cross the byte limit without losing their line counts" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        std.sys.write_text(dir.join("big")?, std.text.repeat("a", 1_048_576))?
+        let result = Git.system().file_diff(project(dir.path()), diff("big"))?
+        assert result.is_truncated && result.patch.len == 1_048_576
+        assert result.file_change == .Some(FileChange { path: "big", change_kind: .Added, added_lines: 1 })
+    }
+}
+
+@timeout(secs: 95)
+test "only untracked files larger than 256 MiB are skipped" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        init_repo(dir.path())?
+        let path = dir.join("sparse")?
+        let fd = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.truncate(fd, 268_435_456)?
+        let workspace = project(dir.path())
+        let exact = Git.system().file_diff(workspace, diff("sparse"))?
+        assert !exact.is_truncated && exact.patch.contains("Binary files")
+        assert exact.file_change == .Some(FileChange { path: "sparse", change_kind: .Added })
+        std.sys.Fs.truncate(fd, 268_435_457)?
+        let large = Git.system().file_diff(workspace, diff("sparse"))?
+        assert large.is_truncated && large.file_change.is_none() && large.patch.is_empty()
+    }
+}
+
+test "a file replacing a directory excludes deleted children from its patch" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let names: Vec<str> = ["node", "node[1]"]
+        if !(std.os.target() is .Windows) {
+            for name in ["*", "?", ":name", "x\\y"] { names.push(name.clone()) }
+        }
+        for name in names {
+            std.sys.Fs.create_dir(dir.join(name)?)?
+            std.sys.write_text(dir.join("$name/child")?, "private child\nsecond line\n")?
+        }
+        commit_all(root)?
+        for name in names {
+            std.sys.Fs.remove_tree(dir.join(name)?)?
+            std.sys.write_text(dir.join(name)?, "new file\n")?
+        }
+        let _ = fixture(root, ["add", "--all"])?
+        for name in names {
+            let result = Git.system().file_diff(remote(root), diff(name))?
+            assert result.file_change == .Some(FileChange { path: name.clone(), change_kind: .Added, added_lines: 1 })
+            assert result.patch.contains("+new file\n") && !result.is_truncated
+            assert result.patch.split("diff --git ").len() == 2
+            assert !result.patch.contains("child")
+        }
+    }
+}
+
+test "white space mode ignores inserted and removed blank lines in counts and patches" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "top\nbottom\n\nend\n")?
+        commit_all(root)?
+        let workspace = project(root)
+        let git = Git.system()
+        let ignore = DiffRequest { file_path: "doc", ignore_white_space: true }
+        for content in ["top\n   \nbottom\n\nend\n", "top\n\nbottom\n\nend\n", "top\nbottom\nend\n"] {
+            std.sys.write_text(file, content)?
+            assert git.file_diff(workspace, diff("doc"))?.file_change.is_some()
+            assert_empty(git.file_diff(workspace, ignore)?)
+        }
+        std.sys.write_text(file, "top\n \t\nbottom\n\nend\nextra\n")?
+        let mixed = git.file_diff(workspace, ignore)?
+        assert mixed.file_change == .Some(FileChange { path: "doc", change_kind: .Changed, added_lines: 1 })
+        assert mixed.patch.contains("+extra\n") && !mixed.patch.contains("+ \t\n")
+    }
+}
+
+test "a nearby blank line stays in the Git hunk for a content edit" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        init_repo(root)?
+        let file = dir.join("doc")?
+        std.sys.write_text(file, "start\nmid\nend\n")?
+        commit_all(root)?
+        std.sys.write_text(file, "start\nmid\n \nend\nextra\n")?
+        let request = DiffRequest { file_path: "doc", ignore_white_space: true }
+        let mixed = Git.system().file_diff(remote(root), request)?
+        let counts = fixture(root, ["diff", "-w", "--ignore-blank-lines", "--numstat", "HEAD", "--", "doc"])?
+        assert mixed.patch.contains("+extra\n")
+        let added = if mixed.patch.contains("+ \n") { 2u64 } else { 1u64 }
+        assert counts == "$added\t0\tdoc"
+        assert mixed.file_change == .Some(FileChange { path: "doc", change_kind: .Changed, added_lines: added })
+    }
+}

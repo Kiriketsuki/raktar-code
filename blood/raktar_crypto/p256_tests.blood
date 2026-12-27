@@ -44,8 +44,10 @@ test "invalid scalars fail before signing or public key extraction" {
     let target = ProofTarget { htm: "GET", htu: "https://example.test/v1/socket" }
     assert (try public_jwk(zero)) is .Err(.WrongProof)
     assert (try public_jwk(high)) is .Err(.WrongProof)
+    assert ct_eq_fixed(high, [0xffu8; 32])
     assert (try sign_proof(zero, target, "id", 0, .None)) is .Err(.WrongProof)
     assert (try sign_proof(high, target, "id", 0, .None)) is .Err(.WrongProof)
+    assert ct_eq_fixed(high, [0xffu8; 32])
 }
 
 test "generated scalars yield distinct public keys" {
@@ -54,7 +56,10 @@ test "generated scalars yield distinct public keys" {
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
         assert tls.p256_scalar_valid(key)
+        let original = key
+        defer std.mem.volatile_zero_slice(mut original)
         let first = jwk_thumbprint(public_jwk(key)?)?
+        assert ct_eq_fixed(key, original)
         generate_key(mut key)?
         assert tls.p256_scalar_valid(key)
         assert jwk_thumbprint(public_jwk(key)?)? != first

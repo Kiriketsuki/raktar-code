@@ -30,6 +30,7 @@ pub fn generate_key(mut key: [u8; 32]) needs { std.sys.Random } fails { std.os.E
     }
 }
 
+// Validation and derivation borrow the same key. The caller must wipe it after its last use.
 pub fn public_jwk(key: [u8; 32]) -> PublicJwk fails { ProofError } {
     if !tls.p256_scalar_valid(key) { fail .WrongProof }
     let point: [u8; 65] = [0; 65]

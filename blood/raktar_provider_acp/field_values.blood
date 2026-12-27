@@ -140,18 +140,25 @@ priv fn marked_key_end(text: str, word: u64) -> u64 {
     text.rskip_bytes(end) { b => b == '_' }
 }
 
-// Formatting can end after the label alone. A marked field name still needs an assignment.
+// The assignment character can sit on either side of the closing emphasis.
 priv fn label_span(text: str, start: u64, word: u64, end: u64, scheme: bool) -> Option<MarkedSpan> {
     if end <= word { return .None }
     let span = match_marks(text, start, word, end)
-    if span.end == end { return .None }
-    if !scheme && !sensitive_name(text[word..end]) { return .None }
     let value = whitespace_end(text, span.end)
     if value == text.len() { return .None }
     if text.byte(value) == ':' || text.byte(value) == '=' {
-        value = whitespace_end(text, value + 1)
+        value += 1
+        if value < text.len() && emphasis(text.byte(value)) {
+            let close = match_marks(text, start, span.open, value)
+            if close.end > value {
+                span = close
+                value = close.end
+            }
+        }
+        value = whitespace_end(text, value)
     } else if !scheme || value == span.end { return .None }
-    if value == text.len() { return .None }
+    if value == text.len() || span.end == end { return .None }
+    if !scheme && !sensitive_name(text[word..end]) { return .None }
     .Some(MarkedSpan { open: span.open, end: value })
 }
 
@@ -161,8 +168,8 @@ priv fn marked_label(text: str, start: u64, word: u64, schemes_only: bool) -> Op
     if credential_name(text[word..end]) && label_span(text, start, word, end, true) is .Some(label) {
         return .Some(label)
     }
-    // The ordinary key parser handles subscripts and internal underscores without rescanning each component.
-    if schemes_only || text.byte(start) == '[' { return .None }
+    // A bracket can surround another label. Only a bare subscript belongs to the ordinary key parser.
+    if schemes_only || (text.byte(start) == '[' && word == start + 1) { return .None }
     if text.byte(start) == '_' && start > 0 && key_byte(text.byte(start - 1)) { return .None }
     label_span(text, start, word, marked_key_end(text, word), false)
 }
@@ -347,10 +354,7 @@ priv fn separate_credential(text: str, at: u64) -> bool {
     if next == text.len() || whitespace_end(text, next) > next { return true }
     if following_secret(text, next) is .Some(_) { return true }
     let inner = span_start(text, next)
-    if marked_label(text, next, inner, false) is .Some(_) { return true }
-    let quoted = preceding_quote(text, inner)
-    if quoted > next && quoted < inner && following_secret(text, quoted) is .Some(_) { return true }
-    if web_address(text, inner) || (inner > next && following_secret(text, inner) is .Some(_)) { return true }
+    if web_address(text, inner) { return true }
     // A compound key can include a space or a dotted name after a subscript.
     let end = text.skip_bytes(inner) { ch => key_byte(ch) || ch == '[' || ch == ']' || ch == ' ' || ch == '\t' }
     if end == text.len() || (text.byte(end) != ':' && text.byte(end) != '=') { return false }

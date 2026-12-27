@@ -113,7 +113,7 @@ jobs:
           store_tests=59
           runtime_tests=80
           tool_key_tests=45
-          acp_tests=288
+          acp_tests=306
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -323,7 +323,7 @@ jobs:
           Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
-          Test-BloodPackage raktar_provider_acp 288
+          Test-BloodPackage raktar_provider_acp 306
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 59
           Test-BloodPackage raktar_runtime 78

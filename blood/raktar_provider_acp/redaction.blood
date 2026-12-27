@@ -280,6 +280,10 @@ priv fn credential_name(word: str) -> bool {
 
 // A field can contain a scheme followed by literal or escaped whitespace.
 priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
+    if start > 0 && emphasis(text.byte(start - 1)) {
+        let open = text.rskip_bytes(start) { b => emphasis(b) }
+        if marked_label(text, open, start, true) is .Some(label) { return label.end }
+    }
     if !credential_name(text[start..end]) { return start }
     let value = whitespace_end(text, end)
     if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {

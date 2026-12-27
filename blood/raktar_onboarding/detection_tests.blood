@@ -9,7 +9,7 @@ priv fn sample_location(os: std.os.Os, path: str) -> Location {
 }
 
 priv layer FixtureFiles(files: Vec<str>): Executables {
-    fn runnable(path: str) -> bool { files.contains(path) }
+    fn available(path: str) -> bool { files.contains(path) }
 }
 
 test "expand only the three home forms on every host" {

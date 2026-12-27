@@ -9,7 +9,7 @@ priv enum Outcome {
     Batch,
     Attention,
     Timeout,
-    SignIn { method: str },
+    SignIn { methods: Vec<raktar_provider_acp.AuthMethod> },
     Ready { version: str, models: raktar_provider_acp.ChoiceList },
 }
 
@@ -58,11 +58,25 @@ priv fn Outcome.status(outcome: Outcome) -> raktar_messages.ProviderStatus {
     }
 }
 
-priv fn sign_in_message(settings: Settings, method: str) -> str {
-    if blank(method) || sensitive(settings, method) { return "Sign in to the local agent." }
-    let name = raktar_provider_acp.clean_message(raktar_messages.trim_text(method), "")
-    if blank(name) || sensitive(settings, name) { return "Sign in to the local agent." }
-    "Sign in to the local agent with $name."
+priv fn public_label(settings: Settings, value: str) -> Option<str> {
+    let label = raktar_messages.trim_text(value)
+    if label.is_empty() || sensitive(settings, value) { return .None }
+    if label.contains("\n") || label.contains("\r") { return .None }
+    if std.text.ascii_lower_str(label).contains("[redacted]") { return .None }
+    if raktar_provider_acp.clean_message(label, "") != label { return .None }
+    .Some(label)
+}
+
+priv fn sign_in_message(settings: Settings, methods: [raktar_provider_acp.AuthMethod]) -> str {
+    let fallback: Option<str> = .None
+    for method in methods {
+        if public_label(settings, method.name) is .Some(name) {
+            return "Sign in to the local agent with $name."
+        }
+        if fallback.is_none() { fallback = public_label(settings, method.id) }
+    }
+    if fallback is .Some(id) { return "Sign in to the local agent with $id." }
+    "Sign in to the local agent."
 }
 
 priv fn Outcome.message(outcome: Outcome, settings: Settings) -> str {
@@ -72,7 +86,7 @@ priv fn Outcome.message(outcome: Outcome, settings: Settings) -> str {
         .Missing => "The local agent executable is not available on PATH.",
         .Batch => "Select the underlying executable instead of a Windows batch file.",
         .Ready { .. } => "The local agent is ready.",
-        .SignIn { method } => sign_in_message(settings, method),
+        .SignIn { methods } => sign_in_message(settings, methods),
         .Attention => "The local agent could not create a test session.",
         .Timeout => "The test session timed out after 60 seconds. The server will retry at the next check.",
     }

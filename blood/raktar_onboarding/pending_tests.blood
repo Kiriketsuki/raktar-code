@@ -1,0 +1,63 @@
+namespace raktar_onboarding
+
+test "a burst behind a targeted check shares one follow-up without merging targeted tickets" {
+    let state = after_start()?
+    let scopes = [READ, OPERATE]
+    let first = state.request(scopes, .Some("local"))?
+    let shared = state.request(scopes, .None)?
+    let next = state.request(scopes, .Some("local"))?
+    assert state.request(scopes, .None)? == shared
+    assert state.request(scopes, .None)? == shared
+    assert first != shared && next != shared && first != next && state.queue.len() == 2
+    assert state.finish(ready_with("1"), 1, 11).ticket == first
+    assert state.due(2) && !state.reusable(2)
+    assert state.request(scopes, .None)? == shared
+    assert state.finish(ready_with("2"), 2, 12).ticket == shared
+    assert state.due(3) && !state.reusable(3)
+    assert state.finish(ready_with("3"), 3, 13).ticket == next && !state.due(4)
+}
+
+test "disabling a provider settles the running ticket and one pending shared ticket" {
+    let state = after_start()?
+    let scopes = [READ, OPERATE]
+    let active = state.request(scopes, .Some("local"))?
+    let shared = state.request(scopes, .None)?
+    assert state.request(scopes, .None)? == shared && state.request(scopes, .None)? == shared
+    let disabled = input_for("peer")
+    disabled.enabled = false
+    let first = state.configure(Settings.check(disabled)?, 22)
+    assert first.ticket == active && first.record.status == .Disabled && first.record.checked_at == 11
+    assert state.due(23) && !state.reusable(23)
+    let pending = state.finish(.Disabled, 24, 24)
+    assert pending.ticket == shared && !pending.changed && pending.record == first.record
+    assert !state.due(25) && state.queue.is_empty()
+}
+
+@timeout(secs: 150)
+test "three untargeted requests behind a live targeted peer open only one more session" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let log = dir.join("sessions.jsonl")?
+        let input = scenario(peer, "basic")
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+        defer monitor.stop()?
+        let _ = wait_result(mut monitor)?
+        let scopes = [READ, OPERATE]
+        let active = monitor.request(scopes, .Some("local"))?
+        assert monitor.poll()?.is_none() && child_pid(monitor).is_some()
+        let shared = monitor.request(scopes, .None)?
+        assert monitor.request(scopes, .None)? == shared && monitor.request(scopes, .None)? == shared
+        assert shared != active && wait_result(mut monitor)?.ticket == active
+        assert std.sys.Fs.read_text(log)?.lines().len() == 6
+        let result = wait_result(mut monitor)?
+        assert result.ticket == shared && result.record.status == .Ready
+        assert monitor.poll()?.is_none() && child_pid(monitor).is_none()
+        let lines = std.sys.Fs.read_text(log)?.lines()
+        assert lines.len() == 9 && lines[5].contains("session/delete") && lines[6].contains("initialize")
+    }
+}

@@ -2,6 +2,8 @@ namespace raktar_onboarding
 
 priv const DEFAULT_EXTENSIONS: str = ".COM;.EXE;.BAT;.CMD"
 priv const EXECUTE_BITS: u16 = 0o111
+priv const SCS_32BIT_BINARY: u32 = 0
+priv const SCS_64BIT_BINARY: u32 = 6
 
 @derive(Eq)
 priv enum Detection { Found(str), Disabled, Unconfigured, Missing, Batch }
@@ -15,14 +17,27 @@ pub struct Location {
 }
 
 priv service Executables {
-    fn runnable(path: str) -> bool;
+    fn available(path: str) -> bool;
 }
 
-priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env } {
-    fn runnable(path: str) -> bool {
+@target(os: "windows")
+priv shareable extern service WindowsImage {
+    fn binary_type(@ptr path: [u16], mut kind: u32) -> i32 = "GetBinaryTypeW";
+}
+
+priv fn windows_candidate(path: str) -> bool needs { WindowsImage } {
+    // Keep batch files visible so the caller can explain why it cannot start a wrapper.
+    if std.sys.win_is_batch_extension(path) { return true }
+    let kind: u32 = 0
+    if WindowsImage.binary_type(std.sys.to_win32_wide_path(path), mut kind) == 0 { return false }
+    kind == SCS_32BIT_BINARY || kind == SCS_64BIT_BINARY
+}
+
+priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env, WindowsImage } {
+    fn available(path: str) -> bool {
         let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
         if !(stat.kind is .File) { return false }
-        if std.os.target() is .Windows { return true }
+        if std.os.target() is .Windows { return windows_candidate(path) }
         (stat.mode & EXECUTE_BITS) != 0 && std.sys.which(path, .BinaryOnly).is_some()
     }
 }
@@ -90,14 +105,14 @@ priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables
     let suffix = windows_suffix(path)
     if suffix == ".cmd" || suffix == ".bat" { return .Batch }
     if suffix == ".com" || suffix == ".exe" {
-        if Executables.runnable(path) { return .Found(path.clone()) }
+        if Executables.available(path) { return .Found(path.clone()) }
         return .Missing
     }
     for extension in extensions.split(";") {
         let ext = std.text.ascii_lower_str(extension.trim())
         if !(ext is ".exe" | ".com" | ".cmd" | ".bat") { continue }
         let candidate = "$path$ext"
-        if !Executables.runnable(candidate) { continue }
+        if !Executables.available(candidate) { continue }
         if ext == ".cmd" || ext == ".bat" { return .Batch }
         return .Found(candidate)
     }
@@ -107,7 +122,7 @@ priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables
 priv fn Location.candidate(location: Location, path: str) -> Detection needs { Executables } {
     let .Some(candidate) = location.anchor(path) else { return .Missing }
     if location.os is .Windows { return try_windows(candidate, location.extensions) }
-    if Executables.runnable(candidate) { .Found(candidate.clone()) } else { .Missing }
+    if Executables.available(candidate) { .Found(candidate.clone()) } else { .Missing }
 }
 
 pub fn Location.find(location: Location, executable: str) -> Detection needs { Executables } {

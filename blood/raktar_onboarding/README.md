@@ -15,6 +15,8 @@ The server owns one `Onboarding` value per provider.
 4. Use `snapshot` for reads and `request` for client checks.
    Each caller waits for the publication with its ticket.
    A shared ticket gives all its callers the same result.
+   Untargeted requests share one running or queued check.
+   Each targeted request starts a fresh check when its turn comes.
    Ticket zero marks an automatic check.
 5. After a settings save, call `configure`.
    The server checks `providers-configure` before the save.
@@ -23,6 +25,10 @@ The server owns one `Onboarding` value per provider.
 A restart clears the cache.
 The saved record stays visible until the first result.
 The ready check sends no tools, file access, terminal access or sign-in request.
+For sign-in failures, the record names the first safe method or uses a safe method ID if no name is safe.
+
+On Windows, detection uses `GetBinaryTypeW` to check each candidate without starting it.
+It skips invalid programs and reports batch files separately.
 
 ## Tests
 

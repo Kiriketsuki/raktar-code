@@ -48,7 +48,12 @@ pub fn State.snapshot(state: State, scopes: [str]) -> raktar_messages.ProviderCh
 
 pub fn State.request(mut state: State, scopes: [str], target: Option<str>) -> u64 fails { RequestError } {
     validate_request(scopes, target, state.settings.id)?
-    if target.is_none() && state.active.kind == .Untargeted { return state.active.ticket }
+    if target.is_none() {
+        if state.active.kind == .Untargeted { return state.active.ticket }
+        for pending in state.queue {
+            if pending.kind == .Untargeted { return pending.ticket }
+        }
+    }
     let ticket = state.next_ticket
     state.next_ticket += 1
     let flight = Flight { kind: if target.is_none() { .Untargeted } else { .Targeted }, ticket }

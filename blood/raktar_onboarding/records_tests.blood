@@ -9,6 +9,10 @@ priv fn ready_with(version: str) -> Outcome {
     }
 }
 
+priv fn sign_in_with(name: str) -> Outcome {
+    .SignIn { methods: [raktar_provider_acp.AuthMethod { id: "", name: name.clone(), description: .None }] }
+}
+
 priv fn prior_result() -> raktar_messages.ProviderCheckResult {
     let result = checking("local", 1)
     result.status = .Ready
@@ -34,7 +38,7 @@ test "all local records expose three permission modes in the same order" {
     assert record.checked_at == 9 && record.provider_id == "local"
     assert record.status == .Warning && !record.found && record.sign_in_status == .Unknown
     let outcomes: Vec<Outcome> = [
-        .Disabled, .Unconfigured, .Missing, .Batch, ready_with("2"), .Attention, .Timeout, .SignIn { method: "Login" },
+        .Disabled, .Unconfigured, .Missing, .Batch, ready_with("2"), .Attention, .Timeout, sign_in_with("Login"),
     ]
     for outcome in outcomes {
         let result = report(settings, record, outcome, 22)
@@ -92,12 +96,12 @@ test "a failed test session keeps the accepted list and reports a safe retry" {
 test "sign-in adds one default beside earlier choices and does not start authentication" {
     let settings = Settings.check(input_for("peer"))?
     let old = prior_result()
-    let result = report(settings, old, .SignIn { method: "Device code" }, 7)
+    let result = report(settings, old, sign_in_with("Device code"), 7)
     assert result.found && result.status == .Warning && result.sign_in_status == .Unauthenticated
     assert (result.message ?? "").contains("Device code")
     assert result.models.len() == 3 && selected_id(result.models) == "default"
     assert result.models[1].id == "a" && result.models[2].id == "b"
-    let again = report(settings, result, .SignIn { method: "" }, 8)
+    let again = report(settings, result, sign_in_with(""), 8)
     assert again.models == result.models && again.sign_in_status == .Unauthenticated
     assert report(settings, again, ready_with("2"), 9).models == old.models
 }
@@ -106,10 +110,10 @@ test "a full list leaves room for the default entry during sign-in" {
     let settings = Settings.check(input_for("peer"))?
     let old = prior_result()
     old.models = normalize(many_choices(), "m259", [])
-    let result = report(settings, old, .SignIn { method: "Sign in" }, 7)
+    let result = report(settings, old, sign_in_with("Sign in"), 7)
     assert result.models.len() == 256 && result.models[0] == entry("default", "Default", true)
     assert result.models[1].id == "m0" && result.models[255].id == "m254"
-    assert report(settings, result, .SignIn { method: "" }, 8).models == result.models
+    assert report(settings, result, sign_in_with(""), 8).models == result.models
 }
 
 test "an agent cannot echo sensitive settings through public fields" {
@@ -126,7 +130,7 @@ test "an agent cannot echo sensitive settings through public fields" {
     }
     let old = prior_result()
     let ready = report(settings, old, leaked, 7)
-    let refused = report(settings, old, .SignIn { method: "use violet-test-value" }, 8)
+    let refused = report(settings, old, sign_in_with("use violet-test-value"), 8)
     assert !std.json.encode(ready).contains("violet-test-value")
     assert !std.json.encode(refused).contains("violet-test-value")
 }

@@ -122,7 +122,7 @@ jobs:
           runtime_tests=80
           tool_key_tests=45
           acp_tests=306
-          onboarding_tests=83
+          onboarding_tests=92
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -393,7 +393,7 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_provider_acp 306
-          Test-BloodPackage raktar_onboarding 83
+          Test-BloodPackage raktar_onboarding 92
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78

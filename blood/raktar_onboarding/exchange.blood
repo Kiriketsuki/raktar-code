@@ -15,7 +15,7 @@ pub struct Probe {
     check_end: u64,
     deadline: u64,
     version: str = "",
-    method: str = "",
+    methods: Vec<raktar_provider_acp.AuthMethod> = [],
     capabilities: raktar_provider_acp.AgentCapabilities = raktar_provider_acp.AgentCapabilities {},
     session_id: str = "",
     updated: bool = false,
@@ -93,13 +93,7 @@ priv fn Probe.initialize(mut probe: Probe, raw: str, now: u64) {
     }
     probe.capabilities = reply.capabilities
     if reply.agent_info is .Some(info) { probe.version = info.version.clone() }
-    for method in reply.auth_methods {
-        if !blank(method.name) {
-            probe.method = method.name.clone()
-            break
-        }
-        if probe.method.is_empty() { probe.method = method.id.clone() }
-    }
+    probe.methods = move reply.auth_methods
     probe.phase = .Open
 }
 
@@ -167,8 +161,8 @@ pub fn Probe.line(mut probe: Probe, line: str, now: u64) {
             .Error { id: .Int { value }, error } => {
                 if value != expected || expected == 0 { continue }
                 if error.kind is .AuthRequired {
-                    let method = probe.method.clone()
-                    probe.finish(.SignIn { method }, now)
+                    let methods = std.mem.replace(mut probe.methods, [])
+                    probe.finish(.SignIn { methods: move methods }, now)
                 } else {
                     probe.finish(.Attention, now)
                 }

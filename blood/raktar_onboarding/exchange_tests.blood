@@ -242,8 +242,9 @@ test "authentication errors select an advertised method without sending another 
     let probe = Probe.new(0)
     probe.line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"one","name":"Device login"}]}}"#, 0)
     probe.line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"private"}}"#, 1)
-    assert probe.outcome is .Some(.SignIn { method: "Device login" }) && probe.phase == .Done
+    assert probe.outcome is .Some(.SignIn { methods }) && methods.len() == 1 && methods[0].name == "Device login"
+    assert probe.phase == .Done
     let early = Probe.new(0)
     early.line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"private"}}"#, 1)
-    assert early.outcome is .Some(.SignIn { method: "" }) && early.phase == .Done
+    assert early.outcome is .Some(.SignIn { methods }) && methods.is_empty() && early.phase == .Done
 }

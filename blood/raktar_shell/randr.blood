@@ -1,0 +1,76 @@
+namespace raktar_shell
+
+priv const RANDR_REPLY_SIZE: u64 = 32
+priv const RANDR_MONITOR_SIZE: u64 = 24
+priv const RANDR_LIMIT: u32 = 1024
+
+priv fn add_display(mut work: Vec<raktar_device.WindowPlacement>, area: raktar_device.WindowPlacement,
+    primary: bool) fails { WindowError } {
+    if primary {
+        if (try work.insert(0, area)).is_err() { fail .Display }
+    } else {
+        work.push(area)
+    }
+}
+
+priv fn x11_work_area(native: NativeWindow) -> Option<NativeRect>
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let work = x_words(native.display, native.root, "_NET_WORKAREA")?
+    let desktop = x_words(native.display, native.root, "_NET_CURRENT_DESKTOP")?
+    let at = if desktop.len() == 1 { desktop[0].to_u64() * 4 } else { 0u64 }
+    if work.len() < at + 4 { return .None }
+    for i in at..(at + 4) {
+        if work[i] > BOUND.to_u32() { return .None }
+    }
+    let left = work[at].to_i32()
+    let top = work[at + 1].to_i32()
+    let right = left + work[at + 2].to_i32()
+    let bottom = top + work[at + 3].to_i32()
+    .Some(NativeRect { left, top, right, bottom })
+}
+
+priv fn randr_rect(record: [u8], work: Option<NativeRect>) -> NativeRect {
+    let left = std.bytes.load_i16_le(record, 8).to_i32()
+    let top = std.bytes.load_i16_le(record, 10).to_i32()
+    let right = left + std.bytes.load_u16_le(record, 12).to_i32()
+    let bottom = top + std.bytes.load_u16_le(record, 14).to_i32()
+    if work is .Some(area) && right > area.left && bottom > area.top && left < area.right && top < area.bottom {
+        left = std.num.max(left, area.left)
+        top = std.num.max(top, area.top)
+        right = std.num.min(right, area.right)
+        bottom = std.num.min(bottom, area.bottom)
+    }
+    NativeRect { left, top, right, bottom }
+}
+
+// A monitor includes a variable list of output identifiers after its fixed header.
+priv fn randr_areas(data: [u8], count: u32, work: Option<NativeRect>, scale: f32)
+    -> Vec<raktar_device.WindowPlacement> fails { WindowError } {
+    if count == 0 || count > RANDR_LIMIT { fail .Display }
+    let areas: Vec<raktar_device.WindowPlacement> = []
+    let at = 0u64
+    for _ in 0u32..count {
+        let end = at + RANDR_MONITOR_SIZE
+        if end > data.len { fail .Display }
+        let record = data[at..end]
+        let area = logical_rect(randr_rect(record, work), scale)?
+        add_display(mut areas, area, record[4] != 0)?
+        let outputs = std.bytes.load_u16_le(record, 6)
+        at = end + outputs.to_u64() * WORD_BYTES
+        if at > data.len { fail .Display }
+    }
+    areas
+}
+
+priv fn x11_displays(native: NativeWindow, scale: f32)
+    -> Vec<raktar_device.WindowPlacement> needs { Xcb, AdapterLinux } fails { WindowError } {
+    let request = Xcb.monitors(native.display, native.root, 1)
+    let reply = Xcb.monitors_reply(native.display, request, 0)
+    if reply == 0 { fail .Unsupported }
+    defer Xcb.free(reply)
+    let size = x_word(reply + 4)?.to_u64() * WORD_BYTES
+    let count = x_word(reply + 12)?
+    if size == 0 || count == 0 { fail .Unsupported }
+    let records = x_bytes(reply + RANDR_REPLY_SIZE, size)?
+    randr_areas(records, count, x11_work_area(native)?, scale)?
+}

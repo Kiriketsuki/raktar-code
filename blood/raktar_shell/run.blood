@@ -1,0 +1,97 @@
+namespace raktar_shell
+
+// The app wires one desktop bundle without importing the host or native services.
+pub bundle ShellHost = {
+    ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, raktar_host.ProcessHost,
+    InterfaceHost, PreferenceHost, DesktopHost, WindowWin, Xcb, ui.WindowHost,
+}
+
+priv const QUIT_POLL_NS: u64 = 5_000_000
+
+pub enum StartupNotice { None, KeepWaiting(str), Quit(StartupReason) }
+
+pub fn startup_notice(event: ShellEvent, home: str) -> StartupNotice needs { std.sys.Fs, std.sys.Process } {
+    match event {
+        .Owned => .Quit(owner_reason(home)),
+        .Incompatible => .Quit(StartupReason.text("This version cannot open the state database.")),
+        .StartupTimeout => .KeepWaiting("The local server has not reported ready after three minutes."),
+        .Ended { notify: true, .. } => .KeepWaiting("The local server failed to start three times."),
+        _ => .None,
+    }
+}
+
+pub fn startup_error(error: ShellError, home: str) -> StartupReason needs { std.sys.Fs, std.sys.Process } {
+    if error is .InUse { return owner_reason(home) }
+    let text = match error {
+        .Lock => "The app could not check the state home lock.",
+        .InvalidPort => "The configured server port is invalid.",
+        .NoPort => "No free port is available for the local server.",
+        .ProbeFailed => "The app could not check the server port.",
+        .InvalidPath => "The app could not find a valid startup path.",
+        .Preference => "The app could not read the saved exposure mode.",
+        .ExposureUnavailable => "This version supports local access only.",
+        .Display => "The app could not open the main display.",
+        _ => "The app could not start the local server.",
+    }
+    StartupReason.text(text)
+}
+
+priv fn acquire_until(home: str, limit: raktar_host.Deadline) -> Option<Primary>
+    needs { ActivationHost, std.sys.Env } fails { ShellError } {
+    let .Some(primary) = claim_instance(home, limit)? else { return .None }
+    if (try wait_for_server(home, limit)) is .Err(error) {
+        primary.close()?
+        fail error
+    }
+    .Some(move primary)
+}
+
+pub fn acquire_desktop(home: str) -> Option<Primary>
+    needs { ActivationHost, std.sys.Env } fails { ShellError } {
+    acquire_until(home, raktar_host.Deadline.after(ACTIVATION_NS))?
+}
+
+priv fn record_event(mut writer: LogSink, event: ShellEvent, binding: raktar_addresses.Binding) {
+    // The sink adds the number of dropped records to its next accepted line.
+    if event is .Launched {
+        let _ = writer.note(.ServerStarted)
+        if binding.saved != binding.running { let _ = writer.note(.ExposureFallback) }
+    } else if event is .Ended { .. } | .Stopped | .Relaunch | .Owned | .Incompatible {
+        let _ = writer.note(.ServerEnded)
+    }
+}
+
+pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
+    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    fails { ShellError } {
+    // If enumeration fails, treat every external interface as unavailable for this launch.
+    let interfaces: Vec<raktar_addresses.Interface> = []
+    if server.config.policy == .Slice2 { interfaces = local_interfaces() ?? [] }
+    let event = server.start(interfaces)?
+    record_event(mut writer, event, server.binding)
+    event
+}
+
+pub fn LocalServer.advance(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
+    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    fails { ShellError } {
+    let event = server.poll(mut writer)?
+    if event is .Rescan { return server.launch(mut writer)? }
+    record_event(mut writer, event, server.binding)
+    event
+}
+
+// Call on quit. A second request cancels any pending mode change without resetting the deadline.
+pub fn LocalServer.shutdown(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    let start = server.request_stop(false)?
+    if start is .Stopped { return start }
+    loop {
+        let event = server.poll(mut writer)?
+        if event is .Stopped {
+            record_event(mut writer, event, server.binding)
+            return event
+        }
+        raktar_host.sleep_ns(std.num.min(QUIT_POLL_NS, server.state.deadline.remaining_ns()))
+    }
+}

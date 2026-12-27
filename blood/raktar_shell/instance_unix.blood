@@ -1,0 +1,130 @@
+namespace raktar_shell
+
+priv const DIRECTORY_TYPE: u16 = 0o040000
+priv const SOCKET_TYPE: u16 = 0o140000
+priv const TYPE_BITS: u16 = 0o170000
+priv const PUBLIC_BITS: u16 = 0o077
+priv const PRIVATE_DIR: u32 = 0o700
+priv const PRIVATE_SOCKET: u32 = 0o600
+priv const BACKLOG: i32 = 8
+
+priv fn private_dir(path: str, uid: u32) -> bool needs { std.os.Libc } {
+    if !std.path.is_abs_in(.Posix, path) || path.contains("\0") { return false }
+    let .Ok(info) = try std.os.lstat(path) else { return false }
+    let mode = std.sys.stat_mode(info)
+    (mode & TYPE_BITS) == DIRECTORY_TYPE && (mode & PUBLIC_BITS) == 0 && std.sys.stat_uid(info) == uid
+}
+
+priv fn unix_endpoint(id: str) -> str needs { ActivationHost, std.sys.Env } fails { ShellError } {
+    let .Some(uid) = std.os.current_euid() else { fail .Transport }
+    let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/$uid"
+    let folder = if private_dir(runtime, uid) { std.path.join(runtime, "raktar") } else { "/tmp/raktar-$uid" }
+    let filename = "$id.sock"
+    if std.path.join(folder, filename).len() > std.os.UNIX_PATH_MAX { folder = "/tmp/raktar-$uid" }
+    if (try std.sys.Fs.create_dir_mode(folder, PRIVATE_DIR)) is .Err(e) {
+        if !(e.kind is .Exists) { fail .Transport }
+    }
+    if !private_dir(folder, uid) { fail .Transport }
+    std.path.join(folder, filename)
+}
+
+// Only the holder of the home lock can remove a stale endpoint.
+priv fn remove_socket(path: str) needs { ActivationHost } fails { ShellError } {
+    let .Some(uid) = std.os.current_euid() else { fail .Transport }
+    match try std.os.lstat(path) {
+        .Ok(info) => {
+            if std.sys.stat_uid(info) != uid || (std.sys.stat_mode(info) & TYPE_BITS) != SOCKET_TYPE {
+                fail .Transport
+            }
+            if (try std.sys.Fs.remove(path)).is_err() { fail .Transport }
+        },
+        .Err(e) if e.code == std.os.ENOENT => (),
+        .Err(_) => fail .Transport,
+    }
+}
+
+priv fn listen_unix(endpoint: str) -> std.os.Fd needs { ActivationHost } fails { ShellError } {
+    remove_socket(endpoint)?
+    let .Ok(fd) = try std.os.unix_listen_with_mode(endpoint, BACKLOG, PRIVATE_SOCKET) else { fail .Transport }
+    errdefer std.os.close_quiet(move fd)
+    if (try std.os.set_nonblocking(fd)).is_err() {
+        remove_socket(endpoint)?
+        fail .Transport
+    }
+    move fd
+}
+
+priv fn same_user(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    let .Ok(peer) = try std.os.unix_peer(fd) else { return false }
+    std.os.current_euid() == .Some(peer.uid())
+}
+
+priv fn read_unix(fd: std.os.Fd) -> Input needs { std.os.Libc } fails { ShellError } {
+    let bytes: [u8; 1] = [0]
+    match try std.os.recv(fd, mut bytes[0..1]) {
+        .Ok(1) => .Byte(bytes[0]),
+        .Ok(_) => .Closed,
+        .Err(e) if e.code == std.os.EAGAIN => .Wait,
+        .Err(e) if e.code == std.os.ECONNRESET => .Closed,
+        .Err(_) => fail .Transport,
+    }
+}
+
+priv fn close_socket(move fd: std.os.Fd) needs { std.os.Libc } fails { ShellError } {
+    if (try std.os.close(move fd)).is_err() { fail .Transport }
+}
+
+priv fn request_unix(endpoint: str, limit: raktar_host.Deadline) -> bool
+    needs { ActivationHost } fails { ShellError } {
+    let .Ok(fd) = try std.os.unix_connect_nonblocking(endpoint) else { return false }
+    defer close_socket(move fd)?
+    if !same_user(fd) || !((try std.os.send(fd, [ACTIVATE])) is .Ok(1)) { return false }
+    while !limit.is_expired() {
+        match read_unix(fd)? {
+            .Wait => activation_pause(limit),
+            .Byte(byte) => return byte == ACCEPTED,
+            .Closed => return false,
+        }
+    }
+    false
+}
+
+priv fn accept_unix(mut primary: Primary) -> bool needs { ActivationHost } fails { ShellError } {
+    let fd = try {
+        std.sys.Net.accept_nonblocking(primary.listener[0])?
+    } catch {
+        e => if e.kind is .WouldBlock { return false } else { fail .Transport },
+    }
+    if !same_user(fd) {
+        close_socket(move fd)?
+        return false
+    }
+    primary.client.push(move fd)
+    primary.expires = raktar_host.Deadline.after(CHANNEL_NS)
+    true
+}
+
+priv fn disconnect_unix(mut primary: Primary) needs { ActivationHost } fails { ShellError } {
+    let .Ok(client) = try primary.client.pop() else { fail .InvalidPhase }
+    close_socket(move client)?
+}
+
+priv fn pending_unix(mut primary: Primary) -> bool needs { ActivationHost } fails { ShellError } {
+    if primary.client.is_empty() && !accept_unix(mut primary)? { return false }
+    let expired = primary.expires.is_expired()
+    match read_unix(primary.client[0])? {
+        .Byte(ACTIVATE) => return true,
+        .Wait if !expired => return false,
+        _ => disconnect_unix(mut primary)?,
+    }
+    false
+}
+
+priv fn answer_unix(mut primary: Primary, byte: u8) needs { ActivationHost } fails { ShellError } {
+    defer disconnect_unix(mut primary)?
+    match try std.os.send(primary.client[0], [byte]) {
+        .Ok(1) => (),
+        .Err(e) if e.code == std.os.EPIPE || e.code == std.os.ECONNRESET => (),
+        _ => fail .Transport,
+    }
+}

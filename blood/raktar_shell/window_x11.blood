@@ -1,0 +1,102 @@
+namespace raktar_shell
+
+priv const CLIENT_MESSAGE: u32 = 33
+priv const DATA_FORMAT: u32 = 32
+priv const SUBSTRUCTURE: u32 = 0x180000
+priv const APP_SOURCE: u32 = 1
+priv const ICONIC_STATE: u32 = 3
+priv const ADD_STATE: u32 = 1
+priv const TOGGLE_STATE: u32 = 2
+priv const FOCUS_OFFSET: u64 = 8
+priv const GEOMETRY_SIZE_OFFSET: u64 = 16
+priv const GEOMETRY_BITS: u32 = 16
+priv const GEOMETRY_MASK: u32 = 0xffff
+priv const REVERT_TO_POINTER_ROOT: u8 = 1
+
+// GetGeometry returns two consecutive CARD16 values in the client's byte order.
+priv fn x11_dimensions(native: NativeWindow) -> u32 needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.xid == 0 { fail .Closed }
+    let reply = Xcb.geometry_reply(display, Xcb.geometry(display, native.xid), 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    x_word(reply + GEOMETRY_SIZE_OFFSET)?
+}
+
+priv fn x11_rect(x: f32, y: f32, dimensions: u32, scale: f32)
+    -> raktar_device.WindowPlacement fails { WindowError } {
+    if !scale.is_finite() || scale < MIN_SCALE || scale > MAX_SCALE { fail .Display }
+    let width = checked_pixel((dimensions & GEOMETRY_MASK).to_f32() / scale)?
+    let height = checked_pixel((dimensions >> GEOMETRY_BITS).to_f32() / scale)?
+    if width <= 0 || height <= 0 { fail .Display }
+    raktar_device.WindowPlacement { x: checked_pixel(x)?, y: checked_pixel(y)?, width, height, maximized: false }
+}
+
+priv fn x11_bounds(native: NativeWindow, surface: ui.Window)
+    -> raktar_device.WindowPlacement needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    // Read the toolkit origin first. This also completes its preceding configure requests.
+    let .Some((x, y)) = surface.panel_origin() else { fail .Display }
+    let scale = backing_scale(surface)?
+    x11_rect(x, y, x11_dimensions(native)?, scale)?
+}
+
+priv fn client_message(xid: u32, atom: u32, data: [u32; 5]) -> [u32; 8] {
+    [CLIENT_MESSAGE | (DATA_FORMAT << 8), xid, atom, data[0], data[1], data[2], data[3], data[4]]
+}
+
+priv fn x_send(native: NativeWindow, name: str, data: [u32; 5])
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let atom = x_atom(native.display, name)?
+    let event = client_message(native.xid, atom, data)
+    x_check(native.display, Xcb.send(native.display, 0, native.root, SUBSTRUCTURE, event))?
+}
+
+priv fn maximized_message(action: WindowAction, horizontal: u32, vertical: u32) -> [u32; 5] {
+    let change = if action == .Maximize { ADD_STATE } else { TOGGLE_STATE }
+    [change, horizontal, vertical, APP_SOURCE, 0]
+}
+
+priv fn x11_raise(native: NativeWindow) needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    x_check(display, Xcb.map(display, native.xid))?
+    let manager = x_words(display, native.root, "_NET_SUPPORTING_WM_CHECK")?
+    if manager.is_empty() {
+        x_check(display, Xcb.focus(display, REVERT_TO_POINTER_ROOT, native.xid, 0))?
+        return
+    }
+    x_send(native, "_NET_ACTIVE_WINDOW", [APP_SOURCE, 0, 0, 0, 0])?
+}
+
+priv fn x11_focused(native: NativeWindow) -> bool needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.xid == 0 { fail .Closed }
+    let reply = Xcb.focused_reply(display, Xcb.focused(display), 0)
+    if reply == 0 { fail .Native }
+    defer Xcb.free(reply)
+    x_word(reply + FOCUS_OFFSET)? == native.xid
+}
+
+priv fn x11_action(native: NativeWindow, action: WindowAction)
+    needs { Xcb, AdapterLinux } fails { WindowError } {
+    let display = native.display
+    if display == 0 || native.root == 0 || native.xid == 0 { fail .Closed }
+    match action {
+        .Minimize => x_send(native, "WM_CHANGE_STATE", [ICONIC_STATE, 0, 0, 0, 0])?,
+        .Toggle | .Maximize => {
+            let horizontal = x_atom(display, "_NET_WM_STATE_MAXIMIZED_HORZ")?
+            let vertical = x_atom(display, "_NET_WM_STATE_MAXIMIZED_VERT")?
+            x_send(native, "_NET_WM_STATE", maximized_message(action, horizontal, vertical))?
+        },
+        .Raise => x11_raise(native)?,
+        _ => fail .Unsupported,
+    }
+}
+
+priv fn x11_chrome(native: NativeWindow, mut chrome: Chrome) needs { Xcb, AdapterLinux } fails { WindowError } {
+    let extents = x_words(native.display, native.xid, "_NET_FRAME_EXTENTS")?
+    chrome.manager_frame = frame_drawn(extents)
+    let state = x_words(native.display, native.xid, "_NET_WM_STATE")?
+    let horizontal = x_atom(native.display, "_NET_WM_STATE_MAXIMIZED_HORZ")?
+    let vertical = x_atom(native.display, "_NET_WM_STATE_MAXIMIZED_VERT")?
+    chrome.maximized = state.contains(horizontal) && state.contains(vertical)
+}

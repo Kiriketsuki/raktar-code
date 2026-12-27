@@ -1,0 +1,27 @@
+namespace raktar_shell
+
+priv const FIRST_PORT: u32 = 28_173
+priv const PAST_LAST_PORT: u32 = 65_536
+
+priv fn scan_port(fixed: Option<u16>, available: u16 -> bool fails E) -> u16 fails { ShellError, E } {
+    if fixed is .Some(port) {
+        if port == 0 { fail ShellError.InvalidPort }
+        return port
+    }
+    for candidate in FIRST_PORT..PAST_LAST_PORT {
+        let port = candidate.to_u16()
+        if available(port)? { return port }
+    }
+    fail ShellError.NoPort
+}
+
+priv fn probe(address: std.sys.SocketAddr) -> bool needs { std.sys.Net } fails { ShellError } {
+    let options = std.sys.ListenOptions { reuse_addr: false }
+    let .Ok(socket) = try std.sys.Net.listen(address, options) else { return false }
+    if (try std.sys.Net.close(move socket)).is_err() { fail .ProbeFailed }
+    true
+}
+
+pub fn choose_port(fixed: Option<u16>) -> u16 needs { std.sys.Net } fails { ShellError } {
+    scan_port(fixed, { port => probe(std.sys.SocketAddr.localhost(port))? })?
+}

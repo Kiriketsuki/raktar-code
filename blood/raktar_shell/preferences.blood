@@ -1,0 +1,101 @@
+namespace raktar_shell
+
+priv const PREFERENCE_LIMIT: u64 = 1024
+priv const USER_KEY: u64 = 0xffffffff80000001
+priv const REG_DWORD: u32 = 16
+priv const DWORD_BYTES: u32 = 4
+priv const LOCALE_ITIME: u32 = 0x23
+
+@target(os: "windows")
+priv shareable extern service PreferenceWin {
+    fn value(key: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64,
+        mut value: u32, mut bytes: u32) -> i32 = "RegGetValueW";
+    fn locale(name: u64, field: u32, @ptr mut units: [u16], size: i32) -> i32 = "GetLocaleInfoEx";
+}
+
+pub bundle PreferenceHost = { PreferenceWin }
+
+@derive(Copy, Eq)
+pub struct SystemPreferences {
+    pub dark: bool,
+    pub clock: raktar_device.ClockFormat,
+}
+
+pub fn SystemPreferences.resolve(system: SystemPreferences, saved: raktar_device.DevicePreferences)
+    -> SystemPreferences {
+    let dark = match saved.appearance_mode {
+        .Dark => true,
+        .Light => false,
+        .System => system.dark,
+    }
+    let clock = if saved.clock_format == .SystemDefault { system.clock } else { saved.clock_format }
+    SystemPreferences { dark, clock }
+}
+
+priv fn settings_output(program: str, arguments: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.Command {
+        program: program.clone(), args: arguments.clone(), cwd: "/", stdout: .Capture,
+        stderr: .Null, timeout_ns: SETTINGS_TIMEOUT_NS,
+    }
+    let .Ok(reply) = try std.sys.run_bytes(command, PREFERENCE_LIMIT) else { return .None }
+    if reply.spawn.is_some() || reply.truncated || reply.timed_out || !(reply.status is .Code(0)) { return .None }
+    let .Ok(text) = try std.text.from_utf8_slice(reply.stdout) else { return .None }
+    .Some(text.trim())
+}
+
+priv fn gsettings(key: str) -> Option<str> needs { std.sys.Process } {
+    settings_output("/usr/bin/gsettings", ["get", "org.gnome.desktop.interface", key.clone()])
+}
+
+priv fn portal_scheme() -> Option<str> needs { std.sys.Process } {
+    settings_output("/usr/bin/gdbus", [
+        "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+        "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read",
+        "org.freedesktop.appearance", "color-scheme",
+    ])
+}
+
+priv fn linux_dark(scheme: Option<str>, theme: Option<str>, portal: Option<str>) -> bool {
+    if scheme is .Some(value) {
+        if value == "'prefer-dark'" { return true }
+        if value == "'prefer-light'" { return false }
+    }
+    if portal is .Some(value) {
+        if value.contains("uint32 1>") { return true }
+        if value.contains("uint32 2>") { return false }
+    }
+    if theme is .Some(value) { return value.ascii_lower_str().contains("dark") }
+    false
+}
+
+priv fn windows_dark() -> bool needs { PreferenceHost } {
+    let path = std.sys.utf8_to_utf16_nul(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+    let name = std.sys.utf8_to_utf16_nul("AppsUseLightTheme")
+    let bytes = DWORD_BYTES
+    let value = 1u32
+    let result = PreferenceWin.value(USER_KEY, path, name, REG_DWORD, 0, mut value, mut bytes)
+    result == 0 && bytes == DWORD_BYTES && value == 0
+}
+
+priv fn windows_clock() -> raktar_device.ClockFormat needs { PreferenceHost } {
+    let units: [u16; 2] = [0; 2]
+    let size = PreferenceWin.locale(0, LOCALE_ITIME, mut units[0..2], 2)
+    if size == 2 && units[0] == '1' { .Hour24 } else { .Hour12 }
+}
+
+pub fn system_dark() -> bool needs { PreferenceHost, std.sys.Env, std.sys.Process } {
+    if std.os.target() is .Windows { return windows_dark() }
+    let scheme = gsettings("color-scheme")
+    let theme = std.sys.Env.var_non_empty("GTK_THEME")
+    linux_dark(scheme, theme, portal_scheme())
+}
+
+// Read at startup on the shell worker. Refresh only the appearance on later changes.
+pub fn read_preferences(mut log: LogSink) -> SystemPreferences
+    needs { PreferenceHost, std.sys.Env, std.sys.Process } {
+    let dark = system_dark()
+    if std.os.target() is .Windows { return SystemPreferences { dark, clock: windows_clock() } }
+    let choice = linux_clock()
+    let _ = clock_warning(choice, mut log)
+    SystemPreferences { dark, clock: choice.format }
+}

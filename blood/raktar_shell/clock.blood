@@ -1,0 +1,127 @@
+namespace raktar_shell
+
+priv const SETTINGS_TIMEOUT_NS: u64 = 2_000_000_000
+priv const LANGUAGE_BASE: u64 = 26
+priv const ENTRIES_PER_WORD: u64 = 32
+priv const HOUR_BITS: u64 = 2
+priv const HOUR_MASK: u64 = 3
+
+priv enum Locale { Text(str), Unreadable }
+
+priv struct LinuxClock {
+    desktop: str = "",
+    gnome: Option<str> = .None,
+    lc_all: Locale = .Text(""),
+    lc_time: Locale = .Text(""),
+    lang: Locale = .Text(""),
+}
+
+@derive(Copy)
+priv struct ClockChoice {
+    format: raktar_device.ClockFormat = .Hour12,
+    warn: bool = false,
+}
+
+priv fn clock_warning(choice: ClockChoice, mut log: LogSink) -> bool {
+    !choice.warn || log.note(.ClockFallback)
+}
+
+priv fn gnome_session(desktop: str) -> bool {
+    for name in desktop.split(":") {
+        if name.eq_ignore_ascii_case("GNOME") { return true }
+    }
+    false
+}
+
+priv fn language_index(language: str) -> Option<u64> {
+    if language.len() != 2 && language.len() != 3 { return .None }
+    let index = 0u64
+    for i in 0u64..language.len() {
+        let byte = language.byte(i)
+        if !std.text.is_ascii_lower(byte) { return .None }
+        index = index * LANGUAGE_BASE + (byte - 'a').to_u64()
+    }
+    if language.len() == 3 { index += LANGUAGE_BASE * LANGUAGE_BASE }
+    .Some(index)
+}
+
+priv fn main_territory(index: u64) -> ClockChoice {
+    let word = LIKELY_HOURS[index / ENTRIES_PER_WORD]
+    let offset = index % ENTRIES_PER_WORD * HOUR_BITS
+    match (word >> offset) & HOUR_MASK {
+        1 => ClockChoice {},
+        2 => ClockChoice { format: .Hour24 },
+        _ => ClockChoice { warn: true },
+    }
+}
+
+priv fn territory_valid(territory: str) -> bool {
+    if territory.len() == 2 {
+        return std.text.is_ascii_upper(territory.byte(0)) && std.text.is_ascii_upper(territory.byte(1))
+    }
+    if territory.len() != 3 { return false }
+    for i in 0u64..3 {
+        if !std.text.is_ascii_digit(territory.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn named_locale(base: str) -> ClockChoice {
+    let pieces = base.replace("-", "_").split("_")
+    if pieces.len() == 0 || pieces.len() > 2 { return ClockChoice { warn: true } }
+    let language = pieces[0].ascii_lower_str()
+    let .Some(index) = language_index(language) else { return ClockChoice { warn: true } }
+    if pieces.len() == 1 { return main_territory(index) }
+    let territory = pieces[1].ascii_upper_str()
+    if !territory_valid(territory) { return ClockChoice { warn: true } }
+    if territory == "CA" && language == "fr" { return ClockChoice { format: .Hour24 } }
+    if territory == "001" && (language == "en" || language == "ar") { return ClockChoice {} }
+    if TWELVE_REGIONS.contains(" $territory ") { return ClockChoice {} }
+    if TWENTY_FOUR_REGIONS.contains(" $territory ") { return ClockChoice { format: .Hour24 } }
+    main_territory(index)
+}
+
+priv fn locale_base(text: str) -> str {
+    let end = text.find_byte_in(0, text.len(), '.')
+    text[0..text.find_byte_in(0, end, '@')]
+}
+
+priv fn clock_choice(input: LinuxClock) -> ClockChoice {
+    if gnome_session(input.desktop) && input.gnome is .Some(answer) {
+        match answer.trim() {
+            "'12h'" | "12h" => return ClockChoice {},
+            "'24h'" | "24h" => return ClockChoice { format: .Hour24 },
+            _ => (),
+        }
+    }
+    let sources = [input.lc_all.clone(), input.lc_time.clone(), input.lang.clone()]
+    let pass = false
+    for i in 0u64..sources.len() {
+        let .Text(value) = sources[i] else { return ClockChoice { warn: true } }
+        if value.len() == 0 { continue }
+        let base = locale_base(value)
+        if base == "C" || base == "POSIX" {
+            if i != 1 { return ClockChoice {} }
+            pass = true
+            continue
+        }
+        return named_locale(base)
+    }
+    ClockChoice { warn: !pass }
+}
+
+priv fn locale_value(name: str) -> Locale needs { std.sys.Env } {
+    match try std.sys.Env.var_strict(name) {
+        .Ok(.Some(value)) => .Text(value),
+        .Ok(.None) => .Text(""),
+        .Err(_) => .Unreadable,
+    }
+}
+
+priv fn linux_clock() -> ClockChoice needs { std.sys.Process, std.sys.Env } {
+    let desktop = std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? ""
+    let gnome: Option<str> = if gnome_session(desktop) { gsettings("clock-format") } else { .None }
+    clock_choice(LinuxClock {
+        desktop, gnome, lc_all: locale_value("LC_ALL"), lc_time: locale_value("LC_TIME"), lang: locale_value("LANG"),
+    })
+}

@@ -1,0 +1,43 @@
+namespace raktar_shell
+
+test "native address records keep the interface order and IPv6 tailnet hints" {
+    let rows: Vec<raktar_addresses.Interface> = []
+    let v4: [u8; 8] = [2, 0, 0, 0, 100, 64, 8, 9]
+    let lan: [u8; 8] = [2, 0, 0, 0, 192, 168, 1, 2]
+    let v6: [u8; 24] = [10, 0, 0, 0, 0, 0, 0, 0, 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    add_address(mut rows, "overlay", false, v4)?
+    add_address(mut rows, "lan", false, lan)?
+    add_address(mut rows, "overlay", false, v6)?
+    assert rows.len() == 2 && rows[0].ipv6.len() == 1
+    let binding = raktar_addresses.shell_binding(.Network, rows)
+    let list = reachable(binding, 28173, rows)?
+    assert list.len() == 3
+    assert list[1].address == "http://192.168.1.2:28173"
+    assert list[2].address == "http://100.64.8.9:28173" && list[2].class == .Tailnet
+    assert (try add_address(mut rows, "bad", false, v4[0..7])) is .Err(.Interfaces)
+    assert (try add_address(mut rows, "bad", false, v6[0..21])) is .Err(.Interfaces)
+}
+
+test "Windows address offsets reject out of range and truncated adapter lists" {
+    assert address_index(20, 100, 100, 20)? == 0
+    assert (try address_index(20, 100, 99, 1)) is .Err(.Interfaces)
+    assert (try address_index(20, 100, 101, 20)) is .Err(.Interfaces)
+    assert (try address_index(20, 100, std.u64.MAX, 20)) is .Err(.Interfaces)
+}
+
+test "native discovery identifies loopback without advertising it as a network interface" {
+    provide { InterfaceHost } {
+        let rows = local_interfaces()?
+        let found = false
+        for item in rows {
+            assert item.name.len() > 0
+            for ip in item.ipv4 {
+                if ip.address == "127.0.0.1" {
+                    assert ip.internal && !raktar_addresses.usable_network_address(ip)
+                    found = true
+                }
+            }
+        }
+        assert found
+    }
+}

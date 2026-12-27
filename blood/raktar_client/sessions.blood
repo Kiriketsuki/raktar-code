@@ -49,10 +49,12 @@ priv fn set_token(mut client: Supervisor, move token: Token) {
     client.session = .None
     client.streams.granted = .None
     client.own_timeout = OWN_MS
-    let i = client.jobs.len()
-    while i > 0 {
-        i -= 1
-        if client.jobs[i].work == .Own { remove_at(mut client.jobs, i) }
+    let jobs = move client.jobs
+    client.jobs = []
+    for job in move jobs {
+        if job.work == .Own { continue }
+        if job.work is .Call(_) && !job.sent { client.waiting.push(move job) }
+        else { client.jobs.push(move job) }
     }
 }
 
@@ -81,7 +83,11 @@ priv fn replay_calls(mut client: Supervisor, jobs: [Job], now: Time) {
     let scopes = session.scopes.clone()
     for job in jobs {
         if !(job.work is .Call(_)) { continue }
-        if job.request.scope is .Some(scope) && !raktar_wire.has_scope(scopes, scope) {
+        if timed_out(job, now.ms) {
+            finish(mut client, job, .Failed(Refusal { reason: .Timeout }))
+            continue
+        }
+        if !permitted(job.request, scopes) {
             finish(mut client, job, .Failed(Refusal { reason: .MissingScope }))
             continue
         }

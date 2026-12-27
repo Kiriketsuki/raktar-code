@@ -34,6 +34,10 @@ A proxy can hide a public address, so each protected route still needs a session
 
 Use `request` and `connect_websocket` with system trust roots.
 Use `request_with_roots` and `connect_websocket_with_roots` for a custom trust store.
+Use `connect_websocket_checked` to read the HTTP status and bounded reply when a server refuses the upgrade.
+It checks the accept key and frame limit on success.
+Use `post_without_reply` to send a sign out request before local removal.
+It sends one POST and closes the connection. A successful write does not confirm server acceptance.
 HTTPS and WSS verify the host.
 The caller selects the permitted address and supplies the headers and timeout in milliseconds.
 The host resolver must respect the time budget for a synchronous lookup.

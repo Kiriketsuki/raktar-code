@@ -49,6 +49,7 @@ priv fn environment_snapshot(mut book: Streams, text: str) -> Signal fails { Fai
     let snapshot = record<EnvironmentSnapshot>(text)?
     let card = profile(snapshot.environment_profile, .Some(book.expected.clone()))?
     check_variables(snapshot.local_agent_settings)?
+    validate_providers(snapshot.provider_records)?
     let first = !book.verified
     let reports = snapshot.reported_addresses.clone()
     book.environment = .Some(Environment {
@@ -74,7 +75,11 @@ priv fn replace_part(mut value: Environment, change: EnvironmentUpdate, expected
         },
         .ServerSettings => value.server_settings = record<raktar_messages.ServerSettings>(change.value)?,
         .KeyboardBindings => value.keyboard_bindings = record<raktar_messages.KeyboardBindings>(change.value)?,
-        .ProviderRecords => value.provider_records = record<Vec<raktar_messages.ProviderCheckResult>>(change.value)?,
+        .ProviderRecords => {
+            let rows = record<Vec<raktar_messages.ProviderCheckResult>>(change.value)?
+            validate_providers(rows)?
+            value.provider_records = rows
+        },
         .LocalAgentSettings => {
             let settings = record<raktar_messages.ProviderConfig>(change.value)?
             check_variables(settings)?

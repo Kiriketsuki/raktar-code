@@ -99,11 +99,11 @@ jobs:
           # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 59 store tests and 45 tool key tests.
           # The sessions package adds 68 tests.
           # The host package adds 46 tests on Linux. The path package adds 57.
-          # The transport package adds 42 tests.
+          # The transport package adds 47 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
-          # The device package adds 132 tests.
-          # The client package adds 107 tests.
+          # The device package adds 133 tests.
+          # The client package adds 154 tests.
           # The view package adds 238 tests.
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
@@ -115,12 +115,13 @@ jobs:
           query_tests=77
           tool_tests=91
           file_tests=61
-          device_tests=132
-          client_tests=107
+          transport_tests=47
+          device_tests=133
+          client_tests=154
           view_tests=238
           stream_tests=65
           value_tests=45
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 46 + 57 + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests))
           run_tests() {
             local expected=$1
             shift
@@ -151,6 +152,7 @@ jobs:
             run_tests "$query_tests" raktar_queries
             run_tests "$tool_tests" raktar_tools
             run_tests "$file_tests" raktar_files
+            run_tests "$transport_tests" raktar_transport
             run_tests "$device_tests" raktar_device
             run_tests "$client_tests" raktar_client
             run_tests "$view_tests" raktar_view
@@ -314,14 +316,14 @@ jobs:
           Test-BloodPackage raktar_sessions 68
           Test-BloodPackage raktar_host 54
           Test-BloodPackage raktar_paths 62
-          Test-BloodPackage raktar_transport 42
+          Test-BloodPackage raktar_transport 47
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
           Test-BloodPackage raktar_tools 91
           Test-BloodPackage raktar_files 59
-          Test-BloodPackage raktar_device 132
-          Test-BloodPackage raktar_client 107
+          Test-BloodPackage raktar_device 133
+          Test-BloodPackage raktar_client 154
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45

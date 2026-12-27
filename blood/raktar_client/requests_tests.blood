@@ -99,7 +99,8 @@ test "a refused remote call renews once and repeats with the new proof and token
         assert retry.request.body == first.request.body && retry.request.timeout_ms == 8000
         assert header(retry.request.headers, "Authorization") == "Bearer fixture"
         refuse(mut client, retry, .Unauthenticated, "expired-session", at(9))?
-        assert next_action(mut client, at(9))?.is_none()
+        assert client.state == .Failed && client.reason == .Some(.Expired)
+        assert next_action(mut client, at(9))? is .Some(.Close(_))
         assert client.take(ticket) is .Some(.Failed(error)) && error.status == 401
     }
 }

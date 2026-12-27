@@ -88,8 +88,13 @@ priv fn read_chunks(mut socket: http.Socket, move bytes: std.bytes.Bytes, mut bu
 
 priv fn read_reply(mut socket: http.Socket, head_only: bool, cap: u64, deadline: u64) -> http.Reply
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
-    let budget = ReplyBudget { remaining: cap, deadline }
-    let bytes = std.bytes.Bytes.new()
+    read_started_reply(mut socket, head_only, cap, deadline, std.bytes.Bytes.new())?
+}
+
+priv fn read_started_reply(mut socket: http.Socket, head_only: bool, cap: u64, deadline: u64,
+    move bytes: std.bytes.Bytes) -> http.Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError } {
+    if bytes.len() > cap { fail .ReplyTooLarge }
+    let budget = ReplyBudget { remaining: cap - bytes.len(), deadline }
     let head = reply_head(mut socket, mut bytes, head_only, mut budget)?
     let body: Vec<u8> = match head.framing {
         .Empty => [],

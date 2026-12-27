@@ -1,0 +1,60 @@
+namespace raktar_client
+
+priv const POLL_SLICE_NS: u64 = 25_000_000
+priv const CONNECT_CEILING_SECONDS: i64 = 3
+
+priv linear struct Flight {
+    id: u64
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+priv fn interrupted(stop: std.sync.Shared<std.sync.Atomic<bool>>) -> bool {
+    stop.with({ flag => flag.load(.SeqCst) })
+}
+
+// Wake a stalled socket often enough to observe cancellation without imposing a reply deadline.
+priv layer InterruptPoll(move stop: std.sync.Shared<std.sync.Atomic<bool>>): std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>)
+        -> u64 fails { std.sys.IoError } {
+        if interrupted(stop) { fail std.sys.io(.TimedOut, "cancelled") }
+        let slice = std.num.min(timeout_ns ?? POLL_SLICE_NS, POLL_SLICE_NS)
+        std.sys.Poll.wait(mut p, mut out, .Some(slice))?
+    }
+    ..
+}
+
+// Connect is a blocking host operation. Limit that wait before the transport starts polling.
+priv layer InterruptNet(move stop: std.sync.Shared<std.sync.Atomic<bool>>): std.sys.Net needs { std.sys.Net } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        if interrupted(stop) { fail std.sys.io(.TimedOut, "cancelled") }
+        let cap = std.os.Timespec { sec: CONNECT_CEILING_SECONDS, nsec: 0 }
+        let limit = timeout ?? cap
+        std.sys.Net.connect(addr, .Some(if limit.sec >= cap.sec { cap } else { limit }))?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if interrupted(stop) { fail std.sys.io(.TimedOut, "cancelled") }
+        std.sys.Net.send_from(fd, tx, from)?
+    }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if interrupted(stop) { fail std.sys.io(.TimedOut, "cancelled") }
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    ..
+}
+
+priv fn cancel_flight(move flight: Flight) {
+    let Flight { stop, .. } = move flight
+    stop.with({ flag => flag.store(true, .SeqCst) })
+    stop.release_atomic()
+}
+
+priv fn cancel_obsolete(mut client: Driver, all: bool) {
+    let pending = std.mem.take(mut client.flights)
+    pending.drain_with({ move flight =>
+        if all || find_job(client.supervisor, flight.id).is_none() {
+            cancel_flight(move flight)
+        } else {
+            client.flights.push(move flight)
+        }
+    })
+}

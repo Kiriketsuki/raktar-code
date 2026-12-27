@@ -23,7 +23,7 @@ test "send preserves the command id in the envelope and the checked domain comma
     assert (try build_call(send_input(), [.StateRead])) is .Err(.MissingScope)
 }
 
-test "only send retries a break and never a timeout or a refused HTTP call" {
+test "send retries a break and never a timeout or a refused HTTP call" {
     let request = all_scopes(send_input())?
     assert repeat_send(request, .Break, 0) && repeat_send(request, .Break, 1)
     assert !repeat_send(request, .Break, 2)
@@ -37,7 +37,7 @@ test "only send retries a break and never a timeout or a refused HTTP call" {
 test "settings and provider commands use their own scopes and reject untrusted tool operations" {
     let reset = Call.Command(raktar_messages.Command { command_id: "reset", body: .ResetServerSettings })
     assert (try build_call(reset, [.StateOperate])) is .Err(.MissingScope)
-    assert build_call(reset, [.SettingsUpdate])?.name == "server-settings-reset"
+    assert build_call(reset, [.SettingsUpdate, .ProvidersConfigure])?.name == "server-settings-reset"
     let check = Call.Command(raktar_messages.Command {
         command_id: "check", body: .RequestProviderCheck { provider_id: .None },
     })

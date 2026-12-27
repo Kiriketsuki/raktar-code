@@ -28,6 +28,7 @@ priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
         },
         .Pass => {
             client.pending_pass = .Some(decode_pass(payload, now.seconds)?)
+            client.pass_renewed = job.renewed
             client.stage = .Dialing
         },
         .Renew => renew_token(mut client, payload, now)?,
@@ -64,10 +65,15 @@ priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) {
             if error.status == 0 && repeat_send(job.request, reason, job.retries) {
                 let next = job.clone()
                 next.retries += 1
-                queue_job(mut client, move next, now)
+                if job.request.name == CREATE_NAME {
+                    client.resend.push(move next)
+                    stop_attempt(mut client, .Break, now)
+                } else {
+                    queue_job(mut client, move next, now)
+                }
             } else {
                 finish(mut client, job, .Failed(error.clone()))
-                if reason == .Revoked || error.details.required_scope is .Some(.StateRead) {
+                if error.tag is .Some(.Unauthenticated) || error.details.required_scope is .Some(.StateRead) {
                     failed_route(mut client, reason, now)
                 }
             }
@@ -84,7 +90,7 @@ priv fn failed_job(mut client: Supervisor, id: u64, reason: Failure, now: Time) 
     let .Some(index) = find_job(client, id) else { return }
     if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
     let job = remove_job(mut client, index)
-    let late = job.until != 0 && job.until <= now.ms
+    let late = timed_out(job, now.ms)
     rejected(mut client, job, Refusal { reason: if late { .Timeout } else { reason } }, now)
 }
 
@@ -93,11 +99,11 @@ priv fn respond(mut client: Supervisor, id: u64, status: u16, bytes: [u8], now: 
     let .Some(index) = find_job(client, id) else { return }
     if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
     let job = remove_job(mut client, index)
-    if job.until != 0 && job.until <= now.ms {
+    if timed_out(job, now.ms) {
         rejected(mut client, job, Refusal { reason: .Timeout }, now)
         return
     }
-    match try read_reply(job.request, status, bytes) {
+    match try read_reply(job.request, status, bytes, client.entry.is_none()) {
         .Ok(payload) => {
             if (try successful(mut client, job, payload, now)) is .Err(reason) {
                 rejected(mut client, job, Refusal { reason }, now)
@@ -107,10 +113,28 @@ priv fn respond(mut client: Supervisor, id: u64, status: u16, bytes: [u8], now: 
     }
 }
 
+priv fn expire_queue(mut queue: Vec<Job>, mut completed: Vec<Completed>, now: u64) {
+    let i = queue.len()
+    while i > 0 {
+        i -= 1
+        if !timed_out(queue[i], now) { continue }
+        if queue[i].work is .Call(ticket) {
+            completed.push(Completed { ticket, result: .Failed(Refusal { reason: .Timeout }) })
+            remove_at(mut queue, i)
+        }
+    }
+}
+
+priv fn expire_held(mut client: Supervisor, now: u64) {
+    expire_queue(mut client.waiting, mut client.results, now)
+    expire_queue(mut client.resend, mut client.results, now)
+}
+
 priv fn expire_jobs(mut client: Supervisor, now: Time) {
+    expire_held(mut client, now.ms)
     let ids: Vec<u64> = []
     for job in client.jobs {
-        if job.until != 0 && now.ms >= job.until { ids.push(job.id) }
+        if timed_out(job, now.ms) { ids.push(job.id) }
     }
     for id in ids { failed_job(mut client, id, .Timeout, now) }
 }

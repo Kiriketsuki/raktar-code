@@ -14,22 +14,22 @@ priv fn accept_peer(listener: raktar_transport.Listener) -> raktar_transport.Ser
     peer.plain()?
 }
 
-priv fn await_notice(mut client: Client, deadline: u64)
+priv fn await_notice(mut client: Driver, deadline: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
         http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let now = std.sys.Clock.now()
     if now >= deadline { fail .Timeout }
     let .Ok(notice) = client.results.recv_timeout(deadline - now) else { fail .Timeout }
     deliver(mut client, notice, current_time())
-    client.pump()?
+    driver_step(mut client)?
     if client.supervisor.reason is .Some(reason) { fail reason }
 }
 
-priv fn await_work(mut client: Client, work: Work)
+priv fn await_work(mut client: Driver, work: Work)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
         http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let deadline = peer_deadline()
-    client.pump()?
+    driver_step(mut client)?
     loop {
         for job in client.supervisor.jobs { if job.work == work && job.sent { return } }
         await_notice(mut client, deadline)?
@@ -79,7 +79,7 @@ priv fn serve_signed(listener: raktar_transport.Listener, path: str, name: str, 
     catch { _ => fail Failure.InvalidReply }
 }
 
-priv fn serve_upgrade(listener: raktar_transport.Listener, mut client: Client) -> raktar_transport.WebSocket
+priv fn serve_upgrade(listener: raktar_transport.Listener, mut client: Driver) -> raktar_transport.WebSocket
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames, std.sys.Random,
         std.sys.Threads, std.sys.TlsRoots, http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let deadline = peer_deadline()
@@ -105,8 +105,8 @@ priv fn serve_upgrade(listener: raktar_transport.Listener, mut client: Client) -
 }
 
 test "a client can start a second worker after the first worker releases its sender" {
-    let client = Client.new(Supervisor.local(device()))
-    defer client.close()
+    let client = new_driver(Supervisor.local(device()))
+    defer close_driver(move client)
     let first = client.results.sink()
     first.release()
     assert client.results.recv_timeout(0) is .Err(.Timeout)
@@ -124,8 +124,8 @@ test "loopback reaches connected through real HTTP requests and an authenticated
     } {
         let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
         defer listener.close()
-        let client = Client.new(Supervisor.local(device()))
-        defer client.close()
+        let client = new_driver(Supervisor.local(device()))
+        defer close_driver(move client)
         client.supervisor.ready(listener.local.port(), "launch")?
         assert (try await_work(mut client, .Card(0))) is .Ok(_)
         assert (try serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)) is .Ok(_)
@@ -162,8 +162,8 @@ test "a stalled local card cannot block remote HTTP proofs or the signed socket"
     } {
         let waiting = raktar_transport.listen(.One, "127.0.0.1", 0)?
         defer waiting.close()
-        let local = Client.new(Supervisor.local(device()))
-        defer local.close()
+        let local = new_driver(Supervisor.local(device()))
+        defer close_driver(move local)
         local.supervisor.ready(waiting.local.port(), "launch")?
         await_work(mut local, .Card(0))?
         let stalled = accept_peer(waiting)?
@@ -174,8 +174,8 @@ test "a stalled local card cannot block remote HTTP proofs or the signed socket"
         let entry = saved(machine(), "web", "http://127.0.0.1:${listener.local.port()}")?
         entry.token_entries[0].expires_at = .Some(current_time().seconds + 3600)
         stored(entry)?
-        let client = Client.new(Supervisor.remote(device(), entry)?)
-        defer client.close()
+        let client = new_driver(Supervisor.remote(device(), entry)?)
+        defer close_driver(move client)
         await_work(mut client, .Card(0))?
         serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)?
         await_work(mut client, .Pass)?

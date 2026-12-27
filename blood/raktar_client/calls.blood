@@ -5,6 +5,7 @@ priv const SEND_RETRIES: u64 = 2
 priv const UNTIL_DISCONNECT: u64 = 0
 priv const MAX_FILE_PATH: u64 = 4096
 priv const SEND_NAME: str = "send-message"
+priv const CREATE_NAME: str = "create-thread"
 priv const CHECK_NAME: str = "check-request"
 
 pub enum Call {
@@ -22,13 +23,14 @@ pub enum Call {
 }
 
 priv fn repeat_send(request: Request, reason: Failure, retries: u64) -> bool {
-    request.route == .Commands && request.name == SEND_NAME && reason == .Break && retries < SEND_RETRIES
+    let repeatable = request.name == SEND_NAME || request.name == CREATE_NAME
+    request.route == .Commands && repeatable && reason == .Break && retries < SEND_RETRIES
 }
 
 priv fn command_name(body: raktar_messages.CommandBody) -> str fails { Failure } {
     match body {
         .CreateProject { .. } => "create-project",
-        .CreateThread { .. } => "create-thread",
+        .CreateThread { .. } => CREATE_NAME,
         .SendMessage { .. } => SEND_NAME,
         .StopThread { .. } => "stop-thread",
         .EmergencyStop { .. } => "emergency-stop",
@@ -67,6 +69,8 @@ priv fn command_request(command: raktar_messages.Command) -> Request fails { Fai
     let .Ok(payload) = try raktar_messages.encode_command(checked) else { fail .InvalidRequest }
     let request = request_for("POST", COMMAND_PATH, timeout)?
     request.scope = .Some(command_scope(checked.body))
+    if checked.body is .ResetServerSettings { request.extra_scopes = [.ProvidersConfigure] }
+    if checked.body is .RequestProviderCheck { .. } { request.extra_scopes = [.StateRead] }
     request.id = .Some(checked.command_id)
     request.name = name
     with_body(move request, payload)?
@@ -106,9 +110,7 @@ priv fn folder_name(folder: str) -> str fails { Failure } {
 }
 
 priv fn file_name(name: str) -> str fails { Failure } {
-    if name.trim_view().is_empty() || name.contains("\0") || raktar_wire.utf16_units(name) > MAX_FILE_PATH {
-        fail .InvalidRequest
-    }
+    if name.trim_view().is_empty() || name.contains("\0") { fail .InvalidRequest }
     name.clone()
 }
 
@@ -141,8 +143,10 @@ priv fn invite_request(label: Option<str>, scopes: Option<Vec<raktar_wire.Scope>
         .Some(items) => .Some([item.name() for item in items]),
         .None => .None,
     }
-    if (try raktar_wire.invitation_scopes(names, held)) is .Err(error) { fail wire_reason(error) }
-    post("/v1/access/invitations", std.json.encode(input), MANAGE_MS)?
+    let granted = try { raktar_wire.invitation_scopes(names, held)? } catch { error => fail wire_reason(error) }
+    let call = post("/v1/access/invitations", std.json.encode(input), MANAGE_MS)?
+    call.extra_scopes = granted
+    call
 }
 
 @derive(std.Json)
@@ -163,7 +167,10 @@ priv fn build_call(call: Call, held: [raktar_wire.Scope]) -> Request fails { Fai
         .Diff { folder, file_path, previous_path, ignore_white_space } => {
             file_request("/v1/files/diff", folder, file_path, previous_path, .Some(ignore_white_space))?
         },
-        .Content { folder, file_path } => file_request("/v1/files/content", folder, file_path, .None, .None)?,
+        .Content { folder, file_path } => {
+            if raktar_wire.utf16_units(file_path) > MAX_FILE_PATH { fail .InvalidRequest }
+            file_request("/v1/files/content", folder, file_path, .None, .None)?
+        },
         .CreateInvitation { label, scopes } => invite_request(label, scopes, held)?,
         .RevokeInvitation(id) => {
             let input = RevokeInvitation { invitation_id: require_id(id)? }
@@ -176,7 +183,12 @@ priv fn build_call(call: Call, held: [raktar_wire.Scope]) -> Request fails { Fai
         .RevokeOthers => post("/v1/access/sessions/revoke-others", "{}", MANAGE_MS)?,
         .End => post(END_PATH, "{}", MANAGE_MS)?,
     }
-    if request.name == CHECK_NAME && !raktar_wire.has_scope(held, .StateRead) { fail .MissingScope }
-    if request.scope is .Some(required) && !raktar_wire.has_scope(held, required) { fail .MissingScope }
+    if !permitted(request, held) { fail .MissingScope }
     request
+}
+
+priv fn permitted(request: Request, held: [raktar_wire.Scope]) -> bool {
+    if request.scope is .Some(scope) && !raktar_wire.has_scope(held, scope) { return false }
+    for scope in request.extra_scopes { if !raktar_wire.has_scope(held, scope) { return false } }
+    true
 }

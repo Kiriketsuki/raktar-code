@@ -133,17 +133,23 @@ test "a checked remote saves reports and its last route and renews sixty seconds
         let current = device().load_environments()?.entries[0].clone()
         assert current.last_used_route == .Some("web") && current.display_name == "On site"
         assert current.routes.len() == 2
-        let own = http_job(mut client, at(3))?
-        reply(mut client, own, OWN, at(4))?
-        assert next_action(mut client, at(5, 3539))?.is_none()
-        let renew = http_job(mut client, at(6, 3540))?
+        assert next_action(mut client, at(3))? is .Some(.Close(_))
+        let _ = http_job(mut client, at(4))?
+        let web = http_job(mut client, at(4))?
+        reply(mut client, web, PROFILE, at(5))?
+        let checked = dial(mut client, at(505))?
+        verify_socket(mut client, checked, data, at(506))?
+        let own = http_job(mut client, at(506))?
+        reply(mut client, own, OWN, at(507))?
+        assert next_action(mut client, at(508, 3539))?.is_none()
+        let renew = http_job(mut client, at(509, 3540))?
         assert renew.name == "session-renewal" && renew.request.timeout_ms == 10_000
         assert renew.request.body.contains("fixture-web") && !renew.request.body.contains("scopes")
-        reply(mut client, renew, TOKEN.replace("3600", "7100"), at(7, 3541))?
+        reply(mut client, renew, TOKEN.replace("3600", "7100"), at(510, 3541))?
         assert client.state == .Connected && client.session.is_none()
         let after = device().load_environments()?.entries[0].clone()
         assert after.token_for("web") is .Some(t) && t.token == "fixture" && t.expires_at == .Some(7100)
-        let check = http_job(mut client, at(8, 3541))?
+        let check = http_job(mut client, at(511, 3541))?
         assert check.name == "own-session-read" && header(check.request.headers, "Authorization") == "Bearer fixture"
     }
 }

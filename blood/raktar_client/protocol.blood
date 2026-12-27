@@ -26,6 +26,7 @@ priv struct Request {
     target: str
     name: str
     scope: Option<raktar_wire.Scope>
+    extra_scopes: Vec<raktar_wire.Scope> = []
     timeout: u64
     body: str = ""
     id: Option<str> = .None
@@ -66,6 +67,7 @@ pub struct Refusal {
     pub status: u16 = 0
     pub tag: Option<raktar_wire.ErrorTag> = .None
     pub details: raktar_wire.ErrorDetails = raktar_wire.ErrorDetails {}
+    pub resolved_path: Option<str> = .None
     priv renew: bool = false
 }
 
@@ -124,7 +126,13 @@ priv fn malformed(status: u16) -> Refusal {
     Refusal { status, reason }
 }
 
-priv fn read_reply(request: Request, status: u16, bytes: [u8]) -> str fails { Refusal } {
+@derive(std.Json)
+priv struct LocalPath { resolved_path: Option<str> = .None }
+
+@derive(std.Json)
+priv struct LocalDetails { details: LocalPath }
+
+priv fn read_reply(request: Request, status: u16, bytes: [u8], local: bool = false) -> str fails { Refusal } {
     if status == UPGRADE_REQUIRED { fail Refusal { reason: .Version, status } }
     if status == TOO_LARGE { fail Refusal { reason: .TooLarge, status } }
     let frame = try { raktar_wire.decode_envelope(bytes, .HttpReply)? } catch {
@@ -137,7 +145,13 @@ priv fn read_reply(request: Request, status: u16, bytes: [u8]) -> str fails { Re
     if frame.kind is .Error {
         let .Ok(error) = try raktar_wire.ErrorPayload.decode(frame.payload) else { fail malformed(status) }
         if error.tag.http_status() != status.to_u64() { fail malformed(status) }
-        fail refusal(error, status)
+        let result = refusal(error, status)
+        if local && request.route == .FileContentRead &&
+            result.details.reason == .Some("path-resolves-outside-folder") {
+            let .Ok(detail) = try record<LocalDetails>(frame.payload) else { fail malformed(status) }
+            result.resolved_path = detail.details.resolved_path
+        }
+        fail result
     }
     if status != OK || frame.kind != .Reply { fail malformed(status) }
     frame.payload

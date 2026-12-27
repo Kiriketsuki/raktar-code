@@ -86,28 +86,32 @@ priv fn finish(mut client: Supervisor, job: Job, move result: Outcome) {
     if job.work is .Call(ticket) { client.results.push(Completed { ticket, result }) }
 }
 
-priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool) {
+priv fn timed_out(job: Job, now: u64) -> bool { job.until != 0 && job.until <= now }
+
+priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool, now: u64) {
     if !(job.work is .Call(_)) { return }
-    if send_again && repeat_send(job.request, .Break, job.retries) {
+    if timed_out(job, now) {
+        finish(mut client, job, .Failed(Refusal { reason: .Timeout }))
+    } else if send_again && repeat_send(job.request, .Break, job.retries) {
         let next = job.clone()
-        next.retries += 1
+        if job.sent { next.retries += 1 }
         client.resend.push(move next)
     } else {
         finish(mut client, job, .Failed(Refusal { reason: if send_again { .Break } else { .Cancelled } }))
     }
 }
 
-priv fn cancel_jobs(mut client: Supervisor, send_again: bool) {
+priv fn cancel_jobs(mut client: Supervisor, send_again: bool, now: u64) {
     let pending = move client.jobs
     let held = move client.waiting
     client.jobs = []
     client.waiting = []
-    for job in pending { cancel_call(mut client, job, send_again) }
-    for job in held { cancel_call(mut client, job, send_again) }
+    for job in pending { cancel_call(mut client, job, send_again, now) }
+    for job in held { cancel_call(mut client, job, send_again, now) }
     if !send_again {
         let resend = move client.resend
         client.resend = []
-        for job in resend { cancel_call(mut client, job, false) }
+        for job in resend { cancel_call(mut client, job, false, now) }
     }
 }
 
@@ -167,6 +171,16 @@ priv fn complete_call(mut client: Supervisor, job: Job, payload: str) fails { Fa
     finish(mut client, job, .Done(result))
 }
 
+priv fn check_active(client: Supervisor, address: str) fails { Failure } {
+    let .Some(entry) = client.entry else { return }
+    let .Some(active) = client.active else { fail .NoCredential }
+    let .Some(token) = client.token else { fail .NoCredential }
+    if !entry.enabled || entry.environment_id != active.environment_id || address != active.route.address ||
+        client.base != address || token.value != active.token.token { fail .NoCredential }
+    if !entry.routes.contains(active.route) ||
+        entry.token_for(active.route.route_id) != .Some(active.token.clone()) { fail .NoCredential }
+}
+
 priv fn authorization(client: Supervisor, work: Work) -> Authorization fails { Failure } {
     if work is .Probe(_) | .Card(_) | .Start { return .Public }
     if work == .Renew { return .Device }
@@ -186,6 +200,11 @@ priv fn time_left(client: Supervisor, job: Job, now: Time) -> u64 {
 priv fn prepare_job(client: Supervisor, job: Job, now: Time) -> HttpJob
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     if client.entry.is_none() && client.local.startup.is_none() { fail .Cancelled }
+    if !(job.work is .Card(_) | .Probe(_) | .Start) { check_active(client, job.address)? }
+    if job.work is .Call(_) {
+        let scopes: Vec<raktar_wire.Scope> = match client.session { .Some(s) => s.scopes.clone(), .None => [] }
+        if !permitted(job.request, scopes) { fail .MissingScope }
+    }
     let auth = authorization(client, job.work)?
     let call = prepare(client.store, job.address, job.request, auth, now.seconds)?
     call.timeout_ms = time_left(client, job, now)

@@ -43,21 +43,41 @@ priv fn socket_reason(error: http.WsConnError) -> Failure {
     }
 }
 
+priv fn upgrade_error(error: raktar_transport.UpgradeError) -> Refusal {
+    match error {
+        .Socket(issue) => Refusal { reason: socket_reason(issue) },
+        .Transport(issue) => Refusal { reason: transport_reason(issue) },
+        .Refused(reply) => {
+            let request = Request { route: .Socket, target: "/v1/socket", name: "socket", scope: .None, timeout: 0 }
+            if (try read_reply(request, reply.status, reply.body)) is .Err(problem) {
+                if problem.reason != .InvalidReply { return problem.clone() }
+            }
+            let reason: Failure = match reply.status {
+                UNAUTHORIZED => .Rejected,
+                CONFLICT => .ConnectionLimit,
+                _ => .InvalidReply,
+            }
+            Refusal { reason, status: reply.status }
+        },
+    }
+}
+
 priv enum Notice {
     Reply { id: u64, status: u16, body: Vec<u8> }
     Failed { id: u64, reason: Failure }
     Opened(u64)
-    Refused { id: u64, reason: Failure }
+    Refused { id: u64, error: Refusal }
     Text { id: u64, text: str }
     Heard(u64)
     Dropped { id: u64, reason: Failure }
 }
 
-priv enum Write { Text(str), Ping, Stop }
+priv enum Write { Text(str), Ping }
 
 priv linear struct Transfer {
     job: HttpJob
     results: std.sync.Sink<Notice>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
 }
 
 priv linear struct SocketTask {
@@ -68,14 +88,17 @@ priv linear struct SocketTask {
 
 priv fn perform_http(move transfer: Transfer)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let Transfer { job, results } = move transfer
+    let Transfer { job, results, stop } = move transfer
     defer results.release()
     let id = job.id
-    // A command tied to its socket has no independent timer. The supervisor cancels its ticket on close.
+    // The cancellation layers end a command with its socket. Only timed calls have their own deadline.
     if job.request.timeout_ms == UNTIL_DISCONNECT {
         job.request.timeout_ms = std.i64.MAX.to_u64().saturating_sub(std.sys.Clock.now()) / NS_PER_MS
     }
-    let result: Notice = match try raktar_transport.request(job.request) {
+    let reply = provide { InterruptPoll(stop.share()), InterruptNet(move stop) } {
+        try raktar_transport.request(job.request)
+    }
+    let result: Notice = match reply {
         .Ok(reply) => .Reply { id, status: reply.status, body: reply.body },
         .Err(error) => .Failed { id, reason: transport_reason(error) },
     }
@@ -85,9 +108,10 @@ priv fn perform_http(move transfer: Transfer)
 priv fn socket_write(mut socket: raktar_transport.WebSocketClient, writes: std.sync.Channel<Write>) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
     for _ in 0..MAX_NOTICES {
+        if writes.is_closed() { return false }
         let deadline = http.read_deadline(std.sys.Clock.now(), WRITE_MS)
         match writes.recv_timeout(0) {
-            .Err(.Closed) | .Ok(.Stop) => return false,
+            .Err(.Closed) => return false,
             .Err(.Timeout) => return true,
             .Ok(.Text(text)) => socket.send_text(text, deadline)?,
             .Ok(.Ping) => socket.send_ping([], deadline)?,
@@ -125,8 +149,8 @@ priv fn run_socket(move task: SocketTask)
     defer writes.release()
     let id = job.id
     let call = job.upgrade
-    let opened = try raktar_transport.connect_websocket(
-        call.url, call.headers, call.timeout_ms, raktar_wire.MAX_SOCKET_FRAME_BYTES,
+    let opened = try raktar_transport.connect_websocket_checked(
+        call.url, call.headers, call.timeout_ms, raktar_wire.MAX_SOCKET_FRAME_BYTES, raktar_wire.MAX_HTTP_REPLY_BYTES,
     )
     match opened {
         .Ok(socket) => {
@@ -135,8 +159,8 @@ priv fn run_socket(move task: SocketTask)
             if reason != .Cancelled && results.send(.Dropped { id, reason }) is .Err(_) { return }
         },
         .Err(error) => {
-            let reason = socket_reason(error)
-            if results.send(.Refused { id, reason }) is .Err(_) { return }
+            let problem = upgrade_error(error)
+            if results.send(.Refused { id, error: problem }) is .Err(_) { return }
         },
     }
 }

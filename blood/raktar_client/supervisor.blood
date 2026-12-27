@@ -57,11 +57,11 @@ pub struct Supervisor {
     priv waiting: Vec<Job> = []
     priv resend: Vec<Job> = []
     priv results: Vec<Completed> = []
+    priv pass_renewed: bool = false
     priv pending_pass: Option<str> = .None
     priv dial: Option<u64> = .None
     priv socket: Option<u64> = .None
     priv closing: Option<u64> = .None
-    priv farewell: Option<HttpJob> = .None
     priv beat: Heartbeat = Heartbeat { received: 0 }
 }
 
@@ -98,9 +98,9 @@ priv fn close_socket(mut client: Supervisor) {
     disconnected(mut client.streams)
 }
 
-priv fn reset_connection(mut client: Supervisor, send_again: bool) {
+priv fn reset_connection(mut client: Supervisor, send_again: bool, now: u64 = 0) {
     close_socket(mut client)
-    cancel_jobs(mut client, send_again)
+    cancel_jobs(mut client, send_again, now)
     client.active = .None
     if client.entry.is_some() { client.token = .None }
     client.stage = .Waiting
@@ -108,8 +108,8 @@ priv fn reset_connection(mut client: Supervisor, send_again: bool) {
     client.checked = []
 }
 
-priv fn reconnect(mut client: Supervisor) {
-    reset_connection(mut client, false)
+priv fn reconnect(mut client: Supervisor, preserve: bool = false) {
+    reset_connection(mut client, preserve)
     reset_delay(mut client.backoff)
     client.state = if client.first { .Connecting } else { .Reconnecting }
     client.reason = .None
@@ -149,12 +149,18 @@ pub fn Supervisor.retry(mut client: Supervisor)
         client.entry = find_entry(next, id)
     }
     if client.local.revoked { return }
-    reconnect(mut client)
+    // A clock correction can make this key usable again. Other denials stay with the credential.
+    let i = client.denied.len()
+    while i > 0 {
+        i -= 1
+        if client.denied[i].reason == .ClockDifference { remove_at(mut client.denied, i) }
+    }
+    reconnect(mut client, client.state == .Reconnecting)
 }
 
 pub fn Supervisor.network_changed(mut client: Supervisor) {
     if client.state is .Failed | .Reconnecting {
-        if !client.local.revoked { reconnect(mut client) }
+        if !client.local.revoked { reconnect(mut client, client.state == .Reconnecting) }
     }
 }
 
@@ -178,7 +184,8 @@ priv fn stop_attempt(mut client: Supervisor, reason: Failure, now: Time) {
     let temporary = reason.temporary()
     if live && now.ms >= client.connected_at + LIVE_RESET_MS { reset_delay(mut client.backoff) }
     if client.entry.is_none() && reason == .Revoked { client.local.revoked = true }
-    reset_connection(mut client, temporary && live)
+    expire_held(mut client, now.ms)
+    reset_connection(mut client, temporary, now.ms)
     client.reason = .Some(reason)
     if temporary {
         client.state = .Reconnecting
@@ -240,9 +247,12 @@ priv fn accept_card(mut client: Supervisor, index: u64, card: Profile, now: Time
     if client.entry.is_some() { return connect_checked(mut client, index, now)? }
     if client.local.startup.is_none() { fail .Cancelled }
     if client.local.previous is .Some(id) && id != card.environment_id {
-        if (try client.store.clear_environment_data(id)) is .Err(_) { fail .Storage }
         client.streams = Streams {}
+        client.results = []
+        client.resend = []
+        client.waiting = []
         client.token = .None
+        if (try client.store.clear_environment_data(id)) is .Err(_) { fail .Storage }
     }
     client.local.previous = .None
     client.identity = .Some(card.environment_id.clone())

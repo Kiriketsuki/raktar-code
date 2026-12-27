@@ -34,7 +34,7 @@ priv fn read_thread(id: str, text: str) -> ThreadPage fails { Failure } {
     let page = record<ThreadPage>(text)?
     let held = page.projection
     if held.thread.thread_id != id { fail .Mismatch }
-    if held.items.len() > raktar_wire.FIRST_PAGE_MAX_ITEMS { fail .TooLarge }
+    page_limit(held.items, raktar_wire.FIRST_PAGE_MAX_ITEMS, raktar_wire.FIRST_PAGE_MAX_BYTES)?
     validate_older(page.older_page_token, page.has_older_items)?
     validate_items(held.items, id)?
     validate_items(held.plans, id)?
@@ -51,17 +51,25 @@ priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage) -> bool fa
     if !items.is_empty() && !page.projection.items.is_empty() &&
         !(item_order(items[items.len() - 1], page.projection.items[0]) is .Less) { fail .InvalidReply }
     let incoming = Set.new<str>()
+    let moved = false
     for item in mut items {
         let _ = incoming.insert(item.item_id.clone())
         if item.item_type != .Plan { continue }
         for plan in page.projection.plans {
-            if plan.item_id == item.item_id && plan.updated_at >= item.updated_at { item = plan.clone() }
+            if plan.item_id != item.item_id || plan.updated_at < item.updated_at { continue }
+            if plan.ordinal != item.ordinal { moved = true }
+            item = plan.clone()
+            break
         }
     }
     for item in page.projection.items {
         if incoming.contains(item.item_id) { fail .InvalidReply }
     }
+    for item in items {
+        if item.item_type == .Plan { update_item(mut page.projection.plans, item) }
+    }
     for item in page.projection.items { items.push(item.clone()) }
+    if moved { items.sort_by { a, b => item_order(a, b) } }
     page.projection.items = move items
     page.older_page_token = older.next_cursor.clone()
     page.has_older_items = older.has_older_items
@@ -95,30 +103,35 @@ priv fn append_delta(mut rows: Vec<raktar_messages.ActivityItemRecord>, kind: ra
 }
 
 priv fn apply_chunk(mut held: Projection, chunk: raktar_wire.TextChunk) -> Applied {
-    let target = chunk.target_kind
     let updated: Option<i64> = .None
     if chunk.updated_at is .Some(time) && (try record<i64>(time)) is .Ok(value) { updated = .Some(value) }
-    if target == .Plan {
-        let changed = append_delta(mut held.plans, target, chunk.target_id, chunk.offset, chunk.chunk, chunk.is_final, updated)
-        if !changed { return .Mismatch }
-        // A plan can be present in the projection before its history page arrives.
-        for plan in held.plans {
-            if plan.item_id != chunk.target_id { continue }
+    apply_text(mut held, chunk.target_kind, chunk.target_id, chunk.offset, chunk.chunk, chunk.is_final, updated)
+}
+
+priv fn apply_text(mut held: Projection, target: raktar_wire.TextTargetKind, id: str, offset: u64,
+    text: str, finished: Option<bool>, updated: Option<i64>) -> Applied {
+    if target is .Plan | .ActivityItem {
+        for i in 0..held.plans.len() {
+            if held.plans[i].item_id != id { continue }
+            if !append_delta(mut held.plans, .Plan, id, offset, text, finished, updated) { return .Mismatch }
+            // A plan can be present in the projection before its history page arrives.
             for row in mut held.items {
-                if row.item_id == plan.item_id { row = plan.clone() }
+                if row.item_id == id { row = held.plans[i].clone() }
             }
-            break
+            return .Applied
         }
-        return .Applied
+        if target == .Plan { return .Mismatch }
     }
-    let applied = append_delta(mut held.items, target, chunk.target_id, chunk.offset, chunk.chunk, chunk.is_final, updated)
+    let applied = append_delta(mut held.items, target, id, offset, text, finished, updated)
     if applied { .Applied } else { .Mismatch }
 }
 
 priv fn update_item(mut rows: Vec<raktar_messages.ActivityItemRecord>, item: raktar_messages.ActivityItemRecord) {
     for i in 0..rows.len() {
         if rows[i].item_id == item.item_id {
+            let changed = rows[i].ordinal != item.ordinal
             rows[i] = item.clone()
+            if changed { rows.sort_by { a, b => item_order(a, b) } }
             return
         }
     }
@@ -143,11 +156,20 @@ priv fn update_request(mut held: Projection, row: raktar_messages.RequestRecord)
     if row.thread_id != held.thread.thread_id { fail .Mismatch }
     for i in 0..held.requests.len() {
         if held.requests[i].request_id == row.request_id {
-            held.requests[i] = row.clone()
-            return
+            remove_at(mut held.requests, i)
+            break
         }
     }
     held.requests.push(row.clone())
+    let pending: Option<raktar_messages.PendingRequest> = .None
+    for request in held.requests {
+        if request.status != .Pending { continue }
+        if pending is .Some(last) && last.created_at > request.created_at { continue }
+        pending = .Some(raktar_messages.PendingRequest {
+            request_id: request.request_id.clone(), kind: request.kind, created_at: request.created_at,
+        })
+    }
+    held.thread.pending_request = pending
 }
 
 priv fn update_attempt(mut held: Projection, row: raktar_messages.AttemptRecord) {
@@ -160,7 +182,7 @@ priv fn update_attempt(mut held: Projection, row: raktar_messages.AttemptRecord)
     held.attempts.push(row.clone())
 }
 
-priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messages.DomainEvent) -> Applied
+priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messages.DomainEvent, time: i64) -> Applied
     fails { Failure } {
     match event {
         .ThreadDeleted(target) => {
@@ -170,6 +192,7 @@ priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messag
         .ThreadCreated(next) => {
             if next.thread_id != row.thread_id { fail .Mismatch }
             row = next.clone()
+            return .Applied
         },
         .ThreadRenamed(change) => {
             if change.thread_id != row.thread_id { fail .Mismatch }
@@ -178,6 +201,7 @@ priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messag
         .ThreadVisitRecorded(change) => {
             if change.thread_id != row.thread_id { fail .Mismatch }
             row.last_visit_at = .Some(change.visited_at)
+            return .Applied
         },
         .ThreadStatusChanged(change) => {
             if change.thread_id != row.thread_id { fail .Mismatch }
@@ -190,26 +214,36 @@ priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messag
         .ThreadRetired(change) | .ThreadReactivated(change) => {
             if change.thread_id != row.thread_id { fail .Mismatch }
             row.retired = event is .ThreadRetired(_)
+            row.retired_at = if row.retired { .Some(time) } else { .None }
         },
-        _ => {},
+        _ => return .Applied,
     }
+    row.updated_at = time
     .Applied
 }
 
-priv fn apply_event(mut held: Projection, envelope: raktar_messages.EventEnvelope) -> Applied fails { Failure } {
+priv fn update_activity(mut held: Projection, row: raktar_messages.ActivityItemRecord, older: bool) {
+    if row.item_type == .Plan {
+        let known = held.plans.any({ item => item.item_id == row.item_id })
+        update_item(mut held.plans, row)
+        if older && (known || (!held.items.is_empty() && item_order(row, held.items[0]) is .Less)) {
+            if !held.items.any({ item => item.item_id == row.item_id }) { return }
+        }
+    }
+    update_item(mut held.items, row)
+}
+
+priv fn apply_event(mut held: Projection, envelope: raktar_messages.EventEnvelope, older: bool) -> Applied fails { Failure } {
     let id = held.thread.thread_id
     if envelope.stream != id { fail .Mismatch }
     match envelope.payload {
         .ActivityItemUpdated(row) => {
             if row.thread_id != id { fail .Mismatch }
-            if row.item_type == .Plan { update_item(mut held.plans, row) }
-            update_item(mut held.items, row)
+            update_activity(mut held, row, older)
         },
         .ActivityTextAppended(row) => {
-            if !append_delta(mut held.items, .ActivityItem, row.item_id, row.offset, row.text, .Some(row.complete),
-                .Some(envelope.occurred_at)) {
-                return .Mismatch
-            }
+            return apply_text(mut held, .ActivityItem, row.item_id, row.offset, row.text,
+                .Some(row.complete), .Some(envelope.occurred_at))
         },
         .RunCreated(row) | .RunStatusChanged(row) | .MessageQueued(row) | .RunRecovered(row) => {
             update_run(mut held, row)?
@@ -237,7 +271,7 @@ priv fn apply_event(mut held: Projection, envelope: raktar_messages.EventEnvelop
                 if held.runs[i].run_id == change.run_id { held.runs[i].on_hold = change.on_hold }
             }
         },
-        _ => return thread_event(mut held.thread, envelope.payload)?,
+        _ => return thread_event(mut held.thread, envelope.payload, envelope.occurred_at)?,
     }
     .Applied
 }
@@ -249,7 +283,7 @@ priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failur
     let changed = if !update.event.is_empty() {
         let .Ok(event) = try raktar_messages.decode_event(update.event) else { fail .InvalidReply }
         if event.event_sequence != update.cursor.sequence { fail .InvalidReply }
-        apply_event(mut page.projection, event)?
+        apply_event(mut page.projection, event, page.has_older_items)?
     } else {
         let .Ok(value) = try raktar_wire.TextUpdate.decode(text) else { fail .InvalidReply }
         apply_chunk(mut page.projection, value.text_chunk)

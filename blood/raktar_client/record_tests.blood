@@ -1,0 +1,79 @@
+namespace raktar_client
+
+priv fn valid_provider() -> raktar_messages.ProviderCheckResult {
+    raktar_messages.ProviderCheckResult {
+        provider_id: "acp", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 8,
+        models: [raktar_messages.ModelEntry { id: "default", name: "Default", is_default: true }],
+    }
+}
+
+priv fn provider_reply(row: raktar_messages.ProviderCheckResult) -> str {
+    std.json.encode(Providers { records: [row.clone()] })
+}
+
+test "provider reads reject missing IDs and empty model lists" {
+    let request = all_scopes(.Providers)?
+    let row = valid_provider()
+    assert decode_output(request, provider_reply(row))? is .Providers(list) && list.len() == 1
+    row.provider_id = ""
+    assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    row.provider_id = "acp"
+    row.models = []
+    assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+}
+
+test "model entries need distinct bounded IDs and names" {
+    let request = all_scopes(.Providers)?
+    for id in ["", " spaced", "x".repeat(129)] {
+        let row = valid_provider()
+        row.models[0].id = id.clone()
+        assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    }
+    let duplicate = valid_provider()
+    duplicate.models.push(valid_provider().models[0].clone())
+    assert (try decode_output(request, provider_reply(duplicate))) is .Err(.InvalidReply)
+    for name in ["", "w".repeat(161)] {
+        let row = valid_provider()
+        row.models[0].name = name.clone()
+        assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    }
+}
+
+test "an environment snapshot refuses an invalid provider before it marks itself verified" {
+    let book = Streams {}
+    socket_started(mut book, "east", 0)?
+    let row = valid_provider()
+    row.provider_id = ""
+    let data = snapshot_data().replace("provider_records\":[]", "provider_records\":[${std.json.encode(row)}]")
+    assert (try incoming(mut book, .Environment, .Snapshot, data)) is .Err(.InvalidReply)
+    assert book.environment.is_none() && !book.verified
+}
+
+test "a malformed provider update preserves the prior list" {
+    let book = online()?
+    let row = valid_provider()
+    let update = "{\"part\":\"provider-records\",\"value\":[${std.json.encode(row)}]}"
+    let _ = incoming(mut book, .Environment, .Update, update)?
+    let bad = row.clone()
+    bad.models = []
+    let change = "{\"part\":\"provider-records\",\"value\":[${std.json.encode(bad)}]}"
+    assert (try incoming(mut book, .Environment, .Update, change)) is .Err(.InvalidReply)
+    assert book.environment is .Some(value) && value.provider_records[0] == row
+}
+
+test "a folder outside Git has no branch or root and zero totals" {
+    let request = all_scopes(.Repository("/work"))?
+    let state = Repository {
+        is_repository: false, branch_name: .None, has_working_tree_changes: false,
+        changed_files: [], added_lines: 0, removed_lines: 0,
+    }
+    assert decode_output(request, std.json.encode(state))? is .Repository(_)
+    for invalid in [
+        Repository { branch_name: .Some("main"), ..state.clone() },
+        Repository { repository_root: .Some("/repo"), ..state.clone() },
+        Repository { added_lines: 1, ..state.clone() },
+        Repository { removed_lines: 1, ..state.clone() },
+    ] {
+        assert (try decode_output(request, std.json.encode(invalid))) is .Err(.InvalidReply)
+    }
+}

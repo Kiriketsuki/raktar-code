@@ -1,0 +1,149 @@
+namespace raktar_client
+
+priv fn plan_row(id: str, ordinal: u64, text: str) -> raktar_messages.ActivityItemRecord {
+    let plan = item(id, ordinal, text)
+    plan.item_type = .Plan
+    plan.body = raktar_messages.ActivityBody { label: "Plan", text: .Some(text.clone()) }
+    plan
+}
+
+test "a full update of an older plan leaves its timeline slot for the matching history page" {
+    let page = sample_page()
+    let older = plan_row("plan", 3, "old")
+    page.projection.plans = [older.clone()]
+    let current = plan_row("plan", 3, "new")
+    current.updated_at = 20
+    let update = event_text(10, .ActivityItemUpdated(current.clone()))?
+    assert thread_change(mut page, update)? == .Applied
+    assert page.projection.items.len() == 1 && page.projection.plans[0] == current
+    let history = HistoryPage {
+        items: [item("before", 2), older, item("after", 4)], next_cursor: .None, has_older_items: false,
+    }
+    assert prepend(mut page, "previous", history)?
+    assert page.projection.items.len() == 4 && page.projection.items[1] == current
+    assert page.projection.items[3].item_id == "item"
+}
+
+test "an append to a plan keeps its detail and the visible activity identical" {
+    let page = sample_page()
+    let plan = plan_row("plan", 12, "abc")
+    page.projection.plans = [plan.clone()]
+    page.projection.items.push(plan)
+    let chunk = raktar_messages.ActivityText { item_id: "plan", offset: 3, text: "def", complete: true }
+    assert thread_change(mut page, event_text(10, .ActivityTextAppended(chunk))?)? == .Applied
+    assert page.projection.items[1] == page.projection.plans[0]
+    assert page.projection.plans[0].body.text == .Some("abcdef")
+    assert page.projection.plans[0].updated_at == 10
+}
+
+test "an append before the plan reaches visible history survives the later page" {
+    let page = sample_page()
+    let older = plan_row("plan", 2, "p")
+    page.projection.plans = [older.clone()]
+    let chunk = raktar_messages.ActivityText { item_id: "plan", offset: 1, text: "q", complete: false }
+    assert thread_change(mut page, event_text(10, .ActivityTextAppended(chunk))?)? == .Applied
+    assert page.projection.items.len() == 1
+    let history = HistoryPage { items: [older], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", history)?
+    assert page.projection.items[0].body.text == .Some("pq")
+    assert page.projection.items[0] == page.projection.plans[0]
+}
+
+test "a changed ordinal moves the activity to its new position" {
+    let page = sample_page()
+    page.projection.items.push(item("second", 11))
+    let update = event_text(10, .ActivityItemUpdated(item("item", 12)))?
+    assert thread_change(mut page, update)? == .Applied
+    assert page.projection.items[0].item_id == "second"
+    assert page.projection.items[1].ordinal == 12
+}
+
+test "retirement and reactivation update the timestamp and leave visits separate" {
+    let page = sample_page()
+    let id = raktar_messages.ThreadRef { thread_id: "t" }
+    assert thread_change(mut page, event_text(10, .ThreadRetired(id.clone()))?)? == .Applied
+    assert page.projection.thread.retired && page.projection.thread.retired_at == .Some(10)
+    assert page.projection.thread.updated_at == 10
+    assert thread_change(mut page, event_text(11, .ThreadReactivated(id))?)? == .Applied
+    assert !page.projection.thread.retired && page.projection.thread.retired_at.is_none()
+    let title = raktar_messages.TitleChange { thread_id: "t", title: "Next" }
+    let rename = event_text(12, .ThreadRenamed(title))?.replace("occurred_at\":10", "occurred_at\":12")
+    assert thread_change(mut page, rename)? == .Applied && page.projection.thread.updated_at == 12
+}
+
+priv fn approval(id: str, when: i64) -> raktar_messages.RequestRecord {
+    raktar_messages.RequestRecord {
+        request_id: id.clone(), thread_id: "t", turn_step_id: "step", provider_turn_id: .Some("turn"),
+        kind: .FileChange, status: .Pending, decision: .None, answer_state: .Live, created_at: when, resolved_at: .None,
+    }
+}
+
+test "the latest pending approval wins and resolving it restores the previous request" {
+    let page = sample_page()
+    let earlier = approval("early", 1)
+    let latest = approval("late", 2)
+    assert thread_change(mut page, event_text(10, .RequestOpened(earlier.clone()))?)? == .Applied
+    assert page.projection.thread.pending_request is .Some(q) && q.request_id == "early"
+    assert thread_change(mut page, event_text(11, .RequestOpened(latest.clone()))?)? == .Applied
+    assert page.projection.thread.pending_request is .Some(q) && q.request_id == "late" && q.created_at == 2
+    latest.status = .Resolved
+    latest.decision = .Some(.Approve)
+    latest.resolved_at = .Some(3)
+    assert thread_change(mut page, event_text(12, .RequestResolved(latest))?)? == .Applied
+    assert page.projection.thread.pending_request is .Some(q) && q.request_id == "early"
+    earlier.status = .Expired
+    earlier.resolved_at = .Some(4)
+    assert thread_change(mut page, event_text(13, .RequestExpired(earlier))?)? == .Applied
+    assert page.projection.thread.pending_request.is_none()
+}
+
+priv fn bounded_pair(limit: u64) -> Vec<raktar_messages.ActivityItemRecord> {
+    let one = item("one", 1, "row")
+    let two = item("two", 2, "")
+    let size = std.json.encode(one).len() + std.json.encode(two).len()
+    two.body.text = .Some("q".repeat(limit - size))
+    [one, two]
+}
+
+test "snapshot byte limits count serialized timeline rows exactly once" {
+    let page = sample_page()
+    let cap = raktar_wire.FIRST_PAGE_MAX_BYTES
+    page.projection.plans = [plan_row("detail", 5, "z".repeat(4096))]
+    page.projection.items = bounded_pair(cap)
+    assert read_thread("t", std.json.encode(page))?.projection.items.len() == 2
+    page.projection.items = bounded_pair(cap + 1)
+    assert (try read_thread("t", std.json.encode(page))) is .Err(.TooLarge)
+    page.projection.items = [item("big", 1, "p".repeat(cap + 1))]
+    assert read_thread("t", std.json.encode(page))?.projection.items.len() == 1
+}
+
+test "history allows a single large record but rejects a second byte over its aggregate limit" {
+    let request = history_request("t", "before")?
+    let cap = raktar_wire.HISTORY_PAGE_MAX_BYTES
+    let page = HistoryPage { items: bounded_pair(cap), next_cursor: .None, has_older_items: false }
+    assert decode_history(request, std.json.encode(page))?.items.len() == 2
+    page.items = bounded_pair(cap + 1)
+    assert (try decode_history(request, std.json.encode(page))) is .Err(.TooLarge)
+    page.items = [item("big", 1, "p".repeat(cap + 1))]
+    assert decode_history(request, std.json.encode(page))?.items.len() == 1
+}
+
+test "a hidden plan with a changed ordinal keeps the merged page in order" {
+    for ordinal in [5u64, 12] {
+        let page = sample_page()
+        let older = plan_row("plan", 3, "old")
+        page.projection.plans = [older.clone()]
+        let current = plan_row("plan", ordinal, "new")
+        current.updated_at = 20
+        let update = event_text(10, .ActivityItemUpdated(current.clone()))?
+        assert thread_change(mut page, update)? == .Applied
+        assert page.projection.items.len() == 1
+        let history = HistoryPage {
+            items: [item("before", 2), older, item("after", 4)], next_cursor: .None, has_older_items: false,
+        }
+        assert prepend(mut page, "previous", history)?
+        assert page.projection.items[1].item_id == "after"
+        let index: u64 = if ordinal < 10 { 2 } else { 3 }
+        assert page.projection.items[index] == current
+    }
+}

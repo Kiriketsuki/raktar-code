@@ -12,15 +12,19 @@ The desktop owns windows, server processes and views.
 2. Load remote entries with `store.load_environments()`.
    Keep the local client running when secure storage fails.
    Pass each entry to `Supervisor.remote(store, entry)`. A disabled entry stays offline.
-3. Pass the supervisor to `Client.new`. Call `pump()` on each client every event loop turn.
-   Network workers send replies and frames to a separate queue for each client.
-   The pump signs remote calls and saves credentials through the device store.
-4. Read `client.supervisor.state` and `reason`. A matching environment snapshot starts the connected state.
-   Wait for `session` before enabling controls that need a scope.
-5. Call `retry()` for a manual retry. Call `network_changed()` after a network change or a return to the app.
-   Call `set_enabled(false)` to pause a remote entry.
+3. Pass the supervisor to `Client.new`. Each client starts a worker for its own storage and network tasks.
+   Call `pump()` on each turn of the event loop. The pump queues a tick and returns immediately.
+   The worker combines pending ticks. Its socket queues hold at most 16 messages each.
+4. Use `client.access().try_with_mutex({ mut d => d.supervisor.state })` to read the state.
+   If the worker is busy, the callback does not run. Try again on the next turn.
+   Use short callbacks for supervisor reads, subscriptions, request tickets and local process events.
+   A matching environment snapshot starts the connected state. Wait for `session` before enabling controls that need a scope.
+5. Call `client.manage(.Retry)` for a manual retry. Call `network_changed()` on the supervisor when the app resumes or the network changes.
+   Use `client.manage(.SetEnabled(false))` to pause a remote entry.
 
-Use the device storage layer for the platform. Supply the clock, random source, file system, threads, network, poller, trust roots and host lookup.
+Provide `raktar_device.WindowsWorkerStorage` or `raktar_device.LinuxWorkerStorage` at the host root.
+The worker installs its own device storage layer. Supply the file system and the Linux process service for secure storage.
+Supply the clock, random source, threads, network, poller, trust roots and host lookup.
 A host lookup must respect the transport deadline.
 Use `current_time()` for calls that take a time. Use its `ms` field for subscriptions.
 Monotonic time controls waits. Unix seconds control proof times and expiry.
@@ -31,10 +35,13 @@ Run `join_environment(store, input)` outside the event loop. It reads the public
 A successful call returns the saved entry. Start a new supervisor or call `refresh(entry)` on the existing one.
 The caller must keep the entry private. It contains credentials.
 
-Use `reorder`, `remove_route` and `forget` on the supervisor.
-Pump the client after removal to dispatch one session end if the entry was connected.
-Use `stop()` to take ownership of any remaining workers at shutdown.
-The host can join them outside its shutdown deadline.
+Queue storage changes with `manage`. Use `.Reorder`, `.RemoveRoute`, `.Forget` or `.Reload`.
+If the queue is full, try again before the next pump. Collect each accepted change with `take_change()` before sending another.
+When connected, the worker sends one session end before it removes the last route or entry.
+It does not wait for the reply. Address changes force a new card check before another credential can leave the client.
+
+Use `stop()` at shutdown. It returns the environment worker so the host can join it outside the shutdown deadline.
+The worker completes an accepted change, cancels HTTP waits and joins its network workers.
 Use `close()` when the caller can wait for every pending operation.
 
 ## Read and send
@@ -46,8 +53,10 @@ Read `streams.catalog`, `streams.access`, `streams.environment` or `streams.thre
 
 Call `submit(call, current_time())` and keep the ticket. Use `older(thread_id, current_time())` to prepend a history page.
 Call `take(ticket)` to collect the outcome once. A missing outcome means the request is still pending.
-Only Send message repeats after a connection break. It keeps the command ID and has a fresh 60 second limit per try.
-A socket close ends other open command tickets. A late reply cannot complete a new ticket.
+Send message and Create thread can repeat twice after a connection breaks.
+Both keep the original command ID. Send message has a 60 second limit per try.
+A pending send can expire during reconnection. Create thread has no separate time limit.
+A socket close cancels other commands and interrupts their HTTP waits. A late reply cannot complete a new ticket.
 
 ## Wire choices
 

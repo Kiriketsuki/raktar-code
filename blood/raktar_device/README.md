@@ -35,6 +35,8 @@ A record can hold up to 64 MiB.
 ## Remote entries
 
 Use `WindowsStorage` on Windows or `LinuxStorage` on Linux.
+For dedicated threads, supply `WindowsWorkerStorage` or `LinuxWorkerStorage` at the root.
+Install `SecureBackend.Worker` inside each thread. It uses the same platform protection and record formats.
 Call `check_secure_storage` before the first remote card request.
 Call `load_environments` and read the result with `status()`.
 `Empty` means the file does not exist.

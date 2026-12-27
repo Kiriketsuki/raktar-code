@@ -122,14 +122,33 @@ test "each remote HTTP try signs a fresh proof without the query" {
     }
 }
 
+priv fn verify_device_call(request: raktar_transport.ClientRequest, thumbprint: str)
+    -> raktar_crypto.VerifiedProof fails { raktar_crypto.ProofError } {
+    let target = raktar_crypto.ProofTarget { htm: "POST", htu: request.url.clone() }
+    let binding: raktar_crypto.ProofBinding = if request.url.ends_with(RENEW_PATH) {
+        .Renewal(thumbprint.clone())
+    } else {
+        .Start
+    }
+    raktar_crypto.verify_proof(header(request.headers, "DPoP"), target, 100, binding)?
+}
+
+test "renewal rejects a thumbprint from another device even when the signature is valid" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let store = device()
+        let other = raktar_device.DeviceStore { directory: "another-fixture" }
+        let request = prepare(store, BASE, post(RENEW_PATH, "{}", REMOTE_MS)?, .Device, 100)?
+        assert (try verify_device_call(request, other.jwk_thumbprint()?)) is .Err(.RenewalKeyMismatch)
+    }
+}
+
 test "remote start and renewal bind the device without a credential digest" {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
         let store = device()
         for path in [REMOTE_PATH, RENEW_PATH] {
             let request = prepare(store, BASE, post(path, "{}", REMOTE_MS)?, .Device, 100)?
-            let target = raktar_crypto.ProofTarget { htm: "POST", htu: request.url.clone() }
             assert header(request.headers, "Authorization").is_empty()
-            let proof = raktar_crypto.verify_proof(header(request.headers, "DPoP"), target, 100, .Start)?
+            let proof = verify_device_call(request, store.jwk_thumbprint()?)?
             assert proof.ath.is_none()
         }
     }

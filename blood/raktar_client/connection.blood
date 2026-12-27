@@ -8,6 +8,7 @@ priv fn upgrade_job(mut client: Supervisor, now: Time) -> DialJob
     }
     client.pending_pass = .None
     let timeout = client.attempt.deadline - now.ms
+    check_active(client, client.base)?
     let request = upgrade(client.store, client.base, pass, client.entry.is_some(), now.seconds, timeout)?
     let id = next_id(mut client)
     client.dial = .Some(id)
@@ -18,6 +19,23 @@ priv fn upgrade_failed(mut client: Supervisor, id: u64, reason: Failure, now: Ti
     if client.dial != .Some(id) { return }
     let failure = if overdue(client, now) { Failure.Timeout } else { reason }
     failed_route(mut client, failure, now)
+}
+
+priv fn upgrade_refused(mut client: Supervisor, id: u64, error: Refusal, now: Time) {
+    if client.dial != .Some(id) { return }
+    if !overdue(client, now) && error.renew && client.entry.is_some() && !client.pass_renewed {
+        // The new socket needs a pass for the replacement token. Keep one renewal budget for both steps.
+        let .Ok(request) = try post(PASS_PATH, "{}", REMOTE_MS) else {
+            return failed_route(mut client, .InvalidRequest, now)
+        }
+        let pass = Job { id: 0, work: .Pass, address: client.base.clone(), request, version: client.token_version }
+        if retry_authorized(mut client, pass, now) {
+            client.dial = .None
+            if client.stage == .Dialing { client.stage = .Authenticating }
+            return
+        }
+    }
+    upgrade_failed(mut client, id, error.reason, now)
 }
 
 priv fn opened(mut client: Supervisor, id: u64, now: Time) {
@@ -49,8 +67,12 @@ priv fn profile_arrived(mut client: Supervisor, first: bool, reports: Option<Vec
     if client.active is .Some(active) {
         let name = environment.environment_profile.display_name
         let saved = save_profile(client.store, active, name, reports, first)?
-        client.entry = .Some(saved)
         let _ = client.refused_routes.remove(active.route.route_id)
+        if client.entry is .Some(previous) {
+            if saved.routes != previous.routes { return client.refresh(saved)? }
+        }
+        client.entry = .Some(saved)
+        check_active(client, client.base)?
     }
     if !first { return }
     client.jobs = []
@@ -102,9 +124,6 @@ priv fn close_action(mut client: Supervisor) -> Option<Action> {
 priv fn next_action(mut client: Supervisor, now: Time) -> Option<Action>
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     if client.closing.is_some() { return close_action(mut client) }
-    let farewell = move client.farewell
-    client.farewell = .None
-    if farewell is .Some(job) { return .Some(.Http(job.clone())) }
     advance(mut client, now)?
     if client.closing.is_some() { return close_action(mut client) }
     if client.socket.is_some() {

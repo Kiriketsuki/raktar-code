@@ -2,6 +2,8 @@ namespace raktar_client
 
 priv const PREVIEW_BYTES: u64 = 1_048_576
 priv const PATCH_BYTES: u64 = 1_048_576
+priv const MAX_MODELS: u64 = 256
+priv const MODEL_NAME_UNITS: u64 = 160
 
 pub enum Output {
     Command(Commit)
@@ -108,11 +110,39 @@ priv fn validate_older(next: Option<str>, older: bool) fails { Failure } {
     if next is .Some(token) && token.trim_view().is_empty() { fail .InvalidReply }
 }
 
+// The server counts each encoded row once. A single oversized item still advances the cursor.
+priv fn page_limit(items: [raktar_messages.ActivityItemRecord], count: u64, bytes: u64) fails { Failure } {
+    if items.len > count { fail .TooLarge }
+    if items.len <= 1 { return }
+    let left = bytes
+    for item in items {
+        let size = std.json.encode(item).len()
+        if size > left { fail .TooLarge }
+        left -= size
+    }
+}
+
+priv fn validate_providers(rows: [raktar_messages.ProviderCheckResult]) fails { Failure } {
+    let providers = Set.new<str>()
+    for row in rows {
+        let .Ok(provider) = try raktar_messages.checked_provider_id(row.provider_id) else { fail .InvalidReply }
+        if provider != row.provider_id || !providers.insert(provider) { fail .InvalidReply }
+        if row.models.is_empty() || row.models.len() > MAX_MODELS { fail .InvalidReply }
+        let ids = Set.new<str>()
+        for model in row.models {
+            let .Ok(id) = try raktar_messages.checked_model(model.id) else { fail .InvalidReply }
+            if id != model.id || !ids.insert(id) { fail .InvalidReply }
+            if model.name.is_empty() || raktar_messages.trim_text(model.name) != model.name ||
+                raktar_wire.utf16_units(model.name) > MODEL_NAME_UNITS { fail .InvalidReply }
+        }
+    }
+}
+
 priv fn decode_history(request: Request, payload: str) -> HistoryPage fails { Failure } {
     let .Ok(route) = try raktar_wire.match_route("GET", request.target) else { fail .InvalidRequest }
     let .Some(id) = route.thread_id else { fail .InvalidRequest }
     let result = record<HistoryPage>(payload)?
-    if result.items.len() > raktar_wire.HISTORY_PAGE_MAX_ITEMS { fail .TooLarge }
+    page_limit(result.items, raktar_wire.HISTORY_PAGE_MAX_ITEMS, raktar_wire.HISTORY_PAGE_MAX_BYTES)?
     validate_older(result.next_cursor, result.has_older_items)?
     if result.has_older_items && (result.items.is_empty() || result.next_cursor == route.query.cursor) {
         fail .InvalidReply
@@ -145,11 +175,18 @@ priv fn decode_output(request: Request, payload: str) -> Output fails { Failure 
     match request.route {
         .Commands => .Command(Commit { cursor: record<Committed>(payload)?.cursor, payload: payload.clone() }),
         .HistoryPage => .History(decode_history(request, payload)?),
-        .ProviderRecordRead => .Providers(record<Providers>(payload)?.records),
+        .ProviderRecordRead => {
+            let rows = record<Providers>(payload)?.records
+            validate_providers(rows)?
+            .Providers(rows)
+        },
         .RepositoryStateRead => {
             let state = record<Repository>(payload)?
             if state.has_working_tree_changes == state.changed_files.is_empty() { fail .InvalidReply }
-            if !state.is_repository && state.has_working_tree_changes { fail .InvalidReply }
+            if !state.is_repository && (state.has_working_tree_changes || state.branch_name.is_some() ||
+                state.repository_root.is_some() || state.added_lines != 0 || state.removed_lines != 0) {
+                fail .InvalidReply
+            }
             .Repository(state)
         },
         .FileDiffRead => .Diff(decode_diff(payload)?),

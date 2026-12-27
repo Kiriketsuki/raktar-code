@@ -12,6 +12,7 @@ priv fn refresh_from(mut client: Supervisor, saved: raktar_device.EnvironmentSto
 
 pub fn Supervisor.reload(mut client: Supervisor)
     needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let _ = remote_id(client)?
     let saved = load_store(client.store)?
     refresh_from(mut client, saved)?
 }
@@ -32,18 +33,20 @@ pub fn Supervisor.reorder(mut client: Supervisor, order: [str])
     refresh_from(mut client, saved)?
 }
 
-priv fn own_end(mut client: Supervisor, now: Time) -> Option<HttpJob>
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
-    if client.state != .Connected { return .None }
-    let .Some(token) = client.token else { return .None }
-    let call = post(END_PATH, "{}", MANAGE_MS)?
-    let request = prepare(client.store, client.base, call, .Remote(token.value.clone()), now.seconds)?
-    .Some(HttpJob { id: next_id(mut client), name: call.name, command_id: .None, request })
+// Removal is best effort on the server. Send once before editing local records and never wait for a reply.
+priv fn end_before_removal(client: Supervisor, now: Time)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
+        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } {
+    if client.state != .Connected || (try check_active(client, client.base)).is_err() { return }
+    let .Some(token) = client.token else { return }
+    let .Ok(call) = try post(END_PATH, "{}", MANAGE_MS) else { return }
+    let auth = Authorization.Remote(token.value.clone())
+    let .Ok(request) = try prepare(client.store, client.base, call, auth, now.seconds) else { return }
+    if (try raktar_transport.post_without_reply(request)).is_err() { return }
 }
 
-priv fn removed(mut client: Supervisor, move farewell: Option<HttpJob>) {
+priv fn removed(mut client: Supervisor) {
     reset_connection(mut client, false)
-    client.farewell = move farewell
     client.state = .NotConnected
     client.reason = .None
     client.entry = .None
@@ -56,16 +59,18 @@ priv fn removed(mut client: Supervisor, move farewell: Option<HttpJob>) {
 }
 
 pub fn Supervisor.forget(mut client: Supervisor, now: Time)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
+        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let id = remote_id(client)?
+    end_before_removal(client, now)
     let current = load_store(client.store)?
-    let farewell = own_end(mut client, now)?
     if (try current.remove_environment(id)) is .Err(_) { fail .Storage }
-    removed(mut client, move farewell)
+    removed(mut client)
 }
 
 pub fn Supervisor.remove_route(mut client: Supervisor, route: str, now: Time)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
+        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let id = remote_id(client)?
     let current = load_store(client.store)?
     let .Some(entry) = find_entry(current, id) else { fail .Cancelled }

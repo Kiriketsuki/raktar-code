@@ -178,7 +178,9 @@ pub fn sidebar<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, side: Sidebar, 
         if !blocked { draw_hint(mut v, side, root, p) }
         if side.menu is .Some(menu) { context_menu(mut v, menu, p, send) }
         if confirming {
-            raktar_ui_base.dialog(mut v, "confirm", side.confirmation, p, |move event| send(.Dialog(move event)))
+            let revision = side.dialog_revision
+            raktar_ui_base.dialog(mut v, "confirm", side.confirmation, p,
+                |move event| send(.Dialog { revision, event: move event }))
         }
     }
 }

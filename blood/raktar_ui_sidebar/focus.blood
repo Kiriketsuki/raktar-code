@@ -49,7 +49,11 @@ priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id)
         remember_row(mut side, scene, root)
         if side.focused.is_none() && !previous.is_none() {
             let footer = panel_id(root).child("footer")
-            if previous == footer.child("undo") || previous == create_target(root) {
+            let controls = previous == footer.child("undo") || previous == create_target(root) ||
+                previous == settings_target(root) || previous == list_id(root).child("track").child("thumb")
+            if controls && scene.rect_of(panel_id(root)) is .None {
+                side.pending = toggle_target(root)
+            } else if previous == footer.child("undo") || previous == create_target(root) {
                 side.pending = settings_target(root)
             } else if previous == list_id(root).child("track").child("thumb") {
                 side.pending = replacement(side, scene, root)
@@ -63,12 +67,11 @@ pub fn Sidebar.sync_scroll<Msg>(mut side: Sidebar, mut scene: ui.Scene<Msg>, roo
     let width = scene.rect_of(root).unwrap_or(ui.Rect.zero()).w
     if !side.available || width >= raktar_view.SIDEBAR_INLINE_MIN_WIDTH.to_f32() {
         side.frame = side.frame.close_overlay()
+        side.click = .None
     }
-    let hidden_action = scene.rect_of(panel_id(root)) is .None && (side.menu is .Some(_) || side.rename is .Some(_))
+    let hidden_action = scene.rect_of(panel_id(root)) is .None && side.menu is .Some(_)
     if hidden_action {
         side.menu = .None
-        side.rename = .None
-        side.editor.active = false
         side.pending = toggle_target(root)
     }
     let was = side.metrics
@@ -88,7 +91,7 @@ priv fn focus_if_live<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Input> 
     .Some(.Focus { id })
 }
 
-pub fn Sidebar.next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
     let dialog = root.child("confirm")
     if side.modals.active(dialog) {
         if !side.confirmation.valid {

@@ -1,0 +1,30 @@
+namespace raktar_ui_sidebar
+
+pub enum SidebarStep { Input(ui.Input), Event(SidebarEvent) }
+
+// Retain the pending target until the whole field fits. A clipped field can have no native control yet.
+priv fn reveal_editor<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id, id: ui.Id) -> Option<ui.Input> {
+    let field = scene.rect_of(id)?
+    let viewport = side.metrics.viewport
+    let maximum = side.metrics.maximum()
+    if maximum <= 0.0 || viewport.h < field.h { return .None }
+    let delta = if field.y < viewport.y { field.y - viewport.y }
+        else if field.bottom() > viewport.bottom() { field.bottom() - viewport.bottom() }
+        else { return .None }
+    let offset = std.f32.clamp(side.metrics.offset + delta, 0.0, maximum)
+    if offset == side.metrics.offset { return .None }
+    let request = raktar_ui_base.ScrollRequest { area: list_id(root), step: .Fraction(offset / maximum) }
+    request.input(scene)
+}
+
+pub fn Sidebar.next_step<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<SidebarStep> {
+    if side.rename is .Some(field) {
+        let id = rows_id(root).child(thread_key(field.key)).child("rename").child("field")
+        if side.pending == id && reveal_editor(side, scene, root, id) is .Some(input) { return .Some(.Input(input)) }
+        // Resizing or scrolling can remove a field before the scene sends its blur.
+        if scene.control(id) is .None {
+            return .Some(.Event(.Edit { key: field.key.clone(), event: .Blur }))
+        }
+    }
+    .Some(.Input(next_input(mut side, scene, root)?))
+}

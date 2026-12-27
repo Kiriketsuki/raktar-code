@@ -218,7 +218,7 @@ jobs:
           unset WAYLAND_DISPLAY
           xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{
             raktar_ui_base = 114
-            raktar_ui_sidebar = 50
+            raktar_ui_sidebar = 70
           }'
       - name: Build and check the fake ACP agent on Linux
         if: inputs.test_filter == ''
@@ -405,7 +405,7 @@ jobs:
         run: |
           ./test-ui.ps1 -Expected @{
             raktar_ui_base = 114
-            raktar_ui_sidebar = 50
+            raktar_ui_sidebar = 70
           }
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood

@@ -71,7 +71,7 @@ priv fn update(mut app: Example, move msg: Message, move cmds: ui.Cmds<Message>)
     match move msg {
         .Main => { app.main_hits += 1 },
         .Side(ev) => {
-            let intents = app.side.handle(app.source, root(), mut cmds, move ev)
+            let intents = app.side.handle(app.source, root(), mut cmds, move ev, side_message)
             for intent in move intents { app.intents.push(move intent) }
         },
     }
@@ -83,8 +83,11 @@ priv fn settle(mut scene: ui.Scene<Message>, mut app: Example) {
     for _ in 0..MAX_PASSES {
         let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
         if app.side.sync_scroll(mut scene, root()) { continue }
-        let .Some(input) = app.side.next_input(scene, root()) else { return }
-        scene.input_with(mut app, input, draw, update)
+        let .Some(next) = app.side.next_step(scene, root()) else { return }
+        match move next {
+            .Input(input) => scene.input_with(mut app, input, draw, update),
+            .Event(event) => ui.dispatch_with(mut scene, mut app, .Side(move event), draw, update),
+        }
     }
     assert false
 }

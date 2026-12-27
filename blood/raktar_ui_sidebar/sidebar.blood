@@ -6,6 +6,8 @@ pub enum SidebarEvent {
     NewThread,
     Settings,
     Open(raktar_view.ComposerKey),
+    DrawerClick(raktar_view.ThreadKey),
+    OpenAfter(u64),
     Discard(raktar_view.ComposerKey),
     Undo,
     Notice(raktar_ui_base.NoticeEvent),
@@ -16,7 +18,7 @@ pub enum SidebarEvent {
     Rename(raktar_view.ThreadKey),
     Edit { key: raktar_view.ThreadKey, event: raktar_ui_base.RenameEvent },
     Delete(raktar_view.ThreadKey),
-    Dialog(raktar_ui_base.DialogEvent),
+    Dialog { revision: u64, event: raktar_ui_base.DialogEvent },
 }
 
 priv struct RowMenu {
@@ -54,8 +56,11 @@ pub struct Sidebar {
     priv can_create: bool = false,
     priv rename: Option<raktar_view.RenameField> = .None,
     priv editor: raktar_ui_base.RenameEditor = raktar_ui_base.RenameEditor { field: ui.TextField {}, active: false },
+    priv click: Option<raktar_view.ThreadKey> = .None,
+    priv click_ticket: u64 = 0,
     priv menu: Option<RowMenu> = .None,
     priv deleting: Option<raktar_view.ThreadKey> = .None,
+    priv dialog_revision: u64 = 0,
     priv modals: raktar_ui_base.ModalStack = raktar_ui_base.ModalStack.new(),
     priv confirmation: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Delete thread?", accept: "Delete", danger: true },
     priv undo: raktar_view.DiscardUndoBuffer = raktar_view.DiscardUndoBuffer {},
@@ -72,13 +77,6 @@ pub struct Sidebar {
 }
 
 pub fn Sidebar.new() -> Sidebar { Sidebar {} }
-
-priv fn title_of(side: Sidebar, key: raktar_view.ThreadKey) -> Option<str> {
-    for row in side.threads {
-        if row.key == key { return .Some(row.title.clone()) }
-    }
-    .None
-}
 
 // The open view can outlive its sidebar row while the environment is switched off.
 priv fn update_bar(mut side: Sidebar, source: SidebarSource) {
@@ -99,27 +97,30 @@ priv fn update_bar(mut side: Sidebar, source: SidebarSource) {
 }
 
 priv fn reconcile_actions(mut side: Sidebar, source: SidebarSource) {
-    if side.rename is .Some(field) && (!side.available || !may_edit(source, field.key)) {
+    if side.click is .Some(key) && (!side.available || active_machine(source, key) is .None) { side.click = .None }
+    if side.rename is .Some(field) && !may_edit(source, field.key) {
         side.rename = .None
         side.editor.active = false
     }
     if side.menu is .Some(menu) {
-        let key = menu.key.clone()
-        if !side.available || title_of(side, key) is .None { side.menu = .None }
-        else {
-            side.menu = .Some(RowMenu { key: key.clone(), x: menu.x, y: menu.y, enabled: may_edit(source, key) })
-        }
+        if side.available && active_machine(source, menu.key) is .Some(machine) {
+            side.menu = .Some(RowMenu { key: menu.key.clone(), x: menu.x, y: menu.y, enabled: machine.can_operate() })
+        } else { side.menu = .None }
     }
-    if side.deleting is .Some(key) && (!side.available || !may_edit(source, key)) {
-        side.confirmation.valid = false
+    if side.deleting is .Some(key) {
+        if side.available && active_thread(source, key) is .Some((machine, title)) && machine.can_operate() {
+            set_warning(mut side, title)
+        } else { side.confirmation.valid = false }
     }
 }
 
 pub fn Sidebar.refresh(mut side: Sidebar, source: SidebarSource) {
     let projects = raktar_view.project_entries(source.catalogs)
     let drafts = visible_drafts(source, projects)
-    side.route = source.history.current()
-    side.snapshot = opening_text(side.snapshot, side.route, drafts)
+    let route = source.history.current()
+    if route != side.route { side.click = .None }
+    side.route = move route
+    side.snapshot = opening_text(side.snapshot, side.route, source.drafts)
     side.drafts = raktar_view.draft_rows(drafts, projects, side.snapshot)
     side.threads = raktar_view.thread_rows(source.catalogs, open_thread(side.route), source.texts, source.now)
     update_bar(mut side, source)

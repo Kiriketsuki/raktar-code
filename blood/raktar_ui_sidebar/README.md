@@ -20,6 +20,8 @@ It needs no capabilities for product code or tests.
    Include each held catalog.
    Call `refresh` on changes and clock ticks.
    Refresh on entry to a draft before the first edit to preserve its opening preview.
+   Keep the draft in the source when its environment is off.
+   The opening preview stays fixed until the route changes.
 
 ## Draw and handle input
 
@@ -28,14 +30,17 @@ Select a shared palette and apply `Palette.theme()` to the window.
 Call `sidebar` in the outer window view.
 Pass a function that wraps `SidebarEvent` in the window message and draw the main content in the callback.
 
-1. Pass each event to `handle` with the latest source, root and command buffer.
+1. Pass the latest source, root, command buffer, event and message wrapper to `handle`.
    Apply each returned `raktar_view.ViewIntent` in order. Each intent takes effect once.
    After applying changes, update the source and call `refresh`.
 2. After layout call `sync_scroll` with the scene and root.
    If it returns true, draw again and repeat this step.
-3. Call `next_input` when layout settles.
-   Route each returned input through the scene and repeat steps 2 and 3 until it returns `None`.
-   This restores focus, keeps the scrollbar aligned and handles the delete dialog.
+3. Call `next_step` when layout settles.
+   Send an `Input` to the scene. Pass an `Event` through the window update function as in step 1.
+   Repeat steps 2 and 3 until `next_step` returns `None`.
+   This reveals the rename field before it receives focus.
+   If the window hides the field, the sidebar submits the edit once.
+   Escape or loss of edit access cancels the edit.
 4. Call `advance_hints` with elapsed milliseconds.
    Invalidate the scene when it returns true.
    Use `raktar_ui_base.pointer_cursor` for the window pointer.
@@ -46,12 +51,19 @@ If the host receives secondary presses outside the scene, pass their logical coo
 Dispatch a returned event once.
 The [native scene tests](scene_tests.blood) show the update and layout sequence.
 
+The drawer waits 401 milliseconds after a thread click before it opens the thread.
+This lets a second press start a rename while the drawer still covers the main view.
+The window must deliver the scheduled message from `ui.Cmds.after`.
+Keyboard activation opens the thread immediately.
+
 ## Apply results
 
 Keep the current catalog until the server supplies a change.
 After a successful local delete, pass the original thread key and project ID to `SidebarSource.deleted`.
 For a removal by another client, use `SidebarSource.remote_removal` with the readiness of the saved environment entries.
 Both functions check the current route before requesting a replacement.
+If the title changes during a delete confirmation, the sidebar updates the warning.
+It ignores an acceptance from an earlier version of the warning.
 
 For a failed rename, delete or navigation, use `SidebarFailure.notice` with a public reason.
 Send the resulting notice to the window notice queue.
@@ -69,5 +81,5 @@ It checks for newer text and removed destinations before restoring content.
 
 Use Blood 0.0.23 and the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
-From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 50 }`.
+From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 70 }`.
 The script checks the pinned sources and removes its temporary workspace.

@@ -47,8 +47,7 @@ priv fn open_row(side: Sidebar, source: SidebarSource, key: raktar_view.Composer
 
 priv fn start_edit(mut side: Sidebar, source: SidebarSource, root: ui.Id, key: raktar_view.ThreadKey) {
     side.menu = .None
-    let .Some(machine) = active_machine(source, key) else { return }
-    let .Some(title) = title_of(side, key) else { return }
+    let .Some((machine, title)) = active_thread(source, key) else { return }
     let .Editing(field) = raktar_view.RenameState.begin(key, title, machine) else { return }
     side.editor = raktar_ui_base.RenameEditor.begin(field.text)
     side.rename = .Some(field.clone())
@@ -74,16 +73,23 @@ priv fn edit_title(mut side: Sidebar, source: SidebarSource, root: ui.Id, key: r
     }
 }
 
+// Reject a queued confirmation that belongs to the old title or an earlier dialog.
+priv fn set_warning(mut side: Sidebar, title: str) {
+    let detail = "This will clear the conversation history of “$title”."
+    if side.deleting is .Some(_) && detail == side.confirmation.detail { return }
+    side.confirmation.detail = move detail
+    side.dialog_revision = side.dialog_revision.wrapping_add(1)
+}
+
 priv fn request_delete<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
     key: raktar_view.ThreadKey, confirm: bool) -> Vec<raktar_view.ViewIntent> {
     side.menu = .None
-    let .Some(machine) = active_machine(source, key) else { return [] }
-    let .Some(title) = title_of(side, key) else { return [] }
+    let .Some((machine, title)) = active_thread(source, key) else { return [] }
     match raktar_view.delete_thread(key, title, machine, confirm) {
         .Confirm { .. } => {
             let dialog = root.child("confirm")
             side.confirmation.valid = true
-            side.confirmation.detail = "This will clear the conversation history of “$title”."
+            set_warning(mut side, title)
             let initial = side.confirmation.initial_focus(dialog)
             if side.modals.open(mut cmds, dialog, open_id(root, key), initial) {
                 side.deleting = .Some(key.clone())
@@ -99,8 +105,12 @@ priv fn request_delete<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.I
 }
 
 priv fn confirm_action<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
-    move event: raktar_ui_base.DialogEvent) -> Vec<raktar_view.ViewIntent> {
+    revision: u64, move event: raktar_ui_base.DialogEvent) -> Vec<raktar_view.ViewIntent> {
     let .Some(key) = side.deleting.clone() else { return [] }
+    if event is .Accept && active_thread(source, key) is .Some((_, title)) {
+        set_warning(mut side, title)
+    }
+    if revision != side.dialog_revision { return [] }
     let dialog = root.child("confirm")
     let outcome = side.confirmation.handle(mut cmds, dialog, move event)
     if outcome is .Pending || !side.modals.close(mut cmds, dialog, side.pending) { return [] }
@@ -114,6 +124,14 @@ priv fn show_menu(mut side: Sidebar, source: SidebarSource, root: ui.Id,
     key: raktar_view.ThreadKey, point: Option<(f32, f32)>) {
     let .Some(machine) = active_machine(source, key) else { return }
     if point is .None && side.focused != open_id(root, key) { return }
+    // A host secondary press can bypass native keyboard focus.
+    if point is .Some(_) {
+        for i in 0..side.threads.len() {
+            if side.threads[i].key != key { continue }
+            side.anchor = RowFocus { key: thread_key(key), index: side.drafts.len() + i }
+            break
+        }
+    }
     let (x, y) = point ?? (side.anchor.rect.x, side.anchor.rect.bottom())
     side.menu = .Some(RowMenu { key: key.clone(), x, y, enabled: machine.can_operate() })
     if machine.can_operate() { side.pending = menu_target(root, "rename") }
@@ -127,12 +145,8 @@ priv fn menu_allows(menu: RowMenu, event: SidebarEvent) -> bool {
     }
 }
 
-pub fn Sidebar.handle<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
-    move action: SidebarEvent) -> Vec<raktar_view.ViewIntent> {
-    if side.deleting is .Some(_) && !(action is .Dialog(_)) { return [] }
-    if side.menu is .Some(menu) && !menu_allows(menu, action) { return [] }
-    if side.menu is .None && (action is .Delete(_) || action is .Focus(_)) { return [] }
-    if !side.available && !(action is .Dialog(_)) { return [] }
+priv fn route_action<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
+    move action: SidebarEvent, send: fn(SidebarEvent) -> Msg) -> Vec<raktar_view.ViewIntent> {
     match move action {
         .Toggle(width) => return toggle_frame(mut side, root, width),
         .Dismiss => {
@@ -145,6 +159,8 @@ pub fn Sidebar.handle<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id
             let intent = open_row(side, source, key)
             return navigate(mut side, intent)
         },
+        .DrawerClick(key) => schedule_open(mut side, mut cmds, key, send),
+        .OpenAfter(ticket) => return finish_open(mut side, source, ticket),
         .Discard(key) => return discard_text(mut side, source, key),
         .Undo => return restore_text(mut side, source),
         .Notice(ev) => {
@@ -165,7 +181,7 @@ pub fn Sidebar.handle<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id
             let confirm = side.confirm_delete
             return request_delete(mut side, source, root, mut cmds, key, confirm)
         },
-        .Dialog(ev) => return confirm_action(mut side, source, root, mut cmds, move ev),
+        .Dialog { revision, event } => return confirm_action(mut side, source, root, mut cmds, revision, move event),
     }
     []
 }

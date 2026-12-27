@@ -65,6 +65,7 @@ test "opening a thread draft or settings closes the overlay and emits one intent
     for control in [thread_button(key_at()), draft_item("note").child("open"), settings(), header()] {
         toggle_sidebar(mut scene, mut app)
         click(mut scene, mut app, control)
+        if control == thread_button(key_at()) { send(mut scene, mut app, .Tick { now_ns: CLICK_SETTLED }) }
         assert scene.rect_of(panel()) is .None
     }
     assert app.intents.len() == 4

@@ -64,23 +64,30 @@ priv fn visible_drafts(source: SidebarSource, projects: Vec<raktar_view.ProjectE
 priv fn opening_text(previous: Option<raktar_view.DraftSnapshot>, route: raktar_view.Route,
     drafts: Vec<raktar_view.Draft>) -> Option<raktar_view.DraftSnapshot> {
     let .Draft(id) = route else { return .None }
+    if previous is .Some(old) && old.draft_id == id { return .Some(old.clone()) }
     for draft in drafts {
         if draft.draft_id != id { continue }
-        if previous is .Some(old) && old.draft_id == id { return .Some(old.clone()) }
         return .Some(raktar_view.DraftSnapshot { draft_id: id.clone(), text: draft.text.clone() })
     }
     .None
 }
 
-priv fn active_machine(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<raktar_view.Environment> {
+priv fn active_thread(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<(raktar_view.Environment, str)> {
     for catalog in source.catalogs {
         let machine = catalog.environment
         if machine.environment_id != key.environment_id || machine.connection is .Off { continue }
         for row in catalog.threads {
-            if row.record.thread_id == key.thread_id && row.active() { return .Some(machine.clone()) }
+            if row.record.thread_id == key.thread_id && row.active() {
+                return .Some((machine.clone(), row.record.title.clone()))
+            }
         }
     }
     .None
+}
+
+priv fn active_machine(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<raktar_view.Environment> {
+    let (machine, _) = active_thread(source, key)?
+    .Some(move machine)
 }
 
 priv fn may_edit(source: SidebarSource, key: raktar_view.ThreadKey) -> bool {

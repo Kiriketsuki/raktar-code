@@ -1,0 +1,46 @@
+namespace raktar_ui_sidebar
+
+// pkg/ui counts a second press through 400 milliseconds. Keep the drawer over the main view until then.
+priv const SINGLE_CLICK_DELAY_MS: i64 = 401
+
+priv fn schedule_open<Msg>(mut side: Sidebar, mut cmds: ui.Cmds<Msg>, key: raktar_view.ThreadKey,
+    send: fn(SidebarEvent) -> Msg) {
+    if !side.frame.overlay_open { return }
+    side.click = .Some(key.clone())
+    side.click_ticket = side.click_ticket.wrapping_add(1)
+    cmds.after(std.time.millis(SINGLE_CLICK_DELAY_MS), send(.OpenAfter(side.click_ticket)))
+}
+
+priv fn finish_open(mut side: Sidebar, source: SidebarSource, ticket: u64) -> Vec<raktar_view.ViewIntent> {
+    if side.click_ticket != ticket || !side.frame.overlay_open { return [] }
+    let .Some(key) = side.click.clone() else { return [] }
+    side.click = .None
+    if source.history.current() != side.route { return [] }
+    let intent = open_row(side, source, .Thread(move key))
+    navigate(mut side, intent)
+}
+
+priv fn leaves_editor(action: SidebarEvent) -> bool {
+    match action {
+        .Toggle(_) | .Dismiss | .NewThread | .Settings | .Open(_) | .DrawerClick(_) | .Menu { .. } | .Rename(_) => true,
+        _ => false,
+    }
+}
+
+pub fn Sidebar.handle<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id, mut cmds: ui.Cmds<Msg>,
+    move action: SidebarEvent, send: fn(SidebarEvent) -> Msg) -> Vec<raktar_view.ViewIntent> {
+    if side.deleting is .Some(_) && !(action is .Dialog { .. }) { return [] }
+    if side.menu is .Some(menu) && !menu_allows(menu, action) { return [] }
+    if side.menu is .None && (action is .Delete(_) || action is .Focus(_)) { return [] }
+    if !side.available && !(action is .Dialog { .. } | .Edit { event: .Blur, .. }) { return [] }
+    if !(action is .OpenAfter(_)) { side.click = .None }
+    // Some window shortcuts and host menu events precede the native blur.
+    let intents: Vec<raktar_view.ViewIntent> = []
+    if leaves_editor(action) && side.rename is .Some(field) {
+        let key = field.key.clone()
+        intents = edit_title(mut side, source, root, key, .Blur)
+    }
+    let next = route_action(mut side, source, root, mut cmds, move action, send)
+    for intent in move next { intents.push(move intent) }
+    intents
+}

@@ -12,6 +12,7 @@ priv struct Trace {
     closed: Vec<str> = [],
     warnings: Vec<Warning> = [],
     started: bool = false,
+    recovery: Option<raktar_store.Recovery> = .None,
     answers: Vec<(u64, Result<Response, EngineError>)> = [],
 }
 
@@ -20,6 +21,7 @@ impl Observer for Trace {
 
     fn ready(mut t: Self, info: Ready) {
         assert !t.generations.is_empty() && info.settings.foreign_keys == 1
+        t.recovery = .Some(info.recovery)
         t.started = true
     }
 

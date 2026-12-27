@@ -18,6 +18,7 @@ priv linear struct Worker {
 
 priv linear struct Database {
     port: Attachment,
+    uncertain: bool = false,
     thread: Option<std.sys.Thread<Result<(), raktar_store.StoreError>>> = .None,
 }
 
@@ -96,7 +97,7 @@ priv fn start_database(config: Startup) -> Database
 }
 
 priv fn close_database(move db: Database) fails { EngineError } {
-    let Database { port, thread } = move db
+    let Database { port, thread, .. } = move db
     port.release()
     if move thread is .Some(task) {
         if task.join() is .Err(error) { fail EngineError.Store(error.clone()) }
@@ -114,9 +115,22 @@ priv fn await_open<O: ?Discard + Observer>(db: Database, mut observer: O) -> Rea
     }
 }
 
+priv fn require_ready(db: Database) fails { EngineError } {
+    if db.uncertain { fail .WorkerUnavailable }
+}
+
+priv fn submit_request(db: Database, move request: raktar_store.Request) fails { EngineError } {
+    require_ready(db)?
+    if db.port.requests.send(move request).is_err() { fail .WorkerUnavailable }
+}
+
 priv fn exchange(db: Database, move request: raktar_store.Request)
     -> raktar_store.Reply fails { EngineError } {
-    if db.port.requests.send(move request).is_err() { fail .WorkerUnavailable }
+    submit_request(db, move request)?
+    receive_answer(db)?
+}
+
+priv fn receive_answer(db: Database) -> raktar_store.Reply fails { EngineError } {
     let .Ok(.Answer(reply)) = try db.port.notices.recv() else { fail EngineError.WorkerUnavailable }
     match move reply {
         .Ok(value) => value,

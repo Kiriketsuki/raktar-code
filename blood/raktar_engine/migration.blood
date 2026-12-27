@@ -155,7 +155,7 @@ priv fn migrate_history(
     migrate_events(engine.root, mut rows, mut batch, mut history)?
     let .Commands(commands) = exchange(engine.db, .SettingsReplies)? else { fail EngineError.InvalidRecord }
     for record in commands {
-        if record.command_name != "save_provider_config" && record.command_name != "provider-config-save" { continue }
+        if canonical_name(record.command_name) != "save_provider_config" { continue }
         history.found = true
         let .Some(text) = record.stored_reply else { continue }
         if migrate_reply(text, mut history) is .Some(replacement) {

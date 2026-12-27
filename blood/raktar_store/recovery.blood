@@ -33,7 +33,7 @@ priv struct Unreadable {
 
 priv const PENDING_BATCH: str = """
     SELECT * FROM follow_up_actions
-    WHERE is_repeatable=1 AND status IN ('pending','running') AND enqueue_seq>?
+    WHERE status IN ('pending','running') AND enqueue_seq>?
     ORDER BY enqueue_seq LIMIT ?
     """
 
@@ -56,18 +56,20 @@ priv fn inspect_actions<S: ?Discard + Session>(session: S) -> Vec<Unreadable> ne
 
 priv const FAIL_UNREADABLE: str = """
     UPDATE follow_up_actions SET status='failed',owner=NULL,updated_at=?,completed_at=?,last_error=?
-    WHERE action_id=? AND status='pending' AND is_repeatable=1
+    WHERE action_id=? AND status IN ('pending','running')
     """
 
 priv fn recover_checked(now_ms: i64, issues: Vec<Unreadable>) -> Recovery needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
         provide { sql.InTx(tx.id()) } {
-            let counts = reset_actions(now_ms)?
+            let unreadable = 0i64
             for issue in issues {
-                counts.unreadable += sql.exec(FAIL_UNREADABLE, [
+                unreadable += sql.exec(FAIL_UNREADABLE, [
                     sql.int(now_ms), sql.int(now_ms), sql.text(issue.error), sql.text(issue.id),
                 ])?
             }
+            let counts = reset_actions(now_ms)?
+            counts.unreadable = unreadable
             counts
         }
     }?

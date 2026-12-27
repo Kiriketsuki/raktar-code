@@ -155,3 +155,70 @@ test "a failed save restores earlier bytes and removes uncommitted additions" {
         assert log.generations.len() == 2 && writer.record("failed")?.is_none()
     }
 }
+
+test "an unreadable keyboard event never rejects the server settings after a reset" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        seed(dir.path(), [
+            stored("keyboard", "settings.keyboard_bindings", "bad keyboard"),
+            stored("server", "settings.server", "bad server"),
+        ])?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 2), mut log)?
+            defer writer.close(mut log)?
+            assert writer.state.rejected
+            let _ = writer.command(command("reset", .ResetServerSettings), facts(3), mut log)?
+            let name = command("name", .SaveServerSettings(.Some("Visible")))
+            let _ = writer.command(name, facts(4), mut log)?
+        }
+        let log = Trace {}
+        let next = open(boot(dir.path(), 5), mut log)?
+        defer next.close(mut log)?
+        assert !next.state.rejected && next.state.settings.display_name == "Visible"
+        assert next.current.lookup("settings_file_problem", "server").is_none()
+    }
+}
+
+test "malformed keyboard rules alone leave server and provider settings usable" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        seed(dir.path(), [
+            stored("keys", "settings.keyboard_bindings", "unreadable"),
+            stored("reset", "settings.keyboard_reset", "unreadable"),
+        ])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 2), mut log)?
+        defer writer.close(mut log)?
+        assert !writer.state.rejected
+        let _ = writer.command(config("save", [variable("KEY", "present")]), facts(3), mut log)?
+        assert writer.read_provider("local")?[0].value == "present"
+    }
+}
+
+test "the last keyboard rules survive a server reset and supersede corrupt older rules" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let rule = raktar_messages.KeyboardBindingRule { action: "new_thread", chord: "F1" }
+        let latest = raktar_messages.SavedBindings { rules: [rule] }
+        seed(dir.path(), [
+            stored("old", "settings.keyboard_bindings", "broken"),
+            stored("latest", "settings.keyboard_bindings", std.json.encode(latest)),
+            stored("bad", "settings.server", "broken"),
+        ])?
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 2), mut log)?
+            defer writer.close(mut log)?
+            assert writer.state.rejected && writer.state.bindings == latest.rules
+            let _ = writer.command(command("reset", .ResetServerSettings), facts(3), mut log)?
+        }
+        let log = Trace {}
+        let restored = open(boot(dir.path(), 4), mut log)?
+        defer restored.close(mut log)?
+        assert !restored.state.rejected && restored.state.bindings == latest.rules
+    }
+}

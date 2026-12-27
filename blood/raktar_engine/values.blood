@@ -27,6 +27,7 @@ priv fn sweep<O: ?Discard + Observer>(engine: Engine, mut observer: O)
 /// Only executable lookup and worker launch can use the returned values.
 pub fn Engine.read_provider(mut engine: Engine, provider: str) -> Vec<raktar_values.ProviderValue>
     needs { raktar_values.Storage } fails { EngineError } {
+    require_ready(engine.db)?
     if engine.state.rejected { fail .RejectedSettings }
     let keys = active_keys(engine.state)?
     try { raktar_values.read_provider(engine.root, provider, keys)? } catch { e => fail EngineError.Values(e) }
@@ -105,7 +106,9 @@ priv fn save_provider<O: ?Discard + Observer>(
     let result = try write_settings(mut engine, cmd, input, facts_, plan.active_keys())
     match move result {
         .Err(error) => {
-            try { raktar_values.rollback_save(move plan)? } catch { e => fail EngineError.Values(e) }
+            if !engine.db.uncertain {
+                try { raktar_values.rollback_save(move plan)? } catch { e => fail EngineError.Values(e) }
+            }
             fail error
         },
         .Ok((decision, saved)) => {

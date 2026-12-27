@@ -12,6 +12,7 @@ priv struct ProviderIdentity {
 
 priv struct SettingsIndex {
     reset: i64 = 0,
+    keyboard: i64 = 0,
     server: i64 = 0,
     providers: Map<str, i64> = Map.new<str, i64>(),
 }
@@ -26,6 +27,7 @@ priv fn index_settings(rows: Vec<raktar_store.Event>) -> SettingsIndex {
     for row in rows {
         match row.event_type {
             "settings.reset" => last.reset = row.seq,
+            "settings.keyboard_bindings" | "settings.keyboard_reset" => last.keyboard = row.seq,
             "settings.server" => last.server = row.seq,
             "settings.provider_config" => if provider_id(row.payload) is .Some(id) { last.providers.insert(id.clone(), row.seq) },
             _ => (),
@@ -36,7 +38,7 @@ priv fn index_settings(rows: Vec<raktar_store.Event>) -> SettingsIndex {
 
 priv fn current_setting(row: raktar_store.Event, last: SettingsIndex) -> bool {
     match row.event_type {
-        "settings.keyboard_bindings" | "settings.keyboard_reset" => true,
+        "settings.keyboard_bindings" | "settings.keyboard_reset" => row.seq == last.keyboard,
         "settings.reset" => row.seq == last.reset,
         "settings.server" => row.seq > last.reset && row.seq == last.server,
         "settings.provider_config" => {
@@ -64,14 +66,17 @@ priv fn replay(rows: Vec<raktar_store.Event>) -> raktar_core.CoreState fails { E
         previous = row.seq
         let setting = raktar_messages.is_setting_event(row.event_type)
         if setting && !current_setting(row, last) { continue }
+        // The keyboard file has its own lifetime and cannot reject server settings.
+        let keyboard = row.seq == last.keyboard
         match try decode_event(row) {
             .Ok(event) => {
+                if event.payload.is_unknown() && keyboard { continue }
                 if event.payload.is_unknown() { fail .InvalidRecord }
                 events.push(event)
             },
             .Err(error) => {
                 if !setting { fail error }
-                unreadable.push(bad_key(row))
+                if !keyboard { unreadable.push(bad_key(row)) }
             },
         }
     }

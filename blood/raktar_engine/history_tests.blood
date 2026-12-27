@@ -149,3 +149,51 @@ test "migration removes a stale sensitive projection from free pages even if his
         assert !holds_bytes(dir.path(), "stale-record")?
     }
 }
+
+test "a legacy provider save repeats after migration without replacing the migrated file" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        old_database(dir.path(), [old_config("historic", "original")])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 4), mut log)?
+        defer writer.close(mut log)?
+        let repeat_ = writer.command(config("historic", [variable("KEY", "other")]), facts(5), mut log)?
+        assert repeat_.repeated && repeat_.reply is .Some(.ProviderConfig(_))
+        assert repeat_.outcome_sequence == 1 && log.events.is_empty() && log.generations.len() == 1
+        assert writer.read_provider("local")?[0].value == "original"
+        let wrong = command("historic", .SaveServerSettings(.Some("Name")))
+        assert (try writer.command(wrong, facts(6), mut log)) is .Err(.Decision(e)) && e.error.details.reason == .CommandConflict
+    }
+}
+
+test "legacy server settings command names replay only their matching accepted replies" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let old = raktar_messages.ServerSettings { display_name: "Original" }
+        let stored_ = raktar_messages.CommandReply.ServerSettings(old)
+        for name in ["server-settings-save", "server-settings-reset"] {
+            let batch = raktar_store.Commit {
+                command: raktar_store.Command {
+                    command_id: name.clone(), command_name: name.clone(), accepted_at: 2,
+                    target_kind: "environment", target: "home",
+                },
+                stored_reply: .Some(std.json.encode(stored_)),
+            }
+            let _ = commit(mut writer, move batch)?
+            let save = command(name, .SaveServerSettings(.Some("Later")))
+            let reset = command(name, .ResetServerSettings)
+            let match_ = if name == "server-settings-save" { save.clone() } else { reset.clone() }
+            let other = if name == "server-settings-save" { reset } else { save }
+            let answer = writer.command(match_, facts(3), mut log)?
+            assert answer.repeated && answer.reply == .Some(stored_.clone())
+            assert (try writer.command(other, facts(4), mut log)) is .Err(.Decision(error)) &&
+                error.error.details.reason == .CommandConflict
+        }
+        assert log.generations.len() == 1 && log.events.is_empty()
+    }
+}

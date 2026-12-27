@@ -87,16 +87,45 @@ pub fn Engine.resolve(mut engine: Engine, action_id: str, worker: str, result: R
     finish_action(engine.db, move request)?
 }
 
-priv fn queue(db: Database, thread: str, now_ms: i64)
+priv fn checked_action(db: Database, row: raktar_store.Action, now_ms: i64)
+    -> Option<raktar_messages.FollowUpAction> fails { EngineError } {
+    if (try decode_action(row)) is .Ok(action) { return .Some(action) }
+    finish_action(db, .Unreadable {
+        id: row.action_id.clone(), owner: row.owner.clone(), error: UNREADABLE_ACTION, now_ms,
+    })?
+    .None
+}
+
+// The runtime checks only the kind and body. Check the row keys before folding cancellations.
+priv fn validate_attached_actions(db: Database, now_ms: i64) -> i64 fails { EngineError } {
+    let count = 0i64
+    for row in pending(db, .None)? {
+        if checked_action(db, row, now_ms)?.is_none() { count += 1 }
+    }
+    count
+}
+
+priv fn current_start(state: raktar_core.CoreState, start: raktar_messages.StartTurn) -> bool {
+    for slot in state.runs {
+        if slot.record.run_id != start.run_id { continue }
+        return slot.record.status == .Starting && slot.record.current_attempt == .Some(start.attempt_id.clone()) &&
+            slot.attempt is .Some(attempt) && attempt.attempt_id == start.attempt_id && attempt.status == .Pending
+    }
+    false
+}
+
+priv fn queue(engine: Engine, thread: str, now_ms: i64)
     -> Vec<raktar_messages.FollowUpAction> fails { EngineError } {
     let actions: Vec<raktar_messages.FollowUpAction> = []
-    for row in pending(db, .Some(thread.clone()))? {
-        match try decode_action(row) {
-            .Ok(action) => actions.push(action),
-            .Err(_) => finish_action(db, .Unreadable {
-                id: row.action_id.clone(), owner: row.owner.clone(), error: UNREADABLE_ACTION, now_ms,
-            })?,
+    for row in pending(engine.db, .Some(thread.clone()))? {
+        let .Some(action) = checked_action(engine.db, row, now_ms)? else { continue }
+        if action.request is .StartTurn(start) && !current_start(engine.state, start) {
+            finish_action(engine.db, .Cancel {
+                id: row.action_id.clone(), owner: row.owner.clone(), reason: SUPERSEDED_ACTION, now_ms,
+            })?
+            continue
         }
+        actions.push(action)
     }
     actions
 }
@@ -104,7 +133,7 @@ priv fn queue(db: Database, thread: str, now_ms: i64)
 pub fn Engine.claim(mut engine: Engine, thread: str, owner: str, input: raktar_core.DecisionFacts)
     -> Option<raktar_messages.FollowUpAction> fails { EngineError } {
     if raktar_messages.trim_text(owner).is_empty() { fail .InvalidRequest }
-    let jobs = queue(engine.db, thread, input.now)?
+    let jobs = queue(engine, thread, input.now)?
     for i in 0..jobs.len() {
         if !raktar_core.action_eligible(jobs, i, input.now) { continue }
         let request = jobs[i].request.clone()

@@ -47,7 +47,7 @@ test "project thread and environment repeats survive reopen and old snapshots st
     }
 }
 
-test "a stored refusal repeats even after a repair and a changed target or name conflicts" {
+test "a stored refusal repeats on the same target after a repair or a change of name" {
     provide { TestHost } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
@@ -64,7 +64,9 @@ test "a stored refusal repeats even after a repair and a changed target or name 
         defer next.close(mut after)?
         assert (try next.command(thread(), facts(5), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
         let wrong = command("create-t", .RetireThread("t"))
-        assert (try next.command(wrong, facts(6), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .CommandConflict
+        assert (try next.command(wrong, facts(6), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+        let changed = command("create-t", .RetireThread("other"))
+        assert (try next.command(changed, facts(6), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .CommandConflict
         let other = project("other")
         other.command_id = "project-p"
         assert (try next.command(other, facts(7), mut after)) is .Err(.Decision(d)) && d.error.tag is .Conflict

@@ -3,6 +3,12 @@ namespace raktar_store
 priv const ID_UNITS: u64 = 256
 priv const BMP_MAX: u32 = 0xffff
 priv const BYTE_ORDER_MARK: u32 = 0xfeff
+priv const NEXT_LINE: u32 = 0x0085
+
+// Keep command and repeat IDs consistent with the message codec.
+priv fn is_trim_space(c: std.text.Char) -> bool {
+    c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+}
 
 // Offsets are UTF-8 byte positions. The protocol counts UTF-16 units after trimming both ends.
 priv fn checked_id(raw: str) -> str fails { StoreError } {
@@ -13,7 +19,7 @@ priv fn checked_id(raw: str) -> str fails { StoreError } {
     let kept = 0u64
     while at < raw.len() {
         let ch = std.text.decode_char(raw, at)
-        let space = std.text.is_whitespace(ch.c) || ch.c == BYTE_ORDER_MARK
+        let space = is_trim_space(ch.c)
         if !space && start == raw.len() { start = at }
         if at >= start { units += if ch.c > BMP_MAX { 2 } else { 1 } }
         at += ch.len
@@ -29,7 +35,7 @@ priv fn checked_id(raw: str) -> str fails { StoreError } {
 
 priv fn blank(value: str) -> bool {
     for c in value.chars() {
-        if !std.text.is_whitespace(c) && c != BYTE_ORDER_MARK { return false }
+        if !is_trim_space(c) { return false }
     }
     true
 }

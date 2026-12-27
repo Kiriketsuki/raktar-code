@@ -64,6 +64,8 @@ pub linear struct Engine {
     priv current: raktar_store.Snapshot,
     priv state: raktar_core.CoreState,
     priv access: raktar_sessions.AccessState,
+    priv groups: Vec<CallGroup> = [],
+    priv last_ticket: u64 = 0,
 }
 
 pub fn Engine.snapshot(engine: Engine) -> raktar_store.Snapshot {
@@ -128,7 +130,12 @@ priv fn bootstrap<O: ?Discard + Observer>(move db: Database, mut observer: O)
         fail .InvalidRequest
     }
     let (engine, ready) = connect(config, move db, mut observer)?
-    let change = try { startup(mut engine, config, mut observer)? } catch {
+    let change = try {
+        if engine.db.thread.is_none() {
+            ready.recovery.unreadable += validate_attached_actions(engine.db, config.now_ms)?
+        }
+        startup(mut engine, config, mut observer)?
+    } catch {
         error => {
             release_engine(move engine)?
             fail error
@@ -143,5 +150,5 @@ priv fn bootstrap<O: ?Discard + Observer>(move db: Database, mut observer: O)
 pub fn Engine.close<O: ?Discard + Observer>(move engine: Engine, mut observer: O)
     needs { raktar_values.Storage } fails { EngineError } {
     defer release_engine(move engine)?
-    sweep(engine, mut observer)?
+    if !engine.db.uncertain { sweep(engine, mut observer)? }
 }

@@ -101,6 +101,7 @@ priv fn record_access(
 pub fn Engine.apply_access<O: ?Discard + Observer>(
     mut engine: Engine, id: str, now_ms: i64, move request: AccessRequest, mut observer: O,
 ) -> AccessReply fails { EngineError } {
+    require_ready(engine.db)?
     let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
     let state = raktar_sessions.prune(engine.access.clone(), sec)
     let passes = state.passes.len()
@@ -123,12 +124,14 @@ pub fn Engine.apply_access<O: ?Discard + Observer>(
 
 pub fn Engine.access_snapshot(mut engine: Engine, id: str, now_ms: i64)
     -> raktar_sessions.AccessSnapshot fails { EngineError } {
+    require_ready(engine.db)?
     let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
     try { raktar_sessions.access_snapshot(engine.access, sec, id)? } catch { e => fail EngineError.Access(raktar_sessions.encode_error(e)) }
 }
 
 pub fn Engine.subscribe_access(mut engine: Engine, id: str, now_ms: i64)
     -> (raktar_sessions.AccessSnapshot, raktar_sessions.AccessSubscription) fails { EngineError } {
+    require_ready(engine.db)?
     let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
     try { raktar_sessions.subscribe_access(engine.access, sec, id)? } catch { e => fail EngineError.Access(raktar_sessions.encode_error(e)) }
 }

@@ -32,6 +32,15 @@ priv fn command_name(body: raktar_messages.CommandBody) -> str {
     }
 }
 
+priv fn canonical_name(name: str) -> str {
+    match name {
+        "provider-config-save" => "save_provider_config",
+        "server-settings-save" => "save_server_settings",
+        "server-settings-reset" => "reset_server_settings",
+        _ => name.clone(),
+    }
+}
+
 priv fn target(
     body: raktar_messages.CommandBody, generated: str, environment: str,
 ) -> (str, str) fails { EngineError } {
@@ -61,7 +70,7 @@ priv fn target_kind(name: str) -> raktar_messages.TargetKind fails { EngineError
 priv fn domain_record(saved: raktar_store.CommandRecord) -> raktar_messages.CommandRecord fails { EngineError } {
     if saved.outcome_sequence < 0 { fail .InvalidRecord }
     let record = raktar_messages.CommandRecord {
-        command_id: saved.command_id.clone(), command_name: saved.command_name.clone(),
+        command_id: saved.command_id.clone(), command_name: canonical_name(saved.command_name),
         target_kind: target_kind(saved.target_kind)?, target: saved.target.clone(),
         accepted_at: saved.accepted_at, outcome_sequence: saved.outcome_sequence.to_u64(),
         status: if saved.status == "accepted" { .Accepted } else { .Rejected },
@@ -88,7 +97,8 @@ priv fn conflict() -> EngineError {
 
 priv fn repeat(mut engine: Engine, cmd: raktar_store.Command, saved: raktar_store.CommandRecord)
     -> Outcome fails { EngineError } {
-    if saved.command_name != cmd.command_name || saved.target_kind != cmd.target_kind || saved.target != cmd.target {
+    if saved.target_kind != cmd.target_kind || saved.target != cmd.target ||
+        (saved.status == "accepted" && canonical_name(saved.command_name) != cmd.command_name) {
         fail conflict()
     }
     let record = domain_record(saved)?

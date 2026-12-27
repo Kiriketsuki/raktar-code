@@ -68,7 +68,8 @@ priv fn record_once(id: str, input: Commit, rejection: Option<str>)
     let existing = sql.query_opt<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
     if move existing is .Some(record) {
         let c = input.command
-        if record.target != c.target || record.target_kind != c.target_kind || record.command_name != c.command_name {
+        if record.target != c.target || record.target_kind != c.target_kind ||
+            (record.status == "accepted" && record.command_name != c.command_name) {
             fail Refusal { reason: .Conflict }
         }
         return outcome(move record, true, 0)?

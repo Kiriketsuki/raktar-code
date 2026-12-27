@@ -18,6 +18,7 @@ priv fn check_command(session: raktar_sessions.Session, body: raktar_messages.Co
 pub fn Engine.session_command<O: ?Discard + Observer>(
     mut engine: Engine, id: str, input: raktar_messages.Command, supplied: raktar_core.DecisionFacts, mut observer: O,
 ) -> Outcome needs { raktar_values.Storage } fails { EngineError } {
+    require_ready(engine.db)?
     let seconds = std.i64.div_floor(supplied.now, MS_PER_SECOND)
     for session in engine.access.sessions {
         if session.access_session_id != id { continue }

@@ -70,9 +70,18 @@ priv fn checked_digest(bytes: Vec<u8>, mut seen: Set<str>) -> [u8; 32] fails { I
     digest
 }
 
+priv fn valid_scopes(scopes: [raktar_wire.Scope]) -> bool {
+    let seen: Vec<raktar_wire.Scope> = []
+    for scope in scopes {
+        if seen.contains(scope) { return false }
+        seen.push(scope)
+    }
+    !seen.is_empty()
+}
+
 priv fn restore_session(move saved: StoredSession) -> Session fails { InvalidAccess } {
     let row = saved.record
-    if row.access_session_id.is_empty() || row.scopes.is_empty() || row.expires_at <= row.issued_at {
+    if row.access_session_id.is_empty() || !valid_scopes(row.scopes) || row.expires_at <= row.issued_at {
         fail InvalidAccess {}
     }
     if saved.jkt is .Some(key) && key.is_empty() { fail InvalidAccess {} }
@@ -105,9 +114,11 @@ priv fn restore_credentials(mut state: AccessState, saved: StoredAccess) fails {
     let ids = Set.new<str>()
     for item in saved.invitations {
         let row = item.record
-        if row.invitation_id.is_empty() || row.scopes.is_empty() || !ids.insert(row.invitation_id.clone()) {
+        if row.invitation_id.is_empty() || !valid_scopes(row.scopes) || !ids.insert(row.invitation_id.clone()) {
             fail InvalidAccess {}
         }
+        let .Ok(end) = try deadline(row.created_at, INVITATION_SECONDS) else { fail InvalidAccess {} }
+        if end != row.expires_at { fail InvalidAccess {} }
         state.invitations.push(Invitation {
             digest: checked_digest(item.digest, mut seen)?, record: row.clone(), status: item.status,
         })
@@ -119,9 +130,15 @@ pub fn decode_access(text: str, now_seconds: i64) -> AccessState fails { Invalid
     if saved.version != ACCESS_VERSION || saved.revision == 0 { fail InvalidAccess {} }
     let state = AccessState { revision: saved.revision }
     let ids = Set.new<str>()
+    let local_active = false
     for row in saved.sessions {
         if !ids.insert(row.record.access_session_id.clone()) { fail InvalidAccess {} }
-        state.sessions.push(restore_session(row.clone())?)
+        let session = restore_session(row.clone())?
+        if session.jkt.is_none() && session.status_at(now_seconds) is .Active {
+            if local_active { fail InvalidAccess {} }
+            local_active = true
+        }
+        state.sessions.push(session)
     }
     restore_credentials(mut state, saved)?
     restart(move state, now_seconds)

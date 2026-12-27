@@ -33,7 +33,9 @@ Use `provider_directory` to protect the private files from client reads.
 ## Submit work
 
 Create a bounded queue with `Inbox.new`.
-Give each producer a sender and each submission a ticket.
+Give each producer a `Sender` from `Inbox.sender` and each submission a ticket.
+Use `send` to wait for space or `try_send` to recover the submission when the queue is full.
+The queue counts requests that the writer holds while checking concurrent access changes.
 Use `decision_facts` and `provider_facts` to supply the inputs.
 Run `Engine.serve` or call `Engine.step` once per submission.
 Implement `Observer` and `Responses` with short callbacks that queue the results for delivery.
@@ -41,9 +43,12 @@ Implement `Observer` and `Responses` with short callbacks that queue the results
 - Use `Command` with the authenticated session ID. The writer checks the active session and scopes again.
 - Keep `Engine.command` for trusted internal work. Use `Engine.session_command` for direct client calls.
 - Use `Admit` and `CommitCall` for a caller. Supply the credential record ID only.
+  Give each admission its assigned IDs. Submit each admission once, even if the caller disconnects.
+  Concurrent calls with one credential, operation and repeat ID share the first admitted result.
+  Only a later call can add the first message.
 - Send provider facts through `Observe`. Use `Claim` to dispatch work and `Resolve` with the same owner to report its outcome.
 - Use `Access` for session changes and proof checks. Generate credentials outside the writer.
-- Submit remote starts with `Ordered`. The writer checks for a concurrent authorized revoke in the next queue entry.
+- Submit remote starts with `Ordered`. The writer checks the entire queue for an authorized request to revoke other sessions.
 - Use `AccessSnapshot` or `SubscribeAccess` to read access state in order.
 - Call `read_provider` between steps only for executable lookup and worker launch. Keep its result private.
 
@@ -58,6 +63,9 @@ Log one line for each committed settings reset and each warning.
 Keep credentials, private values and raw requests out of logs.
 
 Stop the server on a fatal store failure or loss of the writer.
+A store refusal restores the previous private values.
+If the bridge loses a commit reply or its snapshot, close the writer and reopen the store.
+The next startup replays the committed state before removing unused values.
 Close the inbox to drain accepted work.
 Release the senders and inbox, then call `Engine.close`.
-It removes unused values unless the engine rejects the settings file.
+It removes unused values only when the settings file is valid and the last commit has a known outcome.

@@ -64,10 +64,10 @@ pub fn Engine.observe<O: ?Discard + Observer>(
     let input = command_facts(engine, facts_, cmd)?
     if item is .Activity(row) { read_item(engine.current, row.item_id, mut input)? }
     let decision = try { decide_observation(engine.state, item, input)? } catch { e => fail refuse(engine.db, cmd, e) }
-    // A terminal observation can arrive before the worker reports the action outcome.
+    // A provider can report a turn before the worker reports its start result.
     match item {
         .StartFailed(_, attempt, _) | .WorkerFailed(_, attempt) => decision.cancellations.push(.StartAttempt(attempt.clone())),
-        .TurnEnded(_, turn) => decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
+        .TurnStarted(_, turn) | .TurnEnded(_, turn) => decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
         _ => (),
     }
     let batch = prepare_batch(engine, cmd, decision)?

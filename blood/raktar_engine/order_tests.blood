@@ -56,3 +56,111 @@ test "a caller without access cannot stop a concurrent remote start" {
         }
     }
 }
+
+test "an intervening queue entry cannot hide a concurrent revoke from a start in either order" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let invitation = invite(mut writer, manager, mut log)?
+            let join = join_request(invitation.invitation_code)?
+            let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+            let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }
+            let inbox = Inbox.new(5)?
+            defer inbox.release()
+            let port = inbox.sender()
+            defer port.release()
+            assert port.send(if first { start.clone() } else { revoke.clone() }).is_ok()
+            for ticket in 3u64..6 {
+                assert port.send(Submission { ticket, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            }
+            assert port.send(if first { revoke } else { start }).is_ok()
+            inbox.close()
+            writer.serve(mut inbox, mut log)
+            assert log.answers.len() == 5 && writer.access.proofs.len() == 1
+            assert writer.access.invitations[0].status is .Spent
+            assert writer.access.sessions.len() == 1 && log.updates.len() == 3
+            let next = 3u64
+            for (ticket, answer) in log.answers {
+                if ticket == 1 { assert answer is .Err(.Access(text)) && text.contains("revoked-access") }
+                if ticket == 2 { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+                if ticket >= 3 {
+                    assert ticket == next && answer is .Ok(.ExpiredSockets(_))
+                    next += 1
+                }
+            }
+            assert next == 6
+        }
+    }
+}
+
+test "an unauthorized revoke cannot hide another queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let stranger = manager.clone()
+        stranger.session_token = "wrong"
+        let inbox = Inbox.new(4)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        assert port.send(Submission { ticket: 1, request: .Access("join", NOW_MS, join) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("bad", NOW_MS, .RevokeOthers(stranger)) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .ExpiredSockets(NOW_MS) }).is_ok()
+        assert port.send(Submission { ticket: 4, request: .Access("valid", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        inbox.close()
+        writer.serve(mut inbox, mut log)
+        assert writer.access.invitations[0].status is .Spent && writer.access.sessions.len() == 1
+        assert log.answers.len() == 4 && log.updates.len() == 3
+        for (ticket, answer) in log.answers {
+            if ticket == 1 { assert answer is .Err(.Access(error)) && error.contains("revoked-access") }
+            if ticket == 2 { assert answer is .Err(.Access(_)) }
+            if ticket == 4 { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+        }
+    }
+}
+
+test "a pending start still occupies a queue slot when producers refill the channel" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let stranger = manager.clone()
+        stranger.session_token = "wrong"
+        let inbox = Inbox.new(3)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        let other = port.share()
+        defer other.release()
+        assert port.send(Submission { ticket: 1, request: .Access("bad", NOW_MS, .RevokeOthers(stranger)) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("join", NOW_MS, join) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .ExpiredSockets(NOW_MS) }).is_ok()
+        assert writer.step(mut inbox, mut log)
+        assert log.answers.len() == 1 && log.answers[0].1 is .Err(.Access(_))
+        assert other.try_send(Submission { ticket: 4, request: .Access("valid", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        let excess = Submission { ticket: 5, request: .ExpiredSockets(NOW_MS) }
+        assert port.try_send(excess.clone()) is .Err(.Full { item }) && item.ticket == 5
+        other.close()
+        assert port.try_send(excess) is .Err(.Closed { item }) && item.ticket == 5
+        writer.serve(mut inbox, mut log)
+        assert log.answers.len() == 4 && writer.access.sessions.len() == 1
+        assert log.answers[1].1 is .Err(.Access(error)) && error.contains("revoked-access")
+        assert writer.access.invitations[0].status is .Spent
+    }
+}

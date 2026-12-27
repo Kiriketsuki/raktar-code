@@ -134,3 +134,84 @@ test "startup fails unreadable and unknown actions without blocking a later star
         assert writer.claim("t", "worker", facts(3))? is .Some(job) && job.action_id == "send-one:0"
     }
 }
+
+test "unknown process actions fail with a reason before the writer accepts the next command" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let unknown = raktar_store.NewAction {
+            action_id: "unknown", kind: "future_action", request_body: "{}", is_repeatable: false,
+            is_start_run: false, available_at: 1,
+        }
+        seed(dir.path(), [], [unknown])?
+        let log = Trace {}
+        let writer = open(boot(dir.path(), 2), mut log)?
+        defer writer.close(mut log)?
+        let .Some(bad) = writer.action("unknown")? else { fail EngineError.InvalidRecord }
+        assert bad.status == "failed" && bad.last_error == .Some(UNREADABLE_ACTION)
+        setup(mut writer, mut log)?
+        assert writer.claim("t", "worker", facts(3))?.is_some()
+    }
+}
+
+priv fn inspect_attachment(move port: Attachment) -> Result<(), EngineError> needs { raktar_values.Storage } {
+    try {
+        let log = Trace {}
+        let writer = attach(move port, mut log)?
+        defer writer.close(mut log)?
+        assert log.started && log.generations.len() == 1
+        assert log.recovery is .Some(report) && report.unreadable == 1
+        let .Some(bad) = writer.action("mismatch")? else { fail EngineError.InvalidRecord }
+        assert bad.status == "failed" && bad.last_error == .Some(UNREADABLE_ACTION)
+        assert writer.action("send-one:0")? is .Some(good) && good.status == "cancelled"
+    }
+}
+
+priv fn seed_mismatch(db: Database, valid: raktar_store.Action) fails { EngineError } {
+    let initial = take_snapshot(db)?
+    initial.release()
+    assert action_error(valid.kind, valid.request_body).is_none()
+    let batch = raktar_store.Commit {
+        command: raktar_store.Command {
+            command_id: "seed", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 4,
+        },
+        actions: [raktar_store.NewAction {
+            action_id: "mismatch", kind: valid.kind.clone(), request_body: valid.request_body.clone(),
+            available_at: 4, is_repeatable: true, is_start_run: true,
+        }],
+    }
+    assert exchange(db, .Commit(move batch))? is .Outcome(_)
+}
+
+test "an attached writer fails mismatched action metadata before it recovers the interrupted start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        let row = try {
+            defer writer.close(mut log)?
+            setup(mut writer, mut log)?
+            let .Some(valid) = writer.action("send-one:0")? else { fail EngineError.InvalidRecord }
+            valid
+        }
+        let config_ = boot(dir.path(), 5)
+        let db = start_database(config_)?
+        defer close_database(move db)?
+        let info = await_open(db, mut log)?
+        seed_mismatch(db, row?)?
+        let (port, bridge) = store_channel(config_)
+        let job = match std.sys.Thread.spawn(move port, std.sys.Thread.Options {}, inspect_attachment) {
+            .Ok(started) => move started,
+            .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+                arg.release()
+                bridge.release()
+                fail EngineError.WorkerUnavailable
+            },
+        }
+        let result = try drive_attachment(db, info, move bridge)
+        let outcome = job.join()
+        result?
+        outcome?
+    }
+}

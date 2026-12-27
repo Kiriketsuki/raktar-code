@@ -28,3 +28,40 @@ test "an unreadable access record cannot grant a session" {
         assert (try decode_access(damaged, NOW)).is_err()
     }
 }
+
+test "damaged access cannot restore two active desktop sessions" {
+    let local = desktop()?
+    let next = local.state.sessions[0].clone()
+    next.access_session_id = "another"
+    local.state.sessions.push(next)
+    assert (try decode_access(encode_access(local.state), NOW)).is_err()
+    local.state.sessions[0].issued_at = NOW - 100
+    local.state.sessions[0].expires_at = NOW
+    assert (try decode_access(encode_access(local.state), NOW)).is_ok()
+    local.state.sessions[0].expires_at = NOW + 100
+    local.state.sessions[0].status = .Replaced
+    assert (try decode_access(encode_access(local.state), NOW)).is_ok()
+}
+
+test "a persisted invitation cannot grant a scope twice" {
+    let local = desktop()?
+    let next = invitation(move local.state, "invite", CODE)
+    next.state.invitations[0].record.scopes = [.StateRead, .StateRead]
+    assert (try decode_access(encode_access(next.state), NOW)).is_err()
+    next.state.invitations[0].record.scopes = [.StateRead]
+    next.state.sessions[0].scopes = [.SessionsManage, .SessionsManage]
+    assert (try decode_access(encode_access(next.state), NOW)).is_err()
+}
+
+test "persisted invitations must have a complete five minute lifetime without overflow" {
+    let local = desktop()?
+    let next = invitation(move local.state, "invite", CODE)
+    for end in [NOW - 1, NOW, NOW + 1, NOW + 301, std.i64.MAX] {
+        next.state.invitations[0].record.expires_at = end
+        assert (try decode_access(encode_access(next.state), NOW)).is_err()
+    }
+    next.state.invitations[0].record.created_at = std.i64.MAX - 1
+    assert (try decode_access(encode_access(next.state), NOW)).is_err()
+    next.state.invitations[0].record.created_at = std.i64.MAX - INVITATION_SECONDS
+    assert (try decode_access(encode_access(next.state), NOW)).is_ok()
+}

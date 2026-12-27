@@ -39,7 +39,7 @@ test "a completed provider turn promotes the queue and a lost connection expires
         let next = turn(.Running)
         next.attempt_id = "attempt-5"
         let _ = writer.observe(.TurnStarted("run-5", next), facts(8), mut log)?
-        writer.resolve(job.action_id, "a", .Complete, 8)?
+        assert (try writer.resolve(job.action_id, "a", .Complete, 8)) is .Err(.Store(.LostOwnership))
         let .RequestRaised(_, request, body) = approval() else { fail EngineError.InvalidRequest }
         let _ = writer.observe(.RequestRaised("run-5", request, body), facts(9), mut log)?
         assert writer.state.pending.len() == 1

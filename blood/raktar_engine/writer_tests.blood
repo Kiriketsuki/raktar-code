@@ -75,7 +75,7 @@ impl Responses for Trace {
 }
 
 priv linear struct Client {
-    outlet: std.sync.Sink<Submission>,
+    outlet: Sender,
     session: str,
     ticket: u64,
 }
@@ -127,5 +127,123 @@ test "two concurrent producers share one commit and each receives an answer afte
         assert a != b && a + b == 3
         assert first is .Ok(.Command(result)) && !result.repeated
         assert second is .Ok(.Command(result)) && result.repeated
+    }
+}
+
+test "concurrent waiters receive the original result even after a later repeat adds a message" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let a = writer.admit("cred", create_call("a", .None), facts(5))?
+        let b = writer.admit("cred", create_call("b", .Some("Ignored")), facts(6))?
+        let winner = writer.commit_call(move a, facts(7), mut log)?
+        let changed = writer.call("cred", create_call("c", .Some("Later")), facts(8), mut log)?
+        assert changed.reply is .Some(.ToolCreateThread { run_id: .Some("run-8"), .. })
+        let count = log.generations.len()
+        let waiting = writer.commit_call(move b, facts(9), mut log)?
+        assert waiting.repeated && waiting.reply == winner.reply && waiting.outcome_sequence == winner.outcome_sequence
+        assert log.generations.len() == count && writer.record("b")?.is_none()
+        let latest = writer.call("cred", create_call("d", .None), facts(10), mut log)?
+        assert latest.repeated && latest.reply == changed.reply
+    }
+}
+
+test "a waiter committing first drives the first admitted request and never stores its own message" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let first = writer.admit("cred", create_call("leader", .None), facts(5))?
+        let waiter = writer.admit("cred", create_call("waiter", .Some("Second")), facts(6))?
+        let joined_ = writer.commit_call(move waiter, facts(7), mut log)?
+        assert joined_.repeated && joined_.reply is .Some(.ToolCreateThread { run_id: .None, .. })
+        assert writer.record("leader")?.is_some() && writer.record("waiter")?.is_none()
+        let count = log.generations.len()
+        let leader = writer.commit_call(move first, facts(8), mut log)?
+        assert !leader.repeated && leader.reply == joined_.reply && leader.outcome_sequence == joined_.outcome_sequence
+        assert log.generations.len() == count
+    }
+}
+
+test "a group retains a shared refusal and never admits a second target through a concurrent key" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let leader = writer.admit("cred", create_call("missing", .None, "other"), facts(5))?
+        let waiter = writer.admit("cred", create_call("waiting", .Some("Ignored"), "other"), facts(6))?
+        let bad = try writer.call("cred", create_call("wrong", .None), facts(7), mut log)
+        assert bad is .Err(.Decision(d)) && d.error.details.reason is .RepeatConflict
+        let failed = try writer.commit_call(move waiter, facts(8), mut log)
+        assert failed is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+        let _ = writer.command(project("other"), facts(9), mut log)?
+        let again = try writer.commit_call(move leader, facts(10), mut log)
+        assert again is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+        assert writer.record("missing")? is .Some(row) && row.status == "rejected"
+        assert writer.record("waiting")?.is_none() && writer.record("wrong")?.is_none()
+    }
+}
+
+test "a concurrent refusal uses current limits and a fresh admission can retry without a reservation" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let first = writer.admit("cred", create_call("first", .None), facts(5))?
+        let second = writer.admit("cred", create_call("second", .Some("Ignored")), facts(6))?
+        let narrow = command("narrow", .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst })
+        let _ = writer.command(narrow, facts(7), mut log)?
+        let denied = try writer.commit_call(move first, facts(8), mut log)
+        assert denied is .Err(.Decision(error)) && !error.storable && error.error.details.reason == .PermissionLimitExceeded
+        let fresh = writer.call("cred", create_call("fresh", .None), facts(9), mut log)?
+        assert !fresh.repeated && fresh.reply is .Some(.ToolCreateThread { thread_id: "thread-9", .. })
+        let restore = command("restore", .SetThreadPermissionMode { thread_id: "t", permission_mode: .RoutineActions })
+        let _ = writer.command(restore, facts(10), mut log)?
+        let delayed = try writer.commit_call(move second, facts(11), mut log)
+        assert delayed is .Err(.Decision(error)) && !error.storable && error.error.details.reason == .PermissionLimitExceeded
+        assert writer.record("first")?.is_none() && writer.record("second")?.is_none()
+    }
+}
+
+test "concurrent senders share the original message and keep other credentials and operations independent" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let body = raktar_messages.CommandBody.ToolSendMessage { caller: caller(), thread_id: "t", text: "First", delivery: .Queue }
+        let a = writer.admit("one", command("first", body), facts(5))?
+        let b = writer.admit("one", command("second", body), facts(6))?
+        let c = writer.admit("one", command("third", body), facts(7))?
+        let separate = writer.call("two", command("other", body), facts(8), mut log)?
+        assert separate.reply is .Some(.ToolSendMessage { message_id: "message-8", .. })
+        let created = writer.call("one", create_call("create", .None), facts(9), mut log)?
+        assert created.reply is .Some(.ToolCreateThread { thread_id: "thread-9", .. })
+        let duplicate = c.clone()
+        let joined_ = writer.commit_call(move c, facts(10), mut log)?
+        assert (try writer.commit_call(move duplicate, facts(10), mut log)) is .Err(.InvalidRequest)
+        assert joined_.repeated && joined_.reply is .Some(.ToolSendMessage { message_id: "message-5", .. })
+        let count = log.generations.len()
+        let winner = writer.commit_call(move a, facts(11), mut log)?
+        let delayed = writer.commit_call(move b, facts(12), mut log)?
+        assert !winner.repeated && delayed.repeated && winner.reply == joined_.reply && winner.reply == delayed.reply
+        assert winner.outcome_sequence == delayed.outcome_sequence && log.generations.len() == count
+        assert writer.record("second")?.is_none() && writer.record("third")?.is_none()
+        assert writer.groups.is_empty()
     }
 }

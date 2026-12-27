@@ -1,0 +1,119 @@
+namespace raktar_ui_welcome
+
+priv const MAX_PASSES: u64 = 8
+priv const CAPACITY: u64 = 512
+
+priv struct Fixture {
+    pub page: Landing,
+    pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    pub sent: Vec<raktar_view.ViewIntent> = [],
+}
+
+priv fn machine(id: str) -> raktar_view.Environment {
+    raktar_view.Environment {
+        environment_id: id.clone(), display_name: "Machine $id", local: id == "local",
+        connection: .Connected, scopes: .Some(["state-read", "state-operate"]),
+    }
+}
+
+priv fn catalog(id: str) -> raktar_view.Catalog {
+    raktar_view.Catalog { environment: machine(id), first_catalog: true, live: true }
+}
+
+priv fn ready_input(done: bool) -> raktar_view.WelcomeInput {
+    raktar_view.WelcomeInput {
+        settings: .Loaded(0), local_live: true, startup: .Some(raktar_view.StartupEvidence {}), done,
+    }
+}
+
+priv fn fixture(done: bool = false) -> Fixture {
+    Fixture { page: Landing.new(ready_input(done), [catalog("local")], 0) }
+}
+
+priv fn root() -> ui.Id { ui.key("landing") }
+priv fn main_area() -> ui.Id { root().child("main") }
+priv fn home() -> ui.Id { main_area().child("home") }
+priv fn gate() -> ui.Id { main_area().child("welcome") }
+priv fn column() -> ui.Id { gate().child("body").child("viewport").child("content").child("column") }
+priv fn dialog_id() -> ui.Id { root().child("project") }
+priv fn panel() -> ui.Id { raktar_ui_base.dialog_panel(dialog_id()) }
+priv fn path_field() -> ui.Id { panel().child("fields").child("path").child("field") }
+priv fn submit() -> ui.Id { panel().child("fields").child("add") }
+priv fn browse() -> ui.Id { panel().child("buttons").child("browse") }
+priv fn cancel() -> ui.Id { panel().child("buttons").child("cancel") }
+
+priv fn draw(app: Fixture, mut v: ui.View<LandingEvent>) {
+    landing(mut v, "landing", app.page, app.palette, |move event| move event, |r| .Scroll(r))
+}
+
+priv fn update(mut app: Fixture, move msg: LandingEvent,
+    move cmds: ui.Cmds<LandingEvent>) -> ui.Cmds<LandingEvent> {
+    if app.page.handle(mut cmds, root(), move msg, "next") is .Some(intent) {
+        app.sent.push(move intent)
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    let shell = ui.FakeShell {}
+    for _ in 0..MAX_PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.page.sync_scroll(mut scene, root()) { continue }
+        let .Some(input) = app.page.focus_input(scene, root()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn redraw(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    scene.prefer(.Instant)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn deliver(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, move input: ui.Input) {
+    scene.input_with(mut app, input, draw, update)
+    if app.page.scroll_input(scene) is .Some(wheel) {
+        scene.input_with(mut app, wheel, draw, update)
+    }
+    settle(mut scene, mut app)
+}
+
+priv fn reply(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, move msg: LandingEvent) {
+    let cmds = update(mut app, move msg, ui.Cmds.new<LandingEvent>())
+    redraw(mut scene, mut app)
+    cmds.drain(|move effect| {
+        if effect is .Focus(id) { deliver(mut scene, mut app, .Focus { id }) }
+        else { assert false }
+    })
+}
+
+priv fn press(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, key: ui.KeyIn, shift: bool = false) {
+    deliver(mut scene, mut app, .Key { key, mods: ui.Mods { shift } })
+}
+
+priv fn click(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, id: ui.Id) {
+    let r = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert r.h > 0.0 && r.w > 0.0
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn replace_path(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, text: str) {
+    deliver(mut scene, mut app, .Focus { id: path_field() })
+    deliver(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    if text.is_empty() { press(mut scene, mut app, .Backspace) }
+    else { deliver(mut scene, mut app, .Commit { text: text.clone() }) }
+    assert app.page.project.step.path == text
+}
+
+priv fn open_form(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == home().child("add")
+    press(mut scene, mut app, .Enter)
+    assert app.page.modals.active(dialog_id())
+    assert scene.a11y.speak(panel()).contains("dialog")
+}

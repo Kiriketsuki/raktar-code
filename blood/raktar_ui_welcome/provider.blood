@@ -1,0 +1,107 @@
+namespace raktar_ui_welcome
+
+// ProviderOption carries the chooser data. These extra facts come from the same check result.
+pub struct AgentStatus {
+    pub record: Option<raktar_view.ProviderOption> = .None,
+    pub version: Option<str> = .None,
+    pub found: bool = false,
+    pub checked_at: Option<i64> = .None,
+    pub checking: bool = false,
+    pub refreshing: bool = false,
+}
+
+priv fn initial_check(status: AgentStatus) -> bool {
+    let .Some(agent) = status.record else { return true }
+    status.checking && !status.refreshing && !status.found && agent.status == .Warning
+}
+
+priv fn agent_actions(provider: AgentStatus) -> raktar_view.WelcomeActions {
+    if provider.record is .Some(agent) { return raktar_view.welcome_actions(.Some(agent.status)) }
+    raktar_view.welcome_actions(.None)
+}
+
+priv fn local_index(page: Landing) -> Option<u64> {
+    for i in 0..page.catalogs.len() {
+        if page.catalogs[i].environment.local { return .Some(i) }
+    }
+    .None
+}
+
+priv fn can_refresh(page: Landing) -> bool {
+    let .Some(index) = local_index(page) else { return false }
+    let .Some(agent) = page.provider.record else { return false }
+    agent.status != .Disabled &&
+        raktar_view.provider_controls(page.catalogs[index], agent.provider_id, page.provider.checking).check
+}
+
+priv fn refresh_agent(mut page: Landing) -> Option<raktar_view.ViewIntent> {
+    if !can_refresh(page) { return .None }
+    let index = local_index(page)?
+    let agent = page.provider.record?
+    let local = page.catalogs[index].environment
+    let command = raktar_view.ServerCommand {
+        environment_id: local.environment_id.clone(),
+        body: .RequestProviderCheck { provider_id: .Some(agent.provider_id.clone()) },
+    }
+    let intent = command.intent(local)?
+    page.provider.checking = true
+    page.provider.refreshing = true
+    .Some(move intent)
+}
+
+priv fn provider_text<Msg>(mut v: ui.View<Msg>, status: AgentStatus, p: raktar_ui_base.Palette, now: i64) {
+    let .Some(agent) = status.record else {
+        label(mut v, "name", "Local agent", p.text, .Heading)
+        raktar_ui_base.badge(mut v, "status", "Checking the local agent", .Info, p)
+        return
+    }
+    let name = if agent.name.is_empty() { "Local agent" } else { agent.name.clone() }
+    label(mut v, "name", name, p.text, .Heading)
+    let initial = initial_check(status)
+    let (state, tone): (str, raktar_ui_base.Tone) = match agent.status {
+        .Ready => ("Ready", .Success),
+        .Disabled => ("Disabled", .Neutral),
+        .Warning if initial => ("Checking the local agent", .Info),
+        .Warning if status.found => ("Installed with a warning", .Warning),
+        .Warning => ("Missing configuration", .Warning),
+        .Error if status.found => ("Installed but unavailable", .Danger),
+        .Error => ("Missing executable", .Danger),
+    }
+    raktar_ui_base.badge(mut v, "status", state, tone, p)
+    if !agent.message.is_empty() { label(mut v, "message", agent.message, p.text) }
+    if status.version is .Some(version) && !version.is_empty() {
+        label(mut v, "version", "Version $version", p.muted, .Caption)
+    }
+    let sign = match agent.sign_in {
+        .Unknown => "Sign-in status unknown",
+        .Unauthenticated => "Sign in required",
+        .Authenticated => "Signed in",
+    }
+    label(mut v, "sign-in", sign, p.muted, .Caption)
+    if !initial && status.checked_at is .Some(at) && now >= at {
+        let age = duration(now.saturating_sub(at).to_u64())
+        label(mut v, "checked", "Checked $age ago", p.muted, .Caption)
+    }
+}
+
+priv fn provider_card<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}) {
+    let surface = v.style(ui.Style {
+        bg: .Some(raktar_ui_base.color(p.raised)), radius: raktar_ui_base.RADIUS_PANEL,
+        border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0,
+    })
+    let box = ui.Box { style: surface, pad: ui.Insets.all(PAD), gap: GAP }
+    v.col("provider", box) { mut v =>
+        provider_text(mut v, page.provider, p, page.input.now)
+        let title = if initial_check(page.provider) { "Checking" }
+            else if page.provider.checking { "Refreshing" } else { "Refresh" }
+        let refresh = raktar_ui_base.Button { fill: true, disabled: !can_refresh(page) }
+        raktar_ui_base.button(mut v, "refresh", title, p, send(.Refresh), refresh)
+        page_keys(mut v, send)
+        if agent_actions(page.provider).open_providers {
+            let setup = raktar_ui_base.Button { fill: true, disabled: local_index(page) is .None }
+            raktar_ui_base.button(mut v, "configure", "Configure provider", p, send(.Configure), setup)
+            page_keys(mut v, send)
+        }
+    }
+}

@@ -1,0 +1,61 @@
+namespace raktar_ui_welcome
+
+priv fn save_card() -> ui.Id { root().child("notices").child("welcome-save") }
+
+priv fn advance_notice(mut scene: ui.Scene<LandingEvent>, mut app: Fixture, elapsed: u64, active: bool,
+    pointer: Option<(f32, f32)> = .None) {
+    app.page.tick_notices(scene, root(), elapsed, active, pointer)
+    redraw(mut scene, mut app)
+}
+
+test "a failed save announces once and its timer pauses until the window and notice are free" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.palette = raktar_ui_base.dark()
+    fail_start(mut scene, mut app)
+    let card = save_card()
+    let bounds = on_screen(scene, card, 400.0, 360.0)
+    assert bounds.y >= TITLE_BAR_HEIGHT && bounds.w <= raktar_view.NOTICE_MAX_WIDTH.to_f32()
+    let message = "Could not save setup. Please try again."
+    assert app.page.take_announcements() == [message]
+    assert app.page.take_announcements().is_empty()
+    let timeout = raktar_view.NOTICE_TIMEOUT_MS
+    advance_notice(mut scene, mut app, timeout, false)
+    advance_notice(mut scene, mut app, timeout, true, .Some((bounds.x + 2.0, bounds.y + 2.0)))
+    let dismiss = card.child("actions").child("dismiss")
+    deliver(mut scene, mut app, .Focus { id: dismiss })
+    advance_notice(mut scene, mut app, timeout, true)
+    assert scene.focused() == dismiss
+    deliver(mut scene, mut app, .Focus { id: column().child("start") })
+    advance_notice(mut scene, mut app, timeout - 1, true)
+    assert scene.rect_of(card) is .Some(_)
+    advance_notice(mut scene, mut app, 1, true)
+    assert scene.rect_of(card) is .None && app.page.gate() == .Welcome
+    assert app.sent.len() == 1
+}
+
+test "keyboard dismissal leaves start available and each new save failure can announce again" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    fail_start(mut scene, mut app)
+    let first = app.page.take_announcements()
+    let dismiss = save_card().child("actions").child("dismiss")
+    for _ in 0..6 {
+        if scene.focused() == dismiss { break }
+        press(mut scene, mut app, .Tab)
+    }
+    assert scene.focused() == dismiss && scene.focus_visible()
+    press(mut scene, mut app, .Enter)
+    assert scene.rect_of(save_card()) is .None && scene.focused() == column().child("start")
+    press(mut scene, mut app, .Enter)
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+    assert first.len() == 1 && app.page.take_announcements() == first
+    click(mut scene, mut app, column().child("start"))
+    assert scene.rect_of(save_card()) is .None && app.sent.len() == 3
+    app.page.welcome_saved(true)
+    redraw(mut scene, mut app)
+    assert app.page.gate() == .App && app.page.take_announcements().is_empty()
+}

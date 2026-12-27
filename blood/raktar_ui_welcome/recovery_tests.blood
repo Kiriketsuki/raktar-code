@@ -1,0 +1,120 @@
+namespace raktar_ui_welcome
+
+// Infer the record type from the catalog to keep the same import boundary as the screens.
+priv fn append_project<T: std.Json>(mut projects: Vec<T>, row: str) fails { std.json.Bad } {
+    projects.push(std.json.decode<T>(row)?)
+}
+
+test "an early automatic draft keeps the welcome mark pending until every catalog settles" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.remember = true
+    app.page.input.startup = .None
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"a","title":"A","workspace_root":"/a","created_at":1,"updated_at":1,"deleted_at":null}"#)?
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"b","title":"B","workspace_root":"/b","created_at":1,"updated_at":2,"deleted_at":null}"#)?
+    app.page.catalogs.push(raktar_view.Catalog { environment: machine("far") })
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    let key = raktar_view.ProjectKey { environment_id: "local", project_id: "b" }
+    assert app.page.gate() == .App && app.page.next_intent() == .Some(.NewDraft { project: key, change: .Replace })
+    let visit = app.page.history.visit()
+    app.page.history = app.page.history.after_draft(.Replace, "automatic", visit)
+    app.page.input.on_home = false
+    assert app.page.next_intent() is .None
+    app.page.catalogs[1].first_catalog = true
+    app.page.refresh_home(1)
+    assert app.page.next_intent() == .Some(.Persist(.FinishWelcome))
+    assert app.page.next_intent() is .None && !app.page.input.on_home
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+    assert app.page.history.current() == .Draft("automatic") && app.page.next_intent() is .None
+    assert scene.rect_of(gate()) is .None && scene.rect_of(root().child("notices")) is .None
+}
+
+test "a direct draft route never marks an unseen welcome gate" {
+    let app = fixture()
+    app.page.remember = true
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"p","title":"P","workspace_root":"/p","created_at":1,"updated_at":1,"deleted_at":null}"#)?
+    app.page.history = app.page.history.push(.Draft("direct"))
+    app.page.refresh_home(0)
+    assert app.page.next_intent() is .None
+}
+
+test "initial checking and missing configuration stay distinct during a later refresh" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    let pending = raktar_view.ProviderOption {
+        provider_id: "acp", name: "Local assistant", status: .Warning, sign_in: .Unknown,
+    }
+    app.page.input.now = 1_500
+    app.page.provider = AgentStatus { record: .Some(pending), checking: true, checked_at: .Some(500) }
+    redraw(mut scene, mut app)
+    let state = provider().child("status")
+    let refresh = provider().child("refresh")
+    assert scene.a11y.speak(state).contains("Checking") && !scene.a11y.speak(state).contains("Missing")
+    assert scene.rect_of(provider().child("checked")) is .None
+    assert scene.a11y.speak(refresh).contains("dimmed") && scene.a11y.speak(column().child("start")).contains("dimmed")
+    app.page.provider.checking = false
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(state).contains("Missing configuration")
+    assert scene.a11y.speak(provider().child("checked")).contains("1 s")
+    click(mut scene, mut app, refresh)
+    assert scene.a11y.speak(refresh).contains("Refreshing")
+    assert scene.a11y.speak(state).contains("Missing configuration") && app.sent.len() == 1
+    app.page.provider = ready_agent()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, refresh)
+    assert scene.a11y.speak(state).contains("Ready") && scene.a11y.speak(refresh).contains("Refreshing")
+}
+
+test "retry regains keyboard focus after repeated settings read failures" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture()
+    app.page.input.settings = .Failed
+    redraw(mut scene, mut app)
+    let retry = main_area().child("recovery").child("retry")
+    press(mut scene, mut app, .Tab)
+    for i in 1..4 {
+        assert scene.focused() == retry && scene.focus_visible()
+        press(mut scene, mut app, .Enter)
+        assert app.page.input.settings is .Retrying && app.sent.len() == i
+        redraw(mut scene, mut app)
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == i
+        app.page.input.settings = .Failed
+        redraw(mut scene, mut app)
+        assert scene.focused() == retry && scene.focus_visible()
+    }
+}
+
+priv fn fail_start(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    app.page.remember = true
+    app.page.provider = ready_agent()
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Activate { id: column().child("start") })
+    assert app.sent == [raktar_view.ViewIntent.Persist(.FinishWelcome)]
+    app.page.welcome_saved(false)
+    redraw(mut scene, mut app)
+}
+
+test "the failed start notice has a working close control above the open gate" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    fail_start(mut scene, mut app)
+    let card = root().child("notices").child("welcome-save")
+    let dismiss = card.child("actions").child("dismiss")
+    let rect = on_screen(scene, card, 1100.0, 780.0)
+    assert rect.y >= TITLE_BAR_HEIGHT && rect.w <= raktar_view.NOTICE_MAX_WIDTH.to_f32()
+    assert scene.a11y.speak(dismiss).contains("Dismiss")
+    click(mut scene, mut app, dismiss)
+    assert scene.rect_of(card) is .None && app.page.gate() == .Welcome && app.sent.len() == 1
+    click(mut scene, mut app, column().child("start"))
+    assert app.sent.len() == 2
+}

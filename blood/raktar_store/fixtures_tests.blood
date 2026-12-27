@@ -28,9 +28,10 @@ priv fn model(key: str, thread: str, place: i64) -> ReadModel {
 }
 
 priv fn action(id: str, kind: str) -> NewAction {
+    let start = kind == "start_turn"
     NewAction {
         action_id: id.clone(), kind: kind.clone(), request_body: "body $id",
-        available_at: 80, is_repeatable: true, is_start_run: false,
+        available_at: 80, is_repeatable: start, is_start_run: start,
     }
 }
 

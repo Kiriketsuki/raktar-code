@@ -40,8 +40,8 @@ priv fn store_key(credential_id: str, kind: raktar_core.CallKind, id: str) -> ra
     raktar_store.RepeatKey { credential_id: credential_id.clone(), operation, repeat_id: id.clone() }
 }
 
-// A refused admission has no plan. Only a checked request can reserve its key.
-priv fn refusal_key(input: raktar_messages.Command, credential_id: str) -> Option<raktar_store.RepeatKey> {
+// Ignore invalid repeat IDs until the normal admission check reports the input error.
+priv fn requested_key(input: raktar_messages.Command, credential_id: str) -> Option<raktar_store.RepeatKey> {
     let .Ok(checked) = try raktar_messages.checked_command(input) else { return .None }
     match checked.body {
         .ToolCreateThread { caller, .. } => .Some(store_key(credential_id, .Create, caller.repeat_id?)),
@@ -55,7 +55,7 @@ priv fn refuse_admission(
     engine: Engine, logical: raktar_store.Command, input: raktar_messages.Command, credential_id: str,
     error: raktar_core.DecisionError,
 ) -> EngineError {
-    let .Some(key) = refusal_key(input, credential_id) else { return refuse(engine.db, logical, error) }
+    let .Some(key) = requested_key(input, credential_id) else { return refuse(engine.db, logical, error) }
     if active_group(engine, key).is_some() { return .Decision(error.clone()) }
     match try read_reservation(engine.db, key) {
         .Err(problem) => problem.clone(),
@@ -85,6 +85,23 @@ priv fn check_call_id(mut engine: Engine, logical: raktar_store.Command) -> bool
     true
 }
 
+// A joined create checks all submitted fields. It cannot add a first message when it collects the result.
+priv fn joined_create(engine: Engine, input: raktar_messages.Command, credential: str) -> Option<raktar_messages.Command> {
+    if engine.groups.is_empty() { return .None }
+    let .ToolCreateThread {
+        caller, project_id, title, provider_id, model, permission_mode, work_style, first_message: .Some(_),
+    } = input.body else { return .None }
+    let key = requested_key(input, credential)?
+    if active_group(engine, key).is_none() { return .None }
+    .Some(raktar_messages.Command {
+        command_id: input.command_id.clone(),
+        body: .ToolCreateThread {
+            caller: caller.clone(), project_id: project_id.clone(), title: title.clone(), provider_id: provider_id.clone(),
+            model: model.clone(), permission_mode, work_style, first_message: .None,
+        },
+    })
+}
+
 pub fn Engine.admit(mut engine: Engine, credential_id: str, input: raktar_messages.Command, facts_: raktar_core.DecisionFacts)
     -> Admission fails { EngineError } {
     if checked_id(credential_id)? != credential_id { fail .InvalidRequest }
@@ -94,7 +111,13 @@ pub fn Engine.admit(mut engine: Engine, credential_id: str, input: raktar_messag
         command_id: id, target_kind: kind, target: name, command_name: command_name(input.body), accepted_at: facts_.now,
     }
     let known = check_call_id(mut engine, logical)?
-    let plan = try { raktar_core.admit_call(engine.state, input, facts_)? } catch {
+    let plan = try {
+        if joined_create(engine, input, credential_id) is .Some(check) {
+            raktar_core.admit_call(engine.state, check, facts_)?
+        } else {
+            raktar_core.admit_call(engine.state, input, facts_)?
+        }
+    } catch {
         e => {
             if e.storable && !known { fail refuse_admission(engine, logical, input, credential_id, e) }
             fail EngineError.Decision(e)
@@ -115,6 +138,26 @@ priv fn previous_call(mut engine: Engine, call: Admission)
     record.target_kind = target_kind(call.logical.target_kind)?
     record.target = winner.target
     .Some(record)
+}
+
+// Recheck the waiter against current limits. Its reply still comes from the original concurrent call.
+priv fn check_waiter(
+    mut engine: Engine, call: Admission, supplied: raktar_core.DecisionFacts, result: Result<Outcome, EngineError>,
+) fails { EngineError } {
+    match result {
+        .Ok(_) => {},
+        .Err(.Decision(error)) if error.storable => {},
+        .Err(_) => return,
+    }
+    let .Some(record) = previous_call(mut engine, call)? else {
+        if result.is_err() { return }
+        fail EngineError.InvalidRecord
+    }
+    let input = current_facts(engine, supplied, .None)?
+    let check = try { raktar_core.repeat_call(engine.state, call.plan, record, input)? } catch {
+        e => fail EngineError.Decision(e),
+    }
+    if !check.events.is_empty() { fail .InvalidRecord }
 }
 
 priv fn reservation(call: Admission) -> Option<raktar_store.RepeatReservation> {

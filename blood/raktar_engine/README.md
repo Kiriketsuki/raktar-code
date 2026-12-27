@@ -42,13 +42,17 @@ Implement `Observer` and `Responses` with short callbacks that queue the results
 
 - Use `Command` with the authenticated session ID. The writer checks the active session and scopes again.
 - Keep `Engine.command` for trusted internal work. Use `Engine.session_command` for direct client calls.
-- Use `Admit` and `CommitCall` for a caller. Supply the credential record ID only.
-  Give each admission its assigned IDs. Submit each admission once, even if the caller disconnects.
-  Concurrent calls with one credential, operation and repeat ID share the first admitted result.
+- Use `Admit` with the credential record ID and assigned IDs. Finish each admission once.
+  Use `WithdrawCall` if the caller disconnects before a `write_to_thread` commit. Use `CommitCall` for a connected caller.
+  Always submit `CommitCall` for an admitted `begin_thread` or `halt_thread`, even after a disconnect.
+  A withdrawal removes the send and promotes the next waiting caller. Committed messages stay.
+  Concurrent calls with one credential, operation and repeat ID share the first remaining result.
+  The writer checks each caller against current limits before returning that result.
   Only a later call can add the first message.
 - Send provider facts through `Observe`. Use `Claim` to dispatch work and `Resolve` with the same owner to report its outcome.
 - Use `Access` for session changes and proof checks. Generate credentials outside the writer.
-- Submit remote starts with `Ordered`. The writer checks the entire queue for an authorized request to revoke other sessions.
+- Submit remote starts with `Ordered`. The writer checks queued requests for an authorized request to revoke other sessions.
+  It can look past unrelated work. It stops at an intervening request that can change access.
 - Use `AccessSnapshot` or `SubscribeAccess` to read access state in order.
 - Call `read_provider` between steps only for executable lookup and worker launch. Keep its result private.
 

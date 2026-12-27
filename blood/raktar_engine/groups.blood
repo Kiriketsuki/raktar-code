@@ -1,11 +1,19 @@
 namespace raktar_engine
 
-// A group ends at the first commit attempt. Each earlier admission keeps that result until it collects it.
+// Registration order determines which live send takes over if the first caller disconnects.
+priv struct Member {
+    call: Admission,
+    source_id: str,
+    thread_id: str,
+    message_id: str,
+    run_id: str,
+    attempt_id: str,
+    conversation_id: str,
+}
+
 priv struct CallGroup {
-    first: Admission,
-    facts: raktar_core.DecisionFacts,
-    tickets: Vec<u64>,
-    result: Option<Result<Outcome, EngineError>> = .None,
+    members: Vec<Member>,
+    result: Option<(u64, Result<Outcome, EngineError>)> = .None,
 }
 
 priv fn matches_key(call: Admission, key: raktar_store.RepeatKey) -> bool {
@@ -16,7 +24,7 @@ priv fn matches_key(call: Admission, key: raktar_store.RepeatKey) -> bool {
 priv fn active_group(engine: Engine, key: raktar_store.RepeatKey) -> Option<u64> {
     for i in 0..engine.groups.len() {
         let group = engine.groups[i]
-        if group.result.is_none() && matches_key(group.first, key) { return .Some(i) }
+        if group.result.is_none() && matches_key(group.members[0].call, key) { return .Some(i) }
     }
     .None
 }
@@ -29,62 +37,94 @@ priv fn repeat_conflict() -> EngineError {
     .Decision(raktar_core.DecisionError { error, storable: true })
 }
 
+priv fn is_send(call: Admission) -> bool {
+    call.logical.command_name == SEND_CALL_NAME
+}
+
 priv fn enroll(mut engine: Engine, move call: Admission, input: raktar_core.DecisionFacts)
     -> Admission fails { EngineError } {
-    let .Some(key) = call.key else { return call }
+    if call.key.is_none() && !is_send(call) { return call }
     let .Ok(ticket) = try std.u64.checked_add(engine.last_ticket, 1) else { fail EngineError.InvalidRequest }
     engine.last_ticket = ticket
     call.ticket = ticket
-    if active_group(engine, key) is .Some(i) {
-        let first = engine.groups[i].first.logical
+    let member = Member {
+        call: call.clone(), source_id: input.source_id.clone(), thread_id: input.thread_id.clone(),
+        message_id: input.message_id.clone(), run_id: input.run_id.clone(), attempt_id: input.attempt_id.clone(),
+        conversation_id: input.conversation_id.clone(),
+    }
+    if call.key is .Some(key) && active_group(engine, key) is .Some(i) {
+        let first = engine.groups[i].members[0].call.logical
         if first.target_kind != call.logical.target_kind || first.target != call.logical.target { fail repeat_conflict() }
-        engine.groups[i].tickets.push(ticket)
+        engine.groups[i].members.push(move member)
     } else {
-        engine.groups.push(CallGroup { first: call.clone(), facts: input.clone(), tickets: [ticket] })
+        engine.groups.push(CallGroup { members: [member] })
     }
     call
 }
 
-priv fn take_group(mut engine: Engine, key: raktar_store.RepeatKey, ticket: u64) -> CallGroup fails { EngineError } {
+priv fn registered(group: CallGroup, call: Admission) -> bool {
+    for member in group.members {
+        if member.call.ticket != call.ticket || member.call.logical.command_id != call.logical.command_id { continue }
+        if call.key is .Some(key) { return matches_key(member.call, key) }
+        return member.call.key.is_none()
+    }
+    false
+}
+
+priv fn take_group(mut engine: Engine, call: Admission) -> CallGroup fails { EngineError } {
     for i in 0..engine.groups.len() {
-        if !engine.groups[i].tickets.contains(ticket) || !matches_key(engine.groups[i].first, key) { continue }
+        if !registered(engine.groups[i], call) { continue }
         let .Ok(group) = try engine.groups.remove(i) else { fail EngineError.InvalidRequest }
-        group.tickets.retain { entry => entry != ticket }
         return group
     }
     fail .InvalidRequest
 }
 
-// A waiter can drive the first request. Use its current host facts with the first request's assigned IDs.
-priv fn first_facts(group: CallGroup, supplied: raktar_core.DecisionFacts) -> raktar_core.DecisionFacts {
+priv fn release_member(mut engine: Engine, move group: CallGroup, ticket: u64) {
+    group.members.retain { member => member.call.ticket != ticket }
+    if !group.members.is_empty() { engine.groups.push(move group) }
+}
+
+pub fn Engine.withdraw_call(mut engine: Engine, move call: Admission) fails { EngineError } {
+    if !is_send(call) { fail .InvalidRequest }
+    let group = take_group(mut engine, call)?
+    release_member(mut engine, move group, call.ticket)
+}
+
+// A waiter can drive the first request. Keep the assigned IDs and check the latest host facts.
+priv fn first_facts(first: Member, supplied: raktar_core.DecisionFacts) -> raktar_core.DecisionFacts {
     let input = supplied.clone()
-    input.source_id = group.facts.source_id.clone()
-    input.thread_id = group.facts.thread_id.clone()
-    input.message_id = group.facts.message_id.clone()
-    input.run_id = group.facts.run_id.clone()
-    input.attempt_id = group.facts.attempt_id.clone()
-    input.conversation_id = group.facts.conversation_id.clone()
+    input.source_id = first.source_id.clone()
+    input.thread_id = first.thread_id.clone()
+    input.message_id = first.message_id.clone()
+    input.run_id = first.run_id.clone()
+    input.attempt_id = first.attempt_id.clone()
+    input.conversation_id = first.conversation_id.clone()
     input
+}
+
+priv fn group_result<O: ?Discard + Observer>(
+    mut engine: Engine, group: CallGroup, ticket: u64, supplied: raktar_core.DecisionFacts, mut observer: O,
+) -> (u64, Result<Outcome, EngineError>) {
+    if group.result is .Some(saved) { return saved.clone() }
+    let first = group.members[0]
+    let leader = first.call.ticket
+    let input = if leader == ticket { supplied.clone() } else { first_facts(first, supplied) }
+    (leader, try execute_call(mut engine, first.call, input, mut observer))
 }
 
 pub fn Engine.commit_call<O: ?Discard + Observer>(
     mut engine: Engine, move call: Admission, facts_: raktar_core.DecisionFacts, mut observer: O,
 ) -> Outcome fails { EngineError } {
     require_ready(engine.db)?
-    let .Some(key) = call.key else { return execute_call(mut engine, call, facts_, mut observer)? }
-    let group = take_group(mut engine, key, call.ticket)?
-    let leader = group.first.ticket == call.ticket
-    let result = if group.result is .Some(saved) {
-        saved.clone()
-    } else {
-        let input = if leader { facts_.clone() } else { first_facts(group, facts_) }
-        try execute_call(mut engine, group.first, input, mut observer)
-    }
-    if !group.tickets.is_empty() {
-        group.result = .Some(result.clone())
-        engine.groups.push(move group)
-    }
+    if call.ticket == 0 { return execute_call(mut engine, call, facts_, mut observer)? }
+    let group = take_group(mut engine, call)?
+    let (leader, result) = group_result(mut engine, group, call.ticket, facts_, mut observer)
+    if group.members.len() > 1 && group.result.is_none() { group.result = .Some((leader, result.clone())) }
+    release_member(mut engine, move group, call.ticket)
+    if leader == call.ticket { return result? }
+    check_waiter(mut engine, call, facts_, result)?
     let answer = result?
-    if !leader { answer.repeated = true }
+    answer.repeated = true
     answer
 }

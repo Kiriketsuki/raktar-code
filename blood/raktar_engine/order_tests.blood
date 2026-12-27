@@ -164,3 +164,64 @@ test "a pending start still occupies a queue slot when producers refill the chan
         assert writer.access.invitations[0].status is .Spent
     }
 }
+
+test "a later revoke from a replaced or ended desktop cannot deny an earlier remote start" {
+    provide { TestHost } {
+        for replace in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let invitation = invite(mut writer, manager, mut log)?
+            let join = join_request(invitation.invitation_code)?
+            let change = if replace { local_request(4)? } else { AccessRequest.End(manager.clone()) }
+            let inbox = Inbox.new(5)?
+            defer inbox.release()
+            let port = inbox.sender()
+            defer port.release()
+            assert port.send(Submission { ticket: 1, request: .Access("join", NOW_MS, join) }).is_ok()
+            assert port.send(Submission { ticket: 2, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            assert port.send(Submission { ticket: 3, request: .Access("change", NOW_MS, change) }).is_ok()
+            assert port.send(Submission { ticket: 4, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            assert port.send(Submission { ticket: 5, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+            inbox.close()
+            writer.serve(mut inbox, mut log)
+            assert log.answers.len() == 5
+            assert log.answers[0].1 is .Ok(.Access(.Remote(_)))
+            assert log.answers[2].1 is .Ok(.Access(_))
+            assert log.answers[4].1 is .Err(.Access(_))
+            assert writer.access.sessions[1].status is .Active && writer.access.sessions[1].jkt.is_some()
+            assert writer.access.invitations[0].status is .Spent && writer.access.proofs.len() == 1
+            assert writer.record("others")?.is_none()
+        }
+    }
+}
+
+test "a start behind a desktop replacement cannot move ahead of an earlier revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let inbox = Inbox.new(3)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        assert port.send(Submission { ticket: 1, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("replace", NOW_MS, local_request(4)?) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .Access("join", NOW_MS, join) }).is_ok()
+        inbox.close()
+        writer.serve(mut inbox, mut log)
+        assert log.answers.len() == 3 && log.answers[0].0 == 1 && log.answers[2].0 == 3
+        assert log.answers[0].1 is .Ok(.Access(.End(_))) && log.answers[1].1 is .Ok(.Access(.Local(_)))
+        assert log.answers[2].1 is .Err(.Access(_)) && writer.access.invitations[0].status is .Revoked
+        assert writer.access.proofs.is_empty() && writer.access.sessions.len() == 2
+        assert writer.record("others")?.is_some() && writer.record("join")?.is_none()
+    }
+}

@@ -32,6 +32,15 @@ priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool
     end.reply.is_ok()
 }
 
+// A refused revoke without a proof cannot change access. Other access requests must run in order.
+priv fn access_boundary(engine: Engine, item: Work) -> bool {
+    let .Access(_, at, request) = item else { return false }
+    let .RevokeOthers(caller) = request else { return true }
+    if caller.proof.is_some() { return true }
+    let seconds = std.i64.div_floor(at, MS_PER_SECOND)
+    raktar_sessions.other_access_sessions_revoke(engine.access.clone(), seconds, caller).reply.is_ok()
+}
+
 priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails { EngineError } {
     if !(first.request is .Access(_, _, .Join(_, _, .Ordered)) | .Access(_, _, .RevokeOthers(_))) { return }
     collect_waiting(mut inbox)
@@ -42,7 +51,10 @@ priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails
             let .Ok(start) = try inbox.waiting.remove(index) else { fail EngineError.InvalidRequest }
             let revoke = std.mem.replace(mut first, move start)
             inbox.waiting.push(move revoke)
-        } else if !concurrent_revoke(mut engine, first.request, inbox.waiting[index].request)? { continue }
+        } else if !concurrent_revoke(mut engine, first.request, inbox.waiting[index].request)? {
+            if access_boundary(engine, inbox.waiting[index].request) { break }
+            continue
+        }
         let .Access(id, at, .Join(input, fresh, _)) = first.request else { fail EngineError.InvalidRequest }
         first.request = .Access(id.clone(), at, .Join(input.clone(), fresh.clone(), .RevokeOthers))
         break

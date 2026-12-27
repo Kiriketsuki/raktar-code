@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests and 66 store tests.
+          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests and 67 store tests.
           # The sessions package adds 73 tests.
           # The host package adds 50 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
@@ -109,7 +109,7 @@ jobs:
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
           git_tests=62
-          store_tests=66
+          store_tests=67
           session_tests=73
           runtime_tests=80
           tool_key_tests=45
@@ -122,7 +122,7 @@ jobs:
           view_tests=238
           stream_tests=65
           value_tests=45
-          engine_tests=72
+          engine_tests=83
           expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + 50 + 57 + git_tests + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
           run_tests() {
             local expected=$1
@@ -325,7 +325,7 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_store 66
+          Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
           Test-BloodPackage raktar_sessions 73
@@ -343,7 +343,7 @@ jobs:
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
-          Test-BloodPackage raktar_engine 72
+          Test-BloodPackage raktar_engine 83
       - name: Build and check the fake ACP agent on Windows
         working-directory: blood
         run: |

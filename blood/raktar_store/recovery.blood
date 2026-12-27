@@ -59,10 +59,20 @@ priv const FAIL_UNREADABLE: str = """
     WHERE action_id=? AND status IN ('pending','running')
     """
 
+// Some sessions can check only the request body. Check the stored flags before deciding which jobs survive.
+priv const FAIL_BAD_FLAGS: str = """
+    UPDATE follow_up_actions SET status='failed',owner=NULL,updated_at=?,completed_at=?,
+        last_error='The stored action flags do not match the action kind.'
+    WHERE status IN ('pending','running') AND (
+        (kind='start_turn' AND (is_repeatable<>1 OR is_start_run<>1)) OR
+        (kind IN ('steer_turn','stop_turn','answer_request','release_worker') AND (is_repeatable<>0 OR is_start_run<>0))
+    )
+    """
+
 priv fn recover_checked(now_ms: i64, issues: Vec<Unreadable>) -> Recovery needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
         provide { sql.InTx(tx.id()) } {
-            let unreadable = 0i64
+            let unreadable = sql.exec(FAIL_BAD_FLAGS, [sql.int(now_ms), sql.int(now_ms)])?
             for issue in issues {
                 unreadable += sql.exec(FAIL_UNREADABLE, [
                     sql.int(now_ms), sql.int(now_ms), sql.text(issue.error), sql.text(issue.id),

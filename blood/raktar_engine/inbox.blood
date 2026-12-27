@@ -5,6 +5,7 @@ pub enum Work {
     Observe(Observation, raktar_core.DecisionFacts),
     Admit(str, raktar_messages.Command, raktar_core.DecisionFacts),
     CommitCall(Admission, raktar_core.DecisionFacts),
+    WithdrawCall(Admission),
     Claim(str, str, raktar_core.DecisionFacts),
     Resolve(str, str, Resolution, i64),
     Access(str, i64, AccessRequest),
@@ -66,6 +67,10 @@ priv fn dispatch<O: ?Discard + Observer>(mut engine: Engine, move work: Work, mu
         .Observe(item, input) => .Command(engine.observe(item, input, mut observer)?),
         .Admit(id, cmd, input) => .Admission(engine.admit(id, cmd, input)?),
         .CommitCall(call_, input) => .Command(engine.commit_call(move call_, input, mut observer)?),
+        .WithdrawCall(call_) => {
+            engine.withdraw_call(move call_)?
+            .Done
+        },
         .Claim(thread_id, owner, input) => .Claim(engine.claim(thread_id, owner, input)?),
         .Resolve(id, owner, resolution, now_ms) => {
             engine.resolve(id, owner, resolution, now_ms)?

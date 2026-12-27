@@ -4,6 +4,8 @@ priv fn checked_id(raw: str) -> str fails { EngineError } {
     try { raktar_messages.checked_id(raw)? } catch { e => fail EngineError.Codec(e) }
 }
 
+priv const SEND_CALL_NAME: str = "tool_send_message"
+
 priv fn command_name(body: raktar_messages.CommandBody) -> str {
     match body {
         .CreateProject { .. } => "create_project",
@@ -21,7 +23,7 @@ priv fn command_name(body: raktar_messages.CommandBody) -> str {
         .MarkThreadUnread(_) => "mark_thread_unread",
         .AnswerRequest { .. } => "answer_request",
         .ToolCreateThread { .. } => "tool_create_thread",
-        .ToolSendMessage { .. } => "tool_send_message",
+        .ToolSendMessage { .. } => SEND_CALL_NAME,
         .ToolStopThread { .. } => "tool_stop_thread",
         .SaveServerSettings(_) => "save_server_settings",
         .ResetServerSettings => "reset_server_settings",

@@ -1,0 +1,163 @@
+namespace raktar_ui_sidebar
+
+priv fn menu_scene(narrow: bool) -> ui.Scene<Message> {
+    if narrow { return ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0) }
+    ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+}
+
+priv fn show_row_menu(mut scene: ui.Scene<Message>, mut app: Example, narrow: bool) {
+    refresh(mut scene, mut app)
+    if narrow { toggle_sidebar(mut scene, mut app) }
+    open_menu(mut scene, mut app, key_at("2"))
+}
+
+priv fn pause_menu(mut scene: ui.Scene<Message>, mut app: Example, reconnect: bool) {
+    if reconnect { app.source.catalogs[0].environment.connection = .Reconnecting }
+    else { app.source.catalogs[0].environment.scopes = .None }
+    refresh(mut scene, mut app)
+    for action in ["rename", "delete"] {
+        let id = menu().child(action)
+        assert scene.control(id) is .None && scene.a11y.speak(id).contains("dimmed")
+    }
+}
+
+priv fn resume_menu(mut scene: ui.Scene<Message>, mut app: Example) {
+    app.source.catalogs[0].environment.scopes = .Some([raktar_view.STATE_OPERATE])
+    app.source.catalogs[0].environment.connection = .Connected
+    refresh(mut scene, mut app)
+    assert scene.control(menu().child("rename")) is .Some(_)
+    assert scene.control(menu().child("delete")) is .Some(_)
+}
+
+test "restoring access or reconnecting returns focus to rename and enter edits the same row" {
+    for narrow in [false, true] {
+        for reconnect in [false, true] {
+            let scene = menu_scene(narrow)
+            defer scene.close()
+            let app = Example {}
+            app.source.catalogs = [catalog("local", 6)?]
+            show_row_menu(mut scene, mut app, narrow)
+            assert scene.focused() == menu().child("rename")
+            pause_menu(mut scene, mut app, reconnect)
+            resume_menu(mut scene, mut app)
+            assert scene.focused() == menu().child("rename")
+            press(mut scene, mut app, .Down)
+            assert scene.focused() == menu().child("delete")
+            press(mut scene, mut app, .Up)
+            press(mut scene, mut app, .Enter)
+            assert scene.focused() == item(key_at("2")).child("rename").child("field")
+            press(mut scene, mut app, .Escape)
+            assert scene.focused() == thread_button(key_at("2")) && app.intents.is_empty()
+        }
+    }
+}
+
+test "restoring access or reconnecting remembers delete and space opens confirmation" {
+    for narrow in [false, true] {
+        for reconnect in [false, true] {
+            let scene = menu_scene(narrow)
+            defer scene.close()
+            let app = Example { palette: raktar_ui_base.dark() }
+            app.source.catalogs = [catalog("local", 6)?]
+            show_row_menu(mut scene, mut app, narrow)
+            press(mut scene, mut app, .Down)
+            assert scene.focused() == menu().child("delete")
+            pause_menu(mut scene, mut app, reconnect)
+            refresh(mut scene, mut app)
+            resume_menu(mut scene, mut app)
+            assert scene.focused() == menu().child("delete")
+            press(mut scene, mut app, .Space)
+            assert scene.focused() == dialog_buttons().child("cancel") && app.intents.is_empty()
+            press(mut scene, mut app, .Escape)
+            assert scene.focused() == thread_button(key_at("2"))
+            open_menu(mut scene, mut app, key_at("1"))
+            assert scene.focused() == menu().child("rename")
+        }
+    }
+}
+
+test "tab and reverse tab cannot reach the curtain when both menu actions are disabled" {
+    for narrow in [false, true] {
+        for reconnect in [false, true] {
+            let scene = menu_scene(narrow)
+            defer scene.close()
+            let app = Example {}
+            app.source.catalogs = [catalog("local", 6)?]
+            show_row_menu(mut scene, mut app, narrow)
+            press(mut scene, mut app, .Tab)
+            pause_menu(mut scene, mut app, reconnect)
+            for shift in [false, true] {
+                press(mut scene, mut app, .Tab, ui.Mods { shift })
+                assert scene.focused() != root().child("curtain") && scene.focused().is_none()
+                press(mut scene, mut app, .Enter)
+                press(mut scene, mut app, .Space)
+                assert scene.rect_of(menu()) is .Some(_) && app.intents.is_empty()
+            }
+            resume_menu(mut scene, mut app)
+            assert scene.focused() == menu().child("delete")
+            press(mut scene, mut app, .Tab)
+            assert scene.focused() == menu().child("rename")
+            press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+            assert scene.focused() == menu().child("delete")
+        }
+    }
+}
+
+test "an initially disabled menu gains rename only when both access and connection return" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        app.source.catalogs[0].environment.scopes = .None
+        app.source.catalogs[0].environment.connection = .Reconnecting
+        show_row_menu(mut scene, mut app, narrow)
+        press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+        assert scene.focused().is_none()
+        app.source.catalogs[0].environment.connection = .Connected
+        refresh(mut scene, mut app)
+        assert scene.focused().is_none() && scene.control(menu().child("rename")) is .None
+        resume_menu(mut scene, mut app)
+        assert scene.focused() == menu().child("rename")
+        press(mut scene, mut app, .Escape)
+        assert scene.focused() == thread_button(key_at("2")) && app.intents.is_empty()
+    }
+}
+
+test "outside clicks and escape close the menu without activating the covered view" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        point(mut scene, mut app, 20.0, 64.0)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at("2"))
+        open_menu(mut scene, mut app, key_at("2"))
+        pause_menu(mut scene, mut app, false)
+        point(mut scene, mut app, 20.0, 64.0)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at("2"))
+        open_menu(mut scene, mut app, key_at("2"))
+        press(mut scene, mut app, .Escape)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at("2"))
+        assert scene.rect_of(panel()) is .Some(_) && app.intents.is_empty() && app.main_hits == 0
+    }
+}
+
+test "removing a disabled menu target recovers its neighbor instead of the old action" {
+    for narrow in [false, true] {
+        let scene = menu_scene(narrow)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [catalog("local", 6)?]
+        show_row_menu(mut scene, mut app, narrow)
+        press(mut scene, mut app, .Down)
+        pause_menu(mut scene, mut app, true)
+        app.source.catalogs[0].threads[2].record.retired = true
+        refresh(mut scene, mut app)
+        assert scene.rect_of(menu()) is .None && scene.focused() == thread_button(key_at("3"))
+        app.source.catalogs[0].environment.connection = .Connected
+        refresh(mut scene, mut app)
+        assert scene.focused() == thread_button(key_at("3")) && app.intents.is_empty()
+    }
+}

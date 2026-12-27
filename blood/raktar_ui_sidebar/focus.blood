@@ -69,6 +69,9 @@ priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id)
     let was_notice = side.notice_focused
     side.focused = scene.focused()
     if previous != side.focused {
+        if side.menu is .Some(menu) && menu.enabled && menu_action(root, side.focused) {
+            side.menu = .Some(RowMenu { focus: side.focused, ..menu.clone() })
+        }
         let notice = panel_id(root).child(side.banner_style.id)
         side.notice_focused = !side.banner.notices.is_empty() && focus_in_notice(scene, notice)
     }
@@ -141,8 +144,12 @@ priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) ->
     if side.notice.scroll_input(scene) is .Some(input) { return .Some(input) }
     let target = side.pending
     side.pending = ui.Id.none()
+    if side.menu is .Some(menu) {
+        if !menu.enabled { return .None }
+        return focus_if_live(scene, menu.focus)
+    }
     if focus_if_live(scene, target) is .Some(input) { return .Some(input) }
-    if side.menu is .Some(_) || side.anchor.key.is_empty() { return .None }
+    if side.anchor.key.is_empty() { return .None }
     if scene.rect_of(panel_id(root)) is .None {
         side.anchor = RowFocus {}
         return focus_if_live(scene, toggle_target(root))

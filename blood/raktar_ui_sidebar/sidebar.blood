@@ -23,6 +23,7 @@ pub enum SidebarEvent {
 
 priv struct RowMenu {
     key: raktar_view.ThreadKey,
+    focus: ui.Id,
     x: f32,
     y: f32,
     enabled: bool,
@@ -106,7 +107,7 @@ priv fn reconcile_actions(mut side: Sidebar, source: SidebarSource) {
     }
     if side.menu is .Some(menu) {
         if side.available && active_machine(source, menu.key) is .Some(machine) {
-            side.menu = .Some(RowMenu { key: menu.key.clone(), x: menu.x, y: menu.y, enabled: machine.can_operate() })
+            side.menu = .Some(RowMenu { enabled: machine.can_operate(), ..menu.clone() })
         } else { side.menu = .None }
     }
     if side.deleting is .Some(key) {
@@ -144,3 +145,7 @@ priv fn create_target(root: ui.Id) -> ui.Id { panel_id(root).child("header").chi
 priv fn settings_target(root: ui.Id) -> ui.Id { panel_id(root).child("footer").child("settings") }
 priv fn discard_target(row: ui.Id) -> ui.Id { row.child("tools").child("discard").child("action") }
 priv fn menu_target(root: ui.Id, key: str) -> ui.Id { root.child("menu").child("actions").child(key) }
+
+priv fn menu_action(root: ui.Id, id: ui.Id) -> bool {
+    id == menu_target(root, "rename") || id == menu_target(root, "delete")
+}

@@ -126,14 +126,15 @@ priv fn show_menu(mut side: Sidebar, source: SidebarSource, root: ui.Id,
     let .Some(machine) = active_machine(source, key) else { return }
     if point is .None && side.focused != open_id(root, key) { return }
     let (x, y) = point ?? (side.anchor.rect.x, side.anchor.rect.bottom())
-    side.menu = .Some(RowMenu { key: key.clone(), x, y, enabled: machine.can_operate() })
+    let focus = menu_target(root, "rename")
+    side.menu = .Some(RowMenu { key: key.clone(), x, y, focus, enabled: machine.can_operate() })
     follow_action_row(mut side)
-    if machine.can_operate() { side.pending = menu_target(root, "rename") }
 }
 
 priv fn menu_allows(menu: RowMenu, event: SidebarEvent) -> bool {
     match event {
-        .CloseMenu | .Focus(_) => true,
+        .CloseMenu => true,
+        .Focus(_) => menu.enabled,
         .Rename(key) | .Delete(key) => menu.enabled && key == menu.key,
         _ => false,
     }
@@ -167,7 +168,7 @@ priv fn route_action<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.Id,
             side.menu = .None
         },
         .Focus(id) => {
-            if id == menu_target(root, "rename") || id == menu_target(root, "delete") { cmds.focus(id) }
+            if menu_action(root, id) { cmds.focus(id) }
         },
         .Rename(key) => start_edit(mut side, source, root, key),
         .Edit { key, event } => return edit_title(mut side, source, root, key, move event),

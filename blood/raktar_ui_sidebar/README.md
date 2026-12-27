@@ -49,6 +49,9 @@ Pass a function that wraps `SidebarEvent` in the window message and draw the mai
    Use `raktar_ui_base.pointer_cursor` for the window pointer.
 
 The scene handles Shift plus F10 and secondary pointer events.
+Tab and Shift plus Tab move between the enabled menu actions.
+If access or the connection returns, the last focused menu action receives focus again.
+Escape or an outside click closes the menu even when both actions are disabled.
 Use `menu_key` for the Windows or Linux Menu key.
 If the host receives secondary presses outside the scene, pass their logical coordinates to `context_event`.
 Dispatch a returned event once.
@@ -87,5 +90,5 @@ Undo checks for newer text and removed threads before it restores content.
 
 Use Blood 0.0.23 and the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
-From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 84 }`.
+From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 90 }`.
 The script checks the pinned sources and removes its temporary workspace.

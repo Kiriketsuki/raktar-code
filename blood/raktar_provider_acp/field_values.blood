@@ -4,6 +4,8 @@ namespace raktar_provider_acp
 priv struct FieldContext {
     enclosing: Option<u64> = .None,
     single: bool = false,
+    // A URL can look ahead at a field. That check must not start another URL scan.
+    scan_links: bool = false,
 }
 
 // An underscore can start a Markdown span or separate two words inside a key.
@@ -25,22 +27,32 @@ priv fn markup_start(text: str, key: u64) -> u64 {
 
 priv fn label_limit(text: str, first: u64, value: u64) -> u64 {
     let open = text.rskip_bytes(first) { b => emphasis(b) }
+    if open > 0 && text.byte(open - 1) != '[' {
+        // A scheme can follow introductory text. Avoid searching the prefix for each plain word.
+        let stop = text.skip_bytes(value) { b => word_byte(b) || b == '/' || b == ':' || b == '.' }
+        if stop == text.len() || whitespace_end(text, stop) > stop { return text.len() }
+        open = text.rskip_bytes(open) { b => b != '[' && b != ']' && b != '\n' && b != '\r' && b != '=' }
+    }
     if open == 0 || text.byte(open - 1) != '[' { return text.len() }
     let end = bracket_end(text, open - 1)
     if end <= value || end >= text.len() { return text.len() }
-    if text.byte(end) == '[' && bracket_end(text, end) > end { return end - 1 }
-    if destination_follows(text, end - 1, .Destination) { return end - 1 }
+    let next = text.byte(end)
+    if (next == '[' || next == '(') && bracket_end(text, end) > end { return end - 1 }
     text.len()
 }
 
 priv fn marked_value_end(text: str, key: u64, start: u64, enclosing: Option<u64>) -> u64 {
     let open = markup_start(text, key)
-    let context = FieldContext { enclosing, single: open > 0 && text.byte(open - 1) == '\'' }
+    let context = FieldContext { enclosing, single: open > 0 && text.byte(open - 1) == '\'', scan_links: true }
     let limit = label_limit(text, open, start)
-    let end = value_end(text[..limit], start, context)
+    let field: view str = text[..limit]
+    let word = field.skip_bytes(start) { b => word_byte(b) }
+    let value = credential_start(field, start, word)
+    let end = literal_end(field, value, context)
+    let first = text.rskip_bytes(open) { b => emphasis(b) }
+    if first > 0 && text.byte(first - 1) == '<' { end = closing_run(field, start, end, '<', '>') }
     let stop = text.rskip_bytes(end) { b => sentence_mark(b) }
     if stop <= start || !emphasis(text.byte(stop - 1)) { return end }
-    let first = text.rskip_bytes(open) { b => emphasis(b) }
     let at = stop
     for i in first..open {
         if at <= start || text.byte(at - 1) != text.byte(i) { return end }
@@ -49,54 +61,59 @@ priv fn marked_value_end(text: str, key: u64, start: u64, enclosing: Option<u64>
     if at < stop { at } else { end }
 }
 
-// A field owns the address, including commas, nested punctuation and its matching wrapper.
-priv fn wrapped_address(text: str, start: u64, context: FieldContext) -> Option<u64> {
+priv fn link_start(text: str, start: u64) -> Option<u64> {
+    if web_address(text, start) { return .Some(start) }
+    let first = text.byte(start)
+    if start > 0 && emphasis(first) && emphasis(text.byte(start - 1)) { return .None }
+    if start > 0 && first == '\\' && text.byte(start - 1) == '\\' { return .None }
     let inner = text.skip_bytes(start) { b => emphasis(b) }
+    if inner == start && first == '\\' { inner = text.skip_bytes(start) { b => b == '\\' } }
     if inner < text.len() {
         let b = text.byte(inner)
-        if b == '(' || b == '[' || b == '<' { inner += 1 }
+        if b == '(' || b == '[' || b == '<' || b == '"' || b == '\'' { inner += 1 }
     }
     if inner == start || !web_address(text, inner) { return .None }
+    .Some(inner)
+}
+
+// A field owns the address, including commas, nested punctuation and its matching wrapper.
+priv fn address_part(text: str, start: u64, context: FieldContext) -> Option<u64> {
+    let inner = link_start(text, start)?
+    if inner > start && (text.byte(inner - 1) == '"' || text.byte(inner - 1) == '\'') {
+        let at = text.skip_bytes(start) { b => emphasis(b) }
+        let first = quoted_end(text, at)
+        if next_quoted_part(text, first, context) { return .Some(first) }
+        let end = quoted_address_end(text, at, inner - 1)
+        if first < end && link_start(text, first) is .Some(_) { return .Some(first) }
+        return .Some(wrapped_field_end(text, inner - 1, end, .Some(first), context))
+    }
     let checked = JsonRun {}
     let end = url_end(text, inner, context.enclosing, mut checked)
+    if inner == start { return .Some(field_edge(text, start, end)) }
     let open = inner
     while open > start && end < text.len() {
         if text.byte(end) != closing_mark(text.byte(open - 1)) { break }
         end += 1
         open -= 1
     }
-    .Some(wrapped_field_end(text, start, end, context))
+    .Some(wrapped_field_end(text, start, end, .None, context))
 }
 
 // The last wrapper can close a field before a public assignment. Earlier marks may belong to a query.
-priv fn wrapped_field_end(text: str, open: u64, end: u64, context: FieldContext) -> u64 {
+priv fn wrapped_field_end(text: str, open: u64, end: u64, quoted: Option<u64>, context: FieldContext) -> u64 {
     let mark = text.byte(open)
     let close = if mark == '"' { mark } else { closing_mark(mark) }
     let after = text.rskip_bytes(end) { b => b != close }
-    if after <= open + 1 || after == text.len() { return end }
+    if after <= open + 1 || after == end { return end }
     let tail: view str = text[after..end]
     if tail.contains("#") || tail.contains("?") || tail.contains("@") { return end }
-    if after < end && another_field(text, after) { return after }
-    if !attached_value(text, after) || suffix_mark(text.byte(after)) { return end }
-    if after == end || (mark == '"' && quoted_end(text, open) == after) {
-        return token_end(text, open, after, context)
+    if quoted is .Some(first) && after == first { return after }
+    if another_field(text, after) || separate_credential(text, after) { return after }
+    let quote = text.skip_bytes(after) { b => b == '\\' }
+    if quote + 1 < text.len() && (text.byte(quote) == '"' || text.byte(quote) == '\'') {
+        if outer_quote(text, quote, context) && field_separator(text, quote + 1) { return after }
     }
     end
-}
-
-priv fn value_end(text: str, start: u64, context: FieldContext) -> u64 {
-    let end = text.skip_bytes(start) { b => word_byte(b) }
-    let value = credential_start(text, start, end)
-    if web_address(text, value) {
-        let checked = JsonRun {}
-        return field_edge(text, value, url_end(text, value, context.enclosing, mut checked))
-    }
-    let opening = text.skip_bytes(value) { b => b == '\\' }
-    if opening < text.len() && (text.byte(opening) == '"' || text.byte(opening) == '\'') && web_address(text, opening + 1) {
-        return wrapped_field_end(text, opening, quoted_address_end(text, value, opening), context)
-    }
-    if wrapped_address(text, value, context) is .Some(stop) { return stop }
-    literal_end(text, value, context)
 }
 
 // A complete JSON value can still be the first part of a longer credential.
@@ -108,47 +125,114 @@ priv fn attached_value(text: str, at: u64) -> bool {
     quote == text.len() || (text.byte(quote) != '"' && text.byte(quote) != '\'')
 }
 
-priv fn literal_end(text: str, start: u64, context: FieldContext) -> u64 {
-    let at = start
-    while at < text.len() {
-        let b = text.byte(at)
-        if b == '{' || b == '[' {
-            at = container_end(text, at)
-        } else if b == '"' || b == '\'' || b == '\\' {
-            at = quoted_end(text, at)
-        } else {
-            break
-        }
-        if !attached_value(text, at) { return at }
+priv fn outer_quote(text: str, at: u64, context: FieldContext) -> bool {
+    let level = quote_level(text, at)
+    if text.byte(at) == '\'' { return context.single && level == 0 }
+    context.enclosing is .Some(active) && level <= active
+}
+
+// The next quote can open a second part or close the string that contains the whole field.
+priv fn next_quoted_part(text: str, at: u64, context: FieldContext) -> bool {
+    let quote = text.skip_bytes(at) { ch => ch == '\\' }
+    if quote == text.len() || (text.byte(quote) != '"' && text.byte(quote) != '\'') { return false }
+    if outer_quote(text, quote, context) {
+        let next = quote + 1
+        if !attached_value(text, next) || suffix_mark(text.byte(next)) || field_separator(text, next) { return false }
+        return matching_quote(text, quote) is .Some(_)
     }
-    token_end(text, start, at, context)
+    attached_value(text, quote + 1) || matching_quote(text, quote) is .Some(_)
+}
+
+priv fn attached_word(text: str, at: u64) -> bool {
+    let next = text.skip_bytes(at) { b => emphasis(b) || b == '.' || b == '!' || b == '?' }
+    next > at && attached_value(text, next) && !suffix_mark(text.byte(next))
+}
+
+priv fn continues_field(text: str, at: u64, context: FieldContext) -> bool {
+    if at == text.len() || text.byte(at) == ':' || field_separator(text, at) { return false }
+    // The label limit already excluded complete Markdown destinations.
+    if prefix_at(text, at, "](") { return true }
+    if text.byte(at) == '\u{0060}' { return attached_word(text, at) }
+    attached_value(text, at) || next_quoted_part(text, at, context)
+}
+
+priv fn continues_address(text: str, at: u64, context: FieldContext) -> bool {
+    if at == text.len() { return false }
+    if !suffix_mark(text.byte(at)) { return continues_field(text, at, context) }
+    prefix_at(text, at, "](") || attached_word(text, at) || next_quoted_part(text, at, context)
 }
 
 // An inner quote can hide spaces. Only a quote at the outer escape depth can close the assignment.
 priv fn field_quote(text: str, at: u64, context: FieldContext) -> u64 {
     let level = quote_level(text, at)
-    let outer = if text.byte(at) == '\'' { context.single && level == 0 }
-        else { context.enclosing is .Some(active) && level <= active }
     let next = at + 1
-    if outer && (!attached_value(text, next) || sentence_mark(text.byte(next))) { return at - level }
+    if outer_quote(text, at, context) {
+        if !attached_value(text, next) || sentence_mark(text.byte(next)) || field_separator(text, next) { return at - level }
+    }
     if matching_quote(text, at) is .Some(close) { return close + 1 }
     if level == 0 && !attached_value(text, next) { return at }
     next
 }
 
-priv fn token_end(text: str, start: u64, position: u64, context: FieldContext) -> u64 {
-    let at = position
+// A separator inside an opaque password needs evidence of a new field.
+priv fn separate_credential(text: str, at: u64) -> bool {
+    let b = text.byte(at)
+    if b != '\u{003b}' && b != '|' && b != '&' { return false }
+    let next = at + 1
+    if next == text.len() || whitespace_end(text, next) > next { return true }
+    if link_start(text, next) is .Some(_) || following_secret(text, next) is .Some(_) { return true }
+    // A compound key can include a space or a dotted name after a subscript.
+    let end = text.skip_bytes(next) { ch => key_byte(ch) || ch == '[' || ch == ']' || ch == ' ' || ch == '\t' }
+    if end == text.len() || (text.byte(end) != ':' && text.byte(end) != '=') { return false }
+    secret_field(text, end)
+}
+
+priv fn field_separator(text: str, at: u64) -> bool {
+    let b = text.byte(at)
+    if b == ':' { return at + 1 == text.len() || whitespace_end(text, at + 1) > at + 1 }
+    b == ',' || separate_credential(text, at)
+}
+
+priv fn field_group(text: str, at: u64, structured: bool, mut parentheses: bool) -> Option<u64> {
+    let b = text.byte(at)
+    if b == '{' || b == '[' { return .Some(container_end(text, at)) }
+    if structured && (b == '"' || b == '\'' || b == '\\') { return .Some(quoted_end(text, at)) }
+    if parentheses && b == '(' {
+        let end = bracket_end(text, at)
+        if end > at { return .Some(end) }
+        // Avoid a fresh scan for every unmatched opening parenthesis.
+        parentheses = false
+    }
+    .None
+}
+
+priv fn literal_end(text: str, start: u64, context: FieldContext) -> u64 {
+    let at = start
+    let structured = true
+    let parentheses = true
     while at < text.len() {
         let scalar = text.decode_char(at)
-        if protocol_space(scalar.c) || scalar.c == ',' || escaped_space_end(text, at) > at { break }
-        // An attached word can be part of a password, but a link destination belongs to the message.
-        if scalar.c == ']' && prefix_at(text, at, "](") { break }
+        if protocol_space(scalar.c) || escaped_space_end(text, at) > at || field_separator(text, at) { break }
+        if context.scan_links && address_part(text, at, context) is .Some(end) {
+            if !continues_address(text, end, context) { return end }
+            at = end
+            structured = true
+            continue
+        }
+        if field_group(text, at, structured, mut parentheses) is .Some(end) {
+            if !continues_field(text, end, context) { return end }
+            at = end
+            structured = true
+            continue
+        }
+        structured = false
         if scalar.c == '"' || scalar.c == '\'' {
             let next = field_quote(text, at, context)
             if next <= at {
                 at = next
                 break
             }
+            if next > at + 1 && !continues_field(text, next, context) { return next }
             at = next
             continue
         }

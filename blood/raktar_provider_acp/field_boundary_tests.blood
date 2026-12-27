@@ -269,3 +269,213 @@ test "a quote in a second link cannot close a broken query in the first" {
         check_delimiters("Read $link. Next https://O'Brien:p@x.test/p?q=private.", "Read $base. Next $base.")?
     }
 }
+
+test "a login comma in a link attached to a secret stays private" {
+    check_delimiters("secret=[x](https://u:a,b@x)", "secret=[redacted]")?
+}
+
+test "a query comma in a link attached to a secret stays private" {
+    check_delimiters("secret=[x](https://x?q=a,b#c)", "secret=[redacted]")?
+}
+
+test "a second credential after a semicolon keeps its scheme" {
+    check_delimiters("secret=a\u{003b}Bearer b", "secret=[redacted]\u{003b}Bearer [redacted]")?
+}
+
+test "a second field after a semicolon keeps its name" {
+    check_delimiters("secret=a\u{003b}password: b", "secret=[redacted]\u{003b}password: [redacted]")?
+}
+
+test "each scheme owns the credential that follows it" {
+    check_delimiters("Bearer a\u{003b}Basic YmM=", "Bearer [redacted]\u{003b}Basic [redacted]")?
+}
+
+test "a stray closing bracket cannot start a link destination" {
+    check_delimiters("password=a](b", "password=[redacted]")?
+}
+
+test "adjacent double quoted parts form one secret" {
+    check_delimiters("secret=\"a\"\"b\"", "secret=[redacted]")?
+}
+
+test "adjacent single quoted parts form one password" {
+    check_delimiters("password: 'a''b'", "password: [redacted]")?
+}
+
+test "a comma can separate credentials with a field name or a scheme" {
+    check_delimiters("secret=a,Bearer b", "secret=[redacted],Bearer [redacted]")?
+    check_delimiters("secret=a,password: b", "secret=[redacted],password: [redacted]")?
+}
+
+test "adjacent text and a separate JSON member have different boundaries" {
+    check_delimiters("secret=\"a\"b", "secret=[redacted]")?
+    check_delimiters("{\"secret\":\"a\",\"next\":\"ok\"}", "{\"secret\":[redacted],\"next\":\"ok\"}")?
+    check_delimiters("{\"secret\":\"a\"}", "{\"secret\":[redacted]}")?
+    check_delimiters("[\"a\"]", "[\"a\"]")?
+    check_delimiters("[secret=d](https://x/p?x,private#hidden)", "[secret=[redacted]](https://x/p)")?
+}
+
+test "an attached address keeps its own commas in a secret" {
+    for link in ["https://u:a,b@x", "https://x?q=a,b#c", "http://u:p@x/p#one,two"] {
+        for suffix in [link.clone(), "($link)", "[$link]", "<$link>", "'$link'", "\"$link\"", "_${link}_", "*$link*", "\u{0060}$link\u{0060}", "~$link~"] {
+            for before in ["a", "[x]", "{x}", "\"x\""] {
+                check_delimiters("secret=$before$suffix now", "secret=[redacted] now")?
+            }
+        }
+    }
+}
+
+test "a field separator leaves the next credential or link for cleanup" {
+    for mark in [",", "\u{003b}", "|", "&"] {
+        for head in ["secret=a", "Bearer a", "token[0]=a"] {
+            let clean = head.replace("=a", "=[redacted]").replace(" a", " [redacted]")
+            for part in ["Bearer b", "Basic b", "password: b", "token[]: b"] {
+                let safe = part.replace(" b", " [redacted]")
+                check_delimiters("$head$mark$part", "$clean$mark$safe")?
+            }
+            check_delimiters("$head${mark}https://u:p@x/p?q=a,b#c", "$clean${mark}https://x/p")?
+        }
+    }
+}
+
+test "a separator inside a credential needs a new field before it ends the value" {
+    for mark in ["\u{003b}", "|", "&"] {
+        check_delimiters("secret=a${mark}b now", "secret=[redacted] now")?
+        check_delimiters("secret=a$mark next", "secret=[redacted]$mark next")?
+        check_delimiters("secret=a$mark", "secret=[redacted]$mark")?
+    }
+}
+
+test "a link label needs an opener and a complete destination" {
+    for suffix in ["](b", "](word)", "](https://u:p@host/p?q=a,b#c)"] {
+        check_delimiters("password=a$suffix now", "password=[redacted] now")?
+    }
+    check_delimiters("[secret=d](guide)", "[secret=[redacted]](guide)")?
+    check_delimiters("[secret=d](guide(one))", "[secret=[redacted]](guide(one))")?
+    check_delimiters("[secret=d](https://u:p@x/p?q=a,b#c)", "[secret=[redacted]](https://x/p)")?
+    check_delimiters("[secret=d](unfinished", "[secret=[redacted]")?
+}
+
+test "adjacent values can mix quote styles with plain and bracketed parts" {
+    for parts in ["\"a\"'b'", "'a'\"b\"", "\"a\"\"b c\"tail", "'a''b'c", "[]'a'\"b\"", "\"a\"[1]\"b\""] {
+        check_delimiters("password: $parts now", "password: [redacted] now")?
+        check_delimiters("secret=$parts,ok=keep", "secret=[redacted],ok=keep")?
+        check_delimiters("secret=$parts:", "secret=[redacted]:")?
+    }
+}
+
+test "an escaped quote can close a field without closing its JSON parent" {
+    for value in ["\"a\"\"b\"", "'a''b'", "\"a\"'b'", "\"a\"b", "\"a\""] {
+        let message = "secret=$value"
+        let encoded = std.json.encode(message)
+        let raw = "{\"message\":$encoded,\"next\":\"ok\"}"
+        let safe = "{\"message\":\"secret=[redacted]\",\"next\":\"ok\"}"
+        for _ in 0..3 {
+            check_delimiters(raw, safe)?
+            raw = std.json.encode(raw)
+            safe = std.json.encode(safe)
+        }
+    }
+}
+
+test "a field after a separator can have spaces or several key parts" {
+    for mark in ["\u{003b}", "|", "&"] {
+        for value in ["a", "[x]", "\"a\"", "a'part'"] {
+            for key in ["API key", "secret[abc].value", "auth[token]", "access token"] {
+                check_delimiters("secret=$value$mark$key: private", "secret=[redacted]$mark$key: [redacted]")?
+            }
+            check_delimiters("secret=$value${mark}Bearer private", "secret=[redacted]${mark}Bearer [redacted]")?
+        }
+    }
+}
+
+test "an address after a separator keeps its own wrapper and public path" {
+    let url = "https://u:p@x/p?q=a,b#c"
+    for mark in ["\u{003b}", "|", "&"] {
+        for part in ["($url)", "[$url]", "<$url>", "'$url'", "\"$url\"", "_${url}_", "**$url**", "\u{0060}$url\u{0060}"] {
+            let safe = part.replace(url, "https://x/p")
+            check_delimiters("secret=a$mark$part", "secret=[redacted]$mark$safe")?
+        }
+    }
+}
+
+test "a separator after a private address leaves the next field intact" {
+    let link = "https://u:a,b@x/p"
+    for part in ["($link)", "[$link]", "<$link>", "'$link'", "_${link}_", "*$link*", "~$link~"] {
+        check_delimiters("secret=[x]$part|password: private", "secret=[redacted]|password: [redacted]")?
+    }
+}
+
+test "an adjacent quote can start another part after a private address" {
+    for link in ["https://u:a,b@x/p", "https://x/p?q=a,b#c"] {
+        for tail in ["'private'", "\"private word\"", "'private word'", "\"private\""] {
+            check_delimiters("secret=[x]\"$link\"$tail now", "secret=[redacted] now")?
+        }
+    }
+}
+
+test "a quote around an assignment cannot release a second quoted part" {
+    for value in ["\"a\"\"b\"", "'a''b'", "\"a\"'b'", "'a'\"b\"", "[x]'b'", "{x}\"b\"", "a'b'"] {
+        check_delimiters("See 'secret=$value' now", "See 'secret=[redacted]' now")?
+        check_delimiters("See \"secret=$value\" now", "See \"secret=[redacted]\" now")?
+        check_delimiters("See <secret=$value> now", "See <secret=[redacted]> now")?
+    }
+}
+
+test "a comma in an attached group cannot release the rest of a secret" {
+    for part in ["[a, b]", "(a,b)", "(private, hidden)", "{a,b}", "{\"hidden\":\"a, b\"}", "[a,b]hidden"] {
+        check_delimiters("secret=a$part now", "secret=[redacted] now")?
+        check_delimiters("secret=[x]$part,ok=yes", "secret=[redacted],ok=yes")?
+    }
+    check_delimiters("secret=a[a,b](https://x?q=one,two)", "secret=[redacted]")?
+}
+
+test "a stray closing bracket after a complete value cannot release a suffix" {
+    for part in ["[x]", "\"a\"", "a"] {
+        check_delimiters("secret=$part](https://u:a,b@x) now", "secret=[redacted] now")?
+        check_delimiters("secret=$part](private word) now", "secret=[redacted] now")?
+    }
+}
+
+test "punctuation attached to a quoted value cannot release the next word" {
+    for value in ["\"a\"", "'a'", "\"a\"\"b\"", "'a''b'", "\"https://x/p\"", "'https://x/p?q=a,b'"] {
+        for tail in ["_private", "*private", "~private", "\u{0060}private", "\u{0060}private\u{0060}", ".private", "!private"] {
+            check_delimiters("secret=$value$tail now", "secret=[redacted] now")?
+        }
+        check_delimiters("secret=$value<https://x/p?q=a,b> now", "secret=[redacted] now")?
+        check_delimiters("\u{0060}secret=$value\u{0060} now", "\u{0060}secret=[redacted]\u{0060} now")?
+    }
+}
+
+test "a complete quoted address respects the delimiters of a quoted field" {
+    for value in ["\"https://x/p\"", "'https://x/p?q=a,b'"] {
+        for tail in [",next", "\u{003b}next", ":next", ": next", "}", "]", ")", "\\tkeep"] {
+            check_delimiters("secret=$value$tail", "secret=[redacted]$tail")?
+        }
+    }
+}
+
+test "an introductory phrase in a link label keeps the destination separate" {
+    let dest = "https://u:p@x/p?x,private#hidden"
+    for intro in ["see ", "read: ", "item (x) ", "help. ", "read, "] {
+        for field in ["Bearer ", "Basic ", "secret=", "auth[token]="] {
+            for value in ["demo", "[x]", "https://u:p@x?q=a,b", "\"a b\""] {
+                let input = "Look [$intro$field$value]($dest) now"
+                check_delimiters(input, "Look [$intro$field[redacted]](https://x/p) now")?
+            }
+        }
+    }
+}
+
+test "the next field owns its own quotes after an outer quote" {
+    for mark in [",", "\u{003b}", "|", "&"] {
+        for quote in ["'", "\""] {
+            for value in ["a", "a'b'c", "[a]", "[x](https://x?q=a,b)"] {
+                let input = "${quote}secret=$value$quote${mark}password=${quote}b$quote"
+                check_delimiters(input, "${quote}secret=[redacted]$quote${mark}password=[redacted]")?
+                let next = "${quote}secret=$value$quote${mark}Bearer ${quote}b$quote"
+                check_delimiters(next, "${quote}secret=[redacted]$quote${mark}Bearer [redacted]")?
+            }
+        }
+    }
+}

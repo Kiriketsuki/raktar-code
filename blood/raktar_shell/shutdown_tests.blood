@@ -1,0 +1,66 @@
+namespace raktar_shell
+
+priv fn slow_peer(home: str) -> ServerConfig {
+    let config = peer(home, r#"
+        IFS= read -r launch || exit 20
+        echo '{"kind":"readiness_report","protocol_version":1,"state":"ready"}'
+        if IFS= read -r stop; then
+            case "$stop" in *stop_request*) echo stop > received.txt ;; *) exit 23 ;; esac
+            exec sleep 30
+        fi
+        echo eof > received.txt
+    "#, r#"
+        [void][Console]::ReadLine()
+        [Console]::WriteLine('{"kind":"readiness_report","protocol_version":1,"state":"ready"}')
+        $path = Join-Path (Get-Location) 'received.txt'
+        $line = [Console]::ReadLine()
+        if ($null -eq $line) {
+            [IO.File]::WriteAllText($path, 'eof')
+        } else {
+            if (($line | ConvertFrom-Json).kind -ne 'stop_request') { exit 23 }
+            [IO.File]::WriteAllText($path, 'stop')
+            [Threading.Thread]::Sleep(30000)
+        }
+    "#)
+    config.command.own_group = !(std.os.target() is .Windows)
+    config
+}
+
+test "the shell sends stop and forces an unresponsive peer down at the quit deadline" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-force")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let server = local_server(slow_peer(home.path()))?
+        defer server.dispose()?
+        assert server.start([])? is .Launched
+        assert next_event(mut server, mut log.writer)? is .Ready
+        let pid = server.children[0].pid()
+        let began = raktar_host.now_ns()
+        assert server.shutdown(mut log.writer)? is .Stopped
+        assert raktar_host.now_ns() - began >= 5_000_000_000
+        assert std.sys.Fs.read_text(home.join("received.txt")?)?.trim() == "stop"
+        assert !raktar_host.owner_alive(pid)?
+        assert server.children.is_empty() && server.state.phase == .Idle
+    }
+}
+
+test "loss of the private writer reaches a live child as EOF without a stop command" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-parent-loss")?
+        defer home.close_quiet()
+        let log = start_log(home.path(), "1.0.0")?
+        defer { let _ = finish_test_log(move log) }
+        let server = local_server(slow_peer(home.path()))?
+        defer server.dispose()?
+        assert server.start([])? is .Launched
+        assert next_event(mut server, mut log.writer)? is .Ready
+        server.children[0].close_stdin()?
+        assert next_event(mut server, mut log.writer)? is .Ended
+        assert std.sys.Fs.read_text(home.join("received.txt")?)?.trim() == "eof"
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

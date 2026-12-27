@@ -1,0 +1,124 @@
+namespace raktar_shell
+
+test "an X11 client message carries one window and five 32 bit values" {
+    let message = client_message(77, 88, [1, 2, 3, 4, 5])
+    assert message[0] == 33 + 32 * 256 && message[1] == 77 && message[2] == 88
+    assert message[3] == 1 && message[7] == 5
+}
+
+test "restoring a saved maximized window requests both axes without toggling them off" {
+    let restore = maximized_message(.Maximize, 70, 80)
+    let toggle = maximized_message(.Toggle, 70, 80)
+    assert restore == [1, 70, 80, 1, 0]
+    assert toggle == [2, 70, 80, 1, 0]
+}
+
+test "the primary waits for X11 focus before acknowledging an activation" {
+    assert focus_reply(false, false) is .None
+    assert focus_reply(true, false) == .Some(true)
+    assert focus_reply(false, true) == .Some(false)
+    assert focus_reply(true, true) == .Some(true)
+}
+
+test "RandR monitors keep primary order and intersect the desktop work area" {
+    let monitors: Vec<u8> = []
+    monitors.resize_u8(48, 0)
+    std.bytes.store_u16_le_slice(mut monitors[0..48], 8, 1920)
+    std.bytes.store_u16_le_slice(mut monitors[0..48], 12, 1280)
+    std.bytes.store_u16_le_slice(mut monitors[0..48], 14, 720)
+    monitors[28] = 1
+    std.bytes.store_u16_le_slice(mut monitors[0..48], 36, 1920)
+    std.bytes.store_u16_le_slice(mut monitors[0..48], 38, 1080)
+    let area = NativeRect { left: 0, top: 32, right: 3200, bottom: 1080 }
+    let work = randr_areas(monitors, 2, .Some(area), 1.0)?
+    assert work.len() == 2
+    assert work[0] == bounds(0, 32, 1920, 1048)
+    assert work[1] == bounds(1920, 32, 1280, 688)
+    assert (try randr_areas(monitors[0..46], 2, .None, 1.0)) is .Err(.Display)
+    monitors[6] = 1
+    assert (try randr_areas(monitors, 2, .None, 1.0)) is .Err(.Display)
+}
+
+test "X11 moves from the actual press and accounts for a moving client origin" {
+    let start = bounds(50, 80, 800, 600)
+    let drag = Drag { action: .Move, start, press_x: 140.25, press_y: 12.5, zoom: 1.25 }
+    assert drag_target(drag, 50.0, 80.0, 156.25, 20.5)? == bounds(70, 90, 800, 600)
+    assert drag_target(drag, 70.0, 90.0, 140.25, 12.5)? == bounds(70, 90, 800, 600)
+    assert drag_target(drag, 70.0, 90.0, 124.25, 4.5)? == start
+    assert drag_target(drag, 50.0, 80.0, -19.75, -3.5)? == bounds(-150, 60, 800, 600)
+    assert (try drag_target(drag, 50.0, 80.0, 9000000.0, 8.0)) is .Err(.Display)
+}
+
+test "each X11 resize grip holds the opposite sides fixed" {
+    let start = bounds(100, 200, 800, 600)
+    let edges = [Edge.NorthWest, .North, .NorthEast, .East, .SouthEast, .South, .SouthWest, .West]
+    let expected = [
+        bounds(120, 230, 780, 570), bounds(100, 230, 800, 570), bounds(100, 230, 820, 570),
+        bounds(100, 200, 820, 600), bounds(100, 200, 820, 630), bounds(100, 200, 800, 630),
+        bounds(120, 200, 780, 630), bounds(120, 200, 780, 600),
+    ]
+    for i in 0u64..edges.len() {
+        let drag = Drag { action: .Resize(edges[i]), start, press_x: 2.0, press_y: 3.0, zoom: 1.0 }
+        assert drag_target(drag, 100.0, 200.0, 22.0, 33.0)? == expected[i]
+    }
+    let corner = Drag { action: .Resize(.NorthWest), start, press_x: 0.0, press_y: 0.0, zoom: 1.0 }
+    assert drag_target(corner, 100.0, 200.0, 1800.0, 1200.0)? == bounds(500, 440, 400, 360)
+}
+
+test "X11 drops a cancelled drag and ignores motion from a top bar control" {
+    provide { WindowNative, ui.WindowHost } {
+        let start = bounds(50, 80, 800, 600)
+        let window = MainWindow {
+            surface: ui.Window.headless(.Light), boot: WindowBoot {}, native: NativeWindow { backend: .X11 },
+            chrome: Chrome { backend: .X11 }, placement: Placement { normal: start, wayland: false },
+        }
+        defer window.release()
+        let hit = window.chrome.hit(800, 600, 50, 20, true)
+        assert window.pointer(.Down { x: 50.0, y: 20.0 }, hit)? == .Ignored
+        assert window.pointer(.Move { x: 60.0, y: 21.0 })? == .Ignored
+        let drag = Drag { action: .Move, start, press_x: 2.0, press_y: 3.0, zoom: 1.0 }
+        window.drag = .Some(drag)
+        assert window.pointer(.Cancel)? == .Applied
+        assert window.drag is .None
+        assert window.pointer(.Up { x: 10.0, y: 1.0 })? == .Ignored
+        window.drag = .Some(drag)
+        window.chrome.maximized = true
+        assert window.pointer(.Move { x: 10.0, y: 1.0 })? == .Ignored
+        assert window.drag is .None
+    }
+}
+
+priv fn check_hidden_drag(mut window: MainWindow) needs { ui.WindowHost, WindowNative } fails { WindowError } {
+    let .Some((x, y)) = window.surface.panel_origin() else { fail .Display }
+    let zoom = window.surface.ui_scale()
+    let press = ui.Input.Down { x: 55.0, y: 14.0 }
+    assert window.pointer(press, .Drag)? == .Applied
+    assert window.pointer(.Move { x: 75.0, y: 26.0 })? == .Applied
+    assert window.pointer(.Up { x: 75.0, y: 26.0 })? == .Applied
+    assert window.drag is .None
+    let .Some((left, top)) = window.surface.panel_origin() else { fail .Display }
+    assert (left - x - 20.0 * zoom).abs() <= 1.0
+    assert (top - y - 12.0 * zoom).abs() <= 1.0
+    if window.chrome.manager_frame { return }
+    assert window.observe(2)?
+    let before = window.placement.normal
+    assert before.x == checked_pixel(left)? && before.y == checked_pixel(top)?
+    let right = before.width.to_f32() / zoom
+    assert window.pointer(.Down { x: right - 2.0, y: 88.0 }, .EdgeGrip(.East))? == .Applied
+    assert window.pointer(.Move { x: right + 18.0, y: 88.0 })? == .Applied
+    assert window.pointer(.Up { x: right + 18.0, y: 88.0 })? == .Applied
+    assert window.observe(3)?
+    let after = window.placement.normal
+    assert after.x == before.x && after.y == before.y
+    assert (after.width.to_f32() - before.width.to_f32() - 20.0 * zoom).abs() <= 1.0
+    assert after.height == before.height
+}
+
+test "X11 reads scaled client dimensions independently of the render target" {
+    let dimensions: u32 = (900 << 16) | 1200
+    assert x11_rect(4.0, 5.0, dimensions, 1.5)? == bounds(4, 5, 800, 600)
+    assert x11_rect(-40.0, 1.0, dimensions, 2.0)? == bounds(-40, 1, 600, 450)
+    assert (try x11_rect(0.0, 0.0, 0, 1.0)) is .Err(.Display)
+    assert (try x11_rect(0.0, 0.0, 600, 1.0)) is .Err(.Display)
+    assert (try x11_rect(0.0, 0.0, dimensions, 0.0)) is .Err(.Display)
+}

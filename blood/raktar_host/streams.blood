@@ -23,8 +23,10 @@ pub fn Child.drain_stderr(mut child: Child) -> bool
         }
         if count == 0 {
             child.stderr_closed = true
+            if child.diagnostics.partial.len() > 0 { finish_diagnostic(mut child.diagnostics) }
             break
         }
+        if child.diagnostics.enabled { record_diagnostics(mut child.diagnostics, child.discard.view_of()) }
         progress = true
     }
     child.discard.clear()

@@ -15,6 +15,16 @@ pub struct SpawnSpec {
     pub own_group: bool = true,
 }
 
+pub struct PreparedSpawn {
+    priv command: std.sys.Command,
+    priv own_group: bool,
+    priv timeout_ns: Option<u64>,
+}
+
+pub fn prepare_spawn(spec: SpawnSpec) -> PreparedSpawn needs { std.sys.Env } fails { HostError } {
+    PreparedSpawn { command: command_for(spec)?, own_group: spec.own_group, timeout_ns: spec.timeout_ns }
+}
+
 priv fn valid_path(path: str) -> bool {
     if path.trim().len() == 0 || path.contains("\0") { return false }
     if std.os.target() is .Windows {

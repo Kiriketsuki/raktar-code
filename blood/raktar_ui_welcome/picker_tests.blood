@@ -1,0 +1,117 @@
+namespace raktar_ui_welcome
+
+priv fn open_picker_project(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    app.page.history = app.page.history.push(.Draft("source"))
+    open_from_picker(mut scene, mut app)
+}
+
+priv fn open_from_picker(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    let cmds = ui.Cmds.new<LandingEvent>()
+    app.page.open_project(mut cmds, root(), ui.key("draft-picker"))
+    redraw(mut scene, mut app)
+    cmds.drain(|move effect| {
+        if effect is .Focus(id) { deliver(mut scene, mut app, .Focus { id }) }
+        else { assert false }
+    })
+}
+
+priv fn picker_create(w: f32, h: f32, p: raktar_ui_base.Palette) {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, w, h)
+    defer scene.close()
+    let app = fixture(true)
+    app.palette = p
+    app.page.catalogs.push(catalog("far"))
+    open_picker_project(mut scene, mut app)
+    assert scene.rect_of(home()) is .None && scene.rect_of(gate()) is .None
+    let _ = on_screen(scene, panel(), w, h)
+    let rows = panel().child("choices").child("viewport").child("content")
+    assert scene.focused() == rows.child("local")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == path_field() && scene.rect_of(browse()) is .None
+    replace_path(mut scene, mut app, "~/dock")
+    press(mut scene, mut app, .Enter)
+    assert app.sent == [create_intent("far", "~/dock", "dock", true)]
+    let key = raktar_view.ProjectKey { environment_id: "far", project_id: "next" }
+    reply(mut scene, mut app, .Created(key.clone()))
+    assert app.sent.len() == 2 && app.sent[1] == .NewDraft { project: key, change: .Push }
+    assert !app.page.modals.active(dialog_id()) && scene.rect_of(panel()) is .None
+    assert app.page.history.current() == .Draft("source")
+}
+
+test "a draft picker opens the project form and starts the remote draft with a new history entry" {
+    for p in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        picker_create(400.0, 360.0, p)
+        picker_create(1100.0, 780.0, p)
+    }
+}
+
+priv fn choose_local_folder(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) {
+    open_picker_project(mut scene, mut app)
+    reply(mut scene, mut app, .Browse)
+    let ticket = app.page.project.ticket
+    reply(mut scene, mut app, .Folder { ticket, result: .Chosen("/dock") })
+    assert app.sent.len() == 2 && app.sent[1] == create_intent("local", "/dock", "dock", false)
+}
+
+test "a picker creation reuses the empty draft of the target project" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    choose_local_folder(mut scene, mut app)
+    let key = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+    app.page.drafts = [raktar_view.Draft { draft_id: "saved", project: key.clone(), text: "", created_at: 1 }]
+    reply(mut scene, mut app, .Created(key))
+    assert app.sent.len() == 3 && app.sent[2] == .Navigate { route: .Draft("saved"), change: .Push }
+    assert app.page.history.apply(app.sent[2]).snapshot().entries == [.Home, .Draft("source"), .Draft("saved")]
+}
+
+test "a late picker success cannot override navigation back home or to another draft" {
+    for route in [raktar_view.Route.Home, .Draft("other"), .Thread { environment_id: "far", thread_id: "t" }] {
+        let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+        defer scene.close()
+        let app = fixture(true)
+        choose_local_folder(mut scene, mut app)
+        app.page.history = app.page.history.push(route)
+        redraw(mut scene, mut app)
+        assert scene.rect_of(panel()) is .None
+        let key = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+        reply(mut scene, mut app, .Created(key))
+        assert app.page.history.current() == route && app.sent.len() == 2
+        assert !app.page.modals.active(dialog_id())
+    }
+}
+
+test "visiting the original draft again does not restore an obsolete picker request" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture(true)
+    choose_local_folder(mut scene, mut app)
+    app.page.history = app.page.history.push(.Home).push(.Draft("source"))
+    let key = raktar_view.ProjectKey { environment_id: "local", project_id: "next" }
+    reply(mut scene, mut app, .Created(key.clone()))
+    assert app.sent.len() == 2 && !app.page.modals.active(dialog_id())
+    open_picker_project(mut scene, mut app)
+    assert scene.focused() == path_field()
+    reply(mut scene, mut app, .Created(key))
+    assert app.sent.len() == 2 && scene.focused() == path_field()
+}
+
+test "back returns to the question but a backdrop click leaves the whole add step" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs.push(catalog("far"))
+    open_form(mut scene, mut app)
+    let far = panel().child("choices").child("viewport").child("content").child("far")
+    click(mut scene, mut app, far)
+    assert scene.a11y.speak(cancel()).contains("Back")
+    click(mut scene, mut app, cancel())
+    assert scene.rect_of(far) is .Some(_)
+    click(mut scene, mut app, far)
+    assert scene.focused() == path_field()
+    deliver(mut scene, mut app, .Down { x: 3.0, y: 3.0 })
+    deliver(mut scene, mut app, .Up { x: 3.0, y: 3.0 })
+    assert !app.page.modals.active(dialog_id()) && !app.page.project.step.open
+    assert scene.focused() == home().child("add") && app.sent.is_empty()
+}

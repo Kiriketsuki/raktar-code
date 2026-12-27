@@ -1,0 +1,38 @@
+namespace raktar_host
+
+priv fn check_prepared(move prepared: PreparedSpawn) -> bool needs { ProcessHost, std.sys.Clock } {
+    for _ in 0u64..2 {
+        let .Ok(child) = try prepared.spawn() else { return false }
+        let result: Option<ExitStatus> = try child.wait_until(Deadline.after(TEST_WAIT_NS))
+        if (try child.dispose()).is_err() || !(result is .Some(.Code(0))) { return false }
+    }
+    true
+}
+
+test "a worker can launch the same validated command twice without the environment service" {
+    provide { std.sys.SystemEnv, ProcessHost, std.sys.Clock.Live } {
+        let spec = script_spec(
+            r#"test "$RK_TEST_CHILD" = prepared"#,
+            r#"if ($env:RK_TEST_CHILD -ne 'prepared') { exit 2 }"#,
+        )
+        spec.environment = [Variable { name: "RK_TEST_CHILD", value: "prepared" }]
+        let prepared = prepare_spawn(spec)?
+        spec.environment.clear()
+        spec.program = "relative"
+        match std.sys.Thread.spawn(move prepared, std.sys.Thread.Options {}, check_prepared) {
+            .Ok(worker) => assert worker.join(),
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "preparation rejects invalid arguments and environment edits before a worker starts" {
+    provide { std.sys.SystemEnv } {
+        let spec = script_spec("", "")
+        spec.arguments.push("x\0y")
+        assert (try prepare_spawn(spec)) is .Err(.InvalidArgument)
+        spec.arguments.clear()
+        spec.remove_environment = ["bad=name"]
+        assert (try prepare_spawn(spec)) is .Err(.InvalidEnvironment)
+    }
+}

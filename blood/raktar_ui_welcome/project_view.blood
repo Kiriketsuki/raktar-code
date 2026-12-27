@@ -1,0 +1,153 @@
+namespace raktar_ui_welcome
+
+priv const PROJECT_WIDTH: f32 = 416.0
+
+priv fn can_submit(form: ProjectDialog, field: raktar_view.ProjectField) -> bool {
+    field.show && field.enabled && !busy(form) && !form.composing
+}
+
+priv fn path_hint(page: Landing, field: raktar_view.ProjectField) -> str {
+    if field.needs_project { return "A relative path needs an open project." }
+    let .Some(i) = selected_index(page) else { return "Reconnect the environment." }
+    if page.catalogs[i].environment.connection != .Connected { return "Reconnect the environment." }
+    if field.scope_denied { return "This connection cannot add projects." }
+    if field.create_note && can_submit(page.project, field) { return "The app will create this folder." }
+    ""
+}
+
+priv fn path_event(move event: raktar_ui_base.RenameEvent) -> LandingEvent {
+    match move event {
+        .Edit(change) => .Dialog(.Edit { key: "path", change: move change }),
+        .Accept => .SubmitPath,
+        .Cancel => .Dialog(.Dismiss),
+        .Blur => .Ignore,
+    }
+}
+
+// The inline editor binds Enter and Escape to the inner field. Leaving the field never submits.
+priv fn path_row<Msg>(mut v: ui.View<Msg>, form: ProjectDialog, field: raktar_view.ProjectField,
+    p: raktar_ui_base.Palette, send: |move LandingEvent| -> Msg from {}) {
+    v.row("fields", ui.Box { h: .Fixed(ROW), gap: GAP }) { mut v =>
+        let state = raktar_ui_base.FieldState { disabled: busy(form), composing: form.composing }
+        let editor = raktar_ui_base.RenameEditor { field: form.spec.fields[0].value.clone() }
+        raktar_ui_base.inline_rename(mut v, "path", "Folder path", editor, p, state,
+            |move event| send(path_event(move event)))
+        if field.show {
+            let disabled = !can_submit(form, field)
+            let spec = raktar_ui_base.Button { kind: .Primary, disabled }
+            let title = if form.pending is .Some(_) { "Adding" }
+                else if field.scope_denied { "Cannot add" }
+                else if field.create_note && !disabled { "Create and add" } else { "Add" }
+            raktar_ui_base.button(mut v, "add", title, p, send(.Dialog(.Accept)), spec)
+        }
+    }
+}
+
+priv fn project_actions<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg) {
+    let busy = busy(page.project) || page.project.composing
+    v.row("buttons", ui.Box { h: .Fixed(ROW), gap: GAP, justify: .End }) { mut v =>
+        if selected_index(page) is .Some(i) && page.catalogs[i].environment.local {
+            let offline = page.catalogs[i].environment.connection != .Connected
+            let spec = raktar_ui_base.Button { disabled: busy || offline }
+            raktar_ui_base.button(mut v, "browse", "Browse", p, send(.Browse), spec)
+        }
+        let back = page.project.step.asked && page.project.step.selected is .Some(_)
+        let title = if back { "Back" } else { "Cancel" }
+        let spec = raktar_ui_base.Button { disabled: busy }
+        raktar_ui_base.button(mut v, "cancel", title, p, send(.Dialog(.Dismiss)), spec)
+    }
+}
+
+priv fn choose_environment<Msg>(mut v: ui.View<Msg>, form: ProjectDialog, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    if form.step.open_environments() {
+        label(mut v, "offline", "Connect an environment to add a project.", p.muted)
+        raktar_ui_base.button(mut v, "environments", "Open environments", p, send(.Environments))
+        return
+    }
+    raktar_ui_base.scrollable(mut v, "choices", "Scroll environments", form.scroll, p, scroll,
+        |mut v| {
+            for machine in form.step.choices {
+                let id = machine.environment_id
+                let msg = send(.Choose(id.clone()))
+                raktar_ui_base.button(mut v, id, machine.display_name, p, move msg, raktar_ui_base.Button { fill: true })
+                page_keys(mut v, send)
+            }
+        })
+}
+
+priv fn refusal_parent(dialog: ui.Id) -> ui.Id { dialog.child("center").child("notices") }
+
+priv fn project_notice<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}) {
+    let rows = if path_hint(page, project_field(page)).is_empty() { 3.0 } else { 4.0 }
+    let form = 2.0 * PAD + rows * ROW + (rows - 1.0) * GAP
+    let pad = ui.Insets { top: TITLE_BAR_HEIGHT + GAP, left: PAD, right: PAD, bottom: GAP }
+    // Leave the bottom margin and the complete form outside the scrolling message.
+    let height = ui.nonneg_f32(v.height() - pad.top - pad.bottom - form - PAD)
+    let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - 2.0 * PAD))
+    v.col("notices", ui.Box { align: .End, pad }) { mut v =>
+        show_banner(mut v, page.project.banner, p, width, height, true, |move e| send(.Notice(move e)))
+    }
+}
+
+priv fn project_contents<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    v.describe_dialog()
+    if page.project.step.selected is .Some(_) {
+        centered(mut v, "title", "Add project", p.text, .Title)
+        let field = project_field(page)
+        path_row(mut v, page.project, field, p, send)
+        let hint = path_hint(page, field)
+        if !hint.is_empty() { centered(mut v, "hint", hint, p.muted, .Caption) }
+    } else {
+        centered(mut v, "title", "Choose an environment", p.text, .Title)
+        choose_environment(mut v, page.project, p, send, scroll)
+    }
+    if !page.project.step.open_environments() { project_actions(mut v, page, p, send) }
+}
+
+priv fn project_dialog<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
+    send: |move LandingEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    let width = std.f32.min(PROJECT_WIDTH, ui.nonneg_f32(v.width() - PAD * 2.0))
+    let shade = if p.theme() is .Dark { 0.58 } else { 0.36 }
+    let scrim = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, shade)),
+    })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(raktar_ui_base.color(p.raised)),
+        radius: raktar_ui_base.RADIUS_PANEL, border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0,
+    })
+    v.stack("project", ui.Box { style: scrim, h: .Fill }) { mut v =>
+        if !busy(page.project) && !page.project.composing {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.rect("backdrop", ui.Box { style: clear, h: .Fill })
+            v.on_click(send(.Backdrop))
+            v.decorative()
+        }
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if !busy(page.project) {
+                tab_keys(mut v, send)
+                if !page.project.composing { v.key(.Escape, ui.Mods {}, send(.Dialog(.Dismiss))) }
+            }
+            let refused = !page.project.banner.queue.notices.is_empty()
+            if refused {
+                project_notice(mut v, page, p, send)
+                v.spacer("above", .Fill, .Fill)
+            }
+            let bounds = ui.Box { w: .Fixed(width), style: panel, gap: GAP, pad: ui.Insets.all(PAD) }
+            if page.project.step.selected is .None && !page.project.step.choices.is_empty() {
+                let wanted = 2.0 * (PAD + ROW + GAP) + ROW * page.project.step.choices.len().to_f32()
+                bounds.h = .Fixed(std.f32.min(wanted, v.height() - PAD * 2.0))
+            }
+            v.col("panel", bounds) { mut v =>
+                project_contents(mut v, page, p, send, scroll)
+            }
+            if refused {
+                v.spacer("below", .Fill, .Fill)
+                v.spacer("margin", .Fill, .Fixed(PAD))
+            }
+        }
+    }
+}

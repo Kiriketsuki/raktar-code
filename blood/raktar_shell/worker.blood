@@ -1,0 +1,171 @@
+namespace raktar_shell
+
+priv const REQUEST_LIMIT: u32 = 16
+
+@derive(Copy, Eq)
+pub enum ServerRequest {
+    Launch, Advance, Discover, Session, Quit,
+    Select { mode: raktar_addresses.ExposureMode, request: ExposureRequest },
+    Save(raktar_device.WindowPlacement),
+}
+
+pub struct ServerUpdate {
+    pub event: ShellEvent,
+    pub progress: Progress,
+    pub notice: StartupNotice,
+    pub binding: raktar_addresses.Binding,
+    pub port: u16,
+    pub session: Option<LocalSession>,
+    pub addresses: Vec<raktar_addresses.ReachableAddress>,
+}
+
+priv linear struct Work {
+    request: ServerRequest,
+    reply: Option<Delivery<Result<ServerUpdate, ShellError>>>,
+}
+
+priv linear struct WorkQueue {
+    server: LocalServer,
+    writer: LogSink,
+    input: std.sync.Channel<Work>,
+}
+
+pub linear struct ServerWorker {
+    priv requests: std.sync.Sink<Work>,
+    priv inbox: Inbox<Result<ServerUpdate, ShellError>>,
+    priv thread: std.sys.Thread<bool>,
+}
+
+priv fn handle_request(mut server: LocalServer, mut writer: LogSink, request: ServerRequest)
+    -> ServerUpdate
+    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    fails { ShellError } {
+    let addresses: Vec<raktar_addresses.ReachableAddress> = []
+    let event = match request {
+        .Launch => server.launch(mut writer)?,
+        .Advance => server.advance(mut writer)?,
+        .Session => ShellEvent.None,
+        .Quit => server.shutdown(mut writer)?,
+        .Select { mode, request: consent } => {
+            if consent is .Remote { fail ShellError.NotLocal }
+            if server.config.policy == .Slice1 { fail ShellError.ExposureUnavailable }
+            let interfaces: Vec<raktar_addresses.Interface> = []
+            if needs_addresses(server.binding, mode, consent) { interfaces = local_interfaces() ?? [] }
+            server.select_mode(mode, interfaces, consent)?
+        },
+        .Discover => {
+            addresses = server.discover()?
+            ShellEvent.None
+        },
+        .Save(placement) => {
+            let store = device_store(server.config)
+            if (try store.save_placement(placement)).is_err() {
+                let _ = writer.note(.StorageFailure)
+                fail ShellError.Preference
+            }
+            ShellEvent.None
+        },
+    }
+    let session: Option<LocalSession> = if event is .Ready || request is .Session { server.session()? } else { .None }
+    ServerUpdate {
+        event, progress: server.state.progress, notice: startup_notice(event, server.config.home),
+        binding: server.binding.clone(), port: server.port, session, addresses,
+    }
+}
+
+priv fn release_work(move work: Work) {
+    let Work { reply, .. } = move work
+    match move reply {
+        .Some(sender) => sender.release(),
+        .None => (),
+    }
+}
+
+priv fn release_queue(move queue: WorkQueue, bounds: Option<raktar_device.WindowPlacement>)
+    -> bool needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs } {
+    let WorkQueue { server, writer, input } = move queue
+    input.close_drain(|move item: Work| { release_work(move item) })
+    defer writer.release()
+    let store = device_store(server.config)
+    let stopped = try server.shutdown(mut writer)
+    let disposed = try server.dispose()
+    if bounds is .Some(last) && (try store.save_placement(last)).is_err() {
+        let _ = writer.note(.StorageFailure)
+        return false
+    }
+    stopped.is_ok() && disposed.is_ok()
+}
+
+priv fn run_worker(move queue: WorkQueue) -> bool
+    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost } {
+    let closing: Option<raktar_device.WindowPlacement> = .None
+    loop {
+        let .Ok(work) = try queue.input.recv() else { break }
+        let Work { request, reply } = move work
+        let .Some(sender) = move reply else {
+            if request is .Save(last) { closing = .Some(last) }
+            break
+        }
+        if queue.input.is_closed() && !(request is .Save) {
+            sender.release()
+            continue
+        }
+        let result = try handle_request(mut queue.server, mut queue.writer, request)
+        if !sender.post(move result) && !queue.input.is_closed() { break }
+    }
+    release_queue(move queue, closing)
+}
+
+pub fn supervise(config: ServerConfig, writer: LogSink) -> ServerWorker
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    fails { ShellError } {
+    let inbox = new_inbox<Result<ServerUpdate, ShellError>>(REQUEST_LIMIT)?
+    errdefer inbox.close()
+    let server = local_server(config)?
+    // The final placement has a reserved slot even if the UI has no free tickets.
+    let input = std.sync.Channel.new<Work>(REQUEST_LIMIT.to_u64() + 1)
+    let requests = input.sink()
+    errdefer requests.release()
+    let queue = WorkQueue { server: move server, writer: writer.share(), input: move input }
+    match std.sys.Thread.spawn(move queue, std.sys.Thread.Options {}, run_worker) {
+        .Ok(thread) => ServerWorker { requests: move requests, inbox: move inbox, thread: move thread },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            if !release_queue(move arg, .None) { fail .Transport }
+            fail .Launch
+        },
+    }
+}
+
+priv fn submit_work(sink: std.sync.Sink<Work>, move work: Work) -> bool {
+    match sink.try_send(move work) {
+        .Ok(_) => return true,
+        .Err(.Full(item)) | .Err(.Closed(item)) => release_work(move item),
+    }
+    false
+}
+
+// The UI queues one advance per poll. Each reply has its own ticket and generation.
+pub fn ServerWorker.submit(mut worker: ServerWorker, key: EventKey, request: ServerRequest)
+    -> u64 fails { ShellError } {
+    let reply = worker.inbox.reserve(key)?
+    let ticket = reply.ticket
+    if submit_work(worker.requests, Work { request, reply: .Some(move reply) }) { return ticket }
+    if !worker.inbox.cancel(ticket) { fail .InvalidPhase }
+    fail .QueueFull
+}
+
+pub fn ServerWorker.drain(mut worker: ServerWorker, current: EventKey -> bool, limit: u32)
+    -> Vec<Update<Result<ServerUpdate, ShellError>>> {
+    worker.inbox.drain(current, limit)
+}
+
+pub fn ServerWorker.close(move worker: ServerWorker, bounds: Option<raktar_device.WindowPlacement> = .None)
+    fails { ShellError } {
+    let ServerWorker { requests, inbox, thread } = move worker
+    let submitted = true
+    if bounds is .Some(last) { submitted = submit_work(requests, Work { request: .Save(last), reply: .None }) }
+    requests.close()
+    requests.release()
+    inbox.close()
+    if !thread.join() || !submitted { fail .Transport }
+}

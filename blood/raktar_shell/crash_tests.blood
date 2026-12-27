@@ -1,0 +1,70 @@
+namespace raktar_shell
+
+priv const PRIMARY_ROLE: str = "RAKTAR_SHELL_TEST_PRIMARY"
+priv const HARD_STOP: i32 = 9
+priv const LISTENING: str = r#"{"listening":true}"#
+
+@derive(std.Json)
+priv struct CrashHome { path: str }
+
+// The native runner selects this same test in a separate process.
+priv fn desktop_peer(home: str) -> raktar_host.SpawnSpec
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    raktar_host.SpawnSpec {
+        program: std.sys.Process.self_path()?, arguments: [selector],
+        environment: [raktar_host.Variable { name: PRIMARY_ROLE, value: "true" }],
+        working_folder: home.clone(), timeout_ns: .Some(PEER_WAIT), own_group: false,
+    }
+}
+
+priv fn received_eof(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let limit = raktar_host.Deadline.after(PEER_WAIT)
+    while !limit.is_expired() {
+        let content: Option<str> = try std.sys.Fs.read_text(path)
+        if content is .Some(line) && line.trim() == "eof" { return true }
+        raktar_host.sleep_ns(5_000_000)
+    }
+    false
+}
+
+@timeout(secs: 60)
+test "a hard desktop exit releases activation and closes the private server stream" {
+    provide { ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemStdio, raktar_host.ProcessHost } {
+        if std.sys.Env.var(PRIMARY_ROLE) == .Some("true") {
+            let input = raktar_host.ControlInput.new()
+            let .Message(line) = input.read_within(PEER_WAIT)? else { fail ShellError.Transport }
+            let home = std.json.decode<CrashHome>(line)?.path
+            let .Some(primary) = acquire_desktop(home)? else { fail ShellError.InUse }
+            defer primary.close()?
+            let log = start_log(home, "1.0.0")?
+            defer { let _ = finish_test_log(move log) }
+            let server = local_server(slow_peer(home))?
+            defer server.dispose()?
+            assert server.start([])? is .Launched
+            assert next_event(mut server, mut log.writer)? is .Ready
+            raktar_host.write_control(LISTENING)?
+            assert wait_activation(mut primary)?
+            primary.acknowledge(true)?
+            raktar_host.sleep_ns(PEER_WAIT)
+        } else {
+            let home = std.test.TempDir.with_prefix("shell-crash")?
+            defer home.close_quiet()
+            let child = raktar_host.spawn(desktop_peer(home.path())?)?
+            defer child.dispose()?
+            let path = std.json.encode(CrashHome { path: home.path() })
+            assert child.send_control(path)? == path.len() + 1
+            assert child.read_control_within(PEER_WAIT)? == .Message(LISTENING)
+            if acquire_desktop(home.path())? is .Some(unexpected) {
+                unexpected.close()?
+                assert false
+            }
+            std.sys.Process.kill(child.pid(), HARD_STOP)?
+            let _ = child.wait_until(raktar_host.Deadline.after(PEER_WAIT))?
+            assert !raktar_host.owner_alive(child.pid())?
+            let .Some(next) = acquire_desktop(home.path())? else { fail ShellError.InUse }
+            defer next.close()?
+            assert received_eof(home.join("received.txt")?)
+        }
+    }
+}

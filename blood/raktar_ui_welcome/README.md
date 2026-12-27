@@ -85,6 +85,8 @@ Home keeps its requested project through catalog updates and retries until the d
 
 The empty home button opens the dialog.
 From the draft picker, call `open_project` with the landing root and the ID of the picker control.
+While a picker draft request is pending, `open_project` ignores further requests.
+Navigation or a matching `draft_failed` call lets the picker open again.
 Draw the draft in `raktar_ui_base.modal_background` with `page.project_active(root)` as the block flag.
 Draw `landing` last in the same window stack.
 The dialog closes when the person leaves the original route.
@@ -96,7 +98,9 @@ Report a local folder check with `project.folder_missing` and the original envir
 
 For `FolderDialog`, keep `project.ticket` with the request.
 Return the ticket and a `FolderResult` in `LandingEvent.Folder`, including on cancellation.
+Canceling Browse keeps the typed path and sends no notice, even if the catalog disappears.
 A folder choice submits at once.
+The form keeps path edits while the catalog is unavailable.
 A typed path asks the server to create a missing folder.
 Return `Created` or `Rejected` with the original environment and project IDs.
 
@@ -123,5 +127,5 @@ For either diagnostic or folder errors, call `banner.copied` only after the clip
 
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 Fetch the workspace dependencies into fresh stores.
-From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 63 }`.
+From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 68 }`.
 The scene tests cover light and dark palettes at 400 by 360 and 1100 by 780 logical pixels.

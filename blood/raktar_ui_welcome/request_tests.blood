@@ -1,0 +1,106 @@
+namespace raktar_ui_welcome
+
+priv fn pending_picker(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) -> u64 {
+    choose_local_folder(mut scene, mut app)
+    reply(mut scene, mut app, .Created(created_project()))
+    assert app.sent[2] == .NewDraft { project: created_project(), change: .Push }
+    app.page.history.visit()
+}
+
+test "the draft picker waits for the requested draft across catalog updates" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    let visit = pending_picker(mut scene, mut app)
+    app.page.refresh_home(0)
+    assert app.page.next_intent() is .None
+    open_from_picker(mut scene, mut app)
+    assert !app.page.project_active(root()) && scene.rect_of(panel()) is .None
+    reply(mut scene, mut app, .Browse)
+    assert app.sent.len() == 3 && app.page.history.visit() == visit
+    app.page.history = app.page.history.after_draft(.Push, "ready", visit)
+    open_from_picker(mut scene, mut app)
+    assert app.page.history.current() == .Draft("ready") && scene.focused() == path_field()
+    app.page.history = app.page.history.after_draft(.Push, "late", visit)
+    redraw(mut scene, mut app)
+    assert app.page.history.current() == .Draft("ready") && app.page.project_active(root())
+}
+
+test "only a failure for the pending project and visit releases the draft picker" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture(true)
+    let visit = pending_picker(mut scene, mut app)
+    app.page.draft_failed(target(), "Other project", .Some(visit))
+    app.page.draft_failed(created_project(), "Other visit", .Some(visit - 1))
+    open_from_picker(mut scene, mut app)
+    assert !app.page.project_active(root())
+    app.page.draft_failed(created_project(), "Could not open the draft.", .Some(visit))
+    open_from_picker(mut scene, mut app)
+    assert scene.focused() == path_field() && app.page.history.current() == .Draft("source")
+    assert app.sent.len() == 3
+}
+
+test "a path entered without the remote catalog submits on the first Enter after recovery" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs.push(catalog("far"))
+    open_form(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Enter)
+    replace_path(mut scene, mut app, "")
+    app.page.catalogs = [catalog("local")]
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Commit { text: "/restored" })
+    assert app.page.project.step.path == "/restored"
+    assert scene.rect_of(submit()) is .None && app.sent.is_empty()
+    app.page.catalogs.push(catalog("far"))
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    assert scene.focused() == path_field() && scene.control(submit()) is .Some(_)
+    press(mut scene, mut app, .Enter)
+    assert app.sent == [create_intent("far", "/restored", "restored", true)]
+}
+
+priv fn browse_without_catalog(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) -> u64 {
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, "/typed")
+    click(mut scene, mut app, browse())
+    assert app.sent == [raktar_view.ViewIntent.FolderDialog { environment_id: "local", start: .None }]
+    app.page.catalogs = []
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    app.page.project.ticket
+}
+
+test "canceling Browse without a catalog keeps the typed path and sends no refusal" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    let ticket = browse_without_catalog(mut scene, mut app)
+    reply(mut scene, mut app, .Folder { ticket: ticket - 1, result: .Cancelled })
+    assert app.page.project.step.dialog_open
+    reply(mut scene, mut app, .Folder { ticket, result: .Cancelled })
+    assert !app.page.project.step.dialog_open && app.page.project_active(root())
+    assert app.page.project.step.path == "/typed" && app.sent.len() == 1
+    assert app.page.project.banner.queue.notices.is_empty() && app.page.take_announcements().is_empty()
+    app.page.catalogs.push(catalog("local"))
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, browse())
+    assert app.sent.len() == 2 && app.page.project.ticket != ticket
+}
+
+test "a folder choice still requires the original catalog" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture(true)
+    let ticket = browse_without_catalog(mut scene, mut app)
+    reply(mut scene, mut app, .Folder { ticket, result: .Chosen("/chosen") })
+    assert !app.page.project.step.dialog_open && app.sent.len() == 1
+    assert app.page.project.step.path == "/typed"
+    assert app.page.project.banner.queue.notices[0].message.contains("Reconnect")
+    assert app.page.take_announcements().len() == 1
+}

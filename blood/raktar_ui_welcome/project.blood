@@ -187,6 +187,7 @@ priv fn Landing.project_draft<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, ro
         if raktar_view.empty_draft(page.drafts, key) is .Some(draft) {
             return .Some(.Navigate { route: .Draft(draft.draft_id.clone()), change: .Push })
         }
+        page.opening = .Some(key.clone())
         return .Some(.NewDraft { project: key.clone(), change: .Push })
     }
     page.home = .OpenDraft(key.clone())
@@ -226,6 +227,10 @@ priv fn Landing.browse_folder(mut page: Landing) -> Option<raktar_view.ViewInten
 priv fn Landing.folder_reply<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
     ticket: u64, result: FolderResult, project_id: str) -> Option<raktar_view.ViewIntent> {
     if page.project.ticket != ticket || !page.project.step.dialog_open { return .None }
+    if result is .Cancelled {
+        page.project.step.dialog_open = false
+        return .None
+    }
     let .Some(i) = selected_index(page) else {
         page.project.step.dialog_open = false
         page.project.refuse(refusal_reason(.Offline))
@@ -248,7 +253,7 @@ priv fn Landing.dialog_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, roo
         else { page.back(mut cmds, root) }
         return .None
     }
-    let index = selected_index(page)?
+    if page.project.spec.fields.is_empty() { return .None }
     let path = page.project.spec.fields[0].value.value.clone()
     if path != page.project.step.path {
         page.project.step.path = path.clone()
@@ -256,6 +261,7 @@ priv fn Landing.dialog_event<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, roo
         page.project.banner = Banner {}
     }
     if outcome != .Accept || !project_field(page).enabled { return .None }
+    let index = selected_index(page)?
     let action = raktar_view.add_project(page.catalogs[index], path, page.project.current, false)
     page.apply_project(mut cmds, root, action, project_id)
 }
